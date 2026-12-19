@@ -24,7 +24,21 @@ pub(crate) async fn admit(
     resume: Option<Uuid>,
     name: &str,
     args: Value,
-    mut discovery: Vec<Discovery>,
+    discovery: Vec<Discovery>,
+    accounts: &[Account],
+) -> Result<Admission, sqlx::Error> {
+    admit_as(tx, key, Principal::Bearer(token), operation, resume, name, args, discovery, accounts).await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Principal {
+    Bearer(i32),
+    Chat([u8; 32]),
+}
+
+pub(super) async fn admit_as(
+    tx: &mut Tx<'_>, key: &Encryption, principal: Principal, operation: Uuid,
+    resume: Option<Uuid>, name: &str, args: Value, mut discovery: Vec<Discovery>,
     accounts: &[Account],
 ) -> Result<Admission, sqlx::Error> {
     if operation.is_nil() || !args.is_object() || discovery.len() != 1 || !unique(accounts, name) {
@@ -35,7 +49,9 @@ pub(crate) async fn admit(
         session,
         tools,
     } = discovery.remove(0);
-    if !accounts.contains(&account) {
+    if !accounts.contains(&account)
+        || (matches!(principal, Principal::Bearer(_)) && account.private_input(name))
+    {
         return Ok(Admission::Denied);
     }
     let mut matches = tools
@@ -56,11 +72,17 @@ pub(crate) async fn admit(
     let Some((source, ask)) = account.policy(&local, template.as_deref()) else {
         return Ok(Admission::Denied);
     };
-    let context = format!("principal:{token}");
-    let id = approval::Identity::new(
+    let context = match principal {
+        Principal::Bearer(token) => format!("principal:{token}"),
+        Principal::Chat(owner) => {
+            use sha2::{Digest, Sha256};
+            format!("chat:{}", hex::encode(Sha256::digest(owner)))
+        }
+    };
+    let id = approval::Identity::for_context(
         key,
         &account,
-        token,
+        &context,
         operation,
         identity,
         &args,
@@ -68,6 +90,7 @@ pub(crate) async fn admit(
         if ask { "ask" } else { "enabled" },
     );
     let request = if ask {
+        let Principal::Bearer(token) = principal else { return Ok(Admission::Denied) };
         use approval::Decision;
         match approval::reserve(
             tx, key, &account, token, operation, resume, &local, source, identity, &args, &id,
@@ -116,11 +139,14 @@ pub(crate) async fn admit(
         && account.code == "vnc"
         && account.headers.contains_key("x-desktop-mcp-service")
         && super::super::management_read::desktop_url(&json!({"url":account.url.as_str()})))
-        .then(|| hex::encode(key.authenticate(
+        .then(|| match principal {
+            Principal::Chat(owner) => hex::encode(owner),
+            Principal::Bearer(token) => hex::encode(key.authenticate(
             b"galaris-desktop-vnc/v1:",
             json!([account.agent, token, account.connection, account.service,
                 account.identity, account.version, account.permissions]).to_string().as_bytes(),
-        )));
+            )),
+        });
     Ok(Admission::Dispatch(Ticket {
         desktop_owner,
         request,

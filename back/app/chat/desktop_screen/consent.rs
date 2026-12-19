@@ -132,6 +132,34 @@ pub(crate) async fn eligible(tx: &mut Tx<'_>, claim: &RoundClaim) -> Result<(), 
     }
 }
 
+pub(crate) async fn control(
+    tx: &mut Tx<'_>, claim: &RoundClaim, user: i32, key: &Encryption,
+) -> Result<Option<crate::app::services::external_mcp::desktop::Grant>, InferenceError> {
+    let (tab, room, _) = match source(tx, claim).await {
+        Ok(current) => current,
+        Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    bound_control(tx, key, tab, user, room, claim.agent_id).await
+}
+
+pub(super) async fn bound_control(
+    tx: &mut Tx<'_>, key: &Encryption, tab: Uuid, user: i32, room: Uuid, agent: i32,
+) -> Result<Option<crate::app::services::external_mcp::desktop::Grant>, InferenceError> {
+    let Some(stored) = sqlx::query_scalar::<_, String>(
+        "SELECT control_binding FROM chat_desktop_screen_sessions WHERE id=$1 AND user_id=$2
+         AND control_binding IS NOT NULL AND expires_at>clock_timestamp() FOR SHARE",
+    ).bind(tab).bind(user).fetch_optional(&mut **tx).await.map_err(|_| STORAGE)?
+    else { return Ok(None) };
+    if native_history::direct_room_agent(tx, room, user).await.map_err(|_| STORAGE)? != Some(agent) {
+        return Ok(None);
+    }
+    let grant = crate::app::services::external_mcp::desktop::resolve(
+        tx, key, agent, user, room, tab, None,
+    ).await.map_err(|_| STORAGE)?;
+    Ok(grant.filter(|g| hex::encode(Sha256::digest(g.binding().0)) == stored))
+}
+
 pub(crate) const DECLINED: &str = "The desktop did not authorize a screenshot.";
 pub(crate) const EXPIRED: &str = "The screenshot request expired.";
 

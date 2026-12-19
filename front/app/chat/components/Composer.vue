@@ -73,6 +73,7 @@
                 class="composer-actions"
                 :class="{ 'composer-actions--stacked': actionsStacked }"
               >
+                <DesktopShare v-if="privateChat && agentId" :room="roomId" :agent="agentId" />
                 <q-btn
                   v-if="commandHelpAvailable"
                   round
@@ -233,6 +234,7 @@ import { chatService, DictationNotConfiguredError } from '../services/chatServic
 import { visibleMessageText } from '../messageDirectives'
 import type { ChatCommandCode, MessengerMessage, ReasoningEffort } from '../types'
 import EmojiPicker from './EmojiPicker.vue'
+import DesktopShare from './DesktopShare.vue'
 import { useComposerDraft } from '../useComposerDraft'
 import type { DraftSend } from '../drafts'
 
@@ -253,6 +255,7 @@ const DEFAULT_REASONING_LEVEL = 2
 
 const props = withDefaults(defineProps<{
   roomId: string
+  privateChat?: boolean
   agentId?: number | null
   sending: boolean
   beforeSend?: () => Promise<boolean>
@@ -398,9 +401,7 @@ function updateComposerLayout(): void {
   const append = actions?.parentElement
   if (!(input instanceof HTMLTextAreaElement) || !actions || !inputContainer || !append) return
 
-  const buttons = Array.from(actions.children).filter((child): child is HTMLButtonElement => (
-    child instanceof HTMLButtonElement
-  ))
+  const buttons = Array.from(actions.querySelectorAll('button'))
   const buttonSizes = buttons.map(button => button.getBoundingClientRect())
   if (!buttonSizes.length || !input.clientWidth) return
   const columnWidth = Math.max(...buttonSizes.map(size => size.width))

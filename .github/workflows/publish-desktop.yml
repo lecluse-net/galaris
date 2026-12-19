@@ -91,6 +91,8 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libgdk-pixbuf-2.0-dev libpipewire-0.3-dev libvncserver-dev
       - run: npm ci
       - run: npm run build
       - name: Build x64 installers without publishing

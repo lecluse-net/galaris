@@ -2,9 +2,9 @@
 
 # Client desktop Electron
 
-Le package indépendant `desktop/` réutilise l’interface du serveur et embarque seulement
+Le package indépendant `desktop/` réutilise l’interface du serveur et embarque
 le sélecteur de serveur, les réglages MCP locaux, la barre d’onglets Vue/Quasar et le moteur Electron.
-Les vues distantes restent isolées des opérations locales.
+Le paquet Linux inclut aussi le pilote Wayland. Les vues distantes restent isolées des opérations locales.
 Voir la décision [0292](../../../_bmad-output/decisions/0292-desktop-client.md) et le
 [parcours utilisateur](../user/desktop.md).
 
@@ -128,11 +128,20 @@ invalident les demandes en cours.
 
 ## Captures pendant le partage VNC
 
+Le processus principal de Desktop ouvre un seul WebSocket sortant sur
+`/ws/desktop-vnc`, avec le même hôte et le même port que Galaris. La première
+trame authentifie le compte et le poste. Les jetons restent hors de l’URL.
+L’enregistrement, le consentement, les demandes MCP, les commandes, les JPEG
+et les captures automatiques du Chat passent par ce canal. Le proxy doit
+transmettre la mise à niveau HTTP sur le chemin `/ws/`. Le client installé
+utilise WSS. WS en clair reste limité au développement sur la boucle locale.
+Aucun port entrant, serveur VNC réseau ou tunnel RFB n’est nécessaire.
+
 Le menu natif regroupe l’activation, l’état, les erreurs et l’arrêt. Une vue locale
 isolée (`WebContentsView` sans preload), détachée de toute fenêtre, conserve une
 seule piste vidéo sans audio, sélectionnée via le portail PipeWire sous Wayland.
 Chaque demande autorisée utilise la piste en cours. Les contrôles serveur et le
-stockage du Chat restent applicables. Le relais HTTPS expose aussi `vnc_open`,
+stockage du Chat restent applicables. Le relais WebSocket expose aussi `vnc_open`,
 `vnc_status`, `vnc_screenshot` et `vnc_close` via le point d’entrée MCP de l’agent.
 Il renvoie un bloc image JPEG borné, absent du reçu persistant. La fermeture d’une
 session agent libère sa réservation. Seul le poste peut activer le partage.
@@ -154,14 +163,49 @@ Le serveur vérifie la session, les dimensions du JPEG décodé et la limite de
 Le portail conserve son repère local. Les coordonnées globales du poste et le
 pilotage des entrées ne sont pas disponibles via ce partage.
 
-Les tests raccordent un pilote synthétique aux commandes MCP `type`, `press`
-et `mouse`. Chaque action exige le numéro `frame` de la dernière capture avec
+## Prototype de contrôle Wayland
+
+Le menu de contrôle lance `galaris-wayland` dans un processus distinct.
+Le paquet Linux fournit ses sources et sa licence dans `resources/wayland-source`.
+Le pilote utilise les bibliothèques système LibVNCServer, LibVNCClient, GLib,
+GdkPixbuf et PipeWire. Sur Debian, vérifiez notamment `libvncserver1`, `libvncclient1`,
+`libpipewire-0.3-0` et un portail `xdg-desktop-portal` compatible RemoteDesktop et
+ScreenCast. Le pilote demande un moniteur, sa taille logique et les deux périphériques.
+Il refuse toute sélection incomplète. Le flux doit fournir des pixels RGB ou BGR
+sur quatre octets en mémoire accessible au processeur. Un changement de format
+met fin au partage. Voir la [décision 0345](../../../_bmad-output/decisions/0345-desktop-wayland-control.md).
+
+Le bouton de la conversation privée et le témoin à droite des onglets gèrent
+la même autorisation. Le monde isolé de Desktop vérifie le clic utilisateur.
+Le serveur associe une nouvelle session de capture à l’onglet, au salon direct,
+au propriétaire de l’agent, au relais et à la connexion active `vnc`.
+Seule l’empreinte de cette autorisation figure dans `control_binding`.
+Le serveur revérifie les droits toutes les cinq secondes sur le WebSocket.
+Un refus ou la rupture du canal coupe le partage. Desktop ne reconnecte pas
+automatiquement la session et ne rejoue aucune commande.
+Un nouveau message dans cet onglet permet au moteur interne Rig de proposer
+les outils activés pour ce compte si le modèle accepte les images. Les outils
+soumis à approbation restent exclus. Une capture alimente l’appel multimodal
+suivant. Le journal conserve les métadonnées sans le JPEG. Les appels MCP
+externes restent limités à l’observation distincte.
+
+Avec `view_only=false`, l’agent peut appeler `vnc_type`, `vnc_press` et
+`vnc_mouse` sous ses droits MCP. Chaque action exige le numéro `frame` de la dernière capture avec
 `refreshed=true` et le consomme dès le début de l’envoi. La souris exige aussi
 la même `geometry_generation`. Le pilote reçoit les événements clavier et
 souris au format attendu par RFB. Lors d’une fermeture par le propriétaire ou
 d’une révocation locale, Desktop interrompt la séquence et tente de relâcher
 les touches et boutons avant de fermer le pilote. Une erreur de transmission
-interdit tout rejeu automatique et met fin au partage.
+interdit tout rejeu automatique et met fin au partage. Au bout de cinq secondes,
+Desktop interrompt une action encore en cours et tente de relâcher les entrées.
+Des caractères peuvent déjà avoir été saisis.
+
+Sur un bureau Wayland de test, vérifier le refus du portail, puis autoriser
+le contrôle. Depuis le chat privé, demander à l’agent d’ouvrir la session, localiser un
+éditeur dans le JPEG et cliquer. Reprendre une capture avant de saisir
+`Bonjour, été !`, puis relire l’image. Tester une échelle fractionnaire et
+la révocation en cours de saisie. Vérifier séparément la réception du JPEG
+dans la requête du modèle multimodal. Ces essais réels restent à qualifier.
 
 ## Distribution et mises à jour
 

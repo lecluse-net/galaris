@@ -42,6 +42,13 @@ impl ToolReceipt {
         key: &Encryption,
     ) -> Result<(), InferenceError> {
         use crate::app::mcp::native;
+        if desktop::is_tool(&self.call.tool_name) {
+            if self.approval.is_some() || self.attachment.is_some() || self.memory_query.is_some() {
+                return Err(InferenceError::Forbidden);
+            }
+            desktop::verify(tx, context, &self.binding, &self.call, key).await?;
+            return Ok(());
+        }
         if let Some(stamp) = self.attachment {
             if self.rejected || self.approval.is_some() || self.memory_query.is_some() {
                 return Err(InferenceError::Forbidden);

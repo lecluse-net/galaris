@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { access, constants, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { _electron as electron } from '@playwright/test'
@@ -16,6 +16,9 @@ try {
   const launcher = await client.firstWindow()
   await launcher.getByRole('heading', { name: 'Galaris desktop' }).waitFor()
   assert.equal(await client.evaluate(({ app }) => app.isPackaged), true)
+  const resources = await client.evaluate(() => process.resourcesPath)
+  await access(path.join(resources, 'galaris-wayland'), constants.X_OK)
+  await access(path.join(resources, 'wayland-source', 'COPYING'), constants.R_OK)
   await launcher.getByRole('textbox', { name: 'Server address' }).fill('http://127.0.0.1:8000')
   await launcher.getByRole('button', { name: 'Connect', exact: true }).click()
   await launcher.getByRole('alert').filter({ hasText: 'HTTPS' }).waitFor()

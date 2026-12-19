@@ -168,7 +168,8 @@ impl InferenceDriver for PhysicalRigCall<'_> {
                 ))]));
             }
         };
-        let has_image = image.is_some();
+        let has_image = image.is_some()
+            || self.evidence.tools.get().is_some_and(|tools| tools.desktop_frame.is_some());
         let open = || {
             if self.native_responses {
                 return self.driver.native_responses_call(

@@ -15,6 +15,16 @@
       </q-card>
     </div>
     <q-btn flat dense round size="sm" icon="add" :aria-label="t('newTab')" @click="api.newTab()" />
+    <q-space />
+    <div class="sharing-control row items-center no-wrap">
+      <q-icon v-if="state.sharingError" name="error_outline" color="negative" size="16px" role="alert"
+        :aria-label="t(state.sharingError)" :title="t(state.sharingError)" />
+      <q-btn flat round dense size="sm" :disable="!state.canShare && !enabled" :title="shareLabel"
+        :aria-label="shareLabel" :aria-pressed="state.sharing === 'on'" @click="api.toggleSharing()">
+        <q-icon :name="enabled ? 'stop_screen_share' : 'screen_share'" size="17px" />
+        <span class="sharing-led" :class="state.sharing" aria-hidden="true" />
+      </q-btn>
+    </div>
   </nav>
 </template>
 
@@ -30,6 +40,9 @@ const { t } = useI18n()
 const $q = useQuasar()
 const api = window.galarisDesktop
 const state = ref<TabsState>({ activeId: 0, dark: null, surface: 'rgb(255, 255, 255)', canGoBack: false, canGoForward: false, tabs: [] })
+const enabled = computed(() => state.value.sharing === 'on' || state.value.sharing === 'starting')
+const shareLabel = computed(() => t(state.value.sharing === 'on' ? 'stopSharing'
+  : state.value.sharing === 'starting' ? 'vncStarting' : state.value.canShare ? 'shareChat' : 'shareUnavailable'))
 const tabSurface = computed(() => state.value.dark === null ? ($q.dark.isActive ? 'var(--q-dark)' : 'white') : state.value.surface)
 watch(() => state.value.dark, value => $q.dark.set(value ?? 'auto'))
 let changed = false
@@ -61,6 +74,11 @@ async function navigate(event: KeyboardEvent): Promise<void> {
 .body--dark .desktop-tabs { background: var(--solaire-gray-dark); }
 .body--dark .desktop-tabs::before { border-color: rgba(255, 255, 255, 0.28); }
 .tab-controls { flex-shrink: 0; }
+.sharing-control { flex-shrink: 0; gap: 6px; padding: 0 6px; border-left: 1px solid var(--solaire-gray-accent); }
+.sharing-control .q-btn { min-width: 39px; min-height: 28px; }
+.sharing-led { margin-left: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--solaire-gray-accent); }
+.sharing-led.starting { background: var(--solaire-orange-accent); }
+.sharing-led.on { background: var(--solaire-green-accent); box-shadow: 0 0 6px var(--solaire-green-accent), inset 0 1px 2px var(--solaire-green-light); }
 .tab-controls .q-btn, .desktop-tabs > .q-btn { min-height: 26px; min-width: 24px; }
 .tab-list { flex: 0 1 auto; min-width: 0; height: 100%; overflow-x: auto; gap: 4px; scrollbar-width: none; }
 .tab-item { position: relative; flex: 0 0 auto; height: 30px; max-width: 260px; border-radius: 7px; background: rgba(0, 0, 0, 0.035); color: inherit; }

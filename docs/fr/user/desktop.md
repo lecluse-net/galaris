@@ -81,6 +81,11 @@ Supprimer le Service dans Galaris révoque le relais côté serveur.
 
 ## Autoriser des captures à la demande
 
+Desktop ouvre une connexion WebSocket sécurisée vers l’adresse habituelle de Galaris.
+Le poste ne reçoit aucune connexion entrante. Il n’y a aucun port VNC à ouvrir ou à
+rediriger. Si un proxy filtre les connexions, il doit autoriser le passage de HTTPS
+à WebSocket sur `/ws/desktop-vnc`. Si la liaison est interrompue, relancez le partage.
+
 Une fois connecté, cochez **Galaris → VNC · Autoriser les captures sans confirmation**.
 Sous Linux Wayland, choisissez l’écran ou la fenêtre dans le sélecteur du système.
 Sous Windows et Linux X11, le partage utilise l’écran principal. Tout ce qui apparaît
@@ -99,6 +104,37 @@ La coche dans **☰ → Galaris** indique que le partage est actif. Décochez l�
 pour l’arrêter. En cas d’échec, rouvrez ce menu pour connaître la raison et réessayer.
 L’arrêt de la source depuis le système, un changement de serveur ou un redémarrage
 du client désactivent aussi le partage.
+
+## Autoriser le contrôle sous Wayland
+
+Sous Linux Wayland, le contrôle se limite au **chat privé avec l’agent autorisé**.
+Il faut un agent interne avec un modèle compatible avec les images et les outils,
+une connexion `vnc` active sur ce poste et les droits des outils concernés.
+Le compte doit pouvoir enregistrer le relais dans les Services.
+
+1. Arrêtez tout partage en cours. Ouvrez votre conversation directe avec l’agent
+   dans Desktop, en mode standard.
+2. Cliquez sur l’icône de partage près du champ de saisie ou sur le témoin
+   tout à droite des onglets. Desktop enregistre le relais et vérifie les droits
+   de l’agent avant d’ouvrir la fenêtre du système. Autorisez un seul écran,
+   le clavier et la souris.
+3. Le témoin est gris à l’arrêt, orange pendant la demande et vert pendant le
+   partage. Envoyez ensuite votre consigne dans ce chat. L’agent peut demander
+   des captures et agir sur le poste selon ses droits.
+4. Cliquez de nouveau sur l’une des deux commandes pour arrêter le partage.
+   Changer de conversation ou d’onglet, verrouiller le poste ou suspendre
+   la session coupe également le contrôle. Si la connexion de l’agent est
+   désactivée, Desktop arrête le partage au prochain contrôle des droits,
+   même si le chat reste inactif.
+
+Le clavier agit sur l’application qui a le focus, même si elle change d’écran.
+Utilisez un bureau de test sans données sensibles. Fermer la session de l’agent
+laisse le partage local actif. Les travaux autonomes, les discussions de groupe,
+le mode Deep et les clients MCP externes ne peuvent pas piloter le poste.
+
+Si l’option échoue, vérifiez la disponibilité du portail RemoteDesktop et des
+[bibliothèques du pilote](../dev/desktop.md). Les captures seules restent
+accessibles par l’autre option du menu.
 
 ## Montrer une partie de son écran à un agent
 

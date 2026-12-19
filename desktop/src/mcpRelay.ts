@@ -1,3 +1,4 @@
+import { openDesktopSocket, type ControlScope, type Prepare } from './vnc/socket.ts'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -109,10 +110,10 @@ export class DesktopMcpRelay {
     await rename(temporary, this.file)
   }
 
-  private async serial(action: () => Promise<void>): Promise<void> {
+  private serial<T>(action: () => Promise<T>): Promise<T> {
     const task = this.operations.then(action)
-    this.operations = task.catch(() => {})
-    await task
+    this.operations = task.then(() => {}, () => {})
+    return task
   }
 
   private share(id: string): SavedShare | undefined {
@@ -149,39 +150,31 @@ export class DesktopMcpRelay {
     for (const id of this.running.keys()) void this.stopLink(id, this.share(id))
   }
 
-  // Only the credential survives a restart. No discovery, saved switch or
-  // renderer IPC can start a desktop control session.
+  // Only the credential survives a restart. Each grant opens a fresh outbound socket.
   async shareDesktop(grant: AbortController, getAccess: (origin: string) => Promise<string | null>,
-    handler: Pick<LocalMcpSessions, 'handle'> & { readonly ended: boolean }): Promise<LocalMcpState['error']> {
+    prepare: Prepare, bind?: (access: string, grant: AbortController) => ControlScope | null
+  ): Promise<LocalMcpState['error'] | 'shareDenied'> {
     const server = this.server
     const signal = grant.signal
     if (!server || this.desktop || signal.aborted) return 'mcpSignIn'
     this.desktop = grant
     signal.addEventListener('abort', () => { if (this.desktop === grant) this.desktop = undefined }, { once: true })
-    let error: LocalMcpState['error'] = 'mcpServerError'
-    await this.serial(async () => {
+    // Release the preferences queue before waiting for a user in the portal.
+    const registration = await this.serial(async (): Promise<LocalMcpState['error'] | { credential: Credential; access: string }> => {
       const access = await getAccess(server)
-      if (!access || signal.aborted || server !== this.server) { error = 'mcpSignIn'; return }
+      if (!access || signal.aborted || server !== this.server) return 'mcpSignIn'
       const credentials = this.preferences.vnc ??= {}
       const credential = credentials[server] ??= { relay: randomUUID(), token: randomBytes(32).toString('base64url') }
-      if (!uuidPattern.test(credential.relay) || !keyPattern.test(credential.token)) { error = 'mcpSaveError'; return }
-      try { await this.save() } catch { error = 'mcpSaveError'; return }
-      const { relay, token } = credential
-      const response = await post(server + route, token, AbortSignal.any([signal, AbortSignal.timeout(10000)]),
-        JSON.stringify({ relay, label: 'vnc' }), access)
-      await response.body?.cancel()
-      if (signal.aborted || server !== this.server) return
-      if (!response.ok) { error = registrationErrors[response.status] ?? 'mcpServerError'; return }
-      const url = server + route + '/' + relay
-      signal.addEventListener('abort', () => {
-        void post(url + '/poll?offline=true', token, AbortSignal.timeout(3000))
-          .then(reply => reply.body?.cancel()).catch(() => {})
-      }, { once: true })
-      error = ''
-      void this.run(undefined, credential, { abort: grant, status: 'mcpConnecting' }, url, handler)
-        .finally(() => grant.abort())
-    }).catch(() => { error = 'mcpServerError' })
-    return error
+      if (!uuidPattern.test(credential.relay) || !keyPattern.test(credential.token)) return 'mcpSaveError'
+      try { await this.save() } catch { return 'mcpSaveError' }
+      return { credential, access }
+    }).catch(() => 'mcpServerError' as const)
+    if (typeof registration === 'string') return registration
+    if (signal.aborted || server !== this.server) return 'shareDenied'
+    const { credential, access } = registration
+    const control = bind?.(access, grant)
+    if (control === null || signal.aborted) return 'shareDenied'
+    return openDesktopSocket(server, grant, { ...credential, access, control }, prepare)
   }
 
   private async stopLink(id: string, saved: SavedShare | undefined): Promise<void> {
@@ -302,13 +295,13 @@ export class DesktopMcpRelay {
     this.publish()
   }
 
-  private async run(id: string | undefined, saved: Credential, link: Link, url: string,
-    sessions: Pick<LocalMcpSessions, 'handle'> & { readonly ended?: boolean }): Promise<void> {
+  private async run(id: string, saved: Credential, link: Link, url: string,
+    sessions: LocalMcpSessions): Promise<void> {
     const signal = link.abort.signal
     const active = new Set<Promise<void>>()
     let failures = 0
     const update = (status: Link['status']) => {
-      if (id && !signal.aborted && link.status !== status) { link.status = status; this.publish() }
+      if (!signal.aborted && link.status !== status) { link.status = status; this.publish() }
     }
     while (!signal.aborted) {
       if (active.size >= 4) await Promise.race(active)
@@ -319,7 +312,6 @@ export class DesktopMcpRelay {
         if (response.status === 403 || response.status === 404) {
           await response.body?.cancel()
           if (signal.aborted) break
-          if (!id) break
           this.running.delete(id)
           this.revoked.add(id)
           link.abort.abort()
@@ -331,15 +323,12 @@ export class DesktopMcpRelay {
         failures = 0
         update('mcpOnline')
         if (delivery && uuidPattern.test(delivery.request) && uuidPattern.test(delivery.session) && !signal.aborted) {
-          const task = sessions.handle(delivery).then(async reply => {
-            await this.reply(url, saved.token, delivery.request, reply, signal)
-            if (sessions.ended) link.abort.abort()
-          })
-            .catch(() => { if (!id) link.abort.abort() }).finally(() => active.delete(task))
+          const task = sessions.handle(delivery)
+            .then(reply => this.reply(url, saved.token, delivery.request, reply, signal))
+            .catch(() => {}).finally(() => active.delete(task))
           active.add(task)
         }
       } catch {
-        if (!id) break
         failures++
         update('mcpOffline')
         await delay(Math.min(15_000, 1000 * 2 ** Math.min(4, failures)), signal)

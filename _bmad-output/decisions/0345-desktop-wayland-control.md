@@ -3,8 +3,8 @@
 Accepted for the Linux prototype on 2026-12-19. Extends [0323](0323-desktop-mcp-relay.md)
 and [0324](0324-chat-desktop-screenshot.md).
 
-Screen observation keeps the existing capture-only grant. Control requires a
-separate native menu action and a new RemoteDesktop session. The helper requests
+Screen observation keeps the existing capture-only grant. Control requires
+an explicit local action and a new RemoteDesktop session. The helper requests
 one monitor through ScreenCast in that same session. The pointer uses the
 monitor's logical coordinates, with no global offset. Keyboard focus remains
 under compositor control. A changed stream format invalidates this mapping
@@ -15,8 +15,13 @@ The executable uses the system LibVNCClient and LibVNCServer libraries over an
 unnamed Unix socket pair. Only input events cross this pair. PipeWire feeds the
 server framebuffer and the helper encodes a JPEG directly from that memory on
 request. There is no network listener. The main process owns the command pipes
-and reuses the authenticated outbound Desktop relay, its agent ownership check
-and the existing single-use screenshot contract.
+and opens a single outbound WebSocket on the existing Galaris origin at
+`/ws/desktop-vnc`. The client needs no inbound rule, additional server port
+or public RFB endpoint. The socket carries the account and device credentials
+in the first message, followed by authorization, liveness checks, tool requests,
+input acknowledgements and bounded JPEGs, including automatic Chat captures.
+The ordinary Desktop MCP relay and manual Chat consent retain their own HTTP
+contracts. A broken socket ends the grant without fallback or automatic retry.
 
 Only a direct native text conversation with the authorized internal agent can
 control the desktop. The private Chat button accepts trusted user clicks in
@@ -26,9 +31,10 @@ Changing rooms or tabs ends the grant. Work, Deep, group chat and public MCP
 bearers cannot dispatch keyboard or mouse events.
 
 The device authenticates its registered relay on initialization of a fresh
-Chat screen session. The server binds the tab, owner, room, agent, account and
+Chat screen session before starting the portal. The server binds the tab, owner, room, agent, account and
 effective policy. It stores a digest in the nullable `control_binding` column.
-Ordinary and pre-upgrade sessions have no grant. Desktop checks the private
+An idle session renews only while this binding still matches. Ordinary and
+pre-upgrade sessions have no grant. Desktop checks the private
 principal even on the first open. Each action goes through the external MCP
 dispatch ledger after fresh discovery and authorization. A bounded image
 accompanies the next physical Rig call without entering checkpoints or

@@ -28,6 +28,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub(crate) mod consent;
+mod observation;
+pub(crate) use observation::Observation;
 
 const HEADER: &str = "x-galaris-chat-desktop";
 const LIMIT: usize = 1_500_000;
@@ -103,6 +105,9 @@ async fn check_grant(tx: &mut Tx<'_>, actor: &Actor) -> Result<(), ApiError> {
 struct Poll {
     initialize: Option<String>,
     active: Option<String>,
+    room: Option<Uuid>,
+    agent: Option<i32>,
+    relay: Option<Uuid>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -114,6 +119,82 @@ struct Request {
     reason: String,
     #[serde(skip)]
     room_id: Uuid,
+    #[serde(skip)]
+    session_id: Uuid,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Control {
+    room: Uuid,
+    agent: i32,
+    key: String,
+}
+
+impl Control {
+    fn tab(&self, actor: &Actor) -> Result<Uuid, ApiError> {
+        source(actor.user.id, actor.session_family.as_deref().ok_or_else(denied)?, &self.key)
+            .ok_or_else(denied)
+    }
+
+    pub(crate) async fn bind(
+        &self, state: &AppState, actor: &Actor, headers: &HeaderMap, relay: Uuid,
+    ) -> Result<String, ApiError> {
+        authorize(state, actor, headers).await?;
+        let id = self.tab(actor)?;
+        let mut tx = state.pool.begin().await?;
+        check_grant(&mut tx, actor).await?;
+        if native_history::direct_room_agent(&mut tx, self.room, actor.user.id).await? != Some(self.agent) {
+            return Err(denied());
+        }
+        let key = state.encryption.as_deref().ok_or_else(denied)?;
+        let grant = crate::app::services::external_mcp::desktop::resolve(
+            &mut tx, key, self.agent, actor.user.id, self.room, id, Some((relay, headers)),
+        ).await?.ok_or_else(denied)?;
+        let owner = grant.binding().0;
+        // Never elevate an existing screenshot session or reuse a previous tab.
+        let inserted = sqlx::query("INSERT INTO chat_desktop_screen_sessions
+            (id,user_id,web_family,expires_at,control_binding)
+            VALUES($1,$2,$3,clock_timestamp()+interval '18 seconds',$4) ON CONFLICT DO NOTHING")
+            .bind(id).bind(actor.user.id).bind(&actor.session_family)
+            .bind(hex::encode(Sha256::digest(owner))).execute(&mut *tx).await?;
+        if inserted.rows_affected() != 1 { return Err(denied()); }
+        tx.commit().await?;
+        Ok(hex::encode(owner))
+    }
+
+    pub(crate) async fn renew(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
+        let id = self.tab(actor)?;
+        let mut tx = state.pool.begin().await?;
+        check_grant(&mut tx, actor).await?;
+        let key = state.encryption.as_deref().ok_or_else(denied)?;
+        let renewed = sqlx::query(
+            "UPDATE chat_desktop_screen_sessions
+             SET expires_at=clock_timestamp()+interval '18 seconds'
+             WHERE id=$1 AND user_id=$2 AND web_family=$3
+               AND control_binding IS NOT NULL AND expires_at>clock_timestamp()",
+        )
+        .bind(id)
+        .bind(actor.user.id)
+        .bind(&actor.session_family)
+        .execute(&mut *tx)
+        .await?;
+        if renewed.rows_affected() != 1
+            || consent::bound_control(&mut tx, key, id, actor.user.id, self.room, self.agent)
+                .await.map_err(|_| ApiError::internal())?.is_none()
+        {
+            return Err(denied());
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn release(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
+        sqlx::query("DELETE FROM chat_desktop_screen_sessions
+            WHERE id=$1 AND user_id=$2 AND web_family=$3 AND control_binding IS NOT NULL")
+            .bind(self.tab(actor)?).bind(actor.user.id).bind(&actor.session_family)
+            .execute(&state.pool).await?;
+        Ok(())
+    }
 }
 
 async fn poll(
@@ -121,7 +202,7 @@ async fn poll(
     actor: Actor,
     headers: HeaderMap,
     Query(query): Query<Poll>,
-) -> Result<Json<Option<Request>>, ApiError> {
+) -> Result<(HeaderMap, Json<Option<Request>>), ApiError> {
     authorize(&state, &actor, &headers).await?;
     let id = identity(&actor, &headers).ok_or_else(denied)?;
     let initialize = query_flag(query.initialize.as_deref())?.unwrap_or(false);
@@ -138,14 +219,20 @@ async fn poll(
         })?;
     let mut tx = state.pool.begin().await?;
     check_grant(&mut tx, &actor).await?;
-    sqlx::query("INSERT INTO chat_desktop_screen_sessions(id,user_id,web_family,expires_at)
-        VALUES($1,$2,$3,clock_timestamp()+interval '18 seconds')
+    if query.room.is_some() || query.agent.is_some() || query.relay.is_some() {
+        return Err(denied());
+    }
+    let reply = HeaderMap::new();
+    let inserted = sqlx::query("INSERT INTO chat_desktop_screen_sessions(id,user_id,web_family,expires_at,control_binding)
+        VALUES($1,$2,$3,clock_timestamp()+interval '18 seconds',NULL)
         ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at
-        WHERE chat_desktop_screen_sessions.user_id=$2 AND chat_desktop_screen_sessions.web_family=$3")
+        WHERE chat_desktop_screen_sessions.user_id=$2 AND chat_desktop_screen_sessions.web_family=$3
+          AND excluded.control_binding IS NULL AND chat_desktop_screen_sessions.control_binding IS NULL")
         .bind(id).bind(actor.user.id).bind(&actor.session_family).execute(&mut *tx).await?;
+    if inserted.rows_affected() != 1 { return Err(denied()); }
     tx.commit().await?;
     if initialize {
-        return Ok(Json(None));
+        return Ok((reply, Json(None)));
     }
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
@@ -156,8 +243,8 @@ async fn poll(
             if !alive {
                 return Err(ApiError::new(StatusCode::GONE, "Gone"));
             }
-        } else if let Some(request) = claim(&state.pool, &actor, id).await? {
-            return Ok(Json(Some(request)));
+        } else if let Some(request) = claim(&state.pool, &actor, &[id]).await? {
+            return Ok((reply, Json(Some(request))));
         }
         // Never hold a connection during the Desktop long poll.
         let delay = if active.is_some() { 500 } else { 250 };
@@ -166,20 +253,20 @@ async fn poll(
             _=sleep(Duration::from_millis(delay))=>{}
         }
     }
-    Ok(Json(None))
+    Ok((reply, Json(None)))
 }
 
-async fn claim(pool: &PgPool, actor: &Actor, tab: Uuid) -> Result<Option<Request>, ApiError> {
+async fn claim(pool: &PgPool, actor: &Actor, tabs: &[Uuid]) -> Result<Option<Request>, ApiError> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query_as::<_, Request>(
         "UPDATE chat_desktop_screen_requests
         SET claimed_at=clock_timestamp() WHERE id=(
-          SELECT id FROM chat_desktop_screen_requests WHERE session_id=$1
+          SELECT id FROM chat_desktop_screen_requests WHERE session_id=ANY($1)
            AND claimed_at IS NULL AND outcome IS NULL AND expires_at>clock_timestamp()
           ORDER BY expires_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-        RETURNING id,expires_at,agent_label AS agent,reason,room_id",
+        RETURNING id,expires_at,agent_label AS agent,reason,room_id,session_id",
     )
-    .bind(tab)
+    .bind(tabs)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(request) = &row {
@@ -234,6 +321,12 @@ async fn complete(
     let data = to_bytes(body, LIMIT)
         .await
         .map_err(|_| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Request Entity Too Large"))?;
+    submit(&state, &actor, &headers, tab, request, data).await
+}
+
+async fn submit(
+    state: &AppState, actor: &Actor, headers: &HeaderMap, tab: Uuid, request: Uuid, data: axum::body::Bytes,
+) -> Result<StatusCode, ApiError> {
     let ciphertext = if data.is_empty() {
         None
     } else {
@@ -257,8 +350,8 @@ async fn complete(
         )
     };
     let mut tx = state.pool.begin().await?;
-    check_grant(&mut tx, &actor).await?;
-    live_source(&mut tx, &actor, Some(tab))
+    check_grant(&mut tx, actor).await?;
+    live_source(&mut tx, actor, Some(tab))
         .await?
         .ok_or_else(missing)?;
     let (room,outcome):(Uuid,Option<String>)=sqlx::query_as(

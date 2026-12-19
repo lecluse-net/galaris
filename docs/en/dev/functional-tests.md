@@ -3793,12 +3793,31 @@ The VNC scenario decodes two JPEGs and compares their dimensions with the metada
 capture without a new frame, observation mode and repeated close requests.
 A synthetic driver receives accented text, keyboard shortcuts and pointer events.
 Tests check single use of each frame for input, interruption by the owner,
-local revocation and failures to release keys or buttons.
+local revocation, input timeout and failures to release keys or buttons.
+On Linux, `desktop/tests/wayland.test.ts` connects Desktop MCP calls to the native
+RFB client and server. A synthetic monitor changes after a scaled click and
+accented text input. After the RFB handshake, the monitor checks that the helper
+has no IPv4 or IPv6 sockets. A rejected scroll must stop sharing. The Electron journey
+checks that an unauthorized agent is refused before the helper starts. It grants
+control from a synthetic Chat button, decodes pixels before and after typing,
+stops sharing from the indicator and checks revocation while idle, on a room
+change and on tab closure. The adjacent tab keeps its draft.
+Both tests substitute the portal and PipeWire stream. The
+`postgres_chat_text_post_reserves_one_inference` journey checks that control is
+unavailable without a grant, in another room or after disabling the connection.
 The Rust test `desktop_frames_require_a_complete_bounded_jpeg` covers invalid images
 and mismatched sessions or dimensions. `make tests-rust ARGS=postgres_services_desktop_vnc`
 exercises the agent MCP endpoint and PostgreSQL relay with a simulated desktop.
-It checks the target in the returned JPEG, revocation and the absence of pixels in
-the receipt and replay. The test stops at the MCP client before model inference.
+The desktop opens a WebSocket on the server’s HTTP port. The test checks rejection
+of a wrong device token and offline presence after disconnect.
+The scenario denies clicks to the public MCP bearer and passes the JPEG
+to Rig with the test private grant. A local mock
+provider checks the exact image, frame metadata and tool in the request, then
+calls `vnc_mouse` with fixed coordinates. The client checks that the Rig
+checkpoint excludes the JPEG.
+The test checks that replaying a click moves the target only once, inspects the
+next screenshot and checks revocation and the absence of pixels in the receipt
+and replay. It does not assess a model's ability to locate the target.
 The desktop MCP journey discovers a synthetic Codex configuration, verifies explicit
 sharing, calls a real `stdio` MCP, and pauses the relay when the configuration changes.
 `app/services/tests/test_desktop_relay.py` covers RBAC registration, credential isolation,

@@ -17,6 +17,30 @@ covers: ["CAP-1"]
 
 ## Reprise du 19 décembre 2026
 
+### Résultats après redémarrage
+
+Docker est accessible en développement. Desktop ne dépend d’aucun Docker local.
+Les contrôles de santé, les tests Desktop (dont 20 scénarios Electron), les tests
+PostgreSQL ciblés VNC et Chat, DbAdmin, le contrôle des types et la préparation
+documentaire ont réussi. Le paquet Debian local a passé son test de démarrage.
+
+La fermeture de l’onglet partagé par Ctrl+W coupe le relais et conserve le
+brouillon voisin. La liste des onglets ignore les vues déjà détruites.
+Le test Rig vérifie le JPEG exact parmi les blocs du message utilisateur,
+le clic sans double envoi, la nouvelle image et le refus après révocation.
+Le moniteur et le fournisseur sont simulés. Il reste à qualifier le portail
+Wayland et la localisation par un vrai modèle avec le backend et Desktop réunis.
+
+### Transport réseau du poste en entreprise
+
+Le poste ouvre un WebSocket sortant sur `/ws/desktop-vnc`, à l’adresse et sur
+le port web habituels de Galaris. Aucune écoute réseau côté Desktop. Le socket
+transporte les commandes, les images et les autorisations. Le protocole RFB
+reste dans le pilote, sur une paire de sockets Unix anonyme. La perte du canal
+coupe le partage. Le poste doit le réautoriser pour reprendre.
+
+### État du prototype avant redémarrage
+
 Le prototype Wayland est autorisé et raccordé dans les sources. Le menu
 de contrôle distinct utilise RemoteDesktop, PipeWire et une paire RFB
 locale sans écoute réseau. Voir la [décision 0345](../../../decisions/0345-desktop-wayland-control.md).
@@ -44,6 +68,12 @@ portail réel et l’inférence multimodale restent à vérifier.
   l’agent. Le moteur interne ajoute les outils autorisés au tour multimodal
   suivant. Les travaux, le mode Deep et les jetons MCP publics sont exclus du
   contrôle. Le partage historique d’observation reste distinct.
+- **Arrêt et reprise.** La simulation conjointe du canal Chat, du relais et du
+  partage Desktop confirme le refus avant l’ouverture du pilote, l’annulation
+  pendant l’attente du portail, la reprise et la coupure sur refus du serveur
+  sans nouveau message. Le serveur vérifie la connexion à chaque renouvellement.
+  La fermeture de l’onglet actif a aussi été vérifiée sous V8 avec des vues
+  simulées. Les contrôles PostgreSQL et Electron restent à exécuter.
 - **Vérifications à relancer.** Avec Docker accessible, lancer `make tests-desktop`
   et `make tests-rust ARGS=postgres_services_desktop_vnc`, puis
   `make tests-rust ARGS=postgres_chat_text_post_reserves_one_inference`,
@@ -52,7 +82,8 @@ portail réel et l’inférence multimodale restent à vérifier.
   en écriture. Le nouveau test Linux utilise les deux bibliothèques RFB
   avec un écran synthétique. Le parcours Electron part du Chat, vérifie les
   pixels du JPEG après la saisie, coupe le partage depuis le témoin et teste
-  la révocation lors d’un changement de conversation.
+  la révocation au retrait des droits, au changement de conversation et à
+  la fermeture de l’onglet partagé.
   Reconstruire ensuite le paquet et exécuter
   le [parcours de contrôle](../../../../docs/fr/dev/desktop.md) sur un bureau de test.
 

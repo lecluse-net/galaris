@@ -395,10 +395,19 @@
       },
       {
         "files": [
+          "back/app/chat/desktop_screen.rs",
+          "back/app/chat/desktop_screen/consent.rs",
           "back/app/chat/realtime.rs"
         ],
         "source": "app.chat",
         "target": "app.services"
+      },
+      {
+        "files": [
+          "back/app/chat/message_router.rs"
+        ],
+        "source": "app.chat",
+        "target": "app.topic"
       },
       {
         "files": [
@@ -1051,6 +1060,7 @@
           "back/app/document/data_lifecycle/upload.rs",
           "back/app/document/deletion.rs",
           "back/app/document/file_search.rs",
+          "back/app/document/import.rs",
           "back/app/document/import/archive.rs",
           "back/app/document/text_attachments_test.rs"
         ],
@@ -1159,6 +1169,7 @@
           "back/app/document/data_lifecycle/applications.rs",
           "back/app/document/data_lifecycle/native_edit.rs",
           "back/app/document/deletion.rs",
+          "back/app/document/import.rs",
           "back/app/document/library_keywords.rs",
           "back/app/document/ownership.rs",
           "back/app/document/thumbnail.rs"
@@ -1198,6 +1209,7 @@
           "back/app/document/attachment_metadata/changes.rs",
           "back/app/document/data_lifecycle.rs",
           "back/app/document/data_lifecycle/upload.rs",
+          "back/app/document/import.rs",
           "back/app/document/import/archive.rs",
           "back/app/document/resource_cleanup.rs",
           "back/app/document/source.rs",
@@ -2337,6 +2349,7 @@
           "back/app/llm/chat_proxy.rs",
           "back/app/llm/store.rs",
           "back/app/llm/worker.rs",
+          "back/app/llm/worker/tools/desktop.rs",
           "back/app/llm/worker/tools/mail.rs"
         ],
         "source": "app.llm",
@@ -2681,7 +2694,8 @@
       },
       {
         "files": [
-          "back/app/mcp/native.rs"
+          "back/app/mcp/native.rs",
+          "back/app/mcp/native/desktop.rs"
         ],
         "source": "app.mcp",
         "target": "app.chat"
@@ -2827,6 +2841,7 @@
           "back/app/mcp/native/approval.rs",
           "back/app/mcp/native/audio_message.rs",
           "back/app/mcp/native/conversation_approval.rs",
+          "back/app/mcp/native/desktop.rs",
           "back/app/mcp/principal.rs",
           "back/app/mcp/tokens.rs",
           "back/app/mcp/tools.rs",
@@ -3876,6 +3891,13 @@
       },
       {
         "files": [
+          "back/app/services/desktop_mcp/socket.rs"
+        ],
+        "source": "app.services",
+        "target": "app.chat"
+      },
+      {
+        "files": [
           "back/app/services/administration.rs",
           "back/app/services/assistant_installation.rs",
           "back/app/services/authorization_read.rs",
@@ -4198,6 +4220,7 @@
       {
         "files": [
           "back/app/services/authorization_views.rs",
+          "back/app/services/desktop_mcp/socket.rs",
           "back/app/services/external_mcp/approval.rs",
           "back/app/services/team_directory/approval/answer.rs",
           "back/app/services/team_directory/approval/inactive.rs"
@@ -5423,6 +5446,10 @@
         ],
         [
           "app.chat",
+          "app.services"
+        ],
+        [
+          "app.chat",
           "app.voice"
         ],
         [
@@ -5782,7 +5809,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 386,
+      "domain_edges": 388,
       "fan_in": [
         {
           "count": 39,
@@ -6142,6 +6169,19 @@
           ]
         },
         {
+          "count": 7,
+          "module": "app.topic",
+          "modules": [
+            "app.chat",
+            "app.dream",
+            "app.lab",
+            "app.mcp",
+            "app.services",
+            "app.voice",
+            "app.work"
+          ]
+        },
+        {
           "count": 6,
           "module": "app.console",
           "modules": [
@@ -6186,18 +6226,6 @@
             "app.llm",
             "app.mcp",
             "app.services",
-            "app.work"
-          ]
-        },
-        {
-          "count": 6,
-          "module": "app.topic",
-          "modules": [
-            "app.dream",
-            "app.lab",
-            "app.mcp",
-            "app.services",
-            "app.voice",
             "app.work"
           ]
         },
@@ -6257,21 +6285,22 @@
         },
         {
           "count": 4,
+          "module": "app.chat",
+          "modules": [
+            "app.llm",
+            "app.mcp",
+            "app.services",
+            "app.voice"
+          ]
+        },
+        {
+          "count": 4,
           "module": "app.share",
           "modules": [
             "app.agent",
             "app.dataset",
             "app.document",
             "app.process"
-          ]
-        },
-        {
-          "count": 3,
-          "module": "app.chat",
-          "modules": [
-            "app.llm",
-            "app.mcp",
-            "app.voice"
           ]
         },
         {
@@ -6656,6 +6685,39 @@
           ]
         },
         {
+          "count": 27,
+          "module": "app.services",
+          "modules": [
+            "app.agent",
+            "app.browser",
+            "app.calendar",
+            "app.chat",
+            "app.connection",
+            "app.console",
+            "app.conversation",
+            "app.dispatch",
+            "app.document",
+            "app.goal",
+            "app.harness",
+            "app.harnesses",
+            "app.image",
+            "app.incident",
+            "app.lab",
+            "app.llm",
+            "app.mcp",
+            "app.memory",
+            "app.messenger",
+            "app.multimedia",
+            "app.plugin",
+            "app.process",
+            "app.skill",
+            "app.topic",
+            "app.voice",
+            "app.work",
+            "bridge.mail"
+          ]
+        },
+        {
           "count": 26,
           "module": "app.mcp",
           "modules": [
@@ -6680,38 +6742,6 @@
             "app.multimedia",
             "app.process",
             "app.services",
-            "app.skill",
-            "app.topic",
-            "app.voice",
-            "app.work",
-            "bridge.mail"
-          ]
-        },
-        {
-          "count": 26,
-          "module": "app.services",
-          "modules": [
-            "app.agent",
-            "app.browser",
-            "app.calendar",
-            "app.connection",
-            "app.console",
-            "app.conversation",
-            "app.dispatch",
-            "app.document",
-            "app.goal",
-            "app.harness",
-            "app.harnesses",
-            "app.image",
-            "app.incident",
-            "app.lab",
-            "app.llm",
-            "app.mcp",
-            "app.memory",
-            "app.messenger",
-            "app.multimedia",
-            "app.plugin",
-            "app.process",
             "app.skill",
             "app.topic",
             "app.voice",
@@ -6793,6 +6823,28 @@
           ]
         },
         {
+          "count": 16,
+          "module": "app.chat",
+          "modules": [
+            "app.agent",
+            "app.code",
+            "app.conversation",
+            "app.dispatch",
+            "app.document",
+            "app.file_share",
+            "app.goal",
+            "app.harness",
+            "app.messenger",
+            "app.process",
+            "app.services",
+            "app.topic",
+            "app.voice",
+            "app.work",
+            "bridge.mail",
+            "bridge.openai"
+          ]
+        },
+        {
           "count": 15,
           "module": "app.agent",
           "modules": [
@@ -6810,27 +6862,6 @@
             "app.services",
             "app.share",
             "app.skill",
-            "bridge.openai"
-          ]
-        },
-        {
-          "count": 15,
-          "module": "app.chat",
-          "modules": [
-            "app.agent",
-            "app.code",
-            "app.conversation",
-            "app.dispatch",
-            "app.document",
-            "app.file_share",
-            "app.goal",
-            "app.harness",
-            "app.messenger",
-            "app.process",
-            "app.services",
-            "app.voice",
-            "app.work",
-            "bridge.mail",
             "bridge.openai"
           ]
         },
@@ -9101,42 +9132,42 @@
       {
         "constant": "CHAT_DOCUMENT_CONVERSATIONS",
         "file": "back/app/chat/models.rs",
-        "line": 67,
+        "line": 68,
         "module": "app.chat",
         "table": "chat_document_conversations"
       },
       {
         "constant": "CHAT_DRAFT_FILES",
         "file": "back/app/chat/models.rs",
-        "line": 97,
+        "line": 98,
         "module": "app.chat",
         "table": "chat_draft_files"
       },
       {
         "constant": "CHAT_DRAFTS",
         "file": "back/app/chat/models.rs",
-        "line": 119,
+        "line": 120,
         "module": "app.chat",
         "table": "chat_drafts"
       },
       {
         "constant": "CHAT_EMOJI_USAGES",
         "file": "back/app/chat/models.rs",
-        "line": 145,
+        "line": 146,
         "module": "app.chat",
         "table": "chat_emoji_usages"
       },
       {
         "constant": "CHAT_PUSH_DELIVERIES",
         "file": "back/app/chat/models.rs",
-        "line": 163,
+        "line": 164,
         "module": "app.chat",
         "table": "chat_push_deliveries"
       },
       {
         "constant": "CHAT_PUSH_SUBSCRIPTIONS",
         "file": "back/app/chat/models.rs",
-        "line": 203,
+        "line": 204,
         "module": "app.chat",
         "table": "chat_push_subscriptions"
       },
@@ -14046,7 +14077,7 @@
         "declared_path": "/api/chat/desktop-screen/poll",
         "file": "back/app/chat/desktop_screen.rs",
         "handler": "poll",
-        "line": 39,
+        "line": 41,
         "method": "POST",
         "module": "app.chat"
       },
@@ -14054,7 +14085,7 @@
         "declared_path": "/api/chat/desktop-screen",
         "file": "back/app/chat/desktop_screen.rs",
         "handler": "disconnect",
-        "line": 40,
+        "line": 42,
         "method": "DELETE",
         "module": "app.chat"
       },
@@ -14062,7 +14093,7 @@
         "declared_path": "/api/chat/desktop-screen/{identifier}/complete",
         "file": "back/app/chat/desktop_screen.rs",
         "handler": "complete",
-        "line": 41,
+        "line": 43,
         "method": "POST",
         "module": "app.chat"
       },
@@ -14238,7 +14269,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/messages",
         "file": "back/app/chat/message_router.rs",
         "handler": "create",
-        "line": 45,
+        "line": 46,
         "method": "POST",
         "module": "app.chat"
       },
@@ -15998,7 +16029,7 @@
         "declared_path": "/api/file-share/browser/entry",
         "file": "back/app/file_share/console_browser.rs",
         "handler": "rename",
-        "line": 144,
+        "line": 155,
         "method": "PATCH",
         "module": "app.file_share"
       },
@@ -16006,7 +16037,7 @@
         "declared_path": "/api/file-share/browser/entry",
         "file": "back/app/file_share/console_browser.rs",
         "handler": "remove",
-        "line": 144,
+        "line": 155,
         "method": "DELETE",
         "module": "app.file_share"
       },
@@ -16014,7 +16045,7 @@
         "declared_path": "/api/file-share/browser/entries",
         "file": "back/app/file_share/console_browser.rs",
         "handler": "entries",
-        "line": 152,
+        "line": 163,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -16022,7 +16053,7 @@
         "declared_path": "/api/file-share/browser/info",
         "file": "back/app/file_share/console_browser.rs",
         "handler": "info",
-        "line": 153,
+        "line": 164,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -16030,7 +16061,7 @@
         "declared_path": "/api/file-share/browser/search",
         "file": "back/app/file_share/console_browser.rs",
         "handler": "search",
-        "line": 154,
+        "line": 165,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -16038,7 +16069,7 @@
         "declared_path": "/api/file-share/browser/content",
         "file": "back/app/file_share/console_browser.rs",
         "handler": "download",
-        "line": 155,
+        "line": 166,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -18667,10 +18698,18 @@
         "module": "app.services"
       },
       {
+        "declared_path": "/ws/desktop-vnc",
+        "file": "back/app/services/desktop_mcp/mod.rs",
+        "handler": "socket::upgrade",
+        "line": 31,
+        "method": "GET",
+        "module": "app.services"
+      },
+      {
         "declared_path": "/api/services/desktop-mcp",
         "file": "back/app/services/desktop_mcp/mod.rs",
         "handler": "register::register",
-        "line": 30,
+        "line": 32,
         "method": "POST",
         "module": "app.services"
       },
@@ -18678,7 +18717,7 @@
         "declared_path": "/api/services/desktop-mcp/{id}/poll",
         "file": "back/app/services/desktop_mcp/mod.rs",
         "handler": "poll",
-        "line": 31,
+        "line": 33,
         "method": "POST",
         "module": "app.services"
       },
@@ -18686,7 +18725,7 @@
         "declared_path": "/api/services/desktop-mcp/{id}/complete",
         "file": "back/app/services/desktop_mcp/mod.rs",
         "handler": "complete",
-        "line": 32,
+        "line": 34,
         "method": "POST",
         "module": "app.services"
       },
@@ -18694,7 +18733,7 @@
         "declared_path": "/api/services/desktop-mcp/{id}/mcp",
         "file": "back/app/services/desktop_mcp/mod.rs",
         "handler": "mcp",
-        "line": 33,
+        "line": 35,
         "method": "POST",
         "module": "app.services"
       },
@@ -18702,7 +18741,7 @@
         "declared_path": "/api/services/desktop-mcp/{id}/mcp",
         "file": "back/app/services/desktop_mcp/mod.rs",
         "handler": "mcp",
-        "line": 33,
+        "line": 35,
         "method": "DELETE",
         "module": "app.services"
       },
@@ -22079,7 +22118,6 @@
           "front/app/project/components/TaskDialog.vue",
           "front/app/project/components/TaskLinks.vue",
           "front/app/project/components/TaskProperties.vue",
-          "front/app/project/components/TaskTopics.vue",
           "front/app/project/components/TaskTracking.vue",
           "front/app/project/components/TaskWork.vue",
           "front/app/project/components/TimeDialog.vue",
@@ -22256,6 +22294,7 @@
           "front/app/topic/components/TopicDetail.vue",
           "front/app/topic/components/TopicFormDialog.vue",
           "front/app/topic/components/TopicParticipants.vue",
+          "front/app/topic/components/TopicPickerDialog.vue",
           "front/app/topic/composables/useTopicRefs.ts",
           "front/app/topic/index.ts",
           "front/app/topic/pages/index.vue",
@@ -22343,6 +22382,7 @@
           "front/app/work/components/ActiveWorkNode.vue",
           "front/app/work/components/WorkDetail.vue",
           "front/app/work/components/WorkFormDialog.vue",
+          "front/app/work/components/WorkRows.vue",
           "front/app/work/services/workService.ts",
           "front/app/work/stores/workStore.ts",
           "front/app/work/types.ts"

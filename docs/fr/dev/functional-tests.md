@@ -4067,12 +4067,32 @@ Le scénario VNC décode deux JPEG et compare leurs dimensions aux métadonnées
 la capture sans nouvelle trame, le mode observation et la fermeture répétée.
 Un pilote synthétique reçoit les frappes accentuées, les raccourcis et les événements
 de souris. Les tests vérifient l’usage unique d’une capture pour agir, l’interruption
-par le propriétaire, la révocation locale et les erreurs de relâchement.
+par le propriétaire, la révocation locale, le délai de saisie et les erreurs de relâchement.
+Sous Linux, `desktop/tests/wayland.test.ts` relie les appels MCP Desktop au
+client et au serveur RFB natifs. Un écran synthétique change après un clic
+à l’échelle et une saisie accentuée. Un refus du défilement doit couper le partage.
+Le moniteur de test vérifie après la négociation RFB que le pilote ne détient aucun socket IPv4 ou IPv6.
+Le parcours Electron vérifie le refus d’un agent avant l’ouverture du pilote,
+active le contrôle depuis un bouton de Chat synthétique, décode les pixels
+avant et après la saisie et coupe le partage depuis le témoin. Il vérifie aussi
+l’arrêt au retrait des droits, au changement de salon et à la fermeture de
+l’onglet sans perdre le brouillon de l’onglet voisin. Les deux tests remplacent le
+portail et le flux PipeWire. Le parcours `postgres_chat_text_post_reserves_one_inference`
+vérifie l’absence de contrôle sans autorisation, pour un autre salon et après
+désactivation de la connexion.
 Le test Rust `desktop_frames_require_a_complete_bounded_jpeg` couvre les images invalides
 et les incohérences de session ou de dimensions. `make tests-rust ARGS=postgres_services_desktop_vnc`
 exerce le point d’entrée MCP de l’agent et le relais PostgreSQL avec un poste simulé.
-Il vérifie la cible dans le JPEG reçu, la révocation et l’absence de pixels dans le reçu
-et lors du rejeu. Ce test s’arrête au client MCP, avant l’appel au modèle.
+Le poste ouvre le WebSocket sur le port HTTP du serveur. Le test vérifie le refus
+d’un jeton de poste incorrect et la mise hors ligne à la déconnexion.
+Le scénario refuse le clic au jeton MCP public et transmet le JPEG à Rig
+avec l’autorisation privée de test. Un fournisseur
+local simulé vérifie l’image exacte, les métadonnées et la présence de l’outil
+dans la requête. Il demande ensuite un clic par `vnc_mouse` à des coordonnées fixes.
+Le client vérifie que le point de reprise Rig ne contient pas le JPEG.
+Le test vérifie qu’un clic rejoué ne déplace la cible qu’une fois, contrôle le résultat
+sur la capture suivante et vérifie la révocation ainsi que l’absence de pixels dans
+le reçu et lors du rejeu. Il ne mesure pas la capacité d’un modèle à localiser la cible.
 Le parcours MCP desktop découvre une configuration Codex synthétique, vérifie le
 partage explicite, appelle un vrai MCP `stdio` et suspend le relais après un changement
 de configuration. `app/services/tests/test_desktop_relay.py` couvre l’inscription RBAC,

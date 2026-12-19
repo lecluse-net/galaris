@@ -15,7 +15,13 @@ module.exports = {
   publish: [{ provider: 'github', owner: 'lecluse-net', repo: 'galaris', vPrefixedTagName: false, releaseType: 'release' }],
   win: { target: ['nsis'], icon: '../front/public/pwa/icon-512.png' },
   nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false },
+  deb: { recommends: ['libvncserver1', 'libvncclient1', 'libpipewire-0.3-0', 'xdg-desktop-portal'] },
   linux: {
+    extraResources: [
+      { from: 'dist-native/galaris-wayland', to: 'galaris-wayland' },
+      { from: 'dist-native/COPYING', to: 'wayland-source/COPYING' },
+      { from: 'native', to: 'wayland-source' }
+    ],
     target: ['AppImage', 'deb'],
     category: 'Office',
     maintainer: 'Galaris contributors (https://github.com/lecluse-net/galaris/issues)',

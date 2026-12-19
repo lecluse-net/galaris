@@ -12,6 +12,7 @@
   "repository": { "type": "git", "url": "https://github.com/lecluse-net/galaris.git" },
   "main": "dist-main/main.cjs",
   "scripts": {
+    "postbuild": "node scripts/native.mjs",
     "build": "npm run typecheck && vite build && esbuild src/main.ts --bundle --platform=node --format=cjs --external:electron --external:electron-updater --outfile=dist-main/main.cjs && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist-main/preload.cjs && node scripts/notices.mjs",
     "typecheck": "vue-tsc --noEmit",
     "test": "node --test tests/*.test.ts",
@@ -33,6 +34,7 @@
     "@quasar/extras": "2.1.0",
     "@quasar/vite-plugin": "2.0.2",
     "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-vue": "6.0.10",
     "quasar": "2.35.4",
     "vue": "3.5.45",
@@ -43,6 +45,7 @@
     "sass": "1.106.1",
     "typescript": "6.0.3",
     "vite": "8.3.8",
-    "vue-tsc": "3.3.11"
+    "vue-tsc": "3.3.11",
+    "ws": "^8.21.3"
   }
 }

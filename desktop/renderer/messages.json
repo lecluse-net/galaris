@@ -1,6 +1,12 @@
 {
   "en": {
+    "shareChat": "Share screen, keyboard and mouse with this chat’s agent",
+    "stopSharing": "Stop desktop sharing",
+    "shareUnavailable": "Open a private chat on Wayland to share your desktop",
+    "shareDenied": "Sharing unavailable. Check this agent’s VNC connection and private chat.",
     "vncTitle": "VNC · Allow screen captures without prompting",
+    "vncControl": "VNC · Allow screen captures, keyboard and mouse",
+    "vncControlUnavailable": "Control stopped. Check the Wayland helper and allow one monitor, keyboard and mouse.",
     "vncStarting": "VNC · Cancel sharing setup…",
     "vncUnavailable": "Screen sharing unavailable. Select a source and try again.",
     "screenTitle": "Share a screenshot",
@@ -69,7 +75,13 @@
     "updateFailed": "The desktop update failed. You can continue working and try again later."
   },
   "fr": {
+    "shareChat": "Partager l’écran, le clavier et la souris avec l’agent de ce chat",
+    "stopSharing": "Arrêter le partage du bureau",
+    "shareUnavailable": "Ouvrez un chat privé sous Wayland pour partager le bureau",
+    "shareDenied": "Partage indisponible. Vérifiez la connexion VNC de l’agent et le chat privé.",
     "vncTitle": "VNC · Autoriser les captures sans confirmation",
+    "vncControl": "VNC · Autoriser les captures, le clavier et la souris",
+    "vncControlUnavailable": "Contrôle arrêté. Vérifiez le pilote Wayland et autorisez un écran, le clavier et la souris.",
     "vncStarting": "VNC · Annuler le démarrage du partage…",
     "vncUnavailable": "Partage indisponible. Sélectionnez une source et réessayez.",
     "screenTitle": "Partager une capture d’écran",
@@ -138,7 +150,13 @@
     "updateFailed": "La mise à jour du client a échoué. Vous pouvez continuer à travailler et réessayer plus tard."
   },
   "zh": {
+    "shareChat": "与此聊天中的智能体共享屏幕、键盘和鼠标",
+    "stopSharing": "停止桌面共享",
+    "shareUnavailable": "请在 Wayland 下打开私聊以共享桌面",
+    "shareDenied": "无法共享。请检查智能体的 VNC 连接和私聊。",
     "vncTitle": "VNC · 允许直接截屏，无需逐次确认",
+    "vncControl": "VNC · 允许截屏、键盘和鼠标控制",
+    "vncControlUnavailable": "控制已停止。请检查 Wayland 助手并授权一个显示器、键盘和鼠标。",
     "vncStarting": "VNC · 取消启动共享…",
     "vncUnavailable": "无法共享屏幕。请在 Wayland 系统对话框中选择来源。",
     "screenTitle": "共享屏幕截图",

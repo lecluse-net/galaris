@@ -82,7 +82,7 @@
             @deep-fork="forkDeep" @insert-mcp-table="insertMcpTable" @open-document="openConversationDocument"
             @open-repository="openRepository" @open-directory="openDirectory" @reply="replyingTo = $event"
             @topic-changed="refreshMessageTopics" @error="reportError" />
-          <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="composerCommands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
+          <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :private-chat="store.viewerAgentId === null && store.selectedRoom.kind === 'direct' && store.selectedRoom.source === null && !deepRoom?.enabled" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="composerCommands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
         </template>
       </main>
           <div v-if="integratedWorkspace" class="document-resizer" :class="{ 'document-resizer--rows': effectiveDocumentLayout === 'rows' }"

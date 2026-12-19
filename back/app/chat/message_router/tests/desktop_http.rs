@@ -5,6 +5,53 @@ const HEADER: &str = "X-Galaris-Chat-Desktop";
 const KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+// Keep the service, permissions and grant local to this transaction. Use
+// the actual admitted Chat message and native catalogue for the scope checks.
+async fn private_control(
+    pool: &PgPool, key: &Encryption, room: Uuid, tab: Uuid,
+    claim: &crate::app::conversation::inference::RoundClaim,
+) {
+    use crate::app::{mcp::native::{Context, desktop}, services::external_mcp};
+    use sha2::{Digest, Sha256};
+    let mut tx = pool.begin().await.unwrap();
+    let user = sqlx::query_scalar::<_, i32>("SELECT user_id FROM chat_desktop_screen_sessions WHERE id=$1")
+        .bind(tab).fetch_one(&mut *tx).await.unwrap();
+    let context = Context::Conversation { claim: claim.clone(), requester: user };
+    let relay = Uuid::new_v4();
+    let service = sqlx::query_scalar::<_, i32>(
+        "INSERT INTO services(code,label,description,connection_schema,mcp_config)
+         VALUES('vnc','Synthetic monitor','',jsonb_build_object('params','{}'::jsonb),$1)
+         ON CONFLICT(code) DO NOTHING RETURNING id",
+    ).bind(json!({"type":"http","url":format!("http://127.0.0.1:8000/api/services/desktop-mcp/{relay}/mcp"),
+        "headers":{"X-Desktop-MCP-Service":"d".repeat(43)}})).fetch_optional(&mut *tx).await.unwrap();
+    if let Some(service) = service {
+        sqlx::query("INSERT INTO desktop_mcp_relays(id,service_id,desktop_digest,service_digest) VALUES($1,$2,$3,$4)")
+            .bind(relay).bind(service).bind("a".repeat(64)).bind("b".repeat(64))
+            .execute(&mut *tx).await.unwrap();
+    }
+    let connection = sqlx::query_scalar::<_, i32>(
+        "INSERT INTO connections(agent_id,service_id,active) SELECT $1,id,true FROM services WHERE code='vnc' RETURNING id",
+    ).bind(claim.agent_id).fetch_one(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE llms SET input_image=true WHERE id=$1").bind(claim.model_id).execute(&mut *tx).await.unwrap();
+    let mut tools = Vec::new();
+    desktop::extend(&mut tx, &context, key, &mut tools).await.unwrap();
+    assert!(tools.is_empty(), "ordinary screenshot permission granted control");
+    for (target, allowed) in [(Uuid::new_v4(), false), (room, true)] {
+        let grant = external_mcp::desktop::resolve(&mut tx, key, claim.agent_id, user, target, tab, None)
+            .await.unwrap().unwrap();
+        sqlx::query("UPDATE chat_desktop_screen_sessions SET control_binding=$2 WHERE id=$1")
+            .bind(tab).bind(hex::encode(Sha256::digest(grant.binding().0))).execute(&mut *tx).await.unwrap();
+        tools.clear();
+        desktop::extend(&mut tx, &context, key, &mut tools).await.unwrap();
+        assert_eq!(tools.iter().any(|d| d.name == "vnc_mouse"), allowed);
+    }
+    sqlx::query("UPDATE connections SET active=false WHERE id=$1").bind(connection).execute(&mut *tx).await.unwrap();
+    tools.clear();
+    desktop::extend(&mut tx, &context, key, &mut tools).await.unwrap();
+    assert!(tools.is_empty());
+    tx.rollback().await.unwrap();
+}
+
 pub(super) struct Tab<'a> {
     root: String,
     client: &'a reqwest::Client,
@@ -95,6 +142,18 @@ impl<'a> Tab<'a> {
         use crate::app::{chat::desktop_screen::consent, conversation::inference::RoundClaim};
         let origin: Value = sqlx::query_scalar("SELECT (i.authority->'origin_claim')-'kind' FROM llm_inferences i JOIN conversation_round_attempts a ON a.id=i.id WHERE a.round_id=$1").bind(round).fetch_one(pool).await.unwrap();
         let claim: RoundClaim = serde_json::from_value(origin).unwrap();
+        let relay = Uuid::new_v4();
+        for (target, agent) in [(room, claim.agent_id), (Uuid::new_v4(), claim.agent_id), (room, -1)] {
+            let reply = self.post(&format!(
+                "/poll?initialize=true&room={target}&agent={agent}&relay={relay}",
+            )).send().await.unwrap();
+            assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+            assert!(reply.headers().get("x-galaris-chat-control").is_none());
+        }
+        private_control(pool, encryption, room, source, &claim).await;
+        // A live screenshot session cannot be renewed as a control grant.
+        let refresh = format!("/poll?room={room}&agent={}", claim.agent_id);
+        assert_eq!(self.post(&refresh).send().await.unwrap().status(), StatusCode::FORBIDDEN);
         assert!(consent::begin(pool, &claim, " ").await.is_err());
         for allow in [true, false] {
             let id = consent::begin(pool, &claim, "Synthetic consent")

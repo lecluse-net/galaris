@@ -81,6 +81,11 @@ Service in Galaris revokes its relay on the server.
 
 ## Allow screenshots on demand
 
+Desktop opens a secure WebSocket to your usual Galaris address. The computer
+accepts no inbound connections. No VNC port or port forwarding is required.
+If your network uses a filtering proxy, it must allow the WebSocket upgrade
+on `/ws/desktop-vnc`. Start sharing again if the connection drops.
+
 After connecting, check **Galaris → VNC · Allow screen captures without prompting**.
 On Linux Wayland, select a screen or window in the system picker. Windows and Linux X11
 share the primary display. Anything visible on the shared source can appear in screenshots,
@@ -99,6 +104,36 @@ The check mark in **☰ → Galaris** indicates that sharing is active. Uncheck 
 option to stop sharing. If sharing fails, reopen the menu to see the error and retry.
 Stopping the source in the operating system, switching servers or restarting Desktop
 also ends sharing.
+
+## Allow control on Wayland
+
+On Linux Wayland, control is available only in a **private chat with the authorized
+agent**. Use an internal agent with an image and tool capable model, an active
+`vnc` connection to this desktop and permission for the relevant tools.
+Your account needs permission to register the relay in Services.
+
+1. Stop any current share. Open a direct conversation with the agent in Desktop
+   in standard mode.
+2. Click the sharing icon beside the message field or the indicator at the far
+   right of the tabs. Desktop registers the relay and checks the agent's
+   permissions before opening the system dialog. Allow one monitor, keyboard
+   and mouse.
+3. The light is gray when off, orange during setup and green when sharing.
+   Send your instruction in that chat. The agent can request screenshots and
+   interact with the desktop according to its permissions.
+4. Click either control again to stop sharing. Changing rooms or tabs, locking
+   the desktop or suspending the system also stops control. Disabling the
+   agent's connection stops sharing at the next permission check, even
+   when the chat is idle.
+
+Keyboard input goes to the focused application, even if it moves to another
+monitor. Use a test desktop without sensitive data. Closing an agent session
+leaves local sharing active. Autonomous work, group chats, Deep mode and
+external MCP clients cannot control the desktop.
+
+If setup fails, check that the RemoteDesktop portal and the
+[helper libraries](../dev/desktop.md) are available. You can still select
+capture-only sharing from the menu.
 
 ## Show an agent part of your screen
 

@@ -16,8 +16,8 @@ use unicode_normalization::{UnicodeNormalization, char::canonical_combining_clas
 
 #[derive(Deserialize)]
 pub(super) struct Registration {
-    relay: Uuid,
-    label: String,
+    pub(super) relay: Uuid,
+    pub(super) label: String,
 }
 
 pub(super) fn service_code(label: &str) -> Option<String> {
@@ -59,13 +59,19 @@ pub(super) async fn register(
     headers: HeaderMap,
     Json(data): Json<Registration>,
 ) -> Result<Json<Value>, ApiError> {
-    actor.require_web_session(&headers)?;
-    let token = credential(&headers, DESKTOP).map_err(|_| denied())?;
+    register_device(&state, &actor, &headers, data).await
+}
+
+pub(super) async fn register_device(
+    state: &AppState, actor: &Actor, headers: &HeaderMap, data: Registration,
+) -> Result<Json<Value>, ApiError> {
+    actor.require_web_session(headers)?;
+    let token = credential(headers, DESKTOP).map_err(|_| denied())?;
     if !(1..=120).contains(&data.label.chars().count()) {
         return Err(invalid());
     }
     let mut tx = state.pool.begin().await?;
-    actor.lock_web_session(&mut tx, &headers).await?;
+    actor.lock_web_session(&mut tx, headers).await?;
     if actor.role_id.is_none()
         || !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["SERVICE_EDIT"]).await?
     {

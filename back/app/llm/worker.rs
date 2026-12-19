@@ -77,6 +77,7 @@ pub(super) async fn call_timeout_minutes(pool: &PgPool) -> Result<u16, sqlx::Err
 }
 
 enum PhysicalOutcome {
+    Desktop(Box<tools::desktop::Pending>),
     #[cfg(target_os="linux")]
     Screenshot(Box<tools::screenshot::Pending>),
     Process(Box<tools::process::Pending>),
@@ -492,6 +493,12 @@ pub(crate) async fn execute(
         ))
         .await?;
         next_call = match outcome {
+            PhysicalOutcome::Desktop(pending) => {
+                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await {
+                    Ok(chain) => Some(NextCall::Tools(call_id,chain)),
+                    Err(error) => return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
+                }
+            }
             #[cfg(target_os="linux")]
             PhysicalOutcome::Screenshot(pending) => {
                 match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await {
@@ -1079,6 +1086,7 @@ async fn admit_call(
                 request.run_id,
                 previous,
                 encryption,
+                model.driver.supports_image_input() && matches!(request.output, Output::Text),
             )
             .await
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?
@@ -1601,6 +1609,11 @@ async fn drive(
                                             store.park_input_in(&mut tx,&claim.lease,input).await?;
                                             tx.commit().await?;
                                             return Ok(PhysicalOutcome::Settled);
+                                        }
+                                        Ok(tools::Progress::Desktop(pending))=>{
+                                            store.finish_tool_turn_in(&mut tx,&claim.lease,call_id,&result,accounting).await?;
+                                            tx.commit().await?;
+                                            return Ok(PhysicalOutcome::Desktop(pending));
                                         }
                                         #[cfg(target_os="linux")]
                                         Ok(tools::Progress::Screenshot(pending))=>{

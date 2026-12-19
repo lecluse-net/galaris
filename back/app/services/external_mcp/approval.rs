@@ -44,7 +44,13 @@ impl Identity {
         source: &str,
         mode: &str,
     ) -> Self {
-        let context = format!("principal:{token}");
+        Self::for_context(key, account, &format!("principal:{token}"), operation, definition, args, source, mode)
+    }
+
+    pub(super) fn for_context(
+        key: &Encryption, account: &Account, context: &str, operation: Uuid,
+        definition: &Value, args: &Value, source: &str, mode: &str,
+    ) -> Self {
         let operation = signature(key, json!(["operation", account.agent, context, operation]));
         let fingerprint = signature(key, json!(["arguments", args]));
         let configuration = signature(

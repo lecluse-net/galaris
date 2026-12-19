@@ -21,6 +21,7 @@ export interface DesktopAPI {
   installUpdate(): Promise<void>
   onState(listener: (state: DesktopState) => void): () => void
   tabs(): Promise<TabsState>
+  toggleSharing(): Promise<void>
   newTab(): Promise<void>
   selectTab(id: number): Promise<void>
   closeTab(id: number): Promise<void>
@@ -62,6 +63,9 @@ export interface LocalMcpState {
   })[]
 }
 export interface TabsState {
+  sharing?: 'off' | 'starting' | 'on'
+  canShare?: boolean
+  sharingError?: string
   activeId: number
   dark: boolean | null
   surface: string

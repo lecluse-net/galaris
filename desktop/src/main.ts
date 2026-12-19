@@ -14,6 +14,7 @@ import { DesktopMcpRelay } from './mcpRelay.ts'
 import { ChatScreenChannel } from './chatScreen.ts'
 import { ScreenPrompt } from './screenPrompt.ts'
 import { DesktopSharing, type SharingError } from './vnc/sharing.ts'
+import type { PrivateChat } from './vnc/chat.ts'
 
 const launcherURL = 'galaris-desktop://launcher/index.html'
 protocol.registerSchemesAsPrivileged([{ scheme: 'galaris-desktop', privileges: { standard: true, secure: true } }])
@@ -35,6 +36,8 @@ let interval: NodeJS.Timeout | undefined
 let relay: DesktopMcpRelay
 let chatScreen: ChatScreenChannel
 const sharing = new DesktopSharing()
+let sharingChat: PrivateChat | undefined
+const wayland = () => process.platform === 'linux' && Boolean(process.env.XDG_SESSION_TYPE === 'wayland' || process.env.WAYLAND_DISPLAY)
 
 function t(key: keyof typeof messages.en, parameters: Record<string, string> = {}): string {
   let value: string = messages[state?.locale ?? 'en'][key]
@@ -92,7 +95,7 @@ function authorize(event: Electron.IpcMainInvokeEvent, workspace = false): void 
 function configureSession(origin: string): Electron.Session {
   const ses = session.fromPartition(partitionFor(origin))
   chatScreen.install(ses, origin, contents => !quitting && !installing && remote?.origin === origin
-    && remote.active === contents)
+    && remote.active === contents && (!sharing.control || sharing.active))
   ses.setSpellCheckerEnabled(true)
   if (process.platform !== 'darwin') ses.setSpellCheckerLanguages(['fr', 'en-US'].filter(language => ses.availableSpellCheckerLanguages.includes(language)))
   // Replacing handlers prevents accumulation when the same server is reopened.
@@ -148,13 +151,21 @@ async function connect(input: unknown): Promise<void> {
     icon: app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.join(__dirname, '../../front/public/pwa/icon-512.png'),
     webPreferences: { ...remotePreferences, session: launcher.webContents.session }
   })
-  const win = new Workspace(window, origin, configureSession(origin), t,
+  const win: Workspace = new Workspace(window, origin, configureSession(origin), t,
   () => { if (remote === win) { state.error = 'connectionFailed'; showLauncher() } },
   () => {
     if (remote === win) app.quit()
     else if (candidate === win) cancel()
   },
-  { ...remotePreferences, session: launcher.webContents.session, preload: path.join(__dirname, 'preload.cjs') })
+  { ...remotePreferences, session: launcher.webContents.session, preload: path.join(__dirname, 'preload.cjs') },
+  wayland() ? (clicked: boolean) => {
+    if (remote !== win) return
+    const chat = win.chat
+    if (sharingChat && (!chat || chat.contents !== sharingChat.contents || chat.room !== sharingChat.room || chat.agent !== sharingChat.agent)) {
+      sharing.stop()
+    } else if (clicked && chat && win.window.isFocused()) toggleSharing(true)
+    else buildMenu()
+  } : undefined)
   candidate = win
   // A stalled DNS/TLS connection must remain cancellable and recover to the launcher.
   const timeout = setTimeout(() => {
@@ -216,21 +227,32 @@ async function connect(input: unknown): Promise<void> {
   }
 }
 
-function toggleSharing(): void {
+function toggleSharing(control = false): void {
   if (sharing.enabled) { sharing.stop(); return }
   if (!remote || quitting || installing || state.connecting) { buildMenu(); return }
+  const chat = control ? remote.chat : undefined
+  const origin = remote.origin
+  if (control && (!wayland() || !chat)) { buildMenu('shareDenied'); return }
+  sharingChat = chat
   void sharing.start(remote.window, remote.origin, relay, getWorkspaceAccess,
-    session.fromPartition('vnc'), buildMenu)
+    session.fromPartition('vnc'), buildMenu, chat ? (auth, grant) =>
+      chatScreen.bind(chat, origin, auth, grant) : undefined)
 }
 
 function buildMenu(error: SharingError = ''): void {
   const connected = Boolean(remote && !remote.window.isDestroyed())
+  if (!sharing.enabled) sharingChat = undefined
+  if (connected) remote?.setSharing(sharing.active ? 'on' : sharing.enabled ? 'starting' : 'off', error)
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: t('appMenu'), submenu: [
       { label: t('changeServer'), accelerator: 'CmdOrCtrl+,', click: () => showSettings('server') },
       { label: t('mcpTitle'), click: () => showSettings('mcp') },
-      { id: 'vnc', type: 'checkbox', enabled: connected, checked: sharing.active,
-        label: t(sharing.enabled && !sharing.active ? 'vncStarting' : 'vncTitle'), click: toggleSharing },
+      { id: 'vnc', type: 'checkbox', enabled: connected && !sharing.control, checked: sharing.active && !sharing.control,
+        label: t(sharing.enabled && !sharing.control && !sharing.active ? 'vncStarting' : 'vncTitle'), click: () => toggleSharing() },
+      ...(wayland()
+        ? [{ id: 'vnc-control', type: 'checkbox' as const, enabled: connected && Boolean(remote?.chat) && (!sharing.enabled || sharing.control),
+          checked: sharing.active && sharing.control, label: t(sharing.control && !sharing.active ? 'vncStarting' : 'vncControl'),
+          click: () => toggleSharing(true) }] : []),
       ...(connected && error ? [{ id: 'vnc-error', label: t(error), enabled: false }] : []),
       { label: t('check'), click: () => { showSettings('server'); void updates.check() } },
       { type: 'separator' }, { label: t('quit'), accelerator: 'CmdOrCtrl+Q', click: () => app.quit() }
@@ -276,8 +298,8 @@ async function start(): Promise<void> {
   })
   const screenPrompt = new ScreenPrompt(localSession, path.join(__dirname, 'preload.cjs'), locale, t('screenTitle'))
   chatScreen = new ChatScreenChannel((request, signal) => remote
-    ? sharing.chatCapture(remote.origin, signal) ?? screenPrompt.open(remote.window, request, signal, t('screenTitle'))
-    : Promise.resolve(null))
+    ? screenPrompt.open(remote.window, request, signal, t('screenTitle'))
+    : Promise.resolve(null), sharing)
   relay = new DesktopMcpRelay(app.getPath('userData'), value => {
     if (!launcher.isDestroyed()) launcher.webContents.send('desktop:mcp-changed', value)
   })
@@ -302,6 +324,10 @@ async function start(): Promise<void> {
   ipcMain.handle('desktop:forward', event => { authorize(event, true); remote?.forward() })
   ipcMain.handle('desktop:reload', event => { authorize(event, true); remote?.reload() })
   ipcMain.handle('desktop:show-menu', event => { authorize(event, true); remote?.showMenu() })
+  ipcMain.handle('desktop:toggle-sharing', event => {
+    authorize(event, true)
+    if (event.sender === remote?.chrome.webContents) toggleSharing(true)
+  })
   ipcMain.handle('desktop:connect', (event, server: unknown) => { authorize(event); return connect(server) })
   ipcMain.handle('desktop:cancel', event => { authorize(event); cancel() })
   ipcMain.handle('desktop:check-updates', event => { authorize(event); return updates.check() })

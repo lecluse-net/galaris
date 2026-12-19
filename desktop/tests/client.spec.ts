@@ -1,5 +1,7 @@
 import { test, expect, _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
 import { createServer, type Server } from 'node:http'
+import { WebSocketServer } from 'ws'
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -11,7 +13,7 @@ let origin: string
 let profile: string
 let client: ElectronApplication | undefined
 let pageErrors: string[] = []
-let screen: { room: string; key: string; requests: string[]; results: Buffer[] } | undefined
+let screen: { room: string; key: string; requests: string[]; results: Buffer[]; revoked?: boolean } | undefined
 const desktopRoute = '/api/services/desktop-mcp'
 let relay: {
   id: string; token: string; registrations: number; polls: number; stopped: boolean
@@ -27,6 +29,10 @@ test.beforeAll(async () => {
     }
     if (screen && request.url?.startsWith('/api/chat/')) {
       const state = screen
+      if (relay && !relay.stopped && request.url.startsWith('/api/chat/desktop-screen')) {
+        response.writeHead(400).end()
+        return
+      }
       const key = request.headers['x-galaris-chat-desktop']
       const chunks: Buffer[] = []
       request.on('data', chunk => { chunks.push(chunk as Buffer) })
@@ -63,6 +69,7 @@ test.beforeAll(async () => {
         const token = request.headers['x-desktop-mcp-token']
         if (request.url === desktopRoute && request.headers.authorization === 'Bearer synthetic.test.token'
           && typeof token === 'string') {
+          if (JSON.parse(text).label === 'vnc') return response.writeHead(400).end()
           state.id = JSON.parse(text).relay
           state.token = token
           state.registrations++
@@ -128,6 +135,55 @@ test.beforeAll(async () => {
       <label>Draft<textarea spellcheck="true"></textarea></label>
       <p></p><a href='/download'>Download</a><a href='/second' target='_blank' rel='noopener noreferrer'>Internal link</a><a href='https://example.test/help' target='_blank'>External link</a>
       <button onclick="const tab=window.open('about:blank'); tab.opener=null; tab.location.replace(window.URL.createObjectURL(new Blob(['<h1>Synthetic preview</h1>'],{type:'text/html'})))">Preview</button>`)
+  })
+  // Use the same synthetic HTTP origin. All VNC traffic must use the upgrade.
+  const sockets = new WebSocketServer({ server, path: '/ws/desktop-vnc', maxPayload: 1024 * 1024 })
+  sockets.on('connection', (ws, request) => {
+    const state = relay
+    if (!state || request.url !== '/ws/desktop-vnc' || request.headers.origin) return ws.close()
+    ws.once('message', raw => {
+      const hello = JSON.parse(raw.toString())
+      if (hello.access !== 'synthetic.test.token' || hello.token?.length !== 43) return ws.close()
+      state.registrations++
+      state.id = hello.relay
+      state.token = hello.token
+      if (hello.control) {
+        if (!screen || hello.control.room !== screen.room || hello.control.agent !== 42) {
+          ws.send(JSON.stringify({ error: 403 }))
+          return ws.close()
+        }
+        screen.key = hello.control.key
+      }
+      ws.send(JSON.stringify({ service_id: 42, owner: hello.control ? 'a'.repeat(64) : null }))
+      let ready = false
+      let watching = ''
+      ws.on('message', raw => {
+        const data = JSON.parse(raw.toString())
+        if (data.ready) {
+          ready = true
+          state.polls++
+        } else if (data.action === 'watch' && screen) {
+          screen.key = watching = data.key
+          ws.send(JSON.stringify({ watching }))
+        } else if (data.action === 'forget') {
+          watching = ''
+        } else if (data.action === 'capture' && data.key === watching) {
+          screen?.results.push(Buffer.from(data.jpeg, 'base64'))
+        } else if (data.request) state.replies.set(data.request, data.response)
+      })
+      const tick = setInterval(() => {
+        if (screen?.revoked) return ws.terminate()
+        if (ws.readyState !== ws.OPEN) return
+        if (watching && screen?.requests.length) {
+          ws.send(JSON.stringify({ capture: screen.requests.shift(), key: watching }))
+        }
+        ws.send(JSON.stringify((ready && state.jobs.shift()) || { ping: true }))
+      }, 50)
+      ws.once('close', () => {
+        clearInterval(tick)
+        state.stopped = true
+      })
+    })
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -238,6 +294,123 @@ test('desktop Chat asks locally and uploads a single image only after confirmati
   expect(state.results).toHaveLength(2)
 })
 
+async function desktopCall(state: NonNullable<typeof relay>, name: string, args: object) {
+  const request = randomUUID()
+  state.jobs.push({ request, session: randomUUID(), message: { method: 'tools/call',
+    params: { name, arguments: args, _meta: { 'galaris.desktop/v1': 'a'.repeat(64) } } } })
+  await expect.poll(() => state.replies.has(request)).toBe(true)
+  const { result } = state.replies.get(request) as { result: { isError: boolean; content: { text: string; data: string }[] } }
+  expect(result.isError).toBe(false)
+  return result.content
+}
+
+test('private Chat and the Desktop indicator stop sharing on revocation or a room change', async () => {
+  test.skip(process.platform !== 'linux')
+  const state: NonNullable<typeof relay> = { id: '', token: '', registrations: 0, polls: 0, stopped: false, jobs: [], replies: new Map() }
+  relay = state
+  const room = randomUUID()
+  screen = { room, key: '', requests: [], results: [] }
+  const launcher = await launch()
+  await client!.evaluate(() => {
+    process.env.XDG_SESSION_TYPE = 'wayland'
+    process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:abstract=galaris-unavailable-' + process.pid
+  })
+  const remote = await openServer(launcher)
+  await remote.evaluate(() => localStorage.setItem('access_token', 'synthetic.test.token'))
+  // Resolve only the executable against the synthetic monitor. The renderer
+  // and production application never accept a helper path from the server.
+  await client!.evaluate(({ app }, root) => {
+    app.getAppPath = () => root
+  }, profile)
+  const chrome = client!.windows().find(page => page.url().endsWith('?tabs'))!
+  const indicator = chrome.getByRole('button', { name: /share screen|stop desktop sharing|open a private chat|cancel sharing setup/i })
+  await expect(indicator).toBeDisabled()
+  await remote.evaluate(id => {
+    const button = document.createElement('button')
+    button.dataset.desktopRoom = id
+    button.dataset.desktopAgent = '43'
+    button.dataset.desktopToggle = ''
+    button.textContent = 'Share with test agent'
+    document.body.prepend(button)
+  }, room)
+  const button = remote.getByRole('button', { name: 'Share with test agent' })
+  await expect(indicator).toBeEnabled()
+  await button.evaluate(element => (element as HTMLElement).click())
+  await expect(remote.locator('html')).toHaveAttribute('data-desktop-sharing', 'off')
+  expect(state.registrations).toBe(0)
+  // The helper does not exist yet. An unauthorized agent must be denied
+  // before the system picker, without opening the desktop relay for calls.
+  await button.click()
+  await expect.poll(() => chrome.evaluate(async () => (await window.galarisDesktop.tabs()).sharingError)).toBe('shareDenied')
+  expect(state.polls).toBe(0)
+  await expect(indicator).toHaveAttribute('aria-pressed', 'false')
+  execFileSync('sh', ['tests/build-monitor.sh', path.join(profile, 'dist-native', 'galaris-wayland')], { stdio: 'inherit' })
+  await button.evaluate(element => { (element as HTMLElement).dataset.desktopAgent = '42' })
+  await expect.poll(() => chrome.evaluate(async () => (await window.galarisDesktop.tabs()).sharingError)).toBe('')
+  await button.click()
+  await expect.poll(() => state.polls).toBeGreaterThan(0)
+  await expect(indicator).toHaveAttribute('aria-pressed', 'true')
+  await expect(remote.locator('html')).toHaveAttribute('data-desktop-sharing', 'on')
+  const grant = () => client!.evaluate(({ Menu }) => {
+    const menu = Menu.getApplicationMenu()!
+    return [menu.getMenuItemById('vnc-control')!.checked, menu.getMenuItemById('vnc')!.enabled]
+  })
+  expect(await grant()).toEqual([true, false])
+  const invoke = async (name: string, args: object) => {
+    const [info, image] = await desktopCall(state, name, args)
+    return { ...JSON.parse(info!.text), jpeg: image?.data }
+  }
+  const { session_id, view_only } = await invoke('open', {})
+  expect(view_only).toBe(false)
+  const capture = async () => {
+    const frame = await invoke('screenshot', { session_id })
+    expect(frame.refreshed).toBe(true)
+    const pixel = await client!.evaluate(({ nativeImage }, data: string) =>
+      nativeImage.createFromBuffer(Buffer.from(data, 'base64')).toBitmap()[0], frame.jpeg)
+    return { ...frame, pixel }
+  }
+  const before = await capture()
+  expect(before.pixel).toBeLessThan(15)
+  await invoke('mouse', { session_id, action: 'click', x: before.width - 1, y: before.height - 1,
+    frame: before.frame, geometry_generation: before.geometry_generation })
+  await invoke('type', { session_id, frame: (await capture()).frame, text: 'Bonjour, été !' })
+  expect((await capture()).pixel).toBeGreaterThan(240)
+  await indicator.click()
+  await expect.poll(() => state.stopped).toBe(true)
+  expect(await grant()).toEqual([false, true])
+  await expect(remote.locator('html')).toHaveAttribute('data-desktop-sharing', 'off')
+  state.stopped = false
+  await indicator.click()
+  await expect(indicator).toHaveAttribute('aria-pressed', 'true')
+  // No incoming tool call or navigation is needed to notice a revoked connection.
+  screen.revoked = true
+  await expect.poll(() => state.stopped).toBe(true)
+  await expect(indicator).toHaveAttribute('aria-pressed', 'false')
+  await expect(remote.locator('html')).toHaveAttribute('data-desktop-sharing', 'off')
+  screen.revoked = false
+  state.stopped = false
+  await button.click()
+  await expect(indicator).toHaveAttribute('aria-pressed', 'true')
+  await button.evaluate((element, nextRoom) => { (element as HTMLElement).dataset.desktopRoom = nextRoom }, randomUUID())
+  await expect.poll(() => state.stopped).toBe(true)
+  await expect(indicator).toHaveAttribute('aria-pressed', 'false')
+  const created = client!.waitForEvent('window', page => page.url().startsWith('http'))
+  await chrome.getByRole('button', { name: 'New tab', exact: true }).click()
+  const other = await created
+  await other.getByRole('textbox', { name: 'Draft' }).fill('Neighboring draft')
+  await expect(indicator).toBeDisabled()
+  await button.evaluate((element, previous) => { (element as HTMLElement).dataset.desktopRoom = previous }, room)
+  await chrome.getByRole('tab').first().click()
+  state.stopped = false
+  await button.click()
+  await expect(indicator).toHaveAttribute('aria-pressed', 'true')
+  await shortcut('W')
+  await expect.poll(() => state.stopped).toBe(true)
+  await expect(chrome.getByRole('tab')).toHaveCount(1)
+  await expect(indicator).toBeDisabled()
+  await expect(other.getByRole('textbox', { name: 'Draft' })).toHaveValue('Neighboring draft')
+})
+
 test('VNC menu shares one screen stream across server requests and restores manual Chat consent on stop', async () => {
   const state: NonNullable<typeof relay> = { id: '', token: '', registrations: 0, polls: 0, stopped: false, jobs: [], replies: new Map() }
   relay = state
@@ -269,21 +442,20 @@ test('VNC menu shares one screen stream across server requests and restores manu
     expect(await checked()).toBe(false)
     expect(await windows()).toEqual(before)
     expect(state.registrations).toBe(0)
+    // Outside private Chat there is no control grant. Observation can still be retried.
+    expect(await client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('vnc-control')!.enabled)).toBe(false)
+    expect(await checked()).toBe(false)
+    expect(state.registrations).toBe(0)
   }
   await toggle()
   await expect.poll(() => state.polls).toBeGreaterThan(0)
   expect(await failed()).toBe(false)
   expect(await windows()).toEqual(before)
   expect(await checked()).toBe(true)
-  const invoke = async (name: string, args: object) => {
-    const request = randomUUID()
-    state.jobs.push({ request, session: randomUUID(), message: { method: 'tools/call',
-      params: { name, arguments: args, _meta: { 'galaris.desktop/v1': 'a'.repeat(64) } } } })
-    await expect.poll(() => state.replies.has(request)).toBe(true)
-    const { result } = state.replies.get(request) as { result: { isError: boolean; content: { text: string; data: string }[] } }
-    expect(result.isError).toBe(false)
-    return result.content
+  if (process.platform === 'linux') {
+    expect(await client!.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('vnc-control')!.enabled)).toBe(false)
   }
+  const invoke = (name: string, args: object) => desktopCall(state, name, args)
   const { session_id, geometry_generation, view_only } = JSON.parse((await invoke('open', {}))[0]!.text)
   expect(view_only).toBe(true)
   for (let i = 0; i < 2; i++) {
@@ -295,7 +467,7 @@ test('VNC menu shares one screen stream across server requests and restores manu
       nativeImage.createFromBuffer(Buffer.from(data, 'base64')).getSize(), image!.data)
     expect(size.width).toBeGreaterThan(0)
     expect(size.height).toBeGreaterThan(0)
-    expect(metadata).toMatchObject(size)
+    expect(metadata).toMatchObject({ width: size.width, height: size.height })
     expect(metadata.source_width).toBeGreaterThanOrEqual(size.width)
     expect(metadata.source_height).toBeGreaterThanOrEqual(size.height)
   }

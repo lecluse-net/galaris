@@ -19,6 +19,7 @@ pub(crate) mod approval;
 pub(crate) mod chat;
 pub(crate) mod diagnostic;
 mod dispatch;
+pub(crate) mod desktop;
 mod http;
 pub(super) use http::preview;
 mod protocol;
@@ -435,6 +436,12 @@ pub(crate) async fn refresh(
 }
 
 impl Account {
+    fn private_input(&self, name: &str) -> bool {
+        self.kind == Kind::Tool && self.code == "vnc"
+            && self.headers.contains_key("x-desktop-mcp-service")
+            && matches!(name, "vnc_mouse" | "vnc_type" | "vnc_press")
+    }
+
     pub(crate) fn current(&self) -> bool {
         self.grant.as_ref().is_none_or(|g| g.live())
     }
@@ -466,7 +473,7 @@ pub(crate) fn definitions(discovery: &[Discovery], accounts: &[Account]) -> Vec<
                 .get("uriTemplate")
                 .unwrap_or(&item[protocol::field(found.account.kind)])
                 .as_str()
-                .filter(|n| unique(accounts, n))
+                .filter(|n| !found.account.private_input(n) && unique(accounts, n))
             {
                 offers
                     .entry(name)

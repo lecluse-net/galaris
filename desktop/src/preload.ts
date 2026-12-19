@@ -8,6 +8,7 @@ const api: DesktopAPI = {
   checkUpdates: () => ipcRenderer.invoke('desktop:check-updates'),
   installUpdate: () => ipcRenderer.invoke('desktop:install-update'),
   tabs: () => ipcRenderer.invoke('desktop:tabs'),
+  toggleSharing: () => ipcRenderer.invoke('desktop:toggle-sharing'),
   newTab: () => ipcRenderer.invoke('desktop:new-tab'),
   selectTab: (id: number) => ipcRenderer.invoke('desktop:select-tab', id),
   closeTab: (id: number) => ipcRenderer.invoke('desktop:close-tab', id),

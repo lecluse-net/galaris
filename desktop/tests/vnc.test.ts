@@ -21,7 +21,7 @@ function fixture(viewOnly = false, client?: InputClient) {
       pointerEvent(x, y, mask) { pointer.push([x, y, mask]) }
     },
     close: () => { closed++ }
-  }), viewOnly)
+  }), viewOnly ? undefined : 'a'.repeat(64))
   const call = async (name: string, args: object = {}, owner = 'a'.repeat(64)) => {
     const reply = await service.handle({ request: randomUUID(), session: randomUUID(),
       message: { method: 'tools/call', params: { name, arguments: args, _meta: { 'galaris.desktop/v1': owner } } } })
@@ -116,6 +116,7 @@ test('one principal can observe and act across MCP exchanges until the local gra
   const { grant, call, keys, pointer, closed } = fixture()
   assert.equal((await call('open', {}, '')).error, true)
   assert.equal((await call('open', { host: 'another.invalid' })).error, true)
+  assert.equal((await call('open', {}, 'b'.repeat(64))).error, true)
   const { session_id } = (await call('open')).data
   const other = 'b'.repeat(64)
   assert.equal((await call('open', {}, other)).error, true)
@@ -260,6 +261,24 @@ test('only the session owner can interrupt typing and close waits for key releas
   assert.deepEqual(keys, [[97, true], [97, false]])
   assert.equal(closed(), 2)
   grant.abort()
+})
+
+test('slow typing releases its current key and never continues past the input deadline', async t => {
+  const keys: [number, boolean][] = []
+  const { call, closed } = fixture(false, {
+    keyEvent(key, down) {
+      keys.push([key, down])
+      if (down) t.mock.timers.tick(8000)
+    },
+    pointerEvent() {}
+  })
+  const { session_id } = (await call('open')).data
+  const { frame } = (await call('screenshot', { session_id })).data
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  assert.equal((await call('type', { session_id, frame, text: 'abc' })).error, true)
+  assert.deepEqual(keys, [[97, true], [97, false]])
+  assert.equal(closed(), 1)
+  assert.equal((await call('open')).error, true)
 })
 
 test('a driver abort during button release cannot be mistaken for a successful close', async () => {

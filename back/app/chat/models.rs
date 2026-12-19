@@ -51,6 +51,7 @@ const CHAT_DESKTOP_SCREEN_SESSIONS: Model = Model {
         C::required("id", "uuid"),
         C::required("user_id", "integer"),
         C::required("web_family", "varchar(36)"),
+        C::optional("control_binding", "varchar(64)"),
         C::required("expires_at", "timestamptz"),
     ],
     constraints: &["PRIMARY KEY (id)"],

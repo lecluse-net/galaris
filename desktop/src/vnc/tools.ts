@@ -87,10 +87,13 @@ export class DesktopTools {
   private readonly open: (signal: AbortSignal) => Promise<Desktop>
   private readonly grant = new AbortController()
 
-  constructor(signal: AbortSignal, open: (signal: AbortSignal) => Promise<Desktop>, viewOnly = true) {
+  private readonly chatOwner?: string
+
+  constructor(signal: AbortSignal, open: (signal: AbortSignal) => Promise<Desktop>, chatOwner?: string) {
     this.open = open
-    this.viewOnly = viewOnly
-    this.catalogue = viewOnly ? tools.filter(tool => !['type', 'press', 'mouse'].includes(tool.name)) : tools
+    this.chatOwner = chatOwner
+    this.viewOnly = !chatOwner
+    this.catalogue = this.viewOnly ? tools.filter(tool => !['type', 'press', 'mouse'].includes(tool.name)) : tools
     if (signal.aborted) this.stop()
     else signal.addEventListener('abort', () => this.stop(), { once: true })
   }
@@ -133,6 +136,7 @@ export class DesktopTools {
     if (!call.success) return { error: { code: -32601, message: 'Unsupported desktop method' } }
     const { name, arguments: args = {}, _meta } = call.data.params
     const owner = _meta?.['galaris.desktop/v1']
+    if (this.chatOwner !== undefined && owner !== this.chatOwner) return result('Private chat access required.')
     const schema = this.catalogue.find(t => t.name === name)?.inputSchema
     if (typeof owner !== 'string' || !/^[a-f0-9]{64}$/.test(owner) || !schema
       || Object.keys(args).some(key => !Object.hasOwn(schema.properties, key))
@@ -191,13 +195,20 @@ export class DesktopTools {
       s.observed = undefined
       const controller = new AbortController()
       const client = s.screen.input
+      // The server's external MCP request expires after eight seconds. Leave
+      // time for releasing keys and returning an uncertain outcome to the relay.
+      const timeout = new Error('Desktop input timed out')
+      const deadline = setTimeout(() => controller.abort(timeout), 5000)
       const done = Promise.resolve().then(() => sendInput(client, input, controller.signal))
+        .then(() => controller.signal.throwIfAborted())
         .catch(error => {
           // A driver can also raise AbortError when a button release fails.
           // Only accept our cancellation, including the wrapper from node:timers.
           const { aborted, reason } = controller.signal
-          if (!aborted || (error !== reason && !(error?.name === 'AbortError' && error.cause === reason))) throw error
+          if (!aborted || reason === timeout ||
+            (error !== reason && !(error?.name === 'AbortError' && error.cause === reason))) throw error
         }).finally(() => {
+          clearTimeout(deadline)
           this.sending = undefined
           if (this.session !== s) s.screen.close()
         })

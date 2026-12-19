@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { net } from 'electron'
 import type { ScreenRequest } from './contracts.ts'
 import { sameOrigin } from './policy.ts'
+import type { ControlScope, Observation } from './vnc/socket.ts'
+import type { PrivateChat } from './vnc/chat.ts'
 
 const headerName = 'X-Galaris-Chat-Desktop'
 const route = '/api/chat/desktop-screen'
@@ -11,6 +13,9 @@ const jwt = /^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
 const idleMs = 5 * 60_000
 
 interface TabLink {
+  control?: { room: string; grant: AbortController }
+  observation?: Observation
+  idle?: NodeJS.Timeout
   origin: string
   key: string
   authorization: string
@@ -36,7 +41,8 @@ export class ChatScreenChannel {
   private readonly tabs = new Map<number, TabLink>()
   private readonly show: (request: ScreenRequest, signal: AbortSignal) => Promise<ArrayBuffer | null>
 
-  constructor(show: (request: ScreenRequest, signal: AbortSignal) => Promise<ArrayBuffer | null>) {
+  constructor(show: (request: ScreenRequest, signal: AbortSignal) => Promise<ArrayBuffer | null>,
+    private readonly sharing: import('./vnc/sharing.ts').DesktopSharing) {
     this.show = show
   }
 
@@ -53,6 +59,10 @@ export class ChatScreenChannel {
         const auth = Object.entries(headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1]
         if (auth && auth.length <= 4096 && jwt.test(auth)) {
           const live = () => !contents.isDestroyed() && sameOrigin(contents.getURL(), origin) && isActive(contents)
+          const control = this.tabs.get(contents.id)?.control
+          if (control && !new URL(details.url).pathname.startsWith('/api/chat/rooms/' + control.room + '/')) {
+            this.close(contents.id)
+          }
           void this.admit(contents, origin, auth, live).then(key => {
             if (key) headers[headerName] = key
             callback({ requestHeaders: headers })
@@ -64,14 +74,62 @@ export class ChatScreenChannel {
     })
   }
 
-  private async admit(contents: Electron.WebContents, origin: string, authorization: string, active: () => boolean): Promise<string | null> {
+  bind(chat: PrivateChat, origin: string, access: string, grant: AbortController): ControlScope | null {
+    const { contents, room, agent } = chat
+    if (grant.signal.aborted || contents.isDestroyed() || !sameOrigin(contents.getURL(), origin)) return null
+    this.close(contents.id)
+    const active = () => !grant.signal.aborted && !contents.isDestroyed() && sameOrigin(contents.getURL(), origin)
+    const link = this.track(contents, origin, 'Bearer ' + access, active)
+    link.control = { room, grant }
+    link.idle = setTimeout(() => grant.abort(), idleMs)
+    // isActive excludes this tab until the socket and the system portal are ready.
+    link.ready = Promise.resolve(true)
+    const id = contents.id
+    grant.signal.addEventListener('abort', () => {
+      if (this.tabs.get(id) === link) this.close(id)
+    }, { once: true })
+    return { room, agent, key: link.key }
+  }
+
+  private async admit(contents: Electron.WebContents, origin: string, authorization: string,
+    active: () => boolean): Promise<string | null> {
     const existing = this.tabs.get(contents.id)
-    if (existing && existing.authorization === authorization) {
+    const observation = this.sharing.observer(origin)
+    if (existing && existing.authorization === authorization && existing.observation === observation) {
       existing.prompt?.abort.abort()
+      existing.idle?.refresh()
       existing.expires = Date.now() + idleMs
       return await existing.ready && active() && !existing.abort.signal.aborted ? existing.key : null
     }
     if (existing) this.close(contents.id)
+    const id = contents.id
+    const link = this.track(contents, origin, authorization, active)
+    if (observation) {
+      link.observation = observation
+      const close = () => { if (this.tabs.get(id) === link) this.close(id) }
+      link.idle = setTimeout(close, idleMs)
+      observation.signal.addEventListener('abort', close, { once: true })
+      link.abort.signal.addEventListener('abort', () => observation.signal.removeEventListener('abort', close), { once: true })
+      link.ready = observation.watch(link.key, authorization, link.abort.signal, async () => {
+        if (!active()) return null
+        const image = await this.sharing.chatCapture(origin, link.abort.signal)
+        return active() ? image ?? null : null
+      })
+    } else {
+      link.ready = this.fetch(link, '/poll?initialize=true', 'POST',
+        AbortSignal.any([link.abort.signal, AbortSignal.timeout(1800)])).then(async response => {
+        await response.body?.cancel()
+        if (!response.ok || link.abort.signal.aborted) return false
+        void this.poll(id, link)
+        return true
+      }).catch(() => false)
+    }
+    if (await link.ready) return active() && !link.abort.signal.aborted ? link.key : null
+    if (this.tabs.get(id) === link) this.close(id)
+    return null
+  }
+
+  private track(contents: Electron.WebContents, origin: string, authorization: string, active: () => boolean): TabLink {
     const id = contents.id
     const dispose = () => this.close(id)
     const navigation = (_event: unknown, _url: string, inPlace: boolean, mainFrame: boolean) => {
@@ -88,16 +146,7 @@ export class ChatScreenChannel {
       }
     }
     this.tabs.set(id, link)
-    link.ready = this.fetch(link, '/poll?initialize=true', 'POST',
-      AbortSignal.any([link.abort.signal, AbortSignal.timeout(1800)])).then(async response => {
-      await response.body?.cancel()
-      if (!response.ok || link.abort.signal.aborted) return false
-      void this.poll(id, link)
-      return true
-    }).catch(() => false)
-    if (await link.ready) return active() && !link.abort.signal.aborted ? link.key : null
-    if (this.tabs.get(id) === link) this.close(id)
-    return null
+    return link
   }
 
   stop(): void {
@@ -110,6 +159,12 @@ export class ChatScreenChannel {
     this.tabs.delete(id)
     link.abort.abort()
     link.dispose()
+    clearTimeout(link.idle)
+    if (link.observation) return
+    if (link.control) {
+      link.control.grant.abort()
+      return
+    }
     const signal = AbortSignal.timeout(2000)
     void this.fetch(link, '', 'DELETE', signal).then(response => response.body?.cancel()).catch(() => {})
   }
@@ -127,7 +182,8 @@ export class ChatScreenChannel {
     try {
       while (!signal.aborted && Date.now() < link.expires) {
         const prompt = link.prompt
-        const response = await this.fetch(link, prompt ? '/poll?active=' + prompt.id : '/poll', 'POST',
+        const path = prompt ? '/poll?active=' + prompt.id : '/poll'
+        const response = await this.fetch(link, path, 'POST',
           AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
         if (response.status === 410 && prompt) {
           await response.body?.cancel()
@@ -154,7 +210,7 @@ export class ChatScreenChannel {
     const cancelled = new AbortController()
     const signal = AbortSignal.any([link.abort.signal, cancelled.signal,
       AbortSignal.timeout(Math.max(1, Date.parse(request.expires_at) - Date.now()))])
-    const canPrompt = link.active() && !link.prompt && !signal.aborted
+    const canPrompt = !link.control && link.active() && !link.prompt && !signal.aborted
     if (canPrompt) link.prompt = { id: request.id, abort: cancelled }
     try {
       const image = canPrompt ? await this.show(request, signal) : null

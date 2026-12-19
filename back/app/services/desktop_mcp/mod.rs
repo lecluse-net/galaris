@@ -17,6 +17,7 @@ use uuid::Uuid;
 mod expiry;
 pub(crate) use expiry::serve_desktop_mcp_expiry;
 mod queue;
+mod socket;
 mod register;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ const SESSION: &str = "mcp-session-id";
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/ws/desktop-vnc", axum::routing::get(socket::upgrade))
         .route("/api/services/desktop-mcp", post(register::register))
         .route("/api/services/desktop-mcp/{id}/poll", post(poll))
         .route("/api/services/desktop-mcp/{id}/complete", post(complete))
@@ -60,6 +62,10 @@ fn credential(headers: &HeaderMap, key: &str) -> Result<String, ApiError> {
 }
 fn matches_digest(stored: &str, supplied: &str) -> bool {
     stored.as_bytes().ct_eq(supplied.as_bytes()).into()
+}
+
+pub(super) fn verifies_device(headers: &HeaderMap, stored: &str) -> bool {
+    credential(headers, DESKTOP).is_ok_and(|token| matches_digest(stored, &token))
 }
 
 #[derive(Deserialize)]

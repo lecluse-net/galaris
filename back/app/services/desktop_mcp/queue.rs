@@ -62,28 +62,37 @@ pub(super) async fn poll(
         if !authenticate(&mut tx, relay, token, true).await? {
             return Ok(Value::Null);
         }
-        let job: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
-            "UPDATE desktop_mcp_requests SET claimed=true WHERE id=(
-                SELECT id FROM desktop_mcp_requests WHERE relay_id=$1 AND NOT claimed
-                AND expires_at>clock_timestamp() ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED)
-             RETURNING id,session_key,message_ciphertext",
-        )
-        .bind(relay)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some((request, session, cipher)) = job {
-            let message = cipher
-                .as_deref()
-                .map(|value| open(state, value))
-                .transpose()?;
-            tx.commit().await?;
-            return Ok(json!({"request":request,"session":session,"message":message}));
-        }
+        let job = claim(state, &mut tx, relay).await?;
         tx.commit().await?;
+        if !job.is_null() {
+            return Ok(job);
+        }
         tokio::select! {
             _=state.shutdown.cancelled()=>break,
             _=sleep(Duration::from_millis(500))=>(),
         }
+    }
+    Ok(Value::Null)
+}
+
+pub(super) async fn claim(
+    state: &AppState, db: &mut PgConnection, relay: Uuid,
+) -> Result<Value, ApiError> {
+    let job: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
+        "UPDATE desktop_mcp_requests SET claimed=true WHERE id=(
+            SELECT id FROM desktop_mcp_requests WHERE relay_id=$1 AND NOT claimed
+            AND expires_at>clock_timestamp() ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+         RETURNING id,session_key,message_ciphertext",
+    )
+    .bind(relay)
+    .fetch_optional(db)
+    .await?;
+    if let Some((request, session, cipher)) = job {
+        let message = cipher
+            .as_deref()
+            .map(|value| open(state, value))
+            .transpose()?;
+        return Ok(json!({"request":request,"session":session,"message":message}));
     }
     Ok(Value::Null)
 }

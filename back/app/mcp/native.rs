@@ -30,6 +30,7 @@ use crate::app::{
 };
 
 mod approval;
+pub(crate) mod desktop;
 pub(crate) mod probe;
 pub(crate) mod browser;
 pub(crate) mod console;

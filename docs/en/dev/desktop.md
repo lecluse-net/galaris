@@ -4,7 +4,7 @@
 
 The independent `desktop/` package reuses the server interface and bundles the
 Vue/Quasar server selector, local MCP settings, tab bar, and Electron runtime.
-Remote views stay isolated from local operations.
+The Linux package also includes the Wayland helper. Remote views stay isolated from local operations.
 See decision [0292](../../../_bmad-output/decisions/0292-desktop-client.md) and the
 [user journey](../user/desktop.md).
 
@@ -120,11 +120,18 @@ tab, disconnecting, and expiry invalidate pending requests.
 
 ## Screenshots during VNC sharing
 
+The Desktop main process opens one outbound WebSocket at `/ws/desktop-vnc`
+on the Galaris host and port. The first message authenticates the account and
+device. Tokens stay out of the URL. Registration, consent, MCP calls, commands,
+JPEGs and automatic Chat captures use this channel. The proxy must forward HTTP
+upgrades under `/ws/`. Installed clients use WSS. Plain WS is limited to loopback
+development. This requires no inbound port, network VNC server or RFB tunnel.
+
 The native menu contains the sharing switch, status and errors. An isolated local
 `WebContentsView` with no preload stays detached from all windows and keeps one
 video track without audio, selected through the PipeWire portal on Wayland.
 Each authorized request uses the live track. Server checks and Chat storage
-still apply. The HTTPS relay also exposes `vnc_open`, `vnc_status`,
+still apply. The WebSocket relay also exposes `vnc_open`, `vnc_status`,
 `vnc_screenshot` and `vnc_close` through the agent MCP endpoint.
 It returns a bounded JPEG image block excluded from the persisted receipt.
 Closing an agent session releases its reservation. Only the device can start sharing.
@@ -144,13 +151,44 @@ The server checks the session, decoded JPEG dimensions and 375,000-byte limit.
 Older clients may omit both source dimensions. The portal uses coordinates local
 to the stream. This sharing mode exposes neither global desktop coordinates nor input control.
 
-Tests connect a synthetic driver to the `type`, `press` and `mouse` MCP tools.
+## Wayland control prototype
+
+The control menu launches `galaris-wayland` in a separate process. Linux packages
+include its source and license in `resources/wayland-source`. It links the system
+LibVNCServer, LibVNCClient, GLib, GdkPixbuf and PipeWire libraries. On Debian,
+check for `libvncserver1`, `libvncclient1`, `libpipewire-0.3-0` and an
+`xdg-desktop-portal` backend supporting RemoteDesktop and ScreenCast. The helper
+requires one monitor, its logical size and both input devices. It rejects partial
+grants. The stream must provide CPU-readable four-byte RGB or BGR pixels.
+A format change ends sharing. See [decision 0345](../../../_bmad-output/decisions/0345-desktop-wayland-control.md).
+
+The private Chat button and the light at the right edge of the tab bar manage
+the same grant. The isolated Desktop world verifies the user click. The server
+binds a fresh screen session to the tab, direct room, agent owner, relay and
+active `vnc` connection. Only the grant digest is stored in `control_binding`.
+The server rechecks permissions every five seconds on the WebSocket. A denial
+or a broken connection stops sharing. Desktop never reconnects automatically
+or replays an input command.
+A new message from that tab enables the internal Rig worker to offer enabled
+tools on that account to a vision model. Tools requiring approval stay excluded.
+A screenshot feeds the next multimodal call. The journal keeps metadata without
+the JPEG. External MCP calls are limited to the separate observation mode.
+
+With `view_only=false`, authorized agents can call `vnc_type`, `vnc_press` and `vnc_mouse`.
 Each action requires the latest screenshot to have `refreshed=true` and consumes
 its `frame` number when transmission starts. Mouse actions also require a matching
 `geometry_generation`. The driver receives RFB key and pointer events. When the
 owner closes the session or the local user revokes access, Desktop interrupts
 the sequence and attempts to release held keys and buttons before closing the
 driver. A transmission error ends sharing and prevents automatic retries.
+After five seconds Desktop interrupts an ongoing action and attempts to
+release held inputs. Some characters may already have reached the application.
+
+On a test Wayland desktop, check denial in the portal, then grant control.
+In private Chat, ask the agent to open a session, locate an editor in the JPEG
+and click it. Capture again before typing `Bonjour, été !`, then read the next
+image. Test fractional scaling and revocation during typing. Separately verify
+that the multimodal model request includes the JPEG. These live checks are pending.
 
 ## Distribution and updates
 

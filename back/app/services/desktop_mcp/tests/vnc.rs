@@ -1,16 +1,37 @@
 use super::*;
-use crate::app::{documentation::Snapshots, mcp};
+use crate::app::{
+    documentation::Snapshots,
+    harness::contracts::{DriverEvent, InferenceDriver, InferenceRequest},
+    llm::rig::{
+        RigDriver, RigProtocol, RigProviderSettings, ToolTurn,
+        scripted::{Exchange, Reply, ScriptedRig},
+    },
+    mcp,
+    services::external_mcp as remote,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use std::time::Duration;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+type Peer = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(access: &str, relay: Uuid, token: &str, control: Value) -> (Peer, Value) {
+    let (mut socket, _) = connect_async("ws://127.0.0.1:8000/ws/desktop-vnc").await.unwrap();
+    let hello = json!({"access":access,"relay":relay,"token":token,"control":control});
+    socket.send(Message::Text(hello.to_string().into())).await.unwrap();
+    let reply = socket.next().await.unwrap().unwrap();
+    (socket, serde_json::from_slice(&reply.into_data()).unwrap())
+}
 
 const BASE: &str = "http://127.0.0.1:8000/api";
 
-// Only the desktop is synthetic. Use a visible target so a text-only reply
-// or an unrelated JPEG cannot satisfy the agent-side assertion.
-fn screenshot(session: Uuid) -> Value {
+// The target moves after the click. A replayed JPEG cannot prove its effect.
+fn screenshot(session: Uuid, clicked: bool) -> Value {
+    let left = if clicked { 16 } else { 64 };
     let pixels = image::RgbImage::from_fn(96, 64, |x, y| {
-        if (64..80).contains(&x) && (16..32).contains(&y) {
+        if (left..left + 16).contains(&x) && (16..32).contains(&y) {
             image::Rgb([255, 255, 255])
         } else {
             image::Rgb([0, 0, 0])
@@ -18,23 +39,106 @@ fn screenshot(session: Uuid) -> Value {
     });
     let mut jpeg = std::io::Cursor::new(Vec::new());
     pixels.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let frame = if clicked { 2 } else { 1 };
     let info = json!({"session_id":session,"width":96,"height":64,"source_width":96,
-        "source_height":64,"geometry_generation":1,"frame":1,"refreshed":true,"uri":null});
+        "source_height":64,"geometry_generation":1,"frame":frame,
+        "refreshed":true,"uri":null});
     json!({"isError":false,"content":[
         {"type":"text","text":info.to_string()},
         {"type":"image","mimeType":"image/jpeg","data":STANDARD.encode(jpeg.get_ref())}
     ]})
 }
 
-async fn desktop(client: Client, relay: Uuid, device: String) {
-    let url = format!("{BASE}/services/desktop-mcp/{relay}");
-    let session = Uuid::new_v4();
+// Use the worker's transient frame attachment, outside the sealed transcript.
+async fn request_click(frame: &Value) -> Value {
+    const MODEL: &str = "pixtral-12b";
+    let image = &frame["content"][1];
+    let metadata = frame["content"][0]["text"].as_str().unwrap();
+    let info: Value = serde_json::from_str(metadata).unwrap();
+    let data = image["data"].as_str().unwrap();
+    let expected = format!("data:image/jpeg;base64,{data}");
+    let prompt = format!("Click the center of the white square in this desktop frame. Frame metadata: {metadata}");
+    let mut turn = ToolTurn::default();
+    turn.definitions.push((
+        "vnc_mouse".into(), "Click a pixel".into(),
+        json!({"type":"object","properties":{
+            "session_id":{"type":"string"},"frame":{"type":"integer"},"geometry_generation":{"type":"integer"},
+            "action":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"}
+        }}),
+    ));
+    let provider = ScriptedRig::start(MODEL, vec![Exchange::new(
+        |_| true,
+        Reply::Tool {
+            id: "click0001",
+            name: "vnc_mouse",
+            arguments: json!({
+                "session_id":info["session_id"],"action":"click","frame":info["frame"],
+                "geometry_generation":info["geometry_generation"],"x":72,"y":24
+            }),
+        },
+    )]).await;
+    let driver = RigDriver::new(RigProviderSettings {
+        protocol: RigProtocol::for_provider("openai_compatible", Some("mistral")).unwrap(),
+        base_url: provider.base_url.clone(),
+        api_key: "synthetic-vision-key".into(),
+        model: MODEL.into(),
+    }).unwrap();
+    turn.attach_desktop_frame(STANDARD.decode(data).unwrap()).unwrap();
+    let request: InferenceRequest = serde_json::from_value(json!({
+        "run_id":Uuid::new_v4(), "llm_id":1, "purpose":"synthetic_desktop",
+        "prompt":prompt, "parameters":{"max_output_tokens":256}
+    })).unwrap();
+    let call = driver.physical_call_for(Uuid::new_v4()).with_tools(turn.clone());
+    let events = call.stream(request).collect::<Vec<_>>().await;
+    let requests = provider.finish().await.unwrap();
+    let body = &requests[0];
+    assert_eq!(body["tools"][0]["function"]["name"], "vnc_mouse");
+    let messages = body["messages"].as_array().unwrap();
+    // Chat providers can encode plain user text as a string or a text part.
+    assert!(messages.iter().any(|message| {
+        let content = &message["content"];
+        message["role"] == "user" && (content == prompt.as_str()
+            || content.as_array().is_some_and(|parts| parts.iter().any(|part|
+                part["type"] == "text" && part["text"] == prompt.as_str())))
+    }), "missing desktop prompt");
+    let frame_message = messages.last().unwrap();
+    assert_eq!(frame_message["role"], "user");
+    let parts = frame_message["content"].as_array().unwrap();
+    let images: Vec<_> = parts.iter()
+        .filter(|part| part["type"] == "image_url")
+        .map(|part| part["image_url"]["url"].as_str())
+        .collect();
+    assert_eq!(images, [Some(expected.as_str())]);
+    let events = events.into_iter().collect::<Result<Vec<_>, _>>().unwrap();
+    let Some(DriverEvent::Completed(result)) = events.last() else {
+        panic!("missing multimodal completion");
+    };
+    assert_eq!(result.finish_reason.as_deref(), Some("tool_calls"));
+    let mut proposals = events.iter().filter_map(|event| match event {
+        DriverEvent::Message(message) if message.tool_arguments.is_some() => Some(message),
+        _ => None,
+    });
+    let proposal = proposals.next().unwrap();
+    assert!(proposals.next().is_none());
+    assert_eq!(proposal.tool_name.as_deref(), Some("vnc_mouse"));
+    assert_eq!(proposal.tool_call_external_id.as_deref(), Some("click0001"));
+    let arguments = proposal.tool_arguments.as_ref().unwrap();
+    turn.advance(&[("click0001", "vnc_mouse", arguments, String::new(), false)]).unwrap();
+    assert!(!turn.checkpoint().unwrap().to_string().contains(data));
+    Value::Object(arguments.clone())
+}
+
+async fn desktop(mut socket: Peer) {
+    socket.send(Message::Text(json!({"ready":true}).to_string().into())).await.unwrap();
+    let mut session = Uuid::new_v4();
     let mut owner = None;
     let mut calls = Vec::new();
+    let mut clicked = false;
     loop {
-        let job: Value = client.post(format!("{url}/poll")).header(DESKTOP, &device)
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-        if job.is_null() {
+        let frame = socket.next().await.unwrap().unwrap();
+        let job: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+        if job["ping"] == true {
+            socket.send(Message::Text(json!({"pong":true}).to_string().into())).await.unwrap();
             continue;
         }
         let message = &job["message"];
@@ -44,6 +148,12 @@ async fn desktop(client: Client, relay: Uuid, device: String) {
             "tools/list" => json!({"tools":[
                 {"name":"open","inputSchema":{"type":"object","additionalProperties":false}},
                 {"name":"screenshot","inputSchema":{"type":"object","required":["session_id"]}},
+                {"name":"mouse","description":"Click a pixel on the observed desktop.",
+                    "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+                        "session_id":{"type":"string"},"frame":{"type":"integer"},
+                        "geometry_generation":{"type":"integer"},"action":{"enum":["click"],"type":"string"},
+                        "x":{"type":"integer"},"y":{"type":"integer"}},
+                    "required":["session_id","frame","geometry_generation","action","x","y"]}},
                 {"name":"close","inputSchema":{"type":"object","required":["session_id"]}}
             ]}),
             "tools/call" => {
@@ -53,25 +163,41 @@ async fn desktop(client: Client, relay: Uuid, device: String) {
                 assert_eq!(owner.get_or_insert_with(|| principal.to_owned()).as_str(), principal);
                 let name = params["name"].as_str().unwrap();
                 calls.push(name.to_owned());
-                if name != "open" {
+                if matches!(name, "screenshot" | "close") {
                     assert_eq!(params["arguments"], json!({"session_id":session}));
                 }
                 match name {
                     "open" => json!({"content":[{"type":"text","text":json!({
-                        "session_id":session,"view_only":true
+                        "session_id":session,"view_only":calls.len()==1
                     }).to_string()}]}),
-                    "screenshot" => screenshot(session),
+                    "screenshot" => screenshot(session, clicked),
+                    "mouse" => {
+                        assert!(!clicked, "a repeated operation reached the desktop");
+                        assert_eq!(params["arguments"], json!({
+                            "session_id":session,"frame":1,"geometry_generation":1,
+                            "action":"click","x":72,"y":24
+                        }));
+                        clicked = true;
+                        json!({"content":[{"type":"text","text":json!({
+                            "sent":true,"next":"screenshot"
+                        }).to_string()}]})
+                    }
                     "close" => json!({"content":[{"type":"text","text":"{\"closed\":true}"}]}),
                     _ => panic!("unexpected desktop operation"),
                 }
             }
             _ => panic!("unexpected relay message"),
         };
-        client.post(format!("{url}/complete")).header(DESKTOP, &device)
-            .json(&json!({"request":job["request"],"response":{"result":result}}))
-            .send().await.unwrap().error_for_status().unwrap();
+        let reply = json!({"request":job["request"],"response":{"result":result}});
+        socket.send(Message::Text(reply.to_string().into())).await.unwrap();
         if params["name"] == "close" {
-            assert_eq!(calls, ["open", "screenshot", "close"]);
+            if !clicked {
+                assert_eq!(calls, ["open", "screenshot", "close"]);
+                owner = None;
+                session = Uuid::new_v4();
+                continue;
+            }
+            assert_eq!(calls, ["open", "screenshot", "close", "open", "screenshot", "mouse", "screenshot", "close"]);
             break;
         }
     }
@@ -107,10 +233,8 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         .build()?;
     let relay = Uuid::new_v4();
     let device = "d".repeat(43);
-    let registered: Value = client.post(format!("{BASE}/services/desktop-mcp"))
-        .bearer_auth(editor).header(DESKTOP, &device)
-        .json(&json!({"relay":relay,"label":"vnc"}))
-        .send().await?.error_for_status()?.json().await?;
+    let (socket, registered) = connect(&editor, relay, &device, Value::Null).await;
+    assert_eq!(connect(&editor, relay, &"x".repeat(43), Value::Null).await.1["error"], 403);
     let service = registered["service_id"].as_i64().unwrap() as i32;
     let code = format!("vnc-{}", relay.simple());
     let agent: i32 = sqlx::query_scalar(
@@ -130,7 +254,11 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
     )
     .bind(agent).bind(service).fetch_one(&pool).await?;
 
-    let peer = tokio::spawn(desktop(client.clone(), relay, device));
+    let user = sqlx::query_scalar::<_, i32>("SELECT user_id FROM agents WHERE id=$1")
+        .bind(agent).fetch_one(&pool).await?;
+    let mut headers = HeaderMap::new();
+    headers.insert("x-desktop-mcp-token", device.parse()?);
+    let peer = tokio::spawn(desktop(socket));
     tokio::time::timeout(Duration::from_secs(5), async {
         while !sqlx::query_scalar::<_, bool>(
             "SELECT last_seen_at IS NOT NULL FROM desktop_mcp_relays WHERE id=$1",
@@ -138,10 +266,25 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await?;
-    let call = async |name: &str, arguments: Value, operation: Uuid| {
-        let request = client.post(format!("{BASE}/mcp/{code}")).bearer_auth(&token)
+    let endpoint = || {
+        client.post(format!("{BASE}/mcp/{code}")).bearer_auth(&token)
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-11-25")
+    };
+    let check_inventory = async |visible: bool| {
+        let request = endpoint().json(&json!({
+            "jsonrpc":"2.0","id":0,"method":"tools/list","params":{}
+        }));
+        let reply = mcp::test_response(request, StatusCode::OK).await;
+        let tools = reply["result"]["tools"].as_array().unwrap();
+        for name in ["vnc_open", "vnc_screenshot", "vnc_close"] {
+            assert_eq!(tools.iter().any(|tool| tool["name"] == name), visible, "{name}");
+        }
+        assert!(!tools.iter().any(|tool| tool["name"] == "vnc_mouse"));
+    };
+    check_inventory(true).await;
+    let call = async |name: &str, arguments: Value, operation: Uuid| {
+        let request = endpoint()
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
                 "name":name,"arguments":arguments,"_meta":{"galaris.desktop/v1":"a".repeat(64),
                     "galaris.execution/v1":{"operation_id":operation}}
@@ -151,6 +294,7 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
     let opened = call("vnc_open", json!({}), Uuid::new_v4()).await;
     assert_eq!(opened["isError"], false);
     let info: Value = serde_json::from_str(opened["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(info["view_only"], true);
     let args = json!({"session_id":info["session_id"]});
     let operation = Uuid::new_v4();
     let frame = call("vnc_screenshot", args.clone(), operation).await;
@@ -177,20 +321,136 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
     let receipt: Value = serde_json::from_str(&key.decrypt(&receipts[0]).unwrap())?;
     assert_eq!(receipt["response"], replay);
     assert!(!receipt.to_string().contains(data));
+
+    assert_eq!(call("vnc_close", args, Uuid::new_v4()).await["isError"], false);
+    let room = Uuid::new_v4();
+    let tab = Uuid::new_v4();
+    let resolve = async |room, tab, headers: &HeaderMap| {
+        let mut tx = pool.begin().await.unwrap();
+        let grant = remote::desktop::resolve(&mut tx, &key, agent, user, room, tab, Some((relay, headers))).await.unwrap();
+        tx.commit().await.unwrap();
+        grant
+    };
+    assert!(resolve(room, tab, &HeaderMap::new()).await.is_none());
+    let grant = resolve(room, tab, &headers).await.unwrap();
+    assert_ne!(grant.binding(), resolve(Uuid::new_v4(), tab, &headers).await.unwrap().binding());
+    assert_ne!(grant.binding(), resolve(room, Uuid::new_v4(), &headers).await.unwrap().binding());
+    let private = async |name: &str, args: Value, operation| {
+        let found = grant.discover(&pool, name).await;
+        let mut tx = pool.begin().await.unwrap();
+        let admission = grant.admit(&mut tx, &key, operation, name, args, found).await.unwrap();
+        tx.commit().await.unwrap();
+        match admission {
+            remote::Admission::Replay(value) => value,
+            remote::Admission::Dispatch(mut ticket) => {
+                let result = ticket.send().await.unwrap();
+                let mut tx = pool.begin().await.unwrap();
+                let result = grant.finish(ticket, &mut tx, &key, result).await.unwrap().unwrap();
+                tx.commit().await.unwrap();
+                result
+            }
+            _ => panic!("missing private dispatch"),
+        }
+    };
+    let opened = private("vnc_open", json!({}), Uuid::new_v4()).await;
+    let info: Value = serde_json::from_str(opened["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(info["view_only"], false);
+    let args = json!({"session_id":info["session_id"]});
+    let frame = private("vnc_screenshot", args.clone(), Uuid::new_v4()).await;
+    let click = request_click(&frame).await;
+    let click_id = Uuid::new_v4();
+    assert_eq!(call("vnc_mouse", click.clone(), click_id).await["isError"], true);
+    let sent = private("vnc_mouse", click.clone(), click_id).await;
+    assert_eq!(sent["isError"], false);
+    let outcome: Value = serde_json::from_str(sent["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(outcome["sent"], true);
+    assert_eq!(private("vnc_mouse", click.clone(), click_id).await, sent);
+
+    let after = private("vnc_screenshot", args.clone(), Uuid::new_v4()).await;
+    let observed: Value = serde_json::from_str(after["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(observed["frame"], 2);
+    let updated = STANDARD.decode(after["content"][1]["data"].as_str().unwrap())?;
+    let pixels = image::load_from_memory(&updated)?.to_luma8();
+    assert!(pixels[(24, 24)][0] > 240 && pixels[(72, 24)][0] < 15);
+
     // Keep the device available so an offline peer cannot mask a missing policy check.
     sqlx::query("UPDATE connections SET active=false WHERE id=$1")
         .bind(connection).execute(&pool).await?;
+    check_inventory(false).await;
+    assert!(resolve(room, tab, &headers).await.is_none());
     let denied = call("vnc_screenshot", args.clone(), Uuid::new_v4()).await;
     assert_eq!(denied["isError"], true);
     assert!(!denied.to_string().contains(data));
+    let mut revoked = click;
+    revoked["frame"] = observed["frame"].clone();
+    assert_eq!(call("vnc_mouse", revoked, Uuid::new_v4()).await["isError"], true);
     sqlx::query("UPDATE connections SET active=true WHERE id=$1")
         .bind(connection).execute(&pool).await?;
-    let closed = call("vnc_close", args, Uuid::new_v4()).await;
+    let closed = private("vnc_close", args, Uuid::new_v4()).await;
     assert_eq!(closed["isError"], false);
     tokio::time::timeout(Duration::from_secs(5), peer).await??;
     assert_eq!(sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM desktop_mcp_requests WHERE relay_id=$1",
     ).bind(relay).fetch_one(&pool).await?, 0);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT last_seen_at IS NOT NULL FROM desktop_mcp_relays WHERE id=$1",
+        ).bind(relay).fetch_one(&pool).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await?;
+    // Reconnect as the agent owner in a real web family. The socket must
+    // terminate on revocation even without another agent call.
+    let role: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
+        .bind(&code).fetch_one(&pool).await?;
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM privileges WHERE code IN ('SERVICE_EDIT','CHAT_SEND')")
+        .bind(role).execute(&pool).await?;
+    sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
+        .bind(user).bind(role).execute(&pool).await?;
+    let family = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO user_refresh_sessions(user_id,family_id,token_hash,expires_at,created_at)
+        VALUES($1,$2,$3,now()+interval '10 minutes',now())")
+        .bind(user).bind(&family).bind(digest(&family)).execute(&pool).await?;
+    let login = encode(
+        &Header::default(),
+        &json!({"sub":format!("{code}@example.invalid"),"user_id":user,"role_id":role,
+            "session_family":family,"exp":chrono::Utc::now().timestamp()+120}),
+        &EncodingKey::from_secret(params::auth_key(&pool, &key).await?.as_bytes()),
+    )?;
+    sqlx::query("INSERT INTO services(code,label,description,connection_schema)
+        VALUES ('chat','Chat','','{}') ON CONFLICT(code) DO NOTHING").execute(&pool).await?;
+    sqlx::query("WITH account AS (
+        INSERT INTO connections(agent_id,service_id,active)
+        SELECT $1,id,true FROM services WHERE code='chat' RETURNING id,service_id
+    ), identity_row AS (
+        INSERT INTO messenger_users(id,service_id,galaris_user_id,external_id,display_name)
+        SELECT $2,service_id,$3,'user:' || $3::integer::text,'Fixture' FROM account RETURNING id
+    ), direct AS (
+        INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
+        SELECT $4,id,$4::uuid::text,'Fixture','direct','text' FROM account RETURNING id
+    ) INSERT INTO messenger_room_users(room_id,user_id,role)
+      SELECT direct.id,identity_row.id,'owner' FROM direct,identity_row")
+        .bind(agent).bind(Uuid::new_v4()).bind(user).bind(room).execute(&pool).await?;
+    let scope = |room: Uuid| json!({"agent":agent,"room":room,"key":"s".repeat(43)});
+    assert_eq!(connect(&login, relay, &device, scope(Uuid::new_v4())).await.1["error"], 403);
+    let (mut socket, bound) = connect(&login, relay, &device, scope(room)).await;
+    assert_eq!(bound["owner"].as_str().unwrap().len(), 64);
+    socket.send(Message::Text(json!({"ready":true}).to_string().into())).await?;
+    sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+        .bind(connection).execute(&pool).await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = socket.next().await.unwrap().unwrap();
+            let reply: Value = serde_json::from_slice(&frame.into_data()).unwrap();
+            if reply["error"] == 403 { break; }
+            assert_eq!(reply["ping"], true);
+            socket.send(Message::Text(json!({"pong":true}).to_string().into())).await.unwrap();
+        }
+    }).await?;
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM chat_desktop_screen_sessions WHERE web_family=$1)",
+    ).bind(family).fetch_one(&pool).await?);
     server.abort();
     Ok(())
 }

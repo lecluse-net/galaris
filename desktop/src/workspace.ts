@@ -3,6 +3,7 @@ import { externalURL, remotePreferences, sameOrigin } from './policy.ts'
 import { tabBarHeight, workspaceURL } from './layout.ts'
 import { readShellLayout, shellScript, type ShellLayout } from './shell.ts'
 import type { TabsState } from './contracts.ts'
+import { watchChat, type PrivateChat } from './vnc/chat.ts'
 
 export const tabsURL = 'galaris-desktop://launcher/index.html?tabs'
 type Translate = (key: 'newTab' | 'closeTab' | 'tabs' | 'openInTab' | 'addToDictionary' | 'noSuggestions') => string
@@ -13,6 +14,20 @@ export class Workspace {
   private views = new Map<number, WebContentsView>()
   private shells = new Map<number, ShellLayout>()
   private activeId = 0
+  private readonly chats = new Map<number, PrivateChat>()
+  private shareState: Pick<TabsState, 'sharing' | 'sharingError'> = {}
+  get chat() { return this.chats.get(this.activeId) }
+  setSharing(sharing: NonNullable<TabsState['sharing']>, sharingError = '') {
+    this.shareState = { sharing, sharingError }
+    this.changed()
+    const contents = this.active
+    if (contents && !contents.isDestroyed() && sameOrigin(contents.getURL(), this.origin)) {
+      void contents.executeJavaScriptInIsolatedWorld(1003, [{
+        code: this.chat ? 'document.documentElement.dataset.desktopSharing = ' + JSON.stringify(sharing)
+          : 'delete document.documentElement.dataset.desktopSharing'
+      }]).catch(() => {})
+    }
+  }
   private closing: Promise<boolean> | undefined
   private destroying = false
 
@@ -23,7 +38,8 @@ export class Workspace {
     private readonly t: Translate,
     private readonly failed: () => void,
     private readonly requestQuit: () => void,
-    chromePreferences: Electron.WebPreferences
+    chromePreferences: Electron.WebPreferences,
+    private readonly onChat?: (clicked: boolean) => void
   ) {
     this.chrome = new WebContentsView({ webPreferences: chromePreferences })
     window.contentView.addChildView(this.chrome)
@@ -42,14 +58,16 @@ export class Workspace {
   owns(contents: Electron.WebContents): boolean { return this.views.has(contents.id) }
   snapshot(): TabsState {
     const shell = this.shells.get(this.activeId)
-    return { activeId: this.activeId,
+    return { activeId: this.activeId, ...this.shareState, canShare: Boolean(this.chat),
       dark: shell?.integrated ? shell.dark : null,
       surface: shell?.integrated ? shell.surface : 'rgb(255, 255, 255)',
       canGoBack: this.active?.navigationHistory.canGoBack() ?? false,
       canGoForward: this.active?.navigationHistory.canGoForward() ?? false,
-      tabs: [...this.views.values()].map(({ webContents: contents }) => ({
-      id: contents.id, title: contents.getTitle() || this.t('newTab'), loading: contents.isLoading()
-    })) }
+      // Revocation can refresh the menu before Electron delivers the destroyed event.
+      tabs: [...this.views.values()].flatMap(({ webContents: contents }) =>
+        !contents || contents.isDestroyed() ? [] : [{
+          id: contents.id, title: contents.getTitle() || this.t('newTab'), loading: contents.isLoading()
+        }]) }
   }
   private changed(): void {
     if (!this.window.isDestroyed() && !this.chrome.webContents.isDestroyed()) this.chrome.webContents.send('desktop:tabs-changed', this.snapshot())
@@ -73,7 +91,9 @@ export class Workspace {
   }
   select(id: number): void {
     if (!this.views.has(id)) return
+    const previous = this.activeId
     this.activeId = id
+    if (id !== previous) this.onChat?.(false)
     for (const [key, view] of this.views) view.setVisible(key === id)
     this.layout()
     this.active?.focus()
@@ -107,6 +127,12 @@ export class Workspace {
     view.setVisible(false)
     this.guard(contents, true)
     this.shortcuts(contents)
+    let revision = 0
+    const clearChat = () => {
+      revision++
+      if (this.chats.delete(id) && this.activeId === id) this.onChat?.(false)
+    }
+    contents.on('render-process-gone', clearChat)
     contents.on('console-message', details => {
       if (details.frame !== contents.mainFrame || !sameOrigin(contents.getURL(), this.origin)) return
       const shell = readShellLayout(details.message)
@@ -117,12 +143,21 @@ export class Workspace {
     })
     contents.on('dom-ready', () => {
       if (!sameOrigin(contents.getURL(), this.origin)) return
+      if (this.onChat) {
+        const document = ++revision
+        const current = () => document === revision && !contents.isDestroyed()
+        void watchChat(contents, this.origin, current, (chat, clicked) => {
+          if (chat) this.chats.set(id, chat)
+          else this.chats.delete(id)
+          if (this.activeId === id) this.onChat?.(clicked && Boolean(chat))
+        }).catch(() => { if (current()) clearChat() })
+      }
       void contents.executeJavaScriptInIsolatedWorld(1001, [{ code: shellScript }]).catch(() => {
         if (!contents.isDestroyed()) { this.shells.delete(id); this.layout(); this.changed() }
       })
     })
     contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
-      if (mainFrame && !inPlace) { this.shells.delete(id); this.layout(); this.changed() }
+      if (mainFrame && !inPlace) { clearChat(); this.shells.delete(id); this.layout(); this.changed() }
     })
     contents.on('page-title-updated', () => this.changed())
     contents.on('did-start-loading', () => this.changed())
@@ -139,6 +174,8 @@ export class Workspace {
       const index = ids.indexOf(id)
       this.views.delete(id)
       this.shells.delete(id)
+      // Revocation publishes a tabs snapshot. Exclude the destroyed view first.
+      clearChat()
       if (this.destroying) return
       if (this.activeId === id) this.select(ids[index + 1] ?? ids[index - 1] ?? 0)
       this.changed()

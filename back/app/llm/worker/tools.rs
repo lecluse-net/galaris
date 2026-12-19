@@ -60,6 +60,7 @@ pub(super) enum Resume {
 }
 
 pub(super) enum Progress {
+    Desktop(Box<desktop::Pending>),
     ServiceSkill(Chain, Box<crate::app::skill::change::files::Pending>),
     #[cfg(target_os="linux")]
     File(Chain,Box<crate::app::messenger::native_history::delivery::files::Pending>),
@@ -87,6 +88,7 @@ pub(super) struct Turn {
 }
 
 mod recovery;
+pub(super) mod desktop;
 mod nested;
 use nested::await_nested;
 pub(super) mod process;
@@ -130,6 +132,7 @@ impl Turn {
         run: Uuid,
         previous: Option<&Chain>,
         encryption: Option<&Encryption>,
+        vision: bool,
     ) -> Result<Option<Self>, InferenceError> {
         if encryption.is_none() {
             return if previous.is_none() {
@@ -148,7 +151,15 @@ impl Turn {
         if limit == 0 && previous.is_none() {
             return Ok(None);
         }
-        let definitions = native::execution_catalogue(tx, &context, encryption).await?;
+        let mut definitions = native::execution_catalogue(tx, &context, encryption).await?;
+        if vision && matches!(context, Context::Conversation { .. }) {
+            native::desktop::extend(tx, &context, encryption.ok_or(InferenceError::Forbidden)?, &mut definitions).await?;
+        }
+        if previous.is_some_and(|chain| chain.reads.iter().any(|r| native::desktop::is_tool(&r.call.tool_name)))
+            && !definitions.iter().any(|d| d.name == "vnc_open")
+        {
+            return Err(InferenceError::Forbidden);
+        }
         let mut chain = match previous {
             Some(value) => value.clone(),
             None if definitions.is_empty() => return Ok(None),
@@ -358,6 +369,13 @@ impl Turn {
         mut chain: Chain,
         mut batch: Batch,
     ) -> Result<Progress, InferenceError> {
+        if batch.queued.iter().any(|(call, _)| native::desktop::is_tool(&call.tool_name)) {
+            if batch.queued.len() != 1 {
+                return Err(InferenceError::InvalidRequest("Use one desktop action per turn."));
+            }
+            let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
+            return Box::pin(desktop::prepare(tx, self, chain, call, binding, encryption.ok_or(InferenceError::Forbidden)?)).await;
+        }
         if batch.queued.iter().any(|(call, _)| native::console::command(&call.tool_name)) {
             if batch.queued.len() != 1 {
                 return Err(InferenceError::InvalidRequest("Run Console commands in a separate turn."));
@@ -695,7 +713,7 @@ impl Chain {
             return Err(InferenceError::BudgetExhausted);
         }
         let receipt = json!({"digest":format!("{:x}",Sha256::digest(bytes)),"rejected":rejected});
-        if rejected {
+        if rejected && !native::desktop::is_tool(&call.tool_name) {
             self.journal
                 .reject_before_dispatch(&call, approval, receipt)
                 .map_err(|_| InferenceError::Forbidden)?;
@@ -972,7 +990,7 @@ pub(super) async fn resume(
         .dispatch(&mut tx, claim.lease.inference_id, key, next, batch)
         .await?;
     let status = match progress {
-        Progress::ServiceSkill(..) => return Err(InferenceError::Forbidden),
+        Progress::ServiceSkill(..) | Progress::Desktop(_) => return Err(InferenceError::Forbidden),
         #[cfg(target_os="linux")]
         Progress::File(..)=>return Err(InferenceError::Forbidden),
         #[cfg(target_os="linux")]
