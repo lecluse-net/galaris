@@ -328,8 +328,13 @@ image and a real `files` directory in the shared root. Use rsync for separate mo
 Full archives (version 2) stream the data tar in ordered parts of up to 8 MiB
 (`data.tar.000000000000`, etc.) into the same gzip file. Each save reads all data while
 application services are stopped, without staging an uncompressed data tar on disk.
-Restore needs space beside the archive for the reconstructed tar, its extraction, the dump
-and recovery archive, plus storage for staged data and a temporary database.
+Verification and restore also stream the data tar. Allow space beside the archive
+for database dumps, configuration and the recovery archive. The data volume must
+hold both incoming and existing files. PostgreSQL must hold both databases during replacement.
+
+Before downtime, Galaris checks database creation and ownership privileges, then compares
+incoming file sizes with free space on the data volume. This minimum excludes filesystem
+metadata, concurrent writes, database storage and archive space.
 
 To copy `/data/files` separately at the same logical point, run `make save KEEP_STOPPED=1`.
 Application services remain stopped after the archive; perform the separate rsync, then
@@ -354,6 +359,16 @@ archive retains the current state. The dump is restored into a temporary databas
 database/data replacement. Handled failures attempt to restore the previous state and retain
 diagnostics. The database role must be able to create and rename databases; PostgreSQL roles
 referenced by dump ACLs must already exist. Privileges are never automatically elevated.
+
+**Recovering an interrupted restore**. If `artifacts/restore-state/pending` exists,
+retain that journal, the installed image, the original archive and all volumes in place.
+Keep application services stopped and make sure PostgreSQL is reachable. Repeat the
+same `make restore FILE=...` command. This invocation handles recovery only.
+Galaris checks database and storage identities. If PostgreSQL committed the replacement,
+Galaris keeps the restored data. Otherwise, it restores the previous state and reports
+that the import is still outstanding. Repeat the command to import the archive.
+If recovery fails, inspect `artifacts/updates/` and retain the journal, databases
+and temporary directories.
 
 Services remain stopped after restoration. By default `/data/files` is neither saved nor modified:
 coordinate its **separate rsync** snapshot and select a compatible application binary before

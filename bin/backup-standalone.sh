@@ -132,7 +132,7 @@ standalone_backup() {
     # Older standalone images had no private run mount.
     local run_mount pinned_runs installed_runs
     run_mount=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data/runs"}}mounted{{end}}{{end}}' "$rust")
-    if [[ "$run_mount" == mounted ]]; then
+    if [[ "$run_mount" == mounted && "$recover" == false ]]; then
         pinned_runs=$(docker run --rm --pull never --network none --read-only --user 0:0 --mount "$root,readonly" \
             --entrypoint stat "$image" -c '%d:%i' /data/runs)
         running=$(docker inspect --format '{{.State.Running}}' "$rust")
@@ -157,6 +157,7 @@ standalone_backup() {
         --mount "type=bind,source=$PWD/.env,target=/installation.env,readonly"
         --mount "type=bind,source=$environment_file,target=/installed-environment.json,readonly"
         --mount "type=bind,source=$archive_directory,target=/backup"
+        --mount "type=bind,source=$PWD/artifacts/restore-state,target=/restore-state"
         --entrypoint /usr/local/bin/galaris-backend "$image" backup)
     resume_options=(--no-deps)
 }

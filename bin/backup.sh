@@ -12,7 +12,13 @@ case ${GALARIS_BACKUP_INCLUDE_FILES:-0} in
     *) echo 'INCLUDE_FILES must be 0 or 1.' >&2; exit 2 ;;
 esac
 source bin/update-journal.sh
-update_journal_start
+update_journal_start "$operation"
+mkdir -p -m 700 artifacts/restore-state
+recover=false
+if [[ -f artifacts/restore-state/pending ]]; then
+    recover=true
+    scope=()
+fi
 update_stage backup-preflight
 umask 077
 [[ ! -L artifacts/backups ]] || { echo 'Refusing a symlinked backup directory.' >&2; exit 2; }
@@ -75,6 +81,13 @@ finish() {
 trap 'finish "$?"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if "$recover"; then
+    (( ${#services[@]} == 0 )) || { echo 'Stop application services before recovery.' >&2; exit 2; }
+    update_stage restore-recovery
+    update_journal_command backup-recover "${helper[@]}" recover "/backup/$archive_name"
+    echo 'Recovery finished. Services remain stopped. No new import was attempted.'
+    exit 0
+fi
 if [[ "$operation" == restore ]]; then
     # Validate checksums, paths and encryption key before downtime.
     update_journal_command backup-verify "${helper[@]}" verify "/backup/$archive_name" "${scope[@]}"

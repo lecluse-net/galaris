@@ -181,8 +181,13 @@ pub(crate) fn run(args: &[String]) -> std::result::Result<(), String> {
         return Err("Full backup requires a real files directory".into());
     }
     let result = match operation.as_str() {
+        "recover" => ctx.recover(archive),
+        "verify" => ctx.check_restore_access().and_then(|_| {
+            workspace(parent(archive), "verify", |dir| {
+                ctx.verify(archive, dir).map(drop)
+            })
+        }),
         "save" => ctx.save(archive),
-        "verify" => workspace(parent(archive), "verify", |dir| ctx.verify(archive, dir)),
         "restore" => ctx.restore(archive),
         _ => return Err(usage.into()),
     };

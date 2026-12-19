@@ -155,6 +155,11 @@ then resume with `make start`.
 For a single archive including the shared root's `/data/files`, use `make save INCLUDE_FILES=1`.
 Restore it with `make restore FILE=<archive> INCLUDE_FILES=1`. This replaces the file store
 and includes it in the recovery archive. Separate file mounts still require rsync.
+
+If `artifacts/restore-state/pending` exists after an interrupted restore, keep the
+application stopped, PostgreSQL available and the original archive in place. Repeat
+the same restore command to recover. It keeps a committed replacement or restores the
+previous state and requests a new import. Never remove the journal to bypass recovery.
 Archives contain secrets and must remain private. See the [backup contract](docs/en/admin/installation.md#backup-and-restore).
 
 ## UNINSTALL

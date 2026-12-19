@@ -73,6 +73,10 @@ services:
       postgres: {condition: service_healthy}
 EOF
 "${compose[@]}" up -d --no-build --wait postgres
+docker run --init --rm -i --network "${backup_test_project}_default" --user 0:0 \
+    --tmpfs /limited:size=1m -e PGHOST=postgres -e PGUSER=testuser -e PGPASSWORD=synthetic-backup-test-password \
+    -e POSTGRES_USER=testuser -e POSTGRES_PASSWORD=synthetic-backup-test-password \
+    --entrypoint bash "$backup_test_project-back" < bin/test-backup-recovery.sh
 mkdir -p "$backup_test_root/artifacts/updates"
 if flock "$backup_test_root/artifacts/.maintenance.lock" \
     env -u APP_ENV -u FILE -u RELEASE_DIR make --no-print-directory -C "$backup_test_root" save; then

@@ -59,6 +59,15 @@ impl Postgres {
         })
     }
 
+    pub(super) fn endpoint(&self) -> String {
+        let address = (
+            &self.variables["PGHOST"],
+            &self.variables["PGPORT"],
+            &self.variables["PGUSER"],
+        );
+        hex::encode(Sha256::digest(json!(address).to_string()))
+    }
+
     pub(super) fn redact(&self, message: &str) -> String {
         let mut redacted = message.to_owned();
         for value in &self.private {
@@ -154,7 +163,10 @@ impl Postgres {
             "psql",
             Some(&self.database),
             &[
-                "-XAt", "--set", "ON_ERROR_STOP=1", "--command",
+                "-XAt",
+                "--set",
+                "ON_ERROR_STOP=1",
+                "--command",
                 "SELECT EXISTS (
                     SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
                     WHERE c.relkind IN ('r','p') AND n.nspname !~ '^pg_'
@@ -185,12 +197,7 @@ impl Postgres {
         let mut args = vec!["--exit-on-error", "--no-owner", "--single-transaction"];
         args.extend_from_slice(section);
         args.push("--");
-        self.execute(
-            "pg_restore",
-            Some(staged),
-            &args,
-            Some(path),
-        )
-        .map(drop)
+        self.execute("pg_restore", Some(staged), &args, Some(path))
+            .map(drop)
     }
 }

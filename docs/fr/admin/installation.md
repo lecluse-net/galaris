@@ -345,8 +345,15 @@ restauration échoue avant l’arrêt. Cette option exige une image compatible e
 Le format complet (version 2) écrit le TAR de données par blocs ordonnés de 8 Mio maximum
 (`data.tar.000000000000`, etc.) dans le même fichier gzip. La sauvegarde lit toutes les données
 à chaque fois, services applicatifs arrêtés, sans créer de TAR intermédiaire sur disque.
-Pour restaurer, prévoyez de la place à côté de l’archive pour le TAR reconstitué, son extraction,
-le dump et l’archive de secours, ainsi que pour les nouvelles données et la base temporaire.
+La vérification et la restauration lisent également le TAR en flux. Prévoyez de la place
+à côté de l’archive pour les dumps, la configuration et l’archive de secours. Le volume
+de données doit pouvoir accueillir les fichiers entrants en plus des anciens. PostgreSQL
+doit pouvoir héberger les deux bases pendant le remplacement.
+
+Avant l’arrêt, Galaris vérifie les droits de création de base et de propriétaire, puis
+compare la taille des fichiers entrants à l’espace libre sur le volume de données.
+Ce minimum ne couvre ni les métadonnées, ni les écritures concurrentes, ni l’espace
+nécessaire à PostgreSQL et aux archives.
 
 Pour copier séparément `/data/files` au même point logique, utilisez `make save KEEP_STOPPED=1` :
 les services restent arrêtés après l'archive. Effectuez alors le rsync séparé, puis `make start`.
@@ -375,6 +382,16 @@ et conserve les diagnostics. Le rôle PostgreSQL doit pouvoir créer et renommer
 rôles référencés par les ACL du dump doivent exister. Aucun privilège n'est élevé automatiquement.
 
 Après restauration, les services restent arrêtés. En mode par défaut, `/data/files` n'est ni sauvegardé ni modifié :
+**Reprise après interruption**. Si `artifacts/restore-state/pending` existe, conservez
+ce journal, l’image installée, l’archive originale et les volumes en place. Laissez
+les services applicatifs arrêtés et vérifiez que PostgreSQL est accessible. Relancez
+la même commande `make restore FILE=...`. Cette exécution traite uniquement la reprise.
+Galaris vérifie les identités des bases et du stockage. Si PostgreSQL a validé
+le remplacement, Galaris conserve les données restaurées. Sinon, il rétablit les
+données précédentes et signale que l’import reste à faire. Relancez alors la commande
+pour effectuer cet import. Si la reprise échoue, consultez `artifacts/updates/`
+sans supprimer le journal, les bases ou les répertoires temporaires.
+
 coordonnez sa copie **rsync séparée** avec la sauvegarde et sélectionnez le binaire compatible
 avant le redémarrage. La création d'une archive de secours ne protège pas d'une perte du disque
 qui la contient ; conservez une copie extérieure. `make tests-backup` exerce ces commandes sur

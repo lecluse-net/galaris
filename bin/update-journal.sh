@@ -49,6 +49,15 @@ update_maintenance_lock() {
         echo 'Another deployment, backup or restoration is running.' >&2
         return 2
     fi
+    if [[ -L artifacts/restore-state ]] ||
+       { [[ -d artifacts/restore-state ]] && ! flock -n artifacts/restore-state true; }; then
+        echo 'Restore state is unsafe or still locked by a running helper.' >&2
+        return 2
+    fi
+    if [[ ${1:-} != restore && -e artifacts/restore-state/pending ]]; then
+        echo 'Incomplete restoration. Run make restore with the original FILE before starting or updating.' >&2
+        return 2
+    fi
 }
 
 update_journal_start() {
@@ -62,7 +71,7 @@ update_journal_start() {
     mkdir -p artifacts/updates
     chmod 700 artifacts/updates
     # Backup, restore and deployment must not race the same database/data tree.
-    update_maintenance_lock
+    update_maintenance_lock "${1:-}"
     update_journal=$(mktemp "artifacts/updates/update-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX.log")
     local -a previous_journals
     mapfile -t previous_journals < <(find artifacts/updates -maxdepth 1 -type f -name 'update-*.log' ! -name "${update_journal##*/}" -printf '%f\n' | sort -r | tail -n +100)
