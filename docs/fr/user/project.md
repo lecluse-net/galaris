@@ -27,6 +27,28 @@ le titre, les propriétés et la description puis cliquez sur **Enregistrer**.
 Ouvrez une sous-tâche puis fermez-la pour retrouver la fiche parente. Fermez la fiche
 pour revenir à la vue filtrée.
 
+## Filtrer les tâches
+
+Choisissez un projet ou **Tous les projets**. Sur mobile, dépliez **Filtres**.
+Dans **Rechercher une tâche**, saisissez une partie du titre ou le numéro exact
+sans `#`. La recherche ignore les majuscules et les minuscules.
+
+Pour préparer votre semaine, activez **Mes tâches** et choisissez vendredi dans
+**Échéance au plus tard le**. Les résultats incluent les échéances du vendredi
+et les dates antérieures, y compris les retards. Les tâches sans échéance sont exclues.
+Vous pouvez combiner ces critères avec l’état, la priorité, le type, la catégorie
+et le sujet. Pour suivre le travail d’une autre personne ou d’un agent, désactivez
+**Mes tâches** et utilisez **Assigné à**. **Effacer les filtres** conserve le projet choisi.
+
+## Associer une tâche à un sujet
+
+Si vous avez accès aux sujets, cliquez sur **Sans sujet** dans le bandeau de la
+fiche et choisissez un sujet. À la création, enregistrez la tâche. Sur une tâche
+existante, le changement est immédiat et nécessite le droit d’écriture.
+Pour remplacer ou retirer le sujet, cliquez sur son nom puis choisissez un autre
+sujet ou effacez la sélection. Pour retrouver les tâches liées à un même sujet
+dans plusieurs projets, combinez **Tous les projets** et le filtre **Sujet**.
+
 ## Collaborer sur une tâche
 
 Le propriétaire ouvre le **Partage** dans la fiche du projet pour donner accès à une personne,
@@ -77,6 +99,11 @@ Pour changer l’ordre, faites glisser la poignée à gauche de la ligne ou sél
 et utilisez les flèches haut et bas. L’ordre est enregistré dès le déplacement.
 Cette page nécessite le droit de configuration du projet et l’accès aux tâches.
 
+Pour retirer une valeur des choix proposés, ouvrez sa ligne, activez **Archiver**
+puis enregistrez. Les tâches qui l’utilisent conservent leur valeur. Pour la proposer
+à nouveau, désactivez **Archiver** et enregistrez. Les valeurs par défaut et les
+états de base sont protégés.
+
 ## Suivre une branche
 
 Sur une tâche sans sous-tâche, choisissez un **État** ou déplacez le curseur **Avancement**.
@@ -95,6 +122,17 @@ Deux feuilles terminées et une à 40 % donnent 80 %, même à des profondeurs d
 Utilisez **Bloque** pour signaler un obstacle et **Précède** pour indiquer un ordre.
 Dans le Gantt, une échéance seule donne un repère. Si la tâche suivante commence trop tôt,
 corrigez ses dates depuis la fiche. Une relation ne modifie aucune date.
+
+## Supprimer un projet
+
+Une tâche archivée disparaît des listes et du calcul de l’avancement de sa branche.
+Elle appartient toujours au projet et empêche sa suppression. Une liste vide peut
+aussi résulter des filtres ou de vos droits d’accès.
+
+Si vous avez le droit de gérer le projet, ouvrez sa fiche avec le crayon,
+cliquez sur la corbeille et vérifiez le nom avant de confirmer **Supprimer**.
+Le projet doit être vide. Pour conserver ses tâches dans un autre projet,
+modifiez le projet de chaque tâche et vérifiez séparément ses sous-tâches.
 
 ## Retrouver la fiche et consulter le bilan
 

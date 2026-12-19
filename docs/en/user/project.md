@@ -27,6 +27,26 @@ description immediately, then select **Save**.
 Open a subtask and close it to return to its parent.
 Close the task to return to your filtered view.
 
+## Filter tasks
+
+Choose a project or **All projects**. On mobile, expand **Filters**.
+In **Search tasks**, enter part of the title or the exact task number without
+`#`. Title searches are case-insensitive.
+
+To plan your week, turn on **My tasks** and choose Friday in **Due on or before**.
+The results include tasks due on Friday or earlier, including overdue tasks.
+Tasks without a due date are excluded. You can combine these filters with status,
+priority, type, category and topic. To see another person’s or an agent’s work,
+turn off **My tasks** and use **Assigned to**. **Clear filters** keeps the selected project.
+
+## Link a task to a topic
+
+If you have access to topics, select **No topic** in the task header and choose
+a topic. Save the task if you are creating it. On an existing task, the change
+takes effect immediately and requires write access. To replace or remove the topic,
+select its name and choose another topic or clear the selection. To find related
+tasks across projects, select **All projects** and use the **Topic** filter.
+
 ## Collaborate on a task
 
 Owners use **Sharing** in the project dialog to grant users, agents and teams access
@@ -74,6 +94,10 @@ Drag the handle on the left of a row or focus it and use the up and down arrow k
 The order is saved as soon as you move an entry.
 This page requires access to tasks and permission to configure the project.
 
+To remove a value from the available choices, open its row, turn on **Archive**
+and save. Tasks that already use the value keep it. To make it available again,
+turn off **Archive** and save. Default values and built-in statuses are protected.
+
 ## Track a branch
 
 On a task without subtasks, choose a **Status** or move the **Progress** slider.
@@ -91,6 +115,17 @@ so two completed leaves and one at 40% give 80% even at different depths.
 Use **Blocks** to flag an obstacle and **Precedes** to indicate order. A due date alone
 appears as a milestone in Gantt. If the next task starts too early, adjust its dates on
 the task form. Adding a relationship leaves the dates unchanged.
+
+## Delete a project
+
+Archived tasks disappear from task lists and no longer count toward branch progress.
+They still belong to the project and prevent deletion. Filters or access restrictions
+can also make a task list appear empty.
+
+If you can manage the project, select the pencil to open its details, select the
+trash icon and check the project name before confirming **Delete**. The project
+must be empty. To keep its tasks in another project, change the project on each
+task and check its subtasks separately.
 
 ## Find a task and read its report
 
