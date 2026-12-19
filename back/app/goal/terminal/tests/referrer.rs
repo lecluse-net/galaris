@@ -362,16 +362,33 @@ async fn exercise_referrer(
     if let Some(scope) = channel.filter(|s| s.protocol == "nextcloud_talk") {
         external::reopen(&pool, &key, scope, &room).await?;
         let channel_state=AppState{pool:pool.clone(),encryption:Some(key.clone()),secure_cookies:false,shutdown:stop.clone()};
-        // Restart between discovery and the first new message.
-        let seed=CancellationToken::new();
-        let listener=tokio::spawn(crate::bridge::nextcloud::talk::serve(channel_state.clone(),seed.clone()));
-        tokio::time::timeout(Duration::from_secs(5),async{
+        // Wait for the first empty scan before enabling Talk. A wake must
+        // establish the cursor before the five-second offline fallback.
+        sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+            .bind(scope.connection_id).execute(&pool).await?;
+        let scanned = CancellationToken::new();
+        let ready = scanned.clone();
+        let mut idle = channel_state.clone();
+        idle.pool = PgPoolOptions::new()
+            .after_release(move |_, _| {
+                ready.cancel();
+                Box::pin(async { Ok(true) })
+            })
+            .connect_lazy_with((*pool.connect_options()).clone());
+        let seed = CancellationToken::new();
+        let listener = tokio::spawn(crate::bridge::nextcloud::talk::serve(idle, seed.clone()));
+        tokio::time::timeout(Duration::from_secs(5), scanned.cancelled()).await?;
+        sqlx::query("UPDATE connections SET active=true WHERE id=$1")
+            .bind(scope.connection_id).execute(&pool).await?;
+        crate::app::signals::LISTENERS.wake();
+        tokio::time::timeout(Duration::from_secs(3),async{
             while !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM messenger_listener_state
                 WHERE connection_id=$1 AND protocol_cursors#>>'{talk_live,rooms,review}'='15')")
                 .bind(scope.connection_id).fetch_one(&pool).await.unwrap(){
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }).await?;
+        // Restart between discovery and the first new message.
         seed.cancel();
         listener.await?;
         let shutdown=CancellationToken::new();

@@ -149,7 +149,8 @@ async fn receive(
     .await
     .map_err(|error| super::super::native_router::map_error(error, &headers))?;
     tx.commit().await?;
-    let observer = Observer {
+    let mut observer = Observer {
+        changes: crate::app::signals::WORK_RESULT.clock(std::time::Duration::from_millis(250)),
         state,
         actor,
         headers,
@@ -216,6 +217,7 @@ pub(in crate::app::work) async fn context(
 }
 
 struct Observer {
+    changes: crate::app::signals::Clock,
     state: AppState,
     actor: Actor,
     headers: HeaderMap,
@@ -261,13 +263,14 @@ impl Observer {
         tx.commit().await?;
         Ok(row)
     }
-    async fn wait(&self) -> Result<(), ApiError> {
+    async fn wait(&mut self) -> Result<(), ApiError> {
+        self.changes.after(std::time::Duration::from_secs(10));
         tokio::select! {
             _=self.state.shutdown.cancelled()=>Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE,"Server shutting down")),
-            _=tokio::time::sleep(std::time::Duration::from_millis(250))=>Ok(())
+            _=self.changes.tick()=>Ok(())
         }
     }
-    fn stream(self, reply: Completion) -> Response {
+    fn stream(mut self, reply: Completion) -> Response {
         let stream = async_stream::stream! {
             let mut first=true;
             let mut emitted=String::new();

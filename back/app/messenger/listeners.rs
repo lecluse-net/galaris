@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use sqlx::{Connection, PgConnection, PgPool};
 use tokio::{
     task::JoinHandle,
-    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
+    time::{Instant, sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -212,8 +212,7 @@ async fn supervise(
     db: &mut PgConnection,
     running: &mut Running,
 ) -> Result<(), sqlx::Error> {
-    let mut ticks = interval(INTERVAL);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut ticks = crate::app::signals::LISTENERS.clock(INTERVAL);
     loop {
         ticks.tick().await;
         let accounts = timeout(DATABASE_TIMEOUT, discover(db))
@@ -223,6 +222,9 @@ async fn supervise(
             tokio::spawn(receive(state.clone(), scope))
         })
         .await;
+        // Keep the original revocation and failure detection delay while
+        // a receiver owns an account. Idle elections also recheck the socket.
+        ticks.after(if running.is_empty() { Duration::from_secs(30) } else { INTERVAL });
     }
 }
 

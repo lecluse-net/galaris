@@ -69,8 +69,8 @@
   </q-page>
 </template>
 <script setup lang="ts">
-import { DialogHeader } from '@/core/util'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { DialogHeader, startVisiblePolling } from '@/core/util'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useQuasar } from 'quasar'
@@ -82,7 +82,7 @@ import { GoalAgendaPanel, goalService, type GoalAgendaEvent } from '@/app/goal'
 import { MemoryItemDialog, memoryService, type MemoryAgendaOccurrence } from '@/app/memory'
 import { PageHeader, solaireColors, solaireCss, type SolaireColor } from '@/core/util'
 import { calendarLabel, calendarSourceLabel, defaultCalendarColor } from '../presentation'
-import { retainCalendarEvents, retainExecutionStates } from '../calendarState'
+import { isActiveExecution, retainCalendarEvents, retainExecutionStates } from '../calendarState'
 import { MONTH_VISIBLE_EVENTS, addDays, addMonths, eventsByDay, isoWeekNumber, occurrenceKey, queryWindows, visibleDays, wallTime, zonedInstant, type CalendarView } from '../calendarDates'
 import { calendarService, type CalendarEvent, type EventDetail, type EventScope, type MutationReceipt } from '../services/calendarService'
 import { useCalendarCatalogueStore } from '../stores/calendarCatalogueStore'
@@ -140,7 +140,7 @@ const linkedCalendar = ref<number | null>(null)
 function toggleFeed(id: number): void { selectedIds.value = selectedIds.value.includes(id) ? selectedIds.value.filter(value => value !== id) : [...selectedIds.value, id] }
 let focusedCalendar: number | null = null
 let alive = true, ready = false, initialGeneration = 0, feedGeneration = 0, eventGeneration = 0, stateGeneration = 0
-let context = new AbortController(), eventController = new AbortController(), stateController = new AbortController(), poll: ReturnType<typeof setInterval> | undefined
+let context = new AbortController(), eventController = new AbortController(), stateController = new AbortController()
 let session = sessionGeneration()
 const days = computed(() => visibleDays(date.value, view.value))
 const writableFeeds = computed(() => feeds.value.filter(feed => feed.active && feed.writable))
@@ -234,12 +234,17 @@ async function loadFeeds(preserve = false, force = false): Promise<void> {
   loading.value = false
   await loadEvents(false)
 }
-async function loadEvents(clear = true): Promise<void> {
+const hasLayers = computed(() => selectedIds.value.length > 0 || (canReadGoals.value && showGoals.value) || (canReadMemory.value && showMemory.value))
+const unchanged = ref(false)
+// Both snapshots keep their identity on identical responses. Badges can arrive later.
+watch([events, executions], () => { unchanged.value = false }, { flush: 'sync' })
+async function loadEvents(clear = true, background = false): Promise<void> {
+  unchanged.value = background
   eventController.abort(); stateController.abort(); eventController = new AbortController()
   stateGeneration++
   const token = ++eventGeneration, agent = agentId.value
   if (clear) { events.value = []; executions.value = {}; selectedEvent.value = null }
-  if (!agent || (!selectedIds.value.length && !(canReadGoals.value && showGoals.value) && !(canReadMemory.value && showMemory.value)) || !canRead.value) { events.value = []; refreshing.value = false; return }
+  if (!agent || !hasLayers.value || !canRead.value) { events.value = []; refreshing.value = false; return }
   refreshing.value = true; error.value = ''; goalError.value = ''; memoryError.value = ''
   try {
     const windows = queryWindows(days.value, timezone.value)
@@ -359,8 +364,15 @@ watch(() => route.query.calendar_id, value => { if (ready && value) void initial
 watch(canRead, allowed => { if (!allowed) { initialGeneration++; resetContext(); agentId.value = null } else void initialize() })
 watch(canEdit, allowed => { if (!allowed) { editor.value = null; moving.value = null; syncFeedId.value = null } })
 function sessionChanged(): void { const current = sessionGeneration(); if (current !== session) { session = current; initialGeneration++; resetContext(); agentId.value = null; void initialize() } }
-onMounted(() => { void initialize(); window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged); poll = setInterval(() => { if (!document.hidden && !refreshing.value && !loading.value) void loadEvents(false) }, 30_000) })
-onBeforeUnmount(() => { alive = false; initialGeneration++; context.abort(); eventController.abort(); stateController.abort(); clearInterval(poll); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })
+watchEffect(cleanup => {
+  if (!canRead.value || !agentId.value || !hasLayers.value || loading.value || refreshing.value) return
+  const stable = unchanged.value && !error.value && !goalError.value && !memoryError.value && !stale.value
+    && !events.value.some(event => event.sync_state === 'pending')
+    && !Object.values(executions.value).some(row => row.failed || Object.keys(row.states ?? {}).some(isActiveExecution))
+  cleanup(startVisiblePolling(() => loadEvents(false, true), stable ? 60_000 : 30_000))
+})
+onMounted(() => { void initialize(); window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })
+onBeforeUnmount(() => { alive = false; initialGeneration++; context.abort(); eventController.abort(); stateController.abort(); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })
 </script>
 <style scoped>
 .calendar-workspace { min-width: 0; --calendar-sidebar-width: 228px; --calendar-column-gap: 20px; }

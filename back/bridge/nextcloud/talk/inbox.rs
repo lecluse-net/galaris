@@ -9,7 +9,10 @@ use crate::app::{
 };
 use futures_util::{StreamExt, stream};
 use std::time::Duration;
+use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
+
+const POLL: Duration = Duration::from_secs(5);
 
 /// Historical archives can predate the first live checkpoint. Once present,
 /// the receiving account must match even when a new login reuses a DAV id.
@@ -38,49 +41,69 @@ pub(super) async fn bound(
 }
 
 pub(crate) async fn serve(state: AppState, shutdown: CancellationToken) {
-    loop {
-        tokio::select! {
-            biased;
-            _=shutdown.cancelled()=>return,
-            result=scan(&state)=>if result.is_err(){tracing::warn!("Talk account discovery failed");}
-        }
-        tokio::select! {
-            _=shutdown.cancelled()=>return,
-            _=tokio::time::sleep(Duration::from_secs(5))=>{}
-        }
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {}
+        _ = supervise(&state) => {}
     }
 }
 
-async fn scan(state: &AppState) -> Result<(), sqlx::Error> {
+async fn supervise(state: &AppState) {
+    let mut discovery = crate::app::signals::LISTENERS.clock(POLL);
+    let mut accounts: Vec<Scope> = Vec::new();
+    let mut next_poll = Instant::now();
+    loop {
+        tokio::select! {
+            _ = discovery.tick() => match discover(state).await {
+                Ok(found) => {
+                    accounts = found;
+                    discovery.scanned(false);
+                }
+                Err(error) => {
+                    accounts.clear();
+                    discovery.retry();
+                    tracing::warn!(%error, "Talk account discovery failed");
+                }
+            },
+            _ = sleep_until(next_poll), if !accounts.is_empty() => {}
+        }
+        // Configuration changes must not accelerate remote polling. Reload
+        // credentials and permissions for every poll, even for known scopes.
+        if accounts.is_empty() || Instant::now() < next_poll {
+            continue;
+        }
+        stream::iter(accounts.iter().copied())
+            .for_each_concurrent(4, |scope| async move {
+                if let Some(account) = Account::load(state, scope).await
+                    && synchronize(state, &account).await.is_err()
+                {
+                    tracing::warn!(connection_id = scope.connection_id, "Talk inbox synchronization deferred");
+                }
+            })
+            .await;
+        next_poll = Instant::now() + POLL;
+    }
+}
+
+async fn discover(state: &AppState) -> Result<Vec<Scope>, sqlx::Error> {
     let accounts=sqlx::query_as::<_,(i32,i32,i32,String)>("SELECT c.id,c.service_id,c.agent_id,s.messenger_config->>'service'
         FROM connections c JOIN services s ON s.id=c.service_id
         JOIN agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
         WHERE c.active AND s.messenger_config->>'service' IS NOT NULL
           AND EXISTS(SELECT FROM params WHERE name='MESSENGER_ENABLED_CHANNELS' AND value LIKE '%nextcloud_talk%')")
         .fetch_all(&state.pool).await?;
-    stream::iter(accounts)
-        .for_each_concurrent(
-            4,
-            |(connection_id, service_id, agent_id, configured)| async move {
-                let protocol = "nextcloud_talk";
-                if !matches_protocol(&configured, protocol) {
-                    return;
-                }
-                let scope = Scope {
-                    connection_id,
-                    service_id,
-                    agent_id,
-                    protocol,
-                };
-                if let Some(account) = Account::load(state, scope).await
-                    && synchronize(state, &account).await.is_err()
-                {
-                    tracing::warn!(connection_id, "Talk inbox synchronization deferred");
-                }
-            },
-        )
-        .await;
-    Ok(())
+    let protocol = "nextcloud_talk";
+    Ok(accounts
+        .into_iter()
+        .filter_map(|(connection_id, service_id, agent_id, configured)| {
+            matches_protocol(&configured, protocol).then_some(Scope {
+                connection_id,
+                service_id,
+                agent_id,
+                protocol,
+            })
+        })
+        .collect())
 }
 
 async fn synchronize(state: &AppState, account: &Account) -> Result<(), DeliveryError> {

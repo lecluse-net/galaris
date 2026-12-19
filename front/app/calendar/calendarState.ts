@@ -3,6 +3,10 @@ import type { EventExecutionSummary } from './components/CalendarEventChip.vue'
 
 const eventKey = (event: CalendarEvent): string => `${event.event_id}:${event.recurrence_key}`
 
+export function isActiveExecution(state: string): boolean {
+  return ['scheduled', 'pending', 'queued', 'running', 'judging', 'waiting', 'paused'].includes(state)
+}
+
 /** Reuse immutable API snapshots; revisions alone do not cover sync or Work states. */
 export function retainCalendarEvents(previous: CalendarEvent[], incoming: CalendarEvent[]): CalendarEvent[] {
   const indexed = new Map(previous.map(event => [eventKey(event), event]))

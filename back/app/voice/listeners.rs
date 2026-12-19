@@ -22,7 +22,7 @@ use std::{
 };
 use tokio::{
     task::JoinHandle,
-    time::{MissedTickBehavior, interval, timeout},
+    time::timeout,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -119,12 +119,23 @@ struct Worker {
 pub(crate) async fn serve(state: AppState) {
     let mut calls = tokio::task::JoinSet::new();
     let mut workers = HashMap::<i32, Worker>::new();
-    let mut timer = interval(Duration::from_secs(2));
-    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut timer = crate::app::signals::LISTENERS.clock(Duration::from_secs(2));
+    let mut dial = crate::app::signals::DIAL.clock(Duration::from_secs(2));
     loop {
-        tokio::select! {biased;_=state.shutdown.cancelled()=>break,_=timer.tick()=>{}}
-        if let Err(error) = outgoing::poll(&state, &mut calls).await {
-            tracing::warn!(%error, "Outbound voice queue unavailable");
+        tokio::select! {
+            _ = state.shutdown.cancelled() => break,
+            _ = calls.join_next(), if !calls.is_empty() => {
+                dial.retry();
+                continue;
+            }
+            _ = dial.tick() => {
+                if let Err(error) = outgoing::poll(&state, &mut calls).await {
+                    dial.retry();
+                    tracing::warn!(%error, "Outbound voice queue unavailable");
+                }
+                continue;
+            }
+            _ = timer.tick() => {}
         }
         workers.retain(|_, worker| !worker.task.is_finished());
         let query = sqlx::query_as::<_, Binding>(ELIGIBLE)
@@ -133,6 +144,7 @@ pub(crate) async fn serve(state: AppState) {
         let rows = match timeout(Duration::from_secs(5), query).await {
             Ok(Ok(rows)) => rows,
             _ => {
+                timer.retry();
                 tracing::warn!("Voice listener configuration unavailable");
                 Vec::new()
             }
@@ -158,6 +170,7 @@ pub(crate) async fn serve(state: AppState) {
                 Worker { stop, task }
             });
         }
+        timer.after(if workers.is_empty() { Duration::from_secs(30) } else { Duration::from_secs(2) });
         for (id, worker) in &workers {
             if !active.contains(id) {
                 worker.stop.cancel();

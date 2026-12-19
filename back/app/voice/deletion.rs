@@ -2,7 +2,7 @@
 //! owners hold the same shared advisory lock until their finalizers complete.
 
 use sqlx::{PgConnection, PgPool};
-use tokio::time::{Duration, sleep};
+use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -98,6 +98,7 @@ pub(super) async fn request(
     .bind(actor)
     .execute(&mut *db)
     .await?;
+    crate::core::websocket::notify(db, "voice.cleanup", None, serde_json::Value::Null).await?;
     history_notice::notify_update(db, session.id).await?;
     Ok(Request::Pending)
 }
@@ -172,10 +173,11 @@ pub(super) async fn process(pool: &PgPool, turn: Uuid) -> Result<(), sqlx::Error
 /// same journal. Rotate batches so stalled transports cannot starve later turns.
 pub(crate) async fn resume_deletions(pool: PgPool, shutdown: CancellationToken) {
     let mut cursor: Option<Uuid> = None;
+    let mut timer = crate::app::signals::VOICE_DELETE.clock(Duration::from_secs(2));
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => return,
-            _ = sleep(Duration::from_secs(2)) => {}
+            _ = timer.tick() => {}
         }
         let batch = sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM public.voice_turn_deletions
@@ -187,6 +189,10 @@ pub(crate) async fn resume_deletions(pool: PgPool, shutdown: CancellationToken) 
         .await;
         match batch {
             Ok(ids) => {
+                // A wrapped cursor needs another pass, including after an exact batch.
+                if !ids.is_empty() || cursor.is_some() {
+                    timer.retry();
+                }
                 cursor = if ids.len() == 50 {
                     ids.last().copied()
                 } else {
@@ -201,7 +207,10 @@ pub(crate) async fn resume_deletions(pool: PgPool, shutdown: CancellationToken) 
                     }
                 }
             }
-            Err(error) => tracing::warn!(%error, "Could not read Voice deletion journal"),
+            Err(error) => {
+                timer.retry();
+                tracing::warn!(%error, "Could not read Voice deletion journal");
+            }
         }
     }
 }

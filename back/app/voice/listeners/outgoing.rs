@@ -274,6 +274,9 @@ pub(crate) async fn reserve(
     .execute(&mut **tx)
     .await
     .map_err(|_| STORAGE)?;
+    crate::core::websocket::notify(tx, "voice.dial", None, serde_json::Value::Null)
+        .await
+        .map_err(|_| STORAGE)?;
     history_notice::notify_update(tx, id)
         .await
         .map_err(|_| STORAGE)?;

@@ -5182,17 +5182,17 @@ Dans **Administrer → Plugins**, choisissez une version au catalogue ou inspect
 
 ### Hébergement et données
 
-- Installation guidée : **`make install` → personnaliser la configuration → `make start`**.
+- Installation guidée : **`make install` → personnaliser la configuration → `make update`**.
   L’assistant propose PostgreSQL intégré et un port libre, 8484 par défaut, puis prépare les
   fichiers et secrets sans construire les images. Une configuration existante est conservée.
-  Le premier démarrage construit les images, prépare le volume partagé, initialise la base
+  La première exécution de `make update` construit les images, prépare le volume partagé, initialise la base
   et attend la disponibilité ; les démarrages suivants réutilisent les conteneurs existants.
 - Choix entre **PostgreSQL intégré** et **base externe** avec pgvector via `POSTGRES_MODE`.
   Les deux modes utilisent la même synchronisation déclarative du schéma et des données.
 - Cycle de vie distinct : `make stop` arrête les conteneurs sans les supprimer ; `make build`
-  construit les images seules. `make start` initialise un projet neuf, migre une installation
-  compatible ou réutilise les conteneurs installés. `make restart` applique les mêmes règles
-  après arrêt. Le service `back` assure seul l’API et les connexions WebSocket.
+  construit les images seules. `make start` et `make restart` réutilisent les conteneurs
+  installés sans exécuter DbAdmin. Seul `make update` peut reprendre une migration
+  interrompue. Le service `back` assure seul l’API et les connexions WebSocket.
 - Désinstallation limitée au projet avec `make uninstall`. Trois confirmations séparées,
   négatives par défaut, permettent de supprimer les volumes et leurs données, les images
   locales générées et les conteneurs orphelins. Configuration, montages hôte, ressources externes

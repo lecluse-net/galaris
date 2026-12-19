@@ -99,14 +99,20 @@ test('leaving a document keeps the draft local and returning synchronizes it', a
   await expect.poll(async () => (await local(page)).content.text).toBe(text)
 
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
-  // Let immediate work run without reaching the periodic autosave.
-  await page.clock.runFor(100)
+  await page.clock.runFor(5000)
   expect(writes).toEqual([])
   expect((await local(page)).content.text).toBe(text)
 
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
   await expect.poll(() => remote.content?.text).toBe(text)
   await expect(page.locator('textarea')).toHaveValue(text)
+  await expect.poll(async () => (await local(page)).dirty).toBe(false)
+  await page.locator('textarea').fill('Still typing')
+  await page.clock.runFor(1500)
+  await page.locator('textarea').fill('Latest text')
+  expect(writes).toEqual([text])
+  await page.clock.runFor(500)
+  await expect.poll(() => writes).toEqual([text, 'Latest text'])
 })
 
 test('late server reads cannot replace text typed during loading', async ({ page }) => {
@@ -148,7 +154,6 @@ test('lost save receipt is retried before synchronizing subsequent typing', asyn
   await expect.poll(() => lost).toBe(true)
   await expect.poll(async () => Boolean((await local(page)).pending)).toBe(true)
   await page.locator('textarea').fill('More recent local text')
-  await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await expect.poll(() => remote.content?.text).toBe('More recent local text')
   await expect.poll(async () => (await local(page)).dirty).toBe(false)
   await expect(page.locator('textarea')).toHaveValue('More recent local text')

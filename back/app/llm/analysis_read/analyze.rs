@@ -93,7 +93,7 @@ pub(crate) async fn enqueue(
         .filter(|s| !s.is_empty())
         .ok_or(INVALID)?;
     let run = Uuid::new_v4();
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO llm_document_analyses(id,agent_id,work_id,idempotency_key,input,authority,
         dispatch,checkpoint,status,created_at,updated_at)
         VALUES($1,$2,$3,$4,$5,$6,'{\"owner\":\"rust\"}',$7,'queued',now(),now())
@@ -112,6 +112,9 @@ pub(crate) async fn enqueue(
     .execute(&mut **tx)
     .await
     .map_err(storage)?;
+    if inserted.rows_affected() != 0 {
+        crate::core::websocket::notify(tx, "analysis.wake", None, Value::Null).await.map_err(storage)?;
+    }
     let id: Uuid = sqlx::query_scalar(
         "SELECT id FROM llm_document_analyses WHERE agent_id=$1
         AND idempotency_key=$2 AND input=$3 AND authority=$4 AND work_id IS NOT DISTINCT FROM $5
@@ -294,7 +297,7 @@ pub(crate) async fn tick(
     pool: &sqlx::PgPool,
     store: &InferenceStore,
 ) -> Result<(), InferenceError> {
-    tick_cached(pool, store, &Cache::default()).await
+    tick_cached(pool, store, &Cache::default()).await.map(|_| ())
 }
 
 pub(crate) use preparation::Cache;
@@ -303,7 +306,7 @@ pub(crate) async fn tick_cached(
     pool: &sqlx::PgPool,
     store: &InferenceStore,
     cache: &Cache,
-) -> Result<(), InferenceError> {
+) -> Result<bool, InferenceError> {
     cache.expire();
     let mut tx = pool.begin().await.map_err(storage)?;
     let Some(mut run)=sqlx::query_as::<_,Run>("SELECT id,agent_id,input,authority,checkpoint
@@ -316,11 +319,11 @@ pub(crate) async fn tick_cached(
             AND i.status IN ('queued','running','pausing','stopping','prepared')
         )
         ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED")
-        .fetch_optional(&mut *tx).await.map_err(storage)? else {return Ok(());};
+        .fetch_optional(&mut *tx).await.map_err(storage)? else {return Ok(false);};
     let mut pages = None;
     if run.needs_pages() {
         let Some((next, prepared)) = run.prepare(tx, pool, cache).await? else {
-            return Ok(());
+            return Ok(true);
         };
         tx = next;
         pages = prepared;
@@ -363,7 +366,7 @@ pub(crate) async fn tick_cached(
     if state != "running" {
         cache.remove(run.id);
     }
-    Ok(())
+    Ok(true)
 }
 
 impl Run {

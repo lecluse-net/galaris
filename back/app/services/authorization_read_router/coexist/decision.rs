@@ -309,6 +309,7 @@ pub(in crate::app::services::authorization_read_router::coexist) async fn answer
         }
         crate::app::messenger::choices::sync_authorizations(&mut db, Some(id)).await?;
     }
+    crate::core::websocket::notify(&mut db, "approval.wake", None, Value::Null).await?;
     db.commit().await?;
     Ok(Json(Accepted { accepted: true }))
 }

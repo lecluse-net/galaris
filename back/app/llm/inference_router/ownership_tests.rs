@@ -4,6 +4,7 @@ use tokio_util::sync::CancellationToken;
 use tower_service::Service;
 
 use super::*;
+use std::time::Duration;
 use crate::app::llm::{rig::provider_transport, store::{files, stream}};
 
 #[tokio::test]

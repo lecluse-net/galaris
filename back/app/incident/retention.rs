@@ -33,15 +33,6 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
 }
 
 async fn run(pool: &PgPool) -> Result<(), sqlx::Error> {
-    if !sqlx::query_scalar::<_, bool>(
-        "SELECT to_regclass('public.params') IS NOT NULL
-            AND to_regclass('public.failure_incident_traces') IS NOT NULL",
-    )
-    .fetch_one(pool)
-    .await?
-    {
-        return Ok(());
-    }
     let days = params::stored_value(pool, RETENTION_PARAM)
         .await?
         .and_then(|value| value.parse::<u64>().ok())

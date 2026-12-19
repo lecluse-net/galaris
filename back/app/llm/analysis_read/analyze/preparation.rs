@@ -113,7 +113,7 @@ impl Run {
                 .bind(self.id).bind(lease).bind(&self.checkpoint).bind(&self.input).bind(&self.authority).bind(self.agent_id)
                 .fetch_optional(&mut *tx).await.map_err(storage)?;
             if active.is_none() {
-                sqlx::query(
+                let released = sqlx::query(
                     "UPDATE llm_document_analyses SET lease_token=NULL,lease_expires_at=NULL
                     WHERE id=$1 AND lease_token=$2 AND status='cancelling'",
                 )
@@ -122,6 +122,10 @@ impl Run {
                 .execute(&mut *tx)
                 .await
                 .map_err(storage)?;
+                if released.rows_affected() != 0 {
+                    crate::core::websocket::notify(&mut tx, "analysis.wake", None, Value::Null)
+                        .await.map_err(storage)?;
+                }
                 tx.commit().await.map_err(storage)?;
                 return Ok(None);
             }
@@ -171,13 +175,17 @@ impl Run {
             .await
             .map_err(|_| DENIED)?;
         tx.commit().await.map_err(storage)?;
+        // Subscribe before checking ownership. A cancellation during extraction
+        // wakes this converter, which still verifies its own lease in SQL.
+        let mut control = crate::app::signals::PDF_CANCEL.clock(Duration::from_millis(250));
         let cancel = tokio_util::sync::CancellationToken::new();
         let pending = crate::app::image::pdf::extract_text(bytes, &cancel);
         tokio::pin!(pending);
         loop {
             tokio::select! {
                 result=&mut pending=>return plan(result.map_err(|_|INVALID)?),
-                _=tokio::time::sleep(Duration::from_millis(250))=>{
+                _ = control.tick() => {
+                    control.after(Duration::from_secs(5));
                     if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM llm_document_analyses
                       WHERE id=$1 AND lease_token=$2 AND lease_expires_at>clock_timestamp() AND status IN ('queued','running'))")
                         .bind(self.id).bind(lease).fetch_one(pool).await.map_err(storage)? {

@@ -951,6 +951,7 @@ pub(crate) async fn reserve(
     if inserted != Some(id) {
         return Err(InferenceError::Forbidden);
     }
+    crate::core::websocket::notify(db, "approval.request", None, serde_json::Value::Null).await.map_err(storage)?;
     if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
         mail.attach(db,id).await?;
     }

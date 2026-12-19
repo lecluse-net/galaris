@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Exit 11 requests resumption of an interrupted synchronization. Exit 12
-# delegates a new installation to the initializer and its empty-store checks.
+# Start only installed containers. Database initialization and recovery belong to make update.
 set -euo pipefail
 source bin/update-journal.sh
 update_maintenance_lock
 update_check_fence
 compose=(docker compose "$@")
 [[ ! -e artifacts/online/pending ]] || { echo 'Resume the interrupted handover with make update.' >&2; exit 2; }
+[[ ! -d "$update_dbadmin_pending" ]] || { echo "Database update incomplete. Resume with make update." >&2; exit 2; }
 
 refuse_start() {
     echo "$1. Check the deployment and update journal before starting." >&2
@@ -27,26 +27,11 @@ for service in back frontend backend; do
     labels[$service]=$label
 done
 if (( ${#labels[@]} == 0 )); then
-    if [[ -d "$update_dbadmin_pending" ]]; then
-        refuse_start 'Cannot identify the installation for DbAdmin recovery'
-    fi
-    for overlay in "$standalone_storage_file" "$update_storage_file"; do
-        if [[ -e "$overlay" || -L "$overlay" ]]; then
-            refuse_start 'Storage configuration remains but application containers are missing'
-        fi
-    done
-    exit 12
-fi
-if [[ -n "${labels[backend]+present}" && -d "$update_dbadmin_pending" ]]; then
-    refuse_start 'Resume the interrupted Python migration with make update from the same sources'
+    refuse_start "No installed application containers. Run make update to initialize a new site"
 fi
 if [[ "${labels[back]:-}" != rust-only-v1 || "${labels[frontend]:-}" != rust-only-v1 ||
       -n "${labels[backend]+present}" ]]; then
     refuse_start 'Incomplete, mixed or unsupported application deployment'
-fi
-if [[ -d "$update_dbadmin_pending" ]]; then
-    echo 'Resuming the interrupted update with Rust DbAdmin.'
-    exit 11
 fi
 [[ -s "$standalone_storage_file" && ! -L "$standalone_storage_file" ]] || refuse_start 'Missing standalone storage configuration'
 compose+=(-f "$standalone_storage_file")

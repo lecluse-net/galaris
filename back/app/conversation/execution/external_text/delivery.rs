@@ -69,8 +69,9 @@ pub(super) async fn serve(state: AppState, shutdown: CancellationToken) {
     if state.encryption.is_none() {
         return;
     }
+    let mut clock = crate::app::signals::CHAT.clock(Duration::from_secs(1));
     loop {
-        let delay = tokio::select! {
+        tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
             result = async {
@@ -78,16 +79,18 @@ pub(super) async fn serve(state: AppState, shutdown: CancellationToken) {
                 one(&state,None).await
             } => match result {
                 Ok(true) => continue,
-                Ok(false) => Duration::from_secs(1),
+                Ok(false) => (),
                 Err(_) => {
                     tracing::warn!("External conversation delivery transaction failed");
-                    Duration::from_secs(5)
+                    clock.after(Duration::from_secs(5));
                 }
             },
         };
+        clock.deadline(sqlx::query_scalar("SELECT min(lease_expires_at) FROM public.conversation_rounds
+            WHERE status='SUCCEEDED' AND delivery_state='SENDING' AND attempt_count=1").fetch_one(&state.pool).await);
         tokio::select! {
             _ = shutdown.cancelled() => return,
-            _ = tokio::time::sleep(delay) => {}
+            _ = clock.tick() => {}
         }
     }
 }

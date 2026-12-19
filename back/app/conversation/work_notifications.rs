@@ -5,7 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgPool, Postgres, Transaction};
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -38,8 +38,7 @@ struct Pending {
 /// Recover pending delivery from the Work and Conversation journals after any
 /// restart. The cursor only orders the next scan and never claims ownership.
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
-    let mut tick = interval(POLL_INTERVAL);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut tick = crate::app::signals::WORK_RESULT.clock(POLL_INTERVAL);
     let mut cursor = None;
     loop {
         tokio::select! {
@@ -55,6 +54,7 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         let pending = match pending {
             Ok(pending) => pending,
             Err(error) => {
+                tick.retry();
                 let sqlstate = error.as_database_error().and_then(|error| error.code());
                 tracing::warn!(
                     sqlstate = sqlstate.as_deref().unwrap_or("unknown"),
@@ -63,6 +63,7 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
                 continue;
             }
         };
+        if !pending.is_empty() { tick.retry(); }
         // A denied link remains available when its authority returns. Page
         // past it so an inaccessible room never delays unrelated delivery.
         cursor = if pending.len() == PAGE_SIZE as usize {
@@ -90,16 +91,6 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
 }
 
 async fn pending_after(pool: &PgPool, cursor: Option<Cursor>) -> Result<Vec<Pending>, sqlx::Error> {
-    let ready: bool = sqlx::query_scalar(
-        "SELECT to_regclass('public.conversation_work_links') IS NOT NULL
-             AND to_regclass('public.work_attempts') IS NOT NULL
-             AND to_regclass('public.messenger_messages') IS NOT NULL",
-    )
-    .fetch_one(pool)
-    .await?;
-    if !ready {
-        return Ok(Vec::new());
-    }
     sqlx::query_as(
         "SELECT link.id,link.created_at FROM public.conversation_work_links link
          JOIN public.work work ON work.id=link.work_id

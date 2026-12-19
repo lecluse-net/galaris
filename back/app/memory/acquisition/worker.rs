@@ -220,6 +220,8 @@ pub(super) async fn tick(
 }
 
 pub(crate) async fn serve(pool: PgPool, key: Option<Arc<Encryption>>, shutdown: CancellationToken) {
+    let mut clock = crate::app::signals::MEMORY_CAPTURE.clock(Duration::from_secs(5));
+    clock.tick().await;
     let mut startup = true;
     while !shutdown.is_cancelled() {
         let turn = async {
@@ -229,17 +231,19 @@ pub(crate) async fn serve(pool: PgPool, key: Option<Arc<Encryption>>, shutdown: 
             }
             tick(&pool, key.as_deref(), &shutdown, None).await
         };
-        let wait = match turn.await {
-            Ok(wait) => wait,
-            Err(_) => {
-                tracing::warn!("Memory acquisition queue unavailable");
-                Duration::from_secs(5)
+        let result = turn.await;
+        let sleep = async {
+            match result {
+                Ok(poll) => super::super::indexing::wait_for_jobs(
+                    &pool, &mut clock, &["work_capture", "consolidate"], poll,
+                ).await,
+                Err(_) => {
+                    tracing::warn!("Memory acquisition queue unavailable");
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
             }
         };
-        tokio::select! {
-            _=shutdown.cancelled()=>return,
-            _=tokio::time::sleep(wait)=>(),
-        }
+        tokio::select! { _ = shutdown.cancelled() => return, _ = sleep => {} }
     }
 }
 

@@ -4,7 +4,8 @@ use crate::app::messenger::choices;
 use sqlx::PgPool;
 
 pub(crate) async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let mut tx = pool.begin().await?;
+    let elapsed = sqlx::query(
         "WITH elapsed AS (
         SELECT id FROM public.service_action_authorizations
         WHERE status IN ('pending','approved') AND expires_at <= statement_timestamp()
@@ -15,8 +16,12 @@ pub(crate) async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
            finished_at=statement_timestamp(),wake_due_at=statement_timestamp()
       FROM elapsed WHERE a.id=elapsed.id",
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    if elapsed.rows_affected() > 0 {
+        crate::core::websocket::notify(&mut tx, "approval.wake", None, serde_json::Value::Null).await?;
+    }
+    tx.commit().await?;
     let mut tx = pool.begin().await?;
     choices::sync_authorizations(&mut tx, None).await?;
     tx.commit().await

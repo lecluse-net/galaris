@@ -340,6 +340,7 @@ async fn request(
    ON CONFLICT(operation_key) DO NOTHING")
    .bind(id).bind(operation).bind(scope.agent_id).bind(scope.owner).bind(scope.id).bind(input.name).bind(&scope.context_key).bind(args).bind(config).bind(scope.version).bind(ciphertext).execute(&mut *tx).await?;
    if inserted.rows_affected()!=1{return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS,"Authorization unavailable"))}
+   crate::core::websocket::notify(&mut tx, "approval.request", None, serde_json::Value::Null).await?;
    if let Some((permission,true))=permission {
        // A remembered choice skips the human wait, never the individual
        // dispatch record. Existing pending actions still need a decision.

@@ -96,6 +96,7 @@ pub(super) async fn propose(
             .bind(&scope.context_key).bind(&signature).bind(&configuration).bind(scope.version)
             .bind(key.encrypt(&plain)).bind(digest).bind(permission.map(|p|p.0)).execute(&mut *tx).await?;
         if changed.rows_affected()!=1{return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS,"Authorization unavailable"))}
+        crate::core::websocket::notify(&mut tx, "approval.request", None, serde_json::Value::Null).await?;
         id
     };
     let (mut status,valid,expired):(String,bool,bool)=sqlx::query_as(

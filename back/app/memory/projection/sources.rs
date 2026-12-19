@@ -274,17 +274,27 @@ pub(in crate::app::memory) async fn tick(
 }
 
 pub(in crate::app::memory) async fn serve(pool: &PgPool, shutdown: &CancellationToken) {
+    let mut clock = crate::app::signals::MEMORY_SOURCE.clock(Duration::from_secs(5));
+    clock.tick().await;
     loop {
         let wait = tokio::select! {
             biased;
             _=shutdown.cancelled()=>break,
-            result=tick(pool,None)=>result.unwrap_or_else(|error|{
+            result=tick(pool,None)=>result.map_err(|error|{
                 if error.as_database_error().and_then(|e|e.code()).as_deref()!=Some("42P01"){
                     tracing::warn!("Memory projection queue unavailable");
                 }
                 Duration::from_secs(5)
             })
         };
-        tokio::select! {_=shutdown.cancelled()=>break,_=tokio::time::sleep(wait)=>{}}
+        let sleep = async {
+            match wait {
+                Ok(poll) => super::super::indexing::wait_for_jobs(
+                    pool, &mut clock, &["source_projection"], poll,
+                ).await,
+                Err(delay) => tokio::time::sleep(delay).await,
+            }
+        };
+        tokio::select! { _ = shutdown.cancelled() => break, _ = sleep => {} }
     }
 }

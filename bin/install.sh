@@ -120,7 +120,7 @@ if [ ! -f .env ]; then
         sed -i "s|^APP_HOST=.*|APP_HOST=http://localhost:${install_port}|" .env
     fi
     if [ "$postgres_mode" = external ]; then
-        echo "ℹ️  Configure POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER and POSTGRES_PASSWORD in .env before make start."
+        echo "ℹ️  Configure POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_USER and POSTGRES_PASSWORD in .env before make update."
     fi
     echo "✅ .env created"
 else

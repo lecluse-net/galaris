@@ -100,48 +100,27 @@ ifneq ($(wildcard tooling/make/dev.mk),)
 endif
 .PHONY: help
 
-install: ## Prepare configuration and secrets for the first start
+install: ## Prepare configuration and secrets for make update
 	@bash bin/install.sh
 	@echo ""
 	@echo "✅ Configuration ready."
 	@echo "   1. Review .env: APP_HOST is the public address; adjust APP_ENV and TZ as needed. Keep the generated secrets."
 	@echo "   2. If needed, edit compose.override.yaml for host ports, volumes and networks. Keep its frontend port consistent with APP_HOST."
-	@echo "   3. Run make start to start Galaris and wait for readiness. The first start builds the images automatically."
+	@echo "   3. Run make update to build the images, initialize the database and start Galaris."
 .PHONY: install
 
-start: ## Start Galaris and initialize a new installation if needed
-	@test -f .env || { echo "Run make install, configure .env, then run make start."; exit 2; }
-	@status=0; bash bin/start.sh $(COMPOSE_FILES) || status=$$?; \
-	if [ "$$status" -eq 11 ]; then \
-		$(MAKE) _start-backend; \
-	elif [ "$$status" -eq 12 ]; then \
-		$(MAKE) _init-backend; \
-	elif [ "$$status" -ne 0 ]; then \
-		exit "$$status"; \
-	fi
+start: ## Start installed containers without updating the database
+	@test -f .env || { echo "Run make install, configure .env, then run make update."; exit 2; }
+	@bash bin/start.sh $(COMPOSE_FILES)
 	@echo "Open $(APP_HOST) in your browser."
 .PHONY: start
-
-_init-backend:
-	@test -f .env || { echo "Run make install and configure .env first."; exit 2; }
-	@test -z "$${VERSION:-}$${RELEASE_DIR:-}" || { echo "Initialize from the current source checkout."; exit 2; }
-	@bash bin/init-rust-only.sh $(COMPOSE_FILES)
-	@echo "Open $(APP_HOST) in your browser."
-.PHONY: _init-backend
-
-_start-backend:
-	@test -f .env || { echo "Configure and start an installation with make start first."; exit 2; }
-	@test -z "$${RELEASE_DIR:-}" || { echo "A qualified release requires make update RELEASE_DIR=..."; exit 2; }
-	@bash bin/start-rust-only.sh $(COMPOSE_FILES)
-	@echo "Open $(APP_HOST) in your browser."
-.PHONY: _start-backend
 
 stop: ## Stop containers without removing them
 	@echo "🛑 Stopping containers..."
 	docker compose $(COMPOSE_STOP_FILES) stop
 .PHONY: stop
 
-update: ## Update a running site online or refuse an incompatible change
+update: ## Initialize a new site or update an existing installation
 ifneq ($(filter VERSIONS,$(MAKECMDGOALS)),)
 ifneq ($(strip $(VERSION)$(RELEASE_DIR)),)
 	@echo "VERSIONS cannot be combined with VERSION or RELEASE_DIR."; exit 2

@@ -23,11 +23,7 @@ pub(crate) const ACCESS: &[&str] = &["LLM_CALL_ACCESS", "LLM_CALL_CONTROL"];
 
 mod control;
 pub(crate) fn control_routes() -> Router<AppState> {
-    control::routes::<false>()
-}
-
-pub(crate) fn pilot_control_routes() -> Router<AppState> {
-    control::routes::<true>()
+    control::routes()
 }
 
 pub(crate) fn routes() -> Router<AppState> {

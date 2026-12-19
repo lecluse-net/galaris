@@ -9,11 +9,11 @@ use axum::{
 };
 use sqlx::{Postgres, Transaction};
 
-pub(super) fn routes<const PILOT: bool>() -> Router<AppState> {
+pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/llm-calls/cleanup", delete(cleanup))
         .route("/api/llm-calls/{id}", delete(remove))
-        .route("/api/llm-calls/{id}/stop", post(stop::<PILOT>))
+        .route("/api/llm-calls/{id}/stop", post(stop))
 }
 
 async fn writer(
@@ -44,7 +44,7 @@ fn missing(headers: &HeaderMap) -> ApiError {
     )
 }
 
-async fn stop<const PILOT: bool>(
+async fn stop(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -61,7 +61,7 @@ async fn stop<const PILOT: bool>(
         "Cet appel ne dispose pas de commande d’arrêt. Utilisez les commandes du travail ou du processus associé.",
         "此调用没有停止命令。"
     ])))?;
-    let stopped = store::stop_physical_call(&mut tx, id, attempt, owner, PILOT)
+    let stopped = store::stop_physical_call(&mut tx, id, attempt, owner)
         .await
         .map_err(|e| inference_router::map_store_error(e, &headers))?;
     tx.commit().await?;

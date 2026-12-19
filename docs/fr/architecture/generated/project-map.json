@@ -406,6 +406,13 @@
       },
       {
         "files": [
+          "back/app/chat/push_worker.rs"
+        ],
+        "source": "app.chat",
+        "target": "app.signals"
+      },
+      {
+        "files": [
           "back/app/chat/message_router.rs"
         ],
         "source": "app.chat",
@@ -517,6 +524,13 @@
         ],
         "source": "app.chat",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/chat/push_delivery.rs"
+        ],
+        "source": "app.chat",
+        "target": "core.websocket"
       },
       {
         "files": [
@@ -802,6 +816,13 @@
       },
       {
         "files": [
+          "back/app/contact/acquisition/queue.rs"
+        ],
+        "source": "app.contact",
+        "target": "core.websocket"
+      },
+      {
+        "files": [
           "back/app/conversation/approval_wait/resume.rs",
           "back/app/conversation/deep_control.rs",
           "back/app/conversation/execution.rs"
@@ -934,6 +955,19 @@
       },
       {
         "files": [
+          "back/app/conversation/execution/claude_queue.rs",
+          "back/app/conversation/execution/claude_queue/resume.rs",
+          "back/app/conversation/execution/external_deep.rs",
+          "back/app/conversation/execution/external_text/delivery.rs",
+          "back/app/conversation/execution/external_text/queue.rs",
+          "back/app/conversation/process_notifications.rs",
+          "back/app/conversation/work_notifications.rs"
+        ],
+        "source": "app.conversation",
+        "target": "app.signals"
+      },
+      {
+        "files": [
           "back/app/conversation/activity.rs",
           "back/app/conversation/work_command.rs",
           "back/app/conversation/work_command/admission.rs",
@@ -1047,7 +1081,11 @@
       },
       {
         "files": [
-          "back/app/conversation/activity.rs"
+          "back/app/conversation/activity.rs",
+          "back/app/conversation/deep_control.rs",
+          "back/app/conversation/deep_text_admission/pending_text.rs",
+          "back/app/conversation/execution.rs",
+          "back/app/conversation/execution/external_deep.rs"
         ],
         "source": "app.conversation",
         "target": "core.websocket"
@@ -1152,6 +1190,14 @@
         ],
         "source": "app.document",
         "target": "app.share"
+      },
+      {
+        "files": [
+          "back/app/document/data_lifecycle/revisions.rs",
+          "back/app/document/resource_cleanup.rs"
+        ],
+        "source": "app.document",
+        "target": "app.signals"
       },
       {
         "files": [
@@ -1527,6 +1573,13 @@
       },
       {
         "files": [
+          "back/app/file_share/indexing.rs"
+        ],
+        "source": "app.file_share",
+        "target": "app.signals"
+      },
+      {
+        "files": [
           "back/app/file_share/browser/playback.rs",
           "back/app/file_share/connected.rs"
         ],
@@ -1630,6 +1683,13 @@
       },
       {
         "files": [
+          "back/app/file_share/observations.rs"
+        ],
+        "source": "app.file_share",
+        "target": "core.websocket"
+      },
+      {
+        "files": [
           "back/app/goal/mcp.rs",
           "back/app/goal/mcp/question/external.rs"
         ],
@@ -1702,6 +1762,15 @@
         ],
         "source": "app.goal",
         "target": "app.services"
+      },
+      {
+        "files": [
+          "back/app/goal/manual_run.rs",
+          "back/app/goal/mcp/question/external.rs",
+          "back/app/goal/mcp/question/external/polling.rs"
+        ],
+        "source": "app.goal",
+        "target": "app.signals"
       },
       {
         "files": [
@@ -1791,6 +1860,7 @@
           "back/app/goal/forced_work.rs",
           "back/app/goal/manual_run.rs",
           "back/app/goal/mcp.rs",
+          "back/app/goal/mcp/question/external.rs",
           "back/app/goal/mcp/question/wait.rs",
           "back/app/goal/mcp/review.rs",
           "back/app/goal/process.rs",
@@ -2061,11 +2131,25 @@
       },
       {
         "files": [
+          "back/app/lab/scheduler.rs"
+        ],
+        "source": "app.lab",
+        "target": "app.realtime"
+      },
+      {
+        "files": [
           "back/app/lab/mcp/change.rs",
           "back/app/lab/mcp/operation.rs"
         ],
         "source": "app.lab",
         "target": "app.services"
+      },
+      {
+        "files": [
+          "back/app/lab/worker/inference.rs"
+        ],
+        "source": "app.lab",
+        "target": "app.signals"
       },
       {
         "files": [
@@ -2169,7 +2253,10 @@
       },
       {
         "files": [
-          "back/app/lab/datasets/runs/resume.rs"
+          "back/app/lab/datasets/runs/resume.rs",
+          "back/app/lab/mcp/operation.rs",
+          "back/app/lab/process_campaign/start.rs",
+          "back/app/lab/scheduler.rs"
         ],
         "source": "app.lab",
         "target": "core.websocket"
@@ -2383,6 +2470,17 @@
         ],
         "source": "app.llm",
         "target": "app.services"
+      },
+      {
+        "files": [
+          "back/app/llm/analysis_read/analyze/preparation.rs",
+          "back/app/llm/contact.rs",
+          "back/app/llm/store/result_wait.rs",
+          "back/app/llm/store/stream.rs",
+          "back/app/llm/worker/tools/conversation_approval.rs"
+        ],
+        "source": "app.llm",
+        "target": "app.signals"
       },
       {
         "files": [
@@ -2691,7 +2789,12 @@
       },
       {
         "files": [
-          "back/app/llm/store.rs"
+          "back/app/llm/analysis_read/analyze.rs",
+          "back/app/llm/analysis_read/analyze/preparation.rs",
+          "back/app/llm/analysis_read/cancel.rs",
+          "back/app/llm/store.rs",
+          "back/app/llm/store/approvals.rs",
+          "back/app/llm/store/result_wait.rs"
         ],
         "source": "app.llm",
         "target": "core.websocket"
@@ -3083,6 +3186,15 @@
       },
       {
         "files": [
+          "back/app/memory/acquisition/worker.rs",
+          "back/app/memory/indexing.rs",
+          "back/app/memory/projection/sources.rs"
+        ],
+        "source": "app.memory",
+        "target": "app.signals"
+      },
+      {
+        "files": [
           "back/app/memory/acquisition/enqueue.rs"
         ],
         "source": "app.memory",
@@ -3175,7 +3287,9 @@
       },
       {
         "files": [
-          "back/app/memory/indexing/documents.rs"
+          "back/app/memory/indexing/documents.rs",
+          "back/app/memory/indexing/repair.rs",
+          "back/app/memory/projection.rs"
         ],
         "source": "app.memory",
         "target": "core.websocket"
@@ -3250,6 +3364,13 @@
         ],
         "source": "app.messenger",
         "target": "app.process"
+      },
+      {
+        "files": [
+          "back/app/messenger/listeners.rs"
+        ],
+        "source": "app.messenger",
+        "target": "app.signals"
       },
       {
         "files": [
@@ -3379,11 +3500,13 @@
       },
       {
         "files": [
+          "back/app/messenger/external_ingress.rs",
           "back/app/messenger/mod.rs",
           "back/app/messenger/native_history/topics.rs",
           "back/app/messenger/native_preferences.rs",
           "back/app/messenger/native_read_marker.rs",
-          "back/app/messenger/native_recipients.rs"
+          "back/app/messenger/native_recipients.rs",
+          "back/app/messenger/router/decisions.rs"
         ],
         "source": "app.messenger",
         "target": "core.websocket"
@@ -3669,6 +3792,20 @@
       },
       {
         "files": [
+          "back/app/process/external_worker.rs",
+          "back/app/process/external_worker/monitor.rs",
+          "back/app/process/human_requests.rs",
+          "back/app/process/message_flows.rs",
+          "back/app/process/rest_activities.rs",
+          "back/app/process/scheduled_worker.rs",
+          "back/app/process/signal_deliveries.rs",
+          "back/app/process/signal_starts.rs"
+        ],
+        "source": "app.process",
+        "target": "app.signals"
+      },
+      {
+        "files": [
           "back/app/process/external_admission.rs",
           "back/app/process/external_callback.rs",
           "back/app/process/external_dispatch.rs",
@@ -3795,7 +3932,9 @@
       },
       {
         "files": [
-          "back/app/process/mcp/change/delete.rs"
+          "back/app/process/mcp/change/delete.rs",
+          "back/app/process/mcp/change/signal.rs",
+          "back/app/process/run_events.rs"
         ],
         "source": "app.process",
         "target": "core.websocket"
@@ -4117,6 +4256,13 @@
       },
       {
         "files": [
+          "back/app/services/authorization_read/notifications.rs"
+        ],
+        "source": "app.services",
+        "target": "app.signals"
+      },
+      {
+        "files": [
           "back/app/services/service_change.rs",
           "back/app/services/team_directory/approval/dispatch.rs"
         ],
@@ -4266,11 +4412,58 @@
       },
       {
         "files": [
+          "back/app/services/authorization_read/reconciliation.rs",
+          "back/app/services/authorization_read_router/coexist/decision.rs",
+          "back/app/services/external_mcp/approval.rs",
+          "back/app/services/runtime_authorizations.rs",
+          "back/app/services/runtime_authorizations/journal_request.rs",
+          "back/app/services/team_directory/approval.rs"
+        ],
+        "source": "app.services",
+        "target": "core.websocket"
+      },
+      {
+        "files": [
           "back/app/share/cache.rs",
           "back/app/share/models.rs"
         ],
         "source": "app.share",
         "target": "core.dbadmin"
+      },
+      {
+        "files": [
+          "back/app/signals.rs"
+        ],
+        "source": "app.signals",
+        "target": "app.dream"
+      },
+      {
+        "files": [
+          "back/app/signals.rs"
+        ],
+        "source": "app.signals",
+        "target": "app.memory"
+      },
+      {
+        "files": [
+          "back/app/signals.rs"
+        ],
+        "source": "app.signals",
+        "target": "app.realtime"
+      },
+      {
+        "files": [
+          "back/app/signals.rs"
+        ],
+        "source": "app.signals",
+        "target": "core.events"
+      },
+      {
+        "files": [
+          "back/app/signals.rs"
+        ],
+        "source": "app.signals",
+        "target": "core.websocket"
       },
       {
         "files": [
@@ -4439,6 +4632,14 @@
       },
       {
         "files": [
+          "back/app/voice/deletion.rs",
+          "back/app/voice/listeners.rs"
+        ],
+        "source": "app.voice",
+        "target": "app.signals"
+      },
+      {
+        "files": [
           "back/app/voice/history/topic_assignment.rs"
         ],
         "source": "app.voice",
@@ -4492,7 +4693,9 @@
       },
       {
         "files": [
-          "back/app/voice/hangup.rs"
+          "back/app/voice/deletion.rs",
+          "back/app/voice/hangup.rs",
+          "back/app/voice/listeners/outgoing.rs"
         ],
         "source": "app.voice",
         "target": "core.websocket"
@@ -4674,6 +4877,19 @@
       },
       {
         "files": [
+          "back/app/work/file_links.rs",
+          "back/app/work/legacy_dispatch.rs",
+          "back/app/work/legacy_recovery.rs",
+          "back/app/work/native_text/initial.rs",
+          "back/app/work/native_text/openai.rs",
+          "back/app/work/native_text/runtime.rs",
+          "back/app/work/replacement_worker.rs"
+        ],
+        "source": "app.work",
+        "target": "app.signals"
+      },
+      {
+        "files": [
           "back/app/work/inference/tool_effects/service_skill.rs"
         ],
         "source": "app.work",
@@ -4772,6 +4988,7 @@
       {
         "files": [
           "back/app/work/collaboration.rs",
+          "back/app/work/execution.rs",
           "back/app/work/execution/approval.rs",
           "back/app/work/native_control.rs",
           "back/app/work/native_create.rs",
@@ -4780,6 +4997,7 @@
           "back/app/work/native_retention.rs",
           "back/app/work/native_router.rs",
           "back/app/work/native_text.rs",
+          "back/app/work/native_text/chat_admission.rs",
           "back/app/work/native_text/delegation.rs",
           "back/app/work/native_text/external.rs",
           "back/app/work/native_text/external/children.rs",
@@ -5131,6 +5349,13 @@
         ],
         "source": "bridge.nextcloud",
         "target": "app.messenger"
+      },
+      {
+        "files": [
+          "back/bridge/nextcloud/talk/inbox.rs"
+        ],
+        "source": "bridge.nextcloud",
+        "target": "app.signals"
       },
       {
         "files": [
@@ -5776,6 +6001,10 @@
           "app.services"
         ],
         [
+          "app.memory",
+          "app.signals"
+        ],
+        [
           "app.messenger",
           "app.process"
         ],
@@ -5864,7 +6093,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 392,
+      "domain_edges": 410,
       "fan_in": [
         {
           "count": 39,
@@ -6100,6 +6329,45 @@
           ]
         },
         {
+          "count": 14,
+          "module": "app.signals",
+          "modules": [
+            "app.chat",
+            "app.conversation",
+            "app.document",
+            "app.file_share",
+            "app.goal",
+            "app.lab",
+            "app.llm",
+            "app.memory",
+            "app.messenger",
+            "app.process",
+            "app.services",
+            "app.voice",
+            "app.work",
+            "bridge.nextcloud"
+          ]
+        },
+        {
+          "count": 13,
+          "module": "app.memory",
+          "modules": [
+            "app.agent",
+            "app.calendar",
+            "app.contact",
+            "app.document",
+            "app.dream",
+            "app.file_share",
+            "app.goal",
+            "app.lab",
+            "app.llm",
+            "app.mcp",
+            "app.services",
+            "app.signals",
+            "app.topic"
+          ]
+        },
+        {
           "count": 13,
           "module": "app.work",
           "modules": [
@@ -6116,24 +6384,6 @@
             "app.process",
             "app.services",
             "app.skill"
-          ]
-        },
-        {
-          "count": 12,
-          "module": "app.memory",
-          "modules": [
-            "app.agent",
-            "app.calendar",
-            "app.contact",
-            "app.document",
-            "app.dream",
-            "app.file_share",
-            "app.goal",
-            "app.lab",
-            "app.llm",
-            "app.mcp",
-            "app.services",
-            "app.topic"
           ]
         },
         {
@@ -6353,6 +6603,16 @@
         },
         {
           "count": 4,
+          "module": "app.dream",
+          "modules": [
+            "app.file_share",
+            "app.llm",
+            "app.project",
+            "app.signals"
+          ]
+        },
+        {
+          "count": 4,
           "module": "app.share",
           "modules": [
             "app.agent",
@@ -6368,15 +6628,6 @@
             "app.file_share",
             "app.mcp",
             "app.memory"
-          ]
-        },
-        {
-          "count": 3,
-          "module": "app.dream",
-          "modules": [
-            "app.file_share",
-            "app.llm",
-            "app.project"
           ]
         },
         {
@@ -6404,6 +6655,15 @@
             "app.file_share",
             "app.llm",
             "app.services"
+          ]
+        },
+        {
+          "count": 3,
+          "module": "app.realtime",
+          "modules": [
+            "app.lab",
+            "app.llm",
+            "app.signals"
           ]
         },
         {
@@ -6527,13 +6787,6 @@
           "module": "app.project",
           "modules": [
             "app.work"
-          ]
-        },
-        {
-          "count": 1,
-          "module": "app.realtime",
-          "modules": [
-            "app.llm"
           ]
         },
         {
@@ -6693,7 +6946,7 @@
       ],
       "fan_out": [
         {
-          "count": 45,
+          "count": 46,
           "module": "app.llm",
           "modules": [
             "app.agent",
@@ -6715,6 +6968,7 @@
             "app.process",
             "app.realtime",
             "app.services",
+            "app.signals",
             "app.skill",
             "app.work",
             "bridge.anthropic",
@@ -6744,7 +6998,7 @@
           ]
         },
         {
-          "count": 28,
+          "count": 29,
           "module": "app.services",
           "modules": [
             "app.agent",
@@ -6770,6 +7024,7 @@
             "app.multimedia",
             "app.plugin",
             "app.process",
+            "app.signals",
             "app.skill",
             "app.topic",
             "app.voice",
@@ -6810,7 +7065,7 @@
           ]
         },
         {
-          "count": 19,
+          "count": 20,
           "module": "app.file_share",
           "modules": [
             "app.audio",
@@ -6828,6 +7083,7 @@
             "app.plugin",
             "app.process",
             "app.services",
+            "app.signals",
             "bridge.affine",
             "bridge.mail",
             "bridge.nextcloud",
@@ -6835,7 +7091,7 @@
           ]
         },
         {
-          "count": 18,
+          "count": 19,
           "module": "app.conversation",
           "modules": [
             "app.agent",
@@ -6852,6 +7108,7 @@
             "app.messenger",
             "app.process",
             "app.services",
+            "app.signals",
             "app.work",
             "bridge.nextcloud",
             "bridge.openai_messages",
@@ -6859,7 +7116,7 @@
           ]
         },
         {
-          "count": 18,
+          "count": 19,
           "module": "app.work",
           "modules": [
             "app.agent",
@@ -6877,13 +7134,14 @@
             "app.process",
             "app.project",
             "app.services",
+            "app.signals",
             "app.skill",
             "app.topic",
             "bridge.openai_messages"
           ]
         },
         {
-          "count": 16,
+          "count": 17,
           "module": "app.chat",
           "modules": [
             "app.agent",
@@ -6897,11 +7155,34 @@
             "app.messenger",
             "app.process",
             "app.services",
+            "app.signals",
             "app.topic",
             "app.voice",
             "app.work",
             "bridge.mail",
             "bridge.openai"
+          ]
+        },
+        {
+          "count": 16,
+          "module": "app.messenger",
+          "modules": [
+            "app.agent",
+            "app.connection",
+            "app.contact",
+            "app.dispatch",
+            "app.document",
+            "app.file_share",
+            "app.harness",
+            "app.process",
+            "app.signals",
+            "app.work",
+            "bridge.mail",
+            "bridge.matrix",
+            "bridge.nextcloud",
+            "bridge.one_bot",
+            "bridge.telegram",
+            "bridge.whatsapp"
           ]
         },
         {
@@ -6926,28 +7207,7 @@
           ]
         },
         {
-          "count": 15,
-          "module": "app.messenger",
-          "modules": [
-            "app.agent",
-            "app.connection",
-            "app.contact",
-            "app.dispatch",
-            "app.document",
-            "app.file_share",
-            "app.harness",
-            "app.process",
-            "app.work",
-            "bridge.mail",
-            "bridge.matrix",
-            "bridge.nextcloud",
-            "bridge.one_bot",
-            "bridge.telegram",
-            "bridge.whatsapp"
-          ]
-        },
-        {
-          "count": 12,
+          "count": 14,
           "module": "app.lab",
           "modules": [
             "app.conversation",
@@ -6958,14 +7218,16 @@
             "app.memory",
             "app.messenger",
             "app.process",
+            "app.realtime",
             "app.services",
+            "app.signals",
             "app.topic",
             "app.voice",
             "app.work"
           ]
         },
         {
-          "count": 11,
+          "count": 12,
           "module": "app.memory",
           "modules": [
             "app.agent",
@@ -6978,6 +7240,42 @@
             "app.messenger",
             "app.process",
             "app.services",
+            "app.signals",
+            "app.work"
+          ]
+        },
+        {
+          "count": 12,
+          "module": "app.process",
+          "modules": [
+            "app.agent",
+            "app.document",
+            "app.file_share",
+            "app.goal",
+            "app.harness",
+            "app.llm",
+            "app.messenger",
+            "app.services",
+            "app.share",
+            "app.signals",
+            "app.work",
+            "bridge.n8n"
+          ]
+        },
+        {
+          "count": 11,
+          "module": "app.goal",
+          "modules": [
+            "app.agent",
+            "app.contact",
+            "app.document",
+            "app.harness",
+            "app.memory",
+            "app.messenger",
+            "app.process",
+            "app.services",
+            "app.signals",
+            "app.skill",
             "app.work"
           ]
         },
@@ -6999,36 +7297,19 @@
           ]
         },
         {
-          "count": 11,
-          "module": "app.process",
+          "count": 10,
+          "module": "app.document",
           "modules": [
-            "app.agent",
-            "app.document",
+            "app.browser",
+            "app.conversation",
             "app.file_share",
             "app.goal",
             "app.harness",
-            "app.llm",
-            "app.messenger",
-            "app.services",
-            "app.share",
-            "app.work",
-            "bridge.n8n"
-          ]
-        },
-        {
-          "count": 10,
-          "module": "app.goal",
-          "modules": [
-            "app.agent",
-            "app.contact",
-            "app.document",
-            "app.harness",
+            "app.image",
             "app.memory",
-            "app.messenger",
             "app.process",
-            "app.services",
-            "app.skill",
-            "app.work"
+            "app.share",
+            "app.signals"
           ]
         },
         {
@@ -7044,21 +7325,6 @@
             "app.services",
             "bridge.calendar",
             "bridge.mail"
-          ]
-        },
-        {
-          "count": 9,
-          "module": "app.document",
-          "modules": [
-            "app.browser",
-            "app.conversation",
-            "app.file_share",
-            "app.goal",
-            "app.harness",
-            "app.image",
-            "app.memory",
-            "app.process",
-            "app.share"
           ]
         },
         {
@@ -7092,7 +7358,7 @@
           ]
         },
         {
-          "count": 8,
+          "count": 9,
           "module": "app.voice",
           "modules": [
             "app.agent",
@@ -7100,6 +7366,7 @@
             "app.harness",
             "app.llm",
             "app.messenger",
+            "app.signals",
             "app.topic",
             "bridge.matrix",
             "bridge.openai"
@@ -7174,6 +7441,15 @@
         },
         {
           "count": 3,
+          "module": "app.signals",
+          "modules": [
+            "app.dream",
+            "app.memory",
+            "app.realtime"
+          ]
+        },
+        {
+          "count": 3,
           "module": "app.topic",
           "modules": [
             "app.document",
@@ -7188,6 +7464,15 @@
             "app.harness",
             "app.llm",
             "app.services"
+          ]
+        },
+        {
+          "count": 3,
+          "module": "bridge.nextcloud",
+          "modules": [
+            "app.messenger",
+            "app.signals",
+            "bridge.file_locator"
           ]
         },
         {
@@ -7286,14 +7571,6 @@
           "modules": [
             "app.messenger",
             "app.voice"
-          ]
-        },
-        {
-          "count": 2,
-          "module": "bridge.nextcloud",
-          "modules": [
-            "app.messenger",
-            "bridge.file_locator"
           ]
         },
         {
@@ -7505,6 +7782,7 @@
           "app.project",
           "app.realtime",
           "app.services",
+          "app.signals",
           "app.skill",
           "app.topic",
           "app.voice",
@@ -11614,6 +11892,7 @@
           "process_campaign.rs",
           "repeatability.rs",
           "routes.rs",
+          "scheduler.rs",
           "sources.rs",
           "statistics.rs",
           "work.rs",
@@ -16373,7 +16652,7 @@
         "declared_path": "/api/file-share/indexing",
         "file": "back/app/file_share/indexing.rs",
         "handler": "progress",
-        "line": 103,
+        "line": 132,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -16381,7 +16660,7 @@
         "declared_path": "/api/file-share/indexing",
         "file": "back/app/file_share/indexing.rs",
         "handler": "start::create",
-        "line": 103,
+        "line": 132,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -16389,7 +16668,7 @@
         "declared_path": "/api/file-share/indexing/{run_id}/cancel",
         "file": "back/app/file_share/indexing.rs",
         "handler": "cancel",
-        "line": 107,
+        "line": 136,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -16397,7 +16676,7 @@
         "declared_path": "/api/file-share/indexing/repairs/retry",
         "file": "back/app/file_share/indexing.rs",
         "handler": "retry",
-        "line": 108,
+        "line": 137,
         "method": "POST",
         "module": "app.file_share"
       },
@@ -17242,10 +17521,18 @@
         "module": "app.llm"
       },
       {
+        "declared_path": "/api/llm-calls/{id}/stop",
+        "file": "back/app/llm/call_router/control.rs",
+        "handler": "stop",
+        "line": 16,
+        "method": "POST",
+        "module": "app.llm"
+      },
+      {
         "declared_path": "/api/llm-calls",
         "file": "back/app/llm/call_router.rs",
         "handler": "list",
-        "line": 35,
+        "line": 31,
         "method": "GET",
         "module": "app.llm"
       },
@@ -17253,7 +17540,7 @@
         "declared_path": "/api/llm-calls/running",
         "file": "back/app/llm/call_router.rs",
         "handler": "running",
-        "line": 36,
+        "line": 32,
         "method": "GET",
         "module": "app.llm"
       },
@@ -17261,7 +17548,7 @@
         "declared_path": "/api/llm-calls/history",
         "file": "back/app/llm/call_router.rs",
         "handler": "history",
-        "line": 37,
+        "line": 33,
         "method": "GET",
         "module": "app.llm"
       },
@@ -17269,7 +17556,7 @@
         "declared_path": "/api/llm-calls/retention/preview",
         "file": "back/app/llm/call_router.rs",
         "handler": "preview",
-        "line": 38,
+        "line": 34,
         "method": "GET",
         "module": "app.llm"
       },
@@ -17277,7 +17564,7 @@
         "declared_path": "/api/llm-calls/{id}",
         "file": "back/app/llm/call_router.rs",
         "handler": "detail",
-        "line": 39,
+        "line": 35,
         "method": "GET",
         "module": "app.llm"
       },
@@ -17389,7 +17676,7 @@
         "declared_path": "/api/llm/openai/inferences/{id}",
         "file": "back/app/llm/inference_router.rs",
         "handler": "read",
-        "line": 50,
+        "line": 49,
         "method": "GET",
         "module": "app.llm"
       },
@@ -17397,7 +17684,7 @@
         "declared_path": "/api/llm/openai/inferences/{id}/events",
         "file": "back/app/llm/inference_router.rs",
         "handler": "events",
-        "line": 51,
+        "line": 50,
         "method": "GET",
         "module": "app.llm"
       },
@@ -17405,7 +17692,15 @@
         "declared_path": "/api/llm/openai/inferences",
         "file": "back/app/llm/inference_router.rs",
         "handler": "create",
-        "line": 81,
+        "line": 55,
+        "method": "POST",
+        "module": "app.llm"
+      },
+      {
+        "declared_path": "/api/llm/openai/inferences/{id}/commands",
+        "file": "back/app/llm/inference_router.rs",
+        "handler": "command",
+        "line": 59,
         "method": "POST",
         "module": "app.llm"
       },
@@ -20946,7 +21241,8 @@
           "front/app/chat/richContent.ts",
           "front/app/chat/services/chatService.ts",
           "front/app/chat/stores/chat.ts",
-          "front/app/chat/useChatAvatar.ts"
+          "front/app/chat/useChatAvatar.ts",
+          "front/app/chat/useDeepConversation.ts"
         ],
         "source": "app/chat",
         "target": "core/util"

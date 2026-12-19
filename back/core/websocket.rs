@@ -131,12 +131,15 @@ struct Context {
     wakeups: Vec<Wakeup>,
 }
 
-/// Internal change signals share the listener connection. Their payloads
-/// never enter the client event registry or the WebSocket delivery path.
+/// Internal change signals share the listener connection. Dedicated channels
+/// and reserved realtime notices both bypass client delivery.
 #[derive(Clone)]
-pub(crate) struct Wakeup {
-    pub channel: &'static str,
-    pub signal: Arc<Notify>,
+pub(crate) enum Wakeup {
+    // None marks a successful LISTEN, including after a disconnection.
+    Channel(&'static str, Arc<dyn Fn(Option<&str>) + Send + Sync>),
+    Notice(&'static str, Arc<Notify>),
+    // An observer cannot consume a client invalidation. None means resync.
+    Observer(fn(Option<(&str, &Value)>), fn(bool)),
 }
 
 struct Session {
@@ -563,6 +566,11 @@ async fn listen(io: SocketIo, context: Context) {
             tracing::warn!("Realtime notification connection interrupted");
         }
         context.ready.store(false, Ordering::Release);
+        for wakeup in &context.wakeups {
+            if let Wakeup::Observer(_, connected) = wakeup {
+                connected(false);
+            }
+        }
         tokio::select! {
             _ = context.app.shutdown.cancelled() => return,
             _ = tokio::time::sleep(Duration::from_secs(1)) => {},
@@ -574,9 +582,18 @@ async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
     let mut listener = PgListener::connect_with(&context.app.pool).await?;
     listener.listen(CHANNEL).await?;
     for wakeup in &context.wakeups {
-        listener.listen(wakeup.channel).await?;
         // Catch commits between the initial read (or disconnection) and LISTEN.
-        wakeup.signal.notify_one();
+        match wakeup {
+            Wakeup::Channel(channel, wake) => {
+                listener.listen(channel).await?;
+                wake(None);
+            }
+            Wakeup::Notice(_, signal) => signal.notify_one(),
+            Wakeup::Observer(observe, connected) => {
+                connected(true);
+                observe(None);
+            }
+        }
     }
     // Clients on the previous listener may have missed invalidations. Only
     // disconnect them once LISTEN is restored: the browser reconnects as soon
@@ -589,8 +606,10 @@ async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
     while let Some(published) = listener.try_recv().await? {
         if published.channel() != CHANNEL {
             for wakeup in &context.wakeups {
-                if published.channel() == wakeup.channel {
-                    wakeup.signal.notify_one();
+                if let Wakeup::Channel(channel, wake) = wakeup
+                    && published.channel() == *channel
+                {
+                    wake(Some(published.payload()));
                 }
             }
             continue;
@@ -605,6 +624,22 @@ async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
 }
 
 async fn deliver(io: &SocketIo, context: &Context, mut notice: Notice<'_>) {
+    for wakeup in &context.wakeups {
+        if let Wakeup::Observer(observe, _) = wakeup {
+            observe(Some((&notice.name, &notice.data)));
+        }
+        if let Wakeup::Notice(name, signal) = wakeup
+            && notice.name == *name
+        {
+            signal.notify_one();
+            return;
+        }
+    }
+    // Payload-free, roomless notices are private worker signals. Even when
+    // the subject also has a browser policy, no client needs reauthentication.
+    if notice.room.is_none() && notice.data.is_null() {
+        return;
+    }
     if let Some(name) = context.registry.public_name(&notice.name) {
         notice.name = name.into();
     }

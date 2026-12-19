@@ -5,7 +5,7 @@ use crate::{app::services::rest, core::params::crypto::Encryption};
 use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgConnection, PgPool, Postgres, Transaction};
 use std::{sync::Arc, time::Duration};
-use tokio::time::{MissedTickBehavior, interval, timeout};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -20,8 +20,7 @@ mod tests;
 type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken, key: Option<Arc<Encryption>>) {
-    let mut timer = interval(Duration::from_secs(3));
-    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut timer = crate::app::signals::PROCESS.clock(Duration::from_secs(3));
     let mut tasks = tokio::task::JoinSet::new();
     let mut cursor = None;
     loop {
@@ -29,6 +28,7 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken, key: Option
             biased;
             _ = shutdown.cancelled() => return,
             Some(done)=tasks.join_next(),if !tasks.is_empty()=>{
+                timer.retry();
                 if !matches!(done,Ok(Ok(()))){tracing::warn!("Process REST activity interrupted");}
                 continue
             }
@@ -40,9 +40,27 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken, key: Option
         }
         let Ok(Ok(ids)) = timeout(Duration::from_secs(5), discover(&pool, cursor, slots)).await
         else {
+            timer.retry();
             tracing::warn!("Process REST reservation recovery failed");
             continue;
         };
+        // A crash can leave an in-flight REST intent without a live task.
+        // Recover at its persisted lease boundary without resending the call.
+        timer.deadline(sqlx::query_scalar(
+            "SELECT min(greatest(
+                CASE WHEN pg_input_is_valid(a.receipt->>'lease_until','timestamptz')
+                     THEN (a.receipt->>'lease_until')::timestamptz END,
+                CASE WHEN pg_input_is_valid(r.engine_metadata#>>'{native,lease_until}','timestamptz')
+                     THEN (r.engine_metadata#>>'{native,lease_until}')::timestamptz END))
+             FROM process_node_attempts a JOIN process_node_runs n ON n.id=a.node_run_id
+             JOIN process_runs r ON r.id=n.run_id
+             WHERE r.engine_code='galaris' AND r.deleted_at IS NULL
+               AND r.status IN ('running','waiting','paused','cancelling')
+               AND n.status IN ('waiting','cancelling','cancelled')
+               AND a.status IN ('rest_ready','claiming','started')
+               AND a.work_id IS NULL AND a.child_run_id IS NULL
+               AND (a.receipt ? 'lease_until' OR r.engine_metadata#>>'{native,lease_until}' IS NOT NULL)"
+        ).fetch_one(&pool).await);
         cursor = if ids.len() == slots {
             ids.last().copied()
         } else {

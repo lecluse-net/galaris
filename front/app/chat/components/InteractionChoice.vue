@@ -49,13 +49,24 @@ const { t } = useI18n()
 const captured = ref<MessengerInteraction | null>(null)
 const pendingOption = ref<string | null>(null)
 const error = ref('')
-const now = ref(Date.now())
+const expired = ref(false)
 const ranks = { PENDING: 0, EXPIRED: 1, PROCESSING: 2, RESOLVED: 3 }
 // A delayed history refresh must not replace the successful click response with PENDING.
 const choice = computed(() => captured.value && ranks[captured.value.status] > ranks[props.interaction.status]
   ? captured.value : props.interaction)
-const status = computed(() => choice.value.status === 'PENDING' && Date.parse(choice.value.expires_at ?? '') <= now.value
-  ? 'EXPIRED' : choice.value.status)
+const deadline = computed(() => choice.value.status === 'PENDING' ? Date.parse(choice.value.expires_at ?? '') : NaN)
+watch(deadline, (at, _, cleanup) => {
+  let timer: number
+  function check() {
+    const remaining = at - Date.now()
+    expired.value = remaining <= 0
+    // Browser delays are signed 32-bit milliseconds, even for distant deadlines.
+    if (remaining > 0) timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647))
+  }
+  check()
+  cleanup(() => window.clearTimeout(timer))
+}, { immediate: true })
+const status = computed(() => expired.value ? 'EXPIRED' : choice.value.status)
 const visibleOptions = computed(() => {
   const current = choice.value
   return current.is_authorization && current.selected_option_id && (status.value === 'PROCESSING' || status.value === 'RESOLVED')
@@ -70,11 +81,10 @@ watch([() => props.roomId, () => props.interaction.id], () => {
   pendingOption.value = null
   error.value = ''
 })
-const timer = window.setInterval(() => { now.value = Date.now() }, 1000)
-onUnmounted(() => { generation += 1; window.clearInterval(timer) })
+onUnmounted(() => { generation += 1 })
 
 async function answer(optionId: string): Promise<void> {
-  if (!canAnswer.value || pendingOption.value !== null) return
+  if (!canAnswer.value || pendingOption.value !== null || deadline.value <= Date.now()) return
   const requestGeneration = generation
   const { roomId, interaction } = props
   const current = () => generation === requestGeneration

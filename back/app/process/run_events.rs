@@ -189,6 +189,7 @@ pub(super) async fn persist(
             SET engine_metadata=jsonb_set(engine_metadata #- '{native,wait_refresh_at}','{next_refresh_at}','null'::jsonb)
             WHERE id=$1").bind(id).execute(&mut *db).await?;
     }
+    crate::core::websocket::notify(db, "process.wake", None, Value::Null).await?;
     let receipt = json!({"run_id":id,"occurrence_id":oid,"node_key":wait["node_key"]});
     sqlx::query(
         "INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)

@@ -32,6 +32,7 @@ export function useComposerDraft(options: {
   let restoring = false
   let pageSuspended = false
   let current: Session | null = null
+  let timer: number | undefined
   const identities = new WeakMap<File, DraftFile>()
   interface Session {
     room: string; key: string; generation: string; record: LocalDraft
@@ -90,11 +91,13 @@ export function useComposerDraft(options: {
     persist(session)
     // File uploads start immediately, independently of the text throttle.
     if (descriptors.some(item => !item.uploaded)) void flush(session).catch(error => reportFor(session, error))
+    else scheduleSync(session)
   }
   function report(_error: unknown): void {
     failed.value = true
   }
   function leave(session: Session): void {
+    cancelSync()
     void flush(session).catch(error => reportFor(session, error)).finally(() => {
       if (localOwners.get(session.key) === session.owner) localOwners.delete(session.key)
     })
@@ -105,9 +108,20 @@ export function useComposerDraft(options: {
   function canSync(session: Session): boolean {
     return !pageSuspended && session.generation === sessionGeneration()
   }
+  function cancelSync(): void {
+    window.clearTimeout(timer)
+    timer = undefined
+  }
+  function scheduleSync(session: Session): void {
+    // Keep the first deadline even when the user types continuously.
+    if (timer !== undefined || current !== session || session.running || session.paused || document.hidden) return
+    if (!canSync(session) || localOwners.get(session.key) !== session.owner) return
+    if (session.record.dirty || session.removed.size) timer = window.setTimeout(wake, DRAFT_SYNC_MS)
+  }
   async function flush(session: Session): Promise<void> {
     if (session.paused || !canSync(session)) return
     if (session.running) { await session.running; if (session.record.dirty) return flush(session); return }
+    if (current === session) cancelSync()
     session.running = (async () => {
       await session.initialized
       if (!canSync(session) || localOwners.get(session.key) !== session.owner || (!session.record.dirty && !session.removed.size)) return
@@ -183,7 +197,10 @@ export function useComposerDraft(options: {
         if (current === session) failed.value = false
       } finally { if (current === session) saving.value = false }
     })()
-    try { await session.running } finally { session.running = null }
+    try { await session.running } finally {
+      session.running = null
+      scheduleSync(session)
+    }
   }
   watch([options.text, options.files, options.resources, options.effort, options.topic, options.reply], capture, { deep: true, flush: 'sync' })
   watch([options.room, () => auth.user?.id, authGeneration], ([room, user]) => {
@@ -255,26 +272,28 @@ export function useComposerDraft(options: {
           restoring = false
         }
       } catch (error) { reportFor(session, error) }
-      finally { if (current === session) ready.value = true }
+      finally {
+        if (current === session) ready.value = true
+        scheduleSync(session)
+      }
     })()
   }, { immediate: true, flush: 'sync' })
-  const wake = (): void => {
+  function wake(): void {
+    cancelSync()
     const session = current
-    if (document.visibilityState === 'visible' && session && !session.running && !session.paused) {
+    if (!document.hidden && session && !session.running && (session.record.dirty || session.removed.size)) {
       void flush(session).catch(error => reportFor(session, error))
     }
   }
   // The local snapshot already contains the latest draft. Starting XHR during
   // pagehide can fail before it leaves WebKit, even on the same origin.
-  const suspendPage = (): void => { pageSuspended = true }
+  const suspendPage = (): void => { pageSuspended = true; cancelSync() }
   const resumePage = (): void => { pageSuspended = false; wake() }
-  const timer = window.setInterval(wake, DRAFT_SYNC_MS)
   window.addEventListener('online', wake)
   window.addEventListener('pagehide', suspendPage)
   window.addEventListener('pageshow', resumePage)
   document.addEventListener('visibilitychange', wake)
   onBeforeUnmount(() => {
-    clearInterval(timer)
     window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, refreshGeneration)
     window.removeEventListener('storage', refreshGeneration)
     window.removeEventListener('online', wake)
@@ -304,11 +323,12 @@ export function useComposerDraft(options: {
     if (session.record.mutationKey !== sent.mutationKey) return prepare()
     const fallbackFiles = content.files.map(item => session.blobs.get(item.key))
     session.paused = true
+    cancelSync()
     return { files, token: { revision: sent.revision, clientMessageId: content.client_message_id,
       replyToMessageId: content.reply_to_message_id, fileKeys: content.files.filter(item => item.uploaded).map(item => item.key),
       fallbackFiles: fallbackFiles.every((file): file is File => Boolean(file)) ? fallbackFiles : undefined }, acknowledge: async (accepted, clear) => {
       session.paused = false
-      if (!accepted) return
+      if (!accepted) { scheduleSync(session); return }
       // The server increments the cursor while clearing only this sent revision.
       if (session.record.revision === sent.revision) session.record.revision += 1
       if (session.record.mutationKey === sent.mutationKey) {

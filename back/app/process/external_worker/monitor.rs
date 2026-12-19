@@ -146,16 +146,33 @@ async fn cycle(state: &AppState) -> Result<u64, ApiError> {
 }
 
 pub(super) async fn serve(state: &AppState) {
+    let mut timer = crate::app::signals::MONITOR.clock(Duration::from_secs(1));
     loop {
         tokio::select! {
             biased;
             _ = state.shutdown.cancelled() => return,
             _ = async {
-                let seconds = cycle(state).await.unwrap_or_else(|error| {
-                    tracing::warn!(status=%error.status(),"External Process monitor failed");
-                    1
-                });
-                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                timer.tick().await;
+                let seconds = match cycle(state).await {
+                    Ok(seconds) => seconds,
+                    Err(error) => {
+                        tracing::warn!(status=%error.status(),"External Process monitor failed");
+                        timer.retry();
+                        return;
+                    }
+                };
+                match sqlx::query_scalar::<_, bool>(&format!(
+                    "SELECT EXISTS(SELECT FROM public.process_runs r WHERE {SCOPE} AND
+                        (({WAIT}) OR (r.status IN ('running','waiting','unknown','cancelling')
+                         AND nullif(r.engine_run_id,'') IS NOT NULL)))"
+                )).fetch_one(&state.pool).await {
+                    Ok(false) => {}
+                    Ok(true) => timer.after(Duration::from_secs(seconds)),
+                    Err(error) => {
+                        tracing::warn!(%error, "Could not read the external Process backlog");
+                        timer.retry();
+                    }
+                }
             } => {}
         }
     }

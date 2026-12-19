@@ -73,14 +73,18 @@ pub(super) async fn enqueue_except(
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| (1.0..=30.0).contains(value))
         .unwrap_or(3.0);
-    Ok(sqlx::query(include_str!("push_delivery/enqueue.sql"))
+    let queued = sqlx::query(include_str!("push_delivery/enqueue.sql"))
         .bind(room)
         .bind(message)
         .bind(delay)
         .bind(visible)
         .execute(&mut **db)
         .await?
-        .rows_affected())
+        .rows_affected();
+    if queued > 0 {
+        crate::core::websocket::notify(db, "push.wake", None, serde_json::Value::Null).await?;
+    }
+    Ok(queued)
 }
 
 #[derive(Clone, Debug, Eq, FromRow, PartialEq)]

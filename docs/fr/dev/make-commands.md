@@ -12,9 +12,9 @@ Pour la première installation, suivez le [guide d’installation](../admin/inst
 |---|---|
 | `make help` | Afficher cette sélection. |
 | `make install` | Préparer la configuration, les secrets et le port (8484 par défaut). Utiliser `INSTALL_PORT` pour automatiser le choix. |
-| `make start` | Initialiser une nouvelle installation ou relancer les conteneurs existants. |
+| `make start` | Relancer les conteneurs installés sans exécuter DbAdmin. |
 | `make stop` | Arrêter les services en conservant les conteneurs et les données. |
-| `make update` | Mettre à jour en ligne une installation active compatible. Une migration nécessite une installation déjà arrêtée. |
+| `make update` | Initialiser un projet neuf ou mettre à jour en ligne une installation active compatible. Une migration nécessite une installation déjà arrêtée. |
 | `make log` | Suivre les journaux. Ajouter `SERVICE=back`, `SERVICE=frontend`, `SERVICE=search`, `SERVICE=browser-executor` ou `SERVICE=ssh-executor` pour cibler un service. Le raccourci `make logs-back` équivaut à `make log SERVICE=back`. |
 | `make health` | Interroger la disponibilité de l’API, de PostgreSQL et des traitements de fond via la passerelle ou le frontend. |
 | `make restart` | Enchaîner un arrêt et un démarrage. |

@@ -21,36 +21,25 @@ pub(crate) mod tests;
 const LEASE_SECONDS: i32 = 900;
 const HEARTBEAT: Duration = Duration::from_secs(30);
 
-/// Standalone only. The coexistence server leaves scheduling to Python.
-pub(crate) async fn serve(state: AppState, shutdown: tokio_util::sync::CancellationToken) {
+pub(crate) async fn serve(
+    state: AppState,
+    shutdown: tokio_util::sync::CancellationToken,
+    evaluations: super::scheduler::Schedule,
+    campaigns: super::scheduler::Schedule,
+) {
     tokio::join!(
-        super::process_campaign::worker::serve(&state.pool, shutdown.clone()),
-        serve_evaluations(state.clone(), shutdown)
-    );
-}
-
-async fn serve_evaluations(state: AppState, shutdown: tokio_util::sync::CancellationToken) {
-    let mut ticks = tokio::time::interval(Duration::from_secs(1));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            biased;
-            _ = shutdown.cancelled() => return,
-            _ = ticks.tick() => {}
-        }
-        // Shutdown drops the heartbeat too. The next owner can resume from
-        // the last published case after expiry of the current lease.
-        tokio::select! {
-            biased;
-            _ = shutdown.cancelled() => return,
-            result = process_runs(&state) => {
-                if let Err(error) = result {
+        super::process_campaign::worker::serve(&state.pool, shutdown.clone(), campaigns),
+        evaluations.run(shutdown, async || {
+            match process_runs(&state).await {
+                Ok(processed) => processed > 0,
+                Err(error) => {
                     let code = error.as_database_error().and_then(|error| error.code());
                     tracing::warn!(sqlstate = code.as_deref().unwrap_or("unavailable"), "Lab evaluation awaits retry");
+                    true
                 }
             }
-        }
-    }
+        })
+    );
 }
 
 #[derive(Clone, Debug, Default)]

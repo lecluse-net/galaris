@@ -337,12 +337,12 @@ pub(super) async fn tick(
     encryption: Option<&Encryption>,
     shutdown: &CancellationToken,
     target: Option<Uuid>,
-) -> Result<Duration, sqlx::Error> {
+) -> Result<Option<Duration>, sqlx::Error> {
     let mut db = pool.begin().await?;
     let (idle, max) = automation_limits(&mut db).await?;
     let Some(model) = configured_embeddings::current(&mut db).await? else {
         db.rollback().await?;
-        return Ok(idle);
+        return Ok(Some(idle));
     };
     let claim = statement(include_str!("indexing/claim.sql"));
     let job = sqlx::query_as::<_, Job>(&claim)
@@ -354,7 +354,7 @@ pub(super) async fn tick(
         .await?;
     db.commit().await?;
     let Some(job) = job else {
-        return Ok(idle);
+        return Ok(Some(idle));
     };
     let outcome = tokio::select! {
         biased;
@@ -364,11 +364,7 @@ pub(super) async fn tick(
     };
     let backoff = matches!(outcome, Outcome::ProviderUnavailable);
     job.finish(pool, &model, max, outcome).await?;
-    Ok(if backoff {
-        Duration::from_secs(300)
-    } else {
-        Duration::ZERO
-    })
+    Ok((!backoff).then_some(Duration::ZERO))
 }
 
 pub(crate) async fn serve(pool: PgPool, encryption: Option<Arc<Encryption>>, shutdown: CancellationToken) {
@@ -380,10 +376,46 @@ pub(crate) async fn serve(pool: PgPool, encryption: Option<Arc<Encryption>>, shu
     );
 }
 
+// Only idle queues wait for a notice. A successful claim drains the next
+// item immediately, and a provider outage retains its full cooldown.
+pub(super) async fn wait_for_jobs(
+    pool: &PgPool,
+    clock: &mut crate::app::signals::Clock,
+    kinds: &[&str],
+    poll: Duration,
+) {
+    if poll.is_zero() {
+        return;
+    }
+    let next = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+        "SELECT min(CASE WHEN status='pending' THEN available_at
+                     WHEN kind IN ('work_capture','consolidate') THEN locked_at+interval '25 minutes'
+                     ELSE locked_at+interval '5 minutes' END)
+         FROM public.memory_automation_jobs WHERE kind=ANY($1)
+           AND (status='pending' AND available_at>now() OR status='running')",
+    ).bind(kinds).fetch_one(pool).await;
+    clock.idle(poll);
+    // A notice just before a retry must not restart a full polling period.
+    // Keep the normal delay for an expired lease still held by another writer.
+    match next {
+        Ok(Some(at)) => clock.after((at - Utc::now()).to_std().unwrap_or(poll)),
+        other => clock.deadline(other),
+    }
+    clock.tick().await;
+}
+
 async fn consume(pool: &PgPool, encryption: Option<&Encryption>, shutdown: &CancellationToken) {
+    let mut clock = crate::app::signals::MEMORY_INDEX.clock(Duration::from_secs(5));
+    clock.tick().await;
     while !shutdown.is_cancelled() {
         let wait = match tick(pool, encryption, shutdown, None).await {
-            Ok(wait) => wait,
+            Ok(Some(wait)) => {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = wait_for_jobs(pool, &mut clock, &["semantic_index"], wait) => continue,
+                }
+            }
+            Ok(None) => Duration::from_secs(300),
             Err(error) => {
                 // A native server can start before its first synchronization.
                 if error.as_database_error().and_then(|e| e.code()).as_deref() != Some("42P01") {

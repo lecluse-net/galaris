@@ -1,7 +1,5 @@
 //! LLM port for one Document summary segment. It never writes a Document.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -25,7 +23,6 @@ use super::{
 mod tests;
 
 const PURPOSE: &str = "document_summary_regenerate";
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) const PRIVATE_REQUEST_FIELD: &str = "private_document_summary";
 
 pub(super) fn is_private_request(request: &Value) -> bool {
@@ -183,20 +180,13 @@ async fn stop(store: &InferenceStore, id: Uuid) -> Result<String, InferenceError
 }
 
 async fn await_description(store: &InferenceStore, id: Uuid) -> Result<String, InferenceError> {
-    loop {
-        let (status, result) = store.current_result(id).await.map_err(store_error)?;
-        match status {
-            InferenceState::Completed => return description(result.as_ref()),
-            InferenceState::Failed => {
-                return Err(InferenceError::InvalidOutput(
-                    "The document summary inference did not complete successfully.",
-                ));
-            }
-            InferenceState::Paused | InferenceState::Stopped | InferenceState::Interrupted => {
-                return Err(InferenceError::Cancelled);
-            }
-            _ => tokio::time::sleep(POLL_INTERVAL).await,
-        }
+    let (status, result) = store.wait_for_reply(id).await.map_err(store_error)?;
+    match status {
+        InferenceState::Completed => description(result.as_ref()),
+        InferenceState::Failed => Err(InferenceError::InvalidOutput(
+            "The document summary inference did not complete successfully.",
+        )),
+        _ => Err(InferenceError::Cancelled),
     }
 }
 

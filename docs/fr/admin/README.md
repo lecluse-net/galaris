@@ -6,7 +6,7 @@ Ce guide couvre le déploiement, la configuration et l’exploitation de Galaris
 commandes partent de la racine du dépôt.
 
 Pour une première installation, suivez le [guide d’installation](installation.md) :
-**cloner le dépôt → `make install` → `make start` → token OpenRouter dans Fournisseurs
+**cloner le dépôt → `make install` → `make update` → token OpenRouter dans Fournisseurs
 → Chat avec Galaris**. Après la création du premier compte administrateur, l’agent Galaris,
 les modèles et le profil par défaut sont déjà prêts ; renseignez votre token pour discuter.
 Les sections suivantes détaillent les options d’administration.
@@ -47,7 +47,7 @@ et adaptez à 8484 la cible d’un proxy qui joint directement le conteneur fron
 Appliquez ensuite la configuration avec `make update`.
 
 `compose.yaml` monte systématiquement les fichiers `data/search/settings.yml` et
-`data/search/limiter.toml` initialisés par `make start`. Ce montage est requis pour
+`data/search/limiter.toml` initialisés par `make install`. Ce montage est requis pour
 l'API JSON de `search_web`, même avec un ancien override personnalisé. La configuration
 initiale conserve la sélection de moteurs de la version SearXNG épinglée, sans forcer Bing ;
 les installations existantes conservent leurs choix explicites.
@@ -80,8 +80,8 @@ make install
 5. génère les secrets absents.
 
 La configuration générée convient à une installation locale. Personnalisez si besoin `.env`
-et `compose.override.yaml` (ports, volumes et réseaux Docker), puis lancez `make start` pour
-construire les images au premier démarrage et lancer Galaris.
+et `compose.override.yaml` (ports, volumes et réseaux Docker), puis lancez `make update` pour
+construire les images, initialiser la base et lancer Galaris.
 
 L’installation ne remplace jamais un `.env` existant. Lors d’une mise à niveau,
 un ancien `docker-compose.override.yaml` est renommé automatiquement en
@@ -579,14 +579,14 @@ immédiatement et affiche le nombre de liens recréés.
 ## 3. Démarrer et initialiser
 
 ```bash
-make start
+make update
 make log SERVICE=back
 ```
 
-`back` est le seul serveur applicatif. `make start`
-initialise un projet neuf, réutilise les conteneurs Rust ou migre une installation
-historique compatible. `make restart` suit les mêmes
-règles. Avant la bascule, laissez finir les travaux Python et suivez les
+`back` est le seul serveur applicatif. `make update` initialise un projet neuf ou
+met à jour une installation compatible. `make start` et `make restart` réutilisent
+les conteneurs installés sans lancer DbAdmin. Avant une migration depuis Python,
+laissez finir les travaux en cours et suivez les
 [précautions d’installation](installation.md).
 
 Pendant l’installation ou la mise à jour, DbAdmin Rust compare le catalogue

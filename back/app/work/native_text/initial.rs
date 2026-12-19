@@ -33,14 +33,17 @@ pub(crate) async fn serve_initial(
 ) {
     // Rotate even when the head agent is at capacity. Never keep locks on
     // other submissions while resolving a model or reserving a slot.
+    let mut clock = crate::app::signals::SUBMISSION.clock(Duration::from_secs(1));
     let mut cursor = None;
     loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
             _ = async {
+                clock.tick().await;
                 match candidates(&pool, cursor).await {
                     Ok(ids) => {
+                        if !ids.is_empty() { clock.retry(); }
                         cursor=ids.last().copied();
                         for (_, id) in ids {
                             if shutdown.is_cancelled() {break;}
@@ -49,9 +52,8 @@ pub(crate) async fn serve_initial(
                             }
                         }
                     }
-                    Err(error)=>tracing::warn!(sqlstate=?error.as_database_error().and_then(|e|e.code()), "Could not read initial Work submissions"),
+                    Err(error)=>{clock.retry(); tracing::warn!(sqlstate=?error.as_database_error().and_then(|e|e.code()), "Could not read initial Work submissions")},
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
             } => {}
         }
     }

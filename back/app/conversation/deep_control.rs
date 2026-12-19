@@ -443,6 +443,7 @@ pub(crate) async fn stop(
         };
         return match cancel_waiting(db, encryption, room_id, submission_id).await {
             Ok(true) => {
+                crate::core::websocket::notify(db, "conversation.wake", None, Value::Null).await.map_err(storage)?;
                 if let Some(run) = target.run {
                     crate::app::llm::store::profile_controls::round_changed(db, run).await?;
                 }
@@ -478,6 +479,9 @@ pub(crate) async fn stop(
     .execute(&mut **db)
     .await
     .map_err(storage)?;
+    if state != "running" {
+        crate::core::websocket::notify(db, "conversation.wake", None, Value::Null).await.map_err(storage)?;
+    }
     // A current sender observes stop_requested and settles the same run.
     // A queued or expired sender has no worker left to publish that decision.
     if let Some(run) = target.run {

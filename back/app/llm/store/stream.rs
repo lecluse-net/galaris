@@ -134,6 +134,47 @@ pub(crate) fn controls(run: Uuid, attempt: Uuid) -> watch::Receiver<()> {
         .unwrap_or_else(|_| watch::channel(()).1)
 }
 
+/// If the last page drained the local writer, do not request an empty SQL
+/// page. Closing, evicting or invalidating the writer ends the fast path.
+pub(crate) fn caught_up(run: Uuid, attempt: Uuid, after: i32) -> bool {
+    after > 0 && active(Key { run, attempt }).is_some_and(|live| {
+        let window = live.window.lock().unwrap();
+        window.writing && !window.revoked && window.sequence == Some(after as u64)
+    })
+}
+
+/// Subscribe before reading the page, including for the separate Responses
+/// file. The durable cursor and committed control state remain authoritative.
+pub(crate) async fn wait_for_change(
+    data: &mut watch::Receiver<u64>,
+    controls: &mut watch::Receiver<()>,
+    changes: &mut super::Changes,
+) {
+    tokio::select! {
+        _ = changes.changed() => return,
+        _ = tokio::time::sleep(crate::app::signals::fallback(Duration::from_secs(1))) => return,
+        result = data.changed() => if result.is_ok() {
+            // Publish the first text immediately. Group subsequent flushes
+            // before rechecking the durable stop boundary for another page.
+            if *data.borrow() > 1 {
+                tokio::select! {
+                    _ = changes.changed() => {}
+                    _ = controls.changed() => {}
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+            }
+            return;
+        },
+        result = controls.changed() => if result.is_ok() { return },
+    }
+    // A writer can close before its result commits. Avoid a tight retry if
+    // all live slots are occupied and the subscription is already closed.
+    tokio::select! {
+        _ = changes.changed() => {}
+        _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+    }
+}
+
 pub(super) fn invalidate(run: Uuid, attempt: Uuid) {
     if let Some(live) = active(Key { run, attempt }) {
         live.control.send_replace(());

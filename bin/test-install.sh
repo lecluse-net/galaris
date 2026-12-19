@@ -21,7 +21,7 @@ export MAKEFLAGS=
 compose=(docker compose -p "$project" -f compose.yaml -f compose.postgres.yaml -f compose.turn.yaml -f compose.override.yaml)
 cleanup() {
     local status=$?
-    "${compose[@]}" logs --no-color backend > "$run_dir/backend.log" 2>&1 || true
+    "${compose[@]}" logs --no-color back > "$run_dir/backend.log" 2>&1 || true
     "${compose[@]}" down --volumes --remove-orphans --rmi local > "$run_dir/cleanup.log" 2>&1 || true
     if (( status != 0 )); then
         printf 'FAIL: installation test (exit %s); inspect logs in %s\n' "$status" "$run_dir" | tee "$run_dir/summary.txt"
@@ -35,9 +35,19 @@ printf '\nWEBRTC_TURN_PORT=13479\nWEBRTC_TURN_MIN_PORT=57000\nWEBRTC_TURN_MAX_PO
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-make start > "$run_dir/start.log" 2>&1
+if make start > "$run_dir/uninitialized.log" 2>&1; then
+    echo 'Start initialized a new installation.' >&2
+    exit 1
+fi
+grep -q 'make update' "$run_dir/uninitialized.log"
+make update > "$run_dir/update.log" 2>&1
+dbadmin_runs() {
+    "${compose[@]}" exec -T postgres sh -ec 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM public.dbadmin_runs"'
+}
 major=$("${compose[@]}" exec -T postgres sh -ec 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SHOW server_version_num"')
 [[ $((major / 10000)) == 19 ]]
+before=$(dbadmin_runs)
+[[ "$before" -gt 0 ]]
 curl --fail --silent "http://localhost:$port/api/health/ready" > "$run_dir/ready.json"
 curl --fail --silent "http://localhost:$port/" > "$run_dir/index.html"
 "${compose[@]}" exec -T browser-executor node --input-type=module - "http://localhost:$port" \
@@ -47,5 +57,7 @@ make stop > "$run_dir/stop.log" 2>&1
 make start > "$run_dir/restart.log" 2>&1
 "${compose[@]}" ps --all --quiet | sort > "$run_dir/after.ids"
 cmp "$run_dir/before.ids" "$run_dir/after.ids"
+after=$(dbadmin_runs)
+[[ "$after" == "$before" ]]
 curl --fail --silent "http://localhost:$port/api/health/ready" > "$run_dir/restarted-ready.json"
 echo 'PASS: fresh installation, first administrator registration/login, HTTP readiness and stop/start preserving containers.' | tee "$run_dir/summary.txt"

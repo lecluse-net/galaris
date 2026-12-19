@@ -27,7 +27,8 @@ impl PendingBatch {
         let key = key.ok_or(InferenceError::Forbidden)?;
         let mut clock = tokio::time::interval(WORKER_INTERVAL);
         clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut decisions = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut decisions = crate::app::signals::APPROVAL.clock(std::time::Duration::from_secs(1));
+        let mut changes = crate::app::llm::store::Changes::new(parent.lease.inference_id);
         let (mut tx, checkpoint) = loop {
             tokio::select! {
                 biased;
@@ -38,7 +39,13 @@ impl PendingBatch {
                     check_origin(pool,Some(key),parent,request).await?;
                     continue;
                 }
+                _=changes.changed()=>{
+                    clock.reset_immediately();
+                    decisions.after(std::time::Duration::ZERO);
+                    continue;
+                }
                 _=decisions.tick()=>{
+                    decisions.after(std::time::Duration::from_secs(10));
                     let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM service_action_authorizations
                         WHERE id=ANY($1) AND status='pending' AND expires_at>clock_timestamp())
                         OR EXISTS(SELECT FROM llm_inferences

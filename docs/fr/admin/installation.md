@@ -2,7 +2,7 @@
 
 # Installer Galaris
 
-**Cloner le dépôt → `make install` → `make start` → renseigner le token OpenRouter
+**Cloner le dépôt → `make install` → `make update` → renseigner le token OpenRouter
 dans Fournisseurs → discuter avec Galaris.**
 
 Sur une installation neuve, les modèles et le profil par défaut sont préconfigurés, et
@@ -91,11 +91,11 @@ Les fournisseurs IA et leurs clés se configurent ensuite dans l’interface.
 ## 3. Démarrer Galaris
 
 ```bash
-make start
+make update
 ```
 
 Le service Compose `back` assure seul l’API, les connexions
-WebSocket et les traitements de fond. `make start` détecte l’installation locale
+WebSocket et les traitements de fond. `make update` détecte l’installation locale
 sans changer de révision Git.
 
 - **Projet neuf**. La commande initialise l’installation à partir des sources.
@@ -120,7 +120,8 @@ sans changer de révision Git.
   surcharges locales, puis lancez `make update` avec les nouvelles sources.
   Gardez le conteneur arrêté pour que la mise à jour vérifie le propriétaire
   des données. Si DbAdmin échoue, relancez `make update` avec les mêmes sources.
-- **Installation Rust existante**. La commande réutilise les conteneurs installés.
+- **Installation Rust existante**. Après un arrêt, `make start` réutilise les conteneurs
+  installés et suppose la base à jour. Il ne lance jamais DbAdmin.
   `make restart` arrête les services puis suit les mêmes règles que `make start`.
 
 Si les conteneurs sont incomplets ou incohérents, `make start` s’arrête.
@@ -191,7 +192,7 @@ Entrée, un refus ou l’absence d’entrée conserve chaque ressource facultati
 avec un tag explicite, notamment PostgreSQL et search, et le cache de construction partagé
 sont conservés. Aucun `prune` global n’est exécuté. La configuration, les dossiers montés
 depuis l’hôte et les bases ou volumes externes restent conservés. Si vous conservez les volumes,
-gardez aussi une sauvegarde vérifiée. Après désinstallation, `make start` refuse
+gardez aussi une sauvegarde vérifiée. Après désinstallation, `make update` refuse
 d’initialiser un stockage déjà peuplé. Pour un arrêt temporaire, utilisez `make stop`.
 
 `make uninstall FORCE` répond automatiquement **oui aux trois confirmations**, sans lire
@@ -223,7 +224,7 @@ locaux. Un checkout Git et l’accès au dépôt distant sont nécessaires.
 
 ### Mises à jour en ligne
 
-Utilisez simplement `make update`. Le premier `make start` d’une nouvelle installation
+Sur un projet neuf, la première exécution de `make update`
 met en place la passerelle Nginx. Elle reprend les ports publiés du frontend vers 8484.
 En développement, Vite conserve ces ports et transmet les requêtes à la passerelle interne.
 Si un proxy inverse atteint déjà Vite sur un réseau Docker externe en développement,
@@ -260,9 +261,9 @@ via le frontend, puis actualise l’index documentaire.
 
 Conservez une sauvegarde vérifiée d’avant migration, ses clés de chiffrement et le
 stockage de fichiers correspondant. Si la convergence échoue, les services restent
-arrêtés. Sur une installation existante depuis les sources, `make start`, `make restart`
-et `make update` relancent automatiquement DbAdmin après une interruption avec les
-sources courantes. DbAdmin examine la base et applique les changements restants avant
+arrêtés. Sur une installation existante, relancez `make update` avec les mêmes sources.
+Tant que la migration est en attente, `make start` et `make restart` refusent le démarrage.
+DbAdmin examine la base et applique les changements restants avant
 la reprise du service. Laissez le marqueur en place. Si la convergence échoue encore,
 consultez le journal pour identifier la cause. Pour
 revenir à une version précédente, restaurez d’abord la base et les fichiers
@@ -381,7 +382,6 @@ puis la base et les données sont remplacées. Un échec traité tente de rétab
 et conserve les diagnostics. Le rôle PostgreSQL doit pouvoir créer et renommer des bases ; les
 rôles référencés par les ACL du dump doivent exister. Aucun privilège n'est élevé automatiquement.
 
-Après restauration, les services restent arrêtés. En mode par défaut, `/data/files` n'est ni sauvegardé ni modifié :
 **Reprise après interruption**. Si `artifacts/restore-state/pending` existe, conservez
 ce journal, l’image installée, l’archive originale et les volumes en place. Laissez
 les services applicatifs arrêtés et vérifiez que PostgreSQL est accessible. Relancez
@@ -392,6 +392,7 @@ données précédentes et signale que l’import reste à faire. Relancez alors 
 pour effectuer cet import. Si la reprise échoue, consultez `artifacts/updates/`
 sans supprimer le journal, les bases ou les répertoires temporaires.
 
+Après restauration, les services restent arrêtés. En mode par défaut, `/data/files` n'est ni sauvegardé ni modifié :
 coordonnez sa copie **rsync séparée** avec la sauvegarde et sélectionnez le binaire compatible
 avant le redémarrage. La création d'une archive de secours ne protège pas d'une perte du disque
 qui la contient ; conservez une copie extérieure. `make tests-backup` exerce ces commandes sur

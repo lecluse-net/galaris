@@ -4,7 +4,7 @@ use super::{run_events::Signal, scheduled_admission::Error, signal_deliveries, s
 use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgPool, Postgres, Transaction};
-use tokio::time::{Duration, MissedTickBehavior};
+use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -15,13 +15,15 @@ mod tests;
 type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(Duration::from_secs(1));
-    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut timer = crate::app::signals::DELIVERY.clock(Duration::from_secs(1));
     loop {
         tokio::select! {biased; _=shutdown.cancelled()=>return, _=timer.tick()=>{}}
         tokio::select! {biased; _=shutdown.cancelled()=>return,
             result=tokio::time::timeout(Duration::from_secs(60),tick(&pool))=>{
+                timer.deadline(sqlx::query_scalar("SELECT min(available_at) FROM public.process_message_dispatches
+                    WHERE delivered_at IS NULL").fetch_one(&pool).await);
                 if !matches!(result,Ok(Ok(()))) {
+                    timer.retry();
                     tracing::warn!("Process Message Flow delivery deferred");
                 }
             }

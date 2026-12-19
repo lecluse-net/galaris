@@ -752,7 +752,7 @@ pub(crate) async fn recover_terminal(
     pool: &PgPool,
     store: &InferenceStore,
     encryption: Option<&Encryption>,
-) -> Result<(), InferenceError> {
+) -> Result<bool, InferenceError> {
     let ids = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM (
              SELECT i.id, r.lease_expires_at AS expires
@@ -785,6 +785,7 @@ pub(crate) async fn recover_terminal(
     .fetch_all(pool)
     .await
     .map_err(|_| InferenceError::Storage)?;
+    let mut found = !ids.is_empty();
     let mut failure = None;
     for id in ids {
         match project_terminal(pool, store, id, encryption).await {
@@ -797,12 +798,11 @@ pub(crate) async fn recover_terminal(
     if let Err(error) = recovery::retry_native_rounds(pool, store).await {
         failure.get_or_insert(error);
     }
-    if let Err(error) =
-        super::deep_text_admission::pending_text::promote_ready(pool, store, encryption).await
-    {
-        failure.get_or_insert(error);
+    match super::deep_text_admission::pending_text::promote_ready(pool, store, encryption).await {
+        Ok(promoted) => found |= promoted,
+        Err(error) => { failure.get_or_insert(error); }
     }
-    failure.map_or(Ok(()), Err)
+    failure.map_or(Ok(found), Err)
 }
 
 pub(super) fn decode_claim(
@@ -1410,6 +1410,10 @@ async fn finish_round(
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
+    if status == "SUCCEEDED" && finished {
+        crate::core::websocket::notify(transaction, "topic.wake", None, Value::Null)
+            .await.map_err(|_| InferenceError::Storage)?;
+    }
     super::activity::notify(transaction, room, round.round_id)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -1626,6 +1630,8 @@ async fn project_deep(
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
+    crate::core::websocket::notify(transaction, "conversation.wake", None, Value::Null)
+        .await.map_err(|_| InferenceError::Storage)?;
     if let Some((encryption, _)) = continuity {
         claude_history::finish(
             transaction,

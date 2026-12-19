@@ -1,4 +1,4 @@
-use std::{io, time::Duration};
+use std::io;
 
 use axum::{
     Json, Router,
@@ -41,7 +41,6 @@ const NATIVE_REQUEST: &str = "galaris.rust-inference-request/v1";
 const TEXT_REQUEST: &str = "galaris.text-inference-request/v1";
 const STRUCTURED_REQUEST: &str = "galaris.structured-inference-request/v1";
 const EVENT_PAGE_SIZE: i64 = 500;
-const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Read the shared journal without creating, commanding or claiming an
 /// inference. The producer may be a separate process during coexistence.
@@ -51,38 +50,14 @@ pub(crate) fn history_routes() -> Router<AppState> {
         .route("/api/llm/openai/inferences/{id}/events", get(events))
 }
 
-/// Managed requests still belong to the issuing runtime during coexistence.
-/// The direct worker cannot claim them, so reject before creating an operation.
-pub(crate) fn pilot_protocol_routes() -> Router<AppState> {
-    super::chat_proxy::routes()
-        .merge(super::embedded_anthropic::routes())
-        .route_layer(middleware::from_fn(
-            |request: axum::extract::Request, next: middleware::Next| async move {
-                let path = request.uri().path();
-                if (request.headers().contains_key("x-galaris-run-context")
-                    || request.headers().contains_key("x-galaris-deep-context"))
-                    && !path.ends_with("/models")
-                    && !path.ends_with("/count_tokens")
-                {
-                    use axum::response::IntoResponse;
-                    return runtime_required(request.headers()).into_response();
-                }
-                next.run(request).await
-            },
-        ))
-}
-
 pub(crate) fn routes() -> Router<AppState> {
-    lifecycle_routes::<false>().merge(super::chat_proxy::routes())
-}
-
-pub(crate) fn lifecycle_routes<const PILOT: bool>() -> Router<AppState> {
     history_routes()
         .route(
             "/api/llm/openai/inferences",
             post(create).layer(middleware::map_response(inference_retry_policy)),
         )
-        .route("/api/llm/openai/inferences/{id}/commands", post(command::<PILOT>))
+        .route("/api/llm/openai/inferences/{id}/commands", post(command))
+        .merge(super::chat_proxy::routes())
 }
 
 async fn inference_retry_policy(mut response: Response) -> Response {
@@ -439,7 +414,7 @@ struct CommandInput {
     expected_revision: Option<i32>,
 }
 
-async fn command<const PILOT: bool>(
+async fn command(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -482,12 +457,7 @@ async fn command<const PILOT: bool>(
     {
         require_agent(&state, &actor, &headers, agent).await?;
     }
-    let controller = if PILOT {
-        InferenceStore::for_pilot(state.pool.clone())
-    } else {
-        store
-    };
-    let receipt = controller
+    let receipt = store
         .command_owned(
             id,
             body.action,
@@ -575,6 +545,8 @@ async fn events(
     })?;
     let attempt_id = attempt.id;
     // Detect an expired cursor while the HTTP status can still be changed.
+    let mut changes = super::store::Changes::new(id);
+    let mut data = super::store::stream::subscribe(id, attempt_id);
     let mut controls = super::store::stream::controls(id, attempt_id);
     let first = store
         .read_events(id, attempt_id, query.after_sequence, EVENT_PAGE_SIZE)
@@ -588,7 +560,14 @@ async fn events(
             let batch = if let Some(page) = first.take() {
                 page
             } else {
+                data = super::store::stream::subscribe(id, attempt_id);
                 controls = super::store::stream::controls(id, attempt_id);
+                if super::store::stream::caught_up(id, attempt_id, cursor) {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return,
+                        _ = super::store::stream::wait_for_change(&mut data, &mut controls, &mut changes) => {}
+                    }
+                }
                 let page = tokio::select! {
                     biased;
                     _ = shutdown.cancelled() => return,
@@ -635,7 +614,7 @@ async fn events(
                 tokio::select! {
                     biased;
                     _ = shutdown.cancelled() => return,
-                    _ = tokio::time::sleep(EVENT_POLL_INTERVAL) => {}
+                    _ = super::store::stream::wait_for_change(&mut data, &mut controls, &mut changes) => {}
                 }
             }
         }

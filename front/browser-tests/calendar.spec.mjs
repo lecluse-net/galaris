@@ -987,6 +987,50 @@ test('background refresh applies live Work, sync and content changes even when t
   await expect(changed).toHaveCount(0)
 })
 
+test('a stable calendar slows background reads and catches external changes on return', async ({ page }) => {
+  await page.clock.install()
+  const model = await calendar(page)
+  await start(page)
+  await expect(page.getByRole('button', { name: /Prepare synthetic review.*Completed 1/ })).toBeVisible()
+  await page.clock.fastForward(30_000)
+  await expect.poll(() => model.stateReads.length).toBe(2)
+  const reads = model.queries.length
+  await page.clock.fastForward(30_000)
+  await page.clock.runFor(200)
+  expect(model.queries.length - reads).toBe(0)
+  await page.clock.fastForward(30_000)
+  await expect.poll(() => model.stateReads.length).toBe(3)
+  const setHidden = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { value, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  await setHidden(true)
+  const beforeHiding = model.queries.length
+  model.events = [{ ...event, summary: 'Updated elsewhere' }]
+  await page.clock.fastForward(120_000)
+  expect(model.queries.length).toBe(beforeHiding)
+  await setHidden(false)
+  await expect(page.getByRole('button', { name: /Updated elsewhere/ })).toBeVisible()
+})
+
+test('calendar history checks active work sooner than finished work', async ({ page }) => {
+  await page.clock.install()
+  const model = await calendar(page)
+  await mount(page, 'app/calendar/components/CalendarEventWorkItems.vue', {
+    props: { feed, detail, recurrenceKey: event.recurrence_key, canEdit: true },
+  })
+  const completed = page.getByText('Completed', { exact: true })
+  await expect(completed).toBeVisible()
+  model.executions = [{ ...execution, state: 'running' }]
+  await page.clock.runFor(30_000)
+  await expect(completed).toBeVisible()
+  await page.clock.fastForward(30_000)
+  await expect(page.getByText('Running', { exact: true })).toBeVisible()
+  model.executions = [execution]
+  await page.clock.fastForward(15_000)
+  await expect(completed).toBeVisible()
+})
+
 test('a dense month loads badges for displayed appointments and opens all badge states in its day', async ({ page }) => {
   const events = Array.from({ length: 120 }, (_, n) => ({ ...event, event_id: `synthetic-dense-${n}`, summary: `Synthetic dense appointment ${n}` }))
   const model = await calendar(page, { events })

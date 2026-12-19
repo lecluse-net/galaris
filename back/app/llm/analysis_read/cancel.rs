@@ -75,6 +75,9 @@ pub(crate) async fn cancel(tx: &mut Tx<'_>, before: &Value) -> Result<Value, Inf
     .execute(&mut **tx)
     .await
     .map_err(storage)?;
+    if next == "cancelling" {
+        crate::core::websocket::notify(tx, "analysis.cancel", None, Value::Null).await.map_err(storage)?;
+    }
     Ok(receipt(next))
 }
 

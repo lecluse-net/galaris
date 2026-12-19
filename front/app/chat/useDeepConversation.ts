@@ -1,4 +1,5 @@
-import { onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { shallowRef, watch, watchEffect } from 'vue'
+import { startVisiblePolling } from '@/core/util'
 import { websocket } from '@/core/websocket'
 import { chatService, deepModeFromConflict } from './services/chatService'
 import type { DeepEvent, DeepRoom } from './types'
@@ -10,7 +11,6 @@ export function useDeepConversation(currentRoom: () => string | null) {
   const opened = new Set<string>()
   let controller = new AbortController()
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
-  let catchUpTimer: ReturnType<typeof setInterval> | undefined
   let loading = false
   let pending = false
   let modeRevision = 0
@@ -54,10 +54,10 @@ export function useDeepConversation(currentRoom: () => string | null) {
   }
 
   function scheduleRefresh() {
-    if (!currentRoom()) return
+    if (!currentRoom() || document.hidden || controller.signal.aborted) return
     refreshTimer ??= setTimeout(() => {
       refreshTimer = undefined
-      void refresh()
+      if (!document.hidden) void refresh()
     }, 180)
   }
 
@@ -81,29 +81,36 @@ export function useDeepConversation(currentRoom: () => string | null) {
     return true
   }
 
-  watch(currentRoom, () => {
-    controller.abort()
-    controller = new AbortController()
+  watch(currentRoom, (roomId, _, cleanup) => {
     room.value = null
     events.value = {}
     error.value = false
     opened.clear()
+    if (!roomId) return
+    controller = new AbortController()
+    websocket.onEvent('chat', 'deep', onActivity)
+    websocket.onEvent('chat', 'personal_message', onActivity)
+    cleanup(() => {
+      controller.abort()
+      clearTimeout(refreshTimer)
+      refreshTimer = undefined
+      websocket.offEvent('chat', 'deep', onActivity)
+      websocket.offEvent('chat', 'personal_message', onActivity)
+    })
     void refresh()
   }, { immediate: true })
 
-  onMounted(() => {
-    websocket.onEvent('chat', 'deep', onActivity)
-    websocket.onConnect(scheduleRefresh)
-    catchUpTimer = setInterval(() => {
-      if (room.value?.enabled || room.value?.submissions.some(item => item.state === 'running')) scheduleRefresh()
-    }, 5000)
+  watchEffect(cleanup => {
+    if (!currentRoom()) return
+    // Not every stream chunk triggers a notification.
+    const active = room.value?.submissions.some(item => ['queued', 'running', 'steering'].includes(item.state))
+    if (active || error.value) cleanup(startVisiblePolling(scheduleRefresh, 5000))
+    else if (!websocket.isConnected.value && room.value?.enabled) cleanup(startVisiblePolling(scheduleRefresh, 30_000))
+    else {
+      document.addEventListener('visibilitychange', scheduleRefresh)
+      cleanup(() => document.removeEventListener('visibilitychange', scheduleRefresh))
+    }
   })
-  onBeforeUnmount(() => {
-    controller.abort()
-    clearTimeout(refreshTimer)
-    clearInterval(catchUpTimer)
-    websocket.offEvent('chat', 'deep', onActivity)
-    websocket.offConnect(scheduleRefresh)
-  })
+  watch(websocket.isConnected, connected => { if (connected) scheduleRefresh() })
   return { room, events, error, refresh, scheduleRefresh, openActivity, applyModeConflict }
 }

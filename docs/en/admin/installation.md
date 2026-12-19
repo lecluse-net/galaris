@@ -2,7 +2,7 @@
 
 # Install Galaris
 
-**Clone the repository → `make install` → `make start` → enter your OpenRouter token
+**Clone the repository → `make install` → `make update` → enter your OpenRouter token
 in Providers → chat with Galaris.**
 
 On a fresh installation, the models and default profile are preconfigured, and the
@@ -89,11 +89,11 @@ AI providers and their keys are configured later in the interface.
 ## 3. Start Galaris
 
 ```bash
-make start
+make update
 ```
 
 The Compose service `back` handles the API, WebSocket
-connections and background jobs. `make start` detects the local installation
+connections and background jobs. `make update` detects the local installation
 and keeps the current Git revision.
 
 - **New project**. The command initializes the installation from source. Use new
@@ -114,7 +114,8 @@ and keeps the current Git revision.
   revisions. Rename the service to `back` in local overrides, then run `make update`
   with the new sources. Keep the stopped container so the updater can verify
   data ownership. If DbAdmin fails, retry `make update` with the same sources.
-- **Existing Rust installation**. The command reuses installed containers.
+- **Existing Rust installation**. After a stop, `make start` reuses installed containers
+  and assumes the database is ready. It never runs DbAdmin.
   `make restart` stops services and follows the same rules as `make start`.
 
 If containers are missing or inconsistent, `make start` stops. Check
@@ -184,7 +185,7 @@ Enter, refusal or no input preserves each optional resource. Images with explici
 including PostgreSQL and search, and shared build cache are preserved. No global `prune`
 is run. Configuration, host-mounted directories and external databases or volumes are
 preserved. If you retain volumes, keep a verified backup too. After uninstalling,
-`make start` refuses to initialize populated storage. Use `make stop` for a temporary shutdown.
+`make update` refuses to initialize populated storage. Use `make stop` for a temporary shutdown.
 
 `make uninstall FORCE` automatically answers **yes to all three confirmations**, without
 reading user input. This permanently deletes volumes and their data, along with the
@@ -214,8 +215,7 @@ works before `make install` or with local changes. A Git checkout and remote acc
 
 ### Online updates
 
-Run `make update` without a mode parameter. On a new installation the first
-`make start` sets up the nginx gateway on the published frontend ports targeting 8484.
+On a new installation, `make update` sets up the nginx gateway on the published frontend ports targeting 8484.
 In development Vite keeps those ports and proxies requests through the internal gateway.
 If a reverse proxy already reaches Vite on an external Docker network in development,
 the frontend can keep its container name without publishing a host port.
@@ -250,8 +250,8 @@ the schema, migration actions, reference data and privileges. It checks
 
 Take a verified pre-upgrade backup and keep its encryption keys and matching file store.
 Failed convergence leaves application services stopped. On an existing source installation,
-`make start`, `make restart` and `make update` automatically rerun DbAdmin from the current
-checkout after an interruption. DbAdmin checks the actual database and applies outstanding
+retry `make update` from the same checkout. While a migration is pending, `make start` and
+`make restart` refuse to start. DbAdmin checks the actual database and applies outstanding
 changes before services resume. Leave the pending marker in place. If convergence fails
 again, check the journal for the underlying error. To return to an earlier release, first
 restore the pre-upgrade database and files. Never start the older image on migrated data.

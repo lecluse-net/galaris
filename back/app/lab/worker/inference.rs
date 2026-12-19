@@ -148,6 +148,7 @@ async fn execute(
     // status while waiting, even for a large captured dataset or retry.
     let status = tokio::time::timeout(Duration::from_secs(130), async {
         execution.map_err(|_| STORAGE)?;
+        let mut changes = llm::store::Changes::new(id);
         loop {
             let status = sqlx::query_scalar::<_, InferenceState>(
                 "SELECT status::text FROM public.llm_inferences WHERE id=$1",
@@ -161,7 +162,8 @@ async fn execute(
             }
             tokio::select! {
                 _=state.shutdown.cancelled()=>return Err(FAILED),
-                _=tokio::time::sleep(Duration::from_millis(150))=>{}
+                _=changes.changed()=>{}
+                _=tokio::time::sleep(crate::app::signals::fallback(Duration::from_secs(1)))=>{}
             }
         }
     })

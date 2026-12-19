@@ -79,6 +79,7 @@ pub(super) async fn record(
     .bind(target.manager_user_id != actor.user)
     .execute(&mut **tx)
     .await?;
+    crate::core::websocket::notify(tx, "goal.wake", None, serde_json::Value::Null).await?;
     Ok(())
 }
 
@@ -481,10 +482,9 @@ pub(crate) async fn serve_manual_runs(
 }
 
 async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: CancellationToken) {
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut tick = crate::app::signals::GOAL.clock(Duration::from_secs(1));
     let mut agenda_cursor = None;
     let mut terminal_cursor = None;
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
@@ -504,6 +504,7 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
             _ = shutdown.cancelled() => return,
             result = tokio::time::timeout(Duration::from_secs(5), terminal::advance(&pool, Some(&encryption), &mut terminal_cursor)) => {
                 if let Ok(Err(error)) = result {
+                    tick.retry();
                     let code = error.as_database_error().and_then(|error| error.code());
                     tracing::warn!(sqlstate = code.as_deref().unwrap_or("unavailable"), "Goal terminal reconciliation awaits retry");
                 }
@@ -517,8 +518,10 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
             tracing::warn!("Goal referrer reminders await retry");
         }
         let Ok(candidates) = candidates(&pool).await else {
+            tick.retry();
             continue;
         };
+        if candidates.len() == 8 { tick.retry(); }
         for receipt in candidates {
             let result = tokio::select! {
                 biased;
@@ -553,11 +556,28 @@ async fn run_scheduler(pool: PgPool, encryption: Arc<Encryption>, shutdown: Canc
             _ = shutdown.cancelled() => return,
             result = tokio::time::timeout(Duration::from_secs(8), calendar::advance(&pool, &encryption, &mut agenda_cursor)) => {
                 if let Ok(Err(error)) = result {
+                    tick.retry();
                     let code = error.as_database_error().and_then(|error| error.code());
                     tracing::warn!(sqlstate = code.as_deref().unwrap_or("unavailable"), "Goal calendar awaits recovery");
                 }
             }
         }
+        if terminal_cursor.is_some() || agenda_cursor.is_some() { tick.retry(); }
+        tick.deadline(sqlx::query_scalar(
+            "SELECT min(due) FROM (
+                SELECT next_at AS due FROM goal_calendar_plans WHERE valid_until IS NULL OR next_at<valid_until
+                UNION ALL SELECT next_attempt_at FROM goal_manual_runs m JOIN goals g ON g.id=m.goal_id
+                    WHERE g.status='ACTIVE' AND g.deleted_at IS NULL
+                UNION ALL SELECT g.next_cycle_at FROM goals g WHERE g.status='ACTIVE' AND g.deleted_at IS NULL
+                    AND g.cycle_delay_seconds IS NOT NULL AND g.manual_run_requested_at IS NULL
+                    AND NOT EXISTS(SELECT FROM goal_cycles c WHERE c.goal_id=g.id AND c.verdict IS NULL)
+                UNION ALL SELECT CASE WHEN scheduled_at>now() THEN scheduled_at ELSE least(expires_at, now()+interval '10 seconds') END
+                    FROM goal_occurrences WHERE state='waiting' AND plan_id IS NOT NULL
+                UNION ALL SELECT (data#>>'{awaiting_reply,next_action_at}')::timestamptz FROM work
+                    WHERE paused AND status='DISPATCH' AND deleted_at IS NULL
+                      AND pg_input_is_valid(data#>>'{awaiting_reply,next_action_at}','timestamp with time zone')
+            ) pending"
+        ).fetch_one(&pool).await);
     }
 }
 

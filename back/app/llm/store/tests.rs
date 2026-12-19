@@ -195,15 +195,52 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     assert!(pilot.claim(interactive_id).await.unwrap().is_none());
     assert!(pilot.claim(id).await.unwrap().is_none());
     let personal = pilot.claim(direct).await.unwrap().unwrap();
+    // Both clients wait on the same committed reply. A dropped client must
+    // neither strand its peer nor cancel an unrelated inference.
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let ready = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (_router, _io) = crate::core::websocket::attach_with_wakeups(
+        axum::Router::new(),
+        crate::core::http::AppState {
+            pool: pool.clone(),
+            encryption: None,
+            secure_cookies: false,
+            shutdown: shutdown.clone(),
+        },
+        "https://example.invalid",
+        &crate::app::realtime::POLICIES,
+        vec![
+            result_wakeup(),
+            crate::core::websocket::Wakeup::Notice("test.ready", ready.clone()),
+        ],
+    );
+    use std::time::Duration;
+    use tokio::time::timeout;
+    timeout(Duration::from_secs(5), ready.notified()).await.unwrap();
+    let reply = store.wait_for_reply(direct);
+    tokio::pin!(reply);
+    assert!(timeout(Duration::from_millis(100), &mut reply).await.is_err());
+    assert!(timeout(Duration::from_millis(100), store.wait_for_reply(direct)).await.is_err());
+    let other = store.wait_for_reply(interactive_id);
+    tokio::pin!(other);
+    assert!(timeout(Duration::from_millis(100), &mut other).await.is_err());
     pilot
         .finish(&personal.lease, &manual_result, false)
         .await
         .unwrap();
+    let (state, result) = timeout(Duration::from_secs(1), &mut reply).await.unwrap().unwrap();
+    assert_eq!(state, InferenceState::Completed);
+    assert_eq!(result.unwrap()["metadata"]["attempt_id"], json!(personal.lease.attempt_id));
+    assert!(timeout(Duration::from_millis(100), &mut other).await.is_err());
+    shutdown.cancel();
     let interactive = store.claim(interactive_id).await.unwrap().unwrap();
     store
         .finish(&interactive.lease, &manual_result, false)
         .await
         .unwrap();
+    // The durable reply remains readable even with the listener stopped.
+    let (state, _) = timeout(Duration::from_secs(4), &mut other).await.unwrap().unwrap();
+    assert_eq!(state, InferenceState::Completed);
     assert_eq!(
         store
             .command(
@@ -221,6 +258,17 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     let claims: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
     assert_eq!(claims.len(), 1);
     let lease = claims[0].lease;
+    let expiry = async || sqlx::query_scalar::<_, DateTime<Utc>>(
+        "SELECT lease_expires_at FROM llm_inference_attempts WHERE id=$1"
+    ).bind(lease.attempt_id).fetch_one(&pool).await.unwrap();
+    let initial_expiry = expiry().await;
+    assert_eq!(store.heartbeat(&lease).await.unwrap(), ExecutionControl::Running);
+    assert_eq!(expiry().await, initial_expiry);
+    sqlx::query("UPDATE llm_inference_attempts SET lease_expires_at=clock_timestamp()+interval '5 seconds' WHERE id=$1")
+        .bind(lease.attempt_id).execute(&pool).await.unwrap();
+    let shortened = expiry().await;
+    assert_eq!(store.heartbeat(&lease).await.unwrap(), ExecutionControl::Running);
+    assert!(expiry().await > shortened);
     assert_eq!(
         store.heartbeat(&lease).await.unwrap(),
         ExecutionControl::Running
@@ -357,6 +405,9 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     let completed = store.read(id).await.unwrap();
     assert_eq!(completed.cost, 0.125);
     assert_eq!(completed.attempts[0].status, InferenceState::Interrupted);
+    let (original, reply) = store.wait_for_reply(id).await.unwrap();
+    assert_eq!(original, InferenceState::Interrupted);
+    assert_eq!(reply, completed.attempts[0].result);
     assert_eq!(
         completed.attempts[1].result.as_ref().unwrap()["usage"]["input_tokens"],
         13

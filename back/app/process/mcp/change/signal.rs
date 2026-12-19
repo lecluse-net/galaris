@@ -146,5 +146,7 @@ pub(super) async fn apply(
     .execute(&mut **tx)
     .await
     .map_err(database)?;
+    crate::core::websocket::notify(tx, "process.wake", None, serde_json::Value::Null)
+        .await.map_err(database)?;
     Ok(receipt)
 }

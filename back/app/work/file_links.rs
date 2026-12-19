@@ -11,8 +11,7 @@ use uuid::Uuid;
 mod tests;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(Duration::from_secs(2));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut timer = crate::app::signals::SUBMISSION.clock(Duration::from_secs(2));
     loop {
         tokio::select! {
             biased;
@@ -23,9 +22,12 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
             biased;
             _ = shutdown.cancelled() => return,
             result = batch(&pool) => if result.is_err() {
+                timer.retry();
                 tracing::warn!("Work file link scan awaits retry");
             }
         }
+        timer.deadline(sqlx::query_scalar("SELECT min(available_at) FROM public.work_file_link_repairs")
+            .fetch_one(&pool).await);
     }
 }
 

@@ -234,8 +234,17 @@ test('a recorded authorization keeps only its chosen button through refresh and 
 })
 
 test('expired and read-only choices cannot be submitted', async ({ page }) => {
+  await page.clock.install()
   await mount(page, component, { ...options, props: { ...options.props, readonly: true } })
   await expect(page.getByRole('button').first()).toBeDisabled()
+  await page.evaluate(choice => window.testApp.setProps({ readonly: false, interaction: {
+    ...choice, expires_at: new Date(Date.now() + 5000).toISOString(),
+  } }), choice)
+  await expect(page.getByRole('button').first()).toBeEnabled()
+  await page.clock.fastForward(5000)
+  await expect(page.getByRole('button').first()).toBeDisabled()
+  await page.evaluate(interaction => window.testApp.setProps({ interaction }), { ...choice, expires_at: null })
+  await expect(page.getByRole('button').first()).toBeEnabled()
   await page.evaluate(interaction => window.testApp.setProps({ readonly: false, interaction }), {
     ...choice, expires_at: '2000-01-01T00:00:00Z',
   })

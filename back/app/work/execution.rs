@@ -309,6 +309,10 @@ async fn reserve_step(
         return matches.then_some(inference_id).ok_or(InferenceError::Forbidden);
     }
     let dispatch = profile_dispatch(transaction, claim, step, &mut frozen).await?;
+    // The creation notice may have been consumed before capacity became
+    // available. Wake the owner only if this reservation actually commits.
+    crate::core::websocket::notify(transaction, "work.wake", None, Value::Null)
+        .await.map_err(|_| InferenceError::Storage)?;
     let (profile, command) = Profile::bind(store, transaction, inference_id, &frozen, &authority, None, dispatch)
         .map_err(store_error)?;
     execution::submit(profile, command)

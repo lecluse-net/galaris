@@ -42,8 +42,7 @@ impl Worker {
     }
 
     pub(crate) async fn serve(self, io: SocketIo, shutdown: CancellationToken) {
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut tick = crate::app::signals::PUSH.clock(Duration::from_secs(1));
         let displayed =
             |user, room| websocket::is_displayed_by_user(&io, user, &format!("ChatRoom:{room}"));
         loop {
@@ -69,8 +68,16 @@ impl Worker {
                         })
                         .await
                 }
-                Err(error) => log_storage(&error),
+                Err(error) => {
+                    log_storage(&error);
+                    tick.retry();
+                }
             }
+            tick.deadline(sqlx::query_scalar(
+                "SELECT min(CASE WHEN status='pending' THEN available_at
+                     ELSE coalesce(locked_at+interval '5 minutes',now()) END)
+                 FROM public.chat_push_deliveries WHERE status IN ('pending','sending')"
+            ).fetch_one(&self.pool).await);
         }
     }
 

@@ -97,6 +97,12 @@ async fn drain_retired_filing(db: &mut PgConnection) -> Result<bool, sqlx::Error
     Ok(result.rows_affected() != 0)
 }
 
+const REVISION_JOBS: &str = "FROM public.document_automation_jobs j
+        JOIN public.documents d ON j.idempotency_key='document_revision:' || d.id
+        WHERE j.kind='document_revision' AND (d.document_format='data'
+          OR d.document_format='text' AND d.provider_code='native' AND d.storage_kind='text'
+             AND d.content_type='text' AND d.media_type='text/html' AND d.content_profile_version=1)";
+
 async fn seal_next(pool: &PgPool) -> Result<bool, sqlx::Error> {
     // Both saving and sealing acquire the Document's row before the timer.
     // Claim and content insert share one transaction: an interrupted worker
@@ -104,11 +110,7 @@ async fn seal_next(pool: &PgPool) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let candidate = sqlx::query_as::<_, (Uuid, Uuid)>(&format!(
         "SELECT d.id,j.id
-        FROM public.document_automation_jobs j
-        JOIN public.documents d ON j.idempotency_key='document_revision:' || d.id
-        WHERE j.kind='document_revision' AND (d.document_format='data'
-          OR d.document_format='text' AND d.provider_code='native' AND d.storage_kind='text'
-             AND d.content_type='text' AND d.media_type='text/html' AND d.content_profile_version=1) AND {DUE}
+        {REVISION_JOBS} AND {DUE}
         ORDER BY j.available_at,j.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED"
     ))
     .fetch_optional(&mut *tx)
@@ -175,21 +177,40 @@ async fn seal_next(pool: &PgPool) -> Result<bool, sqlx::Error> {
 }
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
+    let mut timer = crate::app::signals::REVISIONS.clock(Duration::from_secs(2));
+    timer.tick().await;
     while !shutdown.is_cancelled() {
         match tokio::select! {
             _ = shutdown.cancelled() => return,
             result = seal_next(&pool) => result
         } {
             Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => tracing::warn!(
-                cause = %crate::core::dbadmin::DbAdminError::from(error),
-                "Document revision checkpoint failed"
-            ),
+            // New saves always postpone sealing by five minutes. Cap sleep
+            // at that delay so edits need no additional database notification.
+            Ok(false) => {
+                timer.after(Duration::from_secs(300));
+                timer.deadline(sqlx::query_scalar(&format!(
+                    "SELECT min(CASE WHEN status='pending' THEN available_at
+                                     ELSE locked_at + interval '10 minutes' END)
+                     FROM (
+                       SELECT j.status,j.available_at,j.locked_at {REVISION_JOBS}
+                       UNION ALL
+                       SELECT status,available_at,locked_at FROM public.document_automation_jobs
+                       WHERE kind='goal_folder_reconcile'
+                     ) jobs WHERE status IN ('pending','running')"
+                )).fetch_one(&pool).await);
+            }
+            Err(error) => {
+                timer.retry();
+                tracing::warn!(
+                    cause = %crate::core::dbadmin::DbAdminError::from(error),
+                    "Document revision checkpoint failed"
+                );
+            }
         }
         tokio::select! {
             _ = shutdown.cancelled() => return,
-            _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+            _ = timer.tick() => {},
         }
     }
 }

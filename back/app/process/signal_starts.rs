@@ -32,8 +32,7 @@ struct Delivery {
 }
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(Duration::from_secs(1));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut timer = crate::app::signals::DELIVERY.clock(Duration::from_secs(1));
     let mut cursor = None;
     loop {
         tokio::select! {
@@ -45,7 +44,8 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
             biased;
             _=shutdown.cancelled()=>return,
             result=tokio::time::timeout(Duration::from_secs(60),batch(&pool,&mut cursor))=>{
-                if !matches!(result,Ok(Ok(_))) {tracing::warn!("Process Signal Start scan awaits retry");}
+                if cursor.is_some() { timer.retry(); }
+                if !matches!(result,Ok(Ok(_))) {timer.retry(); tracing::warn!("Process Signal Start scan awaits retry");}
             }
         }
     }

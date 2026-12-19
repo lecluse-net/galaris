@@ -61,7 +61,7 @@ pub(crate) async fn drain(
     store: &InferenceStore,
     encryption: Option<&Encryption>,
     cursor: Option<Cursor>,
-) -> Result<Option<Cursor>, InferenceError> {
+) -> Result<(Option<Cursor>, bool), InferenceError> {
     let candidates = sqlx::query_as::<_, Candidate>(
         "SELECT t.id,t.created_at FROM public.work t
          JOIN public.conversation_work_links link ON link.work_id=t.id
@@ -77,12 +77,13 @@ pub(crate) async fn drain(
     .fetch_all(pool)
     .await
     .map_err(storage)?;
+    let found = !candidates.is_empty();
     let full_page = candidates.len() == PAGE_SIZE as usize;
     let deadline = Instant::now() + CLAIM_TIMEOUT;
     let mut next = cursor;
     for candidate in candidates {
         if Instant::now() >= deadline {
-            return Ok(next);
+            return Ok((next, true));
         }
         let work_id = candidate.id;
         next = Some((candidate.created_at, work_id));
@@ -92,7 +93,7 @@ pub(crate) async fn drain(
             Err(_) => tracing::debug!(%work_id, "Queued Chat Work lock did not become available"),
         }
     }
-    Ok(if full_page { next } else { None })
+    Ok((if full_page { next } else { None }, found || cursor.is_some()))
 }
 
 async fn claim_one(

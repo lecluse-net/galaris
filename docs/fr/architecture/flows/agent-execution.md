@@ -233,6 +233,12 @@ Voir [0214](../../../../_bmad-output/decisions/0214-explicit-task-retry-fresh-in
 
 ## Reprendre l’observation d’une exécution v1
 
+Une coupure du serveur peut interrompre l’appel au modèle. Pour retrouver le texte
+déjà publié, rouvrir la même tentative à partir du dernier curseur reçu. Le serveur
+relit les lots enregistrés sur disque, puis attend les nouveaux fragments en mémoire.
+La reprise de lecture ne relance aucun appel payant. Une pause, un arrêt ou un résultat
+validé en base réveille également les lecteurs.
+
 La façade Rust `app.agent.execution` expose cinq opérations
 internes. Le domaine demande une exécution avec `submit` et garde son
 `execution_id`. Un appel direct utilise le modèle demandé. Pour un profil

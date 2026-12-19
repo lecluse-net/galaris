@@ -183,13 +183,16 @@ impl Account<'_> {
         } else {
             json!({"kind":"ResourceDescriptor","recursive":false,"result":result})
         };
-        sqlx::query(concat!(include_str!("live_bindings.sql"),"
+        let queued = sqlx::query(concat!(include_str!("live_bindings.sql"),"
             INSERT INTO public.file_observation_repairs
              (id,agent_id,connection_id,binding_stamp,runtime,started_at,payload,status,attempts,next_attempt_at)
             SELECT gen_random_uuid(),agent_id,connection_id,binding_stamp,'internal',$3,$4,'pending',0,statement_timestamp()
             FROM live_bindings WHERE connection_id=$2 AND indexing_mode='known_uris' AND binding_stamp=$5"))
             .bind(self.agent).bind(current.connection_id).bind(self.started).bind(payload).bind(&current.stamp)
             .execute(&mut *db).await?;
+        if queued.rows_affected() > 0 {
+            super::observations::wake_repair(&mut db).await?;
+        }
         db.commit().await?;
         Ok(())
     }

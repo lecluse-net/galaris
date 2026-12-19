@@ -4097,15 +4097,15 @@ Under **Administer → Plugins**, choose a catalogue version or inspect a signed
 
 ### Hosting and durable data
 
-- Guided setup follows `make install` → customise configuration → `make start`. The installer offers
+- Guided setup follows `make install` → customise configuration → `make update`. The installer offers
   embedded PostgreSQL and a free port (8484 by default), prepares files/secrets without building and
-  preserves existing configuration. First start builds, prepares the shared volume, initialises the
+  preserves existing configuration. The first `make update` builds images, prepares the shared volume, initialises the
   database and waits for availability; later starts reuse containers.
 - `POSTGRES_MODE` chooses embedded or external PostgreSQL with pgvector; both use the same declarative
   schema/data convergence. Compose hosts frontend, backend, database and capability-specific services.
-- `make stop` preserves containers; `make build` builds only. `make start` initializes a new project,
-  migrates a supported installation or reuses installed containers. `make restart` follows the
-  same rules after stopping. Only `back` handles the API and WebSocket connections.
+- `make stop` preserves containers. `make build` builds only. `make start` and `make restart`
+  reuse installed containers without running DbAdmin. Only `make update` can resume an
+  interrupted migration. Only `back` handles the API and WebSocket connections.
 - `make uninstall` is project-scoped, with three separate default-no confirmations for volumes/data,
   generated local images and orphan containers. `make uninstall FORCE` answers all three affirmatively.
   Configuration, host mounts, external resources and shared build cache remain.

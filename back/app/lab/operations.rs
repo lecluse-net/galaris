@@ -203,8 +203,11 @@ async fn claim(tx: &mut Tx<'_>, only: Option<Uuid>) -> Result<Option<Operation>,
              AND (lease_expires_at IS NULL OR lease_expires_at<clock_timestamp())
              AND (
                  -- Receipt recovery never authorizes another model call.
-                 status IN ('success','error','cancelled','cancelling','running','unknown')
-                 OR checkpoint->>'execution' IS NOT NULL OR checkpoint->>'cancel_requested'='true'
+                 status IN ('success','error','cancelled','cancelling','running')
+                 -- Once uncertainty is recorded, only new evidence can resolve it.
+                 OR (status='unknown' AND error->>'code' IS DISTINCT FROM 'lab_execution_uncertain')
+                 OR (status<>'unknown' AND checkpoint->>'execution' IS NOT NULL)
+                 OR checkpoint->>'cancel_requested'='true'
                  OR coalesce(checkpoint->>'failure','')<>''
                  OR EXISTS(SELECT FROM public.lab_operation_results r
                            WHERE r.operation_id=o.id)
@@ -309,21 +312,18 @@ pub(super) async fn tick(state: &AppState, only: Option<Uuid>) -> Result<bool, s
     Ok(true)
 }
 
-pub(crate) async fn serve(state: AppState, shutdown: CancellationToken) {
-    let mut ticks = tokio::time::interval(Duration::from_secs(1));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {biased;
-            _=shutdown.cancelled()=>return,
-            _=ticks.tick()=>{}
-        }
-        tokio::select! {biased;
-            _=shutdown.cancelled()=>return,
-            result=tokio::time::timeout(Duration::from_secs(720),tick(&state,None))=>{
-                if !matches!(result,Ok(Ok(_))) {
-                    tracing::warn!("Lab operation awaits recovery");
-                }
+pub(crate) async fn serve(
+    state: AppState,
+    shutdown: CancellationToken,
+    schedule: super::scheduler::Schedule,
+) {
+    schedule.run(shutdown, async || {
+        match tokio::time::timeout(Duration::from_secs(720), tick(&state, None)).await {
+            Ok(Ok(processed)) => processed,
+            _ => {
+                tracing::warn!("Lab operation awaits recovery");
+                true
             }
         }
-    }
+    }).await;
 }

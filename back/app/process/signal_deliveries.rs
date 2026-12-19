@@ -20,8 +20,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 type Result<T> = std::result::Result<T, sqlx::Error>;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(Duration::from_secs(1));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut timer = crate::app::signals::DELIVERY.clock(Duration::from_secs(1));
     loop {
         tokio::select! {
             biased;
@@ -32,7 +31,7 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
             biased;
             _=shutdown.cancelled()=>return,
             result=tokio::time::timeout(Duration::from_secs(60),batch(&pool))=>{
-                if !matches!(result,Ok(Ok(()))){tracing::warn!("Process signal delivery failed");}
+                if !matches!(result,Ok(Ok(()))){timer.retry(); tracing::warn!("Process signal delivery failed");}
             }
         }
     }
@@ -44,9 +43,10 @@ async fn batch(pool: &PgPool) -> Result<()> {
         let settled = deliver(&mut tx, None).await?;
         tx.commit().await?;
         if settled.is_none() {
-            break;
+            return Ok(());
         }
     }
+    crate::app::signals::DELIVERY.wake();
     Ok(())
 }
 

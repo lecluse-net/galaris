@@ -47,8 +47,11 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     contentType: 'image/svg+xml',
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#16425b"/><text x="16" y="22" text-anchor="middle" fill="white" font-size="16">A</text></svg>',
   }))
-  await page.route('**/api/chat/rooms/room-deep/deep', route =>
-    route.fulfill({ json: { enabled: staleMode ?? enabled, submissions: includeSubmission && submission ? [submission] : [] } }))
+  let roomReads = 0
+  await page.route('**/api/chat/rooms/room-deep/deep', route => {
+    roomReads++
+    return route.fulfill({ json: { enabled: staleMode ?? enabled, submissions: includeSubmission && submission ? [submission] : [] } })
+  })
   await page.route('**/api/chat/rooms/room-deep/deep/submission-one/fork', route => {
     expect(route.request().method()).toBe('POST')
     return route.fulfill({ status: 201, json: branch })
@@ -95,7 +98,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     await mount(page, 'app/chat/pages/index.vue', {
       route: '/chat?room=room-deep', browserHistory: true,
       privileges: ['CHAT_SEND', 'TOPIC_ACCESS', ...(exerciseBranching ? ['CHAT_MANAGE'] : [])],
-      shell: true, dark: width < 1024,
+      shell: true, dark: width < 1024, connected: exerciseBranching,
     })
     if (width < 1024) {
       const backdrop = page.locator('.q-drawer__backdrop')
@@ -105,7 +108,33 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     }
   }
   const socket = (name, data) => page.evaluate(({ name, data }) => window.testApp.emitSocket(name, { data }), { name, data })
+  if (exerciseBranching) {
+    await page.clock.install()
+    await jsonRoute(page, '**/api/auth/me', { id: 1, email: 'test@example.invalid', display_name: 'Test User', language: 'en' })
+    enabled = true
+  }
   await open()
+  if (exerciseBranching) {
+    const indicator = page.locator('.conversation-toolbar').getByText('Deep', { exact: true })
+    await expect(indicator).toBeVisible()
+    await page.clock.runFor(500)
+    const idle = roomReads
+    await page.clock.runFor(16_000)
+    expect(roomReads - idle).toBe(0)
+    await page.clock.fastForward(20_000)
+    await page.clock.runFor(500)
+    expect(roomReads - idle).toBe(0)
+    await socket('disconnect')
+    enabled = false
+    await page.clock.fastForward(30_000)
+    await expect(indicator).toBeHidden()
+    enabled = true
+    await socket('connect')
+    await expect(indicator).toBeVisible()
+    enabled = false
+    await socket('chat.personal_message', { room_id: room.id, is_new: true })
+    await expect(indicator).toBeHidden()
+  }
   const header = page.locator(editorPanel ? '.document-conversation-header' : '.conversation-toolbar')
   const deepIndicator = header.getByText(/^Deep(?: off)?$/)
   await expect(deepIndicator).toHaveCount(0)
@@ -204,7 +233,9 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   await expect(reply.getByText('Deep', { exact: true })).toBeVisible()
   await expect(details).toHaveCount(0)
   submission.sequence = 1
-  await socket('chat.deep', { room_id: room.id })
+  // Recover a missed stream notification while an execution is running.
+  if (exerciseBranching) await page.clock.runFor(5500)
+  else await socket('chat.deep', { room_id: room.id })
   await expect(reply.getByText('Synthetic', { exact: true })).toBeVisible()
   await expect(reply.getByRole('img', { name: 'Alice' })).toHaveJSProperty('naturalWidth', 32)
   await expect(reply.getByRole('button', { name: 'Stop this execution' })).toBeVisible()

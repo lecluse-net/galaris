@@ -4,6 +4,7 @@ use super::*;
 use crate::app::messenger::external_ingress::{ObservedText, RoomKind, push};
 
 pub(super) async fn serve(state: &AppState) {
+    let mut clock = crate::app::signals::GOAL.clock(Duration::from_secs(2));
     loop {
         tokio::select! {
             _=state.shutdown.cancelled()=>return,
@@ -11,13 +12,17 @@ pub(super) async fn serve(state: &AppState) {
                 match result{
                     Ok(Ok(true))=>continue,
                     Ok(Ok(false))=>{},
-                    _=>tracing::warn!("Talk question poll deferred"),
+                    _=>{clock.retry();tracing::warn!("Talk question poll deferred")},
                 }
             }
         }
+        clock.deadline(sqlx::query_scalar("SELECT min(coalesce((metadata->>'talk_poll_at')::timestamptz,now()))
+            FROM messenger_interactions WHERE kind='goal_referrer_question' AND status='PENDING'
+            AND metadata ? 'nextcloud_talk_source' AND NOT metadata ? 'nextcloud_talk_answer' AND expires_at>now()")
+            .fetch_one(&state.pool).await);
         tokio::select! {
             _=state.shutdown.cancelled()=>return,
-            _=tokio::time::sleep(Duration::from_secs(2))=>{}
+            _=clock.tick()=>{}
         }
     }
 }

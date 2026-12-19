@@ -19,6 +19,8 @@ pub(crate) mod approvals;
 pub(crate) mod profile_controls;
 pub(crate) mod files;
 mod execution;
+mod result_wait;
+pub(crate) use result_wait::{Changes, result_wakeup};
 pub(crate) mod stream;
 pub(crate) use execution::{compact_request, hydrate_input, hydrate_result, record_control};
 pub(super) use execution::proxy_media;
@@ -454,6 +456,7 @@ impl InferenceStore {
 
     /// Pilot workers may claim only authenticated human requests. Managed
     /// agent runs and legacy requests stay with the runtime that issued them.
+    #[cfg(test)]
     pub(super) fn for_pilot(pool: PgPool) -> Self {
         Self { pool, direct_only: true }
     }
@@ -657,33 +660,37 @@ impl InferenceStore {
     }
 
     pub(crate) async fn heartbeat(&self, lease: &Lease) -> Result<ExecutionControl, StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        let (operation, _) = verify_control_lease(&mut transaction, lease).await?;
-        let control = match operation.status {
+        // Lock in the same order as commands. Do not fetch prompts, authority
+        // or results to check a lease. Leave more than the writer's 25s
+        // authority window even when this check can skip the renewal.
+        let (state, expired) = sqlx::query_as::<_, (InferenceState, bool)>(
+            "WITH owner AS MATERIALIZED (
+                SELECT id,generation,status,deadline_at FROM llm_inferences WHERE id=$1 FOR UPDATE
+             ), held AS MATERIALIZED (
+                SELECT a.id,a.lease_expires_at,i.status,i.deadline_at FROM owner i
+                JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
+                WHERE a.id=$2 AND a.lease_token=$3 AND a.status='running' FOR UPDATE OF a
+             ), valid AS MATERIALIZED (
+                SELECT * FROM held WHERE lease_expires_at>clock_timestamp()
+                  AND status IN ('running','pausing','stopping')
+             ), renewed AS (
+                UPDATE llm_inference_attempts a SET lease_expires_at=clock_timestamp()+make_interval(secs=>$4::integer)
+                FROM valid v WHERE a.id=v.id AND v.lease_expires_at<=clock_timestamp()+interval '26 seconds'
+                RETURNING a.id
+             ), permits AS (
+                UPDATE llm_provider_permits p SET expires_at=clock_timestamp()+interval '3 minutes'
+                FROM llm_calls c, renewed r WHERE c.id=p.call_id AND c.inference_attempt_id=r.id AND c.status='running'
+             )
+             SELECT status::text,coalesce(deadline_at<=clock_timestamp(),false) FROM valid"
+        ).bind(lease.inference_id).bind(lease.attempt_id).bind(lease.token).bind(LEASE_SECONDS)
+            .fetch_optional(&self.pool).await?.ok_or(StoreError::LostLease)?;
+        Ok(match state {
             InferenceState::Pausing => ExecutionControl::Pause,
             InferenceState::Stopping => ExecutionControl::Stop,
-            InferenceState::Running
-                if operation.deadline_expired(database_now(&mut transaction).await?) =>
-            {
-                ExecutionControl::Expired
-            }
+            InferenceState::Running if expired => ExecutionControl::Expired,
             InferenceState::Running => ExecutionControl::Running,
             _ => return Err(StoreError::LostLease),
-        };
-        sqlx::query(
-            "UPDATE llm_inference_attempts SET lease_expires_at=clock_timestamp() +
-             make_interval(secs => $2::integer) WHERE id=$1",
-        )
-        .bind(lease.attempt_id)
-        .bind(LEASE_SECONDS)
-        .execute(&mut *transaction)
-        .await?;
-        sqlx::query(
-            "UPDATE llm_provider_permits p SET expires_at=clock_timestamp()+interval '3 minutes'
-             FROM llm_calls c WHERE c.id=p.call_id AND c.inference_attempt_id=$1 AND c.status='running'",
-        ).bind(lease.attempt_id).execute(&mut *transaction).await?;
-        transaction.commit().await?;
-        Ok(control)
+        })
     }
 
     pub(crate) async fn finish(
@@ -1741,7 +1748,6 @@ pub(super) async fn stop_physical_call(
     call: Uuid,
     expected: Uuid,
     owner: Option<i32>,
-    pilot: bool,
 ) -> Result<Option<Uuid>, StoreError> {
     let id: Uuid =
         sqlx::query_scalar("SELECT inference_id FROM llm_inference_attempts WHERE id=$1")
@@ -1783,14 +1789,7 @@ pub(super) async fn stop_physical_call(
     if attempt != expected || !running || !matches!(status.as_str(), "running" | "pausing") {
         return Ok(None);
     }
-    let legacy = pilot && matches!(
-        schema.as_deref(),
-        Some("galaris.text-inference-request/v1"
-            | "galaris.structured-inference-request/v1"
-            | "galaris.protocol-inference-request/v1"
-            | "galaris.decision-inference-request/v1")
-    );
-    if (!legacy && schema.as_deref() != Some(REQUEST_VERSION)) || attempt_status != "running" {
+    if schema.as_deref() != Some(REQUEST_VERSION) || attempt_status != "running" {
         return Err(StoreError::Conflict(
             "Call is not controlled by the active native worker",
         ));
@@ -1809,11 +1808,6 @@ pub(super) async fn stop_physical_call(
     .bind(expected)
     .execute(&mut *db)
     .await?;
-    if legacy {
-        // Wake the Python event loop after commit. Its heartbeat also reads
-        // the durable command when the listener is temporarily unavailable.
-        crate::core::websocket::notify(db, "llm_inference.control", None, json!({"id":id})).await?;
-    }
     record_control(db,id).await?;
     notify_changed(db, id).await?;
     Ok(Some(id))
@@ -1991,8 +1985,20 @@ async fn finish_attempt(
     if private {
         record_control(connection,operation.id).await?;
     }
-    notify_changed(connection, operation.id).await?;
-    Ok(())
+    notify_terminal(connection, operation).await
+}
+
+// Both a regular result and an unreadable journal release the owning queue.
+async fn notify_terminal(db: &mut PgConnection, operation: &Operation) -> Result<(), StoreError> {
+    let notice = match operation.authority["source_kind"].as_str() {
+        Some("process") => "process.wake",
+        Some("document_analysis") => "analysis.wake",
+        Some("conversation") => "conversation.wake",
+        Some("message") => "topic.wake",
+        _ => return notify_changed(db, operation.id).await,
+    };
+    crate::core::websocket::notify(db, notice, None, Value::Null).await?;
+    notify_changed(db, operation.id).await
 }
 
 fn partial_result(request: &Value, message: &str) -> Value {

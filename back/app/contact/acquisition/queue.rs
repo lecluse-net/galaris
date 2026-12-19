@@ -96,7 +96,22 @@ pub(super) async fn enqueue_in(tx: &mut PgConnection, source: &Source) -> Result
         ).bind(source.agent_id).bind(&source.source_kind).bind(&source.source_ref)
             .bind(json!(records)).execute(&mut *tx).await?.rows_affected();
     }
+    if inserted > 0 {
+        crate::core::websocket::notify(tx, "contact.wake", None, Value::Null).await?;
+    }
     Ok(inserted)
+}
+
+pub(crate) async fn next_due(pool: &PgPool) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
+    let mut db = pool.acquire().await?;
+    if !enabled(&mut db).await? {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "SELECT min(CASE WHEN status='running' THEN lease_expires_at ELSE available_at END)
+         FROM public.contact_discovery_jobs WHERE deleted_at IS NULL
+           AND (status='running' OR (attempts<5 AND status IN ('pending','retry')))"
+    ).fetch_one(&mut *db).await
 }
 
 pub(super) async fn claim(pool: &PgPool, provider: &impl Provider) -> Result<Option<Job>, Failure> {

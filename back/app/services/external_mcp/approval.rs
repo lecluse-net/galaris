@@ -242,6 +242,7 @@ pub(super) async fn reserve(
         .bind(local).bind(&context).bind(&id.fingerprint).bind(&id.configuration).bind(source).bind(account.version)
         .bind(account.qualify(local)).bind(key.encrypt(&sealed)).bind(account.kind.as_str()).bind(template).execute(&mut **tx).await?;
     Ok(if inserted.rows_affected() == 1 {
+        crate::core::websocket::notify(tx, "approval.request", None, Value::Null).await?;
         Decision::Pending(request)
     } else {
         Decision::Invalid

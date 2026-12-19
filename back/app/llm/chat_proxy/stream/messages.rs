@@ -65,34 +65,41 @@ pub(in crate::app::llm::chat_proxy) async fn respond_messages(
     streaming: bool,
     api: Protocol,
 ) -> Result<Response, ApiError> {
+    let mut message = json!({"id":format!("msg_{}",id.simple()),"type":"message","role":"assistant","model":api.model,
+        "content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":api.estimated_tokens,"output_tokens":0}});
+    if !streaming {
+        let result = complete(state, id, request, authority, "Provider stream failed").await?;
+        let mut response = if unsuccessful(&result) {
+            error(terminal_error_status(&result))
+        } else {
+            let mut blocks = Vec::new();
+            if !result.result.is_empty() {
+                blocks.push(json!({"type":"text","text":result.result}));
+            }
+            blocks.extend(tools(&result));
+            message["content"] = Value::Array(blocks);
+            message["stop_reason"] = json!(reason(&result));
+            message["usage"] = terminal_usage(&result, Some(api.estimated_tokens));
+            Json(message).into_response()
+        };
+        set_correlation(&mut response, id, call_id(&result));
+        return Ok(response);
+    }
+
     let (mut reader, lifetime) = open_reader(state, id, request, authority).await?;
     let first = reader
-        .next(streaming)
+        .next()
         .await
         .map_err(|()| ApiError::new(StatusCode::BAD_GATEWAY, "Provider stream failed"))?;
     let call = match &first {
         Reply::Text { call, .. } => Some(*call),
         Reply::Terminal(result) => call_id(result),
     };
-    let mut message = json!({"id":format!("msg_{}",id.simple()),"type":"message","role":"assistant","model":api.model,
-        "content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":api.estimated_tokens,"output_tokens":0}});
     if let Reply::Terminal(result) = &first
-        && (!streaming || unsuccessful(result))
+        && unsuccessful(result)
     {
         lifetime.finished.cancel();
-        let mut response = if unsuccessful(result) {
-            error(terminal_error_status(result))
-        } else {
-            let mut blocks = Vec::new();
-            if !result.result.is_empty() {
-                blocks.push(json!({"type":"text","text":result.result}));
-            }
-            blocks.extend(tools(result));
-            message["content"] = Value::Array(blocks);
-            message["stop_reason"] = json!(reason(result));
-            message["usage"] = terminal_usage(result, Some(api.estimated_tokens));
-            Json(message).into_response()
-        };
+        let mut response = error(terminal_error_status(result));
         set_correlation(&mut response, id, call);
         return Ok(response);
     }
@@ -104,7 +111,7 @@ pub(in crate::app::llm::chat_proxy) async fn respond_messages(
         let mut text=false;
         yield Ok::<_,Infallible>(event("message_start",json!({"message":message})));
         loop{
-            let reply=if let Some(value)=first.take(){Ok(value)}else{reader.next(true).await};
+            let reply=if let Some(value)=first.take(){Ok(value)}else{reader.next().await};
             match reply{
                 Ok(Reply::Text{call:physical,delta}) if Some(physical)==call=>{
                     if !text{

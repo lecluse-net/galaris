@@ -71,13 +71,17 @@ pub(in crate::app::memory) async fn repair_page(
         }
     }
     if !repairs.is_empty() {
-        counts.queued += sqlx::query(include_str!("stage.sql"))
+        let queued = sqlx::query(include_str!("stage.sql"))
             .bind(sqlx::types::Json(repairs))
             .bind(key)
             .bind(force)
-            .execute(db)
+            .execute(&mut *db)
             .await?
             .rows_affected();
+        if queued > 0 {
+            counts.queued += queued;
+            crate::core::websocket::notify(db, "memory.index", None, Value::Null).await?;
+        }
     }
     Ok(next)
 }

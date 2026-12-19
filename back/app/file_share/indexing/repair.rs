@@ -181,11 +181,11 @@ pub(super) async fn apply(db: &mut PgConnection, scope: &Scope, action: Action) 
 
 pub(super) async fn tick(
     state: &AppState, engine: &events::Engine, only: Option<Uuid>,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
     let Some(row)=sqlx::query_as::<_,Repair>("SELECT id,connection_id,agent_id,binding_stamp AS stamp,
         runtime,started_at,payload FROM file_observation_repairs WHERE status='pending'
         AND next_attempt_at<=now() AND ($1::uuid IS NULL OR id=$1) ORDER BY next_attempt_at,id LIMIT 1")
-        .bind(only).fetch_optional(&state.pool).await? else{return Ok(())};
+        .bind(only).fetch_optional(&state.pool).await? else{return Ok(false)};
     let scope = row.scope(state).await?;
     // No DB transaction spans metadata requests. Recheck both the journal
     // and binding after I/O. Concurrent probes can publish at most once.
@@ -215,7 +215,7 @@ pub(super) async fn tick(
     .fetch_optional(&mut *tx)
     .await?;
     if pending.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let mut batch = events::Batch::new(Some(axum::Extension(engine.clone())));
     if let (true, Some(scope), Some(action)) = (current, scope, action) {
@@ -258,5 +258,6 @@ pub(super) async fn tick(
             .execute(&mut *tx)
             .await?;
     }
-    batch.commit_worker(tx).await
+    batch.commit_worker(tx).await?;
+    Ok(true)
 }

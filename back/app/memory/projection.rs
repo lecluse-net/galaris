@@ -95,9 +95,9 @@ pub(crate) async fn stage_index(
         "semantic_index:{item}:{fingerprint}:{nonce}"
     )))
     .bind(json!({"item_id":item,"source_fingerprint":fingerprint}))
-    .execute(db)
+    .execute(&mut *db)
     .await?;
-    Ok(())
+    crate::core::websocket::notify(db, "memory.index", None, serde_json::Value::Null).await
 }
 
 /// Committed Document observers. Each of the index and update
@@ -141,9 +141,9 @@ pub(crate) async fn stage_goal_projections(
          FROM unnest($1::uuid[]) AS sources(goal)",
     )
     .bind(goals)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
-    Ok(())
+    crate::core::websocket::notify(db, "memory.source", None, serde_json::Value::Null).await
 }
 
 /// Schedule one structural refresh on document creation or sharing changes.
@@ -218,6 +218,9 @@ async fn stage_profile_changes(
     .bind(action)
     .execute(&mut *db)
     .await?;
+    if !agents.is_empty() {
+        crate::core::websocket::notify(db, "memory.source", None, serde_json::Value::Null).await?;
+    }
     for &agent in agents {
         super::realtime::invalidate_agent(db, agent).await?;
     }

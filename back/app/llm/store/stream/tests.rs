@@ -75,10 +75,17 @@ async fn public_text_is_batched_before_sequence_assignment_and_survives_cold_rea
         }
         assert!(writer.pending());
         assert!(run.tail(1).await.is_empty());
+        assert!(caught_up(run.0, run.1, 1));
+        let mut control = controls(run.0, run.1);
+        let mut committed = super::super::Changes::new(run.0);
         let mut close = AIMessage::text(answer.clone(), "private-provider-id");
         close.stream_mode = StreamMode::Snapshot;
         close.stream_complete = Some(true);
         writer.push(&close).await.unwrap();
+        assert!(!caught_up(run.0, run.1, 1));
+        let mut second = reader.clone();
+        tokio::time::timeout(Duration::from_millis(750),
+            wait_for_change(&mut second, &mut control, &mut committed)).await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), reader.changed())
             .await
             .unwrap()

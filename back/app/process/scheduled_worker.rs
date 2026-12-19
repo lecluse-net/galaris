@@ -49,31 +49,86 @@ pub(crate) async fn serve_with_key(
     shutdown: CancellationToken,
     key: Option<std::sync::Arc<Encryption>>,
 ) {
+    let mut clock = crate::app::signals::PROCESS.clock(Duration::from_secs(1));
+    let mut ready = std::collections::VecDeque::new();
     loop {
-        if shutdown.is_cancelled() {
-            break;
-        }
-        let step = match crate::core::health::rollout::enter() {
-            Some(_permit) => step_with_key(&pool, key.as_deref()).await,
-            None => Ok(false),
-        };
-        let delay = match step {
-            Ok(true) => {
-                tokio::task::yield_now().await;
-                continue;
-            }
-            Ok(false) => Duration::from_secs(1),
-            Err(error) => {
-                tracing::warn!(%error, "Scheduled Process transition could not be committed");
-                Duration::from_secs(5)
-            }
-        };
         tokio::select! {
             _ = shutdown.cancelled() => break,
-            _ = tokio::time::sleep(delay) => {},
+            _ = clock.tick() => {}
         }
+        // IDs are hints, never claims. Rotate a bounded batch of runnable
+        // instances in memory, retaining no snapshots or database locks.
+        let batch = sqlx::query_as::<_, (Uuid, f64)>(&format!(
+            "SELECT r.id,extract(epoch FROM greatest(
+                (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz,
+                (r.engine_metadata#>>'{{native,decision_poll_after}}')::timestamptz,
+                CASE WHEN r.status='queued' THEN (SELECT min(j.available_at)
+                    FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending') END,
+                now()) - now())::float8 AS delay
+             {ELIGIBLE} AND (r.status='running' OR EXISTS (SELECT FROM public.process_start_jobs j
+                 WHERE j.run_id=r.id AND j.status='pending'))
+             ORDER BY delay, r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 64"
+        )).bind(PROFILE).fetch_all(&pool).await;
+        let batch = match batch {
+            Ok(batch) => batch,
+            Err(error) => {
+                tracing::warn!(%error, "Could not load runnable Processes");
+                clock.after(Duration::from_secs(5));
+                continue;
+            }
+        };
+        ready.clear();
+        for (id, delay) in batch {
+            if delay > 0.0 {
+                clock.after(Duration::from_secs_f64(delay.clamp(0.1, 300.0)));
+                break;
+            }
+            ready.push_back(id);
+        }
+        for _ in 0..64 {
+            let Some(id) = ready.pop_front() else { break };
+            if shutdown.is_cancelled() { return; }
+            let Some(_permit) = crate::core::health::rollout::enter() else { break };
+            match step_selected(&pool, key.as_deref(), Some(id)).await {
+                Ok(true) => {
+                    ready.push_back(id);
+                    // A transition can also arm a timer without a notice.
+                    clock.after(Duration::ZERO);
+                }
+                Ok(false) => clock.retry(),
+                Err(error) => {
+                    tracing::warn!(%error, "Scheduled Process transition could not be committed");
+                    clock.after(Duration::from_secs(5));
+                }
+            }
+        }
+        if !ready.is_empty() { clock.retry(); }
     }
 }
+
+const ELIGIBLE: &str = "FROM public.process_runs r WHERE r.status IN ('queued','running') AND r.deleted_at IS NULL
+           AND r.engine_code='galaris' AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
+                OR r.launch_snapshot->>'event_dispatch_runtime'='rust'
+                OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust' OR r.launch_snapshot->>'http_dispatch_runtime'='rust')
+           AND r.engine_metadata#>>'{native,execution_profile}'=$1
+           AND r.engine_metadata#>>'{native,wait_refresh_at}' IS DISTINCT FROM 'infinity'
+           AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
+           AND ((r.engine_metadata#>'{native,paused}') IS DISTINCT FROM 'true'::jsonb
+               OR (r.engine_metadata#>'{native,step_pending}') IS NOT DISTINCT FROM 'true'::jsonb)
+           AND NOT EXISTS (
+               SELECT FROM public.process_node_runs n
+               JOIN public.process_node_attempts a ON a.node_run_id=n.id
+               WHERE n.run_id=r.id AND (
+                 (n.status='waiting' AND a.status='accepted' AND n.context ? 'native_work'
+                  AND n.context#>>'{activity_question,status}' IS DISTINCT FROM 'answered'
+                  AND EXISTS (SELECT FROM public.work w WHERE w.id=a.work_id
+                      AND w.deleted_at IS NULL AND w.status NOT IN ('SUCCESS','ERROR')))
+                 OR (n.status='ready' AND a.status='llm_waiting' AND EXISTS (
+                      SELECT FROM public.llm_inferences i
+                      WHERE i.id=CASE WHEN pg_input_is_valid(n.context->>'llm_inference_id','uuid')
+                                      THEN (n.context->>'llm_inference_id')::uuid END
+                        AND i.status IN ('queued','running')))
+               ))";
 
 pub(super) async fn step(pool: &PgPool) -> Result<bool, sqlx::Error> {
     step_with_key(pool, None).await
@@ -91,25 +146,16 @@ pub(super) async fn step_selected(
     selected: Option<Uuid>,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let run: Option<Run> = sqlx::query_as(
+    let run: Option<Run> = sqlx::query_as(&format!(
         "SELECT r.id,r.process_id,r.launcher_agent_id,r.status,r.launch_snapshot,r.engine_metadata,r.input,r.data
-         FROM public.process_runs r WHERE r.status IN ('queued','running') AND r.deleted_at IS NULL
-           AND ($2::uuid IS NULL OR r.id=$2)
-           AND r.engine_code='galaris' AND (r.launch_snapshot->>'calendar_dispatch_runtime'='rust'
-                OR r.launch_snapshot->>'event_dispatch_runtime'='rust'
-                OR r.launch_snapshot->>'mcp_dispatch_runtime'='rust' OR r.launch_snapshot->>'http_dispatch_runtime'='rust')
-           AND r.engine_metadata#>>'{native,execution_profile}'=$1
-           AND r.engine_metadata#>>'{native,wait_refresh_at}' IS DISTINCT FROM 'infinity'
-           AND (r.engine_metadata#>'{native,cancel_requested}') IS DISTINCT FROM 'true'::jsonb
-           AND ((r.engine_metadata#>'{native,paused}') IS DISTINCT FROM 'true'::jsonb
-               OR (r.engine_metadata#>'{native,step_pending}') IS NOT DISTINCT FROM 'true'::jsonb)
-           AND (r.engine_metadata#>>'{native,lease_until}' IS NULL
-                OR (r.engine_metadata#>>'{native,lease_until}')::timestamptz <= now())
-           AND COALESCE((r.engine_metadata#>>'{native,decision_poll_after}')::timestamptz<=now(),true)
+         {ELIGIBLE} AND ($2::uuid IS NULL OR r.id=$2)
+           AND (r.engine_metadata#>>'{{native,lease_until}}' IS NULL
+                OR (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz <= now())
+           AND COALESCE((r.engine_metadata#>>'{{native,decision_poll_after}}')::timestamptz<=now(),true)
            AND (r.status='running' OR EXISTS(
                SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending' AND j.available_at<=now()))
-         ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED",
-    ).bind(PROFILE).bind(selected).fetch_optional(&mut *tx).await?;
+         ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"
+    )).bind(PROFILE).bind(selected).fetch_optional(&mut *tx).await?;
     if let Some(run) = run {
         let job = &run.engine_metadata["native"]["python"];
         if job.is_object() && job["stopped"] != true {

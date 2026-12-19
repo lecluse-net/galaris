@@ -250,6 +250,7 @@ pub(in crate::app::messenger) async fn resolve(
     }
     sqlx::query("UPDATE permission_decisions SET allowed=$2,answered_at=clock_timestamp(),updated_at=now(),updated_by=$3 WHERE id=$1")
         .bind(id).bind(allowed).bind(user).execute(&mut **db).await?;
+    crate::core::websocket::notify(db, "approval.wake", None, serde_json::Value::Null).await?;
     let payload = json!({"interaction_id":interaction,"kind":"remembered_permission","option_id":option,"metadata":metadata,"text":selected.map(|(_,_,label)|label)});
     let prompt = sqlx::query_as::<_, Prompt>(
         "UPDATE messenger_interactions SET status='RESOLVED',

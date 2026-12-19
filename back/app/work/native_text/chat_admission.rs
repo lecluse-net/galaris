@@ -298,7 +298,7 @@ pub(crate) async fn admit_prepared_in(
     encryption: Option<&Encryption>,
 ) -> Result<Uuid, LaunchError> {
     let (work_id, owner, prompt) = insert_in(db, target, draft).await?;
-    start_in(
+    let started = start_in(
         db,
         store,
         AcceptedChatWork {
@@ -313,6 +313,9 @@ pub(crate) async fn admit_prepared_in(
         encryption,
     )
     .await?;
+    if !started {
+        crate::core::websocket::notify(db, "chat_work.wake", None, json!(null)).await?;
+    }
     Ok(work_id)
 }
 
@@ -326,7 +329,9 @@ pub(crate) async fn queue_submission_in(
     if draft.submission.is_none() {
         return Err(LaunchError::Forbidden);
     }
-    Ok(insert_in(db, target, draft).await?.0)
+    let (id, _, _) = insert_in(db, target, draft).await?;
+    crate::core::websocket::notify(db, "chat_work.wake", None, json!(null)).await?;
+    Ok(id)
 }
 
 async fn insert_in(

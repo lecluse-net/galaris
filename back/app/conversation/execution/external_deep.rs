@@ -175,6 +175,7 @@ pub(in crate::app::conversation) async fn admit(
             CASE WHEN NOT $7 THEN $5::uuid END,$6)")
         .bind(submission).bind(session).bind(turn.message_id).bind(LEASE_SECONDS as f64).bind(lease).bind(&admission).bind(pending)
         .execute(&mut **tx).await?;
+    crate::core::websocket::notify(tx, "deep.wake", None, Value::Null).await?;
     // The endpoint is the driver. Its own model and transport credentials
     // are never copied into the execution request.
     let payload = json!({
@@ -600,13 +601,13 @@ pub(crate) async fn serve_external_deep(
     shutdown: CancellationToken,
 ) {
     let mut active = JoinSet::new();
-    let mut tick = tokio::time::interval(Duration::from_millis(500));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut tick = crate::app::signals::DEEP.clock(Duration::from_millis(500));
     loop {
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>break,
             result=active.join_next(),if !active.is_empty()=>{
+                tick.retry();
                 if !matches!(result,Some(Ok(Ok(())))){tracing::warn!("External Deep submission awaits reconciliation");}
             }
             _=tick.tick(),if active.len()<4=>{
@@ -623,8 +624,12 @@ pub(crate) async fn serve_external_deep(
                                  AND NOT EXISTS (SELECT FROM public.deep_submissions p
                                      WHERE p.session_id=d.session_id AND p.state='running')))
                     ORDER BY d.lease_until,d.id LIMIT $2").bind(DRIVER).bind((4-active.len()) as i64).fetch_all(&pool).await;
+                tick.deadline(sqlx::query_scalar("SELECT min(lease_until) FROM public.deep_submissions
+                    WHERE state='running' AND inference_admission @> '{\"native_external\":true}'")
+                    .fetch_one(&pool).await);
                 match jobs{
                     Ok(jobs)=>for job in jobs {
+                        tick.after(Duration::from_secs(10));
                         let Some(permit) = crate::core::health::rollout::enter() else { break };
                         let task = run(pool.clone(),job,key.clone(),shutdown.child_token());
                         active.spawn(async move {
@@ -632,7 +637,7 @@ pub(crate) async fn serve_external_deep(
                             task.await
                         });
                     },
-                    Err(error)=>tracing::warn!(%error,"Could not read the external Deep queue"),
+                    Err(error)=>{tick.retry();tracing::warn!(%error,"Could not read the external Deep queue")},
                 }
             }
         }

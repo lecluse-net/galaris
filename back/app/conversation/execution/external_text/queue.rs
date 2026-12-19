@@ -4,15 +4,18 @@ use std::{sync::Arc, time::Duration};
 pub(super) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: CancellationToken) {
     let store = InferenceStore::new(pool.clone());
     let mut cursor = None;
+    let mut clock = crate::app::signals::CHAT.clock(Duration::from_secs(1));
     loop {
         tokio::select! {
             biased;
             _=shutdown.cancelled()=>break,
             _=async{
+                clock.tick().await;
                 if let Err(error)=poll(&pool,&store,&key,&mut cursor).await{
+                    clock.retry();
                     tracing::warn!(%error,"Could not read the external conversation queue");
                 }
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                if cursor.is_some() { clock.retry(); }
             }=>{}
         }
     }

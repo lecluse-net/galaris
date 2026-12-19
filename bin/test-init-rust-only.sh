@@ -54,14 +54,14 @@ prepare() {
     mkdir -p "$site/bin" "$site/data/search"
     cp "$repo/Makefile" "$site/"
     cp "$repo/bin/online-update.sh" "$site/bin/"
-    cp "$repo/bin/"{init-rust-*,update-journal,init-data-volume,finalize-internal-secrets}.sh "$repo/bin/redact-update-log.awk" "$site/bin/"
+    cp "$repo/bin/"{start-rust-only,init-rust-*,update-journal,init-data-volume,finalize-internal-secrets}.sh "$repo/bin/redact-update-log.awk" "$site/bin/"
     touch "$site/data/search/settings.yml" "$site/data/search/limiter.toml" "$site/compose.override.yaml"
     printf 'APP_NAME=test\nAPP_ENV=prod\nPOSTGRES_MODE=%s\nWEBRTC_TURN_MODE=disabled\n' "$mode" >"$site/.env"
 }
 run_init() {
     : > "$TRACE"
-    env -u APP_ENV -u APP_NAME -u VERSION -u RELEASE_DIR -u MAKEOVERRIDES MAKEFLAGS= failure="$1" mode="$mode" \
-        make --no-print-directory -C "$site" _init-backend >"$sandbox/output.log" 2>&1
+    env -u APP_ENV -u APP_NAME -u VERSION -u RELEASE_DIR -u MAKEOVERRIDES MAKEFLAGS= TEST_APPLICATION_STATE=missing failure="$1" mode="$mode" \
+        make --no-print-directory -C "$site" update >"$sandbox/output.log" 2>&1
 }
 refuse() {
     if run_init "$1"; then echo "Unexpected initial deployment: $1" >&2; exit 1; fi
@@ -82,7 +82,7 @@ for failure in database storage browser-secrets code-secrets schema secrets; do
     test -d "$site/artifacts/.dbadmin-pending"
     grep -q 'status=failed' "$site"/artifacts/updates/*.log
     refuse none
-    test ! -s "$TRACE"
+    if grep -Eq " (build|pull|run|up|dbadmin) " "$TRACE"; then exit 1; fi
 done
 prepare
 if run_init proxy; then echo 'Proxy failure ignored' >&2; exit 1; fi
@@ -116,6 +116,6 @@ for mode in embedded external; do
       END { exit !(schema && schema < secrets && secrets < start && start < ready && ready < docs) }
     ' "$TRACE"
     refuse none
-    test ! -s "$TRACE"
+    if grep -Eq " (build|pull|run|up|dbadmin) " "$TRACE"; then exit 1; fi
 done
 echo 'PASS: fresh standalone installation, empty databases, storage and credential checks, failure fencing and readiness'

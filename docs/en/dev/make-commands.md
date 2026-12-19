@@ -12,9 +12,9 @@ installation, follow the [installation guide](../admin/installation.md).
 |---|---|
 | `make help` | List these commands. |
 | `make install` | Prepare configuration, secrets and the port (8484 by default). Set `INSTALL_PORT` to automate port selection. |
-| `make start` | Initialize a new installation or start the existing containers. |
+| `make start` | Start installed containers without running DbAdmin. |
 | `make stop` | Stop services while preserving containers and data. |
-| `make update` | Update a compatible running installation online. Migration requires an already stopped installation. |
+| `make update` | Initialize a new project or update a compatible running installation online. Migration requires an already stopped installation. |
 | `make log` | Follow logs. Add `SERVICE=back`, `SERVICE=frontend`, `SERVICE=search`, `SERVICE=browser-executor` or `SERVICE=ssh-executor` to select a service. Use `make logs-back` as a shortcut for `make log SERVICE=back`. |
 | `make health` | Probe API, database and worker readiness through the gateway or frontend. |
 | `make restart` | Stop and start the application. |

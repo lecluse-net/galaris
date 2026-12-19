@@ -24,6 +24,21 @@ async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
             .await?,
         "rust_test"
     );
+    use crate::{app::signals, core::websocket};
+    let shutdown = CancellationToken::new();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let (_router, _io) = websocket::attach_with_wakeups(
+        axum::Router::new(),
+        crate::core::http::AppState {
+            pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: shutdown.clone(),
+        },
+        "https://example.invalid", &crate::app::realtime::POLICIES,
+        vec![signals::wakeup(), websocket::Wakeup::Notice("test.ready", ready.clone())],
+    );
+    tokio::time::timeout(Duration::from_secs(5), ready.notified()).await?;
+    let mut analysis = signals::ANALYSIS.clock(Duration::from_secs(5));
+    let mut cancellation = signals::PDF_CANCEL.clock(Duration::from_secs(5));
+    tokio::join!(analysis.tick(), cancellation.tick());
     let root = crate::core::storage::configured_file_root().expect("isolated disk store");
     let calls = Arc::new(AtomicUsize::new(0));
     let count = calls.clone();
@@ -97,6 +112,7 @@ async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
         .unwrap();
     let id: Uuid = serde_json::from_value(run["run_id"].clone())?;
     tx.commit().await?;
+    tokio::time::timeout(Duration::from_secs(2), analysis.tick()).await?;
     for batch in 0..3 {
         // No cache survives these steps, as after a restart.
         let store = InferenceStore::new(pool.clone());
@@ -115,6 +131,7 @@ async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
                 .await
                 .unwrap();
         }
+        tokio::time::timeout(Duration::from_secs(2), analysis.tick()).await?;
         analyze::tick(&pool, &store).await.unwrap();
     }
     let mut tx = pool.begin().await?;
@@ -322,6 +339,7 @@ async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
         .unwrap();
     let stopped: Uuid = serde_json::from_value(queued["run_id"].clone())?;
     tx.commit().await?;
+    assert!(tokio::time::timeout(Duration::from_millis(150), cancellation.tick()).await.is_err());
     let slots = crate::app::image::pdf::occupy_renderers().await;
     let background = pool.clone();
     let preparation = tokio::spawn(async move { analyze::tick(&background, &store).await });
@@ -354,6 +372,7 @@ async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
             "cancelling"
         );
         tx.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), cancellation.tick()).await.unwrap();
         preparation.await.unwrap().unwrap();
     })
     .await
@@ -383,6 +402,7 @@ async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
     );
     tx.commit().await?;
     crate::app::mcp::exercise_file_search(&pool, agent, role).await?;
+    shutdown.cancel();
     server.abort();
     Ok(())
 }

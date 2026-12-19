@@ -102,6 +102,20 @@ async fn postgres_lab_operations_recover_receipts_cancellation_and_uncertain_exe
         );
         if expected == "unknown" {
             assert_eq!(error.unwrap()["code"], "lab_execution_uncertain");
+            assert!(claim(&mut tx, Some(id)).await?.is_none());
+            sqlx::query(
+                "INSERT INTO public.lab_operation_results(id,operation_id,payload)
+                 VALUES($1,$2,'{}')",
+            )
+            .bind(result)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            let mut late = claim(&mut tx, Some(id)).await?.unwrap();
+            assert!(late.recover(&mut tx).await?);
+            assert_eq!(late.status, "success");
+            late.finish(&mut tx, &key).await?;
+            assert!(claim(&mut tx, Some(id)).await?.is_none());
         }
         if expected == "success" {
             assert_eq!(output, Some(json!({"result_id":result,"operation_id":id})));

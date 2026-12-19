@@ -24,16 +24,19 @@ pub(crate) async fn serve(
         shutdown.cancelled().await;
         return;
     };
+    let mut clock = crate::app::signals::SUBMISSION.clock(Duration::from_secs(2));
     let mut cursor = None;
     loop {
         tokio::select! {biased;
             _=shutdown.cancelled()=>return,
             _=async {
+                clock.tick().await;
                 let batch=sqlx::query_scalar::<_,Uuid>(&format!(
                     "SELECT w.id FROM public.work w WHERE {READY}
                      ORDER BY (w.id<=$1::uuid),w.id LIMIT 10"
                 )).bind(cursor).fetch_all(&pool).await;
                 if let Ok(ids)=batch{
+                    if !ids.is_empty(){clock.retry();}
                     cursor=ids.last().copied();
                     for id in ids {
                         let outcome=async {
@@ -45,8 +48,11 @@ pub(crate) async fn serve(
                             tracing::warn!(%id,"Historical Work reservation deferred");
                         }
                     }
-                } else {tracing::warn!("Could not read historical Work submissions");}
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                } else {clock.retry();tracing::warn!("Could not read historical Work submissions");}
+                clock.deadline(sqlx::query_scalar("SELECT min(next_attempt_at) FROM public.work
+                    WHERE status IN ('CREATE','DISPATCH') AND deleted_at IS NULL AND NOT paused
+                    AND lease_owner IS NULL AND data#>'{native_initial,coexist}' IS NOT NULL")
+                    .fetch_one(&pool).await);
             }=>{}
         }
     }

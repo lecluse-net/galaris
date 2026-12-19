@@ -261,7 +261,7 @@ git -C "$install_dir" checkout --quiet main
 printf 'local edit\n' >> "$install_dir/version.txt"
 expect_failure VERSION=v1
 grep -q 'local edit' "$install_dir/version.txt"
-# Local deployment and automatic startup recovery never fetch or switch sources.
+# Local updates and ordinary starts never fetch or switch sources.
 run_update
 check_standalone_build
 env -u APP_ENV -u VERSION -u RELEASE_DIR -u GIT_UPDATE -u MAKEOVERRIDES MAKEFLAGS= \

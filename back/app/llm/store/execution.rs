@@ -389,7 +389,7 @@ pub(super) async fn fail_storage(
     .bind(boundary)
     .execute(&mut *db)
     .await?;
-    notify_changed(db, op.id).await
+    super::notify_terminal(db, op).await
 }
 
 #[test]

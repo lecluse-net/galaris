@@ -163,10 +163,8 @@ impl Engine {
     }
 
     pub(crate) fn rules_wakeup(&self) -> websocket::Wakeup {
-        websocket::Wakeup {
-            channel: RULES_CHANNEL,
-            signal: self.0.rules_changed.clone(),
-        }
+        let signal = self.0.rules_changed.clone();
+        websocket::Wakeup::Channel(RULES_CHANNEL, Arc::new(move |_| signal.notify_one()))
     }
 
     fn snapshot(&self) -> Arc<Installed> {
@@ -253,11 +251,25 @@ impl Publisher for Engine {
         &self, db: &'a mut sqlx::PgConnection, facts: &[Fact],
     ) -> futures_util::future::BoxFuture<'a, Result<crate::core::events::Dispatch, sqlx::Error>> {
         let mut batch = Batch::new(Some(Extension(self.clone())));
+        // The elected Messenger supervisor may run on another server.
+        // Publish one invalidation per transaction, without account details.
+        let notice = if facts.iter().any(|f| matches!(f, Fact::SettingsUpdated | Fact::SettingsReset)) {
+            Some("settings.wake")
+        } else if facts.iter().any(|f| matches!(f.source(), "connection" | "services")
+            || matches!(f, Fact::AgentCreated | Fact::AgentUpdated | Fact::AgentArchived
+                | Fact::AgentDriverChanged | Fact::AgentManagerChanged | Fact::UserActivated | Fact::UserDeactivated)) {
+            Some("listeners.wake")
+        } else {
+            None
+        };
         // A synchronization can confirm several distinct items of the same kind.
         for &fact in facts {
             batch.fact(fact, Uuid::new_v4());
         }
         Box::pin(async move {
+            if let Some(name) = notice {
+                websocket::notify(db, name, None, Value::Null).await?;
+            }
             if !batch.stage(db).await? {
                 return Err(sqlx::Error::Protocol("Event registry temporarily unavailable".into()));
             }

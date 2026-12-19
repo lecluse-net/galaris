@@ -32,8 +32,7 @@ const PENDING:&str="w.deleted_at IS NULL
           OR jsonb_typeof(w.execution_result->'tools_used')='array')))";
 
 pub(crate) async fn serve(pool: PgPool, key: Option<Arc<Encryption>>, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(Duration::from_secs(15));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut timer = crate::app::signals::SUBMISSION.clock(Duration::from_secs(15));
     let mut after = None;
     loop {
         tokio::select! {biased;
@@ -47,9 +46,15 @@ pub(crate) async fn serve(pool: PgPool, key: Option<Arc<Encryption>>, shutdown: 
                     "SELECT w.id FROM public.work w WHERE {PENDING}
                      AND ($1::uuid IS NULL OR w.id>$1) ORDER BY w.id LIMIT 16"
                 )).bind(after).fetch_all(&pool).await else{
-                    tracing::warn!("Could not read historical Work leases");return;
+                    timer.retry(); tracing::warn!("Could not read historical Work leases");return;
                 };
                 after=ids.last().copied();
+                if after.is_some() { timer.retry(); }
+                timer.deadline(sqlx::query_scalar(
+                    "SELECT min(lease_expires_at) FROM public.work WHERE deleted_at IS NULL
+                      AND lease_token IS NOT NULL AND lease_expires_at>now()
+                      AND lease_owner ~ '^[^:]+:[0-9]+:[0-9a-f]{8}$'"
+                ).fetch_one(&pool).await);
                 for id in ids{
                     if let Err(error)=recover(&pool,id,key.as_deref()).await{
                         tracing::warn!(%id,sqlstate=?error.as_database_error().and_then(|e|e.code()),"Work lease recovery deferred");

@@ -345,13 +345,18 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     // Lab's sequential generators borrow their per-case accounting across
     // awaits. Keep that task on the server thread while Tokio drives HTTP.
     let local = tokio::task::LocalSet::new();
+    use app::lab::scheduler::{self, Schedule};
+    let mut wakeups = vec![events.rules_wakeup(), app::llm::store::result_wakeup(), app::signals::wakeup()];
     let lab_operations = state.encryption.as_ref().map(|_| {
-        let task = local.spawn_local(health::rollout::worker(shutdown.clone(), app::lab::operations::serve(state.clone(), shutdown.clone())));
+        let operations = Schedule::register(&mut wakeups, scheduler::OPERATIONS);
+        let task = local.spawn_local(health::rollout::worker(shutdown.clone(), app::lab::operations::serve(state.clone(), shutdown.clone(), operations)));
         runtime.watch("lab_operations", true, &task);
         task
     });
     let lab_worker = state.encryption.as_ref().map(|_| {
-        let task = local.spawn_local(health::rollout::worker(shutdown.clone(), app::lab::worker::serve(state.clone(), shutdown.clone())));
+        let evaluations = Schedule::register(&mut wakeups, scheduler::EVALUATIONS);
+        let campaigns = Schedule::register(&mut wakeups, scheduler::CAMPAIGNS);
+        let task = local.spawn_local(health::rollout::worker(shutdown.clone(), app::lab::worker::serve(state.clone(), shutdown.clone(), evaluations, campaigns)));
         runtime.watch("lab_evaluations", true, &task);
         task
     });
@@ -480,7 +485,7 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
         state,
         &settings.app_host,
         &app::realtime::POLICIES,
-        vec![events.rules_wakeup()],
+        wakeups,
     );
     events.attach(realtime.clone());
     let app = app.layer(axum::Extension(events))

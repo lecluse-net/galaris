@@ -126,15 +126,26 @@ async fn remove(pool: &PgPool, roots: &CleanupRoots, id: Uuid) -> Result<(), Pur
 }
 
 pub(crate) async fn serve(pool: PgPool, roots: CleanupRoots, shutdown: CancellationToken) {
+    let mut timer = crate::app::signals::CLEANUP.clock(Duration::from_secs(2));
+    timer.tick().await;
     while !shutdown.is_cancelled() {
         match process_next(&pool, &roots, None).await {
             Ok(true) => continue,
-            Ok(false) => (),
-            Err(_) => tracing::warn!("Document cleanup queue unavailable"),
+            Ok(false) => timer.deadline(sqlx::query_scalar(
+                "SELECT min(CASE WHEN status='pending' THEN available_at
+                                 ELSE locked_at + interval '10 minutes' END)
+                 FROM public.document_automation_jobs
+                 WHERE kind='resource_cleanup' AND payload->>'provider'='native'
+                   AND status IN ('pending','running')"
+            ).fetch_one(&pool).await),
+            Err(_) => {
+                timer.retry();
+                tracing::warn!("Document cleanup queue unavailable");
+            }
         }
         tokio::select! {
             _ = shutdown.cancelled() => return,
-            _ = tokio::time::sleep(Duration::from_secs(2)) => (),
+            _ = timer.tick() => (),
         }
     }
 }

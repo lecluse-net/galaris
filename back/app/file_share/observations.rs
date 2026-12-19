@@ -25,7 +25,7 @@ pub(crate) async fn observe_received_resource(
         return Ok(());
     };
     let encoded = super::console_browser::uri::encode(room, b"!$&'()*+,;=@:");
-    sqlx::query(concat!(include_str!("live_bindings.sql"),"
+    let queued = sqlx::query(concat!(include_str!("live_bindings.sql"),"
         INSERT INTO public.file_observation_repairs
             (id,agent_id,connection_id,binding_stamp,runtime,started_at,payload,status,attempts,next_attempt_at)
         SELECT gen_random_uuid(),agent_id,connection_id,binding_stamp,'internal',statement_timestamp(),
@@ -37,7 +37,10 @@ pub(crate) async fn observe_received_resource(
         FROM live_bindings WHERE connection_id=$2 AND service_code COLLATE \"C\" ~ '^[a-z][a-z0-9+.-]*$'
             AND service_code NOT IN ('console','document','galaris','memory','messenger','workspace')
     ")).bind(agent).bind(connection_id).bind(encoded).bind(file).bind(name).bind(mime)
-        .execute(db).await?;
+        .execute(&mut *db).await?;
+    if queued.rows_affected() > 0 {
+        wake_repair(db).await?;
+    }
     Ok(())
 }
 
@@ -69,6 +72,10 @@ pub(super) async fn finish_mutation(
     } else {
         Ok(false)
     };
+    let queued = match queued {
+        Ok(true) => wake_repair(&mut db).await.map(|()| true),
+        other => other,
+    };
     match (queued, db.commit().await) {
         (Ok(true), Ok(())) => result["indexing_status"] = "indexed".into(),
         (Ok(false), Ok(())) => {}
@@ -81,4 +88,8 @@ pub(super) async fn finish_mutation(
         }
     }
     result
+}
+
+pub(super) async fn wake_repair(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    crate::core::websocket::notify(db, "file.repair", None, serde_json::Value::Null).await
 }

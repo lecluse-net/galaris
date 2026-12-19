@@ -54,7 +54,7 @@ The [catalog](make-commands.md) describes the commands and maintenance scripts.
 It defaults to `prod`. The sole derived application mode is `is_dev = (APP_ENV == "dev")`:
 `pp`, `test`, `demo`, and every other value use the same protections and behavior as `prod`.
 
-After `make install`, configure `.env` and storage mounts, then run `make start`.
+After `make install`, configure `.env` and storage mounts, then run `make update`.
 The Rust server in `back/` is the only Galaris backend. The frontend directs
 all API traffic and WebSocket connections to the `back` service.
 
@@ -79,7 +79,7 @@ injected into the images through `GALARIS_BUILD_VERSION`, with no user setting.
 ```bash
 make install
 # Configure .env, including APP_ENV=dev, APP_HOST and TZ.
-make start
+make update
 make typecheck
 make tests
 ```
@@ -131,7 +131,7 @@ previously executed by Python. Reads and per-call costs use the current role's
 agent scope. Edits to native drafts check the Work revision. The Rust server exposes
 `/api/work`. Resuming a Python attempt in the Rust scheduler still needs qualification.
 
-On a new project, `make start` initializes empty storage and an empty database.
+On a new project, `make update` initializes empty storage and an empty database.
 For Python sources from `0.3.1` or `main` (`9d41762d`), follow the
 [offline procedure](../admin/installation.md). After backup and `make stop`, keep
 the containers and run `make update` with the new sources. Other historical layouts

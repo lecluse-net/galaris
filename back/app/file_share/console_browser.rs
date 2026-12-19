@@ -922,13 +922,18 @@ async fn record(
     } else {
         json!({"kind":"ResourceDescriptor","recursive":false,"result":result})
     };
-    sqlx::query(concat!(include_str!("live_bindings.sql"),"
+    let mut tx = state.pool.begin().await?;
+    let queued = sqlx::query(concat!(include_str!("live_bindings.sql"),"
         INSERT INTO public.file_observation_repairs
             (id,agent_id,connection_id,binding_stamp,runtime,started_at,payload,status,attempts,next_attempt_at)
         SELECT gen_random_uuid(),agent_id,connection_id,binding_stamp,'internal',$3,$4,'pending',0,statement_timestamp()
         FROM live_bindings WHERE connection_id=$2 AND service_code='console'
            AND indexing_mode='known_uris' AND binding_stamp=$5
     ")).bind(agent).bind(binding.id).bind(binding.started_at).bind(payload).bind(&binding.stamp)
-        .execute(&state.pool).await?;
+        .execute(&mut *tx).await?;
+    if queued.rows_affected() > 0 {
+        super::observations::wake_repair(&mut tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }

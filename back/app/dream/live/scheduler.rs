@@ -5,14 +5,14 @@ pub(crate) async fn tick(
     pool: &PgPool,
     store: &InferenceStore,
     key: Option<&Encryption>,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let mut tx = pool.begin().await?;
-    project(&mut tx, store, key).await?;
+    let projected = project(&mut tx, store, key).await?;
     tx.commit().await?;
     let mut tx = pool.begin().await?;
-    reserve(&mut tx, store, key).await?;
+    let reserved = reserve(&mut tx, store, key).await?;
     tx.commit().await?;
-    Ok(())
+    Ok(projected || reserved)
 }
 
 fn admission(error: InferenceError) -> StoreError {
@@ -23,7 +23,7 @@ async fn reserve(
     tx: &mut Tx<'_>,
     store: &InferenceStore,
     key: Option<&Encryption>,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let candidates:Vec<(Uuid,Uuid,Option<Uuid>,i32,i32,i32)>=sqlx::query_as(
         concat!("SELECT m.id,r.id,previous.topic_id,a.id,a.user_id,role.role_id
         FROM messenger_messages m
@@ -86,9 +86,9 @@ async fn reserve(
             continue;
         }
         enqueue(tx, store, &s, &request, &binding).await?;
-        break;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn enqueue(
@@ -113,14 +113,14 @@ async fn project(
     tx: &mut Tx<'_>,
     store: &InferenceStore,
     key: Option<&Encryption>,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let Some((receipt,id))=sqlx::query_as::<_,(Uuid,Uuid)>(
         "SELECT d.id,d.lease_token FROM dream_receipts d JOIN llm_inferences i ON i.id=d.lease_token
           WHERE d.mechanism_key='topic.classify_message' AND d.subject_kind='message'
             AND d.status='running' AND d.lease_owner='rust:live'
             AND i.status IN ('completed','failed','interrupted','stopped')
           ORDER BY d.created_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED")
-        .fetch_optional(&mut **tx).await? else{return Ok(())};
+        .fetch_optional(&mut **tx).await? else{return Ok(false)};
     let cost: f64 = sqlx::query_scalar(
         "SELECT coalesce(sum(c.cost),0)::float8 FROM llm_calls c
         JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id WHERE a.inference_id=$1",
@@ -135,12 +135,14 @@ async fn project(
         Err(error @ StoreError::Database(_)) => return Err(error),
         Ok(None) | Err(_) => {
             tracing::warn!(%receipt, %id, "Live topic inference receipt unavailable");
-            return settle(tx, receipt, id, cost, false, None).await;
+            settle(tx, receipt, id, cost, false, None).await?;
+            return Ok(true);
         }
     };
     let Ok(mut source) = source(&auth) else {
         tracing::warn!(%receipt, %id, "Invalid live topic inference authority");
-        return settle(tx, receipt, id, cost, false, None).await;
+        settle(tx, receipt, id, cost, false, None).await?;
+        return Ok(true);
     };
     let valid = receipt == source.receipt && status == InferenceState::Completed && result.success;
     let mut applied = false;
@@ -165,7 +167,7 @@ async fn project(
                 sqlx::query("UPDATE dream_receipts SET lease_token=$2,cost=cost+$3,updated_at=clock_timestamp()
                    WHERE id=$1 AND status='running' AND lease_token=$4")
                     .bind(receipt).bind(source.id()).bind(cost).bind(id).execute(&mut **tx).await?;
-                return Ok(());
+                return Ok(true);
             }
             (false, Some("same")) => applied = true,
             (true, Some(chosen)) if chosen != "new" => {
@@ -185,7 +187,8 @@ async fn project(
             apply(tx, &source).await?;
         }
     }
-    settle(tx, receipt, id, cost, valid, source.topic.filter(|_| applied)).await
+    settle(tx, receipt, id, cost, valid, source.topic.filter(|_| applied)).await?;
+    Ok(true)
 }
 
 async fn settle(

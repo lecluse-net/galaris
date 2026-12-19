@@ -19,7 +19,7 @@ make install
 before running `make start`, `make restart` or `make update`.
 
 ```bash
-make start
+make update
 ```
 
 The Rust server in `back/` runs as the Compose service `back`.
@@ -60,7 +60,7 @@ runs the Rust server’s integrated Console editor update command. Follow the [i
 ### Online application updates
 
 Run `make update` without a mode parameter. New installations include the gateway
-from the first `make start`. Keep `artifacts/online/` with the installation.
+from the first `make update`. Keep `artifacts/online/` with the installation.
 Allow capacity for two Rust instances and their PostgreSQL pools during updates.
 In development Vite keeps the published port and proxies API traffic through the gateway.
 
@@ -76,10 +76,10 @@ See the [operator guide](docs/en/admin/installation.md) for recovery.
 Before upgrading an older installation, take a verified backup and save the matching file
 store and encryption keys. On a stopped site the updater runs the candidate Rust
 DbAdmin and checks readiness through the frontend. If convergence fails, the application
-stays stopped. On an existing source installation, `make start`, `make restart` and
-`make update` retry interrupted convergence from the current checkout. DbAdmin
-checks the actual database state before services resume. Keep the pending marker
-in place and review the redacted journal in `artifacts/updates/` if the problem persists. To go back,
+stays stopped. On an existing source installation, retry with `make update` from
+the same checkout. Both `make start` and `make restart` refuse to start while a
+migration is pending. Keep the pending marker in place and review the redacted journal
+in `artifacts/updates/` if the problem persists. To go back,
 restore the pre-upgrade backup and matching files before starting the previous version.
 Never connect an older release to the migrated database. The source updater
 checks that the target supports standalone Rust before checkout. For a source
@@ -193,7 +193,8 @@ are managed by the operator and never upgraded by Galaris.
 
 ## OPERATIONS
 
-Stop services without deleting data, then start them again when needed:
+After installation, `make start` and `make restart` reuse the installed containers
+and assume the database is ready. They never run DbAdmin.
 
 ```bash
 make stop

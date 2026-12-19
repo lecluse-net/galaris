@@ -189,11 +189,14 @@ async fn forget(tx: &mut Transaction<'_, Postgres>, id: Uuid, user: i32) -> Resu
     }
     // A provider pointer can occur in multiple revisions. Preserve one
     // durable cleanup intent per distinct pointer before erasing the rows.
-    sqlx::query(include_str!("deletion/cleanup.sql"))
+    let queued = sqlx::query(include_str!("deletion/cleanup.sql"))
         .bind(id)
         .bind(&retired)
         .execute(&mut **tx)
         .await?;
+    if queued.rows_affected() > 0 {
+        websocket::notify(tx, "document.cleanup", None, serde_json::Value::Null).await?;
+    }
     sqlx::query("DELETE FROM public.document_revisions WHERE document_id=$1")
         .bind(id)
         .execute(&mut **tx)

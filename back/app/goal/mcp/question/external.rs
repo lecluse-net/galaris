@@ -178,6 +178,7 @@ impl Route {
         if inserted.rows_affected() != 1 {
             return Err(DENIED);
         }
+        crate::core::websocket::notify(tx, "goal.wake", None, Value::Null).await.map_err(storage)?;
         Ok(self.room)
     }
 
@@ -257,6 +258,7 @@ pub(crate) async fn capture(
             .bind(id).bind(input.id()).bind(input.requester_user_id())
             .bind(format!("{}_answer", channel.protocol)).bind(linked).bind(channel.protocol).execute(&mut **tx).await?;
     }
+    crate::core::websocket::notify(tx, "goal.wake", None, Value::Null).await?;
     Ok(true)
 }
 
@@ -265,6 +267,7 @@ pub(crate) async fn serve(state: AppState) {
 }
 
 async fn deliveries(state: &AppState) {
+    let mut clock = crate::app::signals::GOAL.clock(Duration::from_secs(1));
     loop {
         tokio::select! {
             _=state.shutdown.cancelled()=>return,
@@ -272,13 +275,18 @@ async fn deliveries(state: &AppState) {
                 match result {
                     Ok(Ok(true))=>continue,
                     Ok(Ok(false))=>{},
-                    _=>tracing::warn!("External Goal interaction awaits reconciliation"),
+                    _=>{clock.retry();tracing::warn!("External Goal interaction awaits reconciliation")},
                 }
             }
         }
+        clock.deadline(sqlx::query_scalar("SELECT min(coalesce((i.metadata->>(c.message_platform||'_retry_at'))::timestamptz,now()))
+            FROM messenger_interactions i JOIN work c ON c.id::text=i.metadata->>'await_work_id'
+            WHERE i.kind='goal_referrer_question' AND i.status='PENDING' AND i.expires_at>now()
+            AND i.metadata ?| ARRAY[c.message_platform||'_delivery',c.message_platform||'_answer']")
+            .fetch_one(&state.pool).await);
         tokio::select! {
             _=state.shutdown.cancelled()=>return,
-            _=tokio::time::sleep(Duration::from_secs(1))=>{}
+            _=clock.tick()=>{}
         }
     }
 }

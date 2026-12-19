@@ -17,11 +17,9 @@ use tokio::time::{Duration, MissedTickBehavior};
 use uuid::Uuid;
 
 pub(crate) async fn serve(state: AppState) {
-    let mut notifications = tokio::time::interval(Duration::from_secs(2));
+    let mut notifications = crate::app::signals::APPROVAL.clock(Duration::from_secs(2));
     let mut reconciliation = tokio::time::interval(Duration::from_secs(30));
-    for timer in [&mut notifications, &mut reconciliation] {
-        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    }
+    reconciliation.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             biased;
@@ -34,7 +32,16 @@ pub(crate) async fn serve(state: AppState) {
             _=notifications.tick()=>{
                 if let Some(key)=state.encryption.as_deref()
                     && tick(&state.pool,key).await.is_err(){
+                    notifications.retry();
                     tracing::warn!("Authorization notification discovery failed");
+                }
+                if state.encryption.is_some() {
+                    notifications.deadline(sqlx::query_scalar(
+                        "SELECT min(notification_due_at) FROM public.service_action_authorizations
+                         WHERE status='pending' AND interaction_id IS NULL
+                           AND (expires_at IS NULL OR expires_at>statement_timestamp())
+                           AND ((source='mcp' AND runtime='internal') OR (source='runtime' AND runtime='openai_messages'))"
+                    ).fetch_one(&state.pool).await);
                 }
             }
         }

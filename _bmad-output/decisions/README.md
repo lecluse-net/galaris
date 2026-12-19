@@ -1,5 +1,7 @@
 # Décisions d'architecture
 
+- [0348 — Wake background workers on committed changes](0348-worker-wakeups.md)
+
 - [0346 — Pilotage de Galaris dans BMAD](0346-bmad-project-governance.md)
 - [0345 — Local Wayland control in Galaris Desktop](0345-desktop-wayland-control.md)
 

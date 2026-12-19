@@ -540,13 +540,13 @@ if UPDATE_TEST_FAILURE=rust_schema run_update APP_ENV=dev; then
 fi
 test "$(cat "$UPDATE_TEST_CONTAINER_STATE")" = stopped
 : > "$UPDATE_TEST_LOG"
-if UPDATE_TEST_FAILURE=rust_schema env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1; then
+if env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-directory -C "$case_dir" start APP_ENV=dev > "$case_dir/output.log" 2>&1; then
     echo 'FAIL: start bypassed the failed migration' >&2
     exit 1
 fi
-grep -q ' back dbadmin synchronize$' "$UPDATE_TEST_LOG"
 test -d "$case_dir/artifacts/.dbadmin-pending"
-if grep -Eq ' (up|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
+grep -q "make update" "$case_dir/output.log"
+if grep -Eq " (up|rm|build|run|dbadmin) " "$UPDATE_TEST_LOG"; then exit 1; fi
 : > "$UPDATE_TEST_LOG"
 
 # Actual offline restore, drift and archive rejection run in tests-backup.
@@ -883,7 +883,7 @@ if grep -Eq ' (up|start|stop|rm|down)( |$)' "$UPDATE_TEST_LOG"; then
     echo 'FAIL: build changed containers' >&2
     exit 1
 fi
-echo 'PASS: start recovery, simple stop/start, standalone build and inspection failures'
+echo 'PASS: simple stop/start, standalone build and inspection failures'
 
 # The standalone switch shares the update fence and must never start the old
 # API.
@@ -891,7 +891,7 @@ printf 'APP_ENV=dev\n' > "$case_dir/.env"
 rust_only() {
     : > "$UPDATE_TEST_LOG"
     UPDATE_TEST_STACK=healthy UPDATE_TEST_FAILURE="$1" env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
-        make --no-print-directory -C "$case_dir" _start-backend > "$case_dir/output.log" 2>&1
+        make --no-print-directory -C "$case_dir" update > "$case_dir/output.log" 2>&1
 }
 for failure in release inspect build root_identity named_identity database_target storage_mounts storage_access; do
     if rust_only "$failure"; then echo "Standalone ignored $failure" >&2; exit 1; fi
@@ -901,9 +901,14 @@ if rust_only rust_schema; then exit 1; fi
 test -d "$case_dir/artifacts/.dbadmin-pending"
 if grep -Eq ' (up|rm) ' "$UPDATE_TEST_LOG"; then exit 1; fi
 : > "$UPDATE_TEST_LOG"
-UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
+if UPDATE_TEST_STACK=healthy UPDATE_TEST_DEPLOYMENT=rust-only-v1 \
     env -u APP_ENV -u MAKEOVERRIDES MAKEFLAGS= \
-    make --no-print-directory -C "$case_dir" restart > "$case_dir/output.log" 2>&1
+    make --no-print-directory -C "$case_dir" restart > "$case_dir/output.log" 2>&1; then
+    echo "FAIL: restart bypassed pending database migration" >&2; exit 1
+fi
+test -d "$case_dir/artifacts/.dbadmin-pending"
+if grep -Eq " (up|build|run|dbadmin) " "$UPDATE_TEST_LOG"; then exit 1; fi
+rust_only none
 awk '/ dbadmin synchronize$/ { sync_count++ } / up / { if (sync_count != 1) exit 1; ready++ }
     END { if (ready != 1) exit 1 }' "$UPDATE_TEST_LOG"
 test ! -e "$case_dir/artifacts/.dbadmin-pending"
@@ -1150,7 +1155,7 @@ if grep -q '^stop abcdef012345$' "$UPDATE_TEST_LOG"; then
 fi
 echo 'PASS: optional PostgreSQL in dev/prod, default inclusion and invalid configuration'
 
-# First installation prepares configuration; start/update build and start services.
+# First installation prepares configuration. Only update can initialize it.
 # Keep real initialization scripts and replace Docker/network discovery at their boundaries.
 install_dir="$case_dir/install"
 mkdir -p "$install_dir/bin" "$install_dir/resources"
@@ -1229,14 +1234,18 @@ if grep -Eq ' (build|pull|up|down)( |$)' "$UPDATE_TEST_LOG"; then
 fi
 
 for app_mode in prod dev demo; do
-    for command in start update; do
+    for command in initial update; do
         sed -i "s/^#\?APP_ENV=.*/APP_ENV=$app_mode/" "$install_dir/.env"
         cp "$install_dir/.env" "$install_dir/env.before"
         : > "$UPDATE_TEST_LOG"
         : > "$UPDATE_TEST_LOG.env"
-        if [[ "$command" == start ]]; then
+        if [[ "$command" == initial ]]; then
             rm -f "$install_dir/artifacts/updates/compose.storage"{,.standalone}.json
-            run_install_command start
+            rm -rf "$install_dir/artifacts/online"
+            if run_install_command start; then echo "FAIL: start initialized a new project" >&2; exit 1; fi
+            if grep -Eq " (up|build|run|dbadmin|pull) " "$UPDATE_TEST_LOG"; then exit 1; fi
+            grep -q "make update" "$install_dir/output.log"
+            TEST_APPLICATION_STATE=missing run_install_command update
             grep -q " browser-secrets$" "$UPDATE_TEST_LOG"
             grep -q " dbadmin verify-internal-secrets$" "$UPDATE_TEST_LOG"
         else
@@ -1284,7 +1293,7 @@ for command in start update; do
     test ! -s "$UPDATE_TEST_LOG"
     grep -q 'make install' "$install_dir/output.log"
 done
-echo 'PASS: install, edit .env/ports, start/update; secrets, custom configuration and legacy override preserved'
+echo 'PASS: install, edit .env/ports, initialize with update; secrets, custom configuration and legacy override preserved'
 
 # The prompt accepts the default, yes/no and retries invalid answers.
 for answer in '' yes oui no non 'invalid\nn'; do

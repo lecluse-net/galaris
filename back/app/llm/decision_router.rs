@@ -185,23 +185,9 @@ async fn terminal_result(
     id: Uuid,
     headers: &HeaderMap,
 ) -> Result<Value, ApiError> {
-    let mut poll = tokio::time::interval(Duration::from_millis(250));
-    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        poll.tick().await;
-        let snapshot = store
-            .read(id)
-            .await
-            .map_err(|error| map_store_error(error, headers))?;
-        if snapshot.status.is_terminal() {
-            return snapshot
-                .attempts
-                .into_iter()
-                .last()
-                .and_then(|attempt| attempt.result)
-                .ok_or_else(ApiError::internal);
-        }
-    }
+    let (_, result) = store.wait_for_reply(id).await
+        .map_err(|error| map_store_error(error, headers))?;
+    result.ok_or_else(ApiError::internal)
 }
 
 fn decision_failure(headers: &HeaderMap, status: StatusCode) -> ApiError {

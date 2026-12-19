@@ -205,6 +205,7 @@ async fn admit<const SCHEDULED: bool>(
              coalesce(c->'responses','{}'::jsonb),c->'simulation_context',$2,$2
             FROM jsonb_array_elements($3) WITH ORDINALITY AS cases(c,ordinality)")
             .bind(id).bind(actor.user.id).bind(&snapshot["cases"]).execute(&mut **tx).await?;
+        crate::core::websocket::notify(tx, crate::app::lab::scheduler::CAMPAIGNS, None, json!({"id": id})).await?;
         id
     };
     Ok(id)

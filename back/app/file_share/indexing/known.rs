@@ -25,7 +25,7 @@ struct Candidate {
     scope: Scope,
 }
 
-pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Option<Uuid>) -> Result<(), sqlx::Error> {
+pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Option<Uuid>) -> Result<bool, sqlx::Error> {
     // Keep an active probe out of parallel workers, but make an interrupted
     // request eligible again after the worker's 90-second deadline.
     let live = include_str!("../live_bindings.sql").replace("c.agent_id = $1 AND ", "");
@@ -53,7 +53,7 @@ pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Opt
         .fetch_optional(&state.pool)
         .await?
     else {
-        return Ok(());
+        return Ok(false);
     };
     let scope = &entry.scope;
     let rebind = scope.stamp != entry.original;
@@ -62,7 +62,8 @@ pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Opt
     } else {
         ResultKind::Unavailable
     };
-    finish(state, engine, entry, result).await
+    finish(state, engine, entry, result).await?;
+    Ok(true)
 }
 
 async fn finish(

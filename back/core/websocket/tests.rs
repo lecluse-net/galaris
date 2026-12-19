@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 // Test projection for the wire shape of a historical Work live message. No
 // application producer or policy is changed by this transport qualification.
+static PRIVATE_PROJECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const SUBJECT: &str = "agent_run";
 const EVENT: &str = "agent_run.event";
 const PRIVILEGES: &[&str] = &["WORK_ACCESS"];
@@ -61,6 +62,9 @@ fn project_work_progress<'a>(
     data: &'a Value,
 ) -> BoxFuture<'a, Result<Option<Value>, sqlx::Error>> {
     Box::pin(async move {
+        if resource.is_none() && data.is_null() {
+            PRIVATE_PROJECTIONS.fetch_add(1, Ordering::Relaxed);
+        }
         let Some(id) = data["task_id"]
             .as_str()
             .filter(|id| Some(*id) == resource)
@@ -278,6 +282,11 @@ async fn postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_
     join_work(&mut allowed, &room, true).await;
     join_work(&mut denied, &room, false).await;
 
+    // Commit a worker signal first. Receipt of the following public event
+    // proves that the relay has already handled the private one.
+    let mut tx = pool.begin().await.unwrap();
+    notify(&mut tx, EVENT, None, Value::Null).await.unwrap();
+    tx.commit().await.unwrap();
     let mut witness = PgListener::connect_with(&pool).await.unwrap();
     witness.listen(CHANNEL).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
@@ -302,6 +311,7 @@ async fn postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_
     let wire = packet(&mut allowed).await;
     let wire: Value = serde_json::from_str(wire.strip_prefix("42").unwrap()).unwrap();
     assert_eq!(wire[0], EVENT);
+    assert_eq!(PRIVATE_PROJECTIONS.load(Ordering::Relaxed), 0);
     assert!(wire[1]["data"] == projection);
     assert!(
         timeout(Duration::from_millis(250), denied.next())

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use tokio::{task::JoinSet, time::MissedTickBehavior};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::harness::claude_execution::ClaudeExecution;
@@ -88,13 +88,13 @@ async fn run_queue(
     let store = InferenceStore::new(pool.clone());
     let mut active = JoinSet::new();
     let mut scheduled = HashMap::new();
-    let mut clock = tokio::time::interval(WORKER_INTERVAL);
-    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut clock = crate::app::signals::INFERENCE.clock(WORKER_INTERVAL);
     loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
             joined = active.join_next_with_id(), if !active.is_empty() => {
+                clock.retry();
                 match joined {
                     Some(Ok((work, ()))) => { scheduled.remove(&work); }
                     Some(Err(error)) => {
@@ -105,12 +105,7 @@ async fn run_queue(
                 }
             }
             _ = clock.tick() => {
-                let ready = sqlx::query_scalar::<_, bool>(
-                    "SELECT to_regclass('public.llm_inferences') IS NOT NULL",
-                ).fetch_one(pool).await.unwrap_or(false);
-                if !ready {
-                    continue;
-                }
+                if !active.is_empty() { clock.after(Duration::from_secs(10)); }
                 if let Err(error) = extend_queued_leases(pool).await {
                     tracing::warn!(%error, "Could not renew queued Deep Claude leases");
                 }
@@ -125,6 +120,7 @@ async fn run_queue(
                         if scheduled.values().any(|scheduled| *scheduled == id) {
                             continue;
                         }
+                        clock.after(Duration::from_secs(10));
                         let store = store.clone();
                         let pool = pool.clone();
                         let encryption = encryption.clone();

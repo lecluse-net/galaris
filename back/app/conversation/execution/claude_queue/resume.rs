@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use sqlx::{Acquire, FromRow, PgConnection};
-use tokio::time::MissedTickBehavior;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{
@@ -36,8 +36,7 @@ pub(in super::super) struct WakeCandidate {
 pub(super) async fn serve(pool: &PgPool, encryption: &Encryption, shutdown: &CancellationToken) {
     let store = InferenceStore::new(pool.clone());
     let mut after = None;
-    let mut clock = tokio::time::interval(WORKER_INTERVAL);
-    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut clock = crate::app::signals::APPROVAL.clock(WORKER_INTERVAL);
     loop {
         tokio::select! {
             biased;
@@ -52,10 +51,12 @@ pub(super) async fn serve(pool: &PgPool, encryption: &Encryption, shutdown: &Can
         let pending = match polled {
             Ok(pending) => pending,
             Err(error) => {
+                clock.retry();
                 tracing::warn!(%error, "Could not read the parked Deep Claude queue");
                 continue;
             }
         };
+        if !pending.is_empty() { clock.after(Duration::from_secs(15)); }
         after = pending
             .last()
             .filter(|_| pending.len() == BATCH_SIZE as usize)
@@ -77,15 +78,6 @@ pub(super) async fn serve(pool: &PgPool, encryption: &Encryption, shutdown: &Can
 
 async fn poll(pool: &PgPool, after: Option<Uuid>) -> Result<Vec<WakeCandidate>, InferenceError> {
     let mut connection = pool.acquire().await.map_err(|_| InferenceError::Storage)?;
-    let ready: bool = sqlx::query_scalar(
-        "SELECT to_regclass('public.service_action_authorizations') IS NOT NULL",
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    if !ready {
-        return Ok(Vec::new());
-    }
     candidates(&mut connection, after).await
 }
 

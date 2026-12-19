@@ -458,6 +458,7 @@ async fn append(
     .bind(message.observed_at)
     .fetch_one(&mut **db)
     .await?;
+    crate::core::websocket::notify(db, "chat.wake", None, serde_json::Value::Null).await?;
     sqlx::query("UPDATE public.messenger_rooms SET updated_at=clock_timestamp() WHERE id=$1")
         .bind(room)
         .execute(&mut **db)

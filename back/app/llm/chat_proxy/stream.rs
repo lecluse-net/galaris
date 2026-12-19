@@ -3,7 +3,6 @@ pub(super) use messages::respond_messages;
 use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
-    time::Duration,
 };
 
 use axum::{
@@ -31,7 +30,6 @@ use crate::{
     core::http::{ApiError, AppState},
 };
 
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const PAGE_SIZE: i64 = 128;
 
 /// A separate task waits for successful creation before honoring a drop, even
@@ -47,7 +45,7 @@ async fn launch(
     request: Value,
     authority: InferenceAuthority,
     shutdown: CancellationToken,
-) -> Result<(Uuid, Lifetime), ApiError> {
+) -> Result<Lifetime, ApiError> {
     let gone = CancellationToken::new();
     let finished = CancellationToken::new();
     let lifetime = Lifetime {
@@ -69,20 +67,7 @@ async fn launch(
             let _ = ready.send(Err(error));
             return;
         }
-        let attempt = store.read(id).await.and_then(|snapshot| {
-            snapshot
-                .attempts
-                .first()
-                .map(|attempt| attempt.id)
-                .ok_or(StoreError::NotFound)
-        });
-        #[cfg(test)]
-        if let Err(error) = &attempt {
-            eprintln!("Chat initial attempt read failed for {id}: {error}");
-        }
-        let failed = attempt.is_err();
-        let should_cancel = ready.send(attempt).is_err() || failed;
-        if !should_cancel {
+        if ready.send(Ok(())).is_ok() {
             tokio::select! {
                 biased;
                 _ = finished.cancelled() => return,
@@ -100,11 +85,31 @@ async fn launch(
             }
         }
     });
-    let attempt = receive
+    receive
         .await
         .map_err(|_| ApiError::internal())?
         .map_err(|_| ApiError::internal())?;
-    Ok((attempt, lifetime))
+    Ok(lifetime)
+}
+
+async fn complete(
+    state: AppState,
+    id: Uuid,
+    request: Value,
+    authority: InferenceAuthority,
+    unavailable: &'static str,
+) -> Result<AIResult, ApiError> {
+    let store = InferenceStore::new(state.pool);
+    let lifetime = launch(store.clone(), id, request, authority, state.shutdown.clone()).await?;
+    let reply = tokio::select! {
+        biased;
+        _ = state.shutdown.cancelled() => None,
+        reply = store.wait_for_reply(id) => reply.ok().and_then(|(_, result)| result),
+    };
+    let result = reply.and_then(|result| serde_json::from_value(result).ok())
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, unavailable))?;
+    lifetime.finished.cancel();
+    Ok(result)
 }
 
 struct Reader {
@@ -114,6 +119,7 @@ struct Reader {
     cursor: i32,
     batch: VecDeque<InferenceEvent>,
     controls: watch::Receiver<()>,
+    changes: crate::app::llm::store::Changes,
     terminal: bool,
     shutdown: CancellationToken,
     parts: HashMap<String, String>,
@@ -125,7 +131,7 @@ enum Reply {
 }
 
 impl Reader {
-    async fn next(&mut self, stream: bool) -> Result<Reply, ()> {
+    async fn next(&mut self) -> Result<Reply, ()> {
         loop {
             if self.controls.has_changed().unwrap_or(false) {
                 self.batch.clear();
@@ -133,7 +139,7 @@ impl Reader {
             if let Some(event) = self.batch.pop_front() {
                 self.cursor = event.sequence;
                 match event.data {
-                    EventData::Message { call_id, message } if stream => {
+                    EventData::Message { call_id, message } => {
                         let message: AIMessage = serde_json::from_value(message).map_err(|_| ())?;
                         if let Some(delta) = self.delta(message)? {
                             return Ok(Reply::Text {
@@ -142,7 +148,6 @@ impl Reader {
                             });
                         }
                     }
-                    EventData::Message { .. } => {}
                     EventData::Result { result } => {
                         return Ok(Reply::Terminal(Box::new(
                             serde_json::from_value(result).map_err(|_| ())?,
@@ -155,6 +160,14 @@ impl Reader {
                 return Err(());
             }
             self.controls = stream::controls(self.id, self.attempt);
+            let slot = self.attempt;
+            let mut data = stream::subscribe(self.id, slot);
+            if stream::caught_up(self.id, slot, self.cursor) {
+                tokio::select! {
+                    _ = self.shutdown.cancelled() => return Err(()),
+                    _ = stream::wait_for_change(&mut data, &mut self.controls, &mut self.changes) => {}
+                }
+            }
             let page = tokio::select! {
                 biased;
                 _ = self.shutdown.cancelled() => return Err(()),
@@ -168,7 +181,7 @@ impl Reader {
                 tokio::select! {
                     biased;
                     _ = self.shutdown.cancelled() => return Err(()),
-                    _ = tokio::time::sleep(POLL_INTERVAL) => {},
+                    _ = stream::wait_for_change(&mut data, &mut self.controls, &mut self.changes) => {},
                 }
             }
         }
@@ -208,7 +221,7 @@ async fn open_reader(
     authority: InferenceAuthority,
 ) -> Result<(Reader, Lifetime), ApiError> {
     let store = InferenceStore::new(state.pool);
-    let (attempt, lifetime) = launch(
+    let lifetime = launch(
         store.clone(),
         id,
         request,
@@ -216,6 +229,7 @@ async fn open_reader(
         state.shutdown.clone(),
     )
     .await?;
+    let attempt = store.first_attempt_id(id).await.map_err(|_| ApiError::internal())?;
     Ok((
         Reader {
             id,
@@ -224,6 +238,7 @@ async fn open_reader(
             cursor: 0,
             batch: VecDeque::new(),
             controls: stream::controls(id, attempt),
+            changes: crate::app::llm::store::Changes::new(id),
             terminal: false,
             shutdown: state.shutdown,
             parts: HashMap::new(),
@@ -242,14 +257,7 @@ pub(super) async fn respond_native_responses(
     if streaming {
         return respond_responses_sse(state, id, request, authority).await;
     }
-    let (mut reader, lifetime) = open_reader(state, id, request, authority).await?;
-    let Ok(Reply::Terminal(mut result)) = reader.next(false).await else {
-        return Err(ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "The Responses result is unavailable",
-        ));
-    };
-    lifetime.finished.cancel();
+    let mut result = complete(state, id, request, authority, "The Responses result is unavailable").await?;
     let call = call_id(&result);
     let mut response = if unsuccessful(&result) {
         if result.metadata.get("gateway_budget_exhausted") == Some(&Value::Bool(true)) {
@@ -284,6 +292,7 @@ struct NativeReader {
     cursor: i32,
     batch: VecDeque<(i32, Uuid, Value)>,
     controls: watch::Receiver<()>,
+    changes: crate::app::llm::store::Changes,
     terminal: Option<Value>,
     ended: bool,
 }
@@ -307,6 +316,14 @@ impl NativeReader {
                 )));
             }
             self.controls = stream::controls(self.id, self.attempt);
+            let slot = InferenceStore::responses_stream_id(self.attempt);
+            let mut data = stream::subscribe(self.id, slot);
+            if stream::caught_up(self.id, slot, self.cursor) {
+                tokio::select! {
+                    _ = self.shutdown.cancelled() => return Err(()),
+                    _ = stream::wait_for_change(&mut data, &mut self.controls, &mut self.changes) => {}
+                }
+            }
             let page = tokio::select! {
                 biased;
                 _ = self.shutdown.cancelled() => return Err(()),
@@ -319,7 +336,7 @@ impl NativeReader {
                 tokio::select! {
                     biased;
                     _ = self.shutdown.cancelled() => return Err(()),
-                    _ = tokio::time::sleep(POLL_INTERVAL) => {},
+                    _ = stream::wait_for_change(&mut data, &mut self.controls, &mut self.changes) => {},
                 }
             }
         }
@@ -333,7 +350,7 @@ async fn respond_responses_sse(
     authority: InferenceAuthority,
 ) -> Result<Response, ApiError> {
     let store = InferenceStore::new(state.pool);
-    let (attempt, lifetime) = launch(
+    let lifetime = launch(
         store.clone(),
         id,
         request,
@@ -341,6 +358,7 @@ async fn respond_responses_sse(
         state.shutdown.clone(),
     )
     .await?;
+    let attempt = store.first_attempt_id(id).await.map_err(|_| ApiError::internal())?;
     let mut reader = NativeReader {
         store,
         id,
@@ -349,6 +367,7 @@ async fn respond_responses_sse(
         cursor: 0,
         batch: VecDeque::new(),
         controls: stream::controls(id, attempt),
+        changes: crate::app::llm::store::Changes::new(id),
         terminal: None,
         ended: false,
     };
@@ -457,8 +476,12 @@ pub(super) async fn respond(
         model,
         created: Utc::now().timestamp(),
     };
+    if !streaming {
+        let result = complete(state, id, request, authority, "The inference stream is unavailable").await?;
+        return Ok(wire.response(&result));
+    }
     let (mut reader, lifetime) = open_reader(state, id, request, authority).await?;
-    let first = reader.next(streaming).await.map_err(|()| {
+    let first = reader.next().await.map_err(|()| {
         ApiError::new(
             StatusCode::BAD_GATEWAY,
             "The inference stream is unavailable",
@@ -469,21 +492,10 @@ pub(super) async fn respond(
         Reply::Terminal(result) => call_id(result),
     };
     if let Reply::Terminal(result) = &first
-        && (!streaming || unsuccessful(result))
+        && unsuccessful(result)
     {
         lifetime.finished.cancel();
-        let mut response = if unsuccessful(result) {
-            if result.metadata.get("gateway_budget_exhausted") == Some(&Value::Bool(true)) {
-                budget_unavailable()
-            } else {
-                let status = terminal_error_status(result);
-                (status, Json(provider_error(status))).into_response()
-            }
-        } else {
-            Json(wire.completion(result)).into_response()
-        };
-        wire.set_headers(&mut response, call);
-        return Ok(response);
+        return Ok(wire.response(result));
     }
 
     let frames = async_stream::stream! {
@@ -492,7 +504,7 @@ pub(super) async fn respond(
         let mut emitted = String::new();
         yield Ok::<_, Infallible>(frame(wire.chunk(json!({"role":"assistant"}), None)));
         loop {
-            let next = if let Some(reply) = first.take() { Ok(reply) } else { reader.next(true).await };
+            let next = if let Some(reply) = first.take() { Ok(reply) } else { reader.next().await };
             match next {
                 Ok(Reply::Text { call: physical, delta }) if Some(physical) == call => {
                     emitted.push_str(&delta);
@@ -636,6 +648,19 @@ fn set_correlation(response: &mut Response, id: Uuid, call: Option<Uuid>) {
 }
 
 impl Wire {
+    fn response(&self, result: &AIResult) -> Response {
+        let mut response = if !unsuccessful(result) {
+            Json(self.completion(result)).into_response()
+        } else if result.metadata.get("gateway_budget_exhausted") == Some(&Value::Bool(true)) {
+            budget_unavailable()
+        } else {
+            let status = terminal_error_status(result);
+            (status, Json(provider_error(status))).into_response()
+        };
+        self.set_headers(&mut response, call_id(result));
+        response
+    }
+
     fn set_headers(&self, response: &mut Response, call: Option<Uuid>) {
         set_correlation(response, self.inference, call);
     }

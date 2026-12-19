@@ -4,6 +4,7 @@ use super::{ClaimResult, LEASE_SECONDS, RunClaim, access, candidate, publication
 use crate::app::lab::mcp::REGISTRY;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -33,11 +34,13 @@ pub(super) async fn claim_next_run(
     // Eligibility depends on the worker, not the current provider catalogue.
     // If a model disappears or changes capabilities after launch, binding
     // validation must record a failed candidate so the run can terminate.
-    let supported = REGISTRY
-        .iter()
-        .filter_map(|m| m["key"].as_str())
-        .filter(|key| candidate::supports(key, false) || candidate::supports(key, true))
-        .collect::<Vec<_>>();
+    static SUPPORTED: LazyLock<Vec<&str>> = LazyLock::new(|| {
+        REGISTRY
+            .iter()
+            .filter_map(|m| m["key"].as_str())
+            .filter(|key| candidate::supports(key, false) || candidate::supports(key, true))
+            .collect()
+    });
     let mut tx = pool.begin().await?;
     let run = sqlx::query_as::<_, Run>(
         "SELECT r.id,d.mechanism,r.phase,r.llm_id,r.judge_llm_id,r.created_by,
@@ -54,7 +57,7 @@ pub(super) async fn claim_next_run(
          ORDER BY r.created_at LIMIT 1 FOR UPDATE OF r,d SKIP LOCKED",
     )
     .bind(only)
-    .bind(supported)
+    .bind(SUPPORTED.as_slice())
     .fetch_optional(&mut *tx)
     .await?;
     let idle = ClaimResult::default();

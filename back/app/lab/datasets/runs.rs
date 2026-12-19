@@ -372,6 +372,9 @@ pub(super) async fn cancel_locked(
         .fetch_one(&mut *tx)
         .await?;
         run.cancel_requested = true;
+        if run.status == "running" {
+            publish::publish(tx, id).await?;
+        }
     }
     Ok(run)
 }

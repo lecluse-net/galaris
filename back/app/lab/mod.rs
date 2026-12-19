@@ -15,6 +15,7 @@ mod repeatability;
 mod statistics;
 mod sources;
 mod routes;
+pub(crate) mod scheduler;
 mod work;
 pub(crate) mod worker;
 

@@ -107,6 +107,10 @@ for checkpoint in "$update_dbadmin_pending"/python-*; do
     update_journal_command resume-python-transition python_resume "$checkpoint"
 done
 online_before_update "$@"
+if [[ "$application_state" == new ]]; then
+    source bin/init-rust-only.sh
+    exit 0
+fi
 if [[ "$python_upgrade" == true ]]; then
     source bin/upgrade-python.sh
 fi

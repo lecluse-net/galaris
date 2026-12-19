@@ -72,29 +72,58 @@ pub(crate) async fn serve_index_maintenance(
     shutdown: tokio_util::sync::CancellationToken,
 ) {
     use std::time::Duration;
-    async fn periodic<F: Future<Output = Result<(), sqlx::Error>>>(
-        name: &'static str,
-        seconds: u64,
-        job: impl Fn() -> F,
-    ) {
-        let mut timer = tokio::time::interval(Duration::from_secs(seconds));
+    let repairs = async {
+        let mut clock = crate::app::signals::FILE_REPAIR.clock(Duration::from_secs(2));
+        loop {
+            clock.tick().await;
+            match tokio::time::timeout(Duration::from_secs(90), repair::tick(&state, &engine, None)).await {
+                Ok(Ok(true)) => {
+                    crate::app::signals::FILE_CHECK.wake();
+                    clock.retry();
+                }
+                Ok(Ok(false)) => clock.deadline(sqlx::query_scalar(
+                    "SELECT min(next_attempt_at) FROM public.file_observation_repairs WHERE status='pending'"
+                ).fetch_one(&state.pool).await),
+                _ => {
+                    tracing::warn!("File catalogue repair awaits retry");
+                    clock.retry();
+                }
+            }
+        }
+    };
+    let known = async {
+        let mut clock = crate::app::signals::FILE_CHECK.clock(Duration::from_secs(2));
+        loop {
+            clock.tick().await;
+            match tokio::time::timeout(Duration::from_secs(90), known::refresh(&state, &engine, None)).await {
+                Ok(Ok(false)) => clock.after(Duration::from_secs(30)),
+                Ok(Ok(true)) => clock.retry(),
+                _ => {
+                    tracing::warn!("File catalogue refresh awaits retry");
+                    clock.retry();
+                }
+            }
+        }
+    };
+    let history = async {
+        let mut timer = tokio::time::interval(Duration::from_secs(3600));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             timer.tick().await;
             if !matches!(
-                tokio::time::timeout(Duration::from_secs(90), job()).await,
+                tokio::time::timeout(Duration::from_secs(90), history::tick(&state.pool)).await,
                 Ok(Ok(()))
             ) {
-                tracing::warn!(job = name, "File catalogue maintenance awaits retry");
+                tracing::warn!("File catalogue history maintenance awaits retry");
             }
         }
-    }
+    };
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {},
-        _ = periodic("file-index-repair", 2, || repair::tick(&state, &engine, None)) => {},
-        _ = periodic("file-index-known", 2, || known::refresh(&state, &engine, None)) => {},
-        _ = periodic("file-index-history", 3600, || history::tick(&state.pool)) => {},
+        _ = repairs => {},
+        _ = known => {},
+        _ = history => {},
     }
 }
 
@@ -253,6 +282,9 @@ async fn retry(
     .execute(&mut *db)
     .await?
     .rows_affected();
+    if count > 0 {
+        super::observations::wake_repair(&mut db).await?;
+    }
     db.commit().await?;
     Ok(Json(json!({"retried": count})))
 }

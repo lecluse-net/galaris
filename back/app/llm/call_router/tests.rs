@@ -788,17 +788,17 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
         "Legacy stop",
     )
     .await;
-    for (schema, pilot, valid) in [
-        ("synthetic.future/v1", true, false),
-        ("galaris.text-inference-request/v1", false, false),
-        ("galaris.text-inference-request/v1", true, true),
-        ("galaris.text-inference-request/v1", true, true),
+    for (schema, valid) in [
+        ("synthetic.future/v1", false),
+        ("galaris.text-inference-request/v1", false),
+        (super::super::store::REQUEST_VERSION, true),
+        (super::super::store::REQUEST_VERSION, true),
     ] {
         sqlx::query("UPDATE llm_inferences SET request=jsonb_set(request,'{schema_version}',to_jsonb($2::text)) WHERE id=$1")
             .bind(legacy).bind(schema).execute(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
         let result =
-            super::super::store::stop_physical_call(&mut tx, physical, attempt, Some(owner), pilot)
+            super::super::store::stop_physical_call(&mut tx, physical, attempt, Some(owner))
                 .await;
         if valid {
             result.unwrap();

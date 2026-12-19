@@ -5,7 +5,8 @@
 # This file defines the production stack and builds the prod-stage image targets.
 #
 # Make commands for container management:
-#   make start       - Start the complete application
+#   make update      - Initialize or update the installation
+#   make start       - Start the installed containers
 #   make stop        - Stop the application
 #   make restart     - Restart the application
 #   make log         - Follow logs (optional SERVICE=back or SERVICE=frontend)

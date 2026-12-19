@@ -24,7 +24,7 @@ use super::{
 };
 use decision::{Action, Plan, Proposal};
 pub(crate) use decision::{Owner, Status};
-pub(crate) use queue::{Source, enqueue};
+pub(crate) use queue::{Source, enqueue, next_due};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {

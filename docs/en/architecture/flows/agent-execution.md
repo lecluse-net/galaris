@@ -217,6 +217,12 @@ See [0214](../../../../_bmad-output/decisions/0214-explicit-task-retry-fresh-inf
 
 ## Resuming observation of a v1 execution
 
+A server outage can interrupt the model call. To recover published text,
+reopen the same attempt from the last received cursor. The server reads
+persisted batches from disk and waits for new fragments in memory.
+Resuming observation never reissues a paid call. A committed pause, stop
+or result also wakes readers.
+
 The Rust facade `app.agent.execution` exposes five
 internal operations. The owning domain calls `submit` and keeps the returned
 `execution_id`. Direct calls use the requested model. For an agent profile,

@@ -1,3 +1,4 @@
+pub(crate) mod signals;
 pub(crate) mod agent;
 pub(crate) mod audio;
 pub(crate) mod browser;

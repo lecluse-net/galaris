@@ -266,5 +266,9 @@ pub(super) async fn cancellation(
     }
     sqlx::query("UPDATE public.lab_operations SET checkpoint=checkpoint||jsonb_build_object('cancel_requested',true),status=$2,output=$3,error=$4,authorization_settled=$5,updated_at=clock_timestamp() WHERE id=$1")
         .bind(id).bind(status).bind(output).bind(error).bind(terminal||settled).execute(&mut **tx).await.map_err(storage)?;
+    if !terminal {
+        crate::core::websocket::notify(tx, crate::app::lab::scheduler::OPERATIONS, None, json!({"id": id}))
+            .await.map_err(storage)?;
+    }
     Ok(json!({"operation_id":id,"status":status}))
 }

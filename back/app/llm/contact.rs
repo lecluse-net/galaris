@@ -226,38 +226,28 @@ impl Runtime {
             crate::app::agent::execution::submit_owned(&store, id, &stored, &authority, false)
                 .await
                 .map_err(|_| Failure::Storage)?;
-            loop {
-                tokio::select! {
-                    _=caller.cancelled() => {
-                        let _ = store.command(id,InferenceAction::Stop,Uuid::new_v4(),None).await;
-                        return Err(Failure::Interrupted);
-                    }
-                    _=tokio::time::sleep(Duration::from_millis(250)) => {}
+            let (_, result) = tokio::select! {
+                biased;
+                _ = caller.cancelled() => {
+                    let _ = store.command(id, InferenceAction::Stop, Uuid::new_v4(), None).await;
+                    return Err(Failure::Interrupted);
                 }
-                let (status, result) = store
-                    .current_result(id)
-                    .await
-                    .map_err(|_| Failure::Storage)?;
-                if status.is_terminal() {
-                    let result = result.ok_or(Failure::Provider)?;
-                    if result["success"] != true {
-                        return Err(
-                            if result["metadata"]["decision_http_status"] == 429
-                                || result["metadata"]["error"]
-                                    == InferenceError::BudgetExhausted.to_string()
-                            {
-                                Failure::Budget
-                            } else {
-                                Failure::Provider
-                            },
-                        );
-                    }
-                    return Ok((
-                        result["structured_output"].clone(),
-                        result["cost"].as_f64().unwrap_or_default(),
-                    ));
-                }
+                reply = store.wait_for_reply(id) => reply.map_err(|_| Failure::Storage)?,
+            };
+            let result = result.ok_or(Failure::Provider)?;
+            if result["success"] != true {
+                return Err(if result["metadata"]["decision_http_status"] == 429
+                    || result["metadata"]["error"] == InferenceError::BudgetExhausted.to_string()
+                {
+                    Failure::Budget
+                } else {
+                    Failure::Provider
+                });
             }
+            Ok((
+                result["structured_output"].clone(),
+                result["cost"].as_f64().unwrap_or_default(),
+            ))
         })
         .await
         .map_err(|_| Failure::Storage)?
@@ -328,25 +318,21 @@ pub(crate) async fn serve(
     stop: CancellationToken,
 ) {
     let runtime = Runtime { pool, encryption };
-    let mut timer = tokio::time::interval(Duration::from_secs(2));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut timer = crate::app::signals::CONTACT.clock(Duration::from_secs(2));
     loop {
         tokio::select! {
             biased;
             _ = stop.cancelled() => break,
             _ = timer.tick() => {}
         }
-        let ready = sqlx::query_scalar::<_, bool>(
-            "SELECT to_regclass('public.contact_discovery_jobs') IS NOT NULL",
-        )
-        .fetch_one(&runtime.pool)
-        .await
-        .unwrap_or(false);
-        if ready
-            && let Err(error) = acquisition::process(&runtime.pool, &runtime, &stop).await
-            && error != Failure::Interrupted
-        {
-            tracing::warn!(?error, "Contact acquisition turn failed");
+        match acquisition::process(&runtime.pool, &runtime, &stop).await {
+            Ok(0) => timer.deadline(acquisition::next_due(&runtime.pool).await),
+            Ok(_) => timer.retry(),
+            Err(Failure::Interrupted) => break,
+            Err(error) => {
+                timer.retry();
+                tracing::warn!(?error, "Contact acquisition turn failed");
+            }
         }
     }
 }

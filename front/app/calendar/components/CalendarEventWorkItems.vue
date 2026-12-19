@@ -45,8 +45,8 @@
   </div>
 </template>
 <script setup lang="ts">
-import { DialogHeader } from '@/core/util'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { DialogHeader, startVisiblePolling } from '@/core/util'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar, type QTableColumn } from 'quasar'
 import { apiErrorDetail } from '@/core/api'
@@ -54,6 +54,7 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { ResourceDetailDialog, type ResourceDetailTarget } from '@/core/util'
 import { calendarService, type ActionWrite, type CalendarAction, type CalendarFeed, type CalendarReminder, type EventDetail } from '../services/calendarService'
 import ExecutionBadge from './ExecutionBadge.vue'
+import { isActiveExecution } from '../calendarState'
 import CalendarConfirmDialog from './CalendarConfirmDialog.vue'
 import CalendarActionTiming from './CalendarActionTiming.vue'
 const props = defineProps<{ feed: CalendarFeed; detail: EventDetail; recurrenceKey: string; canEdit: boolean }>()
@@ -64,7 +65,7 @@ const canLaunchProcesses = computed(() => privilegeStore.hasAnyPrivilege([privil
 const actions = ref<CalendarAction[]>([]), actionsLoading = ref(false), actionsError = ref(''), toggling = ref<string | null>(null)
 const executions = ref<CalendarReminder[]>([]), executionsLoading = ref(false), executionsError = ref(''), wholeSeries = ref(false)
 const pagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
-let alive = true, request = 0, actionRequest = 0, timer: ReturnType<typeof setInterval> | undefined
+let alive = true, request = 0, actionRequest = 0
 const controller = new AbortController()
 const format = (value: string) => new Intl.DateTimeFormat(locale.value, { timeZone: props.detail.timezone, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 const columns = computed<QTableColumn[]>(() => [{ name: 'date', field: (row: CalendarReminder) => format(row.reminder_at), label: t('agenda.launchAt'), align: 'left' }, { name: 'state', field: 'state', label: t('calendars.state'), align: 'left' }, { name: 'actions', field: 'id', label: '', align: 'right' }])
@@ -154,9 +155,14 @@ async function relaunch(): Promise<void> {
   } catch (caught) { if (alive) relaunchError.value = apiErrorDetail(caught) ?? t('agenda.error') }
   finally { if (alive) relaunching.value = false }
 }
-onMounted(() => { void loadActions(); void loadExecutions(); timer = setInterval(() => { if (!document.hidden && !executionsLoading.value) void loadExecutions() }, 15_000) })
+watchEffect(cleanup => {
+  if (executionsLoading.value) return
+  const active = executionsError.value || executions.value.some(row => isActiveExecution(row.state))
+  cleanup(startVisiblePolling(loadExecutions, active ? 15_000 : 60_000))
+})
+onMounted(() => { void loadActions(); void loadExecutions() })
 watch(() => props.canEdit, allowed => { if (!allowed) { actionDialog.value = false; relaunchTarget.value = null } })
-onBeforeUnmount(() => { alive = false; controller.abort(); clearInterval(timer) })
+onBeforeUnmount(() => { alive = false; controller.abort() })
 </script>
 <style scoped>
 .action-instructions { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 130px; overflow-y: auto; }

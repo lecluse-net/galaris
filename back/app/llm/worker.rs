@@ -24,6 +24,7 @@ use crate::{
             work_command::{queue as chat_work_queue, worker as work_preparation},
         },
         harness::native_skills,
+        signals,
         skill::runtime::EagerCatalogue,
         work,
     },
@@ -130,41 +131,25 @@ pub(crate) async fn serve(
     encryption: Option<Arc<Encryption>>,
     shutdown: CancellationToken,
 ) {
-    run_worker(pool, encryption, shutdown, false).await;
-}
-
-pub(crate) async fn serve_pilot(
-    pool: PgPool,
-    encryption: Arc<Encryption>,
-    shutdown: CancellationToken,
-) {
-    run_worker(pool, Some(encryption), shutdown, true).await;
-}
-
-async fn run_worker(
-    pool: PgPool,
-    encryption: Option<Arc<Encryption>>,
-    shutdown: CancellationToken,
-    pilot: bool,
-) {
-    let store = if pilot {
-        InferenceStore::for_pilot(pool.clone())
-    } else {
-        InferenceStore::new(pool.clone())
-    };
+    let store = InferenceStore::new(pool.clone());
     let mut active = JoinSet::new();
     let mut scheduled = HashMap::new();
-    let mut clock = tokio::time::interval(WORKER_INTERVAL);
-    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut next_projection = Instant::now();
+    let mut clock = signals::INFERENCE.clock(WORKER_INTERVAL);
+    let recovery = Duration::from_secs(5);
+    let mut topic_clock = signals::TOPICS.clock(recovery);
+    let mut analysis_clock = signals::ANALYSIS.clock(recovery);
+    let mut cancellations = signals::ANALYSIS.clock(recovery);
+    let mut conversations = signals::CONVERSATION.clock(recovery);
+    let mut chat_work = signals::CHAT_WORK.clock(recovery);
     let mut queued_work_items = None;
-    let mut analysis=JoinSet::new();
+    let mut analysis = JoinSet::new();
     let mut topics = JoinSet::new();
-    let cache=super::analysis_read::analyze::Cache::default();
+    let cache = super::analysis_read::analyze::Cache::default();
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
             joined = active.join_next_with_id(), if !active.is_empty() => {
+                clock.retry();
                 match joined {
                     Some(Ok((work, ()))) => { scheduled.remove(&work); }
                     Some(Err(error)) => {
@@ -174,55 +159,88 @@ async fn run_worker(
                     None => {}
                 }
             }
-            _ = clock.tick() => {
-                // Rust's health endpoint also serves before DbAdmin has prepared a fresh database.
-                let ready = sqlx::query_scalar::<_, bool>(
-                    "SELECT to_regclass('public.llm_inferences') IS NOT NULL",
-                ).fetch_one(&pool).await.unwrap_or(false);
-                if !ready {
-                    continue;
+            _ = topic_clock.tick(), if topics.is_empty() => {
+                let (pool, store, key) = (pool.clone(), store.clone(), encryption.clone());
+                topics.spawn(async move {
+                    crate::app::dream::live::tick(&pool, &store, key.as_deref()).await
+                });
+            }
+            Some(result) = topics.join_next(), if !topics.is_empty() => {
+                match result {
+                    Ok(Ok(busy)) => topic_clock.scanned(busy),
+                    Ok(Err(error)) => {
+                        topic_clock.retry();
+                        tracing::warn!(%error, "Could not advance live topic classification");
+                    }
+                    Err(error) => {
+                        topic_clock.retry();
+                        tracing::warn!(%error, "Live topic worker stopped");
+                    }
                 }
+            }
+            _ = analysis_clock.tick(), if analysis.is_empty() => {
+                let (pool, store, cache) = (pool.clone(), store.clone(), cache.clone());
+                analysis.spawn(async move {
+                    super::analysis_read::analyze::tick_cached(&pool, &store, &cache).await
+                });
+            }
+            // A long PDF conversion must not block other cancellations.
+            _ = cancellations.tick() => {
+                match super::analysis_read::drain_cancellations(&pool).await {
+                    Ok(count) => cancellations.scanned(count > 0),
+                    Err(error) => {
+                        cancellations.retry();
+                        tracing::warn!(%error, "Could not settle cancelled document analyses");
+                    }
+                }
+            }
+            Some(result) = analysis.join_next(), if !analysis.is_empty() => {
+                match result {
+                    Ok(Ok(busy)) => analysis_clock.scanned(busy),
+                    Ok(Err(error)) => {
+                        analysis_clock.retry();
+                        tracing::warn!(%error, "Could not advance document analysis");
+                    }
+                    Err(error) => {
+                        analysis_clock.retry();
+                        tracing::warn!(%error, "Document analysis worker stopped");
+                    }
+                }
+            }
+            _ = conversations.tick() => {
+                match conversation::execution::recover_terminal(&pool, &store, encryption.as_deref()).await {
+                    Ok(busy) => conversations.scanned(busy),
+                    Err(error) => {
+                        conversations.retry();
+                        tracing::warn!(%error, "Could not project completed conversation inferences");
+                    }
+                }
+            }
+            _ = chat_work.tick() => {
+                match chat_work_queue::drain(&pool, &store, encryption.as_deref(), queued_work_items).await {
+                    Ok((cursor, busy)) => {
+                        queued_work_items = cursor;
+                        chat_work.scanned(busy);
+                    }
+                    Err(error) => {
+                        chat_work.retry();
+                        tracing::warn!(%error, "Could not admit queued Chat WorkItems");
+                    }
+                }
+            }
+            _ = clock.tick() => {
                 if let Err(error) = store.recover_expired().await {
+                    clock.retry();
                     tracing::warn!(%error, "Could not recover expired inference attempts");
                     continue;
                 }
-                if !pilot && Instant::now() >= next_projection {
-                    if let Some(Err(error)) = topics.try_join_next() {
-                        tracing::warn!(%error, "Live topic worker stopped");
-                    }
-                    if topics.is_empty() {
-                        let (pool, store, key) = (pool.clone(), store.clone(), encryption.clone());
-                        topics.spawn(async move {
-                            if let Err(error) = crate::app::dream::live::tick(&pool, &store, key.as_deref()).await {
-                                tracing::warn!(%error, "Could not advance live topic classification");
-                            }
-                        });
-                    }
-                    if let Some(Err(error))=analysis.try_join_next(){
-                        tracing::warn!(%error,"Document analysis worker stopped");
-                    }
-                    if analysis.is_empty(){
-                        let (pool,store,cache)=(pool.clone(),store.clone(),cache.clone());
-                        analysis.spawn(async move{
-                            if let Err(error)=super::analysis_read::analyze::tick_cached(&pool,&store,&cache).await{
-                                tracing::warn!(%error,"Could not advance document analysis");
-                            }
-                        });
-                    }
-                    if let Err(error) = super::analysis_read::drain_cancellations(&pool).await {
-                        tracing::warn!(%error, "Could not settle cancelled document analyses");
-                    }
-                    if let Err(error) = conversation::execution::recover_terminal(
-                        &pool, &store, encryption.as_deref(),
-                    ).await {
-                        tracing::warn!(%error, "Could not project completed conversation inferences");
-                    }
-                    match chat_work_queue::drain(&pool, &store, encryption.as_deref(), queued_work_items).await {
-                        Ok(cursor) => queued_work_items = cursor,
-                        Err(error) => tracing::warn!(%error, "Could not admit queued Chat WorkItems"),
-                    }
-                    next_projection = Instant::now() + Duration::from_secs(5);
-                }
+                clock.deadline(sqlx::query_scalar(
+                    "SELECT min(a.lease_expires_at) FROM llm_inference_attempts a JOIN llm_inferences i
+                        ON i.id=a.inference_id AND i.generation=a.number
+                     WHERE a.status='running' AND i.request->>'schema_version'=$1
+                       AND NOT (i.request ? 'run_file' AND i.request->'llm_id'='null'::jsonb
+                                AND i.authority->'manual_driver'='true'::jsonb)"
+                ).bind(super::store::REQUEST_VERSION).fetch_one(&pool).await);
                 let slots = (MAX_ACTIVE_INFERENCES+MAX_NESTED_INFERENCES).saturating_sub(active.len());
                 if slots > 0 {
                     match store.pending().await {
@@ -249,7 +267,7 @@ async fn run_worker(
                             });
                             scheduled.insert(work.id(), candidate);
                         },
-                        Err(error) => tracing::warn!(%error, "Could not read the inference queue"),
+                        Err(error) => { clock.retry(); tracing::warn!(%error, "Could not read the inference queue"); },
                     }
                 }
             }
@@ -1295,6 +1313,7 @@ async fn drive(
             scope.output_validator.take(),
         )
     };
+    let mut control_changes = super::store::Changes::new(claim.lease.inference_id);
     let mut clock = tokio::time::interval(WORKER_INTERVAL);
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failure = None;
@@ -1340,6 +1359,7 @@ async fn drive(
                 interrupted = true;
                 cancellation.cancel();
             }
+            _ = control_changes.changed(), if journal.is_some() && !cancellation.is_cancelled() => clock.reset_immediately(),
             _ = clock.tick(), if !cancellation.is_cancelled() => {
                 let checked_at = std::time::Instant::now();
                 awaiting_grant = false;

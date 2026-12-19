@@ -135,15 +135,23 @@ pub(super) async fn receipt(
 }
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(Duration::from_secs(1));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut timer = crate::app::signals::HUMAN.clock(Duration::from_secs(1));
     loop {
         tokio::select! {biased; _=shutdown.cancelled()=>return,_=timer.tick()=>{}}
         tokio::select! {biased; _=shutdown.cancelled()=>return,
           result=tokio::time::timeout(Duration::from_secs(60),batch(&pool,None))=>if !matches!(result,Ok(Ok(()))){
+            timer.retry();
             tracing::warn!("Process human request batch interrupted");
           }
         }
+        timer.deadline(sqlx::query_scalar(
+            "SELECT min(CASE WHEN pg_input_is_valid(context->>'human_request_retry_at','timestamp with time zone')
+                THEN (context->>'human_request_retry_at')::timestamptz ELSE now() END)
+             FROM public.process_node_runs n JOIN public.process_runs r ON r.id=n.run_id
+             WHERE n.status='waiting' AND n.context ? 'native_human' AND NOT n.context ? 'human_request_sent'
+               AND r.status='running' AND r.deleted_at IS NULL
+               AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'"
+        ).fetch_one(&pool).await);
     }
 }
 

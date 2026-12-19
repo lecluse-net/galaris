@@ -210,7 +210,8 @@ online_running() {
             [$inventory[] |
             select(.Service == "frontend" or .Service == "back" or .Service == "rust-backend" or
                    .Service == "backend" or .Service == "edge")] |
-            if any(.Service=="backend") then
+            if ($inventory | length) == 0 then "new"
+            elif any(.Service=="backend") then
                 if any(.Service=="back" or .Service=="rust-backend" or .Service=="edge") then
                     error("Mixed server installations")
                 elif any(.State!="exited") or
@@ -254,6 +255,9 @@ online_before_update() {
     application_state=${application_state##*$'\n'}
     previous_server=
     python_upgrade=false
+    if [[ "$application_state" == new && -z "${VERSION:-}${RELEASE_DIR:-}" && ! -e "$online" && ! -L "$online" ]]; then
+        return 0
+    fi
     if [[ "$application_state" =~ ^(stopped|python)\ ([a-f0-9]{64})$ ]]; then
         previous_server=${BASH_REMATCH[2]}
         if [[ "${BASH_REMATCH[1]}" == python ]]; then python_upgrade=true; fi
@@ -267,10 +271,6 @@ online_before_update() {
         online_fail 'Cannot determine the application state. No containers will be stopped.'
         return
     }
-    if [[ "$application_state" == stopped && ! -e "$pending" ]]; then return 0; fi
-    if [[ ! -s "$online_overlay" || -d "$update_dbadmin_pending" ]]; then
-        online_fail 'An offline installation step is required. Schedule make stop followed by make update.'
-        return
     # Only the managed Compose service may trigger a physical cluster upgrade.
     embedded_postgres_upgrade=false
     if [[ " $* " == *" -f compose.postgres.yaml "* ]]; then
@@ -281,6 +281,10 @@ online_before_update() {
             embedded_postgres_upgrade=true
         fi
     fi
+    if [[ "$application_state" == stopped && ! -e "$pending" ]]; then return 0; fi
+    if [[ ! -s "$online_overlay" || -d "$update_dbadmin_pending" ]]; then
+        online_fail 'An offline installation step is required. Schedule make stop followed by make update.'
+        return
     fi
     if [[ -e "$pending" ]]; then
         application_state=running

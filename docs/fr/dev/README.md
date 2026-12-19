@@ -57,7 +57,7 @@ une future charte graphique dédiée. Sa valeur par défaut est `prod`. Le seul 
 applicatif dérivé est `is_dev = (APP_ENV == "dev")` : `pp`, `test`, `demo` et toute
 autre valeur appliquent les mêmes protections et comportements que `prod`.
 
-Après `make install`, configurez `.env` et les montages, puis lancez `make start`.
+Après `make install`, configurez `.env` et les montages, puis lancez `make update`.
 Le serveur Rust de `back/` est l’unique backend de Galaris. Le frontend envoie
 toutes les requêtes d’API et les connexions WebSocket au service `back`.
 
@@ -80,7 +80,7 @@ la révision Git. En cas d’installation incomplète ou mixte, il s’arrête p
 ```bash
 make install
 # Configurer .env, notamment APP_ENV=dev, APP_HOST et TZ.
-make start
+make update
 make typecheck
 make tests
 ```
@@ -134,7 +134,7 @@ appel respectent le périmètre d’agents du rôle courant. L’édition d’un
 natif vérifie sa révision. L’API Rust expose `/api/work`. La reprise
 d’une tentative Python dans le planificateur Rust reste à qualifier.
 
-Sur un projet neuf, `make start` initialise des volumes ou dossiers vides et une
+Sur un projet neuf, `make update` initialise des volumes ou dossiers vides et une
 base vide. Pour migrer les sources Python de `0.3.1` ou de `main` (`9d41762d`),
 suivez la [procédure hors ligne](../admin/installation.md). Après sauvegarde et
 `make stop`, conservez les conteneurs et utilisez `make update` avec les nouvelles

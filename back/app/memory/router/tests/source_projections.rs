@@ -38,7 +38,19 @@ async fn postgres_memory_agent_goal_source_projections_preserve_revisions_and_sc
     sqlx::query("UPDATE public.agents SET job_description='<p>Synthetic password=do-not-copy</p>',personality='<p>Calm</p>' WHERE id=$1")
         .bind(agent).execute(&mut *tx).await?;
     projection::stage_agent_profiles(&mut tx, &[agent]).await?;
+    // A scan that finds a deferred projection must keep its deadline even
+    // when the configured interval between empty scans is much longer.
+    sqlx::query("UPDATE memory_automation_jobs SET available_at=clock_timestamp()+interval '1 second'
+                 WHERE kind='source_projection' AND payload->>'source_id'=$1")
+        .bind(agent.to_string()).execute(&mut *tx).await?;
     tx.commit().await?;
+    let poll = std::time::Duration::from_secs(10);
+    let mut clock = crate::app::signals::MEMORY_SOURCE.clock(poll);
+    clock.tick().await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        crate::app::memory::indexing::wait_for_jobs(&pool, &mut clock, &["source_projection"], poll),
+    ).await?;
     process(&pool, "agent", &agent.to_string()).await?;
     let profile: (Uuid, i32, String) = sqlx::query_as(
         "SELECT m.id,m.revision,m.content FROM public.agents a

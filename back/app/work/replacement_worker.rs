@@ -167,8 +167,7 @@ async fn reconcile(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
 }
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
-    let mut interval = tokio::time::interval(Duration::from_secs(3));
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut interval = crate::app::signals::WORK.clock(Duration::from_secs(3));
     let mut cursor = None;
     loop {
         tokio::select! {
@@ -185,10 +184,13 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
         .fetch_all(&pool)
         .await
         else {
+            interval.retry();
             tracing::warn!("Replacement scan awaits retry");
             continue;
         };
+        if !ids.is_empty() { interval.after(Duration::from_secs(15)); }
         cursor = if ids.len() == 20 {
+            interval.retry();
             ids.last().copied()
         } else {
             None

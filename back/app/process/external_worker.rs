@@ -82,8 +82,7 @@ pub(crate) async fn serve(state: AppState, app_host: String) {
 }
 
 async fn start_jobs(state: &AppState, app_host: &str) {
-    let mut ticks = tokio::time::interval(Duration::from_secs(1));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut ticks = crate::app::signals::START.clock(Duration::from_secs(1));
     loop {
         tokio::select! {
             biased;
@@ -93,8 +92,14 @@ async fn start_jobs(state: &AppState, app_host: &str) {
         let Some(_permit) = crate::core::health::rollout::enter() else { continue };
         // Drain already claimed starts so a late webhook receipt is not lost.
         if let Err(error) = tick(state, app_host).await {
+            ticks.retry();
             tracing::warn!(status=%error.status(), "External Process discovery failed");
         }
+        ticks.deadline(sqlx::query_scalar(&format!(
+            "SELECT min(greatest(j.available_at,j.locked_at + interval '30 seconds'))
+             FROM public.process_start_jobs j JOIN public.process_runs r ON r.id=j.run_id
+             WHERE {SCOPE} AND j.status='pending'"
+        )).fetch_one(&state.pool).await);
     }
 }
 

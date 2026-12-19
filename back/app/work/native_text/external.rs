@@ -201,6 +201,7 @@ pub(super) async fn launch(
     .bind(metadata)
     .execute(&mut **tx)
     .await?;
+    crate::core::websocket::notify(tx, "work.wake", None, Value::Null).await?;
     Ok(attempt)
 }
 

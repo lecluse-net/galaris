@@ -27,18 +27,19 @@ type Cursor = (DateTime<Utc>, Uuid);
 const PAGE: i64 = 16;
 
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(Duration::from_secs(1));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut timer = crate::app::signals::PROCESS_RESULT.clock(Duration::from_secs(1));
     let mut cursor = None;
     loop {
         tokio::select! {biased; _=shutdown.cancelled()=>return, _=timer.tick()=>{}}
         tokio::select! {biased;
             _=shutdown.cancelled()=>return,
             result=scan(&pool,cursor,None)=>match result{
-                Ok(next)=>cursor=next,
-                Err(error)=>tracing::warn!(sqlstate=?error.as_database_error().and_then(|e|e.code()),"Could not scan Chat Process notifications"),
+                Ok(next)=>{cursor=next; if cursor.is_some(){timer.retry();}},
+                Err(error)=>{timer.retry();tracing::warn!(sqlstate=?error.as_database_error().and_then(|e|e.code()),"Could not scan Chat Process notifications")},
             }
         }
+        timer.deadline(sqlx::query_scalar("SELECT min(notification_lease_expires_at)
+            FROM public.conversation_process_links WHERE notification_state='SENDING'").fetch_one(&pool).await);
     }
 }
 

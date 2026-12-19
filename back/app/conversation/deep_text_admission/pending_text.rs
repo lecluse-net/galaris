@@ -196,6 +196,7 @@ pub(super) async fn stage(
     ).bind(id).bind(session_id).bind(message_id).bind(json!({"rust_text_queue": pending})).bind(redirects_submission_id)
      .execute(&mut **db).await?;
     set_enabled(db, target.room_id, true).await?;
+    crate::core::websocket::notify(db, "conversation.wake", None, Value::Null).await?;
     Ok(id)
 }
 
@@ -217,13 +218,13 @@ const SESSION_UNOCCUPIED: &str = "NOT EXISTS (
       AND live.request#>>'{origin,kind}'='deep' AND live.request#>>'{origin,session_id}'=s.id::text
 )";
 
-/// Poll for durable heads as part of normal inference recovery, including
+/// Look for durable heads as part of normal inference recovery, including
 /// after a restart or cancellation of a parked approval.
 pub(in crate::app::conversation) async fn promote_ready(
     pool: &PgPool,
     store: &InferenceStore,
     encryption: Option<&Encryption>,
-) -> Result<(), InferenceError> {
+) -> Result<bool, InferenceError> {
     let rooms = sqlx::query_as::<_, PendingRoom>(&format!(
         "SELECT s.room_id,s.id AS session_id FROM public.deep_sessions s
          JOIN LATERAL (
@@ -237,13 +238,14 @@ pub(in crate::app::conversation) async fn promote_ready(
            AND {SESSION_UNOCCUPIED}
          ORDER BY head.journal_position LIMIT $1",
     )).bind(QUEUE_BATCH_SIZE).fetch_all(pool).await.map_err(storage)?;
+    let found = !rooms.is_empty();
     let mut failure = None;
     for room in rooms {
         if let Err(error) = promote_room(pool, store, room, encryption).await {
             failure.get_or_insert(error);
         }
     }
-    failure.map_or(Ok(()), Err)
+    failure.map_or(Ok(found), Err)
 }
 
 #[derive(FromRow)]

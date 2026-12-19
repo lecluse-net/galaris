@@ -180,9 +180,21 @@ async fn postgres_document_editor_publishes_canonical_rich_text_and_preserves_hi
         .bind(id).fetch_one(&pool).await.unwrap();
     assert_eq!(staged["revision"], 2);
     assert_eq!(staged["author_user_id"], member);
-    sqlx::query("UPDATE public.document_automation_jobs SET available_at=clock_timestamp() WHERE idempotency_key='document_revision:' || $1::uuid")
+    // Recover a future revision after restart without another edit.
+    sqlx::query("UPDATE public.document_automation_jobs SET available_at=clock_timestamp()+interval '1 second'
+        WHERE idempotency_key='document_revision:' || $1::uuid")
         .bind(id).execute(&pool).await.unwrap();
-    crate::app::document::data_lifecycle::drain_for_test(&pool).await;
+    let stop = CancellationToken::new();
+    let worker = crate::app::document::data_lifecycle::serve(pool.clone(), stop.clone());
+    let sealed = async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.document_revisions WHERE document_id=$1 AND revision=2)"
+        ).bind(id).fetch_one(&pool).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        stop.cancel();
+    };
+    tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(worker, sealed); }).await.unwrap();
     let sealed: (String, Value) = sqlx::query_as("SELECT content,metadata FROM public.document_revisions WHERE document_id=$1 AND revision=2")
         .bind(id).fetch_one(&pool).await.unwrap();
     assert_eq!(sealed.0, canonical);

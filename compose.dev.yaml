@@ -4,7 +4,7 @@
 #
 # IMPORTANT: this file extends compose.yaml and must not be used alone.
 #
-# Start with `APP_ENV=dev make start` so DbAdmin runs before new containers serve.
+# Initialize with `APP_ENV=dev make update`. Subsequent starts reuse the installed containers.
 #
 # The Makefile provides these commands:
 #   make start   - Start in development mode when APP_ENV=dev

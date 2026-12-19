@@ -1,17 +1,8 @@
-#!/usr/bin/env bash
-# First source installation using only the standalone application image.
-set -euo pipefail
-cd "$(dirname "$0")/.."
-source bin/update-journal.sh
-source bin/init-rust-runtime.sh
+# Sourced by the source updater under its maintenance lock and update journal.
 source bin/init-rust-guards.sh
-source bin/online-update.sh
-update_journal_start
-base=(docker compose "$@")
 runtime=("${base[@]}" -f compose.rust-only.yaml)
 update_stage initial-preflight
 update_journal_command new-source-installation new_project
-update_journal_command online-requirements online_require
 update_stage pull
 update_journal_command compose-pull "${runtime[@]}" pull --ignore-buildable
 update_stage build

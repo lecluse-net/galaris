@@ -5,34 +5,31 @@ use crate::app::process;
 use sqlx::{Acquire, PgPool};
 use tokio_util::sync::CancellationToken;
 
-pub(in crate::app::lab) async fn serve(pool: &PgPool, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(std::time::Duration::from_secs(1));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            biased;
-            _=shutdown.cancelled()=>return,
-            _=timer.tick()=>{}
-        }
-        tokio::select! {
-            biased;
-            _=shutdown.cancelled()=>return,
-            result=tick(pool)=>if result.is_err(){tracing::warn!("Lab campaign scan awaits retry");}
-        }
-    }
+pub(in crate::app::lab) async fn serve(
+    pool: &PgPool,
+    shutdown: CancellationToken,
+    schedule: crate::app::lab::scheduler::Schedule,
+) {
+    schedule.run(shutdown, async || {
+        tick(pool).await.unwrap_or_else(|_| {
+            tracing::warn!("Lab campaign scan awaits retry");
+            true
+        })
+    }).await;
 }
 
-async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
+async fn tick(pool: &PgPool) -> Result<bool, sqlx::Error> {
     let ids=sqlx::query_scalar::<_,Uuid>("SELECT id FROM lab_process_campaigns
         WHERE owner_user_id IS NOT NULL AND deleted_at IS NULL AND status IN ('running','cancelling')
         AND (lease_until IS NULL OR lease_until<now())
         ORDER BY coalesce(updated_at,created_at),id LIMIT 50").fetch_all(pool).await?;
+    let active = !ids.is_empty();
     for id in ids {
         if step(pool, id).await.is_err() {
             tracing::warn!("Lab campaign case awaits retry");
         }
     }
-    Ok(())
+    Ok(active)
 }
 
 #[derive(sqlx::FromRow)]

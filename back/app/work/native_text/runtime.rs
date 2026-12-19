@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgPool, Postgres, Transaction};
 use tokio::{
     task::JoinSet,
-    time::{Instant, MissedTickBehavior},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -151,16 +151,17 @@ pub(crate) async fn serve(
     let store = InferenceStore::new(pool.clone());
     let mut active = JoinSet::new();
     let mut scheduled = HashMap::new();
-    let mut clock = tokio::time::interval(TICK);
+    let mut clock = crate::app::signals::WORK.clock(TICK);
     let mut next_sweep = Instant::now();
+    let mut watched = Vec::<crate::app::llm::store::Changes>::new();
     let mut approval_cursor = None;
     let mut collaboration_cursor = None;
-    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
             joined = active.join_next_with_id(), if !active.is_empty() => {
+                clock.retry();
                 match joined {
                     Some(Ok((id, ()))) => { scheduled.remove(&id); }
                     Some(Err(error)) => {
@@ -170,19 +171,22 @@ pub(crate) async fn serve(
                     None => {}
                 }
             }
+            _ = async {
+                let mut updates = watched.iter_mut().map(|change| change.changed())
+                    .collect::<futures_util::stream::FuturesUnordered<_>>();
+                updates.next().await
+            }, if !watched.is_empty() => {
+                watched.clear();
+                clock.after(Duration::ZERO);
+            }
             _ = clock.tick() => {
-                let ready = sqlx::query_scalar::<_, bool>(
-                    "SELECT to_regclass('public.work') IS NOT NULL
-                         AND to_regclass('public.llm_inferences') IS NOT NULL",
-                ).fetch_one(&pool).await.unwrap_or(false);
-                if !ready {
-                    continue;
-                }
                 if Instant::now() >= next_sweep {
                     if let Err(error) = clarification::expire(&pool,&store,encryption.as_deref()).await {
+                        clock.retry();
                         tracing::warn!(%error, "Could not expire pending Work clarifications");
                     }
                     if let Err(error) = finish_closed_attempts(&pool, &store).await {
+                        clock.retry();
                         tracing::warn!(%error, "Could not stop queued Claude turns of closed WorkItems");
                     }
                     // Bound reconciliation separately from the active lease renewals.
@@ -193,15 +197,25 @@ pub(crate) async fn serve(
                         Err(_) => tracing::warn!("Work collaboration recovery deferred"),
                     }
                     next_sweep = Instant::now() + CLOSED_ATTEMPT_SWEEP;
+                } else {
+                    clock.after(next_sweep.saturating_duration_since(Instant::now()));
                 }
                 let candidates = match owned_work_items(&pool).await {
                     Ok(candidates) => candidates,
                     Err(error) => {
+                        clock.retry();
                         tracing::warn!(%error, "Could not read the native Work queue");
                         continue;
                     }
                 };
-                for (work_id, is_external) in candidates {
+                // Subscribe before checking results. A late commit remains
+                // visible even if the worker is busy with another attempt.
+                watched = candidates.iter().filter_map(|row| row.2)
+                    .map(crate::app::llm::store::Changes::new).collect();
+                if !candidates.is_empty() {
+                    clock.after(Duration::from_secs(10));
+                }
+                for (work_id, is_external, _) in candidates {
                     if shutdown.is_cancelled() {
                         break;
                     }
@@ -246,26 +260,50 @@ pub(crate) async fn serve(
                     tracing::warn!(?error,"Could not reconcile managed runtime authorizations");
                 }
                 if let Err(error) = reconcile_native_plans(&pool, &store, encryption.as_deref()).await {
+                    clock.retry();
                     tracing::warn!(?error, "Could not reconcile native Work plans");
                 }
                 if let Err(error) = deferred::reconcile(&pool, &store, encryption.as_deref()).await {
+                    clock.retry();
                     tracing::warn!(%error, "Could not reconcile deferred Work dispatch decisions");
                 }
                 if let Err(error) = super::retry::wake_approvals(&pool, &mut approval_cursor).await {
+                    clock.retry();
                     tracing::warn!(?error, "Could not reconcile pending Work approvals");
                 }
                 if let Err(error) = super::retry::reconcile(&pool, &store, encryption.as_deref()).await {
+                    clock.retry();
                     tracing::warn!(?error, "Could not reconcile deferred Work retries");
                 }
+                if approval_cursor.is_some() { clock.retry(); }
+                if collaboration_cursor.is_some() { clock.after(CLOSED_ATTEMPT_SWEEP); }
+                clock.deadline(sqlx::query_scalar(
+                    "SELECT min(due) FROM (
+                        SELECT least(next_attempt_at, lease_expires_at - interval '15 seconds') AS due
+                        FROM public.work WHERE lease_owner=$1 AND deleted_at IS NULL
+                            AND (NOT paused OR (status='DISPATCH' AND data ? 'authorization_requests'))
+                        UNION ALL
+                        SELECT (data->>'clarification_deadline')::timestamptz FROM public.work
+                        WHERE lease_owner=$1 AND status='PLAN' AND paused AND deleted_at IS NULL
+                            AND data ? 'native_clarification'
+                            AND pg_input_is_valid(data->>'clarification_deadline','timestamp with time zone')
+                        UNION ALL
+                        SELECT expires_at FROM public.service_action_authorizations
+                        WHERE status='pending' AND expires_at>now() AND context_key LIKE 'work:%'
+                    ) pending"
+                ).bind(NATIVE_OWNER).fetch_one(&pool).await);
             }
         }
     }
     while active.join_next().await.is_some() {}
 }
 
-async fn owned_work_items(pool: &PgPool) -> Result<Vec<(Uuid, bool)>, sqlx::Error> {
+async fn owned_work_items(pool: &PgPool) -> Result<Vec<(Uuid, bool, Option<Uuid>)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT t.id, a.data ? 'native_external' FROM public.work t
+        "SELECT t.id, a.data ? 'native_external',
+            CASE WHEN pg_input_is_valid(a.data#>>'{native_text,inference_id}','uuid')
+                 THEN (a.data#>>'{native_text,inference_id}')::uuid END
+         FROM public.work t
          JOIN public.work_attempts a ON a.work_id=t.id AND a.lease_token=t.lease_token
          WHERE t.lease_owner=$1 AND a.worker_id=$1 AND a.status='CLAIMED'
            AND a.finished_at IS NULL
