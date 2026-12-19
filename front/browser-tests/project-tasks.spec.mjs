@@ -1,5 +1,164 @@
 import { test, expect, mount, jsonRoute } from './fixtures.mjs'
 
+for (const legacy of [false, true]) {
+  test(`parent changes can be cancelled or saved alone and with the title (${legacy ? 'legacy' : 'current'} API)`, async ({ page }) => {
+    const parent = { id: 2, title: 'Release checklist', can_write: true, parent_id: null }
+    const task = { id: 8, title: 'Check packaging', status: 'NEW', status_label: 'New', priority: 'NORMAL',
+      start_date: null, due_date: null, parent_id: 1, ancestors: [{ id: 1, title: 'Planning' }], lock_version: 3, progress: 0,
+      comments: [], attachments: [], relations: [], topics: [], can_write: true, resource_uri: 'galaris://task/8' }
+    await jsonRoute(page, '**/api/project/catalog', { projects: [], principals: [], trackers: [], categories: [], statuses: [] })
+    await page.route('**/api/project/get', route => route.fulfill({ json: legacy ? task : { ...task, subtasks: [] } }))
+    await jsonRoute(page, '**/api/project/list', { items: [parent], total: 1 })
+    const edits = []
+    function applyParent(id) {
+      task.parent_id = id
+      task.ancestors = id ? [parent] : []
+    }
+    const moves = []
+    await page.route('**/api/project/preview', route => route.fulfill({ json: {
+      old_parent_id: task.parent_id, preview_token: 'preview-' + task.lock_version,
+    } }))
+    await page.route('**/api/project/move', route => {
+      const command = route.request().postDataJSON()
+      moves.push(command)
+      if (command.expected_lock_version !== task.lock_version || command.preview_token !== 'preview-' + task.lock_version) {
+        return route.fulfill({ status: 409, json: {} })
+      }
+      applyParent(command.parent_id)
+      task.lock_version++
+      return route.fulfill({ json: { id: task.id } })
+    })
+    await page.route('**/api/project/edit', route => {
+      const command = route.request().postDataJSON()
+      edits.push(command)
+      task.title = command.title ?? task.title
+      if (!legacy) applyParent(command.parent_id)
+      task.lock_version++
+      return route.fulfill({ json: { id: task.id } })
+    })
+    await mount(page, 'app/project/components/TaskDialog.vue', {
+      props: { taskId: task.id }, privileges: ['PROJECT_ACCESS', 'PROJECT_EDIT'],
+    })
+    const title = page.getByRole('textbox', { name: 'Task title' })
+    const save = page.getByRole('button', { name: 'Save', exact: true })
+    const clear = page.getByRole('button', { name: 'Remove parent task' })
+    const search = page.getByRole('combobox', { name: 'Parent task' })
+    await expect(search).toHaveValue('#1 Planning')
+    await clear.click()
+    await expect(save).toBeEnabled()
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(search).toHaveValue('#1 Planning')
+    await expect(save).toBeDisabled()
+    expect(edits).toHaveLength(0)
+    await search.fill('Release')
+    await page.getByRole('option', { name: '#2 Release checklist' }).click()
+    await expect(search).toHaveValue('#2 Release checklist')
+    expect(moves).toHaveLength(0)
+    await expect(save).toBeEnabled()
+    expect(edits).toHaveLength(0)
+    await save.click()
+    await expect.poll(() => edits.length).toBe(1)
+    await expect.poll(() => task.parent_id).toBe(2)
+    await expect(search).toBeEnabled()
+    await expect(search).toHaveValue('#2 Release checklist')
+    await title.fill('Check shipping labels')
+    await clear.click()
+    await expect(search).toHaveValue('')
+    expect(edits).toHaveLength(1)
+    await save.click()
+    await expect.poll(() => edits.length).toBe(2)
+    await expect.poll(() => task.parent_id).toBeNull()
+    await expect(search).toBeEnabled()
+    await expect(search).toHaveValue('')
+    await expect(title).toHaveValue('Check shipping labels')
+    expect(edits).toMatchObject([
+      { id: 8, parent_id: 2, expected_lock_version: 3 },
+      { id: 8, parent_id: null, title: 'Check shipping labels', expected_lock_version: legacy ? 5 : 4 },
+    ])
+    expect(moves).toHaveLength(legacy ? 2 : 0)
+  })
+}
+
+test('a failed topic assignment after creation identifies the saved task and can be retried on reopening', async ({ page }) => {
+  const topic = { id: 'release', revision: 1, title: 'Release notes', description: '', keywords: [] }
+  const catalog = { projects: [{ id: 1, label: 'Shipping', icon: 'folder' }], principals: [], trackers: [], categories: [], statuses: [] }
+  const privileges = ['PROJECT_ACCESS', 'PROJECT_EDIT', 'TOPIC_EDIT', 'AGENT_MANAGE_ALL']
+  const task = { id: 42, project_id: 1, title: 'Pack boxes', status: 'NEW', priority: 'NORMAL',
+    parent_id: null, start_date: null, due_date: null, ancestors: [], lock_version: 1, progress: 0,
+    comments: [], attachments: [], relations: [], subtasks: [], topics: [], can_write: true }
+  let created = 0
+  let attempts = 0
+  await jsonRoute(page, '**/api/project/catalog', catalog)
+  await jsonRoute(page, '**/api/topics?*', { items: [topic], total: 1 })
+  await jsonRoute(page, '**/api/topics/release', topic)
+  await page.route('**/api/project/create', route => {
+    created++
+    return route.fulfill({ json: { id: task.id } })
+  })
+  await page.route('**/api/project/get', route => route.fulfill({ json: task }))
+  await page.route('**/api/project/topic', route => {
+    expect(route.request().postDataJSON()).toMatchObject({ id: task.id, topic_id: topic.id, expected_lock_version: 1 })
+    if (++attempts === 1) return route.fulfill({ status: 409, json: {} })
+    task.topics = [topic]
+    task.lock_version++
+    return route.fulfill({ json: { id: task.id } })
+  })
+  async function pick() {
+    await page.getByRole('button', { name: 'No topic', exact: true }).click()
+    await page.getByRole('combobox', { name: 'Topic', exact: true }).fill('Release')
+    await page.getByRole('option', { name: topic.title }).click()
+    await expect(page.getByRole('button', { name: topic.title, exact: true })).toBeVisible()
+  }
+  await mount(page, 'app/project/components/TaskDialog.vue', { props: { draft: { catalog, projectId: 1 } }, privileges })
+  await page.getByRole('textbox', { name: 'Task title' }).fill(task.title)
+  await pick()
+  expect(attempts).toBe(0)
+  await page.getByRole('button', { name: 'Create task', exact: true }).click()
+  await expect(page.getByText(/Task #42 was created/)).toBeVisible()
+  await mount(page, 'app/project/components/TaskDialog.vue', { props: { taskId: task.id }, privileges })
+  await pick()
+  expect(attempts).toBe(2)
+  expect(created).toBe(1)
+})
+
+test('linking and unlinking a topic preserves the task draft', async ({ page }) => {
+  const topic = { id: 'release', revision: 3, title: 'Release notes', description: 'Public changes', keywords: [] }
+  const task = { id: 8, title: 'Check packaging', status: 'NEW', status_label: 'New', priority: 'NORMAL',
+    parent_id: null, ancestors: [], lock_version: 1, progress: 0, comments: [], attachments: [],
+    relations: [], topics: [], can_write: true, resource_uri: 'galaris://task/8' }
+  await jsonRoute(page, '**/api/project/catalog', { projects: [], principals: [], trackers: [], categories: [], statuses: [] })
+  await page.route('**/api/project/get', route => route.fulfill({ json: task }))
+  await jsonRoute(page, '**/api/topics?*', { items: [topic], total: 1 })
+  await page.route('**/api/project/topic', route => {
+    const command = route.request().postDataJSON()
+    if (command.topic_id !== topic.id || command.id !== task.id) return route.fulfill({ status: 422, json: {} })
+    task.topics = [{ id: topic.id, title: topic.title }]
+    task.lock_version++
+    return route.fulfill({ json: { id: task.id } })
+  })
+  await page.route('**/api/project/untopic', route => {
+    const command = route.request().postDataJSON()
+    if (command.topic_id !== topic.id || command.id !== task.id) return route.fulfill({ status: 422, json: {} })
+    task.topics = []
+    task.lock_version++
+    return route.fulfill({ json: { id: task.id } })
+  })
+  await jsonRoute(page, '**/api/topics/release', topic)
+  await mount(page, 'app/project/components/TaskDialog.vue', {
+    props: { taskId: task.id }, privileges: ['PROJECT_ACCESS', 'PROJECT_EDIT', 'TOPIC_EDIT', 'AGENT_MANAGE_ALL'],
+  })
+  const title = page.getByRole('textbox', { name: 'Task title' })
+  await title.fill('Unfinished packaging draft')
+  await page.getByRole('button', { name: 'No topic', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: 'Link topic', exact: true })
+  await picker.getByRole('combobox', { name: 'Topic', exact: true }).fill('Release')
+  await page.getByRole('option', { name: 'Release notes' }).click()
+  await page.getByRole('button', { name: 'Release notes', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Topic', exact: true }).getByRole('button', { name: /clear/i }).click()
+  await expect(page.getByRole('button', { name: 'No topic', exact: true })).toBeVisible()
+  await expect(title).toHaveValue('Unfinished packaging draft')
+})
+
 test('switch tasks directly by title or number without carrying a note into another task', async ({ page }) => {
   const tasks = ['First example', 'Second example'].map((title, index) => ({
     id: index + 1, title, status: 'NEW', status_label: 'New', priority: 'NORMAL', progress: 0,
@@ -162,4 +321,50 @@ test('project access and task selection follow the browser session', async ({ pa
   await enter()
   await expect(page.getByText('No accessible projects.')).toBeVisible()
   expect(lists).toEqual([1, 1, 2, 1])
+})
+
+test('a task opens the selected child work and stays open when details close', async ({ page }) => {
+  const parent = { id: 'root', label: 'Prepare release', status: 'SUCCESS', paused: false, revision: 1, data: {} }
+  const child = { ...parent, id: 'child', parent_id: parent.id, label: 'Review packaging' }
+  const task = { id: 8, title: 'Release checklist', status: 'NEW', status_label: 'New', priority: 'NORMAL',
+    ancestors: [], comments: [], attachments: [], relations: [], subtasks: [], topics: [], report: { works: [child, parent] } }
+  await jsonRoute(page, '**/api/project/catalog', { projects: [], principals: [], trackers: [], categories: [], statuses: [] })
+  await jsonRoute(page, '**/api/project/get', task)
+  await jsonRoute(page, '**/api/work/child', { ...child, llm_calls: [] })
+  await jsonRoute(page, '**/api/work/child/children?summary=true', [])
+  await jsonRoute(page, '**/api/work/child/budget', { work_id: child.id, limits: {}, usage: {}, exceeded: false })
+  await mount(page, 'app/project/components/TaskDialog.vue', {
+    props: { taskId: task.id }, privileges: ['PROJECT_ACCESS', 'WORK_ACCESS'],
+  })
+  await page.getByRole('tab', { name: 'Execution' }).click()
+  const row = page.getByRole('button', { name: /Review packaging/ })
+  await row.press('Enter')
+  await expect(page.getByRole('dialog')).toHaveCount(2)
+  await expect(page.getByRole('dialog').last()).toContainText(child.label)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await expect(row).toBeVisible()
+})
+
+test('task history compares consecutive versions across comments and reports combined changes', async ({ page }) => {
+  const snapshot = { title: 'Release checklist', priority: 'NORMAL', progress: 0, status: 'NEW' }
+  const event = { actor_user_id: 1, occurred_at: '2026-03-01T10:00:00Z', changes: {} }
+  const task = { id: 8, ...snapshot, status_label: 'New', ancestors: [], comments: [], attachments: [],
+    relations: [], subtasks: [], topics: [], events: [
+      { ...event, id: 'edit', event_type: 'edit', version: 2, snapshot: { ...snapshot, priority: 'HIGH' },
+        changes: { parent_change: 'detached', description_changed: true } },
+      { ...event, id: 'note', event_type: 'comment', version: null, snapshot: null },
+      { ...event, id: 'create', event_type: 'create', version: 1, snapshot },
+    ] }
+  await jsonRoute(page, '**/api/project/catalog', { projects: [], principals: [], trackers: [], categories: [], statuses: [] })
+  await jsonRoute(page, '**/api/project/get', task)
+  await mount(page, 'app/project/components/TaskDialog.vue', {
+    props: { taskId: task.id }, privileges: ['PROJECT_ACCESS'],
+  })
+  await page.getByRole('tab', { name: 'History' }).click()
+  const edit = page.getByRole('row').filter({ hasText: 'Priority changed' })
+  await expect(edit).toContainText('Parent task removed')
+  await expect(edit).toContainText('Description changed')
+  await expect(edit).not.toContainText('Title changed')
+  await expect(edit).not.toContainText(snapshot.title)
 })

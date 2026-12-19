@@ -68,16 +68,8 @@
           <span>{{ $t('work.list.label') }}</span>
           <span>{{ $t('work.list.status') }}</span>
         </div>
-        <ActiveWorkNode
-          v-for="work in rootWorkItems"
-          :key="work.id"
-          :work="work"
-          :agents="agentsById"
-          :topic-titles="topicTitles"
-          :children-map="childrenByParent"
-          :depth="0"
-          @select="$emit('select', $event)"
-        />
+        <WorkRows :works="store.recentWorkItems" :agents="agentsById"
+          :topic-titles="topicTitles" @select="$emit('select', $event)" />
       </div>
     </q-card-section>
 
@@ -131,8 +123,7 @@ import { onMounted, computed, watch } from 'vue'
 import { useWorkStore } from '../stores/workStore'
 import { AgentSelect, useAgentChoices } from '@/app/agent'
 import { ExecutionDateFilters } from '@/core/util'
-import ActiveWorkNode from './ActiveWorkNode.vue'
-import type { Work } from '../types'
+import WorkRows from './WorkRows.vue'
 import { useTopicRefs } from '@/app/topic/facade'
 import { TopicSelect } from '@/app/topic'
 
@@ -148,51 +139,6 @@ watch(
   ids => { void resolveTopicRefs(ids) },
   { immediate: true },
 )
-
-function displayedAt(work: Work): number {
-  const messageSeconds = Number(work.data?.time)
-  if (Number.isFinite(messageSeconds) && messageSeconds > 0) {
-    return messageSeconds * 1000
-  }
-  const timestamp = Date.parse(work.created_at ?? '')
-  return Number.isFinite(timestamp) ? timestamp : 0
-}
-
-function compareByDisplayedDate(left: Work, right: Work, direction: 1 | -1): number {
-  const dateOrder = (displayedAt(left) - displayedAt(right)) * direction
-  if (dateOrder !== 0) return dateOrder
-  return left.id.localeCompare(right.id) * direction
-}
-
-// Build the best-effort tree from the loaded page, grouping children by parent and
-// rendering as roots only work_items without a loaded parent. This keeps orphaned
-// children visible when their parent is outside the current page.
-const childrenByParent = computed(() => {
-  const map = new Map<string, Work[]>()
-  for (const t of store.recentWorkItems) {
-    if (t.parent_id) {
-      const arr = map.get(t.parent_id)
-      if (arr) arr.push(t)
-      else map.set(t.parent_id, [t])
-    }
-  }
-  // Child work items are read chronologically, from the oldest to the newest.
-  for (const children of map.values()) {
-    children.sort((left, right) => compareByDisplayedDate(left, right, 1))
-  }
-  return map
-})
-const rootWorkItems = computed(() => {
-  return buildRootWorkItems(store.recentWorkItems)
-})
-
-
-function buildRootWorkItems(work_items: Work[]): Work[] {
-  const ids = new Set(work_items.map(work => work.id))
-  return work_items
-    .filter(work => !work.parent_id || !ids.has(work.parent_id))
-    .sort((left, right) => compareByDisplayedDate(left, right, -1))
-}
 
 const pageSizeOptions = computed(() =>
   store.recentPageSizeOptions.map(size => ({

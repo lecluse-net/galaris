@@ -26,6 +26,14 @@ services:
             timeout: 3s
             retries: 30
 
+    backend:
+        group_add: ["19998"]
+        volumes:
+            - browser_test_credentials:/run/galaris-browser:ro
+        networks:
+            default: {}
+            browser_test: {}
+
     unit:
         group_add: ["19998"]
         volumes:

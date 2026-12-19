@@ -1,11 +1,4 @@
 <template>
-  <q-tabs v-model="tab" class="text-primary" dense no-caps align="justify" active-color="primary" indicator-color="primary">
-    <q-tab name="discussion" :label="t('project.detail.discussion')" />
-    <q-tab name="history" :label="t('project.detail.history')" />
-    <q-tab name="work" :label="t('project.detail.work')" />
-    <q-tab v-if="canChat" name="conversation" :label="t('chat.documentPanel.title')" />
-  </q-tabs>
-  <q-separator />
   <q-tab-panels v-show="tab !== 'conversation'" v-model="tab" class="col" keep-alive>
     <q-tab-panel name="discussion" class="task-notes q-pa-none">
       <div class="notes-layout">
@@ -46,45 +39,15 @@
           <tr>
             <th scope="col">{{ t('project.detail.date') }}</th>
             <th scope="col">{{ t('project.detail.author') }}</th>
-            <th scope="col" colspan="2">{{ t('project.detail.action') }}</th>
+            <th scope="col">{{ t('project.detail.action') }}</th>
           </tr>
         </thead>
         <tbody>
-          <template v-for="event in task.events" :key="event.id">
-            <tr class="cursor-pointer" @click="toggle(event.id)">
-              <td><time :datetime="event.occurred_at">{{ shortDate.format(new Date(event.occurred_at)) }}</time></td>
-              <td>{{ actor(event.actor_user_id, event.actor_agent_id) }}</td>
-              <td>{{ eventLabel(event.event_type) }}</td>
-              <td class="text-right">
-                <q-btn flat round dense color="primary" :icon="expanded.has(event.id) ? 'expand_less' : 'expand_more'"
-                  :aria-expanded="expanded.has(event.id)" :aria-label="eventLabel(event.event_type) + ' · ' + format(event.occurred_at)"
-                  @click.stop="toggle(event.id)" />
-              </td>
-            </tr>
-            <tr v-if="expanded.has(event.id)">
-              <td colspan="4" class="text-caption">
-                <div v-if="event.version">{{ t('project.detail.version', { version: event.version }) }}</div>
-                <div v-if="event.cause_event_id">{{ t('project.detail.cause', { id: event.cause_event_id }) }}</div>
-                <div v-if="event.changes.description_changed">{{ t('project.detail.descriptionChanged') }}</div>
-                <div v-if="event.changes.administrative">{{ t('project.detail.adminTransfer') }}</div>
-                <div v-if="event.changes.relation_type">{{ t('project.relation.' + event.changes.relation_type) }}</div>
-                <template v-if="event.snapshot">
-                  <div class="text-weight-medium">{{ event.snapshot.title }}</div>
-                  <div>{{ actor(event.snapshot.owner_user_id, event.snapshot.owner_agent_id) }}
-                    · {{ status(event.snapshot.status) }} · {{ event.snapshot.progress }}%
-                    · {{ priorityLabel(event.snapshot.priority) }}</div>
-                  <div>{{ tracker(event.snapshot.tracker_id) }}
-                    <span v-if="event.snapshot.category_id"> · {{ catalog.categories.find(item => item.id === event.snapshot?.category_id)?.label }}</span>
-                  </div>
-                  <div v-if="event.snapshot.start_date">{{ t('project.start', { date: dateLabel(event.snapshot.start_date) }) }}</div>
-                  <div v-if="event.snapshot.due_date">{{ t('project.due', { date: dateLabel(event.snapshot.due_date) }) }}</div>
-                  <div v-if="event.snapshot.completed_at">{{ t('task_status.done') }} · {{ format(event.snapshot.completed_at) }}</div>
-                  <div v-if="event.snapshot.closed_at">{{ t('task_status.closed') }} · {{ format(event.snapshot.closed_at) }}</div>
-                  <div v-if="event.snapshot.archived_at">{{ t('project.detail.archived') }} · {{ format(event.snapshot.archived_at) }}</div>
-                </template>
-              </td>
-            </tr>
-          </template>
+          <tr v-for="{ event, summary } in history" :key="event.id">
+            <td><time :datetime="event.occurred_at">{{ shortDate.format(new Date(event.occurred_at)) }}</time></td>
+            <td>{{ actor(event.actor_user_id, event.actor_agent_id) }}</td>
+            <td>{{ summary }}</td>
+          </tr>
         </tbody>
       </q-markup-table>
     </q-tab-panel>
@@ -107,7 +70,7 @@ import type { TaskMutation } from '../detailTypes'
 import { useProjectLabels, useTaskActor } from '../presentation'
 
 const { task, catalog, busy, mutate } = defineProps<{
-  task: ProjectDetail; catalog: ProjectCatalog; canChat: boolean; busy: boolean; mutate: TaskMutation
+  task: ProjectDetail; catalog: ProjectCatalog; busy: boolean; mutate: TaskMutation
 }>()
 const tab = defineModel<string>({ required: true })
 const emit = defineEmits<{ reload: []; previewing: [value: boolean] }>()
@@ -122,18 +85,52 @@ watch([discussion, () => task.comments.at(-1)?.id, tab], ([log, , active]) => {
   if (log && active === 'discussion' && following) log.scrollTop = log.scrollHeight
 }, { flush: 'post' })
 const { t, te, locale } = useI18n()
-const { priorityLabel, dateLabel, catalogLabel, statusOptionLabel } = useProjectLabels()
+const { statusOptionLabel } = useProjectLabels()
 const shortDate = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'short', timeStyle: 'short' }))
-const expanded = ref(new Set<string>())
-function toggle(id: string) {
-  if (expanded.value.has(id)) expanded.value.delete(id)
-  else expanded.value.add(id)
-}
 const attachment = ref<InstanceType<typeof TaskAttachment>>()
 const inputTarget = ref<HTMLElement>()
 const content = ref('')
 
 const actor = useTaskActor(() => catalog.principals)
+
+type TaskEvent = ProjectDetail['events'][number]
+const editableFields = ['title', 'priority', 'tracker_id', 'category_id', 'start_date', 'due_date'] as const
+
+const history = computed(() => {
+  const snapshots = new Map(task.events.map(event => [event.version, event.snapshot]))
+  return task.events.map(event => ({
+    event,
+    summary: summarize(event, event.version ? snapshots.get(event.version - 1) : null),
+  }))
+})
+
+function summarize(event: TaskEvent, before?: TaskEvent['snapshot']) {
+  const { event_type: type, changes, snapshot } = event
+  const labels: string[] = []
+  if (type === 'edit' || type === 'move') {
+    if (changes.project_changed) labels.push(t('project.detail.changes.project'))
+    const parent = changes.parent_change
+    if (parent === 'attached' || parent === 'detached' || parent === 'reparented') {
+      labels.push(t('project.detail.changes.' + parent))
+    }
+    if (snapshot && before) {
+      for (const field of editableFields) {
+        if (snapshot[field] !== before[field]) labels.push(t('project.detail.changes.' + field))
+      }
+    }
+    if (changes.description_changed) labels.push(t('project.detail.descriptionChanged'))
+  } else if (type === 'transition' && before && snapshot) {
+    if (before.status !== snapshot.status) labels.push(status(snapshot.status))
+    if (before.progress !== snapshot.progress) {
+      labels.push(t('project.detail.changes.progress', { value: snapshot.progress }))
+    }
+  } else if (type === 'archive' && snapshot) {
+    return t(snapshot.archived_at ? 'project.detail.changes.archived' : 'project.detail.changes.restored')
+  } else if (type === 'transfer' && changes.administrative) {
+    return t('project.detail.changes.admin')
+  }
+  return labels.length ? labels.join(' · ') : eventLabel(type)
+}
 
 function eventLabel(type: string) {
   const key = 'project.detail.events.' + type.toLowerCase()
@@ -146,12 +143,6 @@ function status(code: string) {
   const item = catalog.statuses.find(item => item.code === code)
   return item ? statusOptionLabel(item) : code
 }
-
-function tracker(id: number) {
-  const item = catalog.trackers.find(item => item.id === id)
-  return item ? catalogLabel(item) : '#' + id
-}
-
 
 function handleFileDrag(event: DragEvent) {
   const data = event.dataTransfer

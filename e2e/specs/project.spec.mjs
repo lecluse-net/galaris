@@ -1,5 +1,8 @@
+import { replyMessages } from '../agent/messages.mjs'
 import { seedAccount } from '../account.mjs'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { test, expect } from '@playwright/test'
 import { createDocument } from '../documents.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
@@ -14,8 +17,8 @@ function headers(session) {
   return { Authorization: `Bearer ${session.access_token}`, 'X-Editorial-Profile-Version': '1' }
 }
 
-async function signIn(page, request, mode = 'normal') {
-  const fixture = await checked(await request.post(`/api/__test/seed?mode=${mode}`))
+async function signIn(page, request) {
+  const fixture = await seedAccount()
   await page.addLocatorHandler(notificationPrompt(page), prompt =>
     prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   await page.goto('/user/login')
@@ -54,6 +57,38 @@ async function submit(page, action, button) {
   return checked(await result)
 }
 
+test('task topic and parent changes persist across reopening on desktop and mobile', async ({ page, request }) => {
+  const { authorization, fixture } = await signIn(page, request)
+  const api = project(request, authorization)
+  const { id: project_id } = await api.createProject('Expédition')
+  const parent = await api.create({ project_id, title: 'Préparer les colis' })
+  const title = 'Vérifier les étiquettes'
+  const task = await api.create({ project_id, parent_id: parent.id, title })
+  const topic = await checked(await request.post('/api/topics', { headers: authorization, data: {
+    title: `Livraison ${fixture.agent_id}`, keywords: [],
+  } }))
+  async function reopen() {
+    await page.goto(`/project/${task.id}`)
+    await expect(page.getByLabel('Titre de la tâche', { exact: true })).toHaveValue(title)
+  }
+  await reopen()
+  await page.getByRole('button', { name: 'Sans sujet', exact: true }).click()
+  await page.getByRole('combobox', { name: 'Sujet', exact: true }).fill(topic.title)
+  await submit(page, 'topic', page.getByRole('option', { name: topic.title, exact: true }))
+  await expect(page.getByRole('button', { name: topic.title, exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Retirer la tâche parente' }).click()
+  await submit(page, 'edit', page.getByRole('button', { name: 'Enregistrer', exact: true }))
+  expect(await api.get(task.id)).toMatchObject({ parent_id: null, topics: [{ id: topic.id }] })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await reopen()
+  await expect(page.getByRole('combobox', { name: 'Tâche parente' })).toHaveValue('')
+  await page.getByRole('button', { name: topic.title, exact: true }).click()
+  await submit(page, 'untopic', page.getByRole('dialog', { name: 'Sujet', exact: true }).getByRole('button', { name: /effacer|clear/i }))
+  await reopen()
+  await expect(page.getByRole('button', { name: 'Sans sujet', exact: true })).toBeVisible()
+  expect((await api.get(task.id)).topics).toEqual([])
+})
+
 test('the same numbered task opens from home and stays in its branch across keyboard Kanban and mobile Gantt', async ({ page, request }) => {
   test.setTimeout(120_000)
   const errors = collectPageErrors(page)
@@ -66,13 +101,13 @@ test('the same numbered task opens from home and stays in its branch across keyb
   const newTask = page.getByRole('button', { name: 'Nouvelle tâche', exact: true })
   const dialog = page.getByRole('dialog')
   const titleField = dialog.getByLabel('Titre de la tâche', { exact: true })
-  await page.getByRole('link', { name: 'Gérer les projets' }).click()
+
   const name = 'Ateliers'
   await page.getByRole('button', { name: 'Nouveau projet' }).click()
   await dialog.getByLabel('Nom du projet').fill(name)
   const saved = await submit(page, 'save_project', dialog.getByRole('button', { name: 'Enregistrer' }))
   await page.getByRole('button', { name: 'Ouvrir les tâches de Ateliers' }).click()
-  await expect(page).toHaveURL('/project')
+  await expect(page).toHaveURL(`/project?project_id=${saved.id}`)
   await page.reload()
   await page.getByRole('button', { name: 'Ouvrir le projet courant' }).click()
   await expect(dialog.getByLabel('Nom du projet')).toHaveValue(name)
@@ -111,12 +146,12 @@ test('the same numbered task opens from home and stays in its branch across keyb
   const root = await checked(await created)
   await expect(dialog.getByRole('button', { name: 'Enregistrer', exact: true })).toBeVisible()
   await expect(dialog.getByLabel('Titre de la tâche', { exact: true })).toHaveValue(title)
-  await expect(page).toHaveURL('/project')
+  await expect(page).toHaveURL(`/project?project_id=${saved.id}`)
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   expect(await api.get(root.id)).toMatchObject({
     title, project_id: saved.id, category_id: entry.id, owner_user_id: user.id, status: 'NEW', priority: 'NORMAL', progress: 0,
-    resource_uri: `galaris://project_task/${root.id}`,
+    resource_uri: `galaris://task/${root.id}`,
   })
   await errors.settle()
   await page.goto('/')
@@ -135,10 +170,12 @@ test('the same numbered task opens from home and stays in its branch across keyb
   await page.getByRole('option', { name: 'Nouveau', exact: true }).click()
   await checked(await reset)
   await expect(slider).toHaveAttribute('aria-valuenow', '0')
-  await dialog.getByRole('button', { name: 'Ajouter une sous-tâche', exact: true }).click()
+  await dialog.getByRole('region', { name: 'Sous-tâches' }).getByRole('button', { name: 'Nouvelle tâche' }).click()
   const childTitle = 'Inviter les participants'
-  await page.getByLabel('Titre de la sous-tâche', { exact: true }).fill(childTitle)
-  const child = await submit(page, 'create', page.getByRole('button', { name: 'Ajouter une sous-tâche', exact: true }))
+  const childForm = page.getByRole('dialog', { name: 'Nouvelle tâche', exact: true })
+  await childForm.getByLabel('Titre de la tâche', { exact: true }).fill(childTitle)
+  const child = await submit(page, 'create', childForm.getByRole('button', { name: 'Créer la tâche', exact: true }))
+  await expect(childForm).toHaveCount(0)
   const draftTitle = title + ' public'
   await dialog.getByLabel('Titre de la tâche', { exact: true }).fill(draftTitle)
   await dialog.getByRole('link', { name: new RegExp(childTitle) }).click()
@@ -150,6 +187,8 @@ test('the same numbered task opens from home and stays in its branch across keyb
   await dialog.getByLabel('Début', { exact: true }).press('Enter')
   await checked(await edited)
   expect((await api.get(root.id)).title).toBe(draftTitle)
+  await dialog.getByRole('tab', { name: 'Historique' }).click()
+  await expect(dialog.getByRole('row').filter({ hasText: 'Titre modifié' })).toBeVisible()
   expect(await api.get(child.id)).toMatchObject({ title: childTitle, project_id: saved.id, parent_id: root.id })
   await errors.settle()
   await api.change(child.id, 'edit', { start_date: '2034-05-01', due_date: '2034-05-03' })
@@ -162,9 +201,8 @@ test('the same numbered task opens from home and stays in its branch across keyb
   )
 
   await page.goto('/project')
-  await page.getByRole('link', { name: 'Gérer les projets' }).click()
-  await page.getByRole('button', { name: 'Afficher ou masquer les tâches de Ateliers' }).click()
-  await expect(page.getByRole('link', { name: draftTitle, exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Projets', exact: true }).click()
+  await expect(page.getByRole('article', { name: 'Ateliers' })).toContainText('Tâches')
   await page.getByRole('button', { name: 'Nouveau projet' }).click()
   await dialog.getByLabel('Nom du projet').fill('Visites')
   await submit(page, 'save_project', dialog.getByRole('button', { name: 'Enregistrer' }))
@@ -252,12 +290,11 @@ test('revoking project access removes task metadata from Documents, exports and 
   await expect(page.getByRole('dialog')).toContainText(title)
   await expect(page).toHaveURL(`/topic/${topic.id}`)
   await expect(page.getByRole('dialog').getByLabel('Titre de la tâche', { exact: true })).toHaveCount(0)
-  const uri = `galaris://project_task/${child.id}`
+  const uri = `galaris://task/${child.id}`
   const room = fixture.rooms[0]
   const message = await checked(await request.post(`/api/chat/rooms/${room}/messages`, {
     headers: authorization, data: { client_message_id: randomUUID(), text: uri },
   }))
-  await checked(await request.post(`/api/__test/release/${room}`))
   const discussion = page.locator(`[data-message-id="${message.id}"] .project-resource-card`)
   await errors.settle()
   await page.goto(`/chat?room=${room}`)
@@ -311,29 +348,78 @@ test('revoking project access removes task metadata from Documents, exports and 
   expect(errors()).toEqual([])
 })
 
+// The disposable survey profile points to this container. Only the model is
+// simulated, so the actual worker and Chat must persist both effects.
+let provider
+test.afterEach(async () => {
+  if (!provider) return
+  const server = provider
+  provider = undefined
+  server.close()
+  server.closeAllConnections()
+  await once(server, 'close')
+})
+
 test('successful work remains attributed without closing its task or counting declared time as runtime', async ({ page, request }) => {
   const errors = collectPageErrors(page)
   test.setTimeout(120_000)
-  const { fixture, authorization } = await signIn(page, request, 'project-chat')
+  const { fixture, authorization } = await signIn(page, request)
   const api = project(request, authorization)
   const { id: project_id } = await api.createProject('Propositions')
   const { id } = await api.create({ project_id, title: 'Évaluer les propositions' })
   await api.change(id, 'time', { spent_on: '2026-03-01', duration_minutes: 45 })
+  let comment
+  provider = createServer(async (req, res) => {
+    const path = req.url.split('?')[0]
+    if (path === '/v1/messages/count_tokens') return res.end(JSON.stringify({ input_tokens: 7 }))
+    if (!['/v1/messages', '/v1/chat/completions'].includes(path) || req.method !== 'POST') return res.writeHead(404).end()
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const { model, messages, tools = [] } = JSON.parse(body)
+    if (path === '/v1/messages') return replyMessages(res, model, { content: 'Rapport terminé.' }, randomUUID())
+    const propose = comment && messages.at(-1).role === 'user' &&
+      tools.some(tool => tool.function.name === 'project_comment')
+    const delta = propose ? { tool_calls: [{ index: 0, id: 'review', type: 'function',
+      function: { name: 'project_comment', arguments: JSON.stringify(comment) } }] }
+      : { content: 'Les propositions ont été examinées.' }
+    const generation = randomUUID()
+    const frame = (part, finish_reason, usage) => 'data: ' + JSON.stringify({
+      id: generation, object: 'chat.completion.chunk', created: 1, model,
+      choices: [{ index: 0, delta: part, finish_reason }], usage,
+    }) + '\n\n'
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    res.write(frame({ role: 'assistant', ...delta }, null))
+    res.end(frame({}, propose ? 'tool_calls' : 'stop', {
+      prompt_tokens: 7, completion_tokens: 3, total_tokens: 10,
+    }) + 'data: [DONE]\n\n')
+  })
+  provider.listen(9108, '0.0.0.0')
+  await once(provider, 'listening')
   const work = await checked(await request.post('/api/work', { headers: authorization, data: {
     label: 'Synthèse des propositions', objective: '<p>Comparer les options proposées.</p>',
-    agent_id: fixture.agent_id, status: 'SUCCESS', project_task_uri: `galaris://project_task/${id}`,
+    agent_id: fixture.agent_id, forced_route: 'EXEC', forced_effort: 'standard', project_task_uri: `galaris://task/${id}`,
   } }))
+  await expect.poll(async () => (await api.get(id)).report.works.find(item => item.id === work.id)?.status,
+    { timeout: 45_000 }).toBe('SUCCESS')
   const task = await api.get(id)
   expect(task).toMatchObject({ status: 'NEW', progress: 0, minutes: 45 })
   expect(task.report.works).toContainEqual(expect.objectContaining({ id: work.id, status: 'SUCCESS' }))
   expect(task.report.missing_evidence).toBe(true)
-  expect(task.report.duration_seconds).toBeNull()
+  expect(task.report.duration_seconds).toBeGreaterThanOrEqual(0)
+  expect(task.report.duration_seconds).toBeLessThan(45 * 60)
   await errors.settle()
   await page.goto(`/project/${id}`)
   await expect(page.getByRole('tab', { name: 'Notes', exact: true })).toHaveAttribute('aria-selected', 'true')
   await page.getByRole('tab', { name: 'Exécution', exact: true }).click()
-  await expect(page.getByText('Synthèse des propositions', { exact: true })).toBeVisible()
-  await expect(page.getByText('Certaines données sont manquantes ou inaccessibles.', { exact: true })).toBeVisible()
+  const workRow = page.getByRole('button', { name: /Synthèse des propositions/ })
+  await expect(workRow).toContainText('Comparer les options proposées.')
+  await workRow.click()
+  const dialogs = page.getByRole('dialog')
+  await expect(dialogs).toHaveCount(2)
+  await expect(dialogs.last()).toContainText('Synthèse des propositions')
+  await page.keyboard.press('Escape')
+  await expect(dialogs).toHaveCount(1)
+  await expect(workRow).toBeVisible()
   await expect(page.getByRole('tabpanel').locator('[data-editor-surface]')).toHaveCount(0)
   await page.getByRole('tab', { name: 'Notes', exact: true }).click()
   const discussion = page.getByRole('tabpanel')
@@ -358,6 +444,7 @@ test('successful work remains attributed without closing its task or counting de
   await expect(composer).toBeVisible()
   await page.reload()
   await page.getByRole('tab', { name: 'Conversation', exact: true }).click()
+  comment = { id, expected_lock_version: (await api.get(id)).lock_version, content: '<p>Les propositions ont été examinées.</p>' }
   await composer.fill('Publie un commentaire sur la tâche ouverte.')
   const sent = page.waitForResponse(response => response.request().method() === 'POST'
     && /\/api\/chat\/rooms\/[^/]+\/messages$/.test(new URL(response.url()).pathname))
@@ -365,6 +452,7 @@ test('successful work remains attributed without closing its task or counting de
   await checked(await sent)
   await expect(composer).toHaveValue('')
   await expect(composer).toBeFocused()
+  await panel.getByRole('button', { name: /Autoriser une fois|Allow once/ }).click()
   await expect.poll(async () => (await api.get(id)).comments.some(comment =>
     comment.author_agent_id === fixture.agent_id && comment.content.includes('propositions ont été examinées')), { timeout: 45_000 }).toBe(true)
   await page.getByRole('tab', { name: 'Notes', exact: true }).click()

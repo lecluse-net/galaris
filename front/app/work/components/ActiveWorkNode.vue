@@ -1,5 +1,5 @@
 <template>
-  <div class="active-work-node">
+  <div class="active-work-node" :class="{ compact }">
     <div
       class="active-work-row"
       :style="rowStyle"
@@ -14,7 +14,7 @@
         <q-icon v-else :name="statusIcon" :color="statusColor" size="18px" />
       </div>
       <div class="active-work-time">{{ timestamp }}</div>
-      <div class="active-work-agent">
+      <div v-if="!compact" class="active-work-agent">
         <AgentAvatar v-if="work.agent_id != null" :agent-id="work.agent_id" :name="agentName"
           :has-avatar="agentOption?.has_avatar" :updated-at="agentOption?.updated_at"
           size="24px" color="grey-3" text-color="grey-7" class="active-work-agent-avatar">
@@ -26,7 +26,7 @@
         <span class="active-work-agent-name">{{ agentName }}</span>
       </div>
       <div class="active-work-main">
-        <div v-if="work.topic_id" class="active-work-topic-line">
+        <div v-if="!compact && work.topic_id" class="active-work-topic-line">
           <TopicBadge
             :topic-id="work.topic_id"
             :title="topicTitles?.[work.topic_id]"
@@ -49,7 +49,7 @@
           :icon="pauseBadge(work)!.icon"
           class="active-work-badge"
         />
-        <WorkRowMenu :work="work" @select="$emit('select', $event)" />
+        <WorkRowMenu :work="work" @changed="$emit('changed')" @select="$emit('select', $event)" />
       </div>
     </div>
 
@@ -58,11 +58,13 @@
       v-for="child in childNodes"
       :key="child.id"
       :work="child"
+      :compact="compact"
       :agents="agents"
       :topic-titles="topicTitles"
       :children-map="childrenMap"
       :depth="(depth || 0) + 1"
       @select="$emit('select', $event)"
+      @changed="$emit('changed')"
     />
   </div>
 </template>
@@ -93,8 +95,9 @@ const props = defineProps<{
   topicTitles?: Record<string, string>
   childrenMap?: Map<string, Work[]>
   depth?: number
+  compact?: boolean
 }>()
-defineEmits<{ select: [workId: string] }>()
+defineEmits<{ select: [workId: string]; changed: [] }>()
 
 // Direct children from the panel map, indented by depth.
 const childNodes = computed<Work[]>(() => props.childrenMap?.get(props.work.id) ?? [])
@@ -286,7 +289,23 @@ body.body--dark .active-work-label {
   justify-self: end;
 }
 
+.compact { container-type: inline-size; }
+
+@media (min-width: 1024px) {
+  .compact > .active-work-row {
+    grid-template-columns: 30px 168px minmax(0, 1fr) auto;
+  }
+
+  @container (max-width: 450px) {
+    .compact > .active-work-row { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 6px; }
+    .active-work-main { grid-column: 2; }
+    .active-work-status { grid-column: 3; grid-row: 1 / span 2; max-width: 120px; }
+    .active-work-time { white-space: normal; }
+  }
+}
+
 @media (max-width: 1023px) {
+  .compact > .active-work-row > .active-work-main { grid-row: 2; }
   .active-work-node {
     margin-bottom: 8px;
   }
@@ -347,6 +366,7 @@ body.body--dark .active-work-label {
 }
 
 @media (max-width: 599px) {
+  .compact > .active-work-row > .active-work-status { grid-row: 3; }
   .active-work-row {
     grid-template-columns: 24px minmax(0, 1fr);
   }

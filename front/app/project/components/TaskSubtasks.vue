@@ -1,54 +1,75 @@
 <template>
-  <section>
-    <div class="row items-center">
-      <h3 class="text-subtitle1 text-weight-bold q-ma-none col">{{ t('project.detail.subtasks') }} ({{ total }})</h3>
-      <q-btn v-if="task.can_write" dense color="primary" :icon="adding ? 'close' : 'add'"
-        :label="adding ? t('common.cancel') : t('project.detail.add')"
-        :aria-label="adding ? t('common.cancel') : t('project.detail.addChild')" :aria-expanded="adding" @click="adding = !adding" />
+  <section :aria-label="t('project.detail.subtasks')">
+    <div class="row no-wrap items-center q-gutter-x-sm">
+      <h3 class="text-subtitle1 text-weight-bold q-my-none">{{ t('project.detail.subtasks') }}</h3>
+      <template v-if="task.can_write">
+        <q-space />
+        <TaskSearch compact class="text-caption" :current="task.id" :busy="busy"
+          :accept="eligible" @select="emit('move', $event, task)" />
+        <q-btn flat round dense color="primary" icon="add" :disable="busy" :aria-label="t('project.newTask')" @click="emit('create')">
+          <q-tooltip>{{ t('project.newTask') }}</q-tooltip>
+        </q-btn>
+      </template>
     </div>
-    <q-form v-if="adding && task.can_write" class="q-my-sm" @submit="create">
-      <div class="row items-center q-col-gutter-sm">
-        <q-input v-model="title" autofocus class="col-12 col-md" outlined dense maxlength="400" :readonly="busy" :label="t('project.detail.child')" />
-        <ProjectSelect v-model="projectId" class="col-12 col-md"
-          :options="projects.filter(p => p.can_write)" />
-        <div><q-btn color="primary" type="submit" :disable="busy || !title.trim()" :label="t('project.detail.addChild')" /></div>
-      </div>
-      <div v-if="!task.has_children" class="text-caption">{{ t('project.impact') }}</div>
-    </q-form>
-    <div v-for="child in children" :key="child.id" class="row items-center q-py-xs">
-      <a class="col-12 col-md" :href="'/project/' + child.id" @click="openTask(child.id, $event)">#{{ child.id }} {{ child.title }}</a>
-      <span class="col-6 col-md-3">{{ child.owner_label }}</span>
-      <span class="col-4 col-md-2">{{ statusLabel(child) }}</span>
-      <span class="col-2 col-md-1 text-right">{{ child.progress }}%</span>
-    </div>
-    <q-btn v-if="total > children.length" color="primary" icon="account_tree" :label="t('project.branch', { id: task.id })"
+    <q-table v-if="task.subtasks?.length" flat dense wrap-cells row-key="id" :rows="task.subtasks" :columns="columns"
+      :pagination="{ rowsPerPage: 50 }" :rows-per-page-options="[10, 20, 50, 100, 500]" :hide-bottom="task.subtasks.length <= 10">
+      <template #body-cell-title="scope">
+        <q-td :props="scope">
+          <a :href="'/project/' + scope.row.id" @click="openTask(scope.row.id, $event)">{{ scope.row.title }}</a>
+        </q-td>
+      </template>
+      <template #body-cell-actions="scope">
+        <q-td :props="scope">
+          <q-btn v-if="scope.row.can_write" flat round dense icon="link_off" color="primary" :disable="busy"
+            :aria-label="t('project.detail.detachChild', { name: scope.row.title })"
+            @click="emit('move', { ...scope.row, parent_id: task.id }, null)">
+            <q-tooltip>{{ t('project.detail.detachChild', { name: scope.row.title }) }}</q-tooltip>
+          </q-btn>
+        </q-td>
+      </template>
+    </q-table>
+    <q-btn v-if="(task.subtasks?.length ?? 0) > 10" color="primary" icon="account_tree" :label="t('project.branch', { id: task.id })"
       :to="{ path: '/project', query: { parent_id: task.id } }" />
   </section>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed } from 'vue'
+import { type QTableColumn } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import type { ProjectDetail, ProjectTask, ProjectOption } from '../service'
-import type { TaskMutation } from '../detailTypes'
-import ProjectSelect from './ProjectSelect.vue'
+import type { ProjectDetail, ProjectTask } from '../service'
+import type { Subtask } from '../detailTypes'
+import TaskSearch from './TaskSearch.vue'
 import { useProjectLabels } from '../presentation'
 import { useTaskLink } from '../useTaskDialog'
 
-const { task, mutate } = defineProps<{
-  projects: ProjectOption[]; task: ProjectDetail; children: ProjectTask[]; total: number; busy: boolean; mutate: TaskMutation
+const { task, busy } = defineProps<{
+  task: ProjectDetail; busy: boolean
 }>()
 const { t } = useI18n()
 const { statusLabel } = useProjectLabels()
-const openTask = useTaskLink()
-const adding = ref(false), title = ref('')
-const projectId = ref(task.project_id)
-watch(() => [task.id, adding.value], () => { projectId.value = task.project_id })
-async function create() {
-  const submitted = title.value.trim()
-  if (submitted && await mutate('create', { title: submitted, parent_id: task.id, project_id: projectId.value })) {
-    title.value = ''
-    adding.value = false
+const idColumnStyle = 'width: 72px; min-width: 72px; max-width: 72px; white-space: nowrap'
+const columns = computed<QTableColumn<Subtask>[]>(() => {
+  const fields: QTableColumn<Subtask>[] = [
+    { name: 'id', field: 'id', label: '#', align: 'center', sortable: true, headerStyle: idColumnStyle, style: idColumnStyle },
+    { name: 'title', field: 'title', label: t('project.subject'), align: 'left', sortable: true },
+    { name: 'owner', field: 'owner_label', label: t('project.owner'), align: 'left', sortable: true },
+    { name: 'status', field: statusLabel, label: t('project.statusFilter'), align: 'left', sortable: true },
+    { name: 'progress', field: 'progress', label: t('project.detail.progressLabel'), align: 'right', sortable: true,
+      format: value => value + '%' },
+  ]
+  if (task.can_write && task.subtasks?.some(child => child.can_write)) {
+    fields.push({ name: 'actions', field: 'id', label: t('common.actions'), align: 'right' })
   }
+  return fields
+})
+const openTask = useTaskLink()
+const emit = defineEmits<{
+  create: []
+  move: [child: Subtask & { parent_id: number | null }, destination: ProjectTask | null]
+}>()
+
+function eligible(child: ProjectTask) {
+  return child.can_write && child.parent_id !== task.id && !task.ancestors.some(parent => parent.id === child.id)
 }
 </script>

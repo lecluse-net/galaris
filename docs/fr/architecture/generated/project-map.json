@@ -22010,7 +22010,7 @@
       },
       {
         "files": [
-          "front/app/project/components/TaskLinks.vue",
+          "front/app/project/components/TaskTopics.vue",
           "front/app/project/pages/index.vue"
         ],
         "source": "app/project",
@@ -22019,6 +22019,7 @@
       {
         "files": [
           "front/app/project/components/TaskDialog.vue",
+          "front/app/project/presentation.ts",
           "front/app/project/projectSession.ts",
           "front/app/project/service.ts",
           "front/app/project/useProjectReader.ts"
@@ -22031,7 +22032,7 @@
           "front/app/project/components/CategorySelect.vue",
           "front/app/project/components/TaskAttachment.vue",
           "front/app/project/components/TaskDialog.vue",
-          "front/app/project/components/TaskLinks.vue",
+          "front/app/project/components/TaskTopics.vue",
           "front/app/project/navigation.ts",
           "front/app/project/pages/index.vue",
           "front/app/project/pages/projects.vue",
@@ -22078,6 +22079,7 @@
           "front/app/project/components/TaskDialog.vue",
           "front/app/project/components/TaskLinks.vue",
           "front/app/project/components/TaskProperties.vue",
+          "front/app/project/components/TaskTopics.vue",
           "front/app/project/components/TaskTracking.vue",
           "front/app/project/components/TaskWork.vue",
           "front/app/project/components/TimeDialog.vue",

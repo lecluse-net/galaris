@@ -775,6 +775,12 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         .await
         .unwrap();
     assert_eq!(report["works"].as_array().unwrap().len(), 3);
+    for item in report["works"].as_array().unwrap() {
+        assert!(item["created_at"].is_string());
+        assert!(item["revision"].is_number());
+        assert!(item["outcome"].is_string());
+        assert!(item["data"].get("_agent_run_identity").is_none());
+    }
     assert!(report["duration_seconds"].as_f64().unwrap() >= 0.0);
     assert!((report["inference_cost"].as_f64().unwrap() - 0.039).abs() < 1e-9);
     let hidden = crate::app::work::project_report(&mut tx, Some(other), None, task, true, false)

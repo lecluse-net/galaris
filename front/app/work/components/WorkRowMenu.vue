@@ -10,7 +10,7 @@ import type { Work } from '../types'
 import { useWorkStore } from '../stores/workStore'
 import { canRetryWork, isManuallyPaused } from '../services/workStatusService'
 const { work } = defineProps<{ work: Work }>()
-const emit = defineEmits<{ select: [id: string] }>()
+const emit = defineEmits<{ select: [id: string]; changed: [] }>()
 const { t } = useI18n(), $q = useQuasar(), permissions = usePrivilegeStore(), store = useWorkStore()
 const busy = ref(false)
 const { action: copyAction } = useResourceCopy()
@@ -23,6 +23,7 @@ async function command(action: 'run' | 'pause' | 'resume' | 'retry' | 'terminate
     else if (action === 'resume') await store.resumeWork(work.id)
     else if (action === 'retry') await store.retryWork(work.id, work.revision)
     else await store.forceTerminateWork(work.id, work.revision)
+    emit('changed')
   } finally { busy.value = false }
 }
 function terminate(): void {

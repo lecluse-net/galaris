@@ -67,6 +67,8 @@ pub(super) async fn tasks(
             .bind(a.admin)
             .bind(id)
             .bind(a.topics)
+            .bind(p["include_subtasks"] == true)
+            .bind(a.edit)
             .fetch_one(&mut *db)
             .await?;
     target.extend(required::<serde_json::Map<String, Value>>(&extra)?);

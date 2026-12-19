@@ -133,13 +133,28 @@ impl Caller {
     }
 }
 
-async fn execute(state: &AppState, actor: Caller, action: &str, payload: Value, context: events::Context) -> Result<Value> {
-    let mut db = state.pool.begin().await?;
-    if is_read(action) {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *db)
-            .await?;
+async fn read_snapshot(pool: &sqlx::PgPool) -> Result<Tx<'static>> {
+    let mut db = pool.begin().await?;
+    let isolation = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ";
+    if let Err(error) = sqlx::query(isolation).execute(&mut *db).await {
+        if error.as_database_error().and_then(|e| e.code()).as_deref() != Some("25001") {
+            return Err(error.into());
+        }
+        // PostgreSQL reported an already-used transaction on checkout. Discard
+        // it and establish a fresh snapshot once, before running any action.
+        db.rollback().await?;
+        db = pool.begin().await?;
+        sqlx::query(isolation).execute(&mut *db).await?;
     }
+    Ok(db)
+}
+
+async fn execute(state: &AppState, actor: Caller, action: &str, payload: Value, context: events::Context) -> Result<Value> {
+    let mut db = if is_read(action) {
+        read_snapshot(&state.pool).await?
+    } else {
+        state.pool.begin().await?
+    };
     let mut batch = events::Batch::new(context);
     let response = run_with_files(&mut db, state.encryption.as_deref(), actor, action, payload, &mut [], &mut batch).await?;
     batch.commit(db).await?;

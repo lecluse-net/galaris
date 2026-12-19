@@ -122,6 +122,32 @@ impl Session {
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin synchronization"]
+async fn postgres_project_read_discards_an_unfinished_transaction() {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    // Reproduce a pooled connection already inside a transaction with a snapshot.
+    sqlx::raw_sql("BEGIN; SELECT set_config('project.previous_request', 'stale', true)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut snapshot = super::read_snapshot(&pool).await.unwrap();
+    let (fresh, isolation): (bool, String) = sqlx::query_as(
+        "SELECT current_setting('project.previous_request', true) IS DISTINCT FROM 'stale',
+                current_setting('transaction_isolation')",
+    )
+    .fetch_one(&mut *snapshot)
+    .await
+    .unwrap();
+    assert!(fresh);
+    assert_eq!(isolation, "repeatable read");
+    snapshot.rollback().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL after DbAdmin synchronization"]
 async fn postgres_project_tasks() {
     let pool = PgPoolOptions::new()
         .max_connections(8)
@@ -194,6 +220,7 @@ async fn postgres_project_tasks() {
             "PROJECT_ACCESS",
             "PROJECT_EDIT",
             "PROJECT_ADMIN",
+            "TOPIC_ACCESS",
             "PROJECT_CONFIG_EDIT",
         ],
     )
@@ -203,6 +230,64 @@ async fn postgres_project_tasks() {
         manager.post("get", &json!({"id":private})).await.0,
         StatusCode::NOT_FOUND
     );
+    let parent = manager.create("Release preparation", None).await;
+    let task = manager.create("Topic assignment", None).await;
+    for title in ["Packaging", "Delivery"] {
+        let topic = Uuid::new_v4();
+        sqlx::query("INSERT INTO topics(id,title,description) VALUES($1,$2,'A fixture')")
+            .bind(topic)
+            .bind(title)
+            .execute(&pool)
+            .await
+            .unwrap();
+        manager.apply(task, "topic", json!({"topic_id":topic})).await;
+        assert_eq!(
+            manager.get(task).await["topics"],
+            json!([{"id":topic,"title":title}])
+        );
+    }
+    let topic = manager.get(task).await["topics"][0]["id"].clone();
+    manager.apply(task, "untopic", json!({"topic_id":topic})).await;
+    assert_eq!(manager.get(task).await["topics"], json!([]));
+    let child = manager.create("Review notes", None).await;
+    let inaccessible = json!({"id":child,"parent_id":private});
+    assert_eq!(manager.post("preview", &inaccessible).await.0, StatusCode::FORBIDDEN);
+    let preview = manager.ok("preview", json!({"id":child,"parent_id":parent})).await;
+    manager.ok("move", json!({
+        "id":child, "parent_id":parent, "event_id":Uuid::new_v4(),
+        "preview_token":preview["preview_token"], "expected_lock_version":preview["lock_version"]
+    })).await;
+    assert_eq!(manager.get(child).await["parent_id"], parent);
+    let detail = manager.ok("get", json!({"id":parent,"include_subtasks":true})).await;
+    assert_eq!(detail["subtasks"][0]["id"], child);
+    assert_eq!(detail["subtasks"][0]["title"], "Review notes");
+    assert!(detail["subtasks"][0].get("description").is_none());
+    let (status, error) = manager.post("preview", &json!({"id":parent,"parent_id":child})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["detail"], "project.parent_cycle");
+    manager.reject(parent, "edit", json!({"title":"Invalid change","parent_id":child})).await;
+    assert_eq!(manager.get(parent).await["title"], "Release preparation");
+    manager.reject(child, "edit", json!({"parent_id":private})).await;
+    assert_eq!(manager.get(child).await["parent_id"], parent);
+    assert_eq!(detail["subtasks"][0]["can_write"], true);
+    let project = manager.get(child).await["project_id"].clone();
+    for destination in [Value::Null, json!(parent)] {
+        let preview = manager.ok("preview", json!({"id":child,"parent_id":destination})).await;
+        manager.apply(child, "move", json!({
+            "parent_id":destination, "preview_token":preview["preview_token"]
+        })).await;
+        let moved = manager.get(child).await;
+        assert_eq!(moved["parent_id"], destination);
+        assert_eq!(moved["project_id"], project);
+        let branch = manager.ok("get", json!({"id":parent,"include_subtasks":true})).await;
+        assert_eq!(branch["subtasks"].as_array().unwrap().is_empty(), destination.is_null());
+    }
+    manager.apply(child, "edit", json!({"parent_id":null})).await;
+    assert_eq!(manager.get(child).await["parent_id"], Value::Null);
+    manager.apply(child, "edit", json!({"parent_id":parent,"title":"Updated notes"})).await;
+    let updated = manager.get(child).await;
+    assert_eq!(updated["parent_id"], parent);
+    assert_eq!(updated["title"], "Updated notes");
     let state =
         json!({"catalog":"statuses","code":"REVIEW","label":"Synthetic review","position":25});
     assert_eq!(
@@ -449,6 +534,7 @@ async fn moving_and_revocation(owner: &Session, colleague: &Session) {
     let direct = colleague.get(branch).await;
     assert_eq!(direct["parent_id"], Value::Null);
     assert_eq!(direct["ancestors"], json!([]));
+    assert_eq!(direct["events"][0]["changes"]["parent_change"], "reparented");
     for event in direct["events"].as_array().unwrap() {
         assert_ne!(event["snapshot"]["parent_id"], target);
         assert_ne!(event["changes"]["parent_id"], target);
@@ -582,7 +668,10 @@ async fn relations(owner: &Session, colleague: &Session) {
         )
         .await;
     let preview = owner.ok("preview", json!({"id":start,"parent_id":end})).await;
-    owner.reject(start, "move", json!({"parent_id":end,"preview_token":preview["preview_token"]})).await;
+    let command = owner.command(start, json!({"parent_id":end,"preview_token":preview["preview_token"]})).await;
+    let (status, error) = owner.post("move", &command).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["detail"], "project.parent_dependency");
     assert_eq!(owner.get(start).await["parent_id"], Value::Null);
 }
 

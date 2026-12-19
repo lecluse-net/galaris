@@ -46,6 +46,14 @@ async fn task_with_files(db: &mut PgConnection, a: &Caller, id: i32, added: Opti
     .bind(a.user).bind(a.agent).bind(a.admin).bind(id).bind(added).fetch_optional(db).await?.ok_or_else(missing)
 }
 
+fn parent_change(previous: Option<i32>, next: Option<i32>) -> &'static str {
+    match (previous, next) {
+        (_, None) => "detached",
+        (None, Some(_)) => "attached",
+        (Some(_), Some(_)) => "reparented",
+    }
+}
+
 async fn destination(
     db: &mut PgConnection,
     a: &Caller,
@@ -58,11 +66,16 @@ async fn destination(
     }
     let new: Option<i32> = required(&p["parent_id"])?;
     if new == old {
-        return Err(conflict());
+        return Err(ApiError::new(StatusCode::CONFLICT, "project.same_parent"));
     }
     for parent in [old, new].into_iter().flatten() {
         if !can_edit(db, a.user, a.agent, parent).await? {
-            return Err(denied());
+            let reason = if Some(parent) == old {
+                "project.previous_parent_access"
+            } else {
+                "project.parent_access"
+            };
+            return Err(ApiError::new(StatusCode::FORBIDDEN, reason));
         }
     }
     let cycle: bool = sqlx::query_scalar(
@@ -75,7 +88,7 @@ async fn destination(
     .fetch_one(db)
     .await?;
     if cycle {
-        return Err(conflict());
+        return Err(ApiError::new(StatusCode::CONFLICT, "project.parent_cycle"));
     }
     Ok(new)
 }
@@ -103,7 +116,7 @@ pub(super) async fn preview(db: &mut PgConnection, a: &Caller, p: &Value) -> Res
     }
     let new = destination(db, a, id, t.parent_id, p).await?;
     let (changed, token) = inheritance(db, id, &t, new).await?;
-    Ok(json!({"old_parent_id":t.parent_id,"new_parent_id":new,
+    Ok(json!({"old_parent_id":t.parent_id,"new_parent_id":new,"lock_version":t.lock_version,
         "inheritance_changes":t.project_id.is_none() && changed,"preview_token":token}))
 }
 
@@ -166,6 +179,7 @@ async fn edit(db: &mut PgConnection, id: i32, p: &Value) -> Result<(Option<Strin
     }
     let updated=sqlx::query_scalar(
        "UPDATE project_tasks t SET title=coalesce(btrim($2->>'title'),title),description=coalesce($3,description),
+        parent_id=CASE WHEN $2?'parent_id' THEN ($2->>'parent_id')::integer ELSE parent_id END,
         priority=coalesce(($2->>'priority')::project_task_priority,priority),
         tracker_id=coalesce(($2->>'tracker_id')::integer,tracker_id),
         category_id=CASE WHEN $2?'category_id' THEN ($2->>'category_id')::integer ELSE category_id END,
@@ -342,6 +356,18 @@ pub(super) async fn mutate(
         before = t.readers.take();
         match action {
             "edit" => {
+                let changed_parent = p.get("parent_id").is_some_and(|parent| *parent != json!(t.parent_id));
+                if changed_parent {
+                    // Project-backed tasks keep their own project's access policy.
+                    // Inherited access and agent moves still require the move command.
+                    if a.user.is_none() || t.project_id.is_none() {
+                        return Err(invalid());
+                    }
+                    let parent = destination(db, a, id, t.parent_id, p).await?;
+                    changes["parent_change"] = json!(parent_change(t.parent_id, parent));
+                    parents.extend(t.parent_id);
+                    parents.extend(parent);
+                }
                 let mut changed_project = false;
                 if let Some(destination) = p.get("project_id") {
                     let project: i32 = required(destination)?;
@@ -358,15 +384,20 @@ pub(super) async fn mutate(
                         .await?;
                 }
                 let (description, fields) = edit(db, id, p).await?;
+                if changed_parent {
+                    relations::check_generations(db).await?;
+                    batch.fact(Fact::ProjectTaskParentChanged, event);
+                }
                 let changed_description = description.is_some_and(|s| s != t.description);
                 if changed_description {
                     changes["description_changed"] = json!(true);
                     batch.fact(Fact::ProjectTaskDescriptionChanged, event);
                 }
                 if changed_project {
+                    changes["project_changed"] = json!(true);
                     batch.fact(Fact::ProjectTaskProjectChanged, event);
                 }
-                if changed_description || changed_project || fields != t.fields {
+                if changed_description || changed_project || changed_parent || fields != t.fields {
                     batch.fact(Fact::ProjectTaskUpdated, event);
                 }
                 for (field, fact) in [
@@ -397,6 +428,7 @@ pub(super) async fn mutate(
             }
             "move" => {
                 let parent = destination(db, a, id, t.parent_id, p).await?;
+                changes["parent_change"] = json!(parent_change(t.parent_id, parent));
                 if a.user.is_some() || !p["preview_token"].is_null() {
                     let (_, token) = inheritance(db, id, &t, parent).await?;
                     if p["preview_token"].as_str() != Some(token.as_str()) {
@@ -502,6 +534,11 @@ pub(super) async fn mutate(
                     return Err(denied());
                 }
                 let sql = if action == "topic" {
+                    // Project writes are serialized. Replace the association in this transaction.
+                    sqlx::query("DELETE FROM project_task_topics WHERE task_id=$1")
+                        .bind(id)
+                        .execute(&mut **db)
+                        .await?;
                     "INSERT INTO project_task_topics(task_id,topic_id) VALUES($1,$2)"
                 } else {
                     "DELETE FROM project_task_topics WHERE task_id=$1 AND topic_id=$2"

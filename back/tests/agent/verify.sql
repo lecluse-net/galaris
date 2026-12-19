@@ -1,6 +1,23 @@
 -- Cross-check the browser journey against the original decisions and effects.
 -- Compare the tool receipt and all three browser message IDs, then check
 -- the file digests inside the server without reading the prompts.
+-- Embedded executor calls are linked through the Work attempt and agent run.
+-- Resolve that pair to the exact attempt sealed in the terminal Work result.
+CREATE TEMP VIEW verified_calls AS
+SELECT c.*, coalesce(c.inference_attempt_id, embedded.id) AS verified_attempt
+FROM llm_calls c
+LEFT JOIN LATERAL (
+    SELECT a.id FROM work w
+    JOIN llm_inferences i ON i.id::text=w.execution_result#>>'{native_result,inference}'
+    JOIN llm_inference_attempts a ON a.inference_id=i.id
+        AND a.id::text=w.execution_result#>>'{native_result,attempt}'
+    WHERE c.inference_attempt_id IS NULL AND c.purpose='agent.exec' AND w.id=c.work_id
+      AND i.authority->>'manual_driver'='true' AND i.authority->>'source_kind'='work'
+      AND i.authority->>'source_id'=w.id::text
+      AND c.work_attempt_id::text=i.authority#>>'{origin_claim,claim,attempt_id}'
+      AND c.agent_run_id::text=i.request->>'run_id'
+) embedded ON true;
+
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 DO $$
 BEGIN
@@ -14,8 +31,8 @@ BEGIN
     END IF;
     IF (SELECT count(*) FROM work) <> 1 OR NOT EXISTS (
         SELECT FROM work w
-        JOIN llm_calls c ON c.work_id=w.id AND c.purpose='agent.exec'
-        JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
+        JOIN verified_calls c ON c.work_id=w.id AND c.purpose='agent.exec'
+        JOIN llm_inference_attempts a ON a.id=c.verified_attempt
         JOIN llm_calls decision ON decision.work_id=w.id AND decision.purpose='agent.dispatch'
         JOIN llm_inference_attempts route ON route.id=decision.inference_attempt_id
         WHERE w.status='SUCCESS' AND w.forced_route IS NULL AND w.plan IS NULL
@@ -32,8 +49,8 @@ BEGIN
     IF (SELECT count(*) FROM llm_inferences) <> 4
        OR (SELECT count(*) FROM llm_execution_receipts) <> 4
        OR NOT EXISTS (
-           SELECT FROM llm_calls c
-           JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
+           SELECT FROM verified_calls c
+           JOIN llm_inference_attempts a ON a.id=c.verified_attempt
            JOIN llm_execution_receipts x ON x.inference_id=a.inference_id
            WHERE x.receipt @> jsonb_build_object('type','admission','level','agent_run',
                'request_id',a.inference_id,'execution_id',a.inference_id)
@@ -45,8 +62,8 @@ BEGIN
     IF (SELECT array_agg(purpose::text ORDER BY started_at,id) FROM llm_calls)
         IS DISTINCT FROM ARRAY['conversation.text','conversation.text',
                                'conversation.work_objective','agent.dispatch','agent.exec']
-       OR (SELECT count(*) FROM llm_calls c
-           JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
+       OR (SELECT count(*) FROM verified_calls c
+           JOIN llm_inference_attempts a ON a.id=c.verified_attempt
            JOIN llm_inferences i ON i.id=a.inference_id
            WHERE c.status='completed' AND i.status='completed' AND a.status='completed'
              AND a.final_sequence IS NOT NULL AND i.request->>'run_file' ~ '^[0-9a-f]{64}$'
@@ -70,8 +87,8 @@ JOIN messenger_interactions interaction ON interaction.id=auth.interaction_id
     AND interaction.status='RESOLVED' AND interaction.room_id=r.room_id::text
 JOIN messenger_messages prompt ON prompt.id::text=interaction.prompt_message_id
     AND prompt.messenger_room_id=r.room_id AND prompt.metadata->>'native_decision'=interaction.id::text
-JOIN llm_calls c ON c.conversation_round_id=r.id AND c.purpose='conversation.text'
-JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
+JOIN verified_calls c ON c.conversation_round_id=r.id AND c.purpose='conversation.text'
+JOIN llm_inference_attempts a ON a.id=c.verified_attempt
 JOIN conversation_round_messages reply ON reply.round_id=r.id AND reply.role='output'
 JOIN messenger_messages m ON m.id=reply.message_id AND m.messenger_room_id=r.room_id
 JOIN conversation_rounds wr ON wr.room_id=r.room_id AND wr.status='SUCCEEDED' AND wr.delivery_state='DELIVERED'
@@ -93,7 +110,7 @@ WHERE auth.capability_name='project_create' AND auth.mode='ask' AND auth.status=
 
 SELECT DISTINCT (i.request->>'run_file')||'  /data/runs/'||i.id||'/input.json'||chr(10)||
        (a.result->>'run_file')||'  /data/runs/'||i.id||'/'||a.id||'.'||(a.result->>'run_file')||'.result.json'
-FROM llm_calls c
-JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
+FROM verified_calls c
+JOIN llm_inference_attempts a ON a.id=c.verified_attempt
 JOIN llm_inferences i ON i.id=a.inference_id;
 COMMIT;

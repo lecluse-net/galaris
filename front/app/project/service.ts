@@ -141,8 +141,25 @@ export const projectService = {
   list(filters: ProjectFilters, signal?: AbortSignal) {
     return request<{ items: ProjectTask[]; total: number }>('list', filters, signal)
   },
+  previewMove(id: number, parent_id: number | null) {
+    return request<{ preview_token: string; inheritance_changes: boolean; old_parent_id: number | null; lock_version?: number }>('preview', { id, parent_id })
+  },
   get(id: number, signal?: AbortSignal) {
     return request<ProjectDetail>('get', { id }, signal)
+  },
+  async dialogTask(id: number, signal: AbortSignal): Promise<ProjectDetail> {
+    const task = await request<ProjectDetail>('get', { id, include_subtasks: true }, signal)
+    if (task.subtasks || !task.has_children) return task
+    // Older servers only expose children through the paginated task list.
+    const filters = { parent_id: id, page_size: 50 }
+    const { items, total } = await projectService.list(filters, signal)
+    const children = new Map(items.map(child => [child.id, child]))
+    for (let page = 2; (page - 1) * filters.page_size < total; page++) {
+      const next = await projectService.list({ ...filters, page }, signal)
+      if (!next.items.length) break
+      for (const child of next.items) children.set(child.id, child)
+    }
+    return { ...task, subtasks: [...children.values()] }
   },
   catalog(signal?: AbortSignal) {
     return request<ProjectCatalog>('catalog', {}, signal)

@@ -1,12 +1,16 @@
 <template>
   <q-form :id="formId" class="q-gutter-y-sm" @submit="save">
+    <q-banner v-if="unsaved.length" role="alert" class="text-negative">
+      {{ t('project.detail.fieldsNotSaved', { fields: unsaved.join(', ') }) }}
+    </q-banner>
     <div class="task-fields">
-      <TaskContextFields :parent-task="parentTask" @keydown.enter.capture="submitField">
-        <q-select v-model="draft.tracker_id" outlined dense emit-value map-options option-value="id"
+      <TaskContextFields editable v-model="draft.parent_id" :parent-task="parentTask" :current="task?.id"
+        :busy="busy || saving">
+        <q-select v-model="draft.tracker_id" @keydown.enter.capture="submitField" outlined dense emit-value map-options option-value="id"
           :readonly="saving" :options="catalog.trackers" :option-label="catalogLabel" :option-disable="archived" :label="t('project.trackerFilter')" />
-        <ProjectSelect v-model="draft.project_id" :options="catalog.projects.filter(p => p.can_write)" :readonly="saving" />
+        <ProjectSelect @keydown.enter.capture="submitField" v-model="draft.project_id" :options="catalog.projects.filter(p => p.can_write)" :readonly="saving" />
       </TaskContextFields>
-      <q-input v-model="draft.title" :autofocus="!task || $q.screen.gt.sm" outlined dense required maxlength="400" :readonly="saving"
+      <q-input ref="titleInput" v-model="draft.title" :autofocus="!task || $q.screen.gt.sm" outlined dense required maxlength="400" :readonly="saving"
         input-class="text-h6 text-weight-bold" :label="t('project.title')" />
       <div class="classification">
         <CategorySelect v-model="draft.category_id" :categories="catalog.categories" :readonly="saving" @keydown.enter.capture="submitField" />
@@ -33,6 +37,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import type { QInput } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/core/user'
 import { OwnerSelect, ownerKey, SharingPanel, type OwnerOption } from '@/app/share'
@@ -81,11 +86,11 @@ function assign(key: string) {
 
 function properties() {
   if (!task) return {
-    project_id: projectId, title: '', priority: 'NORMAL' as const, tracker_id: catalog.trackers.find(item => item.is_default)?.id,
+    project_id: projectId, parent_id: parentTask?.id ?? null, title: '', priority: 'NORMAL' as const, tracker_id: catalog.trackers.find(item => item.is_default)?.id,
     category_id: null, description: '', start_date: null, due_date: null,
   }
   const { title, priority, tracker_id, category_id, description, start_date, due_date } = task
-  return { project_id: task.project_id, title, priority, tracker_id, category_id, description: description ?? '', start_date, due_date }
+  return { project_id: task.project_id, parent_id: task.parent_id ?? null, title, priority, tracker_id, category_id, description: description ?? '', start_date, due_date }
 }
 
 const baseline = ref(properties())
@@ -96,6 +101,14 @@ const changes = computed(() => {
   return Object.fromEntries(Object.entries(fields).filter(([key, value]) => baseline.value[key as keyof typeof fields] !== value))
 })
 const dirty = computed(() => Object.keys(changes.value).length > 0)
+const fieldLabels = {
+  project_id: 'project.project', parent_id: 'project.parentTask', title: 'project.title',
+  priority: 'project.priorityFilter', tracker_id: 'project.trackerFilter', category_id: 'project.category',
+  start_date: 'project.detail.start', due_date: 'project.detail.due', description: 'project.detail.description',
+} as const
+type Field = keyof typeof fieldLabels
+const ignored = ref<Field[]>([])
+const unsaved = computed(() => ignored.value.filter(key => key in changes.value).map(key => t(fieldLabels[key])))
 const conflict = computed(() => {
   const current = properties()
   return Object.keys(changes.value).some(key => current[key as keyof typeof current] !== baseline.value[key as keyof typeof current])
@@ -112,8 +125,20 @@ function submitField(event: KeyboardEvent) {
 }
 
 function reset() {
+  ignored.value = []
   baseline.value = properties()
   draft.value = properties()
+}
+
+function acceptSavedFields(submitted: Record<string, unknown>) {
+  const saved = properties()
+  // A server can accept the request but ignore a field it does not support.
+  const pending = (Object.keys(submitted) as Field[]).filter(key =>
+    saved[key] === baseline.value[key] && submitted[key] !== saved[key])
+  const retained = Object.fromEntries(pending.map(key => [key, draft.value[key]]))
+  baseline.value = saved
+  draft.value = { ...saved, ...retained }
+  ignored.value = pending
 }
 
 // Refresh untouched fields when another action updates the task. Never replace local edits.
@@ -134,15 +159,30 @@ async function save() {
   try {
     if (!task) {
       await mutate('create', {
-        ...changes.value, ...tracking.value?.creationFields(), project_id: draft.value.project_id,
+        ...changes.value, ...tracking.value?.creationFields(), project_id: draft.value.project_id, parent_id: draft.value.parent_id,
         ...(chosen.value ? ownerFields(chosen.value) : {}),
       })
-    } else if (await mutate('edit', changes.value)) reset()
+    } else {
+      const submitted = changes.value
+      ignored.value = []
+      if (await mutate('edit', submitted)) acceptSavedFields(submitted)
+    }
   } finally {
     saving.value = false
   }
 }
-defineExpose({ canSave, dirty, reset })
+const titleInput = ref<QInput>()
+function ensureTitleFocus() {
+  // WebKit can lose the initial autofocus during the opening transition.
+  // Preserve focus if the user has already moved to another control.
+  const input = titleInput.value?.nativeEl
+  const active = document.activeElement
+  if (input && (active === document.body || (active?.contains(input) && active !== input))) {
+    input.focus({ preventScroll: true })
+  }
+}
+
+defineExpose({ canSave, dirty, reset, ensureTitleFocus })
 </script>
 
 <style scoped>

@@ -34,3 +34,4 @@ export {
   shouldAnimateWorkStatus,
 } from './services/workStatusService'
 export type { AIMessage, AIResult, ExecutionResult, Work, WorkFull, WorkStatus } from './types'
+export const WorkRows = /* @__PURE__ */ defineAsyncView(() => import('./components/WorkRows.vue'))

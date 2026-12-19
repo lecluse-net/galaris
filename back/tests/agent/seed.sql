@@ -32,8 +32,12 @@ RETURNING id AS provider \gset
 INSERT INTO llms(llm_provider_id, code, llm_name, label)
 VALUES (:provider, 'synthetic-dispatch', 'synthetic-dispatch', 'Synthetic low')
 RETURNING id AS low_model \gset
+-- The standard tier also serves the embedded executor over Messages.
+INSERT INTO llm_providers(name,catalog_code,base_url,api_key)
+VALUES ('Synthetic execution','anthropic-api','http://agent-ui:9108/v1','synthetic-execution')
+RETURNING id AS executor_provider \gset
 INSERT INTO llms(llm_provider_id, code, llm_name, label)
-VALUES (:provider, 'synthetic-chat', 'synthetic-chat', 'Synthetic standard')
+VALUES (:executor_provider, 'synthetic-chat', 'claude-sonnet-4-6', 'Synthetic standard')
 RETURNING id AS standard_model \gset
 INSERT INTO llm_profiles(code, label, created_at, updated_at, text_low_llm_id, text_standard_llm_id)
 VALUES ('synthetic-survey', 'Synthetic survey', now(), now(), :low_model, :standard_model)

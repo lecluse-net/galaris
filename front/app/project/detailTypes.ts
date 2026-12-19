@@ -1,3 +1,4 @@
+import type { ProjectWork } from '@/projectWork'
 import type { SharingState } from '@/app/share'
 import type { ProjectTask, TaskStatus } from './service'
 
@@ -23,7 +24,10 @@ interface Entry {
   created_at: string
 }
 
+export type Subtask = Pick<ProjectTask, 'id' | 'title' | 'status' | 'status_label' | 'owner_label' | 'progress' | 'can_write' | 'lock_version'>
+
 export interface DetailFields {
+  subtasks?: Subtask[]
   description: string
   can_comment: boolean
   can_transfer: boolean
@@ -48,7 +52,7 @@ export interface DetailFields {
   }[]
   topics: { id: string; title: string }[]
   report: {
-    works: { id: string; label: string; status: string }[]
+    works: ProjectWork[]
     duration_seconds: number | null
     inference_cost: number | null
     estimated: boolean

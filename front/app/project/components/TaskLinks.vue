@@ -1,77 +1,75 @@
 <template>
-  <section>
-    <div class="row items-center">
-      <h3 class="text-subtitle1 text-weight-bold q-ma-none col">{{ t('project.detail.related') }} ({{ task.relations.length + task.topics.length }})</h3>
-      <q-btn v-if="task.can_write" dense color="primary" :icon="adding ? 'close' : 'add'"
-        :label="adding ? t('common.cancel') : t('project.detail.add')" :aria-expanded="adding" @click="adding = !adding" />
-    </div>
-    <div class="q-gutter-y-sm">
-      <q-list separator>
-        <q-item dense class="q-px-none" v-for="link in task.relations" :key="link.relation_type + link.target_id">
-          <q-item-section>
-            <q-item-label caption>{{ t('project.relation.' + link.relation_type) }}</q-item-label>
-            <a :href="'/project/' + link.target_id" @click="openTask(link.target_id, $event)">#{{ link.target_id }} {{ link.title }}</a>
-          </q-item-section>
-          <q-item-section v-if="task.can_write" side>
-            <q-btn flat round icon="link_off" color="negative" :disable="busy" :aria-label="t('project.detail.unlink', { name: link.title })"
-              @click="remove('unlink', link.title, { target_id: link.target_id, relation_type: link.relation_type })" />
-          </q-item-section>
-        </q-item>
-        <q-item dense class="q-px-none" v-for="topic in task.topics" :key="topic.id">
-          <q-item-section>
-            <q-item-label caption>{{ t('project.topic') }}</q-item-label>
-            <router-link :to="'/topic/' + topic.id">{{ topic.title }}</router-link>
-          </q-item-section>
-          <q-item-section v-if="task.can_write" side>
-            <q-btn flat round icon="link_off" color="negative" :disable="busy" :aria-label="t('project.detail.unlink', { name: topic.title })"
-              @click="remove('untopic', topic.title, { topic_id: topic.id })" />
-          </q-item-section>
-        </q-item>
-      </q-list>
-      <template v-if="task.can_write && adding">
-        <q-form class="row q-col-gutter-sm" @submit="link">
-          <q-select v-model="relation" class="col-12 col-md-4" outlined dense emit-value map-options :label="t('project.detail.relation')"
-            :options="relationTypes.map(value => ({ value, label: t('project.relation.' + value) }))" />
-          <q-input v-model.number="target" class="col-12 col-md-4" outlined dense required type="number" min="1" :label="t('project.detail.number')" />
-          <div><q-btn color="primary" type="submit" :disable="busy || !target || target === task.id" :label="t('project.detail.addLink')" /></div>
-        </q-form>
-        <q-form v-if="access.hasAnyPrivilege([privileges.TOPIC_ACCESS, privileges.TOPIC_EDIT])" class="row q-col-gutter-sm" @submit="addTopic">
-          <TopicSelect v-model="topicId" class="col-12 col-md-8" outlined dense :label="t('project.topic')" :exclude-ids="task.topics.map(topic => topic.id)" />
-          <div><q-btn color="primary" type="submit" :disable="busy || !topicId" :label="t('project.detail.addTopic')" /></div>
-        </q-form>
+  <section :aria-label="t('project.detail.related')">
+    <div class="row no-wrap items-center q-gutter-x-sm">
+      <h3 class="text-subtitle1 text-weight-bold q-my-none">{{ t('project.detail.related') }}</h3>
+      <template v-if="task.can_write">
+        <q-space />
+        <q-select v-model="relation" class="col-shrink text-caption" borderless dense emit-value map-options
+          :aria-label="t('project.detail.relation')" :options="relationTypes.map(value => ({ value, label: t('project.relation.' + value) }))" />
+        <TaskSearch :key="relation" compact class="text-caption" :current="task.id" :busy="busy"
+          :accept="eligible" @select="mutate('link', { target_id: $event.id, relation_type: relation })" />
+        <q-btn flat round dense color="primary" icon="add" :disable="busy" :aria-label="t('project.newTask')" @click="emit('create', relation)">
+          <q-tooltip>{{ t('project.newTask') }}</q-tooltip>
+        </q-btn>
       </template>
     </div>
+    <q-table v-if="rows.length" flat dense wrap-cells row-key="key" :rows="rows" :columns="columns"
+      :pagination="{ rowsPerPage: 50 }" :rows-per-page-options="[10, 20, 50, 100, 500]" :hide-bottom="rows.length <= 10">
+      <template #body-cell-title="scope">
+        <q-td :props="scope">
+          <a :href="'/project/' + scope.row.id" @click="openTask(scope.row.id, $event)">{{ scope.row.title }}</a>
+        </q-td>
+      </template>
+      <template #body-cell-actions="scope">
+        <q-td :props="scope">
+          <q-btn flat round dense icon="link_off" color="negative" :disable="busy"
+            :aria-label="t('project.detail.unlink', { name: scope.row.title })" @click="remove(scope.row)" />
+        </q-td>
+      </template>
+    </q-table>
   </section>
 </template>
 
 <script setup lang="ts">
 import { useTaskLink } from '../useTaskDialog'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import type { QTableColumn } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { showConfirmationDialog } from '@/core/util'
-import { TopicSelect } from '@/app/topic'
-import type { ProjectDetail } from '../service'
+import TaskSearch from './TaskSearch.vue'
+import type { ProjectDetail, ProjectTask } from '../service'
 import { relationTypes, type TaskMutation, type RelationType } from '../detailTypes'
 
 const { task, busy, mutate } = defineProps<{ task: ProjectDetail; busy: boolean; mutate: TaskMutation }>()
 const { t } = useI18n()
 const openTask = useTaskLink()
-const access = usePrivilegeStore()
-const adding = ref(false)
+const emit = defineEmits<{ create: [relation: RelationType] }>()
 const relation = ref<RelationType>('RELATED')
-const target = ref<number | null>(null), topicId = ref<string | null>(null)
 
-async function link() {
-  if (await mutate('link', { target_id: target.value, relation_type: relation.value })) target.value = null
+const rows = computed(() => task.relations.map(link => ({
+  key: link.relation_type + link.target_id, id: link.target_id, title: link.title,
+  type: t('project.relation.' + link.relation_type), relation: link.relation_type,
+})))
+type LinkRow = typeof rows.value[number]
+const idColumnStyle = 'width: 72px; min-width: 72px; max-width: 72px; white-space: nowrap'
+const columns = computed<QTableColumn<LinkRow>[]>(() => {
+  const fields: QTableColumn<LinkRow>[] = [
+    { name: 'id', field: 'id', label: '#', align: 'center', sortable: true, headerStyle: idColumnStyle, style: idColumnStyle },
+    { name: 'title', field: 'title', label: t('project.subject'), align: 'left', sortable: true },
+    { name: 'type', field: 'type', label: t('project.detail.relation'), align: 'left', sortable: true },
+  ]
+  if (task.can_write) fields.push({ name: 'actions', field: 'key', label: t('common.actions'), align: 'right' })
+  return fields
+})
+
+function eligible(candidate: ProjectTask) {
+  return candidate.can_write && !task.relations.some(link => link.target_id === candidate.id && link.relation_type === relation.value)
 }
 
-async function addTopic() {
-  if (await mutate('topic', { topic_id: topicId.value })) topicId.value = null
-}
-
-function remove(action: 'unlink' | 'untopic', name: string, fields: Record<string, unknown>) {
-  showConfirmationDialog({ message: t('project.detail.unlink', { name }), color: 'negative' })
-    .onOk(() => { void mutate(action, fields) })
+function remove(row: LinkRow) {
+  showConfirmationDialog({ message: t('project.detail.unlink', { name: row.title }), color: 'negative' })
+    .onOk(() => {
+      void mutate('unlink', { target_id: row.id, relation_type: row.relation })
+    })
 }
 </script>

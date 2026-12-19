@@ -37,7 +37,9 @@ pub(super) async fn change(
                  WHERE r.deleted_at IS NULL AND r.relation_type='PRECEDES')
                  SELECT EXISTS(SELECT FROM successors WHERE id=$2)"
             ).bind(target).bind(source).fetch_one(&mut *db).await?;
-            if cycle{return Err(conflict())}
+            if cycle {
+                return Err(ApiError::new(StatusCode::CONFLICT, "project.dependency_cycle"));
+            }
             check_generations(db).await?;
         }
     }else if sqlx::query(
@@ -57,7 +59,7 @@ pub(super) async fn check_generations(db: &mut PgConnection) -> Result<()> {
          WHERE r.deleted_at IS NULL AND r.relation_type='PRECEDES')"
     ).fetch_one(db).await?;
     if invalid {
-        return Err(conflict());
+        return Err(ApiError::new(StatusCode::CONFLICT, "project.parent_dependency"));
     }
     Ok(())
 }

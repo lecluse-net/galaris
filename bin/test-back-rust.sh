@@ -350,6 +350,15 @@ if [[ "$scope" == "--agent-browser" ]]; then
     else
         "${compose[@]}" build backend agent-ui agent-browser
     fi
+
+    for spec in "${playwright[@]}"; do
+        if [[ "${spec##*/}" == project.spec.mjs ]]; then
+            # The permission journey exports a real PDF after access revocation.
+            compose+=(-f compose.rust-browser-tests.yaml)
+            "${compose[@]}" up --build --detach --wait --wait-timeout 60 browser-executor
+            break
+        fi
+    done
     "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 postgres
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
     reader=$(database -q < back/tests/agent/seed.sql)

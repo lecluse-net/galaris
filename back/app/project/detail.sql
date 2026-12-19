@@ -10,7 +10,18 @@
 ), times AS (
  SELECT e.* FROM project_time_entries e JOIN branch b ON b.id=e.task_id WHERE e.deleted_at IS NULL
 )
-SELECT jsonb_build_object(
+SELECT CASE WHEN $6::boolean THEN jsonb_build_object(
+ 'subtasks',coalesce((SELECT jsonb_agg(jsonb_build_object(
+    'id',t.id,'title',t.title,'status',s.code,'status_label',s.label,'progress',t.progress,
+    'can_write',v.editable AND $7::boolean,'lock_version',t.lock_version,
+    'owner_label',coalesce(nullif(u.display_name,''),u.email,nullif(trim(a.first_name||' '||a.last_name),''),a.code,'#'||coalesce(t.owner_user_id,t.owner_agent_id))
+  ) ORDER BY t.due_date,t.id)
+  FROM visible v JOIN project_tasks t ON t.id=v.id
+  JOIN project_task_status s ON s.id=t.status_id
+  LEFT JOIN users u ON u.id=t.owner_user_id AND u.is_active
+  LEFT JOIN agents a ON a.id=t.owner_agent_id AND a.deleted_at IS NULL
+  WHERE v.parent_id=$4 AND t.archived_at IS NULL),'[]')
+) ELSE '{}'::jsonb END || jsonb_build_object(
  'ancestors',coalesce((SELECT jsonb_agg(jsonb_build_object('id',p.id,'title',t.title) ORDER BY p.depth DESC)
      FROM parents p JOIN project_tasks t ON t.id=p.id),'[]'),
  'minutes',coalesce((SELECT sum(duration_minutes) FROM times WHERE task_id=$4),0),

@@ -1,10 +1,11 @@
-// Only the upstream Chat Completions endpoint is simulated. The production
+// Only the upstream Chat Completions and Messages APIs are simulated. The production
 // server owns the dialogue, admission, approval, effect and continuations.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { exercise } from './browser.mjs'
+import { replyMessages } from './messages.mjs'
 
 function fixture() {
   try {
@@ -48,9 +49,9 @@ const steps = [
     assert.ok(Number.isSafeInteger(created) && created > 0 && created !== reader.task, 'missing project receipt')
     return { content: 'The synthetic task was created.' }
   }],
-  ['synthetic-chat', (messages, tools) => {
-    assert.ok(messages.at(-1).content.includes(work), 'missing Work objective')
-    assert.equal(tools[0].function.name, 'final_result')
+  ['claude-sonnet-4-6', (messages, tools) => {
+    assert.ok(JSON.stringify(messages.at(-1).content).includes(work), 'missing Work objective')
+    assert.equal(tools[0].name, 'final_result')
     return tool('prepare', 'final_result', { label: 'Coastal survey', objective: context, write_targets: [] })
   }],
   ['synthetic-dispatch', (messages, tools) => {
@@ -60,8 +61,8 @@ const steps = [
       route: 'EXEC', effort: 'standard', organization: 'direct', language: 'en',
     })
   }],
-  ['synthetic-chat', messages => {
-    assert.ok(messages.at(-1).content.includes(context), 'executor lost the prepared objective')
+  ['claude-sonnet-4-6', messages => {
+    assert.ok(JSON.stringify(messages).includes(context), 'executor lost the prepared objective')
     return { content: 'The synthetic coastal survey is complete.' }
   }],
 ]
@@ -71,7 +72,8 @@ let failure
 const server = createServer(async (request, response) => {
   try {
     assert.equal(request.method, 'POST')
-    assert.equal(request.url, '/v1/chat/completions')
+    const path = request.url.split('?')[0]
+    if (path === '/v1/messages/count_tokens') return response.end(JSON.stringify({ input_tokens: 7 }))
     const chunks = []
     let length = 0
     for await (const chunk of request) {
@@ -83,9 +85,11 @@ const server = createServer(async (request, response) => {
     assert.ok(count < steps.length, 'unexpected extra generation')
     const [expected, reply] = steps[count]
     assert.equal(model, expected)
+    assert.equal(path, model === 'synthetic-dispatch' ? '/v1/chat/completions' : '/v1/messages')
     assert.equal(stream, true)
     const delta = reply(messages, tools)
     const id = 'synthetic-' + ++count
+    if (path === '/v1/messages') return replyMessages(response, model, delta, id)
     const frame = (part, reason, usage) => 'data: ' + JSON.stringify({
       id, object: 'chat.completion.chunk', created: 1, model,
       choices: [{ index: 0, delta: part, finish_reason: reason }], usage,

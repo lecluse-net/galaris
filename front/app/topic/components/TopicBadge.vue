@@ -4,8 +4,9 @@
     type="button"
     class="topic-badge-shell"
     :class="{ 'topic-badge-shell--regular': size === 'regular' }"
-    :aria-label="t('topic.assignmentAudit.open', { title: displayTitle })"
-    @click.stop="openAssignmentAudit"
+    :disabled="disabled"
+    :aria-label="triggerLabel || t('topic.assignmentAudit.open', { title: displayTitle })"
+    @click.stop="activate ? activate() : openAssignmentAudit()"
   >
     <q-badge outline color="solaire-iris" class="topic-badge no-wrap">
       <q-icon name="folder" :size="size === 'regular' ? '13px' : '10px'" class="q-mr-xs" />
@@ -195,6 +196,9 @@ const props = withDefaults(defineProps<{
   subjectId?: string
   allowTopicChange?: boolean
   hideTrigger?: boolean
+  disabled?: boolean
+  triggerLabel?: string
+  activate?: () => void
   size?: 'compact' | 'regular'
   reassignTopic?: (
     topicId: string,

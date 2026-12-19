@@ -97,8 +97,7 @@ pub(crate) async fn attach_project(
 #[derive(sqlx::FromRow)]
 struct Evidence {
     id: Uuid,
-    label: String,
-    status: String,
+    summary: Value,
     seconds: Option<f64>,
 }
 
@@ -123,7 +122,16 @@ pub(crate) async fn project_report(
         None => String::new(),
     };
     let rows = sqlx::query_as::<_, Evidence>(
-        "SELECT w.id,w.label,w.status::text AS status,
+        "SELECT w.id, jsonb_build_object(
+           'id',w.id,'label',w.label,'status',w.status,'revision',w.revision,
+           'objective',w.objective,'objective_media_type',w.objective_media_type,
+           'created_at',w.created_at,'parent_id',w.parent_id,'paused',w.paused,
+           'ai',w.ai,'cost',w.cost,'data',jsonb_build_object(
+             'time',w.data->'time','pause_reasons',w.data->'pause_reasons',
+             'plan_skipped',w.data->'plan_skipped',
+             'objective_blocker',w.data->'objective_blocker',
+             'awaiting_reply',CASE WHEN jsonb_typeof(w.data->'awaiting_reply')='object'
+               THEN '{}'::jsonb END)) AS summary,
            CASE WHEN bool_and(t.finished_at IS NOT NULL AND t.finished_at >= t.started_at)
              THEN sum(extract(epoch FROM t.finished_at-t.started_at))::float8 END AS seconds
          FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
@@ -152,10 +160,13 @@ pub(crate) async fn project_report(
     report["works"] = Value::Array(
         rows.into_iter()
             .map(|row| {
-                json!({
-                    "id":row.id,"label":row.label,"status":row.status,
-                    "resource_uri":format!("galaris://work/{}",row.id)
-                })
+                let mut work = super::native_read::public(row.summary);
+                work["resource_uri"] = json!(format!("galaris://work/{}", row.id));
+                work["data"] = json!({
+                    "time": work["data"]["time"],
+                    "pause_reasons": work["data"]["pause_reasons"]
+                });
+                work
             })
             .collect(),
     );
