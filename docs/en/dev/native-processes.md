@@ -8,7 +8,7 @@ checks permissions and freezes the cases. The native
 `lab_process_campaigns.dataset_id` FK is additive; the nullable legacy
 `dataset_document_id` FK preserves existing campaigns. A constraint requires
 exactly one source. See decision
-[0225](../../../project/decisions/0225-process-lab-native-datasets.md).
+[0225](../../../_bmad-output/decisions/0225-process-lab-native-datasets.md).
 
 ## Resource ownership
 
@@ -745,7 +745,7 @@ convergence and automatic layout ignore the return connection.
 day of the destination month. The engine saves the deadline on the next IF occurrence
 in the transaction that finishes the loop body. The scheduler uses persisted waits,
 and the next IF test reads the latest process variables.
-See [decision 0321](../../../project/decisions/0321-process-if-loop-returns.md).
+See [decision 0321](../../../_bmad-output/decisions/0321-process-if-loop-returns.md).
 
 ### Terminate End Event
 
@@ -1265,7 +1265,7 @@ The engine validates each item against its declared variable type before process
 and snapshots the array. The read-only `item_variable` value belongs to the iteration
 occurrence and is available in `data` through the usual input selections. The `done`
 link runs after the final item or immediately for an empty array. Saved FOR definitions
-continue to use their subprocess. See [decision 0322](../../../project/decisions/0322-process-foreach.md).
+continue to use their subprocess. See [decision 0322](../../../_bmad-output/decisions/0322-process-foreach.md).
 
 Use `POST /api/processes/internal/runs/{run_id}/events` or `process_run_signal` with
 `event_id` (source UUID), `name` and `correlation`. The caller needs control of
@@ -1279,7 +1279,7 @@ An activity can have an error boundary alongside its normal continuation. It
 catches errors qualified by the native engine, currently HTTP `4xx` except
 `408`, `425` and `429`, and confirmed Monty computation failures. The optional
 `error_code` filters the match. The failed occurrence keeps the error and the
-journal records `node.error.caught`. See [0307](../../../project/decisions/0307-native-process-events.md).
+journal records `node.error.caught`. See [0307](../../../_bmad-output/decisions/0307-native-process-events.md).
 
 Configured IFs have exactly two outputs: `decision` for True and an unconditional False output.
 The menu offers Python IF (`config.mode: code`), Decision LLM IF (`mode: ai`, `ai_mode: llm`)
@@ -1295,7 +1295,7 @@ Omitted or null `profile_id` and `fallback_profile_id` inherit the current and d
 profiles. The fallback uses its own Decision column after a recoverable failure. Saved `llm_id`
 values retain their direct selection. The inference identity stays linked to the occurrence,
 recovery reuses acquired answers and cancellation waits for inference to stop. Calls retain
-run and attempt correlation for accounting. See [0231](../../../project/decisions/0231-native-if-ai-execution-modes.md).
+run and attempt correlation for accounting. See [0231](../../../_bmad-output/decisions/0231-native-if-ai-execution-modes.md).
 
 Typed work items offer four processing types: agentic `work` (default), `work` with `ai_mode: llm`
 `code`, and `human_work`. LLM work items select one text tier in `llm_profile` shared by both
@@ -1306,7 +1306,7 @@ ordinary JSON values; Process converts only selected outputs and applies its exi
 integration. They require a text model and create no Work. Code, LLM work items and LLM/code IFs
 may reference any actor or none. Agentic and human work items retain their actor restrictions;
 moving a node never changes its type.
-See [0272](../../../project/decisions/0272-explicit-process-activity-types.md).
+See [0272](../../../_bmad-output/decisions/0272-explicit-process-activity-types.md).
 
 <a id="python-capabilities"></a>
 
@@ -1467,7 +1467,7 @@ The Process's existing read/edit policy applies to its runs, data and attachment
 Sharing and revocation apply immediately to existing runs, without new privileges or run
 grants. Dedicated `process` access remains available. Filters precede counts,
 pagination, child reads and inclusive metrics. Participant snapshots describe assignments
-without granting an independent ACL. See [decision 0198](../../../project/decisions/0198-process-run-data-and-files.md).
+without granting an independent ACL. See [decision 0198](../../../_bmad-output/decisions/0198-process-run-data-and-files.md).
 
 Debugger commands accept `command_key` (UUID) and `expected_revision`. Their receipt
 is saved with the state change; resending the same command after a lost reply returns
@@ -1496,10 +1496,10 @@ automatic external retention purges.
 Integration and file preparation receipts belong to the run: no execution state is
 mixed into business variables. Internal processes have never been deployed:
 no receipt migration or transitional table is retained.
-See [decision 0196](../../../project/decisions/0196-process-run-execution-state.md).
+See [decision 0196](../../../_bmad-output/decisions/0196-process-run-execution-state.md).
 
-See [decision 0197 on BPMN storage](../../../project/decisions/0197-process-owned-bpmn-storage.md)
-and [decision 0174 on execution foundations](../../../project/decisions/0174-native-document-backed-business-processes.md)
+See [decision 0197 on BPMN storage](../../../_bmad-output/decisions/0197-process-owned-bpmn-storage.md)
+and [decision 0174 on execution foundations](../../../_bmad-output/decisions/0174-native-document-backed-business-processes.md)
 and the [user workflow](../user/internal-processes.md).
 
 ## Actors and human activities

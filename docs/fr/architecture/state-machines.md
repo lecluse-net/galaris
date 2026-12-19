@@ -36,7 +36,7 @@ L'accord reste acquis, mais le runtime voit encore l'appel en attente jusqu'à l
 d'une tentative après la décision et le transfert de son grant vers ce lease actif.
 La récupération des orphelins ignore les travaux suspendues. Une pause humaine
 indépendante reste prioritaire au réveil. Les rounds et la voix conservent la même disposition.
-Voir [0153](../../../project/decisions/0153-common-action-authorizations.md).
+Voir [0153](../../../_bmad-output/decisions/0153-common-action-authorizations.md).
 
 ## Inférences LLM
 
@@ -65,7 +65,7 @@ refusées. Une reprise soumet de nouveau la requête figée, sans reprendre le c
 Le flux d’une tentative contient les messages committés puis un résultat terminal unique.
 Se désabonner de ce flux n’arrête pas l’inférence autonome.
 
-Voir [0097](../../../project/decisions/0097-durable-inference-lifecycle.md).
+Voir [0097](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md).
 
 ## Sélection du harnais d’un agent
 
@@ -81,7 +81,7 @@ la phase de reprise.
 
 Un jalon obligatoire bloqué à la fin d'une exécution normale donne la phase `SUCCESS` et
 le résultat métier `BLOCKED`. Une attente durable ouverte conserve la phase de reprise.
-Le résultat métier est exposé via `outcome`. Voir [0299](../../../project/decisions/0299-task-objective-blockers.md).
+Le résultat métier est exposé via `outcome`. Voir [0299](../../../_bmad-output/decisions/0299-task-objective-blockers.md).
 
 | Événement | Sources | Cible |
 |---|---|---|
@@ -167,7 +167,7 @@ Un reçu console v2 autorise `outcome_unknown → completed` par réconciliation
 Sans reçu ni politique rejouable, le travail échoue avec un diagnostic. Le retry manuel conserve
 le journal et les écritures d’une tentative remplacée ou expirée sont rejetées.
 Un reçu console peut également résoudre `error_reported → completed`. Voir
-[0103](../../../project/decisions/0103-tool-errors-return-to-agent.md).
+[0103](../../../_bmad-output/decisions/0103-tool-errors-return-to-agent.md).
 Si le contrat natif courant corrige explicitement une ancienne classification conservatrice vers
 `read` ou `idempotent`, la reprise reclasse cet effet, le ferme comme interrompu et autorise le
 modèle à rappeler l'outil. Les outils inconnus et non idempotents ne bénéficient jamais de ce repli.
@@ -226,7 +226,7 @@ externes restent hors de ce premier périmètre. La barrière vérifie tout l'ar
 ses leases résiduels et les preuves fournies par Process au bootstrap : un Process actif ou
 logiquement annulé avec `remote_may_continue` reste bloquant, même historisé. Les travaux
 indépendants et les Processes terminés sans incertitude restent disponibles.
-Voir [0123](../../../project/decisions/0123-explicit-task-replacement.md).
+Voir [0123](../../../_bmad-output/decisions/0123-explicit-task-replacement.md).
 
 Les heartbeats de travail et de round renouvellent uniquement un lease encore valide :
 un propriétaire expiré ne peut pas redevenir autoritaire en envoyant un heartbeat tardif.
@@ -291,7 +291,7 @@ La réponse finale passe en livraison `SENDING` avant le transport. La récupér
 un reçu Messenger déjà journalisé et termine en `SUCCEEDED`, sans renvoi. Sans reçu, la
 livraison devient `UNKNOWN` et nécessite réconciliation ; aucun fallback n'est envoyé.
 Le contrôle de notification ne récupère pas le bail d'un round actif.
-Voir [0178](../../../project/decisions/0178-conversation-worker-recovery.md).
+Voir [0178](../../../_bmad-output/decisions/0178-conversation-worker-recovery.md).
 
 `SUPERSEDED` ne consomme pas ses liens d'entrée : le prochain round réagrège les mêmes messages
 avec les nouveaux. Après effet, les liens du round courant sont consommés et le nouveau message
@@ -442,7 +442,7 @@ le worker ; `MANUAL` et `REFERRER_NO_RESPONSE` sont préservées. Le lien de rev
 et les marqueurs techniques associés sont retirés par DbAdmin. Les travaux correspondantes
 restent des travaux ordinaires : aucune suppression, annulation ni attente de leur résultat
 n'est déclenchée par ce nettoyage. Leurs contenus, états et coûts sont conservés.
-Voir la [décision 0296](../../../project/decisions/0296-decision-only-goal-monitoring.md).
+Voir la [décision 0296](../../../_bmad-output/decisions/0296-decision-only-goal-monitoring.md).
 
 L’objectif système d’auto-apprentissage utilise une récurrence à dates fixes, hebdomadaire par
 défaut. Un travail terminé produit un verdict `CONTINUE` sous verrou, sans jugement par modèle.
@@ -456,7 +456,7 @@ et sa Work. Les éditions ne remplacent que les dates futures ; les passages éc
 cycles engagés restent liés à leur date prévue. Les futurs passages sont calculés à la lecture,
 puis matérialisés à échéance par le worker Goal. Un passage trop ancien est conservé comme
 ignoré, sans Work ; aucun cycle supplémentaire ne chevauche le cycle engagé. L’Agenda ne
-déclenche aucune action ordinaire pour ces passages. Voir la [décision 0283](../../../project/decisions/0283-goal-agenda-passages.md).
+déclenche aucune action ordinaire pour ces passages. Voir la [décision 0283](../../../_bmad-output/decisions/0283-goal-agenda-passages.md).
 
 Le mode temporel par délai exige une
 fréquence et peut utiliser la plage globale par défaut ou ajouter une restriction hebdomadaire

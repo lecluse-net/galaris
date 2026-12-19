@@ -138,4 +138,4 @@ target remains useful for rerunning a single check.
 The offline documentation commands go through neither the application Compose file nor its
 `.env`: they analyse a filtered snapshot of the sources and write only the expected outputs.
 Details in [Tests and typing](README.md) and decision
-[0137](../../../project/decisions/0137-offline-documentation-toolchain.md).
+[0137](../../../_bmad-output/decisions/0137-offline-documentation-toolchain.md).

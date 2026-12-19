@@ -10,7 +10,7 @@ Both profiles support equations as escaped LaTeX text:
 with a limit of 10,000 characters per formula. MathLive loads on demand; its rendering
 DOM, controls and fonts never enter the stored body. Print/PDF/HTML snapshots include
 static rendering and embedded local fonts without scripts or external downloads.
-See [decision 0203](../../../project/decisions/0203-tiptap-html-editor.md).
+See [decision 0203](../../../_bmad-output/decisions/0203-tiptap-html-editor.md).
 
 An internal Process citation uses a titled link to `galaris://processes/<code>` or
 `galaris://processes/runs/<uuid>`. To display its diagram in a Document, retain the
@@ -38,7 +38,7 @@ the existing Contact dialog, editable with `CONTACT_EDIT`. Session and privilege
 discard loaded data. Exports capture a static rendering after rechecking access; coordinates
 never enter the stored editorial body.
 
-[Decision 0080](../../../project/decisions/0080-editorial-html.md) defines the scope.
+[Decision 0080](../../../_bmad-output/decisions/0080-editorial-html.md) defines the scope.
 For editorial fields and `html` documents, the authoritative body is a UTF-8 `text/html` fragment with `content_profile_version: 1`.
 The `rich-text` profile covers all six Memory categories, Goal descriptions/tracking,
 Work objectives and Agent job descriptions/personalities. The `document` profile adds
@@ -51,7 +51,7 @@ Agents write memories through `fact={subject_ref,predicate,value,negated?,unit?}
 typed raw value per fact. The server retains structure and links, then generates the HTML
 display fragment. Structured input does not change the stored content profile. Historical
 human notes remain editable; agents no longer author paragraphs in `memory_remember`.
-See [decision 0257](../../../project/decisions/0257-atomic-memory-facts-and-source-priority.md).
+See [decision 0257](../../../_bmad-output/decisions/0257-atomic-memory-facts-and-source-priority.md).
 
 The content profile is independent of `toolbarMode` (`full` or `simple`). `DocumentEditor`
 enforces `full` for a document body in the library, Chat, previews and Goal tracking;
@@ -113,7 +113,7 @@ UTF-8 JSON is validated before saving without rewriting
 its formatting; invalid input remains a recoverable draft and is never converted to HTML.
 Any valid JSON root is supported; NaN and Infinity are rejected. The configurable
 `MEMORY_RESOURCE_MAX_BYTES` resource quota applies, without a separate 2 MB document cap.
-See [decision 0252](../../../project/decisions/0252-typed-documents.md)
+See [decision 0252](../../../_bmad-output/decisions/0252-typed-documents.md)
 and the [Data contract](datasets.md).
 
 Create directly with
@@ -192,7 +192,7 @@ the document with a file.
 
 This policy guides agents; it neither converts existing files nor changes existing resource
 ACLs. `document_show` remains independent of the Memory connection. See
-[decision 0104](../../../project/decisions/0104-documents-information-hub.md).
+[decision 0104](../../../_bmad-output/decisions/0104-documents-information-hub.md).
 
 ## Inputs and normalization
 
@@ -464,4 +464,4 @@ Saved state does not refresh automatically; the modal reads the current resource
 References neither create attachments nor grant access. The navigation identities
 `galaris://topic/<uuid>`, `galaris://room/<uuid>` and `galaris://voice_session/<uuid>`
 declare no new file-provider capabilities. See
-[decision 0209](../../../project/decisions/0209-business-document-references.md).
+[decision 0209](../../../_bmad-output/decisions/0209-business-document-references.md).

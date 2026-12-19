@@ -179,4 +179,4 @@ et fournit les archives indexées par empreinte avec leurs attestations. L'opér
 publie `index.json`, `index.sig` et `archives/` après contrôle. Les contributions
 exécutables sont réservées au circuit des éditeurs explicitement approuvés par
 l'opérateur. L'isolation des éditeurs tiers et l'hébergement officiel sont suivis
-dans le [plan des plugins](../../../project/plans/infrastructure-plugins-galaris.md).
+dans le [plan des plugins](../../../_bmad-output/backlog/story-infrastructure-plugins-galaris.md).

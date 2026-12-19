@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import cast
 
+from corpus.corpus import bmad_status, publication_path
 from rust_inventory import rust_inventory
 from frontend_architecture_contracts import (
     FRONTEND_BASELINE_PATH,
@@ -44,21 +47,15 @@ REQUIRED_ARCHITECTURE_DOCS = (
     "docs/en/architecture/generated/project-map.json",
     "docs/en/architecture/generated/project-map.md",
     "front/architecture-baseline.json",
-    "project/decisions/0001-postgresql-source-of-truth.md",
-    "project/decisions/0002-agent-driver-boundary.md",
-    "project/decisions/0003-canonical-messaging-bridges.md",
-    "project/decisions/0004-declarative-atlas-schema.md",
-    "project/decisions/0014-llm-provider-bridges.md",
-    "project/decisions/0042-progressive-module-coupling-contracts.md",
-    "project/plans/README.md",
-)
-PLAN_STATUSES = frozenset(
-    {
-        "design",
-        "approved",
-        "in-progress",
-        "partial",
-    }
+    "_bmad-output/decisions/0001-postgresql-source-of-truth.md",
+    "_bmad-output/decisions/0002-agent-driver-boundary.md",
+    "_bmad-output/decisions/0003-canonical-messaging-bridges.md",
+    "_bmad-output/decisions/0004-declarative-atlas-schema.md",
+    "_bmad-output/decisions/0014-llm-provider-bridges.md",
+    "_bmad-output/decisions/0042-progressive-module-coupling-contracts.md",
+    "_bmad-output/README.md",
+    "_bmad-output/initiative-galaris/initiative-galaris.md",
+    "_bmad-output/regressions.json",
 )
 
 
@@ -189,33 +186,71 @@ def check_skills(root: Path) -> list[str]:
     return errors
 
 
-def plan_index_entries(index: Path) -> dict[str, str]:
-    entries: dict[str, str] = {}
-    pattern = re.compile(
-        r"^\|\s*\[([^\]]+\.md)\]\(([^)]+\.md)\)\s*\|\s*`([a-z-]+)`\s*\|"
-    )
-    for line in index.read_text(encoding="utf-8").splitlines():
-        match = pattern.match(line)
-        if match and match.group(1) == match.group(2):
-            entries[match.group(1)] = match.group(3)
-    return entries
-
-
-def check_plans(root: Path) -> list[str]:
-    plans_root = root / "project" / "plans"
-    index = plans_root / "README.md"
-    if not index.is_file():
-        return ["project/plans/README.md is missing"]
-    entries = plan_index_entries(index)
-    files = {path.name for path in plans_root.glob("*.md") if path.name != "README.md"}
+def check_bmad(root: Path) -> list[str]:
+    output = root / "_bmad-output"
+    initiative = output / "initiative-galaris"
+    overview = initiative / "initiative-galaris.md"
+    tickets = initiative / "tickets"
+    manifest = tickets / "tickets.toml"
+    if not overview.is_file() or not manifest.is_file():
+        return ["BMAD initiative or ticket manifest is missing"]
     errors: list[str] = []
-    for missing in sorted(files - set(entries)):
-        errors.append(f"plan {missing} is not indexed in project/plans/README.md")
-    for unknown in sorted(set(entries) - files):
-        errors.append(f"project/plans/README.md references missing plan {unknown}")
-    for filename, status in sorted(entries.items()):
-        if status not in PLAN_STATUSES:
-            errors.append(f"plan {filename} has unsupported status {status!r}")
+    text = overview.read_text(encoding="utf-8")
+    if bmad_status(text) not in {"in-progress", "done", "dropped"}:
+        errors.append("BMAD initiative has no valid published status")
+    try:
+        epics = tomllib.loads(manifest.read_text(encoding="utf-8")).get("epic", [])
+    except tomllib.TOMLDecodeError as error:
+        return [f"Invalid BMAD ticket manifest: {error}"]
+    declared: set[str] = set()
+    for epic in epics:
+        slug = epic.get("slug", "")
+        if not re.fullmatch(r"epic-[a-z0-9-]+", slug) or slug in declared:
+            errors.append(f"Invalid or duplicate BMAD epic {slug!r}")
+            continue
+        declared.add(slug)
+        if not (tickets / slug / f"{slug}.md").is_file():
+            errors.append(f"Missing BMAD epic {slug}")
+        breakdown = tickets / slug / "tickets/tickets.toml"
+        if not breakdown.is_file():
+            errors.append(f"Missing BMAD ticket breakdown for {slug}")
+            continue
+        try:
+            entries = tomllib.loads(breakdown.read_text(encoding="utf-8")).get("entry")
+        except tomllib.TOMLDecodeError as error:
+            errors.append(f"Invalid BMAD ticket breakdown for {slug}: {error}")
+            continue
+        if not isinstance(entries, list) or not entries or not all(isinstance(item, dict) for item in entries):
+            errors.append(f"Expected BMAD ticket entries for {slug}")
+    links = re.findall(r"\]\(((?:tickets/epic-|\.\./backlog/)[^)]+\.md)\)", text)
+    published: set[str] = set()
+    published_links: set[str] = set()
+    for path in [*tickets.glob("epic-*/*.md"), *(output / "backlog").glob("*.md")]:
+        content = path.read_text(encoding="utf-8")
+        if "documentation: true" not in content.partition("\n---\n")[0].splitlines():
+            continue
+        page = publication_path(path.relative_to(root).as_posix())
+        status = bmad_status(content)
+        is_epic = path.parent.parent == tickets
+        if not page or not status or (is_epic and status not in {"in-progress", "done", "dropped"}):
+            errors.append(f"Invalid published BMAD ticket {path.name}")
+            continue
+        if page in published:
+            errors.append(f"Duplicate BMAD publication {page}")
+        published.add(page)
+        if is_epic and path.stem not in declared:
+            errors.append(f"Undeclared BMAD epic {path.stem}")
+        link = path.relative_to(initiative).as_posix() if is_epic else f"../backlog/{path.name}"
+        published_links.add(link)
+        if links.count(link) != 1:
+            errors.append(f"Expected one initiative link to {link}")
+    for link in set(links) - published_links:
+        errors.append(f"Missing or unpublished BMAD ticket {link}")
+    registry = output / "regressions.json"
+    if registry.is_file():
+        for case in json.loads(registry.read_text(encoding="utf-8")):
+            if not (root / case["evidence"]).is_file():
+                errors.append(f"Missing regression evidence for {case['id']}")
     return errors
 
 
@@ -240,7 +275,7 @@ def run_checks(root: Path) -> list[str]:
             errors.append("app.agent must use the Work port")
     errors.extend(check_frontend_architecture_contracts(root))
     errors.extend(check_skills(root))
-    errors.extend(check_plans(root))
+    errors.extend(check_bmad(root))
     errors.extend(check_docs(root))
     return sorted(errors)
 

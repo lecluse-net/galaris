@@ -1,0 +1,7 @@
+[[entry]]
+id = 1
+type = "spike"
+title = "Accord et reprise par harnais"
+description = "Une interruption après écriture laisse une seule décision applicable et une seule modification."
+verify = "Relire le reçu après reconnexion et vérifier le refus après révocation pour chaque harnais compatible."
+refine = true

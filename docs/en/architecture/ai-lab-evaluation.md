@@ -4,7 +4,7 @@
 
 The Lab exposes ten evaluable treatments through one contract: **one business variable per
 case**, its own context, shared parameters, and one output to assess.
-See the [operator guide](../user/lab-ai.md) and [ADR 0078](../../../project/decisions/0078-lab-variable-and-judgment-campaigns.md).
+See the [operator guide](../user/lab-ai.md) and [ADR 0078](../../../_bmad-output/decisions/0078-lab-variable-and-judgment-campaigns.md).
 Repository contracts and tests remain authoritative.
 
 ## 1. Treatment contracts
@@ -15,7 +15,7 @@ idempotent receipts; long operations outside benchmarks use `LabOperation` and t
 worker. Agent assessments retain their
 identity separately from human reviews. Real-source
 access also requires global scope on Services and the inspection functions on Galaris and Chat.
-[ADR 0134](../../../project/decisions/0134-agent-lab-control.md) documents authorization,
+[ADR 0134](../../../_bmad-output/decisions/0134-agent-lab-control.md) documents authorization,
 durable publication, pagination and comparison limits.
 
 The complete typed inventory lives in `back/app/lab/mod.rs`. Descriptors expose the
@@ -413,7 +413,7 @@ agent scope. UI visibility never replaces API authorization.
 
 Dimension trends, automatic comparability alerts,
 judge ensembles, standard result export and CI gates remain in the
-[quality plan](../../../project/plans/lab-evaluation-mecanismes-ia.md).
+[quality plan](../../../_bmad-output/initiative-galaris/tickets/epic-lab-evaluation-mecanismes-ia/epic-lab-evaluation-mecanismes-ia.md).
 Fingerprints are persisted but do not yet provide an automatic comparison screen.
 Human review hides model identities and automatic judgments until submission, persists an
 immutable assessment per user, result and campaign, then shows dimension differences,
@@ -425,9 +425,9 @@ The repeatability API compares historical judgments of identical saved outputs, 
 recorded configuration: coverage, absolute score differences and verdict disagreement with
 equal case weighting, without additional calls. Genuinely annotated campaigns and variance
 decomposition remain separate work. See ADRs
-[0082](../../../project/decisions/0082-lab-stability-human-review.md) and
-[0230](../../../project/decisions/0230-lab-human-calibration-and-case-uncertainty.md) and
-[0236](../../../project/decisions/0236-lab-fixed-output-judge-repeatability.md).
+[0082](../../../_bmad-output/decisions/0082-lab-stability-human-review.md) and
+[0230](../../../_bmad-output/decisions/0230-lab-human-calibration-and-case-uncertainty.md) and
+[0236](../../../_bmad-output/decisions/0236-lab-fixed-output-judge-repeatability.md).
 Automated checks use controlled responses; they do not qualify a remote model's quality.
 
 ## 13. Code authority

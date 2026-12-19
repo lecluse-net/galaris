@@ -23,7 +23,7 @@ le solde d’un compte utilisé par d’autres clients.
 | OpenAI API | Possible, non intégré | Usage et dépenses d’organisation avec une clé Admin distincte ; ces rapports ne donnent pas à eux seuls le solde prépayé ou un plafond comparable. | [Usage et Cost API](https://developers.openai.com/cookbook/examples/completions_usage_api) |
 | Anthropic API | Possible, non intégré | Usage et coûts par l’Admin API ; credentials administratifs, pas une clé d’inférence limitée à un workspace. API indisponible pour les comptes individuels. Distinguer Claude Platform de Claude Enterprise. | [Usage and Cost API](https://platform.claude.com/docs/en/manage-claude/usage-cost-api) |
 | OpenRouter | Intégré | Montant restant pour la clé via `/key` ; solde du compte via `/credits` avec la clé de gestion facultative. Affichage du montant seul, sans jauge basée sur le cumul des achats. | [Crédits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) |
-| Mammouth AI | Intégré, schéma à confirmer en réel | `/key/info` : consommation et budget de clé lorsqu’ils sont fournis. Le schéma du lecteur reste vérifié avec des réponses synthétiques ; les quotas de l’application sont distincts. | [Décision et limite de validation](../../../project/decisions/0146-provider-usage-snapshots.md), [documentation du service](https://info.mammouth.ai/docs/api/) |
+| Mammouth AI | Intégré, schéma à confirmer en réel | `/key/info` : consommation et budget de clé lorsqu’ils sont fournis. Le schéma du lecteur reste vérifié avec des réponses synthétiques ; les quotas de l’application sont distincts. | [Décision et limite de validation](../../../_bmad-output/decisions/0146-provider-usage-snapshots.md), [documentation du service](https://info.mammouth.ai/docs/api/) |
 | DeepSeek | Intégré | `/user/balance` : solde USD/CNY ; pas de plafond initial pour un pourcentage. | [Balance](https://api-docs.deepseek.com/api/get-user-balance) |
 | ElevenLabs | Intégré | `/v1/user/subscription` : consommation, plafond de crédits et prochain renouvellement ; permission `User → Read`. | [Subscription](https://elevenlabs.io/docs/api-reference/user/subscription/get) |
 | SunoAPI.org | Intégré | `/api/v1/generate/credit` : crédits restants du service tiers, pas de plafond. | [Remaining credits](https://docs.sunoapi.org/suno-api/get-remaining-credits) |
@@ -55,7 +55,7 @@ en charge pour ne pas réafficher une jauge issue d’un ancien backend. Les anc
 découverte de compte et de quota mensuel sont remplacés par la garantie qu’aucun plafond ne
 substitue le solde. Aucun fallback vers des dépenses estimées ou une session web privée
 n’est utilisé. Voir la
-[décision 0146](../../../project/decisions/0146-provider-usage-snapshots.md) et le
+[décision 0146](../../../_bmad-output/decisions/0146-provider-usage-snapshots.md) et le
 [parcours utilisateur](../user/navigation.md).
 
 Les lecteurs sont couverts par `test_provider_quotas` et la couverture

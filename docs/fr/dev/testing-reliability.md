@@ -12,7 +12,7 @@ reprend une autorisation dans Chat après rechargement, crée une tâche et
 vérifie la livraison du résultat Work par Socket.IO, puis les données et fichiers
 persistés. Seul le fournisseur de modèle est simulé.
 
-Sans `RELEASE_DIR`, la même suite construit les images locales. Chaque navigateur dispose de son réseau interne, de PostgreSQL, de ses propres volumes et de données synthétiques. Le compte de test est créé par SQL avant le démarrage du serveur. Playwright vérifie aussi la localisation, le proxy, le nettoyage HTML et la conservation de la conversation lors d’une mise à jour PWA. Les scénarios qui nécessitaient des routes de test injectées ne font plus partie de cette recette. Voir la [décision 0343](../../../project/decisions/0343-retire-python-server.md).
+Sans `RELEASE_DIR`, la même suite construit les images locales. Chaque navigateur dispose de son réseau interne, de PostgreSQL, de ses propres volumes et de données synthétiques. Le compte de test est créé par SQL avant le démarrage du serveur. Playwright vérifie aussi la localisation, le proxy, le nettoyage HTML et la conservation de la conversation lors d’une mise à jour PWA. Les scénarios qui nécessitaient des routes de test injectées ne font plus partie de cette recette. Voir la [décision 0343](../../../_bmad-output/decisions/0343-retire-python-server.md).
 
 ## Concurrence et contrats
 

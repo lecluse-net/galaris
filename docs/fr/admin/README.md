@@ -650,7 +650,7 @@ le secondaire jusqu'à la fin du run, sans rejouer les outils terminés. Les jou
 conservent les deux appels, leurs coûts et le motif. Les autorisations Galaris, budgets,
 annulations et refus de contenu restent applicables. Un usage vide dans le profil de secours
 laisse l’appel sans bascule. Les candidats du Lab restent fixes. Un flux brut de gateway
-déjà publié ne peut pas changer de fournisseur. Voir la [décision 0180](../../../project/decisions/0180-agent-secondary-llm-profile.md).
+déjà publié ne peut pas changer de fournisseur. Voir la [décision 0180](../../../_bmad-output/decisions/0180-agent-secondary-llm-profile.md).
 
 | Usage du profil | Fonction |
 |---|---|

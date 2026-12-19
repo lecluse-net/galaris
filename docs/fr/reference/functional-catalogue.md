@@ -17,7 +17,7 @@ Chaque chapitre décrit un usage, les droits nécessaires et les limites à conn
 | Le nom et le rôle d’un outil qu’un agent peut appeler | [Inventaire des fonctions MCP](#mcp) |
 | Le module qui porte une fonction et ses sources | [Index des modules](#couverture) · [Cartographie générée](../architecture/generated/project-map.md) |
 
-Les contrôles de livraison figurent dans le chapitre [Exploitation](#exploitation). Les évolutions proposées et leur statut sont consignés dans le [registre des plans](../../../project/plans/README.md).
+Les contrôles de livraison figurent dans le chapitre [Exploitation](#exploitation). L’[initiative BMAD](../../../_bmad-output/initiative-galaris/initiative-galaris.md) renvoie aux propositions et à leur état d’avancement.
 
 ## Sommaire
 
@@ -237,7 +237,7 @@ en arrière-plan ; périphériques physiques, Web Push et installation signée e
 restent à qualifier sur les plateformes concernées.
 
 Sources : [installation et usages desktop](../user/desktop.md),
-[architecture desktop](../../../project/decisions/0292-desktop-client.md),
+[architecture desktop](../../../_bmad-output/decisions/0292-desktop-client.md),
 [politiques et tests desktop](../dev/desktop.md).
 
 ### Partager un outil ou montrer une fenêtre depuis le poste
@@ -905,8 +905,8 @@ entraîner une nouvelle facturation.
 
 Sources : [contrats d’inférence](../../../back/app/llm/mod.rs),
 [façade](../../../back/app/llm/mod.rs),
-[contrôles durables](../../../project/decisions/0170-execution-scope-and-durable-controls.md),
-[décision sur le cycle de vie durable](../../../project/decisions/0097-durable-inference-lifecycle.md).
+[contrôles durables](../../../_bmad-output/decisions/0170-execution-scope-and-durable-controls.md),
+[décision sur le cycle de vie durable](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md).
 
 ### Appeler un agent depuis un client compatible et utiliser Janus
 
@@ -1002,7 +1002,7 @@ limités à la requête. Cet index est distinct du catalogue privé de fichiers 
 
 Sources : [formats, budgets et qualification](../dev/document-qualification.md),
 [parcours de recherche](../user/files.md),
-[routage et limites RAG](../../../project/decisions/0261-capacity-routed-source-owned-document-rag.md),
+[routage et limites RAG](../../../_bmad-output/decisions/0261-capacity-routed-source-owned-document-rag.md),
 recherche autorisée et cycle de vie,
 contrats XLS,
 [contrats MCP](../../../back/app/llm/mod.rs),
@@ -1052,8 +1052,8 @@ tests du parcours multimodal.
   interdite ; une identité incompatible, une enveloppe invalide ou l’absence de preuve requise
   empêche un redémarrage automatique. Une modification de la consigne conserve les preuves d’effets.
 
-Sources complémentaires : [contrat commun de harnais](../../../project/decisions/0100-harness-capability-and-recovery-contract.md),
-[choix du dispatcher](../../../project/decisions/0102-harness-dispatch-choices.md).
+Sources complémentaires : [contrat commun de harnais](../../../_bmad-output/decisions/0100-harness-capability-and-recovery-contract.md),
+[choix du dispatcher](../../../_bmad-output/decisions/0102-harness-dispatch-choices.md).
 
 Sources : [contrats](../../../back/app/harnesses/mod.rs), [API](../../../back/app/harnesses/router.rs),
 [Claude Agent](../components/claude-agent.md).
@@ -1671,7 +1671,7 @@ le travail. La réponse relance le routage avec cette précision. Une question i
 ou expirée sans réponse produit une erreur sans démarrer l’exécution ; une inconnue technique
 que l’agent peut inspecter ne nécessite pas à elle seule une question humaine.
 
-Sources : [organisation adaptative](../../../project/decisions/0171-adaptive-task-organization.md),
+Sources : [organisation adaptative](../../../_bmad-output/decisions/0171-adaptive-task-organization.md),
 [contrat des jalons](../../../back/app/agent/mod.rs),
 persistance et concurrence.
 
@@ -1695,7 +1695,7 @@ conservent leurs contrôles existants et signalent cette limite. Les ACL métier
 L’activité restitue un résumé du périmètre et les décisions ; les anciennes travaux sans périmètre
 conservent leur parcours. Le suivi d’un Goal ne crée pas de nouvelles autorisations.
 
-Sources : [portée et provenance](../../../project/decisions/0170-execution-scope-and-durable-controls.md),
+Sources : [portée et provenance](../../../_bmad-output/decisions/0170-execution-scope-and-durable-controls.md),
 garanties des effets.
 
 ### Planifier et déléguer
@@ -1743,7 +1743,7 @@ la clôture reçoit les diagnostics. Un bilan réussi ne transforme pas le plan 
 reste en erreur et expose la cause, le résultat partiel et la décision attendue. Un retry manuel
 préserve les réussites, reprend le travail inachevé et réarme la clôture pour actualiser le bilan.
 
-Sources : [clôture après échec](../../../project/decisions/0172-requested-closing-actions-after-failure.md),
+Sources : [clôture après échec](../../../_bmad-output/decisions/0172-requested-closing-actions-after-failure.md),
 reprise et bilans.
 
 ### Clarification et approbation
@@ -2043,7 +2043,7 @@ La migration conserve les URI, versions et destinataires des documents existants
 souvenirs partagés deviennent des documents ; les anciens titres privés rejoignent leur contenu.
 Une sauvegarde SQL vérifiée précède le transfert et reste conservée avec les ressources référencées ;
 elle ne remplace pas la sauvegarde des fichiers. Voir la
-[décision d’indépendance](../../../project/decisions/0223-memory-document-independence.md) et les
+[décision d’indépendance](../../../_bmad-output/decisions/0223-memory-document-independence.md) et les
 tests historiques de conservation.
 
 La recherche utilise le contenu courant complet des documents et leur synthèse, ainsi que les
@@ -2112,7 +2112,7 @@ Une correction explicite avec cible et révision conserve les deux affirmations 
 contradiction, sans effacer ni déclarer automatiquement fausse la précédente.
 
 Sources : faits atomiques,
-[contrat et priorité des sources](../../../project/decisions/0257-atomic-memory-facts-and-source-priority.md).
+[contrat et priorité des sources](../../../_bmad-output/decisions/0257-atomic-memory-facts-and-source-priority.md).
 
 Si le profil effectif dispose d’un modèle Décision, la similarité vectorielle ne suffit plus
 à convertir une acquisition en simple rattachement : le choix spécialisé doit confirmer
@@ -2285,7 +2285,7 @@ Mémoire, graphe et éditeur réactualisent leurs données ; une réponse engag�
 ne peut pas repeupler une vue invalidée. Une reconnexion revalide les accès sans retirer ceux qui
 restent accordés par ailleurs.
 
-Sources : [structure documentaire](../../../project/decisions/0106-document-structure-memory.md),
+Sources : [structure documentaire](../../../_bmad-output/decisions/0106-document-structure-memory.md),
 tests de structure et de droits.
 
 ### Portée des interlocuteurs
@@ -2743,7 +2743,7 @@ et suppressions de dossiers ; le rétablissement de l’icône par défaut reste
 
 Une sauvegarde échouée conserve le choix confirmé et peut être réessayée. Les caches sont vidés
 au changement de session ; une ancienne réponse ne remplace pas une icône nouvellement enregistrée.
-Voir le [contrat de classement personnel](../../../project/decisions/0099-personal-document-classification.md).
+Voir le [contrat de classement personnel](../../../_bmad-output/decisions/0099-personal-document-classification.md).
 
 ### Édition riche
 
@@ -3059,7 +3059,7 @@ y compris pour un accès humain direct. Les aperçus hors écran attendent leur 
 zone visible et les réponses anciennes sont ignorées. Une indisponibilité de miniature ne bloque
 pas l’ouverture du document. Les cartes restent concises, sans réintroduire un résumé indépendant.
 Une capture terminée après une modification ne peut pas publier un aperçu ancien.
-Voir la [décision 0163](../../../project/decisions/0163-single-document-thumbnail.md).
+Voir la [décision 0163](../../../_bmad-output/decisions/0163-single-document-thumbnail.md).
 
 ### Sauvegarde, versions et collaboration
 
@@ -3293,7 +3293,7 @@ Ajouter une provenance ne rend pas un souvenir manuel ou un document préexistan
 cette seule preuve conversationnelle. Un fait explicitement oublié n’est pas réacquis à l’identique
 depuis une révision tardive du même round.
 
-Sources : [preuves acquises](../../../project/decisions/0169-conversation-memory-acquired-evidence.md),
+Sources : [preuves acquises](../../../_bmad-output/decisions/0169-conversation-memory-acquired-evidence.md),
 extraction et revalidation.
 
 ### Analyser les pièces jointes encore sans description
@@ -3534,7 +3534,7 @@ même si le catalogue a été construit avant sa révocation.
 
 La synchronisation fournit les descriptions standard manquantes aux intégrations connues,
 actualise les anciennes descriptions standard reconnues et conserve les descriptions
-personnalisées. Voir la [décision sur les services système](../../../project/decisions/0105-mandatory-system-tools.md).
+personnalisées. Voir la [décision sur les services système](../../../_bmad-output/decisions/0105-mandatory-system-tools.md).
 
 ### Connexions par agent et paramètres communs
 
@@ -3684,7 +3684,7 @@ validation habituelle. Un paramètre obligatoire manquant ou une valeur invalide
 L’accord porte sur les arguments réellement exécutés ; les droits, révocations, credentials et
 préconditions restent vérifiés.
 
-Sources : [contrat et limites](../../../project/decisions/0164-tolerant-tool-arguments.md),
+Sources : [contrat et limites](../../../_bmad-output/decisions/0164-tolerant-tool-arguments.md),
 [normalisation](../../../back/app/services/mod.rs),
 garanties de schéma,
 avertissement et reprise.
@@ -5267,7 +5267,7 @@ elle archive et vérifie les anciennes tables avant de finaliser les types. Une 
 un document indépendant bloque la migration. Les marqueurs de reprise empêchent de restaurer
 des droits révoqués ou d’écraser des modifications ultérieures. Les remplacements de clés étrangères
 existantes attendent la contraction, après copie des données ; les nouvelles tables sont créées
-pendant l’expansion. Voir la [décision sur les documents typés](../../../project/decisions/0252-typed-documents.md).
+pendant l’expansion. Voir la [décision sur les documents typés](../../../_bmad-output/decisions/0252-typed-documents.md).
 
 Les mises à jour de sources ou d’images qualifiées conservent un **journal local indépendant de
 l’application et de Logfire** : date UTC, étape, statut et code de sortie, sans recopier les

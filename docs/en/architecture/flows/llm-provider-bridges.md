@@ -50,7 +50,7 @@ Hub API and live inference providers: embeddings and transcription through HF In
 or DeepInfra, MP3 speech through DeepInfra, images through HF Inference. Download-only
 models and unimplemented protocols remain excluded. Routed requests use the existing HF
 token without a separate DeepInfra account. Embeddings retain shared validation and index
-identities, including through the profile API. See [decision 0290](../../../../project/decisions/0290-native-provider-embeddings.md).
+identities, including through the profile API. See [decision 0290](../../../../_bmad-output/decisions/0290-native-provider-embeddings.md).
 
 ## Add a Provider
 

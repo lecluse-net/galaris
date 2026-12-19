@@ -49,7 +49,7 @@ sont modifiables uniquement par les humains : Agent ne peut pas s’auto-attribu
 droits, déléguer Agent à un autre agent ou activer un autre Service administratif.
 La cible d’une connexion est résolue côté serveur. Une révocation bloque aussi les appels
 sur un serveur MCP déjà monté ; la découverte se recalcule avec les droits courants.
-La [décision 0148](../../../project/decisions/0148-agent-admin-delegation.md) fixe ce contrat.
+La [décision 0148](../../../_bmad-output/decisions/0148-agent-admin-delegation.md) fixe ce contrat.
 
 ## Catalogue
 

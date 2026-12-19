@@ -6,7 +6,7 @@ Native inspection and `file_read` on the run URI share persisted operational evi
 waits, last activity and available commands. Runs, variables and attachments inherit the
 parent Process's existing policy, including explicit delegation through the `process` connection.
 Filtering precedes counts and pagination and covers children and metrics.
-See [decision 0198](../../../../project/decisions/0198-process-run-data-and-files.md).
+See [decision 0198](../../../../_bmad-output/decisions/0198-process-run-data-and-files.md).
 
 The human `/processes/catalogue` combines native and external definitions. SQL applies rights,
 search, engine and archive filters before counts and pagination. Only the requested page
@@ -19,7 +19,7 @@ superseded attempts.
 the wait and calls an injected port; Conversation sends a Messenger interaction, retrieves
 the participant's pending requests, and interprets messages and files. The validated result
 and response receipt are atomic; no Process form accepts human replies. See
-[decision 0192](../../../../project/decisions/0192-process-human-interactions-through-messaging.md).
+[decision 0192](../../../../_bmad-output/decisions/0192-process-human-interactions-through-messaging.md).
 
 The native engine adds the [v2 data profile](../../dev/native-processes.md): one process-owned
 `variables` registry shared by activities and loops, name-based `inputs`/`outputs` selections
@@ -120,7 +120,7 @@ patches in that context are deterministic. URI metadata is shared within a batch
 again on the next call. An unambiguous single launch assessed with all final values freezes
 permission without a second inference; later parameter changes retain the final scope check.
 Later messages receive the pending dossier; cancellation, unrelated messages and late results
-do not launch it. See [decision 0270](../../../../project/decisions/0270-conversation-process-input-dossiers.md).
+do not launch it. See [decision 0270](../../../../_bmad-output/decisions/0270-conversation-process-input-dossiers.md).
 
 Before a new launch through `process_start_conversation`, Conversation freezes the requested
 invocations in a permission bound to the actual admitted message. The server checks workflows,
@@ -128,7 +128,7 @@ parameters and execution counts; recovery reuses the same run. This check is not
 an activity reply or a conversation without a launch. It receives the dossier's original
 human request and the participant's recent actual runs to resolve "relaunch it". Occurrences
 count identical launches requested within the current message, never historical executions. See
-[decision 0195](../../../../project/decisions/0195-conversation-process-launch-permissions.md)
+[decision 0195](../../../../_bmad-output/decisions/0195-conversation-process-launch-permissions.md)
 for the limits of model-assisted interpretation and the covered tool surface.
 
 The `process` Service groups discovery, launch and monitoring with native definition,
@@ -214,7 +214,7 @@ The common tool boundary removes unknown keys from a closed schema before valida
 authorization. It adds a `galaris.tool-arguments/v1` warning without changing business output
 or nested objects. Required parameters and invalid values remain enforced; human consent
 covers the corrected call. See
-[0164](../../../../project/decisions/0164-tolerant-tool-arguments.md).
+[0164](../../../../_bmad-output/decisions/0164-tolerant-tool-arguments.md).
 
 ## Startup
 
@@ -334,4 +334,4 @@ A failure does not prevent attempts to stop the other runs. A logical terminal w
 terminal later, without changing its logical status or immutable output and without replaying
 the effect. Missing remote references, network errors and nonterminal responses retain
 uncertainty. Process retains the observation receipt.
-See [0170](../../../../project/decisions/0170-execution-scope-and-durable-controls.md).
+See [0170](../../../../_bmad-output/decisions/0170-execution-scope-and-durable-controls.md).

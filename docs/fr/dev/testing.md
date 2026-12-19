@@ -156,7 +156,7 @@ tests déterministes de ses formulaires, autorisations et publications.
 La CI automatique exécute `make tests-rust-quick` avec le profil Rust `local`.
 Elle lance les tests ordinaires du binaire, ceux du client Claude épinglé face à
 un fournisseur local et une sélection sur PostgreSQL jetable. Elle couvre le registre
-`project/regressions.json`, les consommateurs d’événements, les droits sur les ressources,
+`_bmad-output/regressions.json`, les consommateurs d’événements, les droits sur les ressources,
 la reprise du journal mémoire et le refus d’écriture sur un montage réellement en lecture
 seule. Un serveur MCP local retient l’accusé de réception après une écriture. Après
 expiration du délai et redémarrage du routeur, une nouvelle demande portant le même

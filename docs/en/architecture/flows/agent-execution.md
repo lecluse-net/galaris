@@ -14,7 +14,7 @@ execution retries. Already running tools drain for twenty seconds during shutdow
 allows ninety seconds for the backend. A safe checkpoint resumes after effects. Journaled
 responses are linked without resending; delivery without a receipt remains `UNKNOWN`.
 See [conversation states](../state-machines.md) and
-[0178](../../../../project/decisions/0178-conversation-worker-recovery.md).
+[0178](../../../../_bmad-output/decisions/0178-conversation-worker-recovery.md).
 
 A closed MCP transport keeps the in-flight call pending. The harness automatically
 resumes reads and idempotent calls from the latest batch with their original arguments
@@ -41,11 +41,11 @@ For a work item, both embedded harnesses write a checkpoint before the first inf
 and persist a successful final result before handing it to the scheduler. If the
 worker disappears during streaming, a new attempt resumes the same run according
 to its recorded effects. If the final result is already available, the new
-attempt applies it without calling the model again. [Recovery contract](../../../../project/decisions/0100-harness-capability-and-recovery-contract.md)
+attempt applies it without calling the model again. [Recovery contract](../../../../_bmad-output/decisions/0100-harness-capability-and-recovery-contract.md)
 
 Conversations and work items have independent MCP preparation queues. The database
 coordinates provider capacity. The scheduler reserves interactive capacity before
-claiming background work. [LLM admission](../../../../project/decisions/0181-provider-llm-admission.md)
+claiming background work. [LLM admission](../../../../_bmad-output/decisions/0181-provider-llm-admission.md)
 
 ## Contact coordinate detection in the Dispatcher
 
@@ -93,8 +93,8 @@ identities and history and rewires conversation and acquisition references.
 `CONTACT_CAPTURE_ENABLED` controls capture; `MEMORY_DUPLICATE_SIMILARITY_THRESHOLD` controls Dream
 candidate selection, defaulting to 92%. Memory acquisition, recall and duplicate or contradiction
 findings use that same setting. LLM work remains outside the detection budget. See
-[0255](../../../../project/decisions/0255-dispatcher-contact-coordinate-detection.md) and
-[0256](../../../../project/decisions/0256-contact-acquisition-and-dream-reconciliation.md).
+[0255](../../../../_bmad-output/decisions/0255-dispatcher-contact-coordinate-detection.md) and
+[0256](../../../../_bmad-output/decisions/0256-contact-acquisition-and-dream-reconciliation.md).
 
 ## Work tools in Claude Agent
 
@@ -138,8 +138,8 @@ delivering the result.
 Managed network runtimes block new actions on suspension, retain receipts
 for calls in progress and close the inference. Uncertain effects retain their
 reconciliation path. See
-[0260](../../../../project/decisions/0260-peer-wait-at-tool-boundary.md) and
-[0335](../../../../project/decisions/0335-unified-rust-agent-inference.md).
+[0260](../../../../_bmad-output/decisions/0260-peer-wait-at-tool-boundary.md) and
+[0335](../../../../_bmad-output/decisions/0335-unified-rust-agent-inference.md).
 
 For a work item, the Dispatcher selects `direct`, `tracked` or `clarify` in its existing routing
 inference. Simple actions stay direct. Long or complex work prepares its method and retains
@@ -155,7 +155,7 @@ exposes revision and tracking. Writes check ownership and phase, lock the work i
 checkpoints. Routine updates apply by key to the saved plan. Version checks are available
 for deliberate corrections or full replacement. The receipt explains omitted changes.
 Milestone progress is declarative. Completion relies on verified resources and the terminal
-result. See [0171](../../../../project/decisions/0171-adaptive-task-organization.md).
+result. See [0171](../../../../_bmad-output/decisions/0171-adaptive-task-organization.md).
 Required milestones (`required=true`, the historical default) remain separate from optional
 additions (`required=false`). An unavailable addition may be `skipped` with its reason when known;
 its omission remains visible without counting as unfinished required work in progress.
@@ -188,20 +188,20 @@ before copying; a failed projection prevents stale execution. Refresh requests a
 persisted independently of the UI, and runtime status includes skill readiness.
 A checkpoint continuation retains the skills and credentials of the remote
 operation it reconciles.
-See [0131](../../../../project/decisions/0131-harness-skill-reconciliation.md).
+See [0131](../../../../_bmad-output/decisions/0131-harness-skill-reconciliation.md).
 
 The shared harness validator holds the candidate result until the stream ends normally
 and adapter cleanup completes. Messages are still forwarded immediately. An invalid
 or stalled tail fails before any success is published;
 `AgentDriverSpec.stream_close_timeout_seconds` bounds closure for every driver. See
-[decision 0098](../../../../project/decisions/0098-harness-stream-acceptance.md).
+[decision 0098](../../../../_bmad-output/decisions/0098-harness-stream-acceptance.md).
 
 Every harness, including the embedded implementation, has a policy in the harness
 catalogue. Effective capabilities intersect implementation, configuration and the
 selected target's verified capabilities. Checkpoint payloads are opaque to orchestration;
 their driver decides whether recovery or objective amendment is safe. Cancellation
 receipts distinguish a request from a confirmed stop. See
-[0100](../../../../project/decisions/0100-harness-capability-and-recovery-contract.md).
+[0100](../../../../_bmad-output/decisions/0100-harness-capability-and-recovery-contract.md).
 
 For a failed direct Claude execution with no effects, retry checks that the
 agent still uses the embedded harness. The scheduler checks the harness,
@@ -213,7 +213,7 @@ An explicit retry on the external OpenAI Messages harness requires a confirmed
 stop and revocation of the previous grant, among other checks. It creates a new
 run identity and keeps the attempt history. Automatic recovery continues to
 observe the existing run.
-See [0214](../../../../project/decisions/0214-explicit-task-retry-fresh-inference.md).
+See [0214](../../../../_bmad-output/decisions/0214-explicit-task-retry-fresh-inference.md).
 
 ## Resuming observation of a v1 execution
 
@@ -283,7 +283,7 @@ Older SQL journals keep their original reader. Back up and restore the database
 and run files together. After a storage error, check the volume and receipts
 before deciding whether to resume.
 
-[Decision 0340](../../../../project/decisions/0340-agent-execution-journal.md)
+[Decision 0340](../../../../_bmad-output/decisions/0340-agent-execution-journal.md)
 describes the supported paths, storage limits and retention policy. Work lists
 and search use a 4,000-character preview. Open the authorized detail view to
 read the full answer.
@@ -295,13 +295,13 @@ limited to the agent, Harness and exact action name. `app.services` stores that 
 configuration fingerprint, then claims a separate one-use authorization for each operation.
 Revocation blocks unconsumed dispatches; context, run and resource guards still apply.
 The internal Harness is excluded from this mechanism.
-See [0177](../../../../project/decisions/0177-runtime-action-type-consent.md).
+See [0177](../../../../_bmad-output/decisions/0177-runtime-action-type-consent.md).
 
 Chat/Responses requests without an explicit budget use the served model's published output
 capacity, within the estimated remaining context. Runtime discovery also covers existing
 configured models; missing metadata does not block the call. Explicit short-call budgets
 and rejection of incomplete results remain unchanged.
-See [0139](../../../../project/decisions/0139-provider-output-capacity.md).
+See [0139](../../../../_bmad-output/decisions/0139-provider-output-capacity.md).
 
 Internal Chat/Responses models use the durable inference facade in `app.llm`. Dispatcher
 also uses the structured adapter with a frozen schema and validation context.
@@ -315,14 +315,14 @@ queue. The latest change is flushed even if the provider pauses.
 input context; a missing revision triggers an authorized snapshot read. Creation and
 terminal events remain complete. Journal events are still committed before delivery;
 text and protocol readers use distinct wakeups. See
-[0207](../../../../project/decisions/0207-bounded-stream-supervision.md).
+[0207](../../../../_bmad-output/decisions/0207-bounded-stream-supervision.md).
 
 Reading an attempt returns messages followed by exactly one terminal result. Reconnection
 continues from a cursor; `resume` creates a new attempt of the frozen request. The service
 never replays tools. Synchronous and HTTP adapters request stop when cancelled; closing a
 plain journal subscription leaves autonomous inference running. See the
 [inference states](../state-machines.md) and
-[0097](../../../../project/decisions/0097-durable-inference-lifecycle.md).
+[0097](../../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md).
 
 `prepare_inference` (or `POST /llm/openai/inferences?prepared=true`) stores the frozen request,
 authority and configuration without calling a provider. `start` dispatches that identity;
@@ -332,7 +332,7 @@ current revision. Reads expose `revision` and `deadline_at`. `deadline_seconds` 
 admission and includes preparation, queuing, pauses and resumes; resuming cannot renew it.
 Expiry retains partial output and costs and stops local transport without claiming physical
 provider termination. Explicit replay creates another inference, preserves the original and
-may duplicate billing. See [0170](../../../../project/decisions/0170-execution-scope-and-durable-controls.md).
+may duplicate billing. See [0170](../../../../_bmad-output/decisions/0170-execution-scope-and-durable-controls.md).
 
 Each physical Chat/Responses call also has an absolute deadline, fixed at admission by
 `LLM_CALL_TIMEOUT_MINUTES` (30 minutes by default, configurable in Work preferences).
@@ -366,7 +366,7 @@ verifies support for the authorization protocol before starting it. Unknown outc
 prohibit automatic replay.
 The result uses JSON-mode serialization before JSONB persistence, including approval-request
 UUIDs; reloading preserves their identities.
-See [0153](../../../../project/decisions/0153-common-action-authorizations.md).
+See [0153](../../../../_bmad-output/decisions/0153-common-action-authorizations.md).
 
 Arguments answered by a `RetryPromptPart` remain complete; only calls with a successful
 tool result are eligible for argument compaction. Explicit errors returned as results also
@@ -384,20 +384,20 @@ current turn supplement preparation context, including after approval. The harne
 them from its checkpoint; an agent's submission hint alone is insufficient. They identify
 documents to continue without authorizing extra work: the current human request, scope,
 resource ACLs and writing approval remain separate checks.
-See [0250](../../../../project/decisions/0250-current-document-receipts-for-task-admission.md).
+See [0250](../../../../_bmad-output/decisions/0250-current-document-receipts-for-task-admission.md).
 
 For document updates within a folder identified by context, preparation selects the folder URI;
 each edit then checks live membership and permissions. If a context quote is paraphrased but
 retains an independently verified target, the server replaces the paraphrase with that source URI.
 The human-request quote must remain exact; submission hints alone cannot supply a target.
-See [0206](../../../../project/decisions/0206-contextual-task-write-targets.md).
+See [0206](../../../../_bmad-output/decisions/0206-contextual-task-write-targets.md).
 
 The common MCP boundary removes unknown top-level keys from a closed schema before validation
 and authorization. Results add a `galaris.tool-arguments/v1` warning without ignored values;
 the Rig Core projection delivers it to the model and retains it in the checkpoint.
 Replaying that response does not repeat the effect. Required parameters, values, nested
 objects and open or composed schemas retain their usual validation.
-See [0164](../../../../project/decisions/0164-tolerant-tool-arguments.md).
+See [0164](../../../../_bmad-output/decisions/0164-tolerant-tool-arguments.md).
 
 After a text round is durably `SUCCEEDED`, the scheduler marks that round's LLM/tool incidents
 as recovered, preserving errors and the aggregate pattern's review status. Approval waits,
@@ -409,14 +409,14 @@ streams wait for new journal events using their cursor; pause and stop wake the 
 without waiting for its lease heartbeat (5 seconds). Recovery scans remain at 30 seconds
 for LLM/Conversation and 15 seconds for Work, with earlier wakeups for persisted retries.
 Maintenance jobs keep their own cadence. See
-[0145](../../../../project/decisions/0145-committed-runtime-wakeups.md) for producers,
+[0145](../../../../_bmad-output/decisions/0145-committed-runtime-wakeups.md) for producers,
 transaction guarantees and the limits of this local single-worker transport.
 
 The internal harness returns structured tool errors to the model, including errors
 whose effects remain uncertain. The model decides whether to verify, correct, continue
 or stop. The v5 checkpoint distinguishes these acknowledged errors from calls interrupted
 without a response; the stream still reports a tool failure without automatically failing
-the work item. See [0103](../../../../project/decisions/0103-tool-errors-return-to-agent.md).
+the work item. See [0103](../../../../_bmad-output/decisions/0103-tool-errors-return-to-agent.md).
 
 Scope rejections retain their `clarify` or `deny` decision in native MCP evidence and the
 checkpoint. The model-facing result carries an `execution_scope_*` code and
@@ -435,7 +435,7 @@ Conversations display text fragments immediately. Work views wait for block comp
 (`AIMessage.stream_complete`) before displaying text or reasoning; states and tool results
 keep updating during execution. Legacy drivers without markers wait for the next operation
 or terminal result, and call-based views wait for `completed_at`. Internal fragments remain
-available to guards and checkpoints. See [0087](../../../../project/decisions/0087-task-activity-snapshots.md).
+available to guards and checkpoints. See [0087](../../../../_bmad-output/decisions/0087-task-activity-snapshots.md).
 
 The visual `WorkAttempt.data.live_activity` checkpoint is limited to 40 messages of 4,000 characters,
 without prompts. Service arguments and structured results each retain a preview of at most
@@ -467,7 +467,7 @@ Work and Conversation separate time within LLM calls from unattributed time betw
 concurrent calls count only once. work items also show time from admission and their first claim.
 Missing journal or call-end evidence leaves the corresponding measurement unknown. These
 server timings measure neither client rendering nor delivery to the recipient.
-See [decision 0087](../../../../project/decisions/0087-task-activity-snapshots.md) for limits,
+See [decision 0087](../../../../_bmad-output/decisions/0087-task-activity-snapshots.md) for limits,
 rehydration and the distinction from future generic effect authorization.
 
 ## Requester authority
@@ -530,7 +530,7 @@ Claude also receives Galaris Memory recall before inference. In Deep, the server
 resolves the requester's contact, puts authorized excerpts in the system prompt,
 and sends the user's message verbatim. Searches on `memory://` and explicit
 memory writes use the same contact scope. Each Deep session retains its own
-encrypted transcript. See [decision 0332](../../../../project/decisions/0332-embedded-claude-console-memory.md).
+encrypted transcript. See [decision 0332](../../../../_bmad-output/decisions/0332-embedded-claude-console-memory.md).
 
 ## Decision Owners
 
@@ -556,8 +556,8 @@ driver does not recalculate these decisions after receiving the `AgentRunRequest
 Chat and voice rounds without a work item do not depend on the external harness catalogue.
 For durable work, a selected external endpoint has one run slot per agent. Run authorization
 checks the agent, assignment and attempt before admitting effects. See
-[0304](../../../../project/decisions/0304-runtime-llm-call-attribution.md) and
-[0327](../../../../project/decisions/0327-embedded-conversation-inference-origin.md).
+[0304](../../../../_bmad-output/decisions/0304-runtime-llm-call-attribution.md) and
+[0327](../../../../_bmad-output/decisions/0327-embedded-conversation-inference-origin.md).
 
 The `app.harnesses` catalogue stores reusable OpenAI Messages configurations. Selection
 requires no provisioning. Disabling or deleting a configuration detaches its agents without
@@ -620,7 +620,7 @@ automatically; they remain flagged as blockers until completion.
    bounded waves. Workspaces and their documents remain sequential: ordering never requires
    merging an entire collection into one leaf. Retrying preserves successful items, the frozen
    inventory and effect journals, then resumes the failed item.
-   See [0140](../../../../project/decisions/0140-progressive-plan-collections.md).
+   See [0140](../../../../_bmad-output/decisions/0140-progressive-plan-collections.md).
    This policy comes from the Markdown Param `ai.planner-system-prompt`, also copied into the
    Planner datasets in the Lab. The server separately adds the effective limits and the
    clarification-cycle and work-unit contracts, taking precedence over conflicting decomposition
@@ -705,7 +705,7 @@ automatically; they remain flagged as blockers until completion.
    reasoning from model history and warns the model to change approach using authorized tools.
    At most two recoveries share the original budget and effect journal; completed writes are
    preserved. A persistent loop terminates with an unfinished-work diagnostic. Other drivers
-   retain the shared guard's terminal failure. See [0176](../../../../project/decisions/0176-guided-reasoning-recovery.md).
+   retain the shared guard's terminal failure. See [0176](../../../../_bmad-output/decisions/0176-guided-reasoning-recovery.md).
    The live Conversation and Work surfaces strictly share the same content contract: each
    interaction is an `AIMessage`, their accumulation is an `AIResult`, and the authoritative
    terminal result is also an `AIResult`. WebSocket envelopes may add ordered control signals
@@ -768,7 +768,7 @@ The console helper v2 can resolve this state using a remote receipt linked to th
 before execution. Reconciliation remains bounded and keeps the same SSH target. Manual retries
 preserve the journal; a replaced or expired attempt cannot write checkpoints. The latest state
 is also archived in `WorkAttempt.data.agent_checkpoint`.
-See [ADR 0093](../../../../project/decisions/0093-tool-outcome-evidence-and-console-recovery.md).
+See [ADR 0093](../../../../_bmad-output/decisions/0093-tool-outcome-evidence-and-console-recovery.md).
 A previous conservative classification may be repaired on resumption when the current native
 contract now explicitly declares the same tool `read` or `idempotent`; the interrupted call is
 then closed as retryable. An unknown or non-idempotent effect without evidence stays blocked.
@@ -801,7 +801,7 @@ pagination and revision controls in valid, bounded JSON previews, including coll
 of small values. New results too large for the context also receive an explicit preview.
 Original results and call identities remain recorded; a preview proves neither an empty
 source nor a failed read, and its marker prevents accidental writes of abbreviated content.
-See [0103](../../../../project/decisions/0103-tool-errors-return-to-agent.md).
+See [0103](../../../../_bmad-output/decisions/0103-tool-errors-return-to-agent.md).
 When the provider policy permits it
 (OpenAI/Codex and xAI), the Responses adapter calls `/responses/compact` on the old prefix,
 retains the last two atomic blocks, and reinjects the encrypted element. Other Responses policies
@@ -883,7 +883,7 @@ without a primary document, if a produced file has no active final artifact, or 
 originated Work has no delivery receipt. Recovering a failed direct execution with an empty model
 response requires a delivered artifact and its matching native receipt. A direct execution reported
 as successful retains its driver's terminal result, as specified in
-[ADR 0101](../../../../project/decisions/0101-dispatch-without-action-judgment.md).
+[ADR 0101](../../../../_bmad-output/decisions/0101-dispatch-without-action-judgment.md).
 Plan leaves retain explicit messaging tools, but their terminal
 text is never sent automatically: only the root work item carries the automatic fallback delivery.
 A separate progress message does not qualify as delivery of the result: the fallback is removed
@@ -914,7 +914,7 @@ When native execution evidence confirms an argument validation rejection, the in
 harness reuses that rejection for identical arguments in the same run. Corrected arguments
 are dispatched normally. Permissions, revision conflicts and uncertain effects still follow
 their respective recovery paths.
-See [0103](../../../../project/decisions/0103-tool-errors-return-to-agent.md).
+See [0103](../../../../_bmad-output/decisions/0103-tool-errors-return-to-agent.md).
 
 During an internal harness Work, a second consecutive read of the same versioned HTML
 page prompts the model with the exact continuation arguments or confirms the end of the
@@ -954,7 +954,7 @@ or a missing sequence. During slow publication, plain fragments of one identifie
 are coalesced into a replacement with its starting cursor (`base_sequence`). Mixed bursts
 retain the full snapshot. Every critical write checks the lease token,
 including finalization after transport.
-See [ADR 0062](../../../../project/decisions/0062-identified-message-streams.md).
+See [ADR 0062](../../../../_bmad-output/decisions/0062-identified-message-streams.md).
 
 A human Messenger message is linked directly to a round in its `Room` by `app.conversation`.
 Its scheduler claims only the round and uses the effective agent profile's `low` text level.
@@ -1041,7 +1041,7 @@ prompt. Without a model, after failure or without a sufficient conclusion, it mu
 the pending request and select and launch a suitable Process itself when needed. A partial
 catalog cannot prove that no Process applies. Analysis performs no effects and does not change
 the work item dispatcher. Direct voice paths retain this responsibility in the executor.
-See [ADR 0194](../../../../project/decisions/0194-conversation-decision-routing.md).
+See [ADR 0194](../../../../_bmad-output/decisions/0194-conversation-decision-routing.md).
 The executor chooses tools and durable work admission.
 The controller no longer judges a successful response: missing admission, missing tool activity,
 or repeated wording never trigger another execution. Execution errors reach the scheduler,
@@ -1113,7 +1113,7 @@ can investigate a method; verified limits, ACLs, human denials and pending appro
 authoritative. Text, turn-based Voice and realtime receive the same local projection of
 Services excluded from conversation, without remote discovery or mounting additional tools.
 No additional classifier runs. Updates preserve customized prompts; see decision
-[0297](../../../../project/decisions/0297-unified-conversation-capability-policy.md).
+[0297](../../../../_bmad-output/decisions/0297-unified-conversation-capability-policy.md).
 
 The three executors share a single `Untrusted data boundary` node placed before context data.
 Memory headers and conversational rules no longer repeat this hierarchy. Short prompts also open
@@ -1420,7 +1420,7 @@ implicitly named by the current request, such as the same tracking document. It 
 verbatim quotes of that request and the context identifying the URI; the server checks
 their provenance before granting only `file.write`. A reference in the objective or memory
 alone is insufficient. This resolution grants neither deletion nor transport.
-See [0206](../../../../project/decisions/0206-contextual-task-write-targets.md). Children inherit
+See [0206](../../../../_bmad-output/decisions/0206-contextual-task-write-targets.md). Children inherit
 the parent scope even when their prose or payload supplies other grants. Historical work items
 without a scope preserve their existing execution path.
 
@@ -1456,4 +1456,4 @@ Explicit replacement freezes the descendant tree and calls external owners outsi
 locks. The successor remains suspended until each run has stop evidence, leases are released
 and the Process owner confirms termination. Tree expansion, a new run, deletion or an unknown
 owner produces a conflict. Human holds and independent work remain preserved. Goals and
-unknown waits are explicitly refused. See [0170](../../../../project/decisions/0170-execution-scope-and-durable-controls.md).
+unknown waits are explicitly refused. See [0170](../../../../_bmad-output/decisions/0170-execution-scope-and-durable-controls.md).

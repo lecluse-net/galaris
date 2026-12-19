@@ -145,7 +145,7 @@ organization without removing role grants. Later synchronizations preserve renam
 unassignments and deleted categories: initialization is recorded once per category.
 
 The split from former broad privileges includes a one-time preservation step for existing
-roles, described in [decision 0233](../../../project/decisions/0233-functional-domain-privileges.md)
+roles, described in [decision 0233](../../../_bmad-output/decisions/0233-functional-domain-privileges.md)
 and implemented in
 [`domain_projection.py`](../../../back/core/authorize/mod.rs).
 It is not a permanent equivalence between old and new privileges. New roles require
@@ -154,7 +154,7 @@ additional settings privileges in every custom role. Administrators retain all d
 privileges; no additional global scope is inferred for other roles.
 
 The settings, Mail and Calendar continuation is described in
-[decision 0235](../../../project/decisions/0235-functional-settings-and-source-authorization.md).
+[decision 0235](../../../_bmad-output/decisions/0235-functional-settings-and-source-authorization.md).
 A former read-only Mail approver needs explicit `MAIL_EDIT` and `PERMISSION_DECIDE` grants
 for journal reviews. Global Goal changes retain `AGENT_MANAGE_ALL`; the generic parameter
 API cannot bypass that scope.

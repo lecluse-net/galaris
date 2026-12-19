@@ -73,6 +73,6 @@ Chat/Responses calls. Model discovery, credit reads and authentication are not g
 
 The scheduler tests cover concurrency,
 priorities, protected capacity, cancellation, live configuration changes and provider
-independence. The [accepted contract](../../../project/decisions/0181-provider-llm-admission.md)
+independence. The [accepted contract](../../../_bmad-output/decisions/0181-provider-llm-admission.md)
 describes other paths and qualification limits. [Provider parameters](../dev/provider-parameters.md)
 and [usage readers](../dev/provider-quotas.md) remain separate contracts.

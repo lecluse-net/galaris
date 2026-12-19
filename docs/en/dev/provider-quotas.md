@@ -22,7 +22,7 @@ reconstruct balances of accounts also used by other clients.
 | OpenAI API | Possible, not integrated | Organization usage and costs using a separate Admin key. These reports alone do not supply prepaid balance or a comparable ceiling. | [Usage and Cost APIs](https://developers.openai.com/cookbook/examples/completions_usage_api) |
 | Anthropic API | Possible, not integrated | Admin API usage and costs; administrative credentials rather than workspace-scoped inference keys. Unavailable for individual accounts. Distinguish Claude Platform from Claude Enterprise. | [Usage and Cost API](https://platform.claude.com/docs/en/manage-claude/usage-cost-api) |
 | OpenRouter | Integrated | Remaining key funds through `/key`; account balance through `/credits` using an optional management key. Amount only, without a gauge based on cumulative purchases. | [Credits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) |
-| Mammouth AI | Integrated, live schema unconfirmed | `/key/info`: key spending and budget when supplied. Reader fields remain verified with synthetic responses; application quotas are separate. | [Decision and validation limit](../../../project/decisions/0146-provider-usage-snapshots.md), [service documentation](https://info.mammouth.ai/docs/api/) |
+| Mammouth AI | Integrated, live schema unconfirmed | `/key/info`: key spending and budget when supplied. Reader fields remain verified with synthetic responses; application quotas are separate. | [Decision and validation limit](../../../_bmad-output/decisions/0146-provider-usage-snapshots.md), [service documentation](https://info.mammouth.ai/docs/api/) |
 | DeepSeek | Integrated | `/user/balance`: USD/CNY balances; no original ceiling for a percentage. | [Balance](https://api-docs.deepseek.com/api/get-user-balance) |
 | ElevenLabs | Integrated | `/v1/user/subscription`: credit usage, limit and next reset; `User → Read` permission. | [Subscription](https://elevenlabs.io/docs/api-reference/user/subscription/get) |
 | SunoAPI.org | Integrated | `/api/v1/generate/credit`: third-party service credits remaining, without a ceiling. | [Remaining credits](https://docs.sunoapi.org/suno-api/get-remaining-credits) |
@@ -53,7 +53,7 @@ configuration. The interface also ignores the old support flag to avoid
 redisplaying a gauge from an older backend. Former account-discovery and monthly-quota
 tests are replaced by the guarantee that no spending ceiling substitutes for a balance.
 There is no fallback to estimated spend or private web sessions.
-See [decision 0146](../../../project/decisions/0146-provider-usage-snapshots.md)
+See [decision 0146](../../../_bmad-output/decisions/0146-provider-usage-snapshots.md)
 and the [user journey](../user/navigation.md).
 
 Readers are covered by `test_provider_quotas` and existing ChatGPT coverage

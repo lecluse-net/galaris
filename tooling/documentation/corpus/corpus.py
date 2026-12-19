@@ -26,9 +26,40 @@ def source_root() -> Path:
     return Path("/opt/galaris-documentation")
 
 
+def publication_path(source: str) -> str | None:
+    """Match the Rust manifest's stable URIs for published BMAD sources."""
+    if source.startswith("docs/"):
+        return source
+    relative = source.removeprefix("_bmad-output/")
+    if relative.startswith("decisions/"):
+        return f"project/{relative}"
+    if relative == "initiative-galaris/initiative-galaris.md":
+        return "project/plans/README.md"
+    if relative in {
+        "initiative-galaris/agent-execution-v1/schema.json",
+        "initiative-galaris/agent-execution-v1/examples.json",
+    }:
+        return relative.replace("initiative-galaris/", "project/plans/", 1)
+    match = re.fullmatch(r"backlog/(?:story|spike)-([a-z0-9-]+)\.md", relative)
+    if not match:
+        match = re.fullmatch(r"initiative-galaris/tickets/epic-([a-z0-9-]+)/epic-\1\.md", relative)
+    return f"project/plans/{match[1]}.md" if match else None
+
+
+def bmad_status(text: str) -> str | None:
+    header, separator, _ = text.removeprefix("---\n").partition("\n---\n")
+    lines = header.split("\n")
+    if not text.startswith("---\n") or not separator or "documentation: true" not in lines:
+        return None
+    status = next((line[8:] for line in lines if line.startswith("status: ")), "")
+    if status in {"draft", "ready-for-dev", "in-progress", "in-review", "built", "done", "blocked", "dropped"}:
+        return status
+    return None
+
+
 def _files(root: Path) -> tuple[Path, ...]:
     files: list[Path] = []
-    for relative in ("docs", "project/decisions", "project/plans"):
+    for relative in ("docs", "_bmad-output/decisions", "_bmad-output/initiative-galaris", "_bmad-output/backlog"):
         directory = root / relative
         if not directory.is_dir() or directory.is_symlink():
             continue
@@ -39,6 +70,8 @@ def _files(root: Path) -> tuple[Path, ...]:
                 continue
             if any(parent.is_symlink() for parent in path.parents if parent != root):
                 continue
+            if publication_path(path.relative_to(root).as_posix()) is None:
+                continue
             if path.stat().st_size > MAX_FILE_BYTES:
                 raise ValueError("A documentation source exceeds the file size limit.")
             files.append(path)
@@ -47,13 +80,16 @@ def _files(root: Path) -> tuple[Path, ...]:
 
 def _sections(page: Page) -> list[Passage]:
     content = page.content
-    offsets = [0]
-    for line in content.splitlines(keepends=True):
+    body = content
+    if page.kind == "plan" and page.path.endswith(".md"):
+        body = content.split("\n---\n", 1)[1]
+    offsets = [len(content) - len(body)]
+    for line in body.splitlines(keepends=True):
         offsets.append(offsets[-1] + len(line))
-    boundaries: list[tuple[int, str]] = [(0, page.title)]
+    boundaries: list[tuple[int, str]] = [(offsets[0], page.title)]
     hierarchy: list[tuple[int, str]] = []
     if page.path.endswith(".md"):
-        tokens = _MARKDOWN.parse(content)
+        tokens = _MARKDOWN.parse(body)
         for index, token in enumerate(tokens):
             if token.type != "heading_open" or token.map is None:
                 continue
@@ -88,20 +124,28 @@ def _sections(page: Page) -> list[Passage]:
 def _load(root: Path, signature: tuple[tuple[str, int, int], ...], version: str) -> Corpus:
     if sum(size for _, _, size in signature) > MAX_CORPUS_BYTES:
         raise ValueError("The documentation corpus exceeds the size limit.")
-    contents = {path: (root / path).read_text(encoding="utf-8") for path, _, _ in signature}
-    plan_index = contents.get("project/plans/README.md", "")
-    statuses = dict(re.findall(r"\]\(([^)]+\.md)\)\s*\|\s*`([^`]+)`", plan_index))
+    contents: dict[str, str] = {}
+    for source, _, _ in signature:
+        path = publication_path(source)
+        if path is None:
+            continue
+        content = (root / source).read_text(encoding="utf-8")
+        if path.startswith("project/plans/") and path.endswith(".md") and not bmad_status(content):
+            continue
+        if path in contents:
+            raise ValueError(f"Duplicate published documentation path: {path}")
+        contents[path] = content
     pages: list[Page] = []
     digest = hashlib.sha256(b"documentation-corpus-v1")
     digest.update(version.encode())
-    for path, content in contents.items():
+    for path, content in sorted(contents.items()):
         parts = path.split("/")
         title_match = re.search(r"^#\s+(.+)$", content, re.MULTILINE)
         title = title_match.group(1).strip() if title_match else Path(path).name
         kind = "plan" if path.startswith("project/plans/") else (
             "decision" if path.startswith("project/decisions/") else "documentation"
         )
-        status = statuses.get(Path(path).name, "design") if kind == "plan" else (
+        status = (bmad_status(content) or "design") if kind == "plan" else (
             "recorded" if kind == "decision" else "current"
         )
         language = parts[1] if len(parts) > 1 and parts[1] in {"fr", "en"} else "und"

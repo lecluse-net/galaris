@@ -34,7 +34,7 @@ Une recherche ciblée peut être suivie de deux recherches complémentaires au p
 L’agenda temporel et le brief Memory ordinaire disposent de budgets distincts. Les limites de caractères et
 les droits restent stricts. Les grands tableaux documentaires conservent les en-têtes de colonnes
 dans leurs passages. Une correction garde l'ancienne preuve sauf demande explicite d'effacement.
-Voir [0249](../../../../project/decisions/0249-memory-evidence-and-dataset-retrieval.md).
+Voir [0249](../../../../_bmad-output/decisions/0249-memory-evidence-and-dataset-retrieval.md).
 
 Les items peuvent porter un objet `temporal` facultatif (année, mois, jour, jour ISO de semaine,
 heure et minute). Toutes les composantes utilisent le fuseau global de Galaris (`TZ`), sans
@@ -50,7 +50,7 @@ ordinaire ne réinjecte pas ces éléments. `calendar_events` permet une consult
 `memory_upcoming` conserve sa lecture de compatibilité avec son anticipation propre.
 La temporalité est indépendante de la validité
 et ne déclenche ni notification ni expiration. Voir la décision
-[0144](../../../../project/decisions/0144-partial-memory-temporality.md).
+[0144](../../../../_bmad-output/decisions/0144-partial-memory-temporality.md).
 
 La liste d'administration réutilise `next_match` via le filtre `temporal` de `/memory/browse`.
 L'IHM applique toujours le filtre, dès la première recherche, sans possibilité de désactivation.
@@ -130,7 +130,7 @@ Ces signaux ne déclenchent pas de recherche ou de modèle
 supplémentaire et ne changent pas la priorité des ancres temporelles. Ils restent
 heuristiques : homonymes, surnoms inconnus, pronoms et dates historiques nécessitent
 des preuves supplémentaires. Voir la décision
-[0158](../../../../project/decisions/0158-indexed-memory-query-evidence.md).
+[0158](../../../../_bmad-output/decisions/0158-indexed-memory-query-evidence.md).
 
 Pour une question sur une personne indirectement désignée, des assertions positives
 entre deux noms complets peuvent identifier la cible dans les extraits déjà accessibles.
@@ -215,7 +215,7 @@ incomplète bloque la contraction. Les anciens souvenirs effectivement partagés
 deviennent des documents avec leurs droits ; les souvenirs privés gardent leur agent.
 Les ressources archivées restent protégées du nettoyage d'orphelins. La purge des
 archives exige une opération distincte. Voir la
-[décision 0223](../../../../project/decisions/0223-memory-document-independence.md).
+[décision 0223](../../../../_bmad-output/decisions/0223-memory-document-independence.md).
 
 Avant une délégation, le propriétaire partage explicitement le document puis place son UUID dans
 l'objectif du travail enfant. Les agents conservent les notes provisoires dans le document et
@@ -286,7 +286,7 @@ cette règle. Une demande simple de coordonnées et une identité autonome passe
 lecture exacte sans embeddings ni reranking de l'annuaire. Une question plus riche conserve
 le chemin hybride. Les acquiescements seuls ne remplacent pas le dernier sujet humain d'une
 relance ; un changement explicite de sujet reste respecté. Admission, droits, validité et
-révisions sont toujours recontrôlés. Voir [0258](../../../../project/decisions/0258-contextual-resource-identity-recall.md).
+révisions sont toujours recontrôlés. Voir [0258](../../../../_bmad-output/decisions/0258-contextual-resource-identity-recall.md).
 La centralité tient compte des liens accessibles autour du candidat, y compris hors du top-k. Les injections automatiques ne
 créent aucune association de co-usage : être présenté ensemble ne prouve pas une relation métier.
 Le vivier vaut 48 candidats et le résultat contient au plus huit items par défaut; le vivier,
@@ -391,7 +391,7 @@ sont protégées contre l'oubli générique : un simple lien ou une citation ne 
 Les coordonnées détectées sont refusées dans les souvenirs génériques et gérées dans Contacts,
 dont les fiches restent recherchables. Un écrit mêlant coordonnées et préférence est rejeté
 entièrement, avec invitation à soumettre le fait séparément. Les anciennes notes ne sont pas
-réécrites en masse. Voir [0257](../../../../project/decisions/0257-atomic-memory-facts-and-source-priority.md).
+réécrites en masse. Voir [0257](../../../../_bmad-output/decisions/0257-atomic-memory-facts-and-source-priority.md).
 
 L'extraction couvre les travaux délégués et cycles Goal réussis en conservant chaque producteur.
 Les instructions préparées, délégations et consignes Goal restent attribuées à l'IA ; les
@@ -399,8 +399,8 @@ sources uniquement IA ne créent pas de faits personnels, préférences ou corre
 Le refus de capture se propage dans la lignée des travaux. Les preuves d'outils sont distinctes
 des affirmations finales ; les analyses documentaires déjà acquises peuvent être réutilisées
 sans nouvelle analyse, sous contrôle de l'agent, de l'URI, de la version et des droits.
-Voir [0228](../../../../project/decisions/0228-work-discovery-and-memory-continuity.md)
-et [0229](../../../../project/decisions/0229-memory-evidence-and-context-budgets.md).
+Voir [0228](../../../../_bmad-output/decisions/0228-work-discovery-and-memory-continuity.md)
+et [0229](../../../../_bmad-output/decisions/0229-memory-evidence-and-context-budgets.md).
 
 `memory_sources` est l'association de provenance entre un souvenir et son activité canonique.
 Chaque ligne conserve l'identité extensible `source_kind + source_ref` et porte, selon le cas, une
@@ -448,7 +448,7 @@ conserve ses dates et sa provenance ; le rappel continue de l'exclure.
 
 La rétrospective périodique de l’agent peut tenir compte des usages observés de Memory pour éclairer ses
 propositions. Les procédures apprises et leurs preuves appartiennent aux packages personnels
-d'`app.skill`. Voir la [décision 0302](../../../../project/decisions/0302-weekly-agent-retrospective.md).
+d'`app.skill`. Voir la [décision 0302](../../../../_bmad-output/decisions/0302-weekly-agent-retrospective.md).
 
 La recherche de souvenirs dans les travaux est entièrement détachée de leur terminaison. Le
 mécanisme `memory.extract_work` d'`app.dream` prend un travail racine réussie non scannée par
@@ -686,7 +686,7 @@ que l'URL principale appartient aux emplacements du nœud. Les usages référenc
 les travaux par une vraie FK nullable, sans supprimer l'audit si un travail est effacée.
 Une nouvelle copie conserve l'URL principale ; un déplacement la suit et une suppression
 choisit un emplacement restant, sinon `NULL`. L'action DbAdmin transfère les liens
-existants avant contraction. Voir la [décision 0159](../../../../project/decisions/0159-memory-url-associations.md).
+existants avant contraction. Voir la [décision 0159](../../../../_bmad-output/decisions/0159-memory-url-associations.md).
 
 `MemoryItem.id` est l'identité logique stable. Les contenus textuels natifs courants et
 historisés sont enregistrés dans les colonnes PostgreSQL `content`, dans la transaction
@@ -816,8 +816,8 @@ reconstruisent le placement avec contrôle de révision, sans modifier les donn�
 Les erreurs réseau permettent un réessai sans restaurer un ancien cadrage sur une vue naviguée.
 La carte régionale préparée côté serveur reste planifiée.
 
-Contrats : [rendu par lots](../../../../project/decisions/0166-batched-memory-3d-renderer.md),
-[3D exclusive et reprise](../../../../project/decisions/0168-memory-graph-3d-only.md),
+Contrats : [rendu par lots](../../../../_bmad-output/decisions/0166-batched-memory-3d-renderer.md),
+[3D exclusive et reprise](../../../../_bmad-output/decisions/0168-memory-graph-3d-only.md),
 `front/app/memory/components/MemoryGraph.vue`, `graph3dChildren.ts`, `graphRefresh.ts`,
 `graphVisibility.ts` et `back/app/memory/graph_state.rs`.
 

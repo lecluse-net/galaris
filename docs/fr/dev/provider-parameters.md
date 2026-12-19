@@ -5,11 +5,11 @@
 Audit du 12 septembre 2026. La revue historique couvrait les politiques des fournisseurs,
 le contrat `request_parameters` et les scénarios HTTP
 `test_provider_parameters`. La décision structurelle est
-[l’ADR 0088](../../../project/decisions/0088-provider-request-parameters.md).
+[l’ADR 0088](../../../_bmad-output/decisions/0088-provider-request-parameters.md).
 
 ## Contrat courant — 14 septembre 2026
 
-[L’ADR 0097](../../../project/decisions/0097-durable-inference-lifecycle.md) remplace la fermeture
+[L’ADR 0097](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md) remplace la fermeture
 du vocabulaire et les tables locales de noms décrites dans l’audit historique ci-dessous.
 Les profils SDK et les politiques d’endpoint font autorité. Les extensions inconnues sont
 transmises ; un HTTP 400/422 nommant explicitement un réglage optionnel non supporté permet
@@ -29,7 +29,7 @@ vérifiant la négociation et la conservation des exigences fonctionnelles.
 
 ## Historique de migration — 13 septembre 2026
 
-Le premier lot de [l’ADR 0095](../../../project/decisions/0095-pydantic-ai-request-ownership.md)
+Le premier lot de [l’ADR 0095](../../../_bmad-output/decisions/0095-pydantic-ai-request-ownership.md)
 retire le constructeur Chat et le lecteur SSE copiés. Pydantic AI 2.43 construit les appels
 internes Chat/Responses ; son profil assure la fusion des messages système. Le transport
 commun garde l’authentification et la comptabilité du proxy, transmet les timeouts et conserve
@@ -43,7 +43,7 @@ du SDK dans sa politique de paramètres, sans tests de nom dans cette politique.
 du raisonnement chiffré Codex et la compaction restent couvertes par les tests.
 
 Cette description du second lot concerne l'étape du 13 septembre. La
-[décision 0097](../../../project/decisions/0097-durable-inference-lifecycle.md) décrit la
+[décision 0097](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md) décrit la
 suppression des règles locales concernées au lot suivant. Les mises à jour du SDK sont
 qualifiées sur les contrats existants, sans réglages locaux par famille ou version de modèle.
 Il ne faut pas ajouter de nouvelles heuristiques de nom.
@@ -158,7 +158,7 @@ Avec DeepSeek v4, il exige le refus avant envoi d’un outil imposé avec raison
 vérifie le schéma envoyé quand le raisonnement est désactivé. En mode JSON demandé dans
 le prompt, il vérifie que le raisonnement reste activé et qu’une chaîne de caractères
 est refusée à la place d’un booléen. La création et la planification d’un Travail
-relèvent de scénarios distincts. Le registre `project/regressions.json` décrit cette limite.
+relèvent de scénarios distincts. Le registre `_bmad-output/regressions.json` décrit cette limite.
 
 Lors d’un ajout de provider ou d’une nouvelle famille, vérifier la documentation de l’endpoint,
 ajouter sa politique et un scénario de requête sortante. Les possibilités réelles d’un routeur

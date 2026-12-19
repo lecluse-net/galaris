@@ -930,7 +930,7 @@ Le zoom, le dépliage et la fermeture du détail conservent les positions. Le d�
 aussi les liens et les titres. Les grandes cartes placent les éléments près de leurs ancres
 avant stabilisation, en chargeant toutes les pages correspondant aux filtres.
 Le chargement par région côté serveur reste décrit dans le
-[plan de graphe mémoire à plusieurs niveaux de détail](../../../project/plans/graphe-memoire-multiechelle.md), au statut `partial`.
+[projet de graphe mémoire à plusieurs niveaux de détail](../../../_bmad-output/backlog/story-graphe-memoire-multiechelle.md) du backlog BMAD.
 
 ## Préférences, supervision et compte
 

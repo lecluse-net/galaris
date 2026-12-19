@@ -36,8 +36,9 @@ refresh_documentation() {
     local expected
     expected=$("${standalone[@]}" run --rm --no-deps -T --pull never \
         --volume "$PWD/docs:/prepared/docs:ro" \
-        --volume "$PWD/project/decisions:/prepared/project/decisions:ro" \
-        --volume "$PWD/project/plans:/prepared/project/plans:ro" \
+        --volume "$PWD/_bmad-output/decisions:/prepared/_bmad-output/decisions:ro" \
+        --volume "$PWD/_bmad-output/initiative-galaris:/prepared/_bmad-output/initiative-galaris:ro" \
+        --volume "$PWD/_bmad-output/backlog:/prepared/_bmad-output/backlog:ro" \
         back documentation revision --root /prepared) || return
     if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
         echo 'Could not determine the prepared documentation revision.' >&2

@@ -51,7 +51,7 @@ cannot send or receive messages, files or delegated work items involving it. The
 applies even with a shared team, `all` scope or administrative rights, and survives renaming.
 Work agent origins are checked at admission and before each scheduler phase; an inherited human
 administrator is not treated as the direct author. Human contacts keep their existing rules.
-See [decision 0268](../../../../project/decisions/0268-galaris-assistant-peer-isolation.md).
+See [decision 0268](../../../../_bmad-output/decisions/0268-galaris-assistant-peer-isolation.md).
 
 Chat can embed the full document component beside or below the conversation, with the
 same permissions and saves as its dialog. Before sending a message, the client waits for
@@ -211,7 +211,7 @@ receipt without waiting for idle maintenance; Dream skips applied results and re
 Manual and room topics keep priority, and a late result from an older input cannot replace a
 newer input's topic. The harness and memory tools read an available late topic without waiting
 for the model or replaying a completed search.
-See [ADR 0130](../../../../project/decisions/0130-live-message-topic-decisions.md).
+See [ADR 0130](../../../../_bmad-output/decisions/0130-live-message-topic-decisions.md).
 
 Creating an internal conversation atomically persists the recipient agent, its label, its optional
 Topic, and the owner’s preference indicating whether the last message may be displayed in the
@@ -775,7 +775,7 @@ A fixed or explicit unavailable route fails without cross-channel fallback. Reso
 authorization and freezes one connection per call, reused for its effect; concurrent calls do not
 modify shared run resources. Messages, files and voice notes follow this selection; a voice note
 requires a recent room on the selected channel.
-See [0175](../../../../project/decisions/0175-messenger-route-authorization.md).
+See [0175](../../../../_bmad-output/decisions/0175-messenger-route-authorization.md).
 
 ## Media and Voice
 

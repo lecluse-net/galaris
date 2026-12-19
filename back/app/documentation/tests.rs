@@ -69,10 +69,13 @@ fn manifest_confines_sources_and_preserves_character_offsets_and_heading_identit
     let sources = Sources::new();
     let content = "# Équipe\r\n\r\n## **Petite** station `x`\r\n🪐 Une station.\r\n\r\n```sh\r\n# Ignorer ce commentaire\r\n```\r\n\r\nOrbite\r\n------\r\nDernières notes.\r\n";
     sources.write("docs/fr/Étoile #2.md", content);
-    sources.write("project/plans/future.md", "# Future\nTo be developed.");
     sources.write(
-        "project/plans/README.md",
-        "| [Future](future.md) | `approved` |\n",
+        "_bmad-output/backlog/story-future.md",
+        "---\ntype: story\nstatus: draft\ndocumentation: true\n---\n# Future\nTo be developed.",
+    );
+    sources.write(
+        "_bmad-output/initiative-galaris/initiative-galaris.md",
+        "---\ntype: initiative\nstatus: in-progress\ndocumentation: true\n---\n# Initiative",
     );
     sources.write("synthetic-secret.md", "Synthetic out-of-corpus value");
     symlink(
@@ -93,7 +96,17 @@ fn manifest_confines_sources_and_preserves_character_offsets_and_heading_identit
         Err(SourceError::Missing)
     ));
     let plan = corpus.page_at("project/plans/future.md").unwrap();
-    assert_eq!((plan.kind, plan.status.as_str()), ("plan", "approved"));
+    assert_eq!((plan.kind, plan.status.as_str()), ("plan", "draft"));
+    let passage = corpus
+        .passages
+        .iter()
+        .find(|passage| corpus.pages[passage.page].path == plan.path)
+        .unwrap();
+    assert_eq!(passage.text(plan), "# Future\nTo be developed.");
+    assert_eq!(
+        plan.read(passage.start, passage.end - passage.start),
+        passage.text(plan)
+    );
     let page = corpus.page_at("docs/fr/Étoile #2.md").unwrap();
     assert_eq!(
         page.uri(),
@@ -129,6 +142,38 @@ fn manifest_confines_sources_and_preserves_character_offsets_and_heading_identit
         );
     }
     assert_eq!(page.read(2, 1), "É");
+}
+
+#[test]
+fn bmad_publication_preserves_uris_and_revokes_access_on_reload() {
+    let sources = Sources::new();
+    let epic = "_bmad-output/initiative-galaris/tickets/epic-orbit/epic-orbit.md";
+    let published = "---\ntype: epic\nstatus: in-progress\ndocumentation: true\n---\n# Orbit";
+    sources.write(epic, published);
+    sources.write("_bmad-output/decisions/orbit.md", "# Decision");
+    sources.write("_bmad-output/audits/orbit.md", published);
+    sources.write("_bmad-output/backlog/story-internal-plan.md", "# Private");
+    sources.write("_bmad-output/initiative-galaris/notes.md", published);
+    let mut saved = None;
+    let corpus = super::corpus::reload(Some(&sources.0), &mut saved).unwrap();
+    assert_eq!(corpus.pages.len(), 2);
+    let plan = corpus.page_at("project/plans/orbit.md").unwrap();
+    assert_eq!(plan.uri(), "galaris://documentation/project/plans/orbit.md");
+    assert_eq!(plan.status, "in-progress");
+    let decision = corpus.page_at("project/decisions/orbit.md").unwrap();
+    assert_eq!(decision.kind, "decision");
+
+    sources.write("_bmad-output/backlog/spike-orbit.md", published);
+    assert!(matches!(
+        super::corpus::reload(Some(&sources.0), &mut saved),
+        Err(SourceError::Invalid(_))
+    ));
+    let private = "---\nstatus: draft\n---\n# Notes\ndocumentation: true\n";
+    sources.write(epic, private);
+    sources.write("_bmad-output/backlog/spike-orbit.md", private);
+    let updated = super::corpus::reload(Some(&sources.0), &mut saved).unwrap();
+    assert_eq!(updated.pages.len(), 1);
+    assert!(updated.page_at("project/plans/orbit.md").is_err());
 }
 
 #[tokio::test]
@@ -294,8 +339,8 @@ async fn postgres_documentation_search_rebuild_and_reopen_translated_source()
     let sources = Sources::new();
     sources.release();
     sources.write(
-        "project/plans/future.md",
-        "# Station future\nAjouter des stations éclairées automatiques.",
+        "_bmad-output/backlog/story-future.md",
+        "---\ntype: story\nstatus: draft\ndocumentation: true\n---\n# Station future\nAjouter des stations éclairées automatiques.",
     );
     let corpus = load_root(&sources.0, "synthetic-version".into())?;
     assert!(
@@ -470,8 +515,8 @@ async fn postgres_documentation_search_deduplicates_translations_without_hiding_
         "# Observatoire Kepler\n\nCurrent observatory procedure.",
     );
     sources.write(
-        "project/plans/orbital.md",
-        "# Observatoire Kepler\n\nUne nouvelle station proposée.",
+        "_bmad-output/backlog/spike-orbital.md",
+        "---\ntype: spike\nstatus: draft\ndocumentation: true\n---\n# Observatoire Kepler\n\nUne nouvelle station proposée.",
     );
     let corpus = load_root(&sources.0, "synthetic-version".into())?;
     super::search::synchronize(&corpus, &mut db).await?;

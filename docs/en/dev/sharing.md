@@ -35,7 +35,7 @@ Legacy grant tables and access columns remain as migration sources without
 business writes. Their removal belongs to a later release after migration review.
 Use `make sync-db` in development; production continues to use `make update`.
 
-See [decision 0200](../../../project/decisions/0200-exclusive-resource-sharing.md).
+See [decision 0200](../../../_bmad-output/decisions/0200-exclusive-resource-sharing.md).
 
 ## Migration and concurrency checks
 
@@ -76,4 +76,4 @@ complete projection on every DbAdmin synchronization and `make update`. A replay
 drift changes neither rights nor versions. The F4 form reuses the common sharing component;
 saving unchanged effective rights does not turn them into own grants.
 
-See [decision 0218](../../../project/decisions/0218-personal-tree-sharing-inheritance.md).
+See [decision 0218](../../../_bmad-output/decisions/0218-personal-tree-sharing-inheritance.md).

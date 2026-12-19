@@ -6,7 +6,7 @@ Use the public contract of the domain that owns the operation. A preset for an
 existing HTTP or MCP Service contains a definition and connection parameter
 bindings. A document format supplies its codec and renderers, while Documents
 owns permissions, publication, revisions and the library. The
-[plugin plan](../../../project/plans/infrastructure-plugins-galaris.md) tracks
+[plugin plan](../../../_bmad-output/backlog/story-infrastructure-plugins-galaris.md) tracks
 the other extension families.
 
 The [bundle contract](plugin-bundles.md) defines what the loader accepts. The
@@ -144,7 +144,7 @@ Deactivate and uninstall the release, then verify the original download. Drawing
 | Capability | Public contract and reference |
 |---|---|
 | REST and MCP | [Services catalogue](service-catalog.md), Sample REST and Sample MCP. |
-| Mail and Calendar | [Capabilities and protocols](../../../project/decisions/0274-provider-tool-protocols.md), protocol configuration tests. |
+| Mail and Calendar | [Capabilities and protocols](../../../_bmad-output/decisions/0274-provider-tool-protocols.md), protocol configuration tests. |
 | AI provider | [Provider registration](../../../back/app/llm/mod.rs), `plugins/sample/provider/` archive. The profile uses the host's OpenAI-compatible protocol. |
 | Document format | [Format façade](document-formats.md), Drawing and synthetic structured format. |
 | Resource reader | `registerResourceViewer` and `ResourceViewerSource`, used by `front/test-support/browser/ResourceViewerHarness.vue`. |
@@ -154,7 +154,7 @@ Deactivate and uninstall the release, then verify the original download. Drawing
 | Process engine | [ProcessEngine](process-engines.md), [synthetic engine](../../../back/app/process/mod.rs). |
 | Agent driver | [Agent contracts](../../../back/app/agent/mod.rs), driver testkit. |
 | Skills and data | [Development guide](README.md), existing domain importers and [DbAdmin](dbadmin.md). Sample Data distributes an importable template. Skill packs and registry-managed datasets remain planned. |
-| Panels, external file editors and installable new protocols | Refer to the [plugin plan](../../../project/plans/infrastructure-plugins-galaris.md) for the publication contracts still to design. |
+| Panels, external file editors and installable new protocols | Refer to the [plugin plan](../../../_bmad-output/backlog/story-infrastructure-plugins-galaris.md) for the publication contracts still to design. |
 
 ## Examples to adapt
 

@@ -1,0 +1,7 @@
+[[entry]]
+id = 1
+type = "spike"
+title = "Rappel dans les pièces jointes"
+description = "Les résultats permettent de distinguer les passages utiles, les analyses incomplètes et les sources devenues inaccessibles."
+verify = "Comparer le rappel et la précision sur les mêmes PDF synthétiques avec et sans passages, dont une page scannée."
+refine = true

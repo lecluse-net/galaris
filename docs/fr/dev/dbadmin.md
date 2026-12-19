@@ -95,7 +95,7 @@ Les verrous pris pour la simulation sont libérés à l’annulation de la trans
 Le renommage Work conserve les identifiants PostgreSQL des tables, des index renommés
 et de l’énumération d’état. La synchronisation réelle adapte les références structurées et
 les privilèges installés. Si le nom cible est déjà occupé, DbAdmin arrête la mise à niveau
-sans fusionner les tables. Voir la [décision Work](../../../project/decisions/0336-work-domain.md).
+sans fusionner les tables. Voir la [décision Work](../../../_bmad-output/decisions/0336-work-domain.md).
 
 Le registre `back/modules.rs` déclare les modules actifs.
 Chaque module déclare ses tables, ses ENUM et ses codes de privilèges lorsqu’il
@@ -999,8 +999,7 @@ dépendantes sur la cible. Une divergence du catalogue ou une référence
 manquante annule la restauration.
 
 Cette sauvegarde JSON tient les données en mémoire. Les objets hors catalogue
-nécessitent le chemin de sauvegarde PostgreSQL habituel. La qualification de
-la reprise des actions historiques de Galaris et des API Rust suit le plan de
-[migration progressive](../../../project/plans/migration-progressive-rust.md).
+nécessitent le chemin de sauvegarde PostgreSQL habituel. La [décision 0343](../../../_bmad-output/decisions/0343-retire-python-server.md)
+précise les contrôles de mise à niveau et les limites des essais sur données historiques.
 
 `make tests-rust-dbadmin` vérifie le moteur et ses intégrations sur PostgreSQL jetable. `make tests-rust-upgrade` injecte des données historiques synthétiques et vérifie le verrou PostgreSQL, les secrets chiffrés, la clé de signature et le rejeu de la synchronisation. Pour exercer deux versions distinctes du serveur, utilisez `make tests-upgrade` avec une image Rust précédente.

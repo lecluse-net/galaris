@@ -1,5 +1,5 @@
 //! Frozen v1 contract. The two JSON files are the verbatim schema and synthetic
-//! dialogues from project/plans/agent-execution-v1, pinned here because the
+//! dialogues from _bmad-output/initiative-galaris/agent-execution-v1, pinned here because the
 //! server image is built from back/ alone. New fields require a new version.
 //!
 //! Envelopes retain the validated JSON so omitted fields, empty arrays and a

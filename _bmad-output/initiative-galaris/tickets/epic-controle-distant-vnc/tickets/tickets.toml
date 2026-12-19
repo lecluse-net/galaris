@@ -1,0 +1,8 @@
+[[entry]]
+id = 1
+type = "spike"
+title = "Contrôle Wayland de bout en bout"
+description = "Une personne autorise le partage sur son bureau de test et peut le révoquer à tout moment."
+verify = "Vérifier la réception du JPEG par le modèle, un clic sur une image récente et le refus après révocation."
+refine = true
+hitl = true

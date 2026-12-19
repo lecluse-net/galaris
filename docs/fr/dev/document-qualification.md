@@ -151,7 +151,7 @@ Les tests couvrent une analyse de 500 pages avec fournisseur simulé, la reprise
 droits, les sources modifiées, l'annulation, les fichiers corrompus/chiffrés et le TIFF
 multipage. Les essais réels et leur revue sont consignés dans les artefacts locaux.
 Ils ne qualifient pas tous les faits de rapports arbitraires ni tous les formats.
-Voir la [décision](../../../project/decisions/0151-resumable-document-analysis.md).
+Voir la [décision](../../../_bmad-output/decisions/0151-resumable-document-analysis.md).
 
 ## Limites et extensions conditionnelles
 
@@ -184,7 +184,7 @@ stateful et les fichiers hébergés conservent leur transport et leur historique
 leur préparation éventuelle nécessite une qualification propre.
 
 Le catalogue et l'entretien des fiches relèvent de
-l'[indexation File Share](../../../project/decisions/0155-durable-file-indexing.md).
+l'[indexation File Share](../../../_bmad-output/decisions/0155-durable-file-indexing.md).
 L'acquisition dans Memory, la provenance et le rappel du texte extrait suivent le
-[plan mémoire](../../../project/plans/amelioration-globale-memoire.md) ; les comparaisons
-de mécanismes suivent le [Lab](../../../project/plans/lab-evaluation-mecanismes-ia.md).
+[plan mémoire](../../../_bmad-output/initiative-galaris/tickets/epic-amelioration-globale-memoire/epic-amelioration-globale-memoire.md) ; les comparaisons
+de mécanismes suivent le [Lab](../../../_bmad-output/initiative-galaris/tickets/epic-lab-evaluation-mecanismes-ia/epic-lab-evaluation-mecanismes-ia.md).

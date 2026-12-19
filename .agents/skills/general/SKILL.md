@@ -110,7 +110,7 @@ la section « Documents comme pivot de l'information » de `docs/fr/dev/editoria
 ## Valider proportionnellement
 
 Lorsqu'il faut choisir entre plusieurs travaux de fiabilité, chercher la garantie touchée
-dans `project/regressions.json`, puis lire l'audit et le test référencés. Comparer l'effet
+dans `_bmad-output/regressions.json`, puis lire l'audit et le test référencés. Comparer l'effet
 sur l'utilisateur et la cause démontrée des incidents. Des symptômes similaires justifient
 une recherche de cause commune ; proposer une correction transverse quand cette cause est
 confirmée dans plusieurs parcours. Le registre recense des cas documentés et ne mesure

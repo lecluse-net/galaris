@@ -25,13 +25,75 @@ const PASSAGE_CHARS: usize = 6000;
 const PACKAGED_ROOT: &str = "/opt/galaris-documentation";
 const ALLOWED_ROOTS: &[&[&CStr]] = &[
     &[c"docs"],
-    &[c"project", c"decisions"],
-    &[c"project", c"plans"],
+    &[c"_bmad-output", c"decisions"],
+    &[c"_bmad-output", c"initiative-galaris"],
+    &[c"_bmad-output", c"backlog"],
 ];
 
 static PAGE_TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^#\s+(.+)$").unwrap());
-static PLAN_STATUS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\]\(([^)]+\.md)\)\s*\|\s*`([^`]+)`").unwrap());
+
+// Keep published URIs independent of the BMAD layout. Never expose build plans,
+// internal notes or other workspace files through the documentation manifest.
+fn publication_path(source: &str) -> Option<String> {
+    let Some(relative) = source.strip_prefix("_bmad-output/") else {
+        return Some(source.to_owned());
+    };
+    if relative.starts_with("decisions/") {
+        return Some(format!("project/{relative}"));
+    }
+    let slug = match relative {
+        "initiative-galaris/initiative-galaris.md" => {
+            return Some("project/plans/README.md".into());
+        }
+        "initiative-galaris/agent-execution-v1/schema.json"
+        | "initiative-galaris/agent-execution-v1/examples.json" => {
+            return Some(relative.replacen("initiative-galaris/", "project/plans/", 1));
+        }
+        _ => {
+            let name = relative.strip_suffix(".md")?;
+            if let Some(ticket) = name.strip_prefix("initiative-galaris/tickets/") {
+                let (folder, file) = ticket.split_once('/')?;
+                if folder != file {
+                    return None;
+                }
+                file.strip_prefix("epic-")?
+            } else {
+                name.strip_prefix("backlog/story-")
+                    .or_else(|| name.strip_prefix("backlog/spike-"))?
+            }
+        }
+    };
+    if slug.is_empty()
+        || !slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return None;
+    }
+    Some(format!("project/plans/{slug}.md"))
+}
+
+fn bmad_status(text: &str) -> Option<&str> {
+    let (header, _) = text.strip_prefix("---\n")?.split_once("\n---\n")?;
+    if !header.lines().any(|line| line == "documentation: true") {
+        return None;
+    }
+    let status = header
+        .lines()
+        .find_map(|line| line.strip_prefix("status: "))?;
+    matches!(
+        status,
+        "draft"
+            | "ready-for-dev"
+            | "in-progress"
+            | "in-review"
+            | "built"
+            | "done"
+            | "blocked"
+            | "dropped"
+    )
+    .then_some(status)
+}
 
 #[derive(Debug)]
 pub(crate) enum SourceError {
@@ -282,6 +344,11 @@ fn files_at(
         collect_sources(&directory, &relative, previous, &mut size, &mut files)?;
     }
     files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    if files.windows(2).any(|pair| pair[0].path == pair[1].path) {
+        return Err(SourceError::Invalid(
+            "Duplicate published documentation path.".to_owned(),
+        ));
+    }
     Ok(files)
 }
 
@@ -338,6 +405,12 @@ fn collect_sources(
                 })
             && let Some(file) = open_at(directory.as_raw_fd(), &name, 0)?
         {
+            let source = path.to_str().ok_or_else(|| {
+                SourceError::Invalid("Documentation source path is not UTF-8.".to_owned())
+            })?;
+            let Some(path) = publication_path(source) else {
+                continue;
+            };
             let metadata = file.metadata()?;
             if !metadata.is_file() {
                 continue;
@@ -354,10 +427,7 @@ fn collect_sources(
                     "The documentation corpus exceeds the size limit.".to_owned(),
                 ));
             }
-            let path = path.to_str().ok_or_else(|| {
-                SourceError::Invalid("Documentation source path is not UTF-8.".to_owned())
-            })?;
-            let text = if previous.and_then(|files| files.get(path)) == Some(&stamp) {
+            let text = if previous.and_then(|files| files.get(&path)) == Some(&stamp) {
                 None
             } else {
                 let mut text = String::new();
@@ -373,17 +443,20 @@ fn collect_sources(
                     ));
                 }
                 // Python's Path.read_text normalizes DOS and classic Mac newlines.
-                Some(if text.contains('\r') {
+                let text = if text.contains('\r') {
                     text.replace("\r\n", "\n").replace('\r', "\n")
                 } else {
                     text
-                })
+                };
+                if path.starts_with("project/plans/")
+                    && path.ends_with(".md")
+                    && bmad_status(&text).is_none()
+                {
+                    continue;
+                }
+                Some(text)
             };
-            output.push(FileContent {
-                path: path.to_owned(),
-                stamp,
-                text,
-            });
+            output.push(FileContent { path, stamp, text });
         }
     }
     Ok(())
@@ -393,13 +466,6 @@ fn build(files: Vec<(String, String)>, version: String) -> Result<Corpus, Source
     if files.is_empty() {
         return Err(SourceError::Missing);
     }
-    let statuses: HashMap<String, String> = files
-        .iter()
-        .find(|(path, _)| path == "project/plans/README.md")
-        .into_iter()
-        .flat_map(|(_, text)| PLAN_STATUS.captures_iter(text))
-        .map(|captures| (captures[1].to_owned(), captures[2].to_owned()))
-        .collect();
     let mut passages = Vec::new();
     let mut pages = Vec::new();
     let mut digest = Sha256::new_with_prefix(b"documentation-corpus-v1");
@@ -412,10 +478,7 @@ fn build(files: Vec<(String, String)>, version: String) -> Result<Corpus, Source
             |capture| capture[1].trim().to_owned(),
         );
         let (kind, status) = if path.starts_with("project/plans/") {
-            (
-                "plan",
-                statuses.get(*filename).map_or("design", String::as_str),
-            )
+            ("plan", bmad_status(&content).unwrap_or("design"))
         } else if path.starts_with("project/decisions/") {
             ("decision", "recorded")
         } else {
@@ -457,9 +520,19 @@ fn build(files: Vec<(String, String)>, version: String) -> Result<Corpus, Source
 }
 
 fn sections(page: &Page, index: usize, passages: &mut Vec<Passage>) -> Result<(), SourceError> {
-    let mut boundaries = vec![(0, page.title.clone())];
+    // Frontmatter is metadata, not a Markdown heading or a search passage.
+    // Keep offsets relative to the complete document returned by read().
+    let mut body = page.content.as_str();
+    if page.kind == "plan"
+        && page.path.ends_with(".md")
+        && let Some((_, markdown)) = body.split_once("\n---\n")
+    {
+        body = markdown;
+    }
+    let base = page.content.len() - body.len();
+    let mut boundaries = vec![(base, page.title.clone())];
     if page.path.ends_with(".md") {
-        let mut events = Parser::new_ext(&page.content, Options::empty()).into_offset_iter();
+        let mut events = Parser::new_ext(body, Options::empty()).into_offset_iter();
         let mut hierarchy = Vec::<(u8, String)>::new();
         while let Some((event, range)) = events.next() {
             let Event::Start(Tag::Heading { level, .. }) = event else {
@@ -478,7 +551,7 @@ fn sections(page: &Page, index: usize, passages: &mut Vec<Passage>) -> Result<()
                 inline_end = inline_end.max(range.end);
             }
             let inline = if inline_start < inline_end {
-                page.content[inline_start..inline_end].trim()
+                body[inline_start..inline_end].trim()
             } else {
                 ""
             };
@@ -491,9 +564,7 @@ fn sections(page: &Page, index: usize, passages: &mut Vec<Passage>) -> Result<()
                 .join(" > ");
             // Nested heading tokens start after list/quote markers. Both native
             // and reference readers identify the containing source line.
-            let start = page.content[..range.start]
-                .rfind('\n')
-                .map_or(0, |byte| byte + 1);
+            let start = base + body[..range.start].rfind('\n').map_or(0, |byte| byte + 1);
             if let Some((previous, title)) = boundaries.last_mut()
                 && *previous == start
             {

@@ -54,4 +54,4 @@ retirer ces copies. Les pièces jointes conservent leur stockage de fichiers ; l
 providers externes ne sont ni téléchargés ni réécrits.
 
 Voir les [contenus riches](../user/rich-content.md) et la
-[décision 0188](../../../project/decisions/0188-inline-memory-and-document-text.md).
+[décision 0188](../../../_bmad-output/decisions/0188-inline-memory-and-document-text.md).

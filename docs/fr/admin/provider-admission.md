@@ -80,7 +80,7 @@ les lectures de crédits et les authentifications ne sont pas des générations.
 
 Les tests du scheduler vérifient
 concurrence, priorités, capacité protégée, annulation, changement à chaud et indépendance
-des fournisseurs. Le [contrat accepté](../../../project/decisions/0181-provider-llm-admission.md)
+des fournisseurs. Le [contrat accepté](../../../_bmad-output/decisions/0181-provider-llm-admission.md)
 précise les autres parcours et limites de qualification. Les
 [paramètres fournisseur](../dev/provider-parameters.md) et les
 [lecteurs de consommation](../dev/provider-quotas.md) restent des contrats distincts.

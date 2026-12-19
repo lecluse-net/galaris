@@ -188,7 +188,7 @@ SQL
             }
         }
         END { if (length(catalogue) != length(seen)) exit 1 }
-    ' project/plans/catalogue-evenements.csv project/plans/couverture-evenements.csv)
+    ' _bmad-output/initiative-galaris/catalogue-evenements.csv _bmad-output/initiative-galaris/couverture-evenements.csv)
     local feed
     feed=$(event_db -q <<'SQL'
 WITH provider AS (

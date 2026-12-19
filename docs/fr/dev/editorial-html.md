@@ -30,7 +30,7 @@ Contact existante, modifiable avec `CONTACT_EDIT`. Les changements de session ou
 effacent les données chargées. L'export capture un rendu statique après une nouvelle
 vérification d'accès ; les coordonnées n'entrent jamais dans le corps éditorial enregistré.
 
-La décision [0080](../../../project/decisions/0080-editorial-html.md) définit le périmètre.
+La décision [0080](../../../_bmad-output/decisions/0080-editorial-html.md) définit le périmètre.
 Pour les contenus éditoriaux et les documents de type `html`, le corps autoritaire est un fragment UTF-8 `text/html`, `content_profile_version: 1`.
 `rich-text` couvre les six catégories Memory, les objectifs et profils ; `document` ajoute
 les images jointes, les formulaires, le CSS et le JavaScript des documents de travail ordinaires.
@@ -43,7 +43,7 @@ Les agents écrivent les souvenirs via `fact={subject_ref,predicate,value,negate
 avec une valeur brute typée par fait. Le serveur conserve la structure et ses liens, puis
 génère le fragment HTML d'affichage. Cette entrée structurée ne change pas le profil stocké.
 Les notes humaines historiques restent éditables ; les agents ne rédigent plus de paragraphes
-dans `memory_remember`. Voir la [décision 0257](../../../project/decisions/0257-atomic-memory-facts-and-source-priority.md).
+dans `memory_remember`. Voir la [décision 0257](../../../_bmad-output/decisions/0257-atomic-memory-facts-and-source-priority.md).
 
 Le profil de contenu est distinct de `toolbarMode` (`full` ou `simple`). `DocumentEditor`
 impose `full` pour le contenu d'un document dans la bibliothèque, Discussion, les aperçus
@@ -90,7 +90,7 @@ du texte, avec une limite de 10 000 caractères par formule. MathLive est charg�
 demande ; son DOM de rendu, ses contrôles et les polices ne sont jamais enregistrés
 dans le corps. Les instantanés d’impression/PDF/HTML incluent le rendu statique et les
 polices locales intégrées, sans script ni téléchargement externe. Voir aussi la
-[décision 0203](../../../project/decisions/0203-tiptap-html-editor.md).
+[décision 0203](../../../_bmad-output/decisions/0203-tiptap-html-editor.md).
 
 Un graphique est une figure HTML avec `data-galaris-chart`. L’attribut contient le JSON
 encodé comme composant d’URI avec `version: 1`, le type (`bar`, `line` ou `pie`), le titre
@@ -121,7 +121,7 @@ Le JSON UTF-8 est validé avant enregistrement, sans modifier sa mise en forme ;
 invalide reste un brouillon et n'est jamais convertie en HTML. Toute racine JSON valide est
 admise ; NaN et Infinity sont refusés. Le quota de ressources configurable
 `MEMORY_RESOURCE_MAX_BYTES` s’applique, sans plafond documentaire distinct de 2 Mo.
-Voir la [décision 0252](../../../project/decisions/0252-typed-documents.md)
+Voir la [décision 0252](../../../_bmad-output/decisions/0252-typed-documents.md)
 et le [contrat Données](datasets.md).
 
 Créer directement avec
@@ -203,7 +203,7 @@ et ne justifie pas un remplacement silencieux du document par un fichier.
 
 Cette politique guide les agents ; elle ne convertit pas les anciens fichiers et ne modifie pas
 les ACL des ressources existantes. `document_show` reste indépendant de la connexion Memory.
-Voir la [décision 0104](../../../project/decisions/0104-documents-information-hub.md).
+Voir la [décision 0104](../../../_bmad-output/decisions/0104-documents-information-hub.md).
 
 ## Entrées et normalisation
 
@@ -492,4 +492,4 @@ et ses mots-clés. L'état enregistré n'est pas actualisé automatiquement ; la
 la ressource actuelle. Une référence ne crée aucune pièce jointe et ne donne aucun droit
 supplémentaire. Les identités de navigation `galaris://topic/<uuid>`, `galaris://room/<uuid>`
 et `galaris://voice_session/<uuid>` ne déclarent aucune nouvelle capacité du provider
-fichier. Voir la [décision 0209](../../../project/decisions/0209-business-document-references.md).
+fichier. Voir la [décision 0209](../../../_bmad-output/decisions/0209-business-document-references.md).

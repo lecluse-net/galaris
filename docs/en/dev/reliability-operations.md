@@ -4,7 +4,7 @@
 
 ## Schema and topology
 
-See [DbAdmin](dbadmin.md) and [decision 0073](../../../project/decisions/0073-operational-schema-and-runtime-limits.md).
+See [DbAdmin](dbadmin.md) and [decision 0073](../../../_bmad-output/decisions/0073-operational-schema-and-runtime-limits.md).
 Run one active Rust server per installation. Parameter caches and realtime connections are not
 distributed. `STAGED` and `DEGRADED` report discrepancies without preventing a usable app from starting.
 

@@ -1,0 +1,34 @@
+[[epic]]
+id = 1
+slug = "epic-controle-distant-vnc"
+title = "Intégration VNC pour le contrôle des PC distants"
+description = "Une personne autorise le partage sur son bureau de test et peut le révoquer à tout moment."
+covers = ["CAP-1"]
+
+[[epic]]
+id = 2
+slug = "epic-fiabilisation-conversationnelle"
+title = "Conversation — identité, qualité des contenus et qualification du parcours"
+description = "Une interruption après écriture laisse une seule décision applicable et une seule modification."
+covers = ["CAP-2"]
+
+[[epic]]
+id = 3
+slug = "epic-amelioration-globale-memoire"
+title = "Mémoire — extensions et expériences restantes"
+description = "Les résultats permettent de distinguer les passages utiles, les analyses incomplètes et les sources devenues inaccessibles."
+covers = ["CAP-3"]
+
+[[epic]]
+id = 4
+slug = "epic-lab-evaluation-mecanismes-ia"
+title = "Lab IA — étalonnage, comparaisons et gardes"
+description = "Une personne arbitre les divergences du corpus de référence avant de comparer les candidats."
+covers = ["CAP-4"]
+
+[[epic]]
+id = 5
+slug = "epic-fluidite-droits-et-montee-en-charge"
+title = "Fluidité, droits effectifs et montée en charge"
+description = "Les utilisateurs peuvent suivre et arrêter leurs travaux pendant la charge puis rouvrir les ressources autorisées après restauration."
+covers = ["CAP-5"]

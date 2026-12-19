@@ -23,7 +23,7 @@ contrat, les tests et cette documentation.
 | INV-13 | Le backend impose le RBAC ; la navigation frontend n’est qu’une représentation. | Routers et tests d’accès |
 | INV-14 | Toute chaîne visible conserve la parité anglaise/française. | Contrôles i18n de `make typecheck` |
 | INV-15 | Tout outil qui échange un fichier reçoit et rend une URI `app.file_share`; un besoin local est satisfait par une matérialisation temporaire bornée et nettoyée, sans copie persistante imposée à l'appelant. | `resource_service.materialize_resource`, outils image/audio/Messenger |
-| INV-16 | Un plan décrit une intention tant que son statut et le code ne prouvent pas sa livraison. | `project/plans/README.md` |
+| INV-16 | Une fiche BMAD décrit une intention. Vérifier la livraison dans le code et les tests. | `_bmad-output/initiative-galaris/initiative-galaris.md` |
 | INV-17 | Les réglages fonctionnels administrables ont `params` pour source durable ; `.env` reste réservé au bootstrap et à l’infrastructure. | `core.params`, ADR 0005 |
 | INV-18 | Toute boucle runtime racine enregistrée est supervisée sans déplacer son état métier hors de son domaine ; seule une défaillance critique bloque la readiness. | `core.runtime`, lifespan et tests de santé |
 | INV-19 | Un listener à curseur n’avance son acquittement durable qu’après admission complète du lot ; une reprise rejoue depuis le dernier curseur confirmé et s’appuie sur la déduplication canonique. | `app.messenger.journal`, listeners et tests de bridge |

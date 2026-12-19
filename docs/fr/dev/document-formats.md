@@ -5,7 +5,7 @@
 Le **format de document** définit la représentation d'un contenu. Les formats intégrés
 sont **Format Texte** (`text`, HTML éditorial), **Format Data** (`data`, JSON)
 et **Carte mentale** (`mindmap`, JSON structuré). La carte possède son propre codec,
-ses conversions et ses commandes de branches. La [décision 0301](../../../project/decisions/0301-native-mind-map-documents.md)
+ses conversions et ses commandes de branches. La [décision 0301](../../../_bmad-output/decisions/0301-native-mind-map-documents.md)
 décrit son contrat.
 
 Dans la source native de la carte, le champ facultatif `checked` d’un nœud vaut `true`
@@ -270,6 +270,6 @@ Les URI `document://` et `data://` restent stables. Un format/version absent n'e
 réinterprété comme du HTML ; source, métadonnées, droits et révisions restent récupérables.
 
 L'isolation de code non fiable et la publication de certifications restent dans le
-[chantier plugins](../../../project/plans/infrastructure-plugins-galaris.md).
+[chantier plugins](../../../_bmad-output/backlog/story-infrastructure-plugins-galaris.md).
 Les migrations entre versions de formats et les snapshots multifichiers cohérents
 nécessitent une politique spécifique ; aucune conversion silencieuse n'est autorisée.

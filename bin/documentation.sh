@@ -32,7 +32,7 @@ selected() {
   # Match the corpus loader's case-insensitive formats in every shipped root.
   case "$1" in
     code-executor/compose.external.yaml) return 0 ;;
-    docs/*|project/decisions/*|project/plans/*)
+    docs/*|_bmad-output/decisions/*|_bmad-output/initiative-galaris/*|_bmad-output/backlog/*)
       case "${1,,}" in *.md|*.json|*.html) return 0 ;; esac ;;
   esac
   # Locale parity and local links also inspect documentation assets.
@@ -42,7 +42,7 @@ selected() {
   esac
   case "$1" in
     AGENTS.md|.env.example|Makefile|back/*.rs|front/architecture-baseline.json|front/package.json|front/package-lock.json|front/modules.ts|front/scripts/navigation-context.mjs) return 0 ;;
-    tooling/documentation/*.py|front/*.mjs|project/audits/*.md|.agents/skills/*/SKILL.md|.agents/skills/*/agents/openai.yaml) return 0 ;;
+    tooling/documentation/*.py|front/*.mjs|_bmad-output/README.md|_bmad-output/audits/*.md|_bmad-output/initiative-galaris/*/tickets.toml|_bmad-output/regressions.json|.agents/skills/*/SKILL.md|.agents/skills/*/agents/openai.yaml) return 0 ;;
   esac
   return 1
 }

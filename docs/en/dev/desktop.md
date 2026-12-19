@@ -5,7 +5,7 @@
 The independent `desktop/` package reuses the server interface and bundles the
 Vue/Quasar server selector, local MCP settings, tab bar, and Electron runtime.
 Remote views stay isolated from local operations.
-See decision [0292](../../../project/decisions/0292-desktop-client.md) and the
+See decision [0292](../../../_bmad-output/decisions/0292-desktop-client.md) and the
 [user journey](../user/desktop.md).
 
 ## Build and verify

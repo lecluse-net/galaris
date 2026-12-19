@@ -76,7 +76,7 @@ La fiche enregistre les autorisations du Service en base et interroge les catalo
 distants à la demande.
 Pour les services intégrés, la fiche affiche tous les outils déclarés par le service,
 même sans connexion. La colonne **Autorisé** indique en lecture seule lesquels sont
-[admis par Galaris en conversation](../../../project/decisions/0308-conversation-tool-allowlists.md).
+[admis par Galaris en conversation](../../../_bmad-output/decisions/0308-conversation-tool-allowlists.md).
 
 Pour une boîte Ionos, créer un service personnalisé nommé **Ionos**, cliquer sur **+**,
 puis choisir **IMAP & SMTP** sous **Mail** dans le menu. Renseigner les hôtes IMAP/SMTP,
@@ -694,4 +694,4 @@ Les anciennes sessions natives et externes revalident les permissions. Les appel
 suivants utilisent les nouveaux credentials. Un effet distant déjà envoyé n’est pas annulé
 par une révocation ultérieure. L’index de recherche ne constitue jamais une autorité de permission.
 
-Le contrat structurel figure dans la [décision 0150](../../../project/decisions/0150-tool-administration.md).
+Le contrat structurel figure dans la [décision 0150](../../../_bmad-output/decisions/0150-tool-administration.md).

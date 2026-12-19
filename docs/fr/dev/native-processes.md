@@ -8,7 +8,7 @@ pas de Document. À l'admission, les droits sont vérifiés et les cas sont fig�
 La FK native `lab_process_campaigns.dataset_id` est additive ; l'ancienne FK
 nullable `dataset_document_id` préserve les campagnes existantes. Une contrainte
 impose exactement une source. Voir la décision
-[0225](../../../project/decisions/0225-process-lab-native-datasets.md).
+[0225](../../../_bmad-output/decisions/0225-process-lab-native-datasets.md).
 
 ## Propriété des ressources
 
@@ -821,7 +821,7 @@ retour. La convergence ordinaire et le placement automatique ignorent le retour.
 dernier jour du mois si nécessaire. Le moteur enregistre l’échéance sur la prochaine
 occurrence du IF dans la transaction qui termine le traitement. Le planificateur
 réutilise les attentes persistées et le IF relit les variables au prochain test.
-Voir la [décision 0321](../../../project/decisions/0321-process-if-loop-returns.md).
+Voir la [décision 0321](../../../_bmad-output/decisions/0321-process-if-loop-returns.md).
 
 ### Événement de fin Terminate
 
@@ -1392,7 +1392,7 @@ un instantané du tableau. La valeur en lecture seule de `item_variable` est li�
 l’occurrence du traitement et accessible dans `data` suivant les sélections d’entrée
 usuelles. Le lien `done` est pris après le dernier élément ou immédiatement si le
 tableau est vide. Les définitions FOR historiques utilisent toujours leur sous-processus.
-Voir la [décision 0322](../../../project/decisions/0322-process-foreach.md).
+Voir la [décision 0322](../../../_bmad-output/decisions/0322-process-foreach.md).
 
 Utiliser `POST /api/processes/internal/runs/{run_id}/events` ou `process_run_signal`
 avec `event_id` (UUID source), `name` et `correlation`. Il faut le droit de
@@ -1406,7 +1406,7 @@ Une activité peut avoir un événement limite d’erreur, en plus de sa continu
 La branche intercepte les erreurs qualifiées par le moteur natif, actuellement les HTTP
 `4xx` hors `408`, `425` et `429`, et les échecs confirmés d’un calcul Monty.
 `error_code` permet de filtrer le code. L’occurrence source garde l’erreur et
-le journal conserve `node.error.caught`. Voir [0307](../../../project/decisions/0307-native-process-events.md).
+le journal conserve `node.error.caught`. Voir [0307](../../../_bmad-output/decisions/0307-native-process-events.md).
 
 Les IF configurés possèdent exactement deux sorties : `decision` pour True et une sortie
 sans condition pour False. Le menu propose IF Python (`config.mode: code`), IF LLM décisionnel
@@ -1424,7 +1424,7 @@ secours par défaut. Le secours utilise sa propre colonne Décision après un é
 Les anciens `llm_id` restent exécutables avec leur sélection directe. L'identité de l'inférence
 reste liée à l'occurrence et un reçu acquis est réutilisé après reprise. L'annulation attend
 l'arrêt de l'inférence. Les appels restent corrélés au run et à la tentative pour les coûts.
-Voir [0231](../../../project/decisions/0231-native-if-ai-execution-modes.md).
+Voir [0231](../../../_bmad-output/decisions/0231-native-if-ai-execution-modes.md).
 
 Les travaux typées proposent quatre traitements : `work` agentique (défaut), `work` avec
 `ai_mode: llm`, `code` et `human_work`. Les travaux LLM sélectionnent dans `llm_profile`
@@ -1437,7 +1437,7 @@ les seules sorties sélectionnées puis applique son intégration atomique habit
 Elles exigent un modèle texte et ne créent aucune Work. Code, travaux LLM et IF LLM/code
 peuvent référencer tout acteur ou aucun. Les travaux agentiques et humaines conservent
 leurs restrictions d'acteur ; déplacer un nœud ne change jamais son type.
-Voir [0272](../../../project/decisions/0272-explicit-process-activity-types.md).
+Voir [0272](../../../_bmad-output/decisions/0272-explicit-process-activity-types.md).
 
 <a id="python-capabilities"></a>
 
@@ -1605,7 +1605,7 @@ pièces jointes. Partage et révocation sont immédiats, y compris pour les runs
 Aucun nouveau privilège ni grant de run n'est créé. La connexion dédiée `process`
 conserve son rôle d'administration. Les filtres précèdent comptage/pagination, enfants
 et métriques inclusives. Les snapshots de participants décrivent les affectations sans
-constituer une ACL distincte. Voir la [décision 0198](../../../project/decisions/0198-process-run-data-and-files.md).
+constituer une ACL distincte. Voir la [décision 0198](../../../_bmad-output/decisions/0198-process-run-data-and-files.md).
 Leur reçu est enregistré avec la modification ; retransmettre la même commande après
 une réponse perdue rend ce reçu sans effectuer un second pas. L'interface conserve
 la clé tant que la réponse est incertaine et détecte les commandes concurrentes.
@@ -1633,10 +1633,10 @@ Les reçus d'intégration et de préparation des fichiers sont
 propres au run : aucun état d'exécution n'est écrit dans le contenu ou les métadonnées
 des variables métier. Les processus internes n'ont jamais été déployés : aucune migration
 de reçus ni table de transition n'est conservée.
-Voir la [décision 0196](../../../project/decisions/0196-process-run-execution-state.md).
+Voir la [décision 0196](../../../_bmad-output/decisions/0196-process-run-execution-state.md).
 
-Voir la [décision 0197 sur le stockage BPMN](../../../project/decisions/0197-process-owned-bpmn-storage.md)
-et la [décision 0174 sur le socle d'exécution](../../../project/decisions/0174-native-document-backed-business-processes.md)
+Voir la [décision 0197 sur le stockage BPMN](../../../_bmad-output/decisions/0197-process-owned-bpmn-storage.md)
+et la [décision 0174 sur le socle d'exécution](../../../_bmad-output/decisions/0174-native-document-backed-business-processes.md)
 et le [parcours utilisateur](../user/internal-processes.md).
 
 ## Acteurs et activités humaines

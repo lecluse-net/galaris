@@ -5,11 +5,11 @@
 The September 2026 review covered provider policies,
 the contract in `request_parameters` and HTTP scenarios in
 `test_provider_parameters`. The structural decision is
-[ADR 0088](../../../project/decisions/0088-provider-request-parameters.md).
+[ADR 0088](../../../_bmad-output/decisions/0088-provider-request-parameters.md).
 
 ## Current contract — September 14, 2026
 
-[ADR 0097](../../../project/decisions/0097-durable-inference-lifecycle.md) supersedes the closed
+[ADR 0097](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md) supersedes the closed
 vocabulary and local model-name tables described in the historical audit below. SDK profiles
 and endpoint policies are authoritative. Unknown extensions pass through; an HTTP 400/422
 explicitly naming an unsupported optional setting allows that field to be removed and retried.
@@ -28,7 +28,7 @@ preservation of functional requirements.
 
 ## Migration history — September 13, 2026
 
-The first stage of [ADR 0095](../../../project/decisions/0095-pydantic-ai-request-ownership.md)
+The first stage of [ADR 0095](../../../_bmad-output/decisions/0095-pydantic-ai-request-ownership.md)
 removes the copied Chat builder and SSE reader. Pydantic AI 2.43 builds internal Chat/Responses
 requests and its profile merges system messages. The shared transport keeps proxy authorization
 and accounting, forwards timeouts, and preserves HTTP status and `Retry-After`. The original
@@ -42,7 +42,7 @@ parameter policy, without model-name checks in that policy. Codex encrypted reas
 and compaction remain covered by tests.
 
 This description of the second increment refers to the September 13 stage.
-[Decision 0097](../../../project/decisions/0097-durable-inference-lifecycle.md) describes the
+[Decision 0097](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md) describes the
 removal of the relevant local rules in the following increment. SDK updates are qualified
 against the existing contracts, without local settings by model family or version.
 Do not add new model-name heuristics.
@@ -153,7 +153,7 @@ For DeepSeek v4 it requires rejection of a forced tool with reasoning before dis
 and checks the transmitted schema when reasoning is disabled. With prompted JSON,
 it checks that reasoning stays enabled and that a string in place of a boolean is
 rejected. Work creation and scheduling have separate scenarios. The registry in
-`project/regressions.json` records this limit.
+`_bmad-output/regressions.json` records this limit.
 
 When adding a provider or model family, check endpoint documentation, add its policy and an
 outgoing request scenario. Actual router or NIM capabilities can vary by model and deployment:

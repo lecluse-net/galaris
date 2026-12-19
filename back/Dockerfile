@@ -114,7 +114,7 @@ COPY tests/rust-suites.sh tests/coverage.sh tests/coverage-lines.awk ./
 COPY tests/check-rust-suites.sh ./
 RUN --network=none bash ./check-rust-suites.sh
 # Keep the selectors with the source snapshot even during a long local build.
-COPY --from=project_docs regressions.json /regressions.json
+COPY --from=bmad_docs regressions.json /regressions.json
 # The terminal Goal scenario delegates Work to the actual CLI and a loopback model.
 COPY --from=claude-package /package/claude /usr/local/bin/claude
 ENV GALARIS_TEST_CLAUDE_CLI=/usr/local/bin/claude
@@ -204,8 +204,25 @@ COPY --from=claude-package /package/claude /usr/local/bin/claude
 COPY --from=skills_source . /opt/galaris/skills
 COPY --from=service_catalog_source . /opt/galaris/service-catalog
 COPY --from=product_docs . /opt/galaris-documentation/docs/
-COPY --from=project_docs decisions/ /opt/galaris-documentation/project/decisions/
-COPY --from=project_docs plans/ /opt/galaris-documentation/project/plans/
+COPY --from=bmad_docs decisions/ /opt/galaris-documentation/_bmad-output/decisions/
+# Keep private drafts and build plans out of every runtime image layer.
+COPY --from=bmad_docs initiative-galaris/agent-execution-v1/schema.json initiative-galaris/agent-execution-v1/examples.json /opt/galaris-documentation/_bmad-output/initiative-galaris/agent-execution-v1/
+RUN --network=none --mount=type=bind,from=bmad_docs,target=/bmad \
+    set -eu; cd /bmad; \
+    for file in initiative-galaris/initiative-galaris.md \
+        initiative-galaris/tickets/epic-*/epic-*.md backlog/story-*.md backlog/spike-*.md; do \
+        [ -f "$file" ] && [ ! -L "$file" ] || continue; \
+        name=${file##*/}; \
+        case "$file" in \
+            initiative-galaris/tickets/*) [ "$file" = "initiative-galaris/tickets/${name%.md}/$name" ] || continue ;; \
+        esac; \
+        printf "%s\n" "$name" | LC_ALL=C grep -Eq "^(initiative-galaris|(epic|story|spike)-[a-z0-9-]+)\.md$" || continue; \
+        published=$(awk '{sub(/\r$/, "")} NR==1 {if ($0!="---") exit; next} \
+            $0=="---" {if (publish && valid) print "yes"; exit} \
+            /^status: / && !seen {seen=1; valid=($0 ~ /^status: (draft|ready-for-dev|in-progress|in-review|built|done|blocked|dropped)$/)} \
+            $0=="documentation: true" {publish=1}' "$file"); \
+        if [ "$published" = yes ]; then cp --parents "$file" /opt/galaris-documentation/_bmad-output/; fi; \
+    done
 # A private source checkout can have root-only directories in the image.
 # These distributed resources must be readable by the installed data owner.
 RUN --network=none chmod -R go=rX /opt/galaris-documentation /opt/galaris/skills \

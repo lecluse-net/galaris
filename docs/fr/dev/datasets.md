@@ -65,7 +65,7 @@ du modèle vectoriel configuré et de l'indexation Dream ; sa couverture incompl
 
 ## Migration et compatibilité
 
-La décision [0252](../../../project/decisions/0252-typed-documents.md) décrit la transition.
+La décision [0252](../../../_bmad-output/decisions/0252-typed-documents.md) décrit la transition.
 DbAdmin archive les sources, transfère les contenus exacts, les versions, les auteurs,
 les droits et les métadonnées, puis vérifie les copies avant de finaliser les types.
 Les anciennes projections documentaires de même identité sont rapprochées ; une

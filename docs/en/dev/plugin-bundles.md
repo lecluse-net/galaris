@@ -171,4 +171,4 @@ digest-addressed archives with their attestations. The operator publishes
 `index.json`, `index.sig`, and `archives/` after review. Executable contributions
 use the channel for publishers explicitly approved by the operator. Third-party
 isolation and official hosting remain in the
-[plugin plan](../../../project/plans/infrastructure-plugins-galaris.md).
+[plugin plan](../../../_bmad-output/backlog/story-infrastructure-plugins-galaris.md).

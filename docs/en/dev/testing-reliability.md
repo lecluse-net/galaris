@@ -12,7 +12,7 @@ The journey recovers a pending Chat approval after reload, creates a task,
 checks Work delivery over Socket.IO and verifies persisted data and files.
 Only the model provider is simulated.
 
-Without `RELEASE_DIR`, the same suite builds local images. Each browser gets its own internal network, PostgreSQL, volumes and synthetic data. SQL creates the test account before server startup. Playwright also checks localization, the proxy, HTML sanitization and conversation continuity across a PWA update. Scenarios that depended on injected test routes are outside this qualification. See [decision 0343](../../../project/decisions/0343-retire-python-server.md).
+Without `RELEASE_DIR`, the same suite builds local images. Each browser gets its own internal network, PostgreSQL, volumes and synthetic data. SQL creates the test account before server startup. Playwright also checks localization, the proxy, HTML sanitization and conversation continuity across a PWA update. Scenarios that depended on injected test routes are outside this qualification. See [decision 0343](../../../_bmad-output/decisions/0343-retire-python-server.md).
 
 ## Backend concurrency and contracts
 

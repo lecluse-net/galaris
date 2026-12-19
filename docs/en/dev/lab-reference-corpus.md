@@ -342,7 +342,7 @@ harnesses, the full dispatcher and real application journeys still required qual
 
 ### Native Goal journey qualification
 
-The [assembled journey audit from 24 October](../../../project/audits/2026-10-24-goal-native-journey.md)
+The [assembled journey audit from 24 October](../../../_bmad-output/audits/2026-10-24-goal-native-journey.md)
 uses real services, including Chat, MCP, dispatch, inference, approvals and judgement,
 on an isolated database. With DeepSeek V4.1 Flash, the same twelve FR/EN journeys succeed
 before and after clarifying automatic tracking. Redundant manual tracking updates fall
@@ -353,7 +353,7 @@ of the internal harness and Chat does not cover the browser, external bridges, o
 harnesses or other native business journeys.
 
 This measurement qualifies the automatic-tracking policy used at that time. Since decision
-[0296](../../../project/decisions/0296-decision-only-goal-monitoring.md), monitoring generates
+[0296](../../../_bmad-output/decisions/0296-decision-only-goal-monitoring.md), monitoring generates
 neither tracking nor review work items; these figures do not qualify the new policy.
 
 ## Latency, cost and quality campaign

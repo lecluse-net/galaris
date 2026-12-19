@@ -139,7 +139,7 @@ Tests cover a 500-page analysis with a simulated provider, recovery, access cont
 changed sources, cancellation, corrupt/encrypted files and multi-frame TIFF. Real
 trials and independent review remain in local artifacts. They do not qualify every
 fact in arbitrary reports or every format. See the
-[decision](../../../project/decisions/0151-resumable-document-analysis.md).
+[decision](../../../_bmad-output/decisions/0151-resumable-document-analysis.md).
 
 ## Limitations and conditional extensions
 
@@ -170,7 +170,7 @@ resubmission. Stateful Responses inputs and hosted files retain their transport 
 history; any preparation of these inputs requires separate qualification.
 
 The catalogue and record maintenance belong to
-[File Share indexing](../../../project/decisions/0155-durable-file-indexing.md).
+[File Share indexing](../../../_bmad-output/decisions/0155-durable-file-indexing.md).
 Memory acquisition, provenance and extracted-text recall follow the
-[Memory plan](../../../project/plans/amelioration-globale-memoire.md); mechanism
-comparisons follow the [Lab](../../../project/plans/lab-evaluation-mecanismes-ia.md).
+[Memory plan](../../../_bmad-output/initiative-galaris/tickets/epic-amelioration-globale-memoire/epic-amelioration-globale-memoire.md); mechanism
+comparisons follow the [Lab](../../../_bmad-output/initiative-galaris/tickets/epic-lab-evaluation-mecanismes-ia/epic-lab-evaluation-mecanismes-ia.md).

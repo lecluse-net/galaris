@@ -469,9 +469,9 @@ Work items, scoped to the agent and the exact attachment URI. This starts no add
 Written messages, transcripts, extracted text and interpretations remain distinct, with coverage,
 locators and an attested or unknown version. Late evidence opens a new idempotent receipt.
 Application revalidates the checkpoint; reads and recall exclude new derived facts when none of
-their supporting evidence remains available. See [0169](../../../../project/decisions/0169-conversation-memory-acquired-evidence.md).
+their supporting evidence remains available. See [0169](../../../../_bmad-output/decisions/0169-conversation-memory-acquired-evidence.md).
 
-The [self-learning Goal](../../../../project/decisions/0302-weekly-agent-retrospective.md)
+The [self-learning Goal](../../../../_bmad-output/decisions/0302-weekly-agent-retrospective.md)
 owns procedural learning. Historical Dream learning receipts remain available.
 
 ## Deterministic effects

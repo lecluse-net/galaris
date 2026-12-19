@@ -21,7 +21,7 @@ These invariants reduce the ambiguities that are most costly during diagnosis or
 | INV-13 | The backend enforces RBAC; frontend navigation is only a representation. | Routers and access tests |
 | INV-14 | Every visible string maintains English/French parity. | `make typecheck` i18n checks |
 | INV-15 | Any tool that exchanges a file receives and returns an `app.file_share` URI; a local need is satisfied by bounded, cleaned-up temporary materialization, without imposing a persistent copy on the caller. | `resource_service.materialize_resource`, image/audio/Messenger tools |
-| INV-16 | A plan describes an intention until its status and the code prove its delivery. | `project/plans/README.md` |
+| INV-16 | A BMAD ticket describes intent. Verify delivery against the code and tests. | `_bmad-output/initiative-galaris/initiative-galaris.md` |
 | INV-17 | Configurable functional settings use `params` as their durable source; `.env` remains reserved for bootstrap and infrastructure. | `core.params`, ADR 0005 |
 | INV-18 | Every registered root runtime loop is supervised without moving its business state outside its domain; only a critical failure blocks readiness. | `core.runtime`, lifespan, and health tests |
 | INV-19 | A cursor-based listener advances its durable acknowledgment only after complete batch admission; a restart replays from the last confirmed cursor and relies on canonical deduplication. | `app.messenger.journal`, listeners, and bridge tests |

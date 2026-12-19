@@ -6,7 +6,7 @@ L'inspection native et `file_read` sur l’URI du run partagent l'état opérati
 attentes, dernière activité et commandes disponibles. Les runs, leurs variables et leurs
 fichiers héritent des droits du processus parent ; la connexion `process`
 conserve l'administration globale. Le filtrage précède comptage/pagination et couvre enfants
-et métriques. Voir la [décision 0198](../../../../project/decisions/0198-process-run-data-and-files.md).
+et métriques. Voir la [décision 0198](../../../../_bmad-output/decisions/0198-process-run-data-and-files.md).
 
 Le catalogue humain `/processes/catalogue` réunit définitions natives et externes. Les droits,
 la recherche, le moteur et l’archivage sont filtrés en SQL avant le comptage et la pagination.
@@ -20,7 +20,7 @@ Les [activités humaines](../../dev/native-processes.md) utilisent exclusivement
 Process persiste l'attente et appelle un port injecté ; Conversation envoie une interaction
 Messenger, retrouve les attentes du participant et interprète ses messages et fichiers.
 Le résultat validé et le reçu de réponse sont atomiques ; aucun formulaire Process ne reçoit
-de réponse humaine. Voir la [décision 0192](../../../../project/decisions/0192-process-human-interactions-through-messaging.md).
+de réponse humaine. Voir la [décision 0192](../../../../_bmad-output/decisions/0192-process-human-interactions-through-messaging.md).
 
 Le moteur natif ajoute le [profil de données v2](../../dev/native-processes.md) :
 registre `variables` déclaré sur le processus, partagé par les activités et boucles,
@@ -127,7 +127,7 @@ complément de valeurs dans ce même contexte restent déterministes. Les métad
 sont mutualisées dans un lot, puis revérifiées à l'appel suivant. Une intention simple déjà
 évaluée avec toutes ses valeurs fige l'autorisation sans seconde inférence ; un ajout ou un
 changement de paramètres après cette analyse conserve le contrôle final de périmètre.
-Voir la [décision 0270](../../../../project/decisions/0270-conversation-process-input-dossiers.md).
+Voir la [décision 0270](../../../../_bmad-output/decisions/0270-conversation-process-input-dossiers.md).
 
 Avant un nouveau lancement via `process_start_conversation`, Conversation fige les
 invocations demandées dans une autorisation liée au message réellement admis. Le serveur
@@ -136,7 +136,7 @@ Cette vérification n'est appelée ni pour une réponse à une activité ni pour
 sans lancement. Elle reçoit la demande originale du dossier et les derniers runs réels
 du participant pour résoudre « relance-le ». Une occurrence compte seulement les lancements
 identiques demandés dans le message courant, jamais les exécutions historiques.
-Voir la [décision 0195](../../../../project/decisions/0195-conversation-process-launch-permissions.md)
+Voir la [décision 0195](../../../../_bmad-output/decisions/0195-conversation-process-launch-permissions.md)
 pour les limites de l'interprétation assistée et le périmètre des outils concernés.
 
 Le service `process` regroupe les fonctions de découverte, lancement et suivi et les commandes
@@ -222,7 +222,7 @@ La frontière commune des outils retire les clés inconnues d’un schéma ferm�
 et autorisation. Elle ajoute un avis `galaris.tool-arguments/v1` sans modifier la sortie métier
 ni les objets imbriqués. Les arguments obligatoires et valeurs invalides restent bloquants ;
 le consentement humain porte sur l’appel corrigé. Voir
-[0164](../../../../project/decisions/0164-tolerant-tool-arguments.md).
+[0164](../../../../_bmad-output/decisions/0164-tolerant-tool-arguments.md).
 
 ## Démarrage
 
@@ -340,4 +340,4 @@ La lecture `refresh_run(..., confirm_terminal_stop=True)` peut confirmer tardive
 terminal physique du run exact, sans changer son état logique ni sa sortie immuable et sans
 relancer l'effet. Absence de référence distante, erreur réseau ou réponse non terminale
 conserve l'incertitude. Le reçu d'observation est conservé par Process.
-Voir [0170](../../../../project/decisions/0170-execution-scope-and-durable-controls.md).
+Voir [0170](../../../../_bmad-output/decisions/0170-execution-scope-and-durable-controls.md).

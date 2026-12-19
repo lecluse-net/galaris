@@ -1,0 +1,8 @@
+[[entry]]
+id = 1
+type = "spike"
+title = "Étalonnage sur un corpus annoté"
+description = "Une personne arbitre les divergences du corpus de référence avant de comparer les candidats."
+verify = "Distinguer la variabilité du juge sur sorties fixes de celle des modèles sur les mêmes cas."
+refine = true
+hitl = true

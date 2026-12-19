@@ -10,10 +10,10 @@ When sources disagree, use this order of authority:
 
 1. Contracts, models, implementation, and tests in the repository.
 2. `.env.example`, `back/core/settings.rs`, and module declarations.
-3. `docs/fr/dev/README.md` and accepted decisions in `project/decisions/`.
+3. `docs/fr/dev/README.md` and accepted decisions in `_bmad-output/decisions/`.
 4. `docs/fr/architecture/generated/project-map.md`, regenerated from the code.
-5. Files in `project/plans/`, which describe intent and whose status is indexed in
-   `project/plans/README.md`.
+5. The [Galaris initiative](_bmad-output/initiative-galaris/initiative-galaris.md) and
+   its BMAD tickets describe proposed work. Check delivery against the code and tests.
 
 Before any work:
 
@@ -488,9 +488,14 @@ that language for the content under test.
   by copying files into a container or changing agent permissions.
 - Reduce `front/architecture-baseline.json` when a dependency,
   private import, or cycle disappears. Never increase the baseline without explicit review.
-- Add or update a decision in `project/decisions/` when a structural choice changes.
-- Update `project/plans/README.md` when a plan changes status. A `design` or `approved` plan
-  does not necessarily describe the current runtime yet.
+- Add or update a decision in `_bmad-output/decisions/` when a structural choice changes.
+- Keep project planning in [BMAD](_bmad-output/README.md). Maintain the initiative's
+  epic breakdown in `tickets/tickets.toml`, independent proposals in `_bmad-output/backlog/`
+  and deferred findings in `_bmad-output/deferred-work.md`. Update each ticket's own status.
+  Link published proposals from the initiative once. Set `documentation: true` in the
+  frontmatter only for material intended for the product documentation corpus.
+- Keep audits in `_bmad-output/audits/`. Use `_bmad-output/regressions.json` as the sole
+  regression registry, including when a skill refers to the previous location.
 
 ### Evidence in the handoff
 

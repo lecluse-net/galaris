@@ -30,7 +30,7 @@ services:
         skills_source: "$PWD/back/assets/system_skills"
         service_catalog_source: "$PWD/back/assets/service_catalog"
         product_docs: "$PWD/docs"
-        project_docs: "$PWD/project"
+        bmad_docs: "$PWD/_bmad-output"
 EOF
 "${build[@]}" build back
 mkdir -p "$backup_test_root/bin" "$backup_test_root/data/files" "$backup_test_root/data/skills"

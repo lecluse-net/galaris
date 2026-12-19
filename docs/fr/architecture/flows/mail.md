@@ -88,7 +88,7 @@ aucune confiance. Avant accord, corps et pièces jointes restent sur IMAP ; un r
 pas de contact et n'admet pas de travail. La reprise après accord utilise le même reçu et
 revérifie connexion, configuration et identité. L'accord de traitement ne vaut pas accord SMTP.
 La notification privée, Permissions et l'onglet Réception du Journal des mails partagent
-les décisions communes. Voir [0221](../../../../project/decisions/0221-mail-inbound-consent-and-journal.md).
+les décisions communes. Voir [0221](../../../../_bmad-output/decisions/0221-mail-inbound-consent-and-journal.md).
 
 ## Indexation des messages autorisés
 

@@ -5,7 +5,7 @@
 A **document format** defines how content is represented. Built-in formats are
 **Text format** (`text`, editorial HTML), **Data format** (`data`, JSON)
 and **Mind map** (`mindmap`, structured JSON). Mind maps have their own codec,
-interchange conversions and branch commands. [Decision 0301](../../../project/decisions/0301-native-mind-map-documents.md)
+interchange conversions and branch commands. [Decision 0301](../../../_bmad-output/decisions/0301-native-mind-map-documents.md)
 describes the contract.
 
 In the native source, a node's optional `checked` field is `true` for a checked box
@@ -253,6 +253,6 @@ Interrupted transfers preserve their sources and resume. `document://` and `data
 are never interpreted as HTML; source, metadata, rights and revisions remain recoverable.
 
 Untrusted-code isolation and certification publication remain part of the
-[plugin work](../../../project/plans/infrastructure-plugins-galaris.md). Format-version
+[plugin work](../../../_bmad-output/backlog/story-infrastructure-plugins-galaris.md). Format-version
 migrations and coherent multi-file snapshots require their own policy; silent conversion
 is never allowed.

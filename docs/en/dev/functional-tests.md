@@ -2242,7 +2242,7 @@ substitute for a successful qualification.
 
 Start with business behavior and module responsibility. The suites below are entry points,
 not exhaustive certification or proof that a live external account works. The
-[September 10 review](../../../project/audits/2026-09-10-functional-tests.md) records replacements
+[September 10 review](../../../_bmad-output/audits/2026-09-10-functional-tests.md) records replacements
 and actual execution results. Keeping an effective test is a valid decision; there is no
 quota of new tests per module.
 
@@ -2788,10 +2788,10 @@ The same scenarios cover attachments whose document has no graph reference:
 canonical source access and revocation, Dream text/PDF/image/video acquisition,
 preserved revisions and recovery without recreating that reference.
 
-The [12 September campaign](../../../project/audits/2026-09-12-functional-regressions.md)
+The [12 September campaign](../../../_bmad-output/audits/2026-09-12-functional-regressions.md)
 strengthens Process admission and recovery, media billing and delivery, evaluation
 publication, sessions, resource limits and DbAdmin synchronization. Reproduced defects
-are linked to current Rust tests in `project/regressions.json`, which retains the names
+are linked to current Rust tests in `_bmad-output/regressions.json`, which retains the names
 of mutations from the historical campaign.
 For n8n, the synthetic provider waits for both import requests to observe the missing
 execution before responding. Both responses must identify the same PostgreSQL row.

@@ -626,7 +626,7 @@ ends, without replaying completed tools. LLM logs retain both calls, their costs
 reason. Galaris authorization, budgets, cancellation and content refusals still apply.
 An empty fallback usage leaves that call without failover. Lab candidates stay fixed.
 A raw gateway stream that has already been published cannot change providers.
-See [decision 0180](../../../project/decisions/0180-agent-secondary-llm-profile.md).
+See [decision 0180](../../../_bmad-output/decisions/0180-agent-secondary-llm-profile.md).
 
 | Profile usage | Function |
 |---|---|

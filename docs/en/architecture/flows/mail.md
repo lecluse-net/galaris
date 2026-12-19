@@ -82,7 +82,7 @@ contacts confer no trust. Bodies and attachments stay on IMAP before consent; de
 no contact and admits no Work. Recovery uses the same receipt and rechecks connection,
 configuration and identity. Processing consent never authorizes SMTP sending. Private Chat,
 Permissions and the Mail journal's Reception tab share common decisions.
-See [0221](../../../../project/decisions/0221-mail-inbound-consent-and-journal.md).
+See [0221](../../../../_bmad-output/decisions/0221-mail-inbound-consent-and-journal.md).
 
 ## Indexing authorized messages
 

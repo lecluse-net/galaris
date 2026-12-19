@@ -2,6 +2,6 @@
 
 # Harnais Hermès
 
-Ce composant a été retiré. Voir la [décision de retrait](../../../project/decisions/0337-retire-managed-harnesses.md).
+Ce composant a été retiré. Voir la [décision de retrait](../../../_bmad-output/decisions/0337-retire-managed-harnesses.md).
 
 <a id="enable-multitasking"></a>

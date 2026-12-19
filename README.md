@@ -205,7 +205,8 @@ architecture of your agents.
 - [Administrator guide](docs/en/admin/README.md)
 - [Developer and architecture guide](docs/en/dev/README.md)
 - [Architecture maps and flows](docs/en/architecture/README.md)
-- [Project decisions](project/decisions/README.md)
+- [BMAD initiative and backlog](_bmad-output/README.md)
+- [Project decisions](_bmad-output/decisions/README.md)
 
 The complete documentation is available in both [English](docs/en/README.md) and
 [French](docs/fr/README.md), with matching paths and a language switch on every page.

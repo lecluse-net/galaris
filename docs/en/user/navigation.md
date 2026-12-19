@@ -851,7 +851,7 @@ remain active; the new layout is saved for subsequent visits.
 Zooming, unfolding and closing node details preserve positions. Zooming out also simplifies links and titles.
 Large maps place items near their anchors before settling and load all pages matching the filters.
 Server-side regional loading is described
-in the [multi-level memory graph plan](../../../project/plans/graphe-memoire-multiechelle.md) (in French), with `partial` status.
+in the [multi-level memory graph proposal](../../../_bmad-output/backlog/story-graphe-memoire-multiechelle.md) in the BMAD backlog (in French).
 
 ## Preferences, monitoring and account
 

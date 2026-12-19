@@ -174,7 +174,8 @@ Ollama 及其他兼容供应商，让智能体架构不受单一供应商选择�
 - [管理员指南](docs/en/admin/README.md)
 - [开发与架构指南](docs/en/dev/README.md)
 - [架构图与流程](docs/en/architecture/README.md)
-- [项目决策](project/decisions/README.md)
+- [BMAD 项目规划与待办事项](_bmad-output/README.md)
+- [项目决策](_bmad-output/decisions/README.md)
 - [英文项目介绍](README.md)
 - [法文项目介绍](README-fr.md)
 

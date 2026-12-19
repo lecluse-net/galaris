@@ -56,7 +56,7 @@ Le refus explicite s'applique même avec une équipe commune, une portée `all` 
 d'administration, et reste effectif après renommage. Les origines agentiques des travaux sont
 vérifiées à l'admission et avant chaque phase du scheduler, sans considérer un administrateur
 humain hérité comme l'auteur direct. Les contacts humains conservent leurs règles existantes.
-Voir la [décision 0268](../../../../project/decisions/0268-galaris-assistant-peer-isolation.md).
+Voir la [décision 0268](../../../../_bmad-output/decisions/0268-galaris-assistant-peer-isolation.md).
 
 Le chat peut intégrer le composant documentaire complet dans sa page, à côté de la
 conversation ou au-dessous, avec les mêmes droits et sauvegardes que dans sa modale.
@@ -218,7 +218,7 @@ même reçu et le même mécanisme que Dream, sans attendre l'inactivité : Drea
 déjà appliqués et récupère les échecs. Les topics de room et surcharges manuelles restent
 prioritaires ; un résultat tardif d'un ancien input ne remplace pas le topic d'un input plus
 récent. Le harnais et les outils mémoire relisent la portée actualisée sans attendre le modèle.
-Les recherches déjà exécutées ne sont pas rejouées. Voir l'[ADR 0130](../../../../project/decisions/0130-live-message-topic-decisions.md).
+Les recherches déjà exécutées ne sont pas rejouées. Voir l'[ADR 0130](../../../../_bmad-output/decisions/0130-live-message-topic-decisions.md).
 
 La création d'une conversation interne persiste atomiquement l'agent destinataire, son libellé,
 son Topic facultatif et la préférence du propriétaire indiquant si le dernier message peut être
@@ -816,7 +816,7 @@ explicitement choisi ou fixé sur un travail qui devient indisponible échoue sa
 La résolution précède l'autorisation et fige une connexion propre à chaque appel, réutilisée pour
 son effet ; les appels concurrents ne modifient pas les ressources communes du run. Messages,
 fichiers et notes vocales suivent cette sélection ; une note vocale exige une room récente sur le
-canal sélectionné. Voir [0175](../../../../project/decisions/0175-messenger-route-authorization.md).
+canal sélectionné. Voir [0175](../../../../_bmad-output/decisions/0175-messenger-route-authorization.md).
 
 ## Médias et voix
 

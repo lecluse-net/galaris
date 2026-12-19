@@ -26,8 +26,9 @@ services:
         volumes:
             - ./plugins/sample:/app/plugins/sample:ro
             - ./docs:/opt/galaris-documentation/docs:ro
-            - ./project/decisions:/opt/galaris-documentation/project/decisions:ro
-            - ./project/plans:/opt/galaris-documentation/project/plans:ro
+            - ./_bmad-output/decisions:/opt/galaris-documentation/_bmad-output/decisions:ro
+            - ./_bmad-output/initiative-galaris:/opt/galaris-documentation/_bmad-output/initiative-galaris:ro
+            - ./_bmad-output/backlog:/opt/galaris-documentation/_bmad-output/backlog:ro
     frontend:
         environment:
             GALARIS_API_SERVICE: back

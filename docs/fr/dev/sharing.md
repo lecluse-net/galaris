@@ -39,7 +39,7 @@ de migration, sans écriture métier. Leur retrait appartient à une livraison
 ultérieure, après vérification de la migration. En développement, appliquer avec
 `make sync-db` ; en production, le chemin reste `make update`.
 
-Voir la [décision 0200](../../../project/decisions/0200-exclusive-resource-sharing.md).
+Voir la [décision 0200](../../../_bmad-output/decisions/0200-exclusive-resource-sharing.md).
 
 ## Vérifications de migration et de concurrence
 
@@ -82,4 +82,4 @@ répare globalement cette projection à chaque synchronisation DbAdmin et `make 
 Un rejeu sans écart ne modifie ni droits ni versions. Le formulaire F4 réutilise le composant
 commun ; enregistrer des droits effectifs inchangés ne les transforme pas en droits propres.
 
-Voir la [décision 0218](../../../project/decisions/0218-personal-tree-sharing-inheritance.md).
+Voir la [décision 0218](../../../_bmad-output/decisions/0218-personal-tree-sharing-inheritance.md).

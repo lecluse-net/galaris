@@ -27,7 +27,7 @@ services:
         skills_source: ./back/assets/system_skills
         service_catalog_source: ./back/assets/service_catalog
         product_docs: ./docs
-        project_docs: ./project
+        bmad_docs: ./_bmad-output
       target: runtime
     command: []
     read_only: true

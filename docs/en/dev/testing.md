@@ -147,7 +147,7 @@ remain separate from deterministic tests of its forms, authorization and publica
 Automatic CI runs `make tests-rust-quick` with the Rust `local` profile.
 It runs the ordinary tests in the compiled harness, exercises the pinned Claude CLI
 against a loopback provider and checks selected scenarios on disposable PostgreSQL.
-These checks cover the scenarios in `project/regressions.json`,
+These checks cover the scenarios in `_bmad-output/regressions.json`,
 event consumers, resource access, Memory journal recovery and refused writes on an actual
 read-only mount. A local MCP server withholds acknowledgement after a write. After the
 timeout and a router restart, the same operation must retain its unknown outcome and

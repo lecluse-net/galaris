@@ -13,7 +13,7 @@ and tests remain authoritative; plans describe extensions still open.
 | Inspect, install and activate a plugin over HTTP | [Plugin API](plugin-api.md) |
 | Find modules, routes, models and tools | [Generated map](../architecture/generated/project-map.md) |
 | Understand boundaries and transitions | [Architecture, invariants and flows](../architecture/README.md) |
-| Understand structural choices | [Accepted decisions](../../../project/decisions/README.md) |
+| Understand structural choices | [Accepted decisions](../../../_bmad-output/decisions/README.md) |
 | Store text and preserve migrations | [Content in PostgreSQL](memory-text-storage.md) |
 | Handle files and attachments | [`file://` registry](file-storage.md) |
 | Add and qualify a document format | [Format facade](document-formats.md) |
@@ -411,7 +411,7 @@ it correlates the message with pending or active work and selects a new assigned
 when applicable. Both axes and exact references are injected near the end of the prompt.
 Without a model, after failure or uncertainty, the executor explicitly retains responsibility
 for identifying the pending request and selecting and launching the right Process. An incomplete
-catalog never proves a negative conclusion. See [ADR 0194](../../../project/decisions/0194-conversation-decision-routing.md).
+catalog never proves a negative conclusion. See [ADR 0194](../../../_bmad-output/decisions/0194-conversation-decision-routing.md).
 The executor chooses its tools and durable work
 admission according to the action policy. The controller delivers a successful response without
 judging its wording, repetition, or missing tool activity. Only an execution error can trigger
@@ -436,7 +436,7 @@ shared by text and both voice paths, without a second admission instruction. The
 refers to this policy; transport rules retain style and receipt requirements. Execution remains
 dispatch → run, without an added judge or decision call. A customized Param still takes priority:
 inspect its effective value before attributing behaviour to the new default. See
-[decision 0297](../../../project/decisions/0297-unified-conversation-capability-policy.md).
+[decision 0297](../../../_bmad-output/decisions/0297-unified-conversation-capability-policy.md).
 
 The common prompt creates a single non-reliability boundary before histories, memories,
 resources, and retrieved results. Conversation and voice prompts declare identity as direct
@@ -589,7 +589,7 @@ therefore receives `{}` even when the model invents a key. Required parameters, 
 and nested business objects remain validated; open dictionaries, `patternProperties`
 and composed schemas retain permitted or ambiguous keys. Native validation rejections
 list available and required parameters. See
-[decision 0164](../../../project/decisions/0164-tolerant-tool-arguments.md).
+[decision 0164](../../../_bmad-output/decisions/0164-tolerant-tool-arguments.md).
 
 The file inputs of `process_start` and `process_admin_start` also use the `uri` key and the
 `app.file_share` facade. The run snapshot retains the source reference, and the machine endpoint
@@ -897,7 +897,7 @@ after a recoverable specialized failure; access refusals, exhausted budgets and 
 never trigger that fallback. No additional SDK or service is needed. The Dispatcher Lab accepts
 both candidate categories and freezes each run's model. Candidate comparisons disable fallback;
 Work traces expose fallback during normal operation.
-See [ADR 0127](../../../project/decisions/0127-optional-dispatcher-decision-model.md).
+See [ADR 0127](../../../_bmad-output/decisions/0127-optional-dispatcher-decision-model.md).
 
 The same **Decision** selection now handles message topic continuity, existing-topic selection
 for activities and work items, and Dream memory retention: ignore, link source evidence to existing
@@ -912,14 +912,14 @@ frozen with the candidate, and costs include both models' calls. Text candidates
 alone even when the profile selects a Decision model. Specialized requests add no deadline by
 default; existing workflow limits still apply. Performance for the new paths needs measuring,
 especially when filtering is followed by generation.
-See [ADR 0129](../../../project/decisions/0129-shared-decision-model-workflows.md).
+See [ADR 0129](../../../_bmad-output/decisions/0129-shared-decision-model-workflows.md).
 
 When Decision is configured, authorized incoming text messages start topic classification
 alongside admission and dispatch, without waiting for Dream's idle maintenance cycle. The
 shared receipt prevents duplicate classification; Dream recovers failures. Manual and room
 topics retain priority. Context preparation and memory tools read an available late topic
 without waiting for classification or replaying an already completed search. No additional
-setting is required. See [ADR 0130](../../../project/decisions/0130-live-message-topic-decisions.md).
+setting is required. See [ADR 0130](../../../_bmad-output/decisions/0130-live-message-topic-decisions.md).
 
 Each agent references a personal LLM profile or retains `profile_id = NULL` to follow the
 current profile. Text usages share four levels: `ultra-low` for Dream; `low` for the
@@ -998,7 +998,7 @@ a draft. Captures do not modify business sources.
 Changes must verify input contracts, the actual shared services invoked, absence of external
 effects, versioned rubrics and tests for both passes, failures and permissions.
 See [Lab architecture](../architecture/ai-lab-evaluation.md) and
-[ADR 0078](../../../project/decisions/0078-lab-variable-and-judgment-campaigns.md).
+[ADR 0078](../../../_bmad-output/decisions/0078-lab-variable-and-judgment-campaigns.md).
 
 From a text round or voice turn, **Add to Lab** selects a corresponding executor dataset before
 copying the case.
@@ -1066,7 +1066,7 @@ Ordinary reads do not query PostgreSQL. Loads and writes are serialized; writes 
 after commit, while reloads publish a complete snapshot and retain the previous one on
 failure. Notifications run outside the lock. This cache does not propagate external SQL
 changes to other processes: those changes require an explicit reload in each process or
-a restart. See the [API cache decision](../../../project/decisions/0138-request-authorization-cache.md).
+a restart. See the [API cache decision](../../../_bmad-output/decisions/0138-request-authorization-cache.md).
 
 ### Agentic Management MCP Packages
 
@@ -1202,7 +1202,7 @@ Goal responses expose `description`, `tracking_content` and `tracking_document_i
 `description_document_id` is removed. The `app.goal.current_content` DbAdmin action copies
 the former description's latest HTML before soft-deleting it and retiring its foreign key.
 The tracking Document is retained. No description history is imported; missing sources or
-divergent content block the transfer. See [decision 0253](../../../project/decisions/0253-goal-current-html-columns.md).
+divergent content block the transfer. See [decision 0253](../../../_bmad-output/decisions/0253-goal-current-html-columns.md).
 
 `app.skill.mcp` exposes discovery, `SKILL.md` reads, metadata, activation, deletion, generic
 authorizations and ownership release under the `skills` Service. `app.skill.interface` checks
@@ -1624,7 +1624,7 @@ and `navigation.{json,md}` FR/EN files are published, by atomic replacement and 
 detecting any concurrent source change; `architecture-baseline` writes only its two JSON
 files. Docker remains the isolation boundary: it does not make TypeScript safe on its own.
 Details and limits in decision
-[0137](../../../project/decisions/0137-offline-documentation-toolchain.md).
+[0137](../../../_bmad-output/decisions/0137-offline-documentation-toolchain.md).
 
 ```bash
 make tests-documentation   # runner contracts, then real container confinement

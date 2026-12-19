@@ -50,4 +50,4 @@ retained source files until their removal is explicitly decided. Attachments rem
 in their existing file storage; external providers are neither downloaded nor rewritten.
 
 See [rich content](../user/rich-content.md) and
-[decision 0188](../../../project/decisions/0188-inline-memory-and-document-text.md).
+[decision 0188](../../../_bmad-output/decisions/0188-inline-memory-and-document-text.md).

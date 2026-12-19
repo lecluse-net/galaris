@@ -92,7 +92,7 @@ For maintenance-oriented navigation, also consult
 [`docs/en/architecture`](architecture/README.md): invariants, flows, state machines, and the
 [generated map](architecture/generated/project-map.md) of modules, routes, tables,
 dependencies, and MCP tools. Structural choices and their rationale are maintained separately
-in the [project decisions](../../project/decisions/README.md).
+in the [project decisions](../../_bmad-output/decisions/README.md).
 
 ## Component Technical Documentation
 

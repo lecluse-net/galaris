@@ -45,7 +45,7 @@ jobs:
           if [[ "$BUILD_CONTEXT" == back ]]; then
             extra+=(--build-context code_executor=./code-executor)
             extra+=(--build-context galaris_exec_source=./galaris-exec)
-            extra+=(--build-context product_docs=./docs --build-context project_docs=./project)
+            extra+=(--build-context product_docs=./docs --build-context bmad_docs=./_bmad-output)
             extra+=(--build-context skills_source=./back/assets/system_skills)
             extra+=(--build-context service_catalog_source=./back/assets/service_catalog)
           fi

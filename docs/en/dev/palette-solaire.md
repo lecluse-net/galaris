@@ -8,7 +8,7 @@ interface: navigation, icons, buttons, blocks, badges, states, dialogs and chart
 
 The palette contains exactly **11 colors and 33 shades**. The values below match the last
 approved preview, with neutral gray added, and supersede earlier proposals.
-[Decision 0081](../../../project/decisions/0081-solaire-color-reference.md) records their adoption.
+[Decision 0081](../../../_bmad-output/decisions/0081-solaire-color-reference.md) records their adoption.
 
 Internal process diagrams use a drawing-specific exception: they follow the reference SVG
 “01 2026-09-23 schéma processus révision” (slate lanes, blue-gray cards

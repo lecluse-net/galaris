@@ -139,4 +139,4 @@ relancer un contrôle isolément.
 Les commandes documentaires hors ligne ne passent ni par le Compose applicatif ni par son
 `.env` : elles analysent un instantané filtré des sources et n'écrivent que les sorties
 attendues. Détails dans [Tests et typage](README.md) et décision
-[0137](../../../project/decisions/0137-offline-documentation-toolchain.md).
+[0137](../../../_bmad-output/decisions/0137-offline-documentation-toolchain.md).

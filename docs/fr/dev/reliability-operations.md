@@ -4,7 +4,7 @@
 
 ## Schéma et topologie
 
-Consulter [DbAdmin](dbadmin.md) et la [décision 0073](../../../project/decisions/0073-operational-schema-and-runtime-limits.md).
+Consulter [DbAdmin](dbadmin.md) et la [décision 0073](../../../_bmad-output/decisions/0073-operational-schema-and-runtime-limits.md).
 Exécuter un seul serveur Rust actif par installation. Les caches de paramètres et les connexions
 temps réel ne sont pas distribués. `STAGED` et `DEGRADED` signalent des écarts à corriger sans
 empêcher une application utilisable de démarrer.

@@ -13,7 +13,7 @@ font foi ; les plans décrivent les extensions encore ouvertes.
 | Inspecter, installer et activer un plugin par HTTP | [API Plugins](plugin-api.md) |
 | Trouver modules, routes, modèles et outils | [Cartographie générée](../architecture/generated/project-map.md) |
 | Comprendre les frontières et transitions | [Architecture, invariants et flux](../architecture/README.md) |
-| Comprendre les choix structurels | [Décisions acceptées](../../../project/decisions/README.md) |
+| Comprendre les choix structurels | [Décisions acceptées](../../../_bmad-output/decisions/README.md) |
 | Stocker du texte et préserver les migrations | [Contenus en PostgreSQL](memory-text-storage.md) |
 | Manipuler fichiers et pièces jointes | [Registre `file://`](file-storage.md) |
 | Ajouter et qualifier un format de document | [Façade des formats](document-formats.md) |
@@ -430,7 +430,7 @@ elle rattache le message à une attente ou un travail actif et sélectionne un n
 affecté si nécessaire. Les deux axes et leurs références sont injectés en fin de prompt.
 Sans modèle, en cas d'échec ou d'incertitude, l'exécuteur conserve explicitement la recherche
 de l'attente et le choix puis le lancement du bon Process. Un catalogue incomplet ne vaut
-jamais une conclusion négative. Voir l'[ADR 0194](../../../project/decisions/0194-conversation-decision-routing.md).
+jamais une conclusion négative. Voir l'[ADR 0194](../../../_bmad-output/decisions/0194-conversation-decision-routing.md).
 L'exécuteur décide d'utiliser ses outils ou
 d'admettre un travail durable selon la politique d'action. Le contrôleur restitue une réponse
 réussie sans juger sa formulation, sa répétition ou l'absence d'appel d'outil. Seule une erreur
@@ -455,7 +455,7 @@ fournissent des faits bornés, communs au texte et aux deux chemins vocaux, sans
 d'admission. Le guide opérationnel renvoie à cette politique ; les règles de transport conservent
 le style et les reçus. Le flux reste dispatch → run, sans jugement ni appel décisionnel ajouté.
 Une personnalisation du Param reste prioritaire : vérifier sa valeur effective avant d'attribuer
-un comportement au nouveau défaut. Voir la [décision 0297](../../../project/decisions/0297-unified-conversation-capability-policy.md).
+un comportement au nouveau défaut. Voir la [décision 0297](../../../_bmad-output/decisions/0297-unified-conversation-capability-policy.md).
 
 Le prompt commun rend une seule frontière de non-fiabilité avant les historiques, souvenirs,
 ressources et résultats récupérés. Les prompts conversation et voix déclarent l'identité comme une
@@ -610,7 +610,7 @@ reçoit donc `{}` même si le modèle invente une clé. Les paramètres obligato
 et objets métier imbriqués restent validés ; les dictionnaires ouverts, `patternProperties`
 et schémas composés conservent leurs clés autorisées ou ambiguës. Le rejet de validation natif
 rappelle les paramètres disponibles et obligatoires. Voir la
-[décision 0164](../../../project/decisions/0164-tolerant-tool-arguments.md).
+[décision 0164](../../../_bmad-output/decisions/0164-tolerant-tool-arguments.md).
 
 Les entrées fichier de `process_start` et `process_admin_start` utilisent elles aussi la clé `uri`
 et la façade `app.file_share`. Le snapshot du run conserve la référence source et le endpoint
@@ -941,7 +941,7 @@ après un échec récupérable du modèle spécialisé ; les refus d'accès, bud
 ne déclenchent pas ce repli. Aucun SDK ni service supplémentaire n'est requis.
 Le Lab Dispatcher propose les deux catégories de candidats et fige le modèle de chaque run.
 Ses essais de candidat désactivent le repli ; les traces des travaux exposent le repli en usage
-normal. Voir l'[ADR 0127](../../../project/decisions/0127-optional-dispatcher-decision-model.md).
+normal. Voir l'[ADR 0127](../../../_bmad-output/decisions/0127-optional-dispatcher-decision-model.md).
 
 La même sélection **Décision** traite désormais la continuité des topics des messages,
 le choix d'un topic existant pour une activité ou travail, et les décisions de rétention mémoire
@@ -957,14 +957,14 @@ rédactions est figé avec le candidat ; le coût inclut leurs appels respectifs
 est testé seul, même si le profil possède un modèle Décision. Les choix spécialisés n'ajoutent
 aucun délai par défaut ; les limites générales des workflows restent applicables. Les gains
 des nouveaux parcours doivent être mesurés, notamment lorsque le filtre appelle ensuite une
-rédaction. Voir l'[ADR 0129](../../../project/decisions/0129-shared-decision-model-workflows.md).
+rédaction. Voir l'[ADR 0129](../../../_bmad-output/decisions/0129-shared-decision-model-workflows.md).
 
 Avec Décision configuré, le classement des messages entrants textuels commence dès leur
 admission autorisée, en parallèle du dispatch. Il n'attend plus le passage à vide de Dream.
 Le reçu partagé évite un second classement ; Dream assure le rattrapage en cas d'échec.
 Les topics manuels/de room restent prioritaires. Le contexte et les outils mémoire consultent
 le topic actualisé lorsqu'il est disponible, sans retarder une réponse pour l'obtenir ni rejouer
-une recherche déjà effectuée. Aucun nouveau réglage n'est nécessaire. Voir l'[ADR 0130](../../../project/decisions/0130-live-message-topic-decisions.md).
+une recherche déjà effectuée. Aucun nouveau réglage n'est nécessaire. Voir l'[ADR 0130](../../../_bmad-output/decisions/0130-live-message-topic-decisions.md).
 
 Le schéma de génération du planner exige les outils, l'effort et la forme de chaque étape
 (`steps`, `item_count`, `item_work`, `collection`). Les valeurs Python par défaut restent
@@ -1031,7 +1031,7 @@ reste un brouillon. Les captures ne modifient pas les sources métier.
 Toute modification doit vérifier le contrat des intrants, les services métier réellement appelés,
 l’absence d’effets externes, la rubrique versionnée et les tests des deux passes, des pannes et
 des droits. Voir [l’architecture du Lab](../architecture/ai-lab-evaluation.md) et
-[l’ADR 0078](../../../project/decisions/0078-lab-variable-and-judgment-campaigns.md).
+[l’ADR 0078](../../../_bmad-output/decisions/0078-lab-variable-and-judgment-campaigns.md).
 
 Depuis un round textuel ou un tour vocal, **Ajouter au Lab** sélectionne le jeu de l’exécuteur
 correspondant avant de copier le cas.
@@ -1104,7 +1104,7 @@ Les Params disposent déjà d’un cache mémoire par processus et d’une vue t
 une vue complète et conservent la précédente en cas d’échec. Les notifications s’exécutent
 hors verrou. Ce cache ne propage pas une modification SQL externe vers les autres processus :
 une telle modification nécessite un rechargement explicite dans chacun d’eux ou un redémarrage.
-Voir la [décision sur les caches API](../../../project/decisions/0138-request-authorization-cache.md).
+Voir la [décision sur les caches API](../../../_bmad-output/decisions/0138-request-authorization-cache.md).
 
 ### Packages MCP de management agentique
 
@@ -1250,7 +1250,7 @@ Les réponses Goal exposent `description`, `tracking_content` et `tracking_docum
 le contenu récent de l'ancienne description avant sa suppression logique et le retrait de
 sa clé étrangère. Le document de suivi est conservé. Aucun historique de description n'est
 importé ; une source manquante ou une divergence empêche le transfert.
-Voir la [décision 0253](../../../project/decisions/0253-goal-current-html-columns.md).
+Voir la [décision 0253](../../../_bmad-output/decisions/0253-goal-current-html-columns.md).
 
 `app.skill.mcp` expose découverte, lecture de `SKILL.md`, métadonnées, activation, suppression,
 autorisations génériques et retrait de propriété sous le Service `skills`. Les portées locales
@@ -1688,7 +1688,7 @@ Seuls les huit fichiers `project-map.{json,md}` et `navigation.{json,md}` FR/EN 
 par remplacement atomique et après détection de toute modification concurrente des sources ;
 `architecture-baseline` n’écrit que ses deux JSON. Docker reste la frontière d’isolation :
 elle ne rend pas le TypeScript sûr par lui-même. Détails et limites dans la décision
-[0137](../../../project/decisions/0137-offline-documentation-toolchain.md).
+[0137](../../../_bmad-output/decisions/0137-offline-documentation-toolchain.md).
 
 ```bash
 make tests-documentation   # contrats du lanceur, puis confinement réel en conteneurs

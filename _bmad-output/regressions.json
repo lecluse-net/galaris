@@ -1,0 +1,54 @@
+[
+  {
+    "id": "2026-09-12-unknown-tool-outcome",
+    "guarantee": "An MCP timeout after an external effect never becomes proof of rejection or permission to replay it.",
+    "evidence": "_bmad-output/decisions/0093-tool-outcome-evidence-and-console-recovery.md",
+    "test": "app::harness::checkpoint::tests::crash_after_dispatch_blocks_mutation_until_original_receipt_is_reconciled",
+    "additional_tests": [
+      "app::mcp::tests::external::timeout::postgres_mcp_timeout_after_dispatch_preserves_unknown_outcome_without_replay"
+    ],
+    "rust_scope": "A loopback MCP peer withholds acknowledgement after a write. Reopening the router preserves the unknown outcome without replay. A separate checkpoint scenario requires reconciliation of the original receipt.",
+    "historical_mutation": "mcp-timeout-treated-as-rejection"
+  },
+  {
+    "id": "2026-09-12-provider-sdk-work-admission",
+    "guarantee": "SDK-generated structured requests preserve reasoning and output validation while respecting the final provider's tool-choice restrictions.",
+    "evidence": "_bmad-output/audits/2026-09-12-provider-inference-composition.md",
+    "test": "app::llm::rig::tests::deepseek::deepseek_v4_forced_output_requires_disabled_thinking",
+    "additional_tests": [
+      "app::llm::rig::tests::deepseek::deepseek_wire_conforms_to_the_model_policy_in_both_protocols",
+      "app::llm::rig::tests::deepseek::deepseek_responses_replays_tool_corrections_without_private_reasoning_ids",
+      "app::llm::rig::tests::responses_apply_schema_and_disable_storage"
+    ],
+    "rust_scope": "The inference facade enforces DeepSeek v4 tool-choice limits, preserves reasoning for prompted JSON and validates the typed result. This test does not exercise work creation or scheduling.",
+    "historical_mutation": "provider-sdk-ignores-thinking-tool-restriction"
+  },
+  {
+    "id": "2026-09-11-token-reservation-test-gap",
+    "guarantee": "A leased descendant consumes the root token reservation even when the monetary budget is disabled.",
+    "evidence": "_bmad-output/audits/2026-09-11-regression-hardening.md",
+    "test": "app::work::native_budget::tests::postgres_work_budget_counts_archived_usage_and_only_unexpired_phase_reservations",
+    "historical_mutation": "work-reservation-ignored"
+  },
+  {
+    "id": "2026-09-12-terminal-callback-start-response",
+    "guarantee": "A terminal callback survives a late successful or failed start response without changing its output, error or remote identity.",
+    "evidence": "_bmad-output/audits/2026-09-12-functional-regressions.md",
+    "test": "app::process::external_admission::tests::postgres_process_external_admission_serializes_replays_before_dispatch",
+    "historical_mutation": "late-start-failure-overwrites-callback"
+  },
+  {
+    "id": "2026-09-12-dbadmin-diagnostic-persistence",
+    "guarantee": "A synchronization with issues persists its latest verdict and bounded issue records.",
+    "evidence": "_bmad-output/audits/2026-09-12-functional-regressions.md",
+    "test": "core::dbadmin::dataset_schedule::recovery_tests::degraded_dataset_resumes_without_rewriting_independent_rows",
+    "historical_mutation": "dbadmin-issues-before-parent"
+  },
+  {
+    "id": "2026-09-12-concurrent-execution-discovery",
+    "guarantee": "Concurrent discovery returns one canonical execution and rejects cross-workflow collisions after rollback.",
+    "evidence": "_bmad-output/audits/2026-09-12-functional-regressions.md",
+    "test": "app::process::external_refresh::tests::postgres_process_n8n_refresh_and_cancel_revalidate_access_and_preserve_terminal_runs",
+    "historical_mutation": "concurrent-discovery-uses-expired-owner"
+  }
+]

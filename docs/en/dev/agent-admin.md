@@ -46,7 +46,7 @@ Connections granting administrative capabilities are human-controlled: Agent can
 grant itself rights, delegate Agent to another agent or enable another administrative
 Service. Connection targets are resolved by the server. Revocation also blocks invocations on
 an already mounted MCP server, whose discovery evaluates current rights.
-[Decision 0148](../../../project/decisions/0148-agent-admin-delegation.md) defines this contract.
+[Decision 0148](../../../_bmad-output/decisions/0148-agent-admin-delegation.md) defines this contract.
 
 ## Catalogue
 

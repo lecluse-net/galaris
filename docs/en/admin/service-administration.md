@@ -54,7 +54,7 @@ account credentials needs at least one accessible connection that can list tools
 database and reads remote MCP catalogs on demand.
 For built-in Services, the card lists every declared tool, even without a connection.
 The read-only **Allowed** column shows which tools
-[Galaris allows in conversation](../../../project/decisions/0308-conversation-tool-allowlists.md).
+[Galaris allows in conversation](../../../_bmad-output/decisions/0308-conversation-tool-allowlists.md).
 
 For an Ionos mailbox, create a custom Service named **Ionos**, click **+**, then choose
 **IMAP & SMTP** under **Mail** in the menu. Enter IMAP/SMTP hosts, ports, security and other
@@ -652,4 +652,4 @@ Old native and external sessions recheck permissions. Following external calls u
 credentials. Revocation does not cancel a remote effect already sent. The search index never
 grants permission.
 
-The structural contract is recorded in [decision 0150](../../../project/decisions/0150-tool-administration.md).
+The structural contract is recorded in [decision 0150](../../../_bmad-output/decisions/0150-tool-administration.md).

@@ -62,7 +62,7 @@ for arg in "$@"; do
 done
 [[ -f "$snapshot/back/core/example.rs" ]]
 [[ ! -e "$snapshot/.env" && ! -e "$snapshot/.git/config" && ! -e "$snapshot/docs/private.pem" && ! -e "$snapshot/front/app/private.env" ]]
-for source in docs/fr/asset.txt docs/en/asset.txt project/plans/example.json project/decisions/example.HTML; do
+for source in docs/fr/asset.txt docs/en/asset.txt _bmad-output/initiative-galaris/agent-execution-v1/examples.json _bmad-output/decisions/example.HTML _bmad-output/backlog/story-example.md _bmad-output/initiative-galaris/tickets/tickets.toml; do
   [[ -f "$snapshot/$source" ]] || { echo "Missing documentation input: $source" >&2; exit 1; }
 done
 if [[ " $* " == *' corpus revision '* ]]; then
@@ -94,7 +94,7 @@ run() { bash "$work/source/bin/documentation.sh" "$@"; }
 [[ $(run inventory) == 'back/core/example.rs' ]]
 [[ ! -e "$DOC_TEST_BUILDS" ]]
 # The offline snapshot must preserve corpus formats and assets checked for locale parity.
-for source in docs/fr/asset.txt docs/en/asset.txt project/plans/example.json project/decisions/example.HTML; do
+for source in docs/fr/asset.txt docs/en/asset.txt _bmad-output/initiative-galaris/agent-execution-v1/examples.json _bmad-output/decisions/example.HTML _bmad-output/backlog/story-example.md _bmad-output/initiative-galaris/tickets/tickets.toml; do
   mkdir -p "$work/source/$(dirname "$source")"
   printf 'synthetic documentation\n' > "$work/source/$source"
 done

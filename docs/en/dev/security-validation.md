@@ -121,7 +121,7 @@ the package contains non-executable headers and no kernel/modules are present.
 The review expires; assessed findings remain visible in reports and logs. A new
 version/CVE, missing proof or lost finding blocks. Host-kernel vulnerabilities are
 outside this artifact assessment. See
-[decision 0264](../../../project/decisions/0264-lts-runtime-security-assessment.md).
+[decision 0264](../../../_bmad-output/decisions/0264-lts-runtime-security-assessment.md).
 
 Require **Quality required** and **Security required** in the main branch rules.
 These aggregate jobs also fail when required dependencies are cancelled or skipped.
@@ -164,7 +164,7 @@ affect the artifact. A passing image scan never substitutes for source checks.
 Creating a Release manually in GitHub bypasses the workflow: use **Publish release**.
 Branch and tag protections remain separate GitHub settings. The check cannot establish
 the absence of still-unknown vulnerabilities. The
-[publication decision](../../../project/decisions/0263-security-only-release-gate.md)
+[publication decision](../../../_bmad-output/decisions/0263-security-only-release-gate.md)
 records the sequencing defect and the chosen contract.
 
 ## Repeatable restore rehearsal

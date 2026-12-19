@@ -153,7 +153,7 @@ lorsqu'il accède à des données sensibles. La CSP n'est pas un pare-feu univer
 navigateur ; les constructeurs WebRTC sont rendus indisponibles avant le code applicatif,
 sans possibilité de les redéfinir dans ce contexte. Le sandbox ne borne pas la consommation CPU. Le document
 et le Dataset restent limités chacun à 2 000 000 octets. Voir la
-[décision 0125](../../../project/decisions/0125-document-applications.md).
+[décision 0125](../../../_bmad-output/decisions/0125-document-applications.md).
 
 Les URL Blob créées par le code sont limitées aux MIME passifs `image/png`, `image/jpeg`,
 `image/gif`, `image/webp`, `audio/mpeg`, `audio/ogg`, `audio/wav`, `audio/webm`, `video/mp4`,

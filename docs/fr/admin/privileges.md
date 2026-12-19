@@ -152,7 +152,7 @@ Les synchronisations suivantes conservent renommages, déplacements, désaffecta
 catégories supprimées : l'initialisation est enregistrée une seule fois par catégorie.
 
 La séparation des anciens droits larges dispose d'une reprise ponctuelle des rôles existants,
-décrite dans la [décision 0233](../../../project/decisions/0233-functional-domain-privileges.md)
+décrite dans la [décision 0233](../../../_bmad-output/decisions/0233-functional-domain-privileges.md)
 et implémentée dans
 [`domain_projection.py`](../../../back/core/authorize/mod.rs).
 Elle ne constitue pas une équivalence permanente entre les anciens et les nouveaux droits.
@@ -162,7 +162,7 @@ réattribué à la synchronisation suivante. Les droits de réglages supplément
 déclarés ; aucun périmètre global supplémentaire n'est déduit pour les autres rôles.
 
 La reprise des réglages, de Mail et des calendriers est décrite dans la
-[décision 0235](../../../project/decisions/0235-functional-settings-and-source-authorization.md).
+[décision 0235](../../../_bmad-output/decisions/0235-functional-settings-and-source-authorization.md).
 Un ancien approbateur Mail en lecture seule doit recevoir explicitement `MAIL_EDIT` et
 `PERMISSION_DECIDE` pour décider depuis le journal. Les réglages globaux des objectifs
 conservent aussi `AGENT_MANAGE_ALL` ; leur API générique ne permet pas de contourner cette portée.

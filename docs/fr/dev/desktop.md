@@ -5,7 +5,7 @@
 Le package indépendant `desktop/` réutilise l’interface du serveur et embarque seulement
 le sélecteur de serveur, les réglages MCP locaux, la barre d’onglets Vue/Quasar et le moteur Electron.
 Les vues distantes restent isolées des opérations locales.
-Voir la décision [0292](../../../project/decisions/0292-desktop-client.md) et le
+Voir la décision [0292](../../../_bmad-output/decisions/0292-desktop-client.md) et le
 [parcours utilisateur](../user/desktop.md).
 
 ## Construire et vérifier

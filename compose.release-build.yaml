@@ -10,7 +10,7 @@ services:
         skills_source: ${RELEASE_BUILD_SOURCE}/back/assets/system_skills
         service_catalog_source: ${RELEASE_BUILD_SOURCE}/back/assets/service_catalog
         product_docs: ${RELEASE_BUILD_SOURCE}/docs
-        project_docs: ${RELEASE_BUILD_SOURCE}/project
+        bmad_docs: ${RELEASE_BUILD_SOURCE}/_bmad-output
       args:
         GALARIS_BUILD_VERSION: ${RELEASE_BUILD_REF}
         GALARIS_BUILD_REVISION: ${RELEASE_BUILD_REF}

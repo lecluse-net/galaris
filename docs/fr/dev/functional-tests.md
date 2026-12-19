@@ -2161,7 +2161,7 @@ la confirmation des brouillons non enregistrés, le retour mobile et la créatio
 Ce catalogue part des usages et des responsabilités des modules. Les suites citées sont les
 points d’entrée vérifiables ; une ligne ne signifie ni couverture exhaustive ni qualification
 d’un service externe. Les résultats exécutés et les remplacements sont consignés dans
-[la revue du 10 septembre](../../../project/audits/2026-09-10-functional-tests.md).
+[la revue du 10 septembre](../../../_bmad-output/audits/2026-09-10-functional-tests.md).
 
 Pour une évolution, préciser la garantie changée et celles à préserver, lire leurs contrats
 et tests, puis choisir la couche la moins coûteuse qui prouve l’effet. Conserver un test utile
@@ -3013,10 +3013,10 @@ Les mêmes scénarios couvrent une PJ dont le document n'a plus de référence g
 lecture sous les droits canoniques puis révocation, acquisition Dream texte/PDF/image/vidéo,
 révision et reprise conservées sans recréer cette référence.
 
-La [campagne du 12 septembre](../../../project/audits/2026-09-12-functional-regressions.md)
+La [campagne du 12 septembre](../../../_bmad-output/audits/2026-09-12-functional-regressions.md)
 renforce les admissions et reprises de Process, la facturation et la livraison des médias,
 la publication des évaluations, les sessions, les limites de ressources et la synchronisation
-DbAdmin. Le registre `project/regressions.json` associe ces incidents aux tests Rust
+DbAdmin. Le registre `_bmad-output/regressions.json` associe ces incidents aux tests Rust
 actuels et conserve le nom des mutations de la campagne historique.
 Pour n8n, le fournisseur simulé attend que les deux demandes d’import aient observé
 l’absence de l’exécution avant de répondre. Les deux réponses doivent désigner le

@@ -208,7 +208,8 @@ choix du fournisseur l’architecture de vos agents.
 - [Guide administrateur](docs/fr/admin/README.md)
 - [Guide développeur et architecture](docs/fr/dev/README.md)
 - [Cartographie et flux d’architecture](docs/fr/architecture/README.md)
-- [Décisions du projet](project/decisions/README.md)
+- [Initiative et backlog BMAD](_bmad-output/README.md)
+- [Décisions du projet](_bmad-output/decisions/README.md)
 - [English overview](README.md)
 
 ## Vos modèles sont capables. Rendez-les opérationnels.

@@ -85,7 +85,7 @@ PostgreSQL releases the locks acquired for the simulation when it rolls back.
 The Work rename preserves the PostgreSQL identities of existing tables, renamed indexes,
 and the state enum. Actual synchronization updates structured references and installed privileges.
 If the destination name is already in use, DbAdmin stops the upgrade without merging the
-tables. See the [Work decision](../../../project/decisions/0336-work-domain.md).
+tables. See the [Work decision](../../../_bmad-output/decisions/0336-work-domain.md).
 
 The registry in `back/modules.rs` mirrors the modules declared in Python.
 Each module owns any tables, ENUM types and privilege codes it declares. DbAdmin
@@ -903,8 +903,7 @@ matching extension and dependent relations on the target. Catalogue mismatches
 and missing references roll back the restore.
 
 JSON backups hold data in memory. Objects outside the catalogue require the
-existing PostgreSQL backup path. Qualification of Galaris’s existing upgrade
-actions and the Rust APIs follows the
-[progressive migration plan](../../../project/plans/migration-progressive-rust.md).
+existing PostgreSQL backup path. [Decision 0343](../../../_bmad-output/decisions/0343-retire-python-server.md)
+describes the upgrade checks and the limits of historical data fixtures.
 
 `make tests-rust-dbadmin` checks the engine and its integrations on disposable PostgreSQL. `make tests-rust-upgrade` injects synthetic historical records and checks the PostgreSQL lock, encrypted secrets, signing key and repeat synchronization. Use `make tests-upgrade` with a previous Rust image to exercise two different server versions.

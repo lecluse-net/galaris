@@ -353,7 +353,7 @@ autres harnais, dispatcher complet et parcours réels restaient à qualifier.
 
 ### Qualification du parcours Goal natif
 
-Le [parcours assemblé du 24 octobre](../../../project/audits/2026-10-24-goal-native-journey.md)
+Le [parcours assemblé du 24 octobre](../../../_bmad-output/audits/2026-10-24-goal-native-journey.md)
 utilise les services réels, dont Chat, MCP, dispatcher, inférences, autorisations et jugement,
 sur une base isolée. Avec DeepSeek V4.1 Flash, les mêmes douze parcours FR/EN réussissent
 avant et après clarification du suivi automatique. Les mises à jour manuelles redondantes
@@ -364,7 +364,7 @@ Cette qualification du harness interne et du Chat ne couvre pas le navigateur, l
 externes, les autres harnesses ni les autres parcours métier natifs.
 
 Cette mesure qualifie la politique de suivi automatique de l'époque. Depuis la décision
-[0296](../../../project/decisions/0296-decision-only-goal-monitoring.md), le monitoring ne
+[0296](../../../_bmad-output/decisions/0296-decision-only-goal-monitoring.md), le monitoring ne
 génère plus de suivi ni de Work de revue ; ces chiffres ne qualifient pas cette nouvelle politique.
 
 ## Campagne délai, coût et qualité

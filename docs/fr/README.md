@@ -92,7 +92,7 @@ Pour une navigation orientée maintenance, consulter aussi
 [`docs/fr/architecture`](architecture/README.md) : invariants, flux, machines d’état et
 [cartographie générée](architecture/generated/project-map.md) des modules, routes, tables,
 dépendances et outils MCP. Les choix structurels et leur justification sont conservés séparément
-dans les [décisions du projet](../../project/decisions/README.md).
+dans les [décisions du projet](../../_bmad-output/decisions/README.md).
 
 ## Documentation technique des composants
 

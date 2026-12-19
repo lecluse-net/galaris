@@ -14,7 +14,7 @@ revision=$3
 repo=$site/candidate-sources
 mkdir -m 700 "$repo"
 git ls-files -co --exclude-standard -z -- Makefile bin back front docs galaris-exec \
-    project/decisions project/plans browser-executor ssh-executor code-executor \
+    _bmad-output/{decisions,initiative-galaris,backlog,regressions.json} browser-executor ssh-executor code-executor \
     compose{,.rust-tests,.postgres,.turn,.tools,.rust-only,.online}.yaml |
     tar -c --null -T - | tar -xp -C "$repo"
 source "$repo/bin/test-network.sh"
@@ -393,8 +393,8 @@ mv project old-project
 cp -R "$repo/bin" bin
 cp "$repo"/{Makefile,compose.yaml,compose.postgres.yaml,compose.turn.yaml,compose.tools.yaml,compose.rust-only.yaml,compose.online.yaml} .
 for source in front browser-executor ssh-executor code-executor; do mv "$source" "old-$source"; done
-cp -R "$repo"/{docs,project,front,browser-executor,ssh-executor,code-executor} .
-chmod -R a+rX docs project/decisions project/plans
+cp -R "$repo"/{docs,_bmad-output,front,browser-executor,ssh-executor,code-executor} .
+chmod -R a+rX docs _bmad-output
 current=(docker compose -f compose.yaml -f compose.tools.yaml "${files[@]:2}")
 cat > compose.override.yaml <<EOF
 services:

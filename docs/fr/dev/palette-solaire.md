@@ -9,7 +9,7 @@ graphiques, dans les modules `core`, `app` et `bridge`.
 La palette contient exactement **11 couleurs et 33 nuances**. Les valeurs ci-dessous sont
 celles du dernier aperçu approuvé, complétées par le gris neutre ; elles remplacent les
 propositions précédentes.
-La [décision 0081](../../../project/decisions/0081-solaire-color-reference.md) acte leur adoption.
+La [décision 0081](../../../_bmad-output/decisions/0081-solaire-color-reference.md) acte leur adoption.
 
 Les diagrammes de processus internes font exception pour leur dessin : ils reprennent la
 charte du SVG de référence « 01 2026-09-23 schéma processus révision » (couloirs ardoise,

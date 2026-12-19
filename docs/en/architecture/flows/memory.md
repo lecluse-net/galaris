@@ -34,7 +34,7 @@ A focused search may be followed by at most two complementary searches.
 The temporal agenda and ordinary Memory brief have separate budgets.
 Character budgets and access remain strict. Large documentary tables
 retain column labels in their passages. Corrections preserve old evidence unless erasure is explicit.
-See [0249](../../../../project/decisions/0249-memory-evidence-and-dataset-retrieval.md).
+See [0249](../../../../_bmad-output/decisions/0249-memory-evidence-and-dataset-retrieval.md).
 
 Items may carry an optional `temporal` object (year, month, day, ISO weekday, hour and minute).
 All components use Galaris's global timezone (`TZ`); memories store no timezone override.
@@ -47,7 +47,7 @@ ACLs, current validity, contact scope and final admission remain enforced.
 chronology (10 days and 10 occurrences by default). The ordinary Memory brief does not inject
 these items again. `calendar_events` allows wider consultation; `memory_upcoming` retains its
 compatibility read with its own lookahead. Temporality is independent of validity and triggers neither notifications
-nor expiration. See decision [0144](../../../../project/decisions/0144-partial-memory-temporality.md).
+nor expiration. See decision [0144](../../../../_bmad-output/decisions/0144-partial-memory-temporality.md).
 
 The administration list reuses `next_match` through the `temporal` filter on `/memory/browse`.
 The UI always applies the filter from the first search, with no option to disable it.
@@ -121,7 +121,7 @@ then rewards missing query terms and identities.
 These signals require no additional search or model call and preserve temporal
 anchor priority. They remain heuristics: homonyms, unknown aliases, pronouns and
 historical dates need further evidence. See decision
-[0158](../../../../project/decisions/0158-indexed-memory-query-evidence.md).
+[0158](../../../../_bmad-output/decisions/0158-indexed-memory-query-evidence.md).
 
 For an indirectly named person, positive statements between two full names can
 identify the target in already readable excerpts. The relationship category must
@@ -201,7 +201,7 @@ a source edited after preservation or an incomplete postcondition blocks contrac
 Previously shared memories become documents with the same access rights; private
 memories retain their agent. Archived resource pointers remain protected from orphan
 cleanup. Purging archives is a separate operation. See
-[decision 0223](../../../../project/decisions/0223-memory-document-independence.md).
+[decision 0223](../../../../_bmad-output/decisions/0223-memory-document-independence.md).
 
 Before delegation, the owner explicitly shares the document and then places its UUID in the child
 Work's objective. Agents keep provisional notes in the document and separately promote genuinely
@@ -270,7 +270,7 @@ coordinate questions and standalone identities use exact reads without embedding
 reranking. Richer questions retain hybrid retrieval. Standalone acknowledgements do not replace
 the last human subject of a follow-up; explicit topic changes remain barriers. Access, validity,
 revisions and source admission are always rechecked.
-See [0258](../../../../project/decisions/0258-contextual-resource-identity-recall.md).
+See [0258](../../../../_bmad-output/decisions/0258-contextual-resource-identity-recall.md).
 
 Centrality accounts for accessible links around the candidate, including
 outside the top-k. Automatic injections create no
@@ -369,15 +369,15 @@ representations are protected against generic forgetting: a link or citation doe
 an ordinary fact. Detected coordinates are rejected in generic memories and handled by Contacts,
 whose cards remain searchable. Mixed coordinate/preference writes are rejected atomically with
 guidance to submit the independent fact separately. Historical notes are not bulk rewritten.
-See [0257](../../../../project/decisions/0257-atomic-memory-facts-and-source-priority.md).
+See [0257](../../../../_bmad-output/decisions/0257-atomic-memory-facts-and-source-priority.md).
 
 Extraction includes successful child work items and Goal-cycle work items with their producing identities.
 Prepared instructions, delegated work and Goal instructions remain attributed to AI; AI-only
 sources cannot create human personal facts, preferences or corrections. Capture opt-out
 propagates through Work lineage. Service evidence remains distinct from final claims. Already
 acquired document analyses can be reused without new analysis, checking agent, URI, version
-and access. See [0228](../../../../project/decisions/0228-work-discovery-and-memory-continuity.md)
-and [0229](../../../../project/decisions/0229-memory-evidence-and-context-budgets.md).
+and access. See [0228](../../../../_bmad-output/decisions/0228-work-discovery-and-memory-continuity.md)
+and [0229](../../../../_bmad-output/decisions/0229-memory-evidence-and-context-budgets.md).
 
 `memory_sources` is the provenance association between a memory and its canonical activity. Each
 row retains the extensible `source_kind + source_ref` identity and, as applicable, carries a typed
@@ -425,7 +425,7 @@ and remains excluded from recall.
 
 The agent’s periodic retrospective can use observed Memory usage to inform its proposals. Learned procedures
 and their evidence belong to personal packages in `app.skill`.
-See [decision 0302](../../../../project/decisions/0302-weekly-agent-retrospective.md).
+See [decision 0302](../../../../_bmad-output/decisions/0302-weekly-agent-retrospective.md).
 
 Memory search in work items is entirely detached from their termination. The
 `app.dream` mechanism `memory.extract_work` takes one successful root work item per cycle that has not
@@ -639,7 +639,7 @@ without a direct node FK; metadata and `MemorySource` no longer duplicate locati
 The node's `file_sha256` stores the SHA-256 of complete bytes for every file format,
 including attachments. A new copy preserves the primary URL; moves update it and
 deletion selects a remaining location, or `NULL`. A DbAdmin action transfers existing
-associations before contraction. See [decision 0159](../../../../project/decisions/0159-memory-url-associations.md).
+associations before contraction. See [decision 0159](../../../../_bmad-output/decisions/0159-memory-url-associations.md).
 
 Nullable `file_media_type` and `file_size_bytes` describe the original file,
 separately from the editorial record's format and size. A unique index protects
@@ -766,8 +766,8 @@ is a disposable cache: incompatible formats or invalid coordinates rebuild layou
 checks without changing Memory data. Network errors allow retry without restoring an old
 camera pose over a navigated view. The prepared server-side regional map remains planned.
 
-Contracts: [batched rendering](../../../../project/decisions/0166-batched-memory-3d-renderer.md),
-[exclusive 3D and recovery](../../../../project/decisions/0168-memory-graph-3d-only.md),
+Contracts: [batched rendering](../../../../_bmad-output/decisions/0166-batched-memory-3d-renderer.md),
+[exclusive 3D and recovery](../../../../_bmad-output/decisions/0168-memory-graph-3d-only.md),
 `front/app/memory/components/MemoryGraph.vue`, `graph3dChildren.ts`, `graphRefresh.ts`,
 `graphVisibility.ts` and `back/app/memory/graph_state.rs`.
 

@@ -28,14 +28,14 @@ The installed server is `back`. Its modules are declared in
 | Verify durable states | [State Machines](state-machines.md) |
 | Find modules, routes, tables, and tools | [Generated Map](generated/project-map.md) |
 | Connect frontend menus, screens, routes and permissions | [Frontend navigation](frontend-navigation.md) and [menu map](generated/navigation.md) |
-| Understand why a boundary exists | [Decisions](../../../project/decisions/) |
-| Evaluate a proposal not yet delivered | [Plans Index](../../../project/plans/README.md) |
+| Understand why a boundary exists | [Decisions](../../../_bmad-output/decisions/) |
+| Evaluate a proposal not yet delivered | [BMAD initiative](../../../_bmad-output/initiative-galaris/initiative-galaris.md) |
 
 ## What Is Authoritative
 
 The generated map is a static index, not a business specification. The order of
 confidence remains: contracts and tests, configuration, developer guide and accepted decisions,
-generated map, then plans.
+generated map, then BMAD tickets.
 
 Files in `generated/` are never edited by hand:
 
@@ -46,7 +46,7 @@ make architecture-check
 ```
 
 The first rebuilds the JSON and Markdown outputs. The second detects drift. The
-third also verifies dependency boundaries, skills, required documents, and the plans index.
+third also verifies dependency boundaries, skills, required documents, and links between the BMAD initiative, its epics and the backlog.
 
 Module capabilities are derived from source files. Empty directories and local caches do not
 change the map: a Git snapshot must produce the same results.
@@ -62,9 +62,9 @@ the review and, if the durable boundary changes, a decision.
 
 - Modify a state or transition: update `state-machines.md` and its matrix test.
 - Modify a cross-domain flow: update the corresponding file in `flows/`.
-- Change a durable boundary: add or amend a decision in `project/decisions/`.
+- Change a durable boundary: add or amend a decision in `_bmad-output/decisions/`.
 - Add a module, route, model, MCP tool, setting, or page: regenerate the
   map.
 - Remove a dependency or private import: reduce the manifest and baseline without restoring
   their former ceiling.
-- Evolve an intention: update the status and note in `project/plans/README.md`.
+- Track changes in the corresponding BMAD ticket. Link each ticket published with `documentation: true` from the initiative.

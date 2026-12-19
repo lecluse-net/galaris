@@ -130,7 +130,7 @@ immuable prouve la présence d'en-têtes non exécutables et l'absence de noyau/
 La VEX expire ; les CVE classées restent visibles dans le rapport évalué et les logs.
 Une autre version, une nouvelle CVE, une preuve absente ou une alerte perdue bloque.
 Le contrôle ne classe pas les vulnérabilités du noyau de l'hôte. Voir la
-[décision 0264](../../../project/decisions/0264-lts-runtime-security-assessment.md).
+[décision 0264](../../../_bmad-output/decisions/0264-lts-runtime-security-assessment.md).
 
 Activer dans les règles de la branche principale les statuts **Quality required** et
 **Security required**. Ces deux jobs agrègent leurs dépendances et échouent aussi
@@ -176,7 +176,7 @@ alerte n'affecte pas l'artefact. Un résultat d'image ne remplace pas le contrô
 Une création manuelle dans l’interface GitHub contourne le workflow : utiliser **Publish
 release**. Les protections de branches et de tags restent des réglages GitHub distincts.
 Le contrôle n’établit pas l’absence de vulnérabilités encore inconnues. La
-[décision de publication](../../../project/decisions/0263-security-only-release-gate.md)
+[décision de publication](../../../_bmad-output/decisions/0263-security-only-release-gate.md)
 décrit la cause du défaut de séquencement et le contrat retenu.
 
 ## Restauration répétable

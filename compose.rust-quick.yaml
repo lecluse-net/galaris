@@ -3,7 +3,7 @@ services:
         build:
             target: quick-tests
             additional_contexts:
-                project_docs: ./project
+                bmad_docs: ./_bmad-output
             args:
                 SERVER_PROFILE: local
                 CARGO_INCREMENTAL: ${CARGO_INCREMENTAL:-1}

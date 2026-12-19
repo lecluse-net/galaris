@@ -1,0 +1,7 @@
+[[entry]]
+id = 1
+type = "spike"
+title = "Reprise après charge mixte"
+description = "Les utilisateurs peuvent suivre et arrêter leurs travaux pendant la charge puis rouvrir les ressources autorisées après restauration."
+verify = "Comparer les délais, la vidange des files, les droits et les effets persistés à 30 puis 50 comptes sur la même machine."
+refine = true

@@ -16,7 +16,7 @@ Each chapter describes a use case, the permissions it requires and its limits. T
 | The name and purpose of a tool an agent can call | [MCP function inventory](#mcp) |
 | The module that owns a feature and its sources | [Module index](#couverture) · [Generated project map](../architecture/generated/project-map.md) |
 
-Release checks appear under [Operations](#exploitation). The [plan register](../../../project/plans/README.md) records proposed changes and their status.
+Release checks appear under [Operations](#exploitation). The [BMAD initiative](../../../_bmad-output/initiative-galaris/initiative-galaris.md) links to proposals and their current status.
 
 ## Contents
 
@@ -228,7 +228,7 @@ qualification on the target platforms.
 Use **Galaris → Local MCP** in the Windows/Linux client to discover or import a configuration and select the MCP server to share. With Service editing rights, enable its relay, then configure the agent’s connection and tools. Keep the computer awake and the client open. In text Chat the agent can also request a screenshot. On the device that sent the message, select a screen or window, inspect the preview and decide whether to send it for each request. [Share tools and screenshots](../user/desktop.md)
 
 Sources: [desktop journey](../user/desktop.md),
-[desktop architecture](../../../project/decisions/0292-desktop-client.md),
+[desktop architecture](../../../_bmad-output/decisions/0292-desktop-client.md),
 [desktop policies and tests](../dev/desktop.md).
 
 <a id="comptes"></a>
@@ -734,8 +734,8 @@ it. Expiry retains partial output and costs and stops local transport without pr
 provider termination. Explicit replay creates another inference and may incur another charge.
 
 Sources: [contracts](../../../back/app/llm/mod.rs), [facade](../../../back/app/llm/mod.rs),
-[durable controls](../../../project/decisions/0170-execution-scope-and-durable-controls.md),
-[lifecycle ADR](../../../project/decisions/0097-durable-inference-lifecycle.md).
+[durable controls](../../../_bmad-output/decisions/0170-execution-scope-and-durable-controls.md),
+[lifecycle ADR](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md).
 
 ### Calling agents from compatible clients and using Janus
 
@@ -824,7 +824,7 @@ request-local. This index is separate from the private file catalogue and Memory
 
 Sources: [formats, budgets and qualification](../dev/document-qualification.md),
 [retrieval journey](../user/files.md),
-[RAG routing and limits](../../../project/decisions/0261-capacity-routed-source-owned-document-rag.md),
+[RAG routing and limits](../../../_bmad-output/decisions/0261-capacity-routed-source-owned-document-rag.md),
 authorized search and lifecycle,
 XLS contracts,
 [MCP contracts](../../../back/app/llm/mod.rs),
@@ -861,8 +861,8 @@ multimodal tests.
 - Drivers interpret checkpoints: safe, requiring reconciliation or forbidden. Incompatible identity,
   invalid envelope or missing evidence blocks automatic restart; amendments retain effect evidence.
 
-Sources: [common contract](../../../project/decisions/0100-harness-capability-and-recovery-contract.md),
-[choices](../../../project/decisions/0102-harness-dispatch-choices.md),
+Sources: [common contract](../../../_bmad-output/decisions/0100-harness-capability-and-recovery-contract.md),
+[choices](../../../_bmad-output/decisions/0102-harness-dispatch-choices.md),
 [contracts](../../../back/app/harnesses/mod.rs), [API](../../../back/app/harnesses/router.rs),
 [Claude Agent](../components/claude-agent.md).
 
@@ -1328,7 +1328,7 @@ Ambiguous intent, scope or expected depth triggers a durable question and suspen
 restarts routing with that clarification. An undeliverable question or an unanswered expiry fails
 without starting execution; inspectable technical unknowns do not alone require a human question.
 
-Sources: [adaptive organization](../../../project/decisions/0171-adaptive-task-organization.md),
+Sources: [adaptive organization](../../../_bmad-output/decisions/0171-adaptive-task-organization.md),
 [milestone contract](../../../back/app/agent/mod.rs),
 persistence and concurrency.
 
@@ -1350,7 +1350,7 @@ Functions without effect descriptors retain existing controls and record that li
 ACLs still apply. Activity exposes a scope summary and decisions; historical work items without scopes
 retain their existing path. Goal tracking creates no new grants.
 
-Sources: [scope and provenance](../../../project/decisions/0170-execution-scope-and-durable-controls.md),
+Sources: [scope and provenance](../../../_bmad-output/decisions/0170-execution-scope-and-durable-controls.md),
 effect guarantees.
 
 ### Plans and collaboration between agents
@@ -1392,7 +1392,7 @@ A successful report does not make the plan successful: the parent retains its er
 and requested decision. Manual retry preserves successes, resumes unfinished work and rearms
 closing actions to update the report.
 
-Sources: [closing after failure](../../../project/decisions/0172-requested-closing-actions-after-failure.md),
+Sources: [closing after failure](../../../_bmad-output/decisions/0172-requested-closing-actions-after-failure.md),
 recovery and reports.
 
 ### Clarification and approval
@@ -1614,7 +1614,7 @@ access restores the detail and its draft; denied access closes it.
 Migration preserves existing document URIs, versions and recipients. Previously shared memories
 become documents; private memories retain former titles within their content. A verified SQL
 backup precedes transfer and retains referenced resources; it does not replace file-storage backups.
-See the [independence decision](../../../project/decisions/0223-memory-document-independence.md) and
+See the [independence decision](../../../_bmad-output/decisions/0223-memory-document-independence.md) and
 historical preservation tests.
 Search uses full current document content and the synthesis alongside standalone memories, returns
 one result per document/synthesis pair and applies current document permissions to both contents.
@@ -1653,7 +1653,7 @@ target and expected revision, retaining both claims and their contradiction link
 the earlier claim false or erasing it.
 
 Sources: atomic facts,
-[source priority contract](../../../project/decisions/0257-atomic-memory-facts-and-source-priority.md).
+[source priority contract](../../../_bmad-output/decisions/0257-atomic-memory-facts-and-source-priority.md).
 
 Content deduplication respects validity periods: a fact confirmed for a new period does not silently
 reuse an expired record. Expired records retain dates and provenance and are excluded from recall.
@@ -1868,7 +1868,7 @@ Additional references: [Memory acquisition](../../../back/app/memory/mod.rs),
 [3D navigation and refresh](../../../front/browser-tests/memory-3d.spec.mjs),
 Decision workflow tests,
 [Dream mechanisms](#dream),
-[Document structure contract](../../../project/decisions/0106-document-structure-memory.md),
+[Document structure contract](../../../_bmad-output/decisions/0106-document-structure-memory.md),
 Structure and access tests,
 [Memory API](../../../back/app/memory/router.rs),
 [Memory schemas](../../../back/app/memory/mod.rs),
@@ -2427,7 +2427,7 @@ old responses are ignored. Thumbnail failure never blocks opening. Cards do not 
 summary field.
 
 A capture completed after a content change cannot publish a stale image.
-See [decision 0163](../../../project/decisions/0163-single-document-thumbnail.md).
+See [decision 0163](../../../_bmad-output/decisions/0163-single-document-thumbnail.md).
 
 ### Saving, history and human–agent collaboration
 
@@ -2493,7 +2493,7 @@ application permissions and quotas,
 [deletion](../../../front/browser-tests/document-deletion.spec.mjs).
 
 
-Additional references: [Personal filing contract](../../../project/decisions/0099-personal-document-classification.md),
+Additional references: [Personal filing contract](../../../_bmad-output/decisions/0099-personal-document-classification.md),
 [Document components](../../../front/app/document/).
 
 <a id="sujets"></a>
@@ -2601,7 +2601,7 @@ correction or access revocation. Adding provenance does not make a manual memory
 depend solely on this conversational evidence. A forgotten fact is not identically reacquired from
 a late revision of the same round.
 
-Sources: [acquired evidence](../../../project/decisions/0169-conversation-memory-acquired-evidence.md),
+Sources: [acquired evidence](../../../_bmad-output/decisions/0169-conversation-memory-acquired-evidence.md),
 extraction and revalidation.
 
 ### Describing attachments with empty memory
@@ -2912,7 +2912,7 @@ keys and composed or referenced schemas retain their usual validation. Missing r
 parameters and invalid values remain rejections. Consent covers the arguments actually executed;
 rights, revocation, credentials and preconditions remain checked.
 
-Sources: [contract and limits](../../../project/decisions/0164-tolerant-tool-arguments.md),
+Sources: [contract and limits](../../../_bmad-output/decisions/0164-tolerant-tool-arguments.md),
 [normalization](../../../back/app/services/mod.rs),
 schema guarantees,
 warning and replay.
@@ -2976,7 +2976,7 @@ Sources: [Service schemas](../../../back/app/services/mod.rs), [API](../../../ba
 access/search tests.
 
 
-Additional references: [Mandatory system services](../../../project/decisions/0105-mandatory-system-tools.md),
+Additional references: [Mandatory system services](../../../_bmad-output/decisions/0105-mandatory-system-tools.md),
 [Lab capabilities](#lab),
 [MCP inventory](#mcp).
 
@@ -4140,7 +4140,7 @@ Text/Data consolidation preserves exact JSON, authors, versions, classification 
 and checking legacy tables before finalising types. Collisions with independent documents block
 migration. Recovery markers prevent restoring revoked rights or overwriting later edits. Existing
 foreign-key replacements wait until contraction after data copying; new tables are created during
-expansion. See the [typed document decision](../../../project/decisions/0252-typed-documents.md).
+expansion. See the [typed document decision](../../../_bmad-output/decisions/0252-typed-documents.md).
 
 Current/historical Memory/Document text lives in PostgreSQL columns, transactionally saved with
 metadata/revisions; list/summary projections avoid loading full bodies unnecessarily. Data shares

@@ -34,7 +34,7 @@ Agreement remains recorded, but the runtime still sees its call as pending until
 starts after the decision and its grant transfers to that active lease.
 Orphan recovery ignores suspended work items. An independent human pause
 still takes precedence on wake. Rounds and voice retain the same disposition.
-See [0153](../../../project/decisions/0153-common-action-authorizations.md).
+See [0153](../../../_bmad-output/decisions/0153-common-action-authorizations.md).
 
 ## LLM inferences
 
@@ -62,7 +62,7 @@ results are immutable; writes using a lost lease are rejected. Resuming submits 
 request again, without resuming remote computation. Each attempt streams committed messages
 followed by exactly one terminal result. Unsubscribing does not stop autonomous execution.
 
-See [0097](../../../project/decisions/0097-durable-inference-lifecycle.md).
+See [0097](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md).
 
 ## Agent Harness
 
@@ -89,7 +89,7 @@ the resume phase.
 
 A required milestone blocked at the end of normal execution yields the `SUCCESS` phase and
 the `BLOCKED` business outcome. An open durable wait preserves the resume phase. The business
-outcome is exposed through `outcome`. See [0299](../../../project/decisions/0299-task-objective-blockers.md).
+outcome is exposed through `outcome`. See [0299](../../../_bmad-output/decisions/0299-task-objective-blockers.md).
 
 | Event | Sources | Target |
 |---|---|---|
@@ -171,7 +171,7 @@ allows `outcome_unknown → completed` through reconciliation on the same target
 or replay-safe policy the work item fails explicitly. Manual retry retains the journal, and replaced
 or expired attempts cannot overwrite checkpoints.
 A console receipt can also resolve `error_reported → completed`. See
-[0103](../../../project/decisions/0103-tool-errors-return-to-agent.md).
+[0103](../../../_bmad-output/decisions/0103-tool-errors-return-to-agent.md).
 If the current native contract explicitly corrects an earlier conservative classification to
 `read` or `idempotent`, resumption reclassifies that effect, closes it as interrupted, and allows
 the model to call the tool again. Unknown and non-idempotent tools never benefit from this fallback.
@@ -228,7 +228,7 @@ Goals and external waits remain outside this initial scope. The barrier checks t
 descendant tree, remaining leases and Process-owned evidence registered at bootstrap: an
 active Process or logical cancellation with `remote_may_continue` still blocks replacement,
 even after soft deletion. Independent work and terminal Processes without uncertainty remain
-available. See [0123](../../../project/decisions/0123-explicit-task-replacement.md).
+available. See [0123](../../../_bmad-output/decisions/0123-explicit-task-replacement.md).
 
 Work and round heartbeats only renew a still-valid lease: an expired owner cannot regain
 authority by sending a late heartbeat.
@@ -291,7 +291,7 @@ Final responses enter delivery `SENDING` before transport. Recovery links an alr
 Messenger receipt and finishes as `SUCCEEDED`, without resending. With no receipt, delivery
 becomes `UNKNOWN` and requires reconciliation; no automatic fallback is sent. Notification
 recovery does not take the lease of an active round.
-See [0178](../../../project/decisions/0178-conversation-worker-recovery.md).
+See [0178](../../../_bmad-output/decisions/0178-conversation-worker-recovery.md).
 
 `SUPERSEDED` does not consume its input links: the next round re-aggregates the same messages
 with the new ones. After an effect, the current round's links are consumed and the new message
@@ -422,7 +422,7 @@ The worker gradually resumes former `BLOCKED` and `REVIEW_UNAVAILABLE` pauses, p
 `MANUAL` and `REFERRER_NO_RESPONSE`. DbAdmin removes the cycle reference and obsolete control
 metadata. The corresponding work items remain ordinary work items: cleanup does not delete, cancel
 or wait for them, and their content, state and costs remain intact. See
-[decision 0296](../../../project/decisions/0296-decision-only-goal-monitoring.md).
+[decision 0296](../../../_bmad-output/decisions/0296-decision-only-goal-monitoring.md).
 
 A cycle creates an ordinary Work, waits for its terminal state, moves to judgment, and then
 persists a verdict. `CONTINUE` schedules the next time-based cycle when a frequency exists; `STOP`
@@ -453,7 +453,7 @@ passages, uniquely associated with their cycles and work items. Edits replace on
 elapsed passages and running cycles keep their planned time. Future passages are calculated
 on reads and materialized when due by the Goal worker. Expired passages are retained as
 skipped without a work item; cycles never overlap. Agenda creates no ordinary actions for these
-passages. See [decision 0283](../../../project/decisions/0283-goal-agenda-passages.md).
+passages. See [decision 0283](../../../_bmad-output/decisions/0283-goal-agenda-passages.md).
 
 The delay-based mode requires a
 frequency and may use the default global window or add a Goal-specific weekly restriction. The

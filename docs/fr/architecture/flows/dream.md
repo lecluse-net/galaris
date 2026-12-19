@@ -503,9 +503,9 @@ de ses travaux directement liées, pour l'agent et l'URI exacte d'une pièce joi
 aucune acquisition supplémentaire. Écrit, transcription, extraction et interprétation restent
 distincts, avec couverture, localisateur et version attestée ou inconnue. Un apport tardif
 ouvre un nouveau reçu idempotent. L'application revalide le checkpoint ; lecture et rappel
-écartent les nouveaux dérivés dont aucune preuve n'est encore disponible. Voir [0169](../../../../project/decisions/0169-conversation-memory-acquired-evidence.md).
+écartent les nouveaux dérivés dont aucune preuve n'est encore disponible. Voir [0169](../../../../_bmad-output/decisions/0169-conversation-memory-acquired-evidence.md).
 
-L’apprentissage procédural relève de l’[objectif d’auto-apprentissage](../../../../project/decisions/0302-weekly-agent-retrospective.md).
+L’apprentissage procédural relève de l’[objectif d’auto-apprentissage](../../../../_bmad-output/decisions/0302-weekly-agent-retrospective.md).
 Les anciens reçus Dream d'apprentissage restent disponibles dans l'historique.
 
 ## Effets déterministes

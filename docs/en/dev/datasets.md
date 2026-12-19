@@ -58,7 +58,7 @@ on the configured vector model and Dream indexing; incomplete coverage remains v
 
 ## Migration and compatibility
 
-Decision [0252](../../../project/decisions/0252-typed-documents.md) describes the transition.
+Decision [0252](../../../_bmad-output/decisions/0252-typed-documents.md) describes the transition.
 DbAdmin archives sources, transfers exact content, versions, authors, permissions and
 metadata, and verifies copies before finalizing types. Historical documentary projections
 with the same identity are merged; collision with an independent document stops transfer.

@@ -51,7 +51,7 @@ transcription via HF Inference ou DeepInfra, voix MP3 via DeepInfra, images via 
 Les modèles uniquement téléchargeables et les protocoles non implémentés restent exclus.
 Le jeton HF existant sert aux appels routés ; aucun compte DeepInfra séparé n'est requis.
 Les embeddings partagent la même validation et les mêmes identités d'index que les autres
-fournisseurs, y compris via l'API de profils. Voir la [décision 0290](../../../../project/decisions/0290-native-provider-embeddings.md).
+fournisseurs, y compris via l'API de profils. Voir la [décision 0290](../../../../_bmad-output/decisions/0290-native-provider-embeddings.md).
 
 ## Ajouter un fournisseur
 

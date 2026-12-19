@@ -4,7 +4,7 @@
 
 Le Lab expose dix traitements évaluables avec un contrat commun : **une variable métier par
 item**, son contexte propre, des paramètres partagés et une sortie à évaluer.
-Le [guide opérateur](../user/lab-ai.md) décrit l’écran ; l’[ADR 0078](../../../project/decisions/0078-lab-variable-and-judgment-campaigns.md)
+Le [guide opérateur](../user/lab-ai.md) décrit l’écran ; l’[ADR 0078](../../../_bmad-output/decisions/0078-lab-variable-and-judgment-campaigns.md)
 décrit la séparation des deux passes. Les contrats et tests du dépôt font foi.
 
 ## 1. Contrats des traitements
@@ -15,7 +15,7 @@ Les commandes courtes ont un reçu idempotent et une transaction unique ; les tr
 longs hors benchmarks sont suivis par `LabOperation` et le worker du Lab. Les avis d'agents
 sont attribués et stockés séparément des revues humaines. L'accès aux sources réelles
 nécessite également la portée globale de Services et les fonctions d’inspection de Galaris et Chat.
-L'[ADR 0134](../../../project/decisions/0134-agent-lab-control.md) décrit les autorisations,
+L'[ADR 0134](../../../_bmad-output/decisions/0134-agent-lab-control.md) décrit les autorisations,
 la publication durable, la pagination et les limites des comparaisons.
 
 Le catalogue exhaustif est déclaré dans `back/app/lab/mod.rs`. Chaque descripteur expose
@@ -421,7 +421,7 @@ droits LAB et la portée des agents sources. L’interface ne remplace jamais ce
 
 Les tendances par dimension, l’alerte automatique de non-comparabilité, les juges en ensemble,
 l’export standard des résultats et les gardes CI restent des travaux du
-[plan qualité](../../../project/plans/lab-evaluation-mecanismes-ia.md).
+[plan qualité](../../../_bmad-output/initiative-galaris/tickets/epic-lab-evaluation-mecanismes-ia/epic-lab-evaluation-mecanismes-ia.md).
 La revue humaine masque le modèle et le juge jusqu'à la soumission, conserve une appréciation
 immuable par utilisateur, résultat et campagne, puis affiche les écarts dimensionnels,
 les désaccords de verdict et l'écart absolu moyen. Elle n'efface pas l'exposition préalable
@@ -431,9 +431,9 @@ Les intervalles regroupent les répétitions par entrée/référence ; ils reste
 au corpus et au juge. Le rapport API de répétabilité compare les jugements historiques des
 mêmes sorties, séparés par configuration enregistrée : couverture, écarts absolus et désaccords
 pondérés par cas, sans nouvel appel. Les campagnes réellement annotées et la décomposition de
-variance restent distinctes. Voir les ADR [0082](../../../project/decisions/0082-lab-stability-human-review.md),
-[0230](../../../project/decisions/0230-lab-human-calibration-and-case-uncertainty.md) et
-[0236](../../../project/decisions/0236-lab-fixed-output-judge-repeatability.md).
+variance restent distinctes. Voir les ADR [0082](../../../_bmad-output/decisions/0082-lab-stability-human-review.md),
+[0230](../../../_bmad-output/decisions/0230-lab-human-calibration-and-case-uncertainty.md) et
+[0236](../../../_bmad-output/decisions/0236-lab-fixed-output-judge-repeatability.md).
 Les empreintes sont persistées, mais ne constituent pas encore un écran de comparaison automatique.
 Les validations automatisées utilisent des réponses contrôlées ; elles ne qualifient pas la qualité
 d’un modèle distant.

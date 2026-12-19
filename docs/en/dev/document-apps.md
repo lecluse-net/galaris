@@ -143,7 +143,7 @@ Opening a document executes its code: share trusted code only, especially when i
 sensitive data. CSP is not a universal firewall for browser APIs. WebRTC constructors are made
 unavailable before application code, without allowing redefinition in that context. The
 sandbox does not bound CPU use. Documents and Datasets are each limited to 2,000,000 bytes.
-See [decision 0125](../../../project/decisions/0125-document-applications.md).
+See [decision 0125](../../../_bmad-output/decisions/0125-document-applications.md).
 
 Blob URLs created by code are limited to passive MIME types: `image/png`, `image/jpeg`,
 `image/gif`, `image/webp`, `audio/mpeg`, `audio/ogg`, `audio/wav`, `audio/webm`, `video/mp4`,

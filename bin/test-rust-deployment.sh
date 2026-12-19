@@ -29,8 +29,9 @@ packaged_revision=$(docker run --rm --pull never --network none --read-only "$ru
 [[ "$packaged_revision" =~ ^[0-9a-f]{64}$ ]]
 docker run --rm --pull never --network none --read-only \
     --volume "$repo_dir/docs:/prepared/docs:ro" \
-    --volume "$repo_dir/project/decisions:/prepared/project/decisions:ro" \
-    --volume "$repo_dir/project/plans:/prepared/project/plans:ro" \
+    --volume "$repo_dir/_bmad-output/decisions:/prepared/_bmad-output/decisions:ro" \
+    --volume "$repo_dir/_bmad-output/initiative-galaris:/prepared/_bmad-output/initiative-galaris:ro" \
+    --volume "$repo_dir/_bmad-output/backlog:/prepared/_bmad-output/backlog:ro" \
     "$rust_image" documentation check --root /prepared --expected-revision "$packaged_revision" >/dev/null
 
 umask 077
