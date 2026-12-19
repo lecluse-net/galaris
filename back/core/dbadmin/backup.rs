@@ -60,6 +60,7 @@ struct Context {
     postgres: postgres::Postgres,
     secrets: Environment,
     verify_key: String,
+    include_files: bool,
 }
 
 impl Context {
@@ -138,6 +139,7 @@ impl Context {
             postgres,
             secrets,
             verify_key,
+            include_files: false,
         })
     }
 }
@@ -149,18 +151,20 @@ pub(crate) fn run(args: &[String]) -> std::result::Result<(), String> {
     };
     let mut data = PathBuf::from("/data");
     let mut configuration = PathBuf::from("/installation.env");
+    let mut include_files = false;
     for pair in options.chunks(2) {
         let [key, value] = pair else {
             return Err(usage.into());
         };
         match key.as_str() {
+            "--include-files" if value == "1" => include_files = true,
             "--data" => data = PathBuf::from(value),
             "--configuration" => configuration = PathBuf::from(value),
             _ => return Err(usage.into()),
         }
     }
     let archive = Path::new(filename);
-    let ctx = Context::load(
+    let mut ctx = Context::load(
         data,
         configuration,
         Path::new("/installed-environment.json"),
@@ -172,6 +176,10 @@ pub(crate) fn run(args: &[String]) -> std::result::Result<(), String> {
             line!()
         )
     })?;
+    ctx.include_files = include_files;
+    if include_files && !fs::symlink_metadata(ctx.data.join("files")).is_ok_and(|m| m.is_dir()) {
+        return Err("Full backup requires a real files directory".into());
+    }
     let result = match operation.as_str() {
         "save" => ctx.save(archive),
         "verify" => workspace(parent(archive), "verify", |dir| ctx.verify(archive, dir)),

@@ -58,8 +58,9 @@ The image build compiles the Rust models in the `public` schema of a disposable
 PostgreSQL 17 instance with networking disabled. It packages the normalized
 catalogue and the journal table definitions in `/opt/galaris-dbadmin.json`.
 Rebuild the server image after changing models. Before preparing extensions,
-DbAdmin checks the SHA-256 digest of the entire file and the PostgreSQL major
-version. Minor versions may differ. The checksum shipped in the same image
+DbAdmin checks the SHA-256 digest of the entire file. The PostgreSQL version used
+at build time does not restrict the connected server version. DbAdmin compares
+the live catalogue with the declared models. The checksum shipped in the same image
 detects file corruption. Authenticity depends on the provenance of the image.
 DbAdmin also checks the declaration fingerprint and adjusts the target in memory
 for columns that need a backfill before they become mandatory.

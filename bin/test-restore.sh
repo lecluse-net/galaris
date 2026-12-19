@@ -187,3 +187,88 @@ synchronize
 start_api
 verify_api "$root/restored"
 echo 'PASS: native Rust restore, keys, permissions, document history, attachments and 20 concurrent writes'
+
+# Exercise the current image across server generations. Upgrade rehearsals
+# above end on the previous image, which has its own backup contract.
+if [[ $# == 0 ]]; then
+  "${compose[@]}" rm -sf backend
+  archive_operation() {
+    "${compose[@]}" run --rm --no-deps -T --user 0:0 -v "$root/backup:/backup" backend \
+      backup "$1" /backup/migration.tar.gz --configuration /backup/configuration.env --include-files 1
+  }
+  touch "$root/backup/configuration.env"
+  archive_operation save
+
+  # Reuse the populated cluster to exercise the offline embedded upgrade
+  # independently of the logical archive used for external servers.
+  cat > "$root/embedded.yaml" <<'YAML'
+services:
+  postgres:
+    image: pgvector/pgvector:pg19
+    volumes: !override
+      - postgres_data:/var/lib/postgresql
+YAML
+  upgrade_embedded() {
+    local source=$1
+    compose+=(-f "$root/embedded.yaml")
+    if bash bin/upgrade-postgres.sh running "${compose[@]:2}"; then
+      echo 'A live major upgrade was accepted.' >&2
+      exit 1
+    fi
+    "${compose[@]}" stop postgres
+    if [[ $source == 17 ]]; then
+      # Interrupt only the activation after pg_upgrade has published its copy.
+      mkdir "$root/interrupt"
+      cat > "$root/interrupt/docker" <<'SH'
+#!/usr/bin/env bash
+if [[ $1 == compose && " $* " == *" up -d "* && ${!#} == postgres ]]; then
+  exit 73
+fi
+exec "$DOCKER_CLI" "$@"
+SH
+      chmod 700 "$root/interrupt/docker"
+      local status=0
+      DOCKER_CLI=$(command -v docker) PATH="$root/interrupt:$PATH" \
+        bash bin/upgrade-postgres.sh migrate "${compose[@]:2}" || status=$?
+      [[ $status == 73 ]]
+    fi
+    bash bin/upgrade-postgres.sh migrate "${compose[@]:2}"
+    bash bin/upgrade-postgres.sh migrate "${compose[@]:2}"
+    synchronize
+    "${compose[@]}" run --rm --no-deps -T backend dbadmin verify-online
+    start_api
+    verify_api "$root/restored"
+    echo "PASS: physical PostgreSQL $source to 19, DbAdmin and migrated API"
+  }
+  original_compose=("${compose[@]}")
+  upgrade_embedded 17
+  "${compose[@]}" down --volumes
+  for major in 18 19; do
+    cat > "$root/target.yaml" <<YAML
+services:
+  postgres:
+    image: pgvector/pgvector:pg${major}
+    volumes: !override
+      - postgres_data:/var/lib/postgresql
+YAML
+    compose=("${original_compose[@]}" -f "$root/target.yaml")
+    export RESTORE_TEST_DATA="$root/migrated-$major/data" RESTORE_TEST_DATABASE=rust_test
+    mkdir -p "$RESTORE_TEST_DATA"/{files,runs}
+    "${compose[@]}" up -d --wait postgres
+    version=$(document_sql -c 'SHOW server_version_num')
+    [[ $((version / 10000)) == "$major" ]]
+    synchronize
+    archive_operation restore
+    synchronize
+    synchronize | jq -e '.verdict=="converged" and .schema_changed==false' >/dev/null
+    "${compose[@]}" run --rm --no-deps -T backend dbadmin verify-online
+    start_api
+    verify_api "$root/restored"
+    echo "PASS: PostgreSQL 17 to $major, repeated DbAdmin convergence, online check and restored API"
+    if [[ $major == 18 ]]; then
+      "${compose[@]}" rm -sf backend
+      upgrade_embedded 18
+    fi
+    "${compose[@]}" down --volumes
+  done
+fi

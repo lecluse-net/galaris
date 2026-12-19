@@ -62,9 +62,27 @@ TZ=Europe/Paris
 - **`TZ`** : votre fuseau horaire.
 - Gardez les autres valeurs par défaut, notamment `POSTGRES_MODE=embedded`, et les secrets générés.
 
-Par défaut, `compose.postgres.yaml` fournit la base de données. Avec `POSTGRES_MODE=external`,
+Par défaut, `compose.postgres.yaml` fournit PostgreSQL 19 avec pgvector. Le volume
+`postgres_data` est monté sur `/var/lib/postgresql`. Pour une base interne 17 ou 18
+sur le volume standard, la mise à jour en ligne demande un arrêt planifié.
+Vérifiez votre sauvegarde et prévoyez de la place pour une deuxième copie de la base,
+y compris les index et les fichiers temporaires. Lancez `make stop` puis `make update`.
+
+Galaris exécute `pg_upgrade --copy` hors ligne avec les binaires de l’installation
+et de la cible. Il conserve les anciens fichiers sur le même volume et active
+`19/docker` après la copie. DbAdmin synchronise ensuite le schéma.
+Les anciens fichiers ne constituent pas une sauvegarde indépendante.
+Après une migration depuis PostgreSQL 17, le répertoire actif `19/docker` se trouve
+dans l’ancien répertoire de données. Supprimer cet ancien répertoire supprimerait aussi
+la base active.
+Après une interruption, laissez le site arrêté et relancez `make update`.
+Si la copie est terminée, Galaris peut reprendre son activation.
+Consultez `artifacts/updates/` en cas d’erreur. Ne supprimez pas le volume.
+
+Avec `POSTGRES_MODE=external`,
 ce fichier n’est pas chargé : renseignez `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`,
-`POSTGRES_USER` et `POSTGRES_PASSWORD` pour votre base PostgreSQL avec pgvector.
+`POSTGRES_USER` et `POSTGRES_PASSWORD` pour votre base PostgreSQL 17, 18 ou 19 avec pgvector.
+Galaris ne change jamais la version du serveur externe.
 Si besoin, `compose.override.yaml` permet de personnaliser les **ports, volumes et réseaux** Docker.
 Pour changer ensuite le port exposé, adaptez ce fichier avant de démarrer
 (par exemple `8585:8484`) et indiquez l’adresse correspondante dans `APP_HOST`.
@@ -289,7 +307,7 @@ make restore /sauvegardes/galaris.tar.gz
 make restore FILE=/sauvegardes/galaris.tar.gz
 ```
 
-Sans `FILE`, l'archive est créée dans `artifacts/backups/`. Elle contient un dump complet de
+Sans `FILE`, l'archive est créée dans `artifacts/backups/`. Par défaut, elle contient un dump complet de
 la base (tous les schémas, dont les archives de migration), `/data` sauf **`/data/files`**,
 la configuration et les clés de récupération, un manifeste et des sommes SHA-256. Les liens
 symboliques sont conservés sans suivre leur cible. Les sockets ne sont pas des fichiers
@@ -312,20 +330,51 @@ PostgreSQL reste disponible.
 Après sauvegarde, ces services sont relancés, même si la copie échoue. Un verrou commun interdit
 les sauvegardes, restaurations et déploiements concurrents depuis ces commandes.
 
-Pour capturer aussi `/data/files` au même point logique, utilisez `make save KEEP_STOPPED=1` :
+Pour inclure `/data/files` dans une seule archive, précisez la même option sur les deux commandes.
+
+```bash
+make save INCLUDE_FILES=1 FILE=/sauvegardes/complete.tar.gz
+make restore INCLUDE_FILES=1 FILE=/sauvegardes/complete.tar.gz
+```
+
+**La restauration complète remplace aussi les fichiers**, y compris ceux créés depuis la sauvegarde.
+L’archive de secours les inclut. Si l’option ne correspond pas au contenu de l’archive, la
+restauration échoue avant l’arrêt. Cette option exige une image compatible et un répertoire
+`files` réel dans la racine partagée. Les montages séparés nécessitent rsync.
+
+Le format complet (version 2) écrit le TAR de données par blocs ordonnés de 8 Mio maximum
+(`data.tar.000000000000`, etc.) dans le même fichier gzip. La sauvegarde lit toutes les données
+à chaque fois, services applicatifs arrêtés, sans créer de TAR intermédiaire sur disque.
+Pour restaurer, prévoyez de la place à côté de l’archive pour le TAR reconstitué, son extraction,
+le dump et l’archive de secours, ainsi que pour les nouvelles données et la base temporaire.
+
+Pour copier séparément `/data/files` au même point logique, utilisez `make save KEEP_STOPPED=1` :
 les services restent arrêtés après l'archive. Effectuez alors le rsync séparé, puis `make start`.
 PostgreSQL reste actif pendant cette maintenance. L'option conserve l'arrêt même si la
 sauvegarde échoue, afin de permettre une décision de reprise explicite.
 
-La restauration vérifie l'intégrité, les chemins, la version majeure PostgreSQL et la clé de
-chiffrement avant l'arrêt. Si la clé diffère, récupérez `ENCRYPTION_MASTER_KEY` dans le membre
+Avant l’arrêt, `make restore` vérifie l’intégrité, les chemins et la clé de chiffrement,
+puis demande confirmation du remplacement. Répondez `y` pour poursuivre. En automatisation,
+ajoutez `REPLACE=1` à la commande. Sans confirmation, les services restent dans leur état initial.
+
+Les numéros de version de Galaris et PostgreSQL sont informatifs. La compatibilité est
+éprouvée dans une base temporaire. Si la cible possède des tables applicatives, Galaris
+recrée sa structure sans les lignes, importe les données et les séquences de l’archive,
+puis rétablit les index et contraintes. **Les données actuelles sont remplacées**, même
+dans les tables propres à la cible qui restent vides. Sur une base sans tables applicatives,
+la structure provient du dump complet. Les extensions nécessaires doivent être disponibles
+sur le serveur cible. Un import incompatible empêche le remplacement. Une restauration
+vers une version plus ancienne peut échouer. Vérifiez la compatibilité applicative avant
+de redémarrer, notamment sur une base initialement vide.
+
+Si la clé diffère, récupérez `ENCRYPTION_MASTER_KEY` dans le membre
 `secrets.json` de l'archive et configurez-la dans `.env` avant de relancer la commande. Une archive
 `before-restore-*.tar.gz` conserve l'état courant. Le dump est restauré dans une base temporaire,
 puis la base et les données sont remplacées. Un échec traité tente de rétablir l'état précédent
 et conserve les diagnostics. Le rôle PostgreSQL doit pouvoir créer et renommer des bases ; les
 rôles référencés par les ACL du dump doivent exister. Aucun privilège n'est élevé automatiquement.
 
-Après restauration, les services restent arrêtés. `/data/files` n'est ni sauvegardé ni modifié :
+Après restauration, les services restent arrêtés. En mode par défaut, `/data/files` n'est ni sauvegardé ni modifié :
 coordonnez sa copie **rsync séparée** avec la sauvegarde et sélectionnez le binaire compatible
 avant le redémarrage. La création d'une archive de secours ne protège pas d'une perte du disque
 qui la contient ; conservez une copie extérieure. `make tests-backup` exerce ces commandes sur

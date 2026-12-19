@@ -5,6 +5,12 @@ cd "$(dirname "$0")/.."
 operation=${1:?save or restore is required}
 shift
 [[ "$operation" == save || "$operation" == restore ]] || exit 2
+scope=()
+case ${GALARIS_BACKUP_INCLUDE_FILES:-0} in
+    0) ;;
+    1) scope=(--include-files 1) ;;
+    *) echo 'INCLUDE_FILES must be 0 or 1.' >&2; exit 2 ;;
+esac
 source bin/update-journal.sh
 update_journal_start
 update_stage backup-preflight
@@ -70,8 +76,17 @@ trap 'finish "$?"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 if [[ "$operation" == restore ]]; then
-    # Validate checksums, paths, PostgreSQL version and encryption key before downtime.
-    update_journal_command backup-verify "${helper[@]}" verify "/backup/$archive_name"
+    # Validate checksums, paths and encryption key before downtime.
+    update_journal_command backup-verify "${helper[@]}" verify "/backup/$archive_name" "${scope[@]}"
+    if [[ ${GALARIS_BACKUP_REPLACE:-0} != 1 ]]; then
+        target='database and /data except /data/files'
+        if (( ${#scope[@]} )); then target='database and all /data including /data/files'; fi
+        printf 'Replace the current %s from %s? [y/N] ' "$target" "$archive_name" >&2
+        if [[ ! -t 0 ]] || ! read -r answer || [[ ! "$answer" =~ ^([Yy]|[Yy][Ee][Ss])$ ]]; then
+            echo 'Restore cancelled. Use REPLACE=1 for unattended replacement.' >&2
+            exit 2
+        fi
+    fi
 fi
 update_stage backup-quiescence
 if (( ${#services[@]} )); then
@@ -79,13 +94,17 @@ if (( ${#services[@]} )); then
     update_journal_command backup-stop "${compose[@]}" stop "${services[@]}"
 fi
 update_stage "backup-$operation"
-update_journal_command "backup-$operation" "${helper[@]}" "$operation" "/backup/$archive_name"
+update_journal_command "backup-$operation" "${helper[@]}" "$operation" "/backup/$archive_name" "${scope[@]}"
 if [[ "$operation" == save ]]; then
     echo "Backup archive: $archive"
     if [[ "${GALARIS_BACKUP_KEEP_STOPPED:-}" == 1 ]]; then
-        echo 'Application services remain stopped for the separate /data/files rsync snapshot.'
+        echo 'Application services remain stopped.'
     fi
 else
-    echo 'Database and data restored. /data/files was left intact.'
-    echo 'Services remain stopped: coordinate the separate rsync copy and the application version before starting.'
+    if (( ${#scope[@]} )); then
+        echo 'Database and data including /data/files restored. Services remain stopped.'
+    else
+        echo 'Database and data restored. /data/files was left intact.'
+        echo 'Services remain stopped: coordinate the separate rsync copy and the application version before starting.'
+    fi
 fi

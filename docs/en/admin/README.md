@@ -35,7 +35,7 @@ Recommended prerequisites:
 - a DNS name and a TLS proxy for exposure outside the local network.
 
 The provided setup starts the frontend, backend, SearXNG, and the local SSH Console. By default,
-Make also adds PostgreSQL with pgvector from `compose.postgres.yaml`. The
+Make also adds PostgreSQL 19 with pgvector from `compose.postgres.yaml`. The
 `compose.override.yaml.example` file publishes the frontend with `8484:8484` and defines the
 `galaris_data` application volume mounted at `/data`. Adapt the override for an external proxy and
 select the database mode in `.env`.
@@ -312,7 +312,7 @@ POSTGRES_USER=galaris
 POSTGRES_PASSWORD=<secret>
 ```
 
-To use an existing database, disable only the provided container and specify an address reachable
+To use external PostgreSQL 17, 18 or 19, disable the provided container and specify an address reachable
 from the backend. `compose.postgres.yaml` is then not loaded:
 
 ```dotenv

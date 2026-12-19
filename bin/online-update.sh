@@ -271,6 +271,16 @@ online_before_update() {
     if [[ ! -s "$online_overlay" || -d "$update_dbadmin_pending" ]]; then
         online_fail 'An offline installation step is required. Schedule make stop followed by make update.'
         return
+    # Only the managed Compose service may trigger a physical cluster upgrade.
+    embedded_postgres_upgrade=false
+    if [[ " $* " == *" -f compose.postgres.yaml "* ]]; then
+        local target
+        target=$(docker compose "$@" config --format json | jq -r '.services.postgres.image // empty') || return
+        if [[ "$target" == pgvector/pgvector:pg19 ]]; then
+            update_journal_command postgres-preflight bash bin/upgrade-postgres.sh "$application_state" "$@" || return
+            embedded_postgres_upgrade=true
+        fi
+    fi
     fi
     if [[ -e "$pending" ]]; then
         application_state=running

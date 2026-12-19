@@ -15,6 +15,8 @@ GALARIS_BACKUP_ARCHIVE := $(if $(FILE),$(FILE),$(if $(filter restore,$(firstword
 export GALARIS_BACKUP_ARCHIVE
 GALARIS_BACKUP_KEEP_STOPPED := $(KEEP_STOPPED)
 export GALARIS_BACKUP_KEEP_STOPPED
+export GALARIS_BACKUP_REPLACE := $(if $(filter command line,$(origin REPLACE)),$(REPLACE),0)
+export GALARIS_BACKUP_INCLUDE_FILES := $(if $(filter command line,$(origin INCLUDE_FILES)),$(INCLUDE_FILES),0)
 
 # Application name, overridable through .env and used for container names.
 APP_NAME ?= galaris
@@ -203,11 +205,11 @@ FORCE:
 	@$(if $(filter uninstall,$(MAKECMDGOALS)),:,echo "Use make uninstall FORCE."; exit 2)
 .PHONY: FORCE
 
-save: ## Save PostgreSQL and data except data/files (optional FILE=<archive>)
+save: ## Save PostgreSQL and data (INCLUDE_FILES=1 adds data/files, FILE=<archive>)
 	@bash bin/backup.sh save $(COMPOSE_FILES)
 .PHONY: save
 
-restore: ## Restore an archive offline (FILE=<archive>)
+restore: ## Restore offline (FILE=<archive>, INCLUDE_FILES=1 for full archives, REPLACE=1 to confirm)
 	@bash bin/backup.sh restore $(COMPOSE_FILES)
 .PHONY: restore
 

@@ -209,7 +209,7 @@ fn layout(config: &Value, project: &str) -> Check<String> {
         return Err("Legacy secrets or preferences require an upgrade");
     }
     if let Some(pg) = services.get("postgres") {
-        if root(pg, "/var/lib/postgresql/data")? != ("volume", "postgres_data")
+        if root(pg, "/var/lib/postgresql")? != ("volume", "postgres_data")
             || mounts(pg)?.len() != 1
             || env["POSTGRES_HOST"] != "postgres"
             || env["POSTGRES_PORT"] != "5432"

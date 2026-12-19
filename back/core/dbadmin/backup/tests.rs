@@ -19,7 +19,7 @@ fn native_backup_preserves_links_and_excludes_only_the_separate_files_tree() -> 
         archive::pack(&data, &archive)?;
         assert!(archive::pack(&data, &archive).is_err());
         assert_eq!(archive.metadata()?.mode() & 0o777, 0o600);
-        archive::extract(&archive, &restored)?;
+        archive::extract(&archive, &restored, false)?;
         assert!(!restored.join("files").exists());
         assert_eq!(
             fs::read_link(restored.join("reference"))?,
@@ -61,7 +61,7 @@ fn private_runs_restore_after_replay_expiry_and_reject_links() -> Result<()> {
         let archive = dir.join("data.tar");
         archive::pack(&data, &archive)?;
         let restored = dir.join("restored");
-        archive::extract(&archive, &restored)?;
+        archive::extract(&archive, &restored, false)?;
         let restored_run = restored.join(run.strip_prefix(&data).unwrap());
         assert_eq!(restored_run.metadata()?.mode() & 0o777, 0o700);
         assert_eq!(fs::read_to_string(restored_run.join("input.json"))?, "input");
@@ -101,11 +101,11 @@ fn native_backup_rejects_unsafe_members_before_creating_destination() -> Result<
                 tar.append_data(&mut header, file, io::empty())?;
             }
             tar.finish()?;
-            assert!(archive::extract(&source, &dest).is_err(), "{name}");
+            assert!(archive::extract(&source, &dest, false).is_err(), "{name}");
             assert!(!dest.exists());
         }
         fs::write(&source, [])?;
-        assert!(archive::extract(&source, &dest).is_err());
+        assert!(archive::extract(&source, &dest, false).is_err());
         assert!(!dest.exists());
         Ok(())
     })

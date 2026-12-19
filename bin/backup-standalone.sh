@@ -105,6 +105,28 @@ standalone_backup() {
         echo 'Cannot determine the state of the installed storage witness.' >&2
         exit 2
     fi
+    if (( ${#scope[@]} )); then
+        local split pinned_files
+        split=$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$witness")
+        if grep -Eq '^/data/files(/|$)' <<< "$split"; then
+            echo 'INCLUDE_FILES requires /data/files inside the shared data root.' >&2
+            exit 2
+        fi
+        split=$(docker inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$rust")
+        if grep -q '^/data/files/' <<< "$split"; then
+            echo 'Nested file mounts cannot be archived.' >&2
+            exit 2
+        fi
+        pinned_files=$(docker run --rm --pull never --network none --read-only --user 0:0 --mount "$root,readonly" \
+            --entrypoint stat "$image" -c '%d:%i' /data/files)
+        running=$(docker inspect --format '{{.State.Running}}' "$rust")
+        if [[ "$running" == true ]]; then
+            [[ $(docker exec "$rust" stat -c '%d:%i' /data/files) == "$pinned_files" ]] || {
+                echo 'Installed file storage differs from the shared data root.' >&2
+                exit 2
+            }
+        fi
+    fi
     # Docker pins the run subdirectory independently of the parent. Detect
     # replacement at the same path before asking a live writer to stop.
     # Older standalone images had no private run mount.

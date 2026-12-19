@@ -93,7 +93,7 @@ applique les changements sans redémarrage en mode `dev`.
 Stack principale :
 
 - Rust, Axum, SQLx et Rig pour le serveur autonome ;
-- PostgreSQL 17 avec pgvector, DbAdmin Rust natif ;
+- PostgreSQL 19 en interne ou 17, 18 ou 19 en externe, avec pgvector et DbAdmin Rust natif ;
 - Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 et TypeScript ;
 - MCP sur Axum et outils natifs Rust
 - Playwright/Chromium dans un sidecar isolé pour le Service navigateur ;

@@ -96,12 +96,12 @@ impl Swap<'_> {
         let old = self.work.join("old");
         let new = self.work.join("new");
         fs::create_dir(&old)?;
-        archive::extract(&dir.join("data.tar"), &new)?;
+        archive::extract(&dir.join("data.tar"), &new, self.ctx.include_files)?;
         provision_legacy_runs(&self.ctx.data, &new)?;
-        // Both directions use same-filesystem renames. The excluded files
-        // directory (possibly its own mount) stays in place throughout.
+        // Full archives swap files with the rest of the tree. Partial restores
+        // leave that directory (possibly its own mount) in place.
         for child in names(&self.ctx.data)? {
-            if child == "files" || Some(child.as_os_str()) == self.work.file_name() {
+            if (!self.ctx.include_files && child == "files") || Some(child.as_os_str()) == self.work.file_name() {
                 continue;
             }
             fs::rename(self.ctx.data.join(&child), old.join(&child))?;

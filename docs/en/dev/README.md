@@ -91,7 +91,7 @@ data, `make sync-db` applies changes without restarting in `dev` mode.
 Main stack:
 
 - Rust, Axum, SQLx and Rig for the standalone server;
-- PostgreSQL 17 with pgvector, native Rust DbAdmin;
+- embedded PostgreSQL 19 or external PostgreSQL 17, 18 or 19 with pgvector and native Rust DbAdmin;
 - Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11, and TypeScript;
 - MCP over Axum and native Rust tools
 - Playwright/Chromium in an isolated sidecar for the browser Service;

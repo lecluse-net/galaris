@@ -62,9 +62,25 @@ TZ=Europe/Paris
 - **`TZ`**: your time zone.
 - Keep other defaults, including `POSTGRES_MODE=embedded`, and the generated secrets.
 
-By default, `compose.postgres.yaml` provides the database. With `POSTGRES_MODE=external`,
+By default, `compose.postgres.yaml` provides PostgreSQL 19 with pgvector. The
+`postgres_data` volume mounts at `/var/lib/postgresql`. For embedded PostgreSQL 17 or 18 on the standard
+volume, an online update requests scheduled downtime. Verify your backup and allow space
+for a second cluster, including indexes and temporary files. Run `make stop` followed by
+`make update`.
+
+Galaris runs `pg_upgrade --copy` offline with the installed and target binaries.
+It retains the original files on the same volume and activates `19/docker` after copying.
+DbAdmin then synchronizes the schema. The original files are not an independent backup.
+After a PostgreSQL 17 upgrade, the active `19/docker` directory is inside the old
+data directory. Deleting that old directory would also delete the active database.
+After an interruption, keep the site offline and retry `make update`. The updater can
+resume activation of a completed copy. Check `artifacts/updates/` for failures.
+Do not delete the volume.
+
+With `POSTGRES_MODE=external`,
 this file is not loaded: configure `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`,
-`POSTGRES_USER` and `POSTGRES_PASSWORD` for your PostgreSQL database with pgvector.
+`POSTGRES_USER` and `POSTGRES_PASSWORD` for your PostgreSQL 17, 18 or 19 database with pgvector.
+Galaris never upgrades the external database server.
 If needed, customize Docker **ports, volumes and networks** in `compose.override.yaml`.
 To change the exposed port later, edit this file before starting
 (for example `8585:8484`) and set the corresponding address in `APP_HOST`.
@@ -278,7 +294,7 @@ make restore /backups/galaris.tar.gz
 make restore FILE=/backups/galaris.tar.gz
 ```
 
-Without `FILE`, the archive is stored under `artifacts/backups/`. It includes a complete
+Without `FILE`, the archive is stored under `artifacts/backups/`. By default it includes a complete
 PostgreSQL dump (all schemas, including migration archives), `/data` except **`/data/files`**,
 configuration, recovery keys, a manifest and SHA-256 checksums. Symlinks are preserved without
 following their targets. Sockets are transient and are not archived. Archives contain secrets,
@@ -298,20 +314,48 @@ It pauses running application services to stop writes. PostgreSQL remains availa
 resumes those services even if copying fails. A shared lock prevents concurrent backup,
 restore and deployment commands.
 
-To capture `/data/files` at the same logical point, run `make save KEEP_STOPPED=1`.
+To include `/data/files` in one archive, specify the same option on both commands.
+
+```bash
+make save INCLUDE_FILES=1 FILE=/backups/full.tar.gz
+make restore INCLUDE_FILES=1 FILE=/backups/full.tar.gz
+```
+
+**Full restore replaces files**, including those added since the backup. The recovery archive
+includes them. A scope mismatch fails before downtime. This option requires a compatible
+image and a real `files` directory in the shared root. Use rsync for separate mounts.
+
+Full archives (version 2) stream the data tar in ordered parts of up to 8 MiB
+(`data.tar.000000000000`, etc.) into the same gzip file. Each save reads all data while
+application services are stopped, without staging an uncompressed data tar on disk.
+Restore needs space beside the archive for the reconstructed tar, its extraction, the dump
+and recovery archive, plus storage for staged data and a temporary database.
+
+To copy `/data/files` separately at the same logical point, run `make save KEEP_STOPPED=1`.
 Application services remain stopped after the archive; perform the separate rsync, then
 run `make start`. PostgreSQL stays active. This option also retains the stopped state on
 backup failure so recovery remains an explicit operator decision.
 
-Restore verifies integrity, archive paths, the PostgreSQL major version and encryption key
-before downtime. If the key differs, recover `ENCRYPTION_MASTER_KEY` from the archive's
+Before downtime, `make restore` verifies integrity, archive paths and the encryption key,
+then prompts for replacement. Answer `y` to proceed. For unattended operation, pass
+`REPLACE=1` on the command line. Without confirmation the services remain in their initial state.
+
+Galaris and PostgreSQL versions are informational. A staged database tests compatibility.
+For targets with application tables, restore recreates the target structure without rows,
+imports archive data and sequences, then applies indexes and constraints. **Existing data is
+replaced**, including rows in target-only tables, which remain empty. For a database without
+application tables, restore uses the structure from the full dump. Required extensions must
+be available on the target server. An incompatible import prevents replacement. Downgrades
+can fail. Check application compatibility before restarting, especially on an initially empty target.
+
+If the key differs, recover `ENCRYPTION_MASTER_KEY` from the archive's
 `secrets.json` member and configure it in `.env` before retrying. A `before-restore-*.tar.gz`
 archive retains the current state. The dump is restored into a temporary database before
 database/data replacement. Handled failures attempt to restore the previous state and retain
 diagnostics. The database role must be able to create and rename databases; PostgreSQL roles
 referenced by dump ACLs must already exist. Privileges are never automatically elevated.
 
-Services remain stopped after restoration. `/data/files` is neither saved nor modified:
+Services remain stopped after restoration. By default `/data/files` is neither saved nor modified:
 coordinate its **separate rsync** snapshot and select a compatible application binary before
 starting. A recovery archive on the same disk does not protect against losing that disk;
 keep an off-host copy. `make tests-backup` exercises the public commands on a fully synthetic

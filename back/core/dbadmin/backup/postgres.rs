@@ -77,13 +77,22 @@ impl Postgres {
         args: &[&str],
         path: Option<&Path>,
     ) -> Result<String> {
-        let mut command = Command::new(program);
+        let clients = Path::new("/opt/backup-clients");
+        let bundled = matches!(program, "pg_dump" | "pg_restore") && clients.is_dir();
+        let mut command = if bundled {
+            Command::new(clients.join(program))
+        } else {
+            Command::new(program)
+        };
         command
             .env_clear()
             .envs(&self.variables)
             .env("PATH", env::var_os("PATH").unwrap_or_default())
             .stdin(Stdio::null())
             .arg("--no-password");
+        if bundled {
+            command.env("LD_LIBRARY_PATH", clients);
+        }
         if let Some(name) = db {
             command.arg("--dbname").arg(name);
         }
@@ -139,15 +148,47 @@ impl Postgres {
             .map(drop)
     }
     pub(super) fn import(&self, staged: &str, path: &Path) -> Result<()> {
+        // Use the installed schema without its rows. Delay indexes, triggers
+        // and foreign keys until COPY has populated even cyclic references.
+        let has_tables = self.execute(
+            "psql",
+            Some(&self.database),
+            &[
+                "-XAt", "--set", "ON_ERROR_STOP=1", "--command",
+                "SELECT EXISTS (
+                    SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                    WHERE c.relkind IN ('r','p') AND n.nspname !~ '^pg_'
+                      AND n.nspname <> 'information_schema'
+                      AND NOT EXISTS (SELECT FROM pg_depend d
+                        WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
+                )",
+            ],
+            None,
+        )?;
+        let schema = path.with_file_name("target-schema.dump");
+        match has_tables.as_str() {
+            "f" => return self.restore_section(staged, path, &[]),
+            "t" => self.execute(
+                "pg_dump",
+                Some(&self.database),
+                &["--format=custom", "--schema-only", "--file"],
+                Some(&schema),
+            )?,
+            _ => return Err(failure("Cannot determine target database structure")),
+        };
+        self.restore_section(staged, &schema, &["--section=pre-data"])?;
+        self.restore_section(staged, path, &["--data-only"])?;
+        self.restore_section(staged, &schema, &["--section=post-data"])
+    }
+
+    fn restore_section(&self, staged: &str, path: &Path, section: &[&str]) -> Result<()> {
+        let mut args = vec!["--exit-on-error", "--no-owner", "--single-transaction"];
+        args.extend_from_slice(section);
+        args.push("--");
         self.execute(
             "pg_restore",
             Some(staged),
-            &[
-                "--exit-on-error",
-                "--no-owner",
-                "--single-transaction",
-                "--",
-            ],
+            &args,
             Some(path),
         )
         .map(drop)

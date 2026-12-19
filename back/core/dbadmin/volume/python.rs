@@ -147,7 +147,23 @@ pub(super) fn layout(input: &Value, dir: &str, project: &str) -> Check<String> {
         {
             return Err("Installed PostgreSQL configuration changed");
         }
-        let (kind, source, _) = checked_mount(base, postgres, pg, "/var/lib/postgresql/data")?;
+        // Compare the installed PG17 mount before the offline upgrade moves
+        // the same named volume to the PostgreSQL 19 parent directory.
+        let mut installed = postgres.clone();
+        let target = if setting(pg, "PG_MAJOR")? == Some("17")
+            && postgres["image"] == "pgvector/pgvector:pg19"
+            && mounts(postgres)?.len() == 1
+            && postgres["volumes"][0]["target"] == "/var/lib/postgresql"
+            && postgres["volumes"][0]["type"] == "volume"
+        {
+            installed["volumes"][0]["target"] = Value::from("/var/lib/postgresql/data");
+            "/var/lib/postgresql/data"
+        } else if mounts(postgres)?.iter().any(|m| m["target"] == "/var/lib/postgresql") {
+            "/var/lib/postgresql"
+        } else {
+            "/var/lib/postgresql/data"
+        };
+        let (kind, source, _) = checked_mount(base, &installed, pg, target)?;
         out.push_str(&format!("{kind} {source}\n"));
     }
     Ok(out)

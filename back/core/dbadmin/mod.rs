@@ -342,7 +342,7 @@ async fn model_ddl_from(
 ) -> Result<ddl::Ddl, DbAdminError> {
     let mut transaction = connection.begin().await?;
     driver::postgresql::triggers::protect_simulated_ddl(&mut transaction).await?;
-    reference::verify_server(&mut transaction).await?;
+    reference::verify_integrity()?;
     prepare_extensions(&mut transaction).await?;
     let mut target = model_target(&mut transaction, catalogue, &StagedColumns::new()).await?;
     target.objects.extend(
@@ -379,7 +379,7 @@ pub(crate) async fn verify_online(pool: &PgPool) -> Result<(), DbAdminError> {
     if converged != Some(true) {
         return Err(DbAdminError::Message("Online update requires a converged installation"));
     }
-    reference::verify_server(&mut tx).await?;
+    reference::verify_integrity()?;
     let target = model_target(&mut tx, &catalogue, &StagedColumns::new()).await?;
     module_plan(&mut tx, &target, &owned, &catalogue.enums, None)
         .await?.check_model_convergence()?;
@@ -566,7 +566,7 @@ async fn converge(
     } else {
         driver::postgresql::triggers::protect_simulated_ddl(connection).await?;
     }
-    reference::verify_server(connection).await?;
+    reference::verify_integrity()?;
     prepare_extensions(connection).await?;
     let live = public_schema(connection).await?;
     let staged = staged_columns(models, &live);

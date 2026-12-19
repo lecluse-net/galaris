@@ -214,8 +214,8 @@ make restore FILE=...       # Verified offline restore; keep services stopped af
   the gateway from the first start. There is no deployment mode selector.
 - `make uninstall FORCE` deletes volumes and is never a routine diagnostic step.
 
-The installed server is Rust, Axum and SQLx in `back/`, with PostgreSQL 17 and
-pgvector. The frontend uses Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 and
+The installed server is Rust, Axum and SQLx in `back/`, with embedded PostgreSQL 19 or
+external PostgreSQL 17, 18 or 19, all with pgvector. The frontend uses Vue 3, Quasar 2, Pinia 4, Vue Router 5, vue-i18n 11 and
 TypeScript. Docker Compose runs `back` as the sole API, WebSocket and
 background worker service. Keep all deployed routes on this server.
 

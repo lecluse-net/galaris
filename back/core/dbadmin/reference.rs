@@ -14,16 +14,9 @@ const CHECKSUM: &str = "/opt/galaris-dbadmin.sha256";
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reference {
-    postgres_major: i32,
     source: String,
     target: Schema,
     journal: Schema,
-}
-
-async fn postgres_major(db: &mut PgConnection) -> Result<i32, sqlx::Error> {
-    sqlx::query_scalar("SELECT current_setting('server_version_num')::integer / 10000")
-        .fetch_one(db)
-        .await
 }
 
 fn source_fingerprint(catalogue: &Catalogue) -> String {
@@ -59,7 +52,6 @@ pub(crate) async fn build_reference() -> Result<(), Box<dyn std::error::Error>> 
     ).await?;
     tx.rollback().await?;
     let reference = Reference {
-        postgres_major: postgres_major(&mut db).await?,
         source: source_fingerprint(&active),
         target,
         journal,
@@ -92,15 +84,8 @@ fn decode(bytes: &[u8], checksum: &str) -> Result<Reference, DbAdminError> {
     })
 }
 
-pub(super) async fn verify_server(db: &mut PgConnection) -> Result<(), DbAdminError> {
-    let expected = reference()?.postgres_major;
-    let actual = postgres_major(db).await?;
-    if actual != expected {
-        return Err(DbAdminError::Plan(format!(
-            "DbAdmin reference requires PostgreSQL {expected}, connected to PostgreSQL {actual}"
-        )));
-    }
-    Ok(())
+pub(super) fn verify_integrity() -> Result<(), DbAdminError> {
+    reference().map(|_| ())
 }
 
 pub(super) fn journal_target() -> Result<Schema, DbAdminError> {

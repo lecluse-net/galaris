@@ -75,29 +75,40 @@ impl Context {
         )?;
         workspace(directory, "save", |dir| {
             self.postgres.dump(&dir.join(PAYLOADS[0]))?;
-            pack(&self.data, &dir.join(PAYLOADS[1]))?;
+            if !self.include_files {
+                pack(&self.data, &dir.join(PAYLOADS[1]))?;
+            }
             fs::copy(&self.configuration, dir.join(PAYLOADS[2]))?;
             serde_json::to_writer(output(&dir.join(PAYLOADS[3]))?, &self.secrets)?;
             let mut hashes = BTreeMap::new();
+            let candidate = dir.join("archive.tar.gz");
+            let mut tar = Builder::new(GzEncoder::new(
+                BufWriter::new(output(&candidate)?),
+                Compression::default(),
+            ));
             for name in PAYLOADS {
+                if self.include_files && name == "data.tar" {
+                    let mut stream = Parts::new(&mut tar);
+                    write_data(&self.data, &mut stream, true)?;
+                    hashes.insert(name, hex::encode(stream.hash.finalize()));
+                    continue;
+                }
+                tar.append_path_with_name(dir.join(name), name)?;
                 hashes.insert(name, digest(&dir.join(name))?);
             }
-            let manifest = json!({
+            let mut manifest = json!({
                 "format":"galaris-backup","version":1,"excluded":["/data/files"],
                 "image":env::var("GALARIS_BACKUP_IMAGE").unwrap_or_else(|_|"unknown".into()),
                 "postgres_version":self.postgres.version()?,
                 "encryption_key_sha256":key_hash(&self.secrets[KEYS[0]]),
                 "sha256":hashes
             });
-            serde_json::to_writer_pretty(output(&dir.join(MANIFEST))?, &manifest)?;
-            let candidate = dir.join("archive.tar.gz");
-            let mut tar = Builder::new(GzEncoder::new(
-                BufWriter::new(output(&candidate)?),
-                Compression::default(),
-            ));
-            for name in PAYLOADS.into_iter().chain([MANIFEST]) {
-                tar.append_path_with_name(dir.join(name), name)?;
+            if self.include_files {
+                manifest["version"] = json!(2);
+                manifest["excluded"] = json!([]);
             }
+            serde_json::to_writer_pretty(output(&dir.join(MANIFEST))?, &manifest)?;
+            tar.append_path_with_name(dir.join(MANIFEST), MANIFEST)?;
             let mut writer = tar.into_inner()?.finish()?;
             writer.flush()?;
             unix::chown(
@@ -112,27 +123,69 @@ impl Context {
     }
 
     pub(super) fn verify(&self, archive: &Path, dir: &Path) -> Result<()> {
-        let manifest = unpack(archive, dir)?;
+        let manifest = unpack(archive, dir, self.include_files)?;
         check(
             manifest["encryption_key_sha256"] == key_hash(&self.verify_key),
             "Encryption key differs: recover ENCRYPTION_MASTER_KEY from secrets.json before restoration",
         )?;
-        let version = |s: &str| {
-            s.parse::<u32>()
-                .map(|n| n / 10000)
-                .map_err(|_| failure("Invalid PostgreSQL version"))
-        };
-        check(
-            version(manifest["postgres_version"].as_str().unwrap_or_default())?
-                == version(&self.postgres.version()?)?,
-            "Restoration requires the same PostgreSQL major version",
-        )?;
+        // Server and image versions describe the source. The staged import
+        // determines compatibility before any live data is replaced.
         self.postgres.inspect(&dir.join(PAYLOADS[0]))?;
-        extract(&dir.join(PAYLOADS[1]), &dir.join("data"))
+        extract(&dir.join(PAYLOADS[1]), &dir.join("data"), self.include_files)
     }
 }
 
-fn unpack(archive: &Path, dir: &Path) -> Result<Value> {
+// A tar member needs its length up front. Split the inner tar into ordered
+// parts so a full save never stages the uncompressed file store on disk.
+const PART_SIZE: usize = 8 * 1024 * 1024;
+
+struct Parts<'a, W: Write> {
+    outer: &'a mut Builder<W>,
+    hash: Sha256,
+    buffer: Vec<u8>,
+    index: u64,
+}
+
+impl<'a, W: Write> Parts<'a, W> {
+    fn new(outer: &'a mut Builder<W>) -> Self {
+        Self {
+            outer,
+            hash: Sha256::new(),
+            buffer: Vec::with_capacity(PART_SIZE),
+            index: 0,
+        }
+    }
+}
+
+impl<W: Write> Write for Parts<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        let n = bytes.len().min(PART_SIZE - self.buffer.len());
+        self.buffer.extend_from_slice(&bytes[..n]);
+        if self.buffer.len() == PART_SIZE {
+            self.flush()?;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if !self.buffer.is_empty() {
+            let mut header = Header::new_gnu();
+            header.set_mode(0o600);
+            header.set_size(self.buffer.len() as u64);
+            self.outer.append_data(
+                &mut header,
+                format!("data.tar.{:012}", self.index),
+                self.buffer.as_slice(),
+            )?;
+            self.hash.update(&self.buffer);
+            self.index += 1;
+            self.buffer.clear();
+        }
+        Ok(())
+    }
+}
+
+fn unpack(archive: &Path, dir: &Path, include_files: bool) -> Result<Value> {
     check(
         fs::symlink_metadata(archive)?.is_file(),
         "Expected a regular backup archive",
@@ -140,10 +193,30 @@ fn unpack(archive: &Path, dir: &Path) -> Result<Value> {
     let mut tar = Archive::new(GzDecoder::new(BufReader::new(File::open(archive)?)));
     let mut missing = BTreeSet::from(PAYLOADS);
     missing.insert(MANIFEST);
+    let mut parts = None;
+    let mut index = 0u64;
     for entry in tar.entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
         let name = path.to_str().unwrap_or_default();
+        if name.starts_with("data.tar.") {
+            check(include_files, "Full archive requires INCLUDE_FILES=1 to replace /data/files")?;
+            check(
+                name == format!("data.tar.{index:012}") && entry.header().entry_type().is_file()
+                    && (1..=PART_SIZE as u64).contains(&entry.size()),
+                "Invalid data archive part",
+            )?;
+            if index == 0 {
+                parts = Some(output(&dir.join("data.tar"))?);
+                missing.remove("data.tar");
+            }
+            let file = parts.as_mut().ok_or_else(|| failure("Missing first archive part"))?;
+            let size = io::copy(&mut entry, file)?;
+            check(size == entry.size(), "Incomplete archive part")?;
+            index += 1;
+            continue;
+        }
+        check(name != "data.tar" || !include_files, "Archive excludes /data/files, omit INCLUDE_FILES=1")?;
         check(
             entry.header().entry_type().is_file() && missing.remove(name),
             "Invalid archive members",
@@ -156,13 +229,16 @@ fn unpack(archive: &Path, dir: &Path) -> Result<Value> {
     }
     check(missing.is_empty(), "Missing archive members")?;
     // tar stops at the first zero header. Consume the gzip trailer to validate
-    // its CRC and reject non-padding data after the five named members.
+    // its CRC and reject non-padding data after the named members.
     check_padding(tar.into_inner())?;
     let manifest: Value = serde_json::from_reader(File::open(dir.join(MANIFEST))?)?;
     check(
         manifest["format"] == "galaris-backup"
-            && manifest["version"] == 1
-            && manifest["excluded"] == json!(["/data/files"]),
+            && if include_files {
+                manifest["version"] == 2 && manifest["excluded"] == json!([])
+            } else {
+                manifest["version"] == 1 && manifest["excluded"] == json!(["/data/files"])
+            },
         "Unsupported backup manifest",
     )?;
     check(
@@ -181,8 +257,16 @@ fn unpack(archive: &Path, dir: &Path) -> Result<Value> {
 }
 
 pub(super) fn pack(data: &Path, path: &Path) -> Result<()> {
-    let mut tar = Builder::new(BufWriter::new(output(path)?));
+    write_data(data, BufWriter::new(output(path)?), false)
+}
+
+fn write_data(data: &Path, writer: impl Write, include_files: bool) -> Result<()> {
+    let mut tar = Builder::new(writer);
     tar.follow_symlinks(false);
+    if include_files {
+        // The restore validator accepts regular files, not GNU sparse entries.
+        tar.sparse(false);
+    }
     let mut seen = BTreeMap::new();
     let mut todo = vec![PathBuf::new()];
     while let Some(relative) = todo.pop() {
@@ -212,7 +296,7 @@ pub(super) fn pack(data: &Path, path: &Path) -> Result<()> {
                 children
                     .into_iter()
                     .rev()
-                    .filter(|name| name != Path::new("files")),
+                    .filter(|name| include_files || name != Path::new("files")),
             );
         } else if meta.is_file() || meta.is_symlink() {
             if meta.is_file() && meta.nlink() > 1 {
@@ -239,12 +323,10 @@ pub(super) fn pack(data: &Path, path: &Path) -> Result<()> {
     tar.into_inner()?.flush()
 }
 
-fn relative(path: &Path) -> Result<PathBuf> {
+fn relative(path: &Path, include_files: bool) -> Result<PathBuf> {
     check(
-        !path.starts_with("files")
-            && path
-                .components()
-                .all(|part| matches!(part, Component::CurDir | Component::Normal(_))),
+        path.components()
+            .all(|part| matches!(part, Component::CurDir | Component::Normal(_))),
         "Unsafe data archive member",
     )?;
     let name = path
@@ -258,7 +340,7 @@ fn relative(path: &Path) -> Result<PathBuf> {
         })
         .collect::<PathBuf>();
     check(
-        !name.as_os_str().is_empty() && !name.starts_with("files"),
+        !name.as_os_str().is_empty() && (include_files || !name.starts_with("files")),
         "Unsafe data archive member",
     )?;
     Ok(name)
@@ -266,14 +348,14 @@ fn relative(path: &Path) -> Result<PathBuf> {
 
 // Validate the complete graph first, regardless of entry order. In particular
 // absolute symlinks are legitimate leaves, never writable parent directories.
-fn inspect(source: &Path) -> Result<BTreeMap<PathBuf, EntryType>> {
+fn inspect(source: &Path, include_files: bool) -> Result<BTreeMap<PathBuf, EntryType>> {
     let input = File::open(source)?;
     let mut tar = Archive::new(BufReader::new(input));
     let mut members = BTreeMap::new();
     let mut links = Vec::new();
     for entry in tar.entries()? {
         let mut entry = entry?;
-        let name = relative(&entry.path()?)?;
+        let name = relative(&entry.path()?, include_files)?;
         let kind = entry.header().entry_type();
         if name.starts_with("runs") {
             let mode = entry.header().mode()? & 0o7777;
@@ -293,7 +375,7 @@ fn inspect(source: &Path) -> Result<BTreeMap<PathBuf, EntryType>> {
                 .link_name()?
                 .ok_or_else(|| failure("Missing archive link target"))?;
             if kind.is_hard_link() {
-                links.push(relative(&target)?);
+                links.push(relative(&target, include_files)?);
             }
         }
         let size = io::copy(&mut entry, &mut io::sink())?;
@@ -314,18 +396,24 @@ fn inspect(source: &Path) -> Result<BTreeMap<PathBuf, EntryType>> {
             "Unsafe data archive hardlink",
         )?;
     }
+    if include_files {
+        check(
+            members.get(Path::new("files")).is_some_and(|kind| kind.is_dir()),
+            "Full archive lacks files directory",
+        )?;
+    }
     Ok(members)
 }
 
-pub(super) fn extract(source: &Path, destination: &Path) -> Result<()> {
-    let members = inspect(source)?;
+pub(super) fn extract(source: &Path, destination: &Path, include_files: bool) -> Result<()> {
+    let members = inspect(source, include_files)?;
     let mut tar = Archive::new(BufReader::new(File::open(source)?));
     let mut dirs = Vec::new();
     let mut hardlinks = Vec::new();
     fs::DirBuilder::new().mode(0o700).create(destination)?;
     for item in tar.entries()? {
         let mut entry = item?;
-        let name = relative(&entry.path()?)?;
+        let name = relative(&entry.path()?, include_files)?;
         let kind = entry.header().entry_type();
         check(
             members.get(&name) == Some(&kind),
@@ -350,7 +438,7 @@ pub(super) fn extract(source: &Path, destination: &Path) -> Result<()> {
                 unix::symlink(&target, &path)?;
                 unix::lchown(&path, Some(attrs.uid), Some(attrs.gid))?;
             } else {
-                hardlinks.push((path, destination.join(relative(&target)?)));
+                hardlinks.push((path, destination.join(relative(&target, include_files)?)));
             }
         }
     }

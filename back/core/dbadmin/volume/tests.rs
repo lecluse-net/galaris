@@ -38,13 +38,16 @@ fn fresh_deployment_reports_only_resource_names_and_a_non_root_identity() {
     assert!(!resources.contains("synthetic-private"));
     model["services"]["postgres"] = json!({
         "environment":{"POSTGRES_DB":"demo","POSTGRES_USER":"demo","POSTGRES_PASSWORD":"synthetic-private"},
-        "volumes":[{"type":"volume","source":"postgres_data","target":"/var/lib/postgresql/data"}]
+        "volumes":[{"type":"volume","source":"postgres_data","target":"/var/lib/postgresql"}]
     });
     assert!(
         layout(&model, "demo")
             .unwrap()
             .contains("database embedded\n")
     );
+    model["services"]["postgres"]["volumes"][0]["target"] = json!("/var/lib/postgresql/data");
+    assert!(layout(&model, "demo").is_err());
+    model["services"]["postgres"]["volumes"][0]["target"] = json!("/var/lib/postgresql");
     model["services"]["postgres"]["environment"]["POSTGRES_USER"] = json!("other");
     assert!(layout(&model, "demo").is_err());
     for id in [

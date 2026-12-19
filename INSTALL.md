@@ -13,7 +13,7 @@ make install
 
 > **Optional configuration — before starting:** edit `.env` and `compose.override.yaml`
 > now if you need to customize the public URL, ports, database or other settings.
-> Otherwise, keep the defaults: embedded PostgreSQL and port **8484**.
+> Otherwise, keep the defaults: embedded PostgreSQL 19 and port **8484**.
 
 **Upgrading an existing installation?** Read [Migration checks](#migration-checks)
 before running `make start`, `make restart` or `make update`.
@@ -142,13 +142,19 @@ make save FILE=/safe/location/galaris.tar.gz
 make restore /safe/location/galaris.tar.gz
 ```
 
-The archive includes a full PostgreSQL dump, configuration, recovery keys and `/data` except
+By default the archive includes a full PostgreSQL dump, configuration, recovery keys and `/data` except
 `/data/files`. Save briefly stops application writers and resumes previously running services.
+Restore asks for confirmation before downtime (pass `REPLACE=1` for unattended operation).
+It loads data into a fresh copy of the target schema or uses the archived schema if there
+are no application tables. Compatibility is determined by the staged import across versions.
 Restore validates the archive, saves the current state, stages a new database and replaces
 database/data while leaving `/data/files` untouched. Services remain stopped after restoration.
 Manage `/data/files` separately with rsync and use the matching snapshot before restarting.
 Use `make save KEEP_STOPPED=1` to keep application writers stopped until that rsync finishes,
 then resume with `make start`.
+For a single archive including the shared root's `/data/files`, use `make save INCLUDE_FILES=1`.
+Restore it with `make restore FILE=<archive> INCLUDE_FILES=1`. This replaces the file store
+and includes it in the recovery archive. Separate file mounts still require rsync.
 Archives contain secrets and must remain private. See the [backup contract](docs/en/admin/installation.md#backup-and-restore).
 
 ## UNINSTALL
@@ -168,6 +174,17 @@ make uninstall FORCE
 **FORCE permanently deletes Compose-managed volumes and their data**, local Compose images
 and orphan containers. Configuration files, host-mounted directories and external databases
 or volumes are preserved.
+
+Embedded PostgreSQL 19 uses `postgres_data` mounted at `/var/lib/postgresql`.
+For a standard embedded 17 or 18 installation, take a verified backup and allow space
+for a second cluster on the same volume. Run `make stop` followed by `make update`.
+The updater uses `pg_upgrade --copy` offline, keeps the original files and starts
+PostgreSQL 19 before DbAdmin synchronization. An online update refuses this change.
+After upgrading from 17, the old data directory contains the active `19/docker`
+directory. Never delete the old directory or run a recursive cleanup on it.
+If interrupted, keep the installation stopped and retry `make update`. Never remove
+the volume to clear a migration error. External PostgreSQL 17, 18 and 19 with pgvector
+are managed by the operator and never upgraded by Galaris.
 
 ## OPERATIONS
 

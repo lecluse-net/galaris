@@ -187,6 +187,10 @@ COPY --from=code_executor editor_native.py editor_support.py ./
 COPY assets/console-legacy-removal.py ./__main__.py
 RUN zip -q -X /console-legacy-removal.pyz __main__.py editor_native.py editor_support.py
 
+FROM pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837 AS backup-clients
+RUN mkdir /clients && cp /usr/lib/postgresql/19/bin/pg_dump /usr/lib/postgresql/19/bin/pg_restore /clients/ \
+    && cp -L /usr/lib/*/libpq.so.5 /clients/
+
 FROM debian:trixie-slim AS runtime
 ARG GALARIS_BUILD_VERSION=unknown
 ARG GALARIS_BUILD_REVISION=unknown
@@ -197,6 +201,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version \
     && printf '%s\n' "$GALARIS_BUILD_REVISION" > /opt/galaris-revision
+COPY --from=backup-clients /clients/ /opt/backup-clients/
+RUN LD_LIBRARY_PATH=/opt/backup-clients /opt/backup-clients/pg_dump --version \
+    && LD_LIBRARY_PATH=/opt/backup-clients /opt/backup-clients/pg_restore --version
 COPY --from=release /build/galaris-backend /usr/local/bin/galaris-backend
 COPY --from=release /build/online-contract /opt/galaris-online-contract
 COPY --from=bpmn-schemas /opt/galaris-bpmn/ /opt/galaris-bpmn/

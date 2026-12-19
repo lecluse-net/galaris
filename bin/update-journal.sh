@@ -133,6 +133,18 @@ update_converge_application() {
     # Refuse any application traffic before touching PostgreSQL.
     update_journal_command verify-offline online_require_stopped "$@" || return
     update_journal_command compose-stop docker compose "$@" stop frontend back || return
+    if [[ ${embedded_postgres_upgrade:-false} == true ]]; then
+        update_stage embedded-postgres
+        if [[ ${python_upgrade:-false} == true ]]; then
+            # The historical database probe starts the original container.
+            update_journal_command stop-probed-postgres docker compose "$@" stop postgres || return
+        fi
+        update_journal_command upgrade-postgres bash bin/upgrade-postgres.sh migrate "$@" || return
+        if [[ ${python_upgrade:-false} == true ]]; then
+            update_journal_command resume-probed-postgres docker compose "$@" up -d --no-deps \
+                --no-build --no-recreate --pull never --wait --wait-timeout 180 postgres || return
+        fi
+    fi
     update_stage rust-schema
     echo 'Synchronizing the PostgreSQL schema and reference data with Rust DbAdmin...'
     if [[ "${python_upgrade:-false}" == true ]]; then

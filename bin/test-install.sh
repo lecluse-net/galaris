@@ -36,6 +36,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 make start > "$run_dir/start.log" 2>&1
+major=$("${compose[@]}" exec -T postgres sh -ec 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SHOW server_version_num"')
+[[ $((major / 10000)) == 19 ]]
 curl --fail --silent "http://localhost:$port/api/health/ready" > "$run_dir/ready.json"
 curl --fail --silent "http://localhost:$port/" > "$run_dir/index.html"
 "${compose[@]}" exec -T browser-executor node --input-type=module - "http://localhost:$port" \

@@ -19,6 +19,15 @@ against the model declarations and stages nullable columns in memory.
 A missing or incompatible reference stops synchronization. Archive schemas
 remain the responsibility of individual migrations.
 
+The build reference does not pin the runtime PostgreSQL version. Embedded
+installations use PostgreSQL 19 with the volume mounted at `/var/lib/postgresql`.
+External deployments support PostgreSQL 17, 18 and 19. All require pgvector.
+An offline update migrates managed 17 and 18 clusters with pg_upgrade in copy mode.
+The old files remain on the same volume. An atomic rename publishes the completed
+cluster before Compose activation and DbAdmin synchronization. The updater
+does not change external database server versions.
+The restore rehearsal exercises DbAdmin convergence and API access on all three versions.
+
 Standard deployments use one Rust server for HTTP, Socket.IO and background
 jobs. Both Vite and Nginx route directly to Rust. The proxy has no route
 to a Python application. The offline Compose model retains historical

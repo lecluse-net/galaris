@@ -35,7 +35,7 @@ while read -r image_id image_tag; do
   bash bin/security-check.sh image "$image_id"
 done < "$RELEASE_DIR/IMAGE_IDS"
 tests_sha256=$(sha256sum bin/test-release.sh bin/test-e2e.sh bin/security-check.sh "${browser_sources[@]}" \
-  e2e/Dockerfile e2e/package*.json e2e/page-errors.mjs bin/test-restore.sh back/tests/document-accounts.sh compose.restore.yaml compose.rust-tests.yaml compose.test-dbadmin.yaml \
+  e2e/Dockerfile e2e/package*.json e2e/page-errors.mjs bin/test-restore.sh bin/upgrade-postgres.sh back/tests/document-accounts.sh compose.restore.yaml compose.rust-tests.yaml compose.test-dbadmin.yaml \
   bin/test-release-standalone.sh compose.e2e.yaml compose.release-e2e.yaml compose.release-standalone.yaml \
   back/core/release.rs back/core/release/*.rs e2e/fixtures/browser-token \
   | sha256sum | cut -d ' ' -f1)
