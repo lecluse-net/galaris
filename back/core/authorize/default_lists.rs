@@ -196,6 +196,8 @@ const DEFAULT_LISTS: &[DefaultPrivilegeList] = &[
             "CODE_ACCESS",
             "CONNECTION_ACCESS",
             "CONNECTION_EDIT",
+            "CONNECTION_MANAGE_TEAM",
+            "CONNECTION_MANAGE_ALL",
             "PERMISSION_ACCESS",
             "SKILL_ACCESS",
             "SKILL_ASSIGN",

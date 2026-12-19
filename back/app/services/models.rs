@@ -230,6 +230,7 @@ const SERVICES: Model = Model {
         C::optional("messenger_config", "jsonb"),
         C::optional("mail_config", "jsonb"),
         C::optional("calendar_config", "jsonb"),
+        C::optional("carddav_config", "jsonb"),
         C::optional("listener_config", "jsonb"),
         C::required("connection_schema", "jsonb"),
         C::optional("global_params", "jsonb"),

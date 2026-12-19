@@ -962,3 +962,567 @@ async fn postgres_services_and_connections_http_refresh_is_scoped_and_repeatable
         .unwrap();
     f.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_personal_workspace_accounts_are_private_and_redacted() {
+    let f = fixture(crate::app::connection::routes()).await;
+    sqlx::query("UPDATE services SET can_disable=true WHERE id=$1")
+        .bind(f.service_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let create = |body: Value| {
+        f.client
+            .post(&f.base)
+            .bearer_auth(&f.token)
+            .json(&body)
+            .send()
+    };
+    for body in [
+        json!({"service_id":f.service_id}),
+        json!({"service_id":f.service_id,"user_id":f.owner,"agent_id":f.agents[0]}),
+    ] {
+        assert_eq!(create(body).await.unwrap().status(), 422);
+    }
+    assert_eq!(
+        create(json!({"service_id":f.service_id,"user_id":f.other}))
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let account: Value = create(json!({"service_id":f.service_id,"user_id":f.owner,
+        "params":{"host":"local.example.invalid","password":"synthetic-secret"}}))
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let id = account["id"].as_i64().unwrap() as i32;
+    let url = format!("{}/personal", f.base);
+    let get = || f.client.get(&url).bearer_auth(&f.token).send();
+    let page: Value = get().await.unwrap().json().await.unwrap();
+    assert_eq!(page[0]["id"], id);
+    assert_eq!(page[0]["params"]["password"], Value::Null);
+    assert_eq!(page[0]["configured_params"], json!(["password"]));
+    assert_eq!(
+        f.client
+            .get(format!("{}/{id}", f.base))
+            .bearer_auth(&f.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let path = format!("{url}/{id}");
+    let disable = || {
+        f.client
+            .patch(&path)
+            .bearer_auth(&f.token)
+            .json(&json!({"active":false}))
+            .send()
+    };
+    assert_eq!(disable().await.unwrap().status(), 204);
+    sqlx::query("UPDATE connections SET user_id=$2 WHERE id=$1")
+        .bind(id)
+        .bind(f.other)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(disable().await.unwrap().status(), 404);
+    assert_eq!(
+        get().await.unwrap().json::<Value>().await.unwrap(),
+        json!([])
+    );
+    sqlx::query("DELETE FROM connections WHERE id=$1")
+        .bind(id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_personal_workspace_team_revocation_and_private_appointments() {
+    let f = fixture(
+        crate::app::connection::routes()
+            .merge(crate::app::contact::routes())
+            .merge(crate::app::calendar::routes()),
+    )
+    .await;
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code IN ('CONTACT_EDIT','CALENDAR_EDIT')")
+        .bind(f.role).execute(&f.pool).await.unwrap();
+    let api = f.base.trim_end_matches("/connections");
+    let recipient: String = sqlx::query_scalar("SELECT email FROM users WHERE id=$1")
+        .bind(f.other)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let key =
+        Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false).unwrap();
+    let signature = params::auth_key(&f.pool, &key).await.unwrap();
+    let other=encode(&Header::default(),&json!({"sub":recipient,"user_id":f.other,"role_id":f.role,"exp":Utc::now().timestamp()+120}),
+        &EncodingKey::from_secret(signature.as_bytes())).unwrap();
+    let get = |url: &str, token: &str| f.client.get(url).bearer_auth(token).send();
+    let calendar: Value = get(&format!("{api}/calendars/personal"), &f.token)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let feed = calendar[0]["id"].as_i64().unwrap() as i32;
+    let connection = calendar[0]["connection_id"].as_i64().unwrap() as i32;
+    let events = format!("{api}/calendars/{feed}/events");
+    let receipt:Value=f.client.post(&events).bearer_auth(&f.token).json(&json!({
+        "summary":"Personal appointment","start":"2030-01-07T09:00:00Z","end":"2030-01-07T10:00:00Z"
+    })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let event = receipt["event_id"].as_str().unwrap();
+    let detail = format!("{events}/{event}");
+    assert_eq!(get(&detail, &other).await.unwrap().status(), 404);
+    let book: Value = get(&format!("{api}/address-books/personal"), &f.token)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let account = book["connection_id"].as_i64().unwrap() as i32;
+    let contacts = format!("{api}/address-books/{account}/contacts");
+    let person = json!({"display_name":"Synthetic contact","coordinates":{"phone_numbers":[{"number":"+12025550144"}]}});
+    let row: Value = f
+        .client
+        .post(&contacts)
+        .bearer_auth(&f.token)
+        .json(&person)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = format!("{contacts}/{}", row["id"].as_str().unwrap());
+    assert_eq!(get(&item, &other).await.unwrap().status(), 404);
+    let team: i32 = sqlx::query_scalar("INSERT INTO agent_groups(name) VALUES($1) RETURNING id")
+        .bind(format!("Synthetic {}", Uuid::new_v4()))
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO team_users(team_id,user_id) VALUES($1,$2)")
+        .bind(team)
+        .bind(f.other)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO agent_teams(team_id,agent_id) VALUES($1,$2)")
+        .bind(team)
+        .bind(f.agents[0])
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let rule = json!({"level":"groups","can_write":false,"grants":[{"kind":"team","id":team,"can_write":false}],"expected_lock_version":1});
+    for url in [
+        format!(
+            "{}/{account}/sharing?kind=address_book&locator={account}",
+            f.base
+        ),
+        format!(
+            "{}/{connection}/sharing?kind=calendar_event&locator={event}",
+            f.base
+        ),
+    ] {
+        let share = || f.client.put(&url).bearer_auth(&f.token).json(&rule).send();
+        assert_eq!(share().await.unwrap().status(), 200);
+        assert_eq!(share().await.unwrap().status(), 409);
+    }
+    assert_eq!(get(&item, &other).await.unwrap().status(), 200);
+    assert_eq!(get(&detail, &other).await.unwrap().status(), 200);
+    assert_eq!(
+        f.client
+            .post(&contacts)
+            .bearer_auth(&other)
+            .json(&person)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let agent_book: i32 = sqlx::query_scalar(
+        "INSERT INTO connections(service_id,agent_id,active)
+        SELECT id,$1,true FROM services WHERE code='contact' RETURNING id",
+    )
+    .bind(f.agents[0])
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let agent_read = || async {
+        use crate::app::contact::mcp;
+        let mut tx = f.pool.begin().await.unwrap();
+        let permit = mcp::authorize(&mut tx, f.agents[0], mcp::Tool::Get)
+            .await
+            .ok()
+            .unwrap();
+        let input = json!({"address_book_connection_id":account,"contact_id":row["id"]});
+        let result = permit
+            .call(&mut tx, input.as_object().unwrap().clone())
+            .await;
+        tx.commit().await.unwrap();
+        result
+    };
+    assert_eq!(agent_read().await.ok().unwrap(), row);
+    let direct = format!(
+        "{}/{account}/sharing?kind=contact&locator={}",
+        f.base,
+        row["id"].as_str().unwrap()
+    );
+    let grant = |version, grants: Value| {
+        f.client
+            .put(&direct)
+            .bearer_auth(&f.token)
+            .json(&json!({"level":"private","grants":grants,"expected_lock_version":version}))
+            .send()
+    };
+    let edit = |revision| {
+        f.client
+            .put(&item)
+            .bearer_auth(&other)
+            .json(&json!({"display_name":"Edited","expected_revision":revision}))
+            .send()
+    };
+    assert_eq!(edit(1).await.unwrap().status(), 404);
+    grant(1, json!([{"kind":"user","id":f.other,"can_write":true}]))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(edit(1).await.unwrap().status(), 200);
+    assert_eq!(edit(1).await.unwrap().status(), 409);
+    assert_eq!(agent_read().await.ok().unwrap()["display_name"], "Edited");
+    grant(2, json!([]))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(edit(2).await.unwrap().status(), 404);
+    assert_eq!(get(&item, &other).await.unwrap().status(), 200);
+    let grants: Value = get(&format!("{}/shared?kind=calendar_event", f.base), &other)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(grants[0]["calendar_id"], feed);
+    assert_eq!(grants[0]["locator"], event);
+    let count = || {
+        sqlx::query_scalar::<_,i64>("SELECT count(*) FROM share_effective_access e JOIN connection_resource_shares r USING(share_id) WHERE e.agent_id=$1 AND r.connection_id=ANY($2)")
+        .bind(f.agents[0]).bind(vec![account,connection]).fetch_one(&f.pool)
+    };
+    assert_eq!(count().await.unwrap(), 2);
+    sqlx::query("DELETE FROM team_users WHERE team_id=$1")
+        .bind(team)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(get(&item, &other).await.unwrap().status(), 404);
+    assert_eq!(get(&detail, &other).await.unwrap().status(), 404);
+    assert_eq!(count().await.unwrap(), 2);
+    sqlx::query("DELETE FROM agent_teams WHERE team_id=$1")
+        .bind(team)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(count().await.unwrap(), 0);
+    assert!(agent_read().await.is_err());
+    f.client
+        .delete(&detail)
+        .bearer_auth(&f.token)
+        .json(&json!({"expected_revision":1}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM connection_resource_shares
+        WHERE connection_id=$1 AND resource_kind='calendar_event' AND locator=$2"
+        )
+        .bind(connection)
+        .bind(event)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap(),
+        0
+    );
+    sqlx::query("DELETE FROM connections WHERE id=$1")
+        .bind(agent_book)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM agent_groups WHERE id=$1")
+        .bind(team)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM share_configs WHERE id IN (SELECT share_id FROM connection_resource_shares WHERE connection_id=ANY($1))")
+        .bind(vec![connection,account]).execute(&f.pool).await.unwrap();
+    sqlx::query("DELETE FROM address_book_contacts WHERE connection_id=$1")
+        .bind(account)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    for table in [
+        "calendar_event_revisions",
+        "calendar_occurrences",
+        "calendar_projection_windows",
+    ] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE event_id=$1"))
+            .bind(Uuid::parse_str(event).unwrap())
+            .execute(&f.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM calendar_events WHERE calendar_id=$1")
+        .bind(feed)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM calendar_feeds WHERE id=$1")
+        .bind(feed)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM connections WHERE id=ANY($1)")
+        .bind(vec![connection, account])
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated disposable rust_test PostgreSQL database"]
+async fn postgres_personal_workspace_upgrade_preserves_agent_accounts() {
+    use crate::core::{dbadmin, settings::Settings};
+    let settings = Settings::from_env().unwrap();
+    assert_eq!(settings.database.name, "rust_test");
+    assert_eq!(settings.database.host, "postgres");
+    assert_eq!(settings.database.user, "rust_test");
+    assert_eq!(
+        std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap(),
+        "postgres://rust_test:synthetic%40rust%3Atest%2Fonly@postgres:5432/rust_test"
+    );
+    let f = fixture(crate::app::connection::routes()).await;
+    // A single filtered case can run in a different container from the seed CLI.
+    // Reproduce its empty synthetic fixture volume, never replace an existing marker.
+    if let Some(path) = std::env::var_os("GALARIS_FILE_ROOT") {
+        let root = std::path::PathBuf::from(path);
+        assert_eq!(
+            root,
+            std::path::Path::new("/build/scratch/galaris-file-fixtures")
+        );
+        if !root.join(".store-uuid").exists() {
+            let store: Uuid = sqlx::query_scalar("SELECT id FROM file_stores WHERE code='disk'")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join(".store-uuid"), store.to_string()).unwrap();
+        }
+    }
+    let id = f.accounts[3];
+    sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value) VALUES($1,'host','historical.example.invalid')")
+        .bind(id).execute(&f.pool).await.unwrap();
+    // Reconstruct the historical owner and sharing constraints in the disposable test copy.
+    sqlx::raw_sql(
+        "BEGIN;
+        DROP VIEW share_sources;
+        DROP TABLE connection_resource_shares;
+        DROP TABLE address_book_contacts;
+        DROP TABLE mail_personal_submissions;
+        ALTER TABLE connections DROP COLUMN user_id, ALTER COLUMN agent_id SET NOT NULL;
+        ALTER TABLE services DROP COLUMN carddav_config;
+        ALTER TABLE share_configs DROP CONSTRAINT ck_share_configs_kind;
+        ALTER TABLE share_configs ADD CONSTRAINT ck_share_configs_kind
+            CHECK(resource_kind IN ('document','dataset','process','project_task','project'));
+        COMMIT;",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    for pass in 0..2 {
+        let result = Box::pin(dbadmin::synchronize(&f.pool, &settings, "test", false))
+            .await
+            .unwrap();
+        assert_eq!(result.verdict, "converged", "{:?}", result.issues);
+        if pass == 1 {
+            assert!(!result.schema_changed);
+        }
+        let before=sqlx::query_as::<_,(i32,Option<i32>,String)>("SELECT agent_id,user_id,param_value
+            FROM connections c JOIN connection_params p ON c.id=p.connection_id WHERE c.id=$1 AND p.param_name='host'")
+            .bind(id).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(
+            before,
+            (f.agents[3], None, "historical.example.invalid".into())
+        );
+        let mut tx = f.pool.begin().await.unwrap();
+        let personal: i32 = sqlx::query_scalar(
+            "INSERT INTO connections(service_id,user_id,active) VALUES($1,$2,true) RETURNING id",
+        )
+        .bind(f.service_id)
+        .bind(f.owner)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let policy = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO share_configs(id,resource_kind,created_by) VALUES($1,'mail_folder',$2)",
+        )
+        .bind(policy)
+        .bind(f.owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO connection_resource_shares(share_id,connection_id,resource_kind,locator)
+                    VALUES($1,$2,'mail_folder','INBOX')",
+        )
+        .bind(policy)
+        .bind(personal)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i32>(
+                "SELECT user_id FROM share_effective_access WHERE share_id=$1 AND can_write"
+            )
+            .bind(policy)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+            f.owner
+        );
+        let invalid = sqlx::query("UPDATE connections SET agent_id=$1 WHERE id=$2")
+            .bind(f.agents[0])
+            .bind(personal)
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            invalid.as_database_error().and_then(|e| e.constraint()),
+            Some("ck_connection_owner")
+        );
+        tx.rollback().await.unwrap();
+    }
+    // DbAdmin also provisions system connections for the synthetic agents.
+    // The isolated test runner discards the whole migrated database, including
+    // these extra dependants, once all connections to the clone are closed.
+    f.server.abort();
+    f.pool.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_personal_workspace_user_management_follows_current_grants() {
+    let f = fixture(crate::app::connection::routes()).await;
+    sqlx::query("UPDATE services SET can_disable=true WHERE id=$1")
+        .bind(f.service_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let get = |path: &str| {
+        f.client
+            .get(format!("{}/{path}", f.base))
+            .bearer_auth(&f.token)
+            .send()
+    };
+    let create = || {
+        f.client
+            .post(&f.base)
+            .bearer_auth(&f.token)
+            .json(&json!({"service_id":f.service_id,"user_id":f.other,
+                "params":{"host":"team.example.invalid","password":"synthetic-only"}}))
+            .send()
+    };
+    let users = || async {
+        get("user-options").await.unwrap().error_for_status().unwrap()
+            .json::<Vec<Value>>().await.unwrap()
+    };
+    let managed = || async {
+        get("personal?managed=true").await.unwrap().error_for_status().unwrap()
+            .json::<Vec<Value>>().await.unwrap()
+    };
+    let team: i32 = sqlx::query_scalar("INSERT INTO agent_groups(name) VALUES($1) RETURNING id")
+        .bind(format!("Owners-{}", Uuid::new_v4()))
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO team_users(team_id,user_id) VALUES($1,$2),($1,$3)")
+        .bind(team)
+        .bind(f.owner)
+        .bind(f.other)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(users().await.len(), 1);
+    assert_eq!(create().await.unwrap().status(), 403);
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM privileges WHERE code='CONNECTION_MANAGE_TEAM'")
+        .bind(f.role).execute(&f.pool).await.unwrap();
+    assert!(users().await.iter().any(|u| u["id"] == f.other));
+    let created: Value = create().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let id = created["id"].as_i64().unwrap();
+    let path = format!("{}/personal/{id}", f.base);
+    let update = || f.client.patch(&path).bearer_auth(&f.token)
+        .json(&json!({"active":false})).send();
+    let delete = || f.client.delete(&path).bearer_auth(&f.token).send();
+    let rows = managed().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["user_id"], f.other);
+    assert_eq!(rows[0]["params"]["password"], Value::Null);
+    assert_eq!(rows[0]["configured_params"], json!(["password"]));
+    assert_eq!(get("personal").await.unwrap().json::<Value>().await.unwrap(), json!([]));
+    assert_eq!(update().await.unwrap().status(), 204);
+
+    sqlx::query("UPDATE agent_groups SET deleted_at=now() WHERE id=$1")
+        .bind(team).execute(&f.pool).await.unwrap();
+    assert_eq!(users().await.len(), 1);
+    assert!(managed().await.is_empty());
+    assert_eq!(create().await.unwrap().status(), 403);
+    assert_eq!(update().await.unwrap().status(), 404);
+    assert_eq!(delete().await.unwrap().status(), 404);
+
+    sqlx::query("UPDATE agent_groups SET deleted_at=NULL WHERE id=$1")
+        .bind(team).execute(&f.pool).await.unwrap();
+    sqlx::query("DELETE FROM team_users WHERE team_id=$1 AND user_id=$2")
+        .bind(team).bind(f.owner).execute(&f.pool).await.unwrap();
+    assert!(managed().await.is_empty());
+    assert_eq!(update().await.unwrap().status(), 404);
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM privileges WHERE code='CONNECTION_MANAGE_ALL'")
+        .bind(f.role).execute(&f.pool).await.unwrap();
+    assert!(users().await.iter().any(|u| u["id"] == f.other));
+    assert_eq!(managed().await[0]["id"], id);
+    assert_eq!(delete().await.unwrap().status(), 204);
+    let admin_grants: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM role_privileges rp JOIN roles r ON r.id=rp.role_id
+         JOIN privileges p ON p.id=rp.privilege_id WHERE r.code='admin'
+         AND p.code IN ('CONNECTION_EDIT','CONNECTION_MANAGE_TEAM','CONNECTION_MANAGE_ALL')",
+    ).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(admin_grants, 3);
+    sqlx::query("DELETE FROM agent_groups WHERE id=$1")
+        .bind(team).execute(&f.pool).await.unwrap();
+    f.close().await;
+}

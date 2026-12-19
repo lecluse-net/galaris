@@ -67,7 +67,7 @@ test('Connection permissions preserve saved decisions, reconcile failures and is
     const other = new URL(route.request().url()).searchParams.get('connection_id') === '43'
     const configured = other ? 'personal' : configuredScope
     const scope = configured ?? 'team'
-    return route.fulfill({ json: { connections: [{ service_id: 8, service_code: 'work', service_label: 'Synthetic',
+    return route.fulfill({ json: { connections: [{ service_id: 8, service_code: 'synthetic', service_label: 'Synthetic',
       connection_id: other ? 43 : 42, active: true, can_disable: true,
       management_scope: { value: scope, configured, default: 'team', description: '',
         options: [{ value: 'personal', label: '' }, { value: 'team', label: '' }] },

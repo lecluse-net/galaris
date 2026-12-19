@@ -175,14 +175,22 @@ pub async fn local_parameters(
         .filter(|account| account.managed)
         .map(|account| account.id)
         .collect::<Vec<_>>();
-    if ids.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let mut services = accounts
+    let services = accounts
         .iter()
         .filter(|account| account.managed)
         .map(|account| account.service_id)
         .collect::<Vec<_>>();
+    projected_parameters(db, ids, services).await
+}
+
+pub(super) async fn projected_parameters(
+    db: &mut PgConnection,
+    ids: Vec<i32>,
+    mut services: Vec<i32>,
+) -> Result<BTreeMap<i32, LocalParameters>, Error> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     services.sort_unstable();
     services.dedup();
     let mut protected_services = Vec::new();

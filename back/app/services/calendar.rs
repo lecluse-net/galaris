@@ -68,7 +68,8 @@ struct Candidate {
 
 pub(crate) struct CalendarConnection {
     pub(crate) id: i32,
-    pub(crate) agent_id: i32,
+    pub(crate) agent_id: Option<i32>,
+    user_id: Option<i32>,
     pub(crate) service_code: String,
     stored_config: Option<Value>,
     provider: Option<ProviderConfig>,
@@ -156,10 +157,11 @@ impl CalendarConnection {
         &self,
         db: &mut PgConnection,
     ) -> Result<runtime::ConnectionValues, CalendarConnectionError> {
-        runtime::values_for_active_account(
+        runtime::account_values(
             db,
             self.id,
             self.agent_id,
+            self.user_id,
             &self.service_code,
             self.is_native(),
             self.stored_config.as_ref(),
@@ -178,11 +180,30 @@ pub(crate) async fn resolve(
     service_code: Option<&str>,
     native_only: bool,
 ) -> Result<CalendarConnection, CalendarConnectionError> {
+    resolve_owner(
+        db,
+        Some(agent_id),
+        None,
+        requested,
+        service_code,
+        native_only,
+    )
+    .await
+}
+
+pub(crate) async fn resolve_owner(
+    db: &mut PgConnection,
+    agent_id: Option<i32>,
+    user_id: Option<i32>,
+    requested: Option<i32>,
+    service_code: Option<&str>,
+    native_only: bool,
+) -> Result<CalendarConnection, CalendarConnectionError> {
     let rows = sqlx::query_as::<_, Candidate>(
         "SELECT c.id, s.code, (s.code='calendar' AND NOT s.can_disable) AS native, s.calendar_config AS config
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE c.agent_id=$1 AND c.active AND ($2::integer IS NULL OR c.id=$2)
+         LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE ((a.id=$1 AND $5::integer IS NULL) OR (c.user_id=$5 AND $1 IS NULL AND c.id=$2)) AND c.active AND ($2::integer IS NULL OR c.id=$2)
            AND ($3::text IS NULL OR s.code=$3)
            AND ((s.code='calendar' AND NOT s.can_disable)
                 OR (NOT $4 AND s.calendar_config IS DISTINCT FROM 'null'::jsonb AND s.calendar_config IS NOT NULL))
@@ -191,7 +212,7 @@ pub(crate) async fn resolve(
     .bind(agent_id)
     .bind(requested)
     .bind(service_code)
-    .bind(native_only)
+    .bind(native_only).bind(user_id)
     .fetch_all(db)
     .await?;
     let candidate = match rows.as_slice() {
@@ -219,6 +240,7 @@ pub(crate) async fn resolve(
     Ok(CalendarConnection {
         id: candidate.id,
         agent_id,
+        user_id,
         service_code: candidate.code.clone(),
         stored_config: candidate.config.clone(),
         provider,

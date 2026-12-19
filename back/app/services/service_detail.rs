@@ -132,7 +132,7 @@ fn redact_admin_detail(tool: &mut Value, executable: bool) {
             }
         }
     }
-    for field in ["calendar_config", "messenger_config"] {
+    for field in ["calendar_config", "carddav_config", "messenger_config"] {
         if let Some(config) = tool[field]
             .get_mut("settings")
             .and_then(Value::as_object_mut)

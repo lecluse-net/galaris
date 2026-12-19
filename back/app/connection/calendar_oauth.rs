@@ -218,14 +218,71 @@ fn legacy_json(value: &Value) -> String {
     }
 }
 
+struct OAuthAccount {
+    managed: Option<management_read::Metadata>,
+    service_id: i32,
+    active: bool,
+    agent_id: Option<i32>,
+    user_id: Option<i32>,
+}
+
+async fn selected_account(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: i32,
+    actor: &Actor,
+    global: bool,
+    headers: &HeaderMap,
+    lock: bool,
+) -> Result<OAuthAccount, ApiError> {
+    let personal = sqlx::query_as::<_, (i32, bool)>(
+        "SELECT service_id,active FROM connections WHERE id=$1 AND user_id=$2",
+    )
+    .bind(id)
+    .bind(actor.user.id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((service_id, mut active)) = personal {
+        if lock {
+            if !super::capabilities::lock_service(tx, service_id).await? {
+                return Err(administration::missing(headers));
+            }
+            active=sqlx::query_scalar("SELECT active FROM connections WHERE id=$1 AND user_id=$2 AND service_id=$3 FOR UPDATE")
+                .bind(id).bind(actor.user.id).bind(service_id).fetch_optional(&mut **tx).await?
+                .ok_or_else(||administration::missing(headers))?;
+        }
+        return Ok(OAuthAccount {
+            managed: None,
+            service_id,
+            active,
+            agent_id: None,
+            user_id: Some(actor.user.id),
+        });
+    }
+    let managed = if lock {
+        administration::lock_account(tx, id, None, actor, global, headers).await?
+    } else {
+        management_read::managed_account(tx, i64::from(id), actor.user.id, global)
+            .await?
+            .ok_or_else(|| administration::missing(headers))?
+    };
+    Ok(OAuthAccount {
+        service_id: managed.service_id,
+        active: managed.active,
+        agent_id: Some(managed.agent_id),
+        user_id: None,
+        managed: Some(managed),
+    })
+}
+
 async fn registration(
     db: &mut PgConnection,
     connection: i32,
-    agent: i32,
+    agent: Option<i32>,
+    user: Option<i32>,
     service: i32,
     key: &Encryption,
 ) -> Result<Registration, ApiError> {
-    let binding = calendar::resolve(db, agent, Some(connection), None, false)
+    let binding = calendar::resolve_owner(db, agent, user, Some(connection), None, false)
         .await
         .map_err(|_| incorrect("Calendar OAuth is not configured"))?;
     let values = binding
@@ -312,7 +369,12 @@ async fn registration(
             .map(|role| (role.into(), json!(values.get(role)))),
     );
     let binding = hash(&legacy_json(&json!([
-        agent, connection, service, resource, settings, parameters
+        agent.map_or_else(|| json!({"user":user}), |id| json!(id)),
+        connection,
+        service,
+        resource,
+        settings,
+        parameters
     ])));
     let mode = if client_secret.is_some() {
         "client_secret_post"
@@ -406,9 +468,10 @@ async fn status(
     .await?;
     let mut tx = state.pool.begin().await?;
     let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let account = management_read::managed_account(&mut tx, i64::from(id), actor.user.id, global)
-        .await?
-        .ok_or_else(|| administration::missing(&headers))?;
+    let account = selected_account(&mut tx, id, &actor, global, &headers, false).await?;
+    if !calendar && account.managed.is_none() {
+        return Err(administration::missing(&headers));
+    }
     let mut connected = false;
     let mut pending = false;
     let mut reconnect = false;
@@ -421,7 +484,12 @@ async fn status(
                 .and_then(|value| read::<Value>(value, key).ok())
                 .is_some_and(|p| (p["grant"]["purpose"] == "calendar") == calendar);
         if !calendar {
-            let resource = oauth::resource(&mut tx, &account, key).await?;
+            let resource = oauth::resource(
+                &mut tx,
+                account.managed.as_ref().ok_or_else(oauth::invalid)?,
+                key,
+            )
+            .await?;
             if let Some(stored) = row.mcp_grant {
                 let grant = read::<Value>(&stored, key)?;
                 connected = oauth::usable(&grant, &resource);
@@ -430,9 +498,16 @@ async fn status(
         } else if let Some(stored) = row.calendar_grant {
             let grant = read::<Grant>(&stored, key)?;
             let fresh = account.active
-                && registration(&mut tx, id, account.agent_id, account.service_id, key)
-                    .await
-                    .is_ok_and(|config| same_value(&config.grant.binding, &grant.binding));
+                && registration(
+                    &mut tx,
+                    id,
+                    account.agent_id,
+                    account.user_id,
+                    account.service_id,
+                    key,
+                )
+                .await
+                .is_ok_and(|config| same_value(&config.grant.binding, &grant.binding));
             connected = fresh
                 && grant.purpose == "calendar"
                 && grant.token.as_ref().is_some_and(|token| {
@@ -467,7 +542,7 @@ async fn start(
     actor.require_web_session(&headers)?;
     let key = secret(&state)?;
     let (mut tx, global) = browser_write(&state, &actor, &headers).await?;
-    let account = administration::lock_account(&mut tx, id, None, &actor, global, &headers).await?;
+    let account = selected_account(&mut tx, id, &actor, global, &headers, true).await?;
     let config = services::connection_configuration(&mut tx, account.service_id)
         .await?
         .ok_or_else(|| administration::missing(&headers))?;
@@ -480,7 +555,7 @@ async fn start(
             &actor,
             &headers,
             tx,
-            account,
+            account.managed.ok_or_else(oauth::invalid)?,
             callback,
             body.and_then(|b| b.0.client),
         )
@@ -489,8 +564,15 @@ async fn start(
     if !account.active {
         return Err(oauth::invalid());
     }
-    let mut registration =
-        registration(&mut tx, id, account.agent_id, account.service_id, key).await?;
+    let mut registration = registration(
+        &mut tx,
+        id,
+        account.agent_id,
+        account.user_id,
+        account.service_id,
+        key,
+    )
+    .await?;
     let redirect = redirect_uri(
         body.as_ref()
             .and_then(|body| body.browser_origin.as_deref()),
@@ -625,7 +707,7 @@ async fn complete(
         return Err(invalid_state());
     }
     let (mut tx, global) = browser_write(&state, &actor, &headers).await?;
-    let account = administration::lock_account(&mut tx, id, None, &actor, global, &headers).await?;
+    let account = selected_account(&mut tx, id, &actor, global, &headers, true).await?;
     let saved = row(&mut tx, id, true).await?.ok_or_else(invalid_state)?;
     let hash = hash(&data.state);
     if !saved.expires_at.is_some_and(|expires| expires > Utc::now())
@@ -643,13 +725,31 @@ async fn complete(
         .ok_or_else(|| administration::missing(&headers))?;
     administration::editable(&config, None, &headers)?;
     if raw["grant"]["purpose"] != "calendar" {
-        return oauth::complete(&state, &actor, &headers, tx, account, raw, &hash, data).await;
+        return oauth::complete(
+            &state,
+            &actor,
+            &headers,
+            tx,
+            account.managed.ok_or_else(oauth::invalid)?,
+            raw,
+            &hash,
+            data,
+        )
+        .await;
     }
     let mut pending = read::<Pending>(&stored, key)?;
     if pending.user_id != actor.user.id || pending.grant.purpose != "calendar" {
         return Err(invalid_state());
     }
-    let config = registration(&mut tx, id, account.agent_id, account.service_id, key).await?;
+    let config = registration(
+        &mut tx,
+        id,
+        account.agent_id,
+        account.user_id,
+        account.service_id,
+        key,
+    )
+    .await?;
     let generation: String = format!("calendar:{hash}").chars().take(64).collect();
     sqlx::query("UPDATE public.connection_oauth SET pending=NULL,expires_at=NULL,state_hash=$2 WHERE connection_id=$1")
         .bind(id).bind(&generation).execute(&mut *tx).await?;
@@ -677,7 +777,7 @@ async fn complete(
     )
     .await?;
     let (mut tx, global) = browser_write(&state, &actor, &headers).await?;
-    let account = administration::lock_account(&mut tx, id, None, &actor, global, &headers).await?;
+    let account = selected_account(&mut tx, id, &actor, global, &headers, true).await?;
     let saved = row(&mut tx, id, true).await?.ok_or_else(invalid_state)?;
     if saved.pending.is_some()
         || !saved
@@ -687,7 +787,15 @@ async fn complete(
     {
         return Err(invalid_state());
     }
-    let config = registration(&mut tx, id, account.agent_id, account.service_id, key).await?;
+    let config = registration(
+        &mut tx,
+        id,
+        account.agent_id,
+        account.user_id,
+        account.service_id,
+        key,
+    )
+    .await?;
     if !same_value(&config.grant.binding, &pending.grant.binding) {
         return Err(invalid_state());
     }
@@ -696,7 +804,9 @@ async fn complete(
         .bind(id).bind(write(&pending.grant,key)?).execute(&mut *tx).await?;
     authorization_changed(&mut tx, id).await?;
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(&state, &[account.agent_id])).await;
+    if let Some(agent) = account.agent_id {
+        Box::pin(super::refresh::after_change(&state, &[agent])).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -718,17 +828,22 @@ async fn disconnect(
     actor.require_web_session(&headers)?;
     let key = secret(&state)?;
     let (mut tx, global) = browser_write(&state, &actor, &headers).await?;
-    let account = administration::lock_account(&mut tx, id, None, &actor, global, &headers).await?;
+    let account = selected_account(&mut tx, id, &actor, global, &headers, true).await?;
     let config = services::connection_configuration(&mut tx, account.service_id)
         .await?
         .ok_or_else(|| administration::missing(&headers))?;
     administration::editable(&config, None, &headers)?;
+    if !calendar && account.managed.is_none() {
+        return Err(administration::missing(&headers));
+    }
     clear_authorization(&mut tx, id, calendar, Some(key)).await?;
     if calendar {
         authorization_changed(&mut tx, id).await?;
     }
     tx.commit().await?;
-    Box::pin(super::refresh::after_change(&state, &[account.agent_id])).await;
+    if let Some(agent) = account.agent_id {
+        Box::pin(super::refresh::after_change(&state, &[agent])).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -766,22 +881,26 @@ pub(super) async fn clear_authorization(
 
 /// Resolve one active Calendar grant by an exact account binding. A refresh
 /// cannot overwrite a disconnect, primary grant replacement or moved account.
-pub(crate) async fn access_token(
+pub(crate) async fn access_token_for(
     pool: &PgPool,
     id: i32,
-    agent: i32,
+    agent: Option<i32>,
+    user: Option<i32>,
     key: &Encryption,
 ) -> Result<String, ApiError> {
+    if agent.is_some() == user.is_some() {
+        return Err(oauth::invalid());
+    }
     let mut tx = pool.begin().await?;
     let service: i32 = sqlx::query_scalar(
-        "SELECT service_id FROM public.connections WHERE id=$1 AND agent_id=$2 AND active",
+        "SELECT service_id FROM public.connections WHERE id=$1 AND (agent_id=$2 OR user_id=$3) AND active",
     )
     .bind(id)
-    .bind(agent)
+    .bind(agent).bind(user)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| incorrect("Calendar authorization required"))?;
-    let config = registration(&mut tx, id, agent, service, key).await?;
+    let config = registration(&mut tx, id, agent, user, service, key).await?;
     let saved = row(&mut tx, id, false)
         .await?
         .and_then(|row| row.calendar_grant)
@@ -829,7 +948,7 @@ pub(crate) async fn access_token(
         &[("grant_type", "refresh_token"), ("refresh_token", &refresh)],
     )
     .await?;
-    let config = registration(&mut tx, id, agent, service, key).await?;
+    let config = registration(&mut tx, id, agent, user, service, key).await?;
     if !same_value(&config.grant.binding, &grant.binding) {
         return Err(incorrect("Calendar authorization changed"));
     }

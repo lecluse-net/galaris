@@ -92,6 +92,7 @@ pub(crate) fn catalogue_preset(raw: Value, extra_protocols: &[String]) -> Result
         "file_share_config",
         "listener_config",
         "calendar_config",
+        "carddav_config",
         "mail_config",
     ] {
         fields.entry(field).or_insert(Value::Null);

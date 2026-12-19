@@ -16,7 +16,7 @@ use crate::{
 pub(super) struct Feed {
     id: i32,
     connection_id: i32,
-    agent_id: i32,
+    agent_id: Option<i32>,
     label: String,
     service_code: String,
     service_label: String,
@@ -45,7 +45,7 @@ pub(super) struct View {
     id: i32,
     resource_uri: String,
     connection_id: i32,
-    agent_id: i32,
+    agent_id: Option<i32>,
     label: String,
     service_code: String,
     service_label: String,
@@ -165,9 +165,9 @@ pub(super) async fn scoped(
                 f.last_synced_at, f.last_checked_at, f.last_error, f.sync_interval_hours, f.next_sync_at,
                 f.created_at, f.updated_at
          FROM public.calendar_feeds f JOIN public.connections c ON c.id=f.connection_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          JOIN public.services s ON s.id=c.service_id
-         WHERE f.deleted_at IS NULL AND (a.user_id=$1 OR $2)
+         WHERE f.deleted_at IS NULL AND ((a.id IS NOT NULL AND (a.user_id=$1 OR $2)) OR c.user_id=$1)
            AND ($3::integer IS NULL OR c.id=$3)
            AND ($4::integer IS NULL OR a.id=$4)
            AND ($5::integer IS NULL OR f.id=$5)
@@ -180,7 +180,8 @@ pub(super) async fn scoped(
 
 #[derive(FromRow)]
 pub(super) struct Account {
-    pub(super) agent_id: i32,
+    pub(super) agent_id: Option<i32>,
+    user_id: Option<i32>,
     pub(super) service_label: String,
     pub(super) native: bool,
     pub(super) external: bool,
@@ -194,11 +195,12 @@ pub(super) async fn lock_account(
     global: bool,
 ) -> Result<Option<Account>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT c.agent_id, c.active, s.label AS service_label, (s.code='calendar') AS native,
+        "SELECT c.user_id, c.agent_id, c.active, s.label AS service_label, (s.code='calendar') AS native,
                 (s.calendar_config IS NOT NULL AND s.calendar_config <> 'null'::jsonb) AS external
-         FROM public.connections c JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         JOIN public.services s ON s.id=c.service_id WHERE c.id=$1 AND (a.user_id=$2 OR $3)
-         FOR UPDATE OF c FOR SHARE OF a",
+         FROM public.connections c LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         JOIN public.services s ON s.id=c.service_id WHERE c.id=$1 AND (c.user_id=$2 OR EXISTS (
+             SELECT 1 FROM agents owner WHERE owner.id=a.id AND (owner.user_id=$2 OR $3) AND owner.deleted_at IS NULL FOR SHARE))
+         FOR UPDATE OF c",
     )
     .bind(id)
     .bind(user)
@@ -240,10 +242,10 @@ pub(super) async fn ensure(
     if account.native {
         sqlx::query(
             "INSERT INTO public.calendar_feeds
-                (connection_id,label,source_kind,is_default,writable,initialized,sync_requested)
-             VALUES ($1,'Personal agenda','internal',true,true,true,false)",
+                (connection_id,label,source_kind,is_default,writable,initialized,sync_requested,actions_enabled)
+             VALUES ($1,'Personal agenda','internal',true,true,true,false,$2)",
         )
-        .bind(connection)
+        .bind(connection).bind(account.agent_id.is_some())
         .execute(db)
         .await?;
         return Ok(());
@@ -256,9 +258,16 @@ pub(super) async fn ensure(
     if !account.active {
         return Ok(());
     }
-    let binding = calendar::resolve(db, account.agent_id, Some(connection), None, false)
-        .await
-        .map_err(provider_error)?;
+    let binding = calendar::resolve_owner(
+        db,
+        account.agent_id,
+        account.user_id,
+        Some(connection),
+        None,
+        false,
+    )
+    .await
+    .map_err(provider_error)?;
     let kind = binding.setting("source_kind").unwrap_or("caldav");
     let credentials = binding
         .parameters(

@@ -24,7 +24,7 @@ struct Input {
     attachment_uris: Option<Vec<String>>,
     idempotency_key: String,
 }
-pub(super) struct Message {
+pub(in crate::bridge::mail) struct Message {
     in_reply_to: Option<String>,
     references: Vec<String>,
     pub attachment_uris: Vec<String>,
@@ -173,7 +173,15 @@ impl Message {
         Some(hex::encode(Sha256::digest(bytes)))
     }
 
-    pub fn build(&self, id: &str) -> Vec<u8> {
+    pub(super) fn build(&self, id: &str) -> Vec<u8> {
+        self.render(id, true)
+    }
+
+    pub(in crate::bridge::mail) fn human_copy(&self, id: &str) -> Vec<u8> {
+        self.render(id, false)
+    }
+
+    fn render(&self, id: &str, agent: bool) -> Vec<u8> {
         let mut raw = format!(
             "From: {}\r\nTo: {}\r\n",
             self.sender,
@@ -218,22 +226,30 @@ impl Message {
                 "Content-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n"
             ));
         }
-        let plain = format!("{}\n\n{PLAIN}\n", self.body.trim_end());
+        let plain = if agent {
+            format!("{}\n\n{PLAIN}\n", self.body.trim_end())
+        } else {
+            self.body.clone()
+        };
         if let Some(html) = &self.html {
             let boundary = format!("=_galaris_{}", uuid::Uuid::new_v4().simple());
             raw.push_str(&format!("Content-Type: multipart/alternative; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\n"));
             part(&mut raw, "plain", &plain);
             raw.push_str(&format!("--{boundary}\r\n"));
             let html = html.trim_end();
-            let index = html
-                .to_ascii_lowercase()
-                .find("</body>")
-                .unwrap_or(html.len());
-            part(
-                &mut raw,
-                "html",
-                &format!("{}\n{HTML}\n{}", &html[..index], &html[index..]),
-            );
+            if agent {
+                let index = html
+                    .to_ascii_lowercase()
+                    .find("</body>")
+                    .unwrap_or(html.len());
+                part(
+                    &mut raw,
+                    "html",
+                    &format!("{}\n{HTML}\n{}", &html[..index], &html[index..]),
+                );
+            } else {
+                part(&mut raw, "html", html);
+            }
             raw.push_str(&format!("--{boundary}--\r\n"));
         } else {
             part(&mut raw, "plain", &plain)
@@ -251,7 +267,12 @@ impl Message {
                         }
                     })
                     .collect();
-                raw.push_str(&format!("--{boundary}\r\nContent-Type: application/json\r\nContent-Disposition: attachment;\r\n filename*=utf-8''{name}\r\nContent-Transfer-Encoding: base64\r\n\r\n"));
+                let mime = if agent {
+                    "application/json"
+                } else {
+                    "application/octet-stream"
+                };
+                raw.push_str(&format!("--{boundary}\r\nContent-Type: {mime}\r\nContent-Disposition: attachment;\r\n filename*=utf-8''{name}\r\nContent-Transfer-Encoding: base64\r\n\r\n"));
                 for chunk in file.content.chunks(57) {
                     raw.push_str(&STANDARD.encode(chunk));
                     raw.push_str("\r\n");

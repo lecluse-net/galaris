@@ -545,7 +545,15 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
     JOIN public.users approver ON approver.id=request.approver_user_id AND approver.is_active
     LEFT JOIN public.services service ON service.id=request.service_id
     LEFT JOIN public.connections connection ON connection.id=request.connection_id AND connection.service_id=service.id
-         AND connection.agent_id=agent.id AND connection.active
+         AND connection.active AND (connection.agent_id=agent.id OR (
+             request.source='mcp' AND request.runtime='internal' AND NOT request.dispatch_expected
+             AND request.capability_name='mail_set_flags' AND jsonb_typeof(service.mail_config)='object'
+             AND request.context_key LIKE ANY(ARRAY['work:%','principal:%'])
+             AND EXISTS (SELECT FROM connection_resource_shares r
+                 JOIN share_effective_access e USING(share_id)
+                 JOIN users u ON u.id=connection.user_id AND u.is_active
+                 WHERE r.connection_id=connection.id AND e.agent_id=agent.id AND e.can_write
+                 AND r.resource_kind IN ('mail_message','mail_folder'))))
     WHERE ((request.source='runtime' AND request.capability_kind='tool' AND request.runtime='openai_messages' AND request.runtime_grant_id IS NOT NULL AND request.status IN ('pending','approved') AND request.mode='ask' AND request.service_id IS NULL AND request.connection_id IS NULL)
     OR (connection.id IS NOT NULL AND request.source='mcp' AND (request.capability_kind='tool' OR (request.dispatch_expected AND request.capability_kind IN ('resource','prompt'))) AND
          ((NOT request.dispatch_expected AND request.context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%']) AND request.capability_kind='tool')

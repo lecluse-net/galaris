@@ -83,7 +83,7 @@ Le [guide de navigation](../../user/navigation.md) détaille les onglets, le men
 ## Connaissances → Fichiers
 
 - Route : `/files`
-- Usage : Explorer les fichiers et ressources accessibles à chaque agent
+- Usage : Explorer vos fichiers, les éléments partagés et les ressources des agents
 - Visibilité du menu (privilèges) : (FILE_ACCESS OR FILE_EDIT)
 - Conditions supplémentaires : —
 - Sources : `front/app/file_share/navigation.ts`

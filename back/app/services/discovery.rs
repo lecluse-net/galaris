@@ -92,6 +92,73 @@ pub(crate) async fn render(
         }
         output.push('\n');
     }
+    // Resource locators identify the grant. Credentials and unrelated account
+    // parameters never enter the tool catalogue.
+    let grants = sqlx::query_as::<_, (i32,String,String,String,bool,Option<i32>,Option<String>)>(
+        "SELECT c.id,s.code,r.resource_kind,r.locator,e.can_write,ev.calendar_id,ev.uid
+         FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
+         JOIN connections c ON c.id=r.connection_id AND c.active
+         JOIN users u ON u.id=c.user_id AND u.is_active JOIN services s ON s.id=c.service_id
+         LEFT JOIN calendar_events ev ON r.resource_kind='calendar_event' AND ev.id::text=r.locator
+           AND ev.deleted_at IS NULL AND EXISTS (SELECT FROM calendar_feeds f WHERE f.id=ev.calendar_id
+             AND f.connection_id=c.id AND f.active AND f.deleted_at IS NULL)
+         WHERE e.agent_id=$1 AND (r.resource_kind<>'calendar_event' OR ev.id IS NOT NULL)
+         ORDER BY c.id,r.resource_kind,r.locator LIMIT 500")
+        .bind(agent).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+    let ids = grants
+        .iter()
+        .filter(|r| r.2.starts_with("mail_"))
+        .map(|r| r.0)
+        .collect::<Vec<_>>();
+    let aliases = mail_addresses(tx, &ids)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    for (id, code, kind, key, write, feed, uid) in grants {
+        let prefix = match kind.as_str() {
+            "contact" | "address_book" => "contact_",
+            "calendar" | "calendar_event" => "calendar_",
+            "mail_folder" | "mail_message" => "mail_",
+            _ => "file_",
+        };
+        if !entries.iter().any(|e| e.name.starts_with(prefix)) {
+            continue;
+        }
+        let mut item =
+            serde_json::json!({"service_code":code,"resource_kind":kind,"can_write":write});
+        match prefix {
+            "contact_" => {
+                item["address_book_connection_id"] = id.into();
+                if kind == "contact" {
+                    item["contact_id"] = key.into();
+                }
+            }
+            "calendar_" => {
+                item["calendar_id"] = serde_json::json!(feed.or_else(|| key.parse().ok()));
+                item["uid"] = serde_json::json!(uid);
+            }
+            "mail_" => {
+                let Some(email) = aliases.get(&id) else {
+                    continue;
+                };
+                item["account_email"] = serde_json::json!(email);
+                item[if kind == "mail_folder" {
+                    "mailbox"
+                } else {
+                    "message_ref"
+                }] = key.into();
+            }
+            _ => {
+                let path = if key == "/" { "" } else { &key };
+                item["uri"] =
+                    crate::app::file_share::personal_uri(&code, id, path, kind == "file_folder")
+                        .into();
+            }
+        }
+        output.push_str(&format!("{item}\n"));
+        if output.len() > 512 * 1024 {
+            return Err(InferenceError::Unavailable("Service catalogue too large."));
+        }
+    }
     output.push_str(hint);
     Ok(output)
 }

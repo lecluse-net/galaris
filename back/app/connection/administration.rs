@@ -38,11 +38,18 @@ const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 const CHAT_CHANNEL: &str = "chat.channel_enabled";
 const VOICE_AUTO_ANSWER: &str = "voice.auto_answer";
 
+mod personal;
 #[cfg(test)]
 mod tests;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/connections/personal", get(personal::list))
+        .route("/api/connections/user-options", get(personal::users))
+        .route(
+            "/api/connections/personal/{id}",
+            patch(personal::update).delete(personal::remove),
+        )
         .route("/api/connections", get(list))
         .route("/api/connections/overview", get(overview))
         .route("/api/connections/find-by-param", get(find_by_parameter))
@@ -110,6 +117,7 @@ fn conflict(message: impl Into<String>) -> ApiError {
 struct Page {
     service_id: Option<i64>,
     agent_id: Option<i64>,
+    managed: Option<String>,
     active_only: Option<String>,
     #[serde(default)]
     skip: i64,
@@ -297,7 +305,7 @@ async fn detail(
         account
     } else {
         let row = sqlx::query_as::<_, (i32, i32, bool)>(
-            "SELECT service_id,agent_id,active FROM public.connections WHERE id=$1",
+            "SELECT service_id,agent_id,active FROM public.connections WHERE id=$1 AND agent_id IS NOT NULL",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -508,8 +516,14 @@ async fn prepare_console(
 ) -> Result<ConsoleProvision<'_>, ApiError> {
     use sqlx::Row as _;
     let service: i32 = sqlx::query_scalar("SELECT id FROM public.services WHERE code='console'")
-        .fetch_optional(&mut *tx).await?
-        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "The built-in Console is not synchronized"))?;
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The built-in Console is not synchronized",
+            )
+        })?;
     let configuration = services::connection_configuration(&mut tx, service)
         .await?.ok_or_else(ApiError::internal)?;
     if !parameters::definition(&configuration.schema, "private_key").is_some_and(parameters::is_password) {
@@ -528,7 +542,11 @@ async fn prepare_console(
             (connection, false)
         }
         [row] => (row.try_get("id")?, row.try_get("active")?),
-        _ => return Err(conflict("Multiple Console accounts are configured for this agent")),
+        _ => {
+            return Err(conflict(
+                "Multiple Console accounts are configured for this agent",
+            ));
+        }
     };
     let before = super::runtime::console_values(&mut tx, connection, agent, false)
         .await?.ok_or_else(ApiError::internal)?;
@@ -579,7 +597,8 @@ async fn read_param(
 #[derive(Deserialize)]
 struct Create {
     service_id: i32,
-    agent_id: i32,
+    agent_id: Option<i32>,
+    user_id: Option<i32>,
     #[serde(default = "active_default")]
     active: bool,
     params: Option<LocalParams>,
@@ -589,6 +608,7 @@ fn active_default() -> bool {
 }
 #[derive(Deserialize)]
 struct Update {
+    user_id: Option<i32>,
     service_id: Option<i32>,
     agent_id: Option<i32>,
     active: Option<bool>,
@@ -806,33 +826,42 @@ async fn create(
     actor: Actor,
     headers: HeaderMap,
     Json(body): Json<Create>,
-) -> Result<(StatusCode, Json<Identity>), ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (mut tx, global) = begin_write(&state, &actor, &headers).await?;
     if !lock_service(&mut tx, body.service_id).await? {
         return Err(missing(&headers));
     }
-    lock_agent(&mut tx, body.agent_id, &actor, global, &headers).await?;
+    let agent_id = match (body.agent_id, body.user_id) {
+        (Some(agent), None) => agent,
+        (None, Some(user)) => {
+            if !personal::lock_owner(&mut tx, &actor, user).await? {
+                return Err(denied(&headers));
+            }
+            return personal::create(tx, &state, body, user, &headers).await;
+        }
+        _ => return Err(invalid("Exactly one connection owner is required")),
+    };
+    lock_agent(&mut tx, agent_id, &actor, global, &headers).await?;
     let cfg = services::connection_configuration(&mut tx, body.service_id)
         .await?
         .ok_or_else(|| missing(&headers))?;
     editable(&cfg, None, &headers)?;
-    no_duplicate(&mut tx, &cfg, body.service_id, body.agent_id, None).await?;
+    no_duplicate(&mut tx, &cfg, body.service_id, agent_id, None).await?;
     let id=sqlx::query_scalar("INSERT INTO public.connections(service_id,agent_id,active,singleton_key) VALUES($1,$2,$3,$4) RETURNING id")
-        .bind(body.service_id).bind(body.agent_id).bind(body.active).bind(cfg.mail.is_null().then_some(0i32)).fetch_one(&mut *tx).await?;
+        .bind(body.service_id).bind(agent_id).bind(body.active).bind(cfg.mail.is_null().then_some(0i32)).fetch_one(&mut *tx).await?;
     if let Some(params) = body.params {
         let delegated = delegation_authorized(&params, &actor, global, &headers)?;
         store_params(&mut tx, &state, id, &cfg, params, delegated).await?;
     }
-    crate::core::events::Fact::ConnectionCreated.commit(tx).await?;
-    Box::pin(super::refresh::after_change(&state, &[body.agent_id])).await;
+    crate::core::events::Fact::ConnectionCreated
+        .commit(tx)
+        .await?;
+    Box::pin(super::refresh::after_change(&state, &[agent_id])).await;
     Ok((
         StatusCode::CREATED,
-        Json(Identity {
-            id,
-            service_id: body.service_id,
-            agent_id: body.agent_id,
-            active: body.active,
-        }),
+        Json(
+            json!({"id":id,"service_id":body.service_id,"agent_id":agent_id,"active":body.active}),
+        ),
     ))
 }
 
@@ -844,6 +873,9 @@ async fn update(
     Json(body): Json<Update>,
 ) -> Result<Json<Identity>, ApiError> {
     let (mut tx, global) = begin_write(&state, &actor, &headers).await?;
+    if body.user_id.is_some() {
+        return Err(invalid("Cannot change connection owner type"));
+    }
     let existing = lock_account(&mut tx, id, body.service_id, &actor, global, &headers).await?;
     let old_cfg = services::connection_configuration(&mut tx, existing.service_id)
         .await?

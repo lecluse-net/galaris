@@ -83,7 +83,7 @@ The [navigation guide](../../user/navigation.md) explains tabs, the account menu
 ## Knowledge → Files
 
 - Route : `/files`
-- Purpose : Browse files and resources available to each agent
+- Purpose : Browse your files, shared items and agent resources
 - Menu visibility (privileges) : (FILE_ACCESS OR FILE_EDIT)
 - Additional conditions : —
 - Sources : `front/app/file_share/navigation.ts`

@@ -76,6 +76,7 @@ pub(super) fn replace(
         "listener_config",
         "messenger_config",
         "calendar_config",
+        "carddav_config",
         "mail_config",
     ] {
         references(&target[name], true, &mut used);

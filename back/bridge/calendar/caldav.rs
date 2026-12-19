@@ -1,5 +1,8 @@
 //! CalDAV and iCloud collection discovery, synchronization and conditional writes.
 
+#[path = "carddav.rs"]
+pub(crate) mod carddav;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use reqwest::{

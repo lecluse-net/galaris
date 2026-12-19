@@ -25,6 +25,7 @@ const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/calendars/personal", get(personal))
         .route("/api/calendars", get(list).post(feed_commands::create))
         .route(
             "/api/calendars/{id}",
@@ -287,4 +288,31 @@ async fn resources(
     .bind(search.skip).bind(search.limit).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(result))
+}
+
+async fn personal(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+) -> Result<Json<Vec<feeds::View>>, ApiError> {
+    let (mut tx, _) = begin(&state, &actor, &headers, true).await?;
+    let connection: i32 = sqlx::query_scalar(
+        "INSERT INTO connections(service_id,user_id,active,singleton_key)
+         SELECT id,$1,true,0 FROM services WHERE code='calendar' AND NOT can_disable
+         ON CONFLICT(service_id,user_id,singleton_key) DO UPDATE SET active=true RETURNING id",
+    )
+    .bind(actor.user.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let account = feeds::lock_account(&mut tx, connection, actor.user.id, false)
+        .await?
+        .ok_or_else(|| missing("Calendar connection not found"))?;
+    feeds::ensure(&mut tx, connection, &account, state.encryption.as_deref()).await?;
+    let views = feeds::list(&mut tx, actor.user.id, false, Some(connection), None, None)
+        .await?
+        .into_iter()
+        .map(|feed| feed.project(state.encryption.as_deref(), true))
+        .collect::<Result<Vec<_>, _>>()?;
+    tx.commit().await?;
+    Ok(Json(views))
 }

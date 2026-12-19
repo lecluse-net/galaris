@@ -3,6 +3,7 @@ use crate::{core::dbadmin::schema_projection::SchemaProjection, modules::Module}
 mod administration;
 pub(crate) mod diagnostics;
 mod refresh;
+pub(crate) mod resources;
 pub(crate) use refresh::CatalogueRefresh;
 pub(crate) mod agent_change;
 pub(crate) mod calendar_oauth;
@@ -13,13 +14,13 @@ pub(crate) mod delegated_catalogue;
 pub(crate) mod management_read;
 mod metadata;
 pub(crate) use metadata::metadata_routes;
+pub(crate) mod mcp_oauth;
 pub(crate) mod messenger_account;
 mod models;
 mod oauth;
 pub(crate) mod parameters;
 mod policy_router;
 mod privileges;
-pub(crate) mod mcp_oauth;
 pub(crate) mod runtime;
 mod singleton_migration;
 
@@ -87,14 +88,15 @@ pub(crate) fn test_routes(app_host: String) -> axum::Router<crate::core::http::A
 
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     administration::routes()
+        .merge(resources::routes())
         .merge(diagnostics::routes())
         .merge(refresh::routes())
         .merge(oauth::routes())
         .merge(policy_router::routes())
 }
 pub(crate) use administration::{
-    clear_legacy_console_editor, edit_console, managed_console, provision_console,
-    store_console_private_key, reserve_initial_console, InitialConsole, ConsoleProvision,
+    ConsoleProvision, InitialConsole, clear_legacy_console_editor, edit_console, managed_console,
+    provision_console, reserve_initial_console, store_console_private_key,
 };
 
 pub(crate) const MODULE: Module = Module {

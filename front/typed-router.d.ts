@@ -150,6 +150,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '//connection/legacy-personal': RouteRecordInfo<
+      '//connection/legacy-personal',
+      '/connection/personal',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '//connection/permissions': RouteRecordInfo<
       '//connection/permissions',
       '/permissions',
@@ -623,6 +630,14 @@ declare module 'vue-router/auto-routes' {
     'app/connection/pages/legacy-permissions.vue': {
       routes:
         | '//connection/legacy-permissions'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'app/connection/pages/legacy-personal.vue': {
+      routes:
+        | '//connection/legacy-personal'
       views:
         | never
       pathParamNames:

@@ -1,6 +1,10 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(super) const MODELS: &[&Model] = &[&MAIL_INBOUND_RECEIPTS, &MAIL_OUTBOUND_DELIVERIES];
+pub(super) const MODELS: &[&Model] = &[
+    &MAIL_INBOUND_RECEIPTS,
+    &MAIL_OUTBOUND_DELIVERIES,
+    &MAIL_PERSONAL_SUBMISSIONS,
+];
 
 const MAIL_INBOUND_RECEIPTS: Model = Model {
     table: "mail_inbound_receipts",
@@ -132,4 +136,24 @@ const MAIL_OUTBOUND_DELIVERIES: Model = Model {
             &["reviewed_by_user_id"],
         ),
     ],
+};
+
+// Keep human receipts separate from the agent administration journal.
+// Deleting the connection also removes its receipts. No MIME or recipient is stored.
+const MAIL_PERSONAL_SUBMISSIONS: Model = Model {
+    table: "mail_personal_submissions",
+    columns: &[
+        C::required("id", "uuid"),
+        C::required("connection_id", "integer"),
+        C::required("idempotency_key", "varchar(128)"),
+        C::required("fingerprint", "varchar(64)"),
+        C::required("result", "jsonb"),
+        C::required("created_at", "timestamptz").default("now()"),
+    ],
+    constraints: &[
+        "PRIMARY KEY (id)",
+        "UNIQUE (connection_id, idempotency_key)",
+    ],
+    foreign_keys: &["FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE CASCADE"],
+    indexes: &[],
 };

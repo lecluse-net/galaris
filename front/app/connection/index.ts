@@ -12,6 +12,7 @@ export {
   type MailSendReceipt,
   type MailStatus,
 } from './services/mailService'
+export { personalConnections, type PersonalConnection, type FileGrant } from './services/connectionService'
 export { CONNECTIONS_CHANGED_EVENT } from './contracts'
 export { useConnectionStore } from './stores/connectionStore'
 export { ManagedAgentSelect as McpCandidateAgent } from '@/app/agent'

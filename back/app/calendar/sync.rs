@@ -37,7 +37,8 @@ use crate::{
 struct Source {
     id: i32,
     connection_id: i32,
-    agent_id: i32,
+    agent_id: Option<i32>,
+    user_id: Option<i32>,
     source_kind: String,
     source_revision: i32,
     is_default: bool,
@@ -123,14 +124,14 @@ async fn claim(pool: &PgPool, id: i32) -> Result<Option<Job>, SyncError> {
     let source=sqlx::query_as::<_,Source>(
         "UPDATE public.calendar_feeds f SET lease_token=$2,lease_expires_at=clock_timestamp()+interval '5 minutes',
             last_checked_at=clock_timestamp(),next_sync_at=clock_timestamp()+make_interval(hours=>f.sync_interval_hours)
-         FROM public.connections c JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         FROM public.connections c LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          JOIN public.services s ON s.id=c.service_id
-         WHERE f.id=$1 AND f.connection_id=c.id AND c.active AND f.deleted_at IS NULL AND f.active
+         WHERE (a.id IS NOT NULL OR EXISTS (SELECT FROM users WHERE id=c.user_id AND is_active)) AND f.id=$1 AND f.connection_id=c.id AND c.active AND f.deleted_at IS NULL AND f.active
            AND f.source_kind<>'internal'
            AND (f.lease_expires_at IS NULL OR f.lease_expires_at<=clock_timestamp())
            AND (f.next_sync_at IS NULL OR (f.next_sync_at<=clock_timestamp() AND
                 COALESCE(f.last_checked_at,f.last_synced_at,'-infinity')+make_interval(hours=>f.sync_interval_hours)<=clock_timestamp()))
-         RETURNING f.id,f.connection_id,c.agent_id,f.source_kind,f.source_revision,f.is_default,f.initialized,
+         RETURNING f.id,f.connection_id,c.agent_id,c.user_id,f.source_kind,f.source_revision,f.is_default,f.initialized,
                    f.timezone,f.sync_interval_hours,f.url_encrypted,f.source_root_encrypted,f.username_encrypted,
                    f.password_encrypted,f.sync_token_encrypted,f.remote_etag,
                    s.calendar_config#>>'{settings,auth_type}' AS credential_mode",
@@ -159,17 +160,18 @@ async fn claim(pool: &PgPool, id: i32) -> Result<Option<Job>, SyncError> {
 
 async fn fence(db: &mut PgConnection, job: &Job) -> Result<Feed, SyncError> {
     let owner: Option<i32> = sqlx::query_scalar(
-        "SELECT a.user_id FROM public.calendar_feeds f
+        "SELECT coalesce(a.user_id,c.user_id) FROM public.calendar_feeds f
        JOIN public.connections c ON c.id=f.connection_id AND c.active
-       JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+       LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
        WHERE f.id=$1 AND f.active AND f.deleted_at IS NULL AND f.lease_token=$2
-         AND f.source_revision=$3 AND c.agent_id=$4 AND f.lease_expires_at>clock_timestamp()
-       FOR SHARE OF c,a",
+         AND f.source_revision=$3 AND c.agent_id IS NOT DISTINCT FROM $4 AND c.user_id IS NOT DISTINCT FROM $5 AND f.lease_expires_at>clock_timestamp()
+       AND (EXISTS (SELECT FROM users WHERE id=c.user_id AND is_active FOR SHARE)
+         OR EXISTS (SELECT FROM agents WHERE id=a.id AND deleted_at IS NULL FOR SHARE)) FOR SHARE OF c",
     )
     .bind(job.source.id)
     .bind(job.lease)
     .bind(job.source.source_revision)
-    .bind(job.source.agent_id)
+    .bind(job.source.agent_id).bind(job.source.user_id)
     .fetch_optional(&mut *db)
     .await?;
     let Some(owner) = owner else {
@@ -714,9 +716,10 @@ async fn synchronize(
     // do not have a parameter mapping in the Service.
     let (username, password) = {
         let mut connection = pool.acquire().await?;
-        let binding = calendar_service::resolve(
+        let binding = calendar_service::resolve_owner(
             &mut connection,
             source.agent_id,
+            source.user_id,
             Some(source.connection_id),
             None,
             false,
@@ -759,9 +762,15 @@ async fn synchronize(
         || matches!(source.source_kind.as_str(), "google" | "microsoft")
     {
         Some(
-            calendar_oauth::access_token(pool, source.connection_id, source.agent_id, key)
-                .await
-                .map_err(|_| SyncError::Credential)?,
+            calendar_oauth::access_token_for(
+                pool,
+                source.connection_id,
+                source.agent_id,
+                source.user_id,
+                key,
+            )
+            .await
+            .map_err(|_| SyncError::Credential)?,
         )
     } else {
         None
@@ -948,11 +957,11 @@ async fn run_job(
                     SELECT f.id FROM public.calendar_feeds f JOIN public.connections c ON c.id=f.connection_id
                     WHERE f.id=$1 AND f.lease_token=$2 AND f.source_revision=$3
                      AND f.lease_expires_at>clock_timestamp() AND f.active AND f.deleted_at IS NULL
-                     AND c.active AND c.agent_id=$4 FOR UPDATE OF f SKIP LOCKED
+                     AND c.active AND c.agent_id IS NOT DISTINCT FROM $4 AND c.user_id IS NOT DISTINCT FROM $5 FOR UPDATE OF f SKIP LOCKED
                     )
                     UPDATE public.calendar_feeds f SET lease_expires_at=clock_timestamp()+interval '5 minutes'
                     FROM candidate WHERE f.id=candidate.id")
-                    .bind(job.source.id).bind(job.lease).bind(job.source.source_revision).bind(job.source.agent_id)
+                    .bind(job.source.id).bind(job.lease).bind(job.source.source_revision).bind(job.source.agent_id).bind(job.source.user_id)
                     .execute(pool).await?;
                 if renewed.rows_affected()!=1 {
                     // The running future itself may be applying a transaction
@@ -961,8 +970,8 @@ async fn run_job(
                       JOIN public.connections c ON c.id=f.connection_id
                       WHERE f.id=$1 AND f.lease_token=$2 AND f.source_revision=$3
                         AND f.lease_expires_at>clock_timestamp() AND f.active AND f.deleted_at IS NULL
-                        AND c.active AND c.agent_id=$4)")
-                       .bind(job.source.id).bind(job.lease).bind(job.source.source_revision).bind(job.source.agent_id)
+                        AND c.active AND c.agent_id IS NOT DISTINCT FROM $4 AND c.user_id IS NOT DISTINCT FROM $5)")
+                       .bind(job.source.id).bind(job.lease).bind(job.source.source_revision).bind(job.source.agent_id).bind(job.source.user_id)
                        .fetch_one(pool).await?;
                     if !still_owned { return Err(SyncError::Stale); }
                 }
@@ -976,12 +985,14 @@ pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: Cancella
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! { _=shutdown.cancelled()=>break, _=tick.tick()=>() }
-        let Some(_permit) = crate::core::health::rollout::enter() else { continue };
+        let Some(_permit) = crate::core::health::rollout::enter() else {
+            continue;
+        };
         let due = sqlx::query_scalar::<_, i32>(
             "SELECT f.id FROM public.calendar_feeds f
            JOIN public.connections c ON c.id=f.connection_id AND c.active
-           JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-           WHERE f.active AND f.deleted_at IS NULL AND f.source_kind<>'internal'
+           LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+           WHERE (a.id IS NOT NULL OR EXISTS (SELECT FROM users WHERE id=c.user_id AND is_active)) AND f.active AND f.deleted_at IS NULL AND f.source_kind<>'internal'
              AND (f.lease_expires_at IS NULL OR f.lease_expires_at<=now())
              AND (f.next_sync_at IS NULL OR f.next_sync_at<=now())
            ORDER BY f.next_sync_at NULLS FIRST,f.id LIMIT 20",

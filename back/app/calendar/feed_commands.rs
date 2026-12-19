@@ -206,6 +206,7 @@ pub(super) async fn delete(
     .bind(actor.user.id)
     .execute(&mut *tx)
     .await?;
+    crate::app::connection::resources::forget_calendar(&mut tx, id, None).await?;
     crate::core::events::Fact::CalendarDeleted.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

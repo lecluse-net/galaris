@@ -113,6 +113,10 @@ struct Identity {
     uid: u32,
 }
 
+pub(in crate::bridge::mail) fn mailbox(reference: &str) -> Result<String, Failure> {
+    Ok(identity(reference)?.mailbox)
+}
+
 fn identity(reference: &str) -> Result<Identity, Failure> {
     let encoded = reference
         .strip_prefix("m1_")

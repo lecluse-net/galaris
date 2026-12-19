@@ -488,7 +488,7 @@ pub(crate) fn validate(value: &Value) -> Result<()> {
     if let Some(value) = service.optional("listener_config") {
         Fields::new(value)?.strings(&["connection_key"], &[], &["url", "token"])?;
     }
-    for name in ["mail_config", "calendar_config"] {
+    for name in ["mail_config", "calendar_config", "carddav_config"] {
         if let Some(value) = service.optional(name) {
             let fields = Fields::new(value)?;
             fields.only(&["settings", "param_map"])?;

@@ -204,6 +204,10 @@ pub(super) async fn exercise(
         pool, client, url, token, agent, key, session, approvals,
     ))
     .await?;
+    Box::pin(shared_flags(
+        pool, client, url, token, agent, key, session, approvals,
+    ))
+    .await?;
     Box::pin(smtp(
         pool, client, url, token, agent, key, session, approvals,
     ))
@@ -292,6 +296,106 @@ async fn edits(
     .execute(pool)
     .await?;
     assert_eq!(done.rows_affected(), 3);
+    fixture::cleanup(pool, service, account).await
+}
+
+async fn shared_flags(
+    pool: &PgPool,
+    client: &Client,
+    url: &str,
+    token: &str,
+    agent: i32,
+    key: &Encryption,
+    session: &str,
+    approvals: &str,
+) -> Result<(), sqlx::Error> {
+    use crate::bridge::mail::agent::{fixture, serve_flags};
+    let (port, server) = serve_flags().await;
+    let (code, service, account) = fixture::account(pool, key, agent, port, 1, false).await?;
+    let owner: i32 = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
+        .bind(agent)
+        .fetch_one(pool)
+        .await?;
+    sqlx::query("UPDATE connections SET agent_id=NULL,user_id=$2 WHERE id=$1")
+        .bind(account)
+        .bind(owner)
+        .execute(pool)
+        .await?;
+    let share = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO share_configs(id,resource_kind,created_by) VALUES($1,'mail_folder',$2)",
+    )
+    .bind(share)
+    .bind(owner)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO connection_resource_shares(share_id,connection_id,resource_kind,locator)
+            VALUES($1,$2,'mail_folder','INBOX')",
+    )
+    .bind(share)
+    .bind(account)
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO share_grants(id,share_id,agent_id,can_write) VALUES(gen_random_uuid(),$1,$2,false)")
+        .bind(share).bind(agent).execute(pool).await?;
+    let reference = "m1_eyJtYWlsYm94IjoiSU5CT1giLCJ1aWRfdmFsaWRpdHkiOjcwMSwidWlkIjoyM30";
+    let args = json!({"service_code":code,"account_email":"fixture@example.test","message_ref":reference,"seen":true,"flagged":false});
+    let invoke = |meta: &Value| {
+        legacy(
+            client,
+            url,
+            token,
+            "tools/call",
+            json!({"name":"mail_set_flags","arguments":args,"_meta":meta}),
+        )
+    };
+    assert_eq!(
+        response(invoke(&json!({})), StatusCode::OK).await["result"]["isError"],
+        true
+    );
+    let access = |value| {
+        sqlx::query("UPDATE share_grants SET can_write=$2 WHERE share_id=$1")
+            .bind(share)
+            .bind(value)
+            .execute(pool)
+    };
+    access(true).await?;
+    let pending = response(invoke(&json!({})), StatusCode::OK).await;
+    let meta = &pending["result"]["_meta"];
+    let control = &meta["galaris.authorization/v1"];
+    assert_eq!(control["status"], "pending", "{pending}");
+    let id: Uuid = serde_json::from_value(control["request_id"].clone()).unwrap();
+    let approve = || {
+        client
+            .post(format!("{approvals}/{id}/answer"))
+            .bearer_auth(session)
+            .json(&json!({"approved":true}))
+    };
+    access(false).await?;
+    assert!(!approve().send().await.unwrap().status().is_success());
+    access(true).await?;
+    assert_eq!(response(approve(), StatusCode::OK).await["accepted"], true);
+    access(false).await?;
+    assert_eq!(
+        response(invoke(meta), StatusCode::OK).await["result"]["isError"],
+        true
+    );
+    access(true).await?;
+    let done = response(invoke(meta), StatusCode::OK).await;
+    assert_eq!(
+        done["result"]["structuredContent"]["state"], "flags-updated",
+        "{done}"
+    );
+    server.await.unwrap();
+    sqlx::query("DELETE FROM service_action_authorizations WHERE id=$1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM share_configs WHERE id=$1")
+        .bind(share)
+        .execute(pool)
+        .await?;
     fixture::cleanup(pool, service, account).await
 }
 

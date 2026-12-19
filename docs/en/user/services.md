@@ -4,8 +4,33 @@
 
 A **Service** represents a provider, such as Nextcloud or GitLab, or a built-in Galaris
 facility. Its protocols provide files, messaging or API access. A **Connection** links
-an agent to that service with its settings and credentials. MCP tools remain individual
+a user or an agent to that service with its settings and credentials. MCP tools remain individual
 operations that an agent can call.
+
+## Add or find a user account
+
+In **Configure → Services & connections → Connections**, the **Owner** column
+shows **Me**, a user’s name or an agent’s name. Select a user to list their
+connections. Choosing an agent clears the user filter and vice versa.
+You can still filter by service and status.
+
+Select **New Connection**, then **User**. Choose yourself or someone whose
+connections you can manage. If you filtered the list by user, that person is
+already selected. Choose a Service configured for files, mail, calendars or
+contacts and enter the settings. You can create several accounts for the same
+Service. The owner cannot be changed after creation.
+
+[Management privileges](../admin/privileges.md) let you configure another user’s
+account without granting access to its contents. Only the owner can test a
+personal account from this list.
+
+Use **Test** to check saved settings. To edit an account, select the pencil.
+Leave a saved password blank to keep it. Disable the connection to suspend
+access. Revoke existing shares before switching to another remote account.
+Deleting a connection removes its shares in Galaris. Linked resources can
+prevent deletion.
+
+The folder button opens the [account’s files](files.md) if your role allows it.
 
 <a id="connect-service"></a>
 ## Connect an agent to a catalogue Service

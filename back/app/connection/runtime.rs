@@ -142,13 +142,34 @@ pub(crate) async fn values_for_active_account(
     native_calendar: bool,
     expected_calendar_config: Option<&Value>,
 ) -> Result<Option<ConnectionValues>, sqlx::Error> {
+    account_values(
+        db,
+        connection_id,
+        Some(agent_id),
+        None,
+        service_code,
+        native_calendar,
+        expected_calendar_config,
+    )
+    .await
+}
+
+pub(crate) async fn account_values(
+    db: &mut PgConnection,
+    connection_id: i32,
+    agent_id: Option<i32>,
+    user_id: Option<i32>,
+    service_code: &str,
+    native_calendar: bool,
+    expected_calendar_config: Option<&Value>,
+) -> Result<Option<ConnectionValues>, sqlx::Error> {
     sqlx::query_as(
         "SELECT s.connection_schema AS schema, s.global_params AS globals,
                 COALESCE((SELECT jsonb_object_agg(p.param_name, p.param_value)
                           FROM public.connection_params p WHERE p.connection_id=c.id), '{}') AS locals
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE c.id=$1 AND c.agent_id=$2 AND s.code=$3 AND c.active
+         LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE c.id=$1 AND ((a.id=$2 AND $6::integer IS NULL) OR (c.user_id=$6 AND $2 IS NULL AND EXISTS (SELECT FROM users WHERE id=$6 AND is_active))) AND s.code=$3 AND c.active
            AND (s.code='calendar' AND NOT s.can_disable)=$4
            AND ($4 OR s.calendar_config IS NOT DISTINCT FROM $5::jsonb)",
     )
@@ -156,7 +177,7 @@ pub(crate) async fn values_for_active_account(
     .bind(agent_id)
     .bind(service_code)
     .bind(native_calendar)
-    .bind(expected_calendar_config)
+    .bind(expected_calendar_config).bind(user_id)
     .fetch_optional(db)
     .await
 }

@@ -24,6 +24,68 @@ export interface Connection {
     managed?: boolean
 }
 
+export interface PersonalConnection {
+    id: number
+    user_id: number
+    service_id: number
+    service_label: string
+    service_code: string
+    active: boolean
+    params: Record<string, unknown>
+    configured_params: string[]
+}
+
+export interface PersonalDraft {
+    service_id: number
+    active: boolean
+    params: Record<string, string | null>
+}
+
+export type FileGrant = {
+    connection_id: number
+    service_code: string
+    locator: string
+    can_write: boolean
+    kind: 'file_folder' | 'file'
+}
+
+async function collect<T>(path: string, signal: AbortSignal, params: Record<string, string | boolean>) {
+    const rows: T[] = []
+    const limit = 500
+    while (!signal.aborted) {
+        const { data } = await api.get<T[]>(path, { signal, params: { ...params, limit, skip: rows.length } })
+        rows.push(...data)
+        if (data.length < limit) break
+    }
+    return rows
+}
+
+export const personalConnections = {
+    list(signal: AbortSignal, activeOnly = false, managed = false) {
+        return collect<PersonalConnection>('/connections/personal', signal, { active_only: activeOnly, managed })
+    },
+    users(signal: AbortSignal) {
+        return collect<{ id: number; label: string }>('/connections/user-options', signal, {})
+    },
+    async sharedFiles(signal: AbortSignal): Promise<FileGrant[]> {
+        const groups = await Promise.all((['file_folder', 'file'] as const).map(async kind => {
+            const rows = await collect<Omit<FileGrant, 'kind'>>('/connections/shared', signal, { kind })
+            return rows.map(row => ({ ...row, kind }))
+        }))
+        return groups.flat()
+    },
+    async create(userId: number, draft: PersonalDraft) {
+        const { data } = await api.post<{ id: number }>('/connections', { ...draft, user_id: userId })
+        return connectionsChanged(data.id)
+    },
+    async update(id: number, changes: Partial<Omit<PersonalDraft, 'service_id'>>) {
+        connectionsChanged(await api.patch(`/connections/personal/${id}`, changes))
+    },
+    async remove(id: number) {
+        connectionsChanged(await api.delete(`/connections/personal/${id}`))
+    },
+}
+
 export interface ConnectionOverview extends Connection {
     params: Record<string, unknown>
     configured_params: string[]

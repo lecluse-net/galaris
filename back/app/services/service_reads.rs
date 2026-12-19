@@ -157,13 +157,15 @@ impl Permit {
                 .await
                 .map_err(storage)?
                 .ok_or(INVALID)?;
-                let (count,agents):(i64,Vec<i32>)=sqlx::query_as("WITH agents AS (SELECT DISTINCT agent_id FROM public.connections WHERE service_id=$1)
+                let (count,agents):(i64,Vec<i32>)=sqlx::query_as("WITH agents AS (SELECT DISTINCT agent_id FROM public.connections WHERE service_id=$1 AND agent_id IS NOT NULL)
            SELECT count(*),ARRAY(SELECT agent_id FROM agents ORDER BY agent_id OFFSET $2 LIMIT $3) FROM agents")
             .bind(service).bind(offset).bind(limit).fetch_one(&mut **tx).await.map_err(storage)?;
+                let personal:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM connections WHERE service_id=$1 AND user_id IS NOT NULL)")
+                    .bind(service).fetch_one(&mut **tx).await.map_err(storage)?;
                 let refs = references(tx, service, None).await?;
                 json!({"connections":page,"agents":{"items":agents,"total":count,"offset":offset,"limit":limit},
            "references":{"total":refs.len(),"offset":offset,"limit":limit,"items":refs.iter().skip(offset as usize).take(limit as usize).collect::<Vec<_>>()},
-           "deletion_blocked":count>0||!refs.is_empty(),"version":version(tx,code,key).await?})
+           "deletion_blocked":personal||count>0||!refs.is_empty(),"version":version(tx,code,key).await?})
             }
             _ => {
                 let config = management_read::connection_configuration(tx, service)

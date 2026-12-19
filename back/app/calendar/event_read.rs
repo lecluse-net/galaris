@@ -39,7 +39,7 @@ enum Period {
 
 #[derive(Deserialize)]
 pub(super) struct Filter {
-    agent_id: i32,
+    agent_id: Option<i32>,
     start: Option<DateTime<Utc>>,
     end: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -249,17 +249,31 @@ pub(super) async fn list(
     let (from, to) = range(&filter, Utc::now())?;
     checked_range(from, to)?;
     let (mut tx, global) = begin(&state, &actor, &headers, true).await?;
-    let agent = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents
+    let feeds = if let Some(agent_id) = filter.agent_id {
+        let agent = sqlx::query_scalar::<_, i32>(
+            "SELECT id FROM public.agents
         WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-    )
-    .bind(filter.agent_id)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing("Agent not found"))?;
-    let feeds = store::feeds(&mut tx, agent, ids.as_deref()).await?;
+        )
+        .bind(agent_id)
+        .bind(actor.user.id)
+        .bind(global)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| missing("Agent not found"))?;
+        store::feeds(&mut tx, agent, ids.as_deref()).await?
+    } else {
+        let mut feeds = Vec::new();
+        let selected = ids
+            .as_deref()
+            .filter(|v| v.len() <= 100)
+            .ok_or_else(|| invalid("Select up to 100 calendars"))?;
+        for id in selected {
+            feeds.push(
+                store::event_feed(&mut tx, *id, actor.user.id, global, None, false, false).await?,
+            );
+        }
+        feeds
+    };
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     let result = window(&mut tx, key, &feeds, from, to, ids.as_deref()).await?;
     tx.commit().await?;
@@ -278,8 +292,17 @@ pub(super) async fn detail(
     Path((id, event)): Path<(i32, Uuid)>,
     Query(filter): Query<Detail>,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, global) = begin(&state, &actor, &headers, false).await?;
-    let feed = store::feed(&mut tx, id, actor.user.id, global, false).await?;
+    let (mut tx, global) = begin(&state, &actor, &headers, true).await?;
+    let feed = store::event_feed(
+        &mut tx,
+        id,
+        actor.user.id,
+        global,
+        Some(event),
+        false,
+        false,
+    )
+    .await?;
     let row = store::by_id(&mut tx, id, event, false).await?;
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     let result = detail_value(&mut tx, &feed, &row, filter.recurrence_key.as_deref(), key).await?;
@@ -308,9 +331,13 @@ pub(super) async fn detail_value(
     };
     let item = ical::occurrence(&selected, zone).map_err(invalid)?;
     let process = if let Some(process) = row.process_definition_id {
-        scheduled_definition::options(db, feed.agent_id, Some(process))
-            .await?
-            .pop()
+        scheduled_definition::options(
+            db,
+            feed.agent_id.ok_or_else(|| missing("Agent required"))?,
+            Some(process),
+        )
+        .await?
+        .pop()
     } else {
         None
     };

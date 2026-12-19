@@ -19,7 +19,7 @@ const calendarProviders = {
 export default {
   fr: {
     contextHelpPages: {
-      "tools": "Un modèle d’IA peut proposer une réponse ; les services lui permettent aussi d’effectuer des actions, comme rechercher une information, lire un fichier ou contacter un service. Galaris utilise notamment MCP (Model Context Protocol), un protocole standard qui permet aux agents de découvrir et d’appeler les fonctions exposées par un serveur d’outils. L’onglet « Services » présente les services intégrés et les serveurs MCP disponibles. Dans « Connexions », vous reliez un agent à un service avec les paramètres et, si nécessaire, les identifiants du service : un même service peut ainsi servir plusieurs agents avec des accès différents. « Autorisations » permet de préciser les fonctions accessibles. Les services système sont fournis automatiquement ; configurez les services complémentaires selon la mission de chaque agent."
+      "tools": "Dans « Connexions », créez une connexion pour un utilisateur ou un agent selon vos droits. Filtrez la liste par utilisateur ou par agent. La colonne « Propriétaire » indique à qui appartient chaque compte. Un même service peut accueillir plusieurs comptes avec des identifiants distincts. L’onglet « Services » présente les services intégrés et les serveurs MCP disponibles. Dans « Autorisations », choisissez les fonctions accessibles aux agents."
     },
     nav: {
       services: 'Services & connexions',
@@ -570,7 +570,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
   },
   en: {
     contextHelpPages: {
-      "tools": "An AI model can suggest an answer; tools also let it take action, such as finding information, reading a file or contacting a service. Galaris uses MCP (Model Context Protocol), a standard protocol that lets agents discover and call functions exposed by a tool server. “Services” lists built-in services and available MCP servers. In “Connections”, you link an agent to a service with settings and, when needed, service credentials: the same service can serve multiple agents with different access. “Authorizations” lets you specify accessible functions. System services are provided automatically; configure additional services according to each agent’s mission."
+      "tools": "In “Connections”, create a connection for a user or agent you can manage. Filter the list by user or agent. The “Owner” column identifies the owner of each account. You can use separate credentials for several accounts on the same service. “Services” lists built-in services and available MCP servers. In “Authorizations”, choose which functions agents may use."
     },
     nav: {
       services: 'Services & connections',
@@ -1119,7 +1119,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
   },
   zh: {
     contextHelpPages: {
-      "tools": "AI 模型可以给出回答，而服务让它还能执行操作，例如查找信息、读取文件或调用服务。Galaris 使用 MCP（Model Context Protocol，模型上下文协议）等机制，让智能体发现并调用服务服务器提供的功能。“服务”列出内置服务和可用的 MCP 服务器；在“连接”中，您为智能体关联服务并配置参数及必要的服务凭据，同一服务可供多个智能体以不同权限使用；“授权”则用于指定可用功能。系统服务会自动提供，请根据各智能体的职责配置其他服务。"
+      "tools": "在“连接”中，您可以为有权管理的用户或智能体创建连接，并按用户或智能体筛选。“所有者”列显示每个账户的归属。同一服务可以使用多组不同的账户凭据。“服务”列出内置服务和可用的 MCP 服务器。在“授权”中，您可以指定智能体可用的功能。"
     },
     nav: { services: '服务与连接', services_desc: '服务管理' },
     toolInventory: {

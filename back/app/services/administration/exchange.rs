@@ -39,6 +39,7 @@ fn portable(public: &Value) -> Value {
         "rest_config",
         "mail_config",
         "calendar_config",
+        "carddav_config",
         "file_share_config",
         "messenger_config",
         "listener_config",
@@ -184,6 +185,7 @@ pub(super) async fn import(
             "listener_config",
             "mail_config",
             "calendar_config",
+            "carddav_config",
             "work_config",
         ] {
             fields.entry(key).or_insert(Value::Null);

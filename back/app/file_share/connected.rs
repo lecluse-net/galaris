@@ -30,13 +30,32 @@ pub(super) async fn load_account(
     encryption: Option<&Encryption>,
     diagnostic: bool,
 ) -> Result<Option<Transport>, sqlx::Error> {
+    load_bound(
+        db,
+        Some(agent),
+        connection_id,
+        service_code,
+        encryption,
+        diagnostic,
+    )
+    .await
+}
+
+pub(super) async fn load_bound(
+    db: &mut sqlx::PgConnection,
+    agent: Option<i32>,
+    connection_id: i32,
+    service_code: &str,
+    encryption: Option<&Encryption>,
+    diagnostic: bool,
+) -> Result<Option<Transport>, sqlx::Error> {
     let account = sqlx::query_as::<_, FileBinding>(
         "SELECT s.file_share_config AS config, s.connection_schema AS schema, s.global_params AS globals,
                 COALESCE((SELECT jsonb_object_agg(p.param_name,p.param_value)
                           FROM public.connection_params p WHERE p.connection_id=c.id), '{}') AS locals
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE c.id=$1 AND (c.active OR $4) AND c.agent_id=$2 AND s.code=$3
+         LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE c.id=$1 AND (c.active OR $4) AND (a.id=$2 OR ($2 IS NULL AND c.user_id IS NOT NULL)) AND s.code=$3
            AND s.file_share_config->>'service' IN ('nextcloud','affine','samba')",
     )
     .bind(connection_id)
@@ -83,7 +102,7 @@ pub(super) async fn load_account(
                 .map(Transport::Nextcloud),
             "affine" => {
                 let binding = serde_json::to_vec(&(
-                    agent,
+                    agent?,
                     connection_id,
                     service_code,
                     base,

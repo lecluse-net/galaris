@@ -26,6 +26,8 @@ const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 /// Shared with the pilot. Forgetting is composed separately with its storage roots.
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(super::books::routes())
+        .merge(super::carddav::routes())
         .route("/api/contacts", get(list))
         .route("/api/contacts/defaults", get(defaults))
         .route("/api/contacts/discovery", get(discovery))
@@ -54,7 +56,7 @@ async fn no_storage(
     Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Contact storage is unavailable."))
 }
 
-async fn authorized(
+pub(super) async fn authorized(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
@@ -182,12 +184,16 @@ pub(super) fn parse_id(raw: &str) -> Result<Uuid, ApiError> {
 /// private contact fields. Transport and request size failures stay distinct.
 fn input<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     body.map(|Json(input)| input).map_err(|error| match error {
-        JsonRejection::JsonSyntaxError(_) => ApiError::invalid_body("json_invalid", "JSON decode error"),
+        JsonRejection::JsonSyntaxError(_) => {
+            ApiError::invalid_body("json_invalid", "JSON decode error")
+        }
         JsonRejection::MissingJsonContentType(_) => ApiError::invalid_body(
             "model_attributes_type",
             "Input should be a valid dictionary or object to extract fields from",
         ),
-        JsonRejection::JsonDataError(_) => ApiError::invalid_body("value_error", "Invalid contact data"),
+        JsonRejection::JsonDataError(_) => {
+            ApiError::invalid_body("value_error", "Invalid contact data")
+        }
         other => ApiError::new(other.status(), "Unable to read contact request."),
     })
 }

@@ -2428,11 +2428,19 @@ pub(crate) async fn verify_receipt_with_key(
         return project::verify_result(tx, binding.agent, &binding.name, result, binding.connection.filter(|_| binding.ask)).await;
     }
     let get = contact::authorize(tx, binding.agent, contact::Tool::Get).await?;
-    let args = [("contact_id".into(), result["memory_item_id"].clone())]
-        .into_iter()
-        .collect();
-    let current = get
-        .call(tx, args)
+    let mut args = serde_json::Map::new();
+    if let Some(book) = call.arguments.get("address_book_connection_id") {
+        args.insert("address_book_connection_id".into(), book.clone());
+        if let Some(code) = call.arguments.get("service_code") {
+            args.insert("service_code".into(), code.clone());
+            args.insert("contact_id".into(), result["locator"].clone());
+        } else {
+            args.insert("contact_id".into(), result["id"].clone());
+        }
+    } else {
+        args.insert("contact_id".into(), result["memory_item_id"].clone());
+    }
+    let current = Box::pin(get.call_with_key(tx, args, encryption))
         .await
         .map_err(|_| InferenceError::Forbidden)?;
     (current == *result)
@@ -3065,7 +3073,7 @@ async fn dispatch_admitted(
                 Outcome::Rejected(text)
             }
         }
-        Permit::Contact(permit) => match permit.call(tx, call.arguments.clone()).await {
+        Permit::Contact(permit) => match Box::pin(permit.call_with_key(tx, call.arguments.clone(), encryption)).await {
             Ok(object) => Outcome::Completed(object),
             Err(contact::ReadError::InvalidArguments) => invalid(),
             Err(contact::ReadError::NotFound | contact::ReadError::OutsideScope) => {

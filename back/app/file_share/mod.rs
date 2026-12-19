@@ -1,21 +1,23 @@
 use crate::modules::Module;
 
 mod access;
-pub(crate) mod archive_read;
 pub(crate) mod agent_directory;
-pub(crate) mod goal_directory;
-pub(crate) mod resource_directory;
-pub(crate) mod process_directory;
-pub(crate) mod skill_directory;
-pub(crate) mod directory_search;
+pub(crate) mod archive_read;
 mod catalogue_binding;
 mod catalogue_resources;
+pub(crate) mod directory_search;
+pub(crate) mod goal_directory;
+pub(crate) mod process_directory;
+pub(crate) mod resource_directory;
+pub(crate) mod skill_directory;
 #[cfg(target_os = "linux")]
-pub(crate) use catalogue_resources::{catalogue_thumbnail, publish_thumbnail, render_thumbnail, thumbnail_cache};
-#[cfg(target_os = "linux")]
-pub(crate) use downloads::{managed_metadata, open as open_managed_file};
+pub(crate) use catalogue_resources::{
+    catalogue_thumbnail, publish_thumbnail, render_thumbnail, thumbnail_cache,
+};
 #[cfg(target_os = "linux")]
 pub(crate) use downloads::thumbnail::resource_thumbnail;
+#[cfg(target_os = "linux")]
+pub(crate) use downloads::{managed_metadata, open as open_managed_file};
 mod discovery;
 pub(crate) use discovery::bridge_protocols;
 mod media_release;
@@ -33,11 +35,11 @@ pub(crate) use catalogue_binding::{catalogue_entries_sql, journal_entries_sql};
 pub(crate) use catalogue_probe::{CatalogueEntry, CatalogueProbeError, probe_catalogue};
 pub(crate) mod browser;
 mod console_browser;
-pub(crate) use console_browser::{can_attach_in_chat, import_resource, internal_attachment};
-#[cfg(target_os = "linux")]
-pub(crate) use console_browser::{agent_resource, youtube_thumbnail};
 #[cfg(target_os = "linux")]
 pub(crate) use console_browser::dataset_attachment;
+#[cfg(target_os = "linux")]
+pub(crate) use console_browser::{agent_resource, youtube_thumbnail};
+pub(crate) use console_browser::{can_attach_in_chat, import_resource, internal_attachment};
 /// An audit reference grants no access. Resolve it as a human browser read
 /// and check the provider's current capabilities without returning metadata.
 pub(crate) async fn can_inspect_source(
@@ -71,6 +73,8 @@ mod media_console;
 mod test_support;
 pub(crate) use media_admission::{documentation_sources_match, media_analysis_admission_sql};
 mod connected;
+mod personal;
+pub(crate) use personal::resource as personal_uri;
 pub(crate) use connected::{probe_remote_media, prove_connected_in};
 pub(crate) use media_console::{MediaCheck, MediaObservation};
 
@@ -102,6 +106,7 @@ pub(crate) use operation_memos::{
 };
 pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
     let routes = console_browser::read_routes()
+        .merge(personal::routes())
         .merge(console_browser::routes())
         .merge(discovery::routes())
         .merge(indexing::routes())

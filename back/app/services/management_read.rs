@@ -59,7 +59,7 @@ pub fn can_edit_service(code: &str, can_disable: bool) -> bool {
 
 pub(super) const COLUMNS: &str = r#"
     SELECT id, code, label, description, icon, catalog, capabilities, can_disable,
-           mcp_config, rest_config, file_share_config, messenger_config, mail_config, calendar_config,
+           mcp_config, rest_config, file_share_config, messenger_config, mail_config, calendar_config, carddav_config,
            listener_config, connection_schema, global_params, work_config,
            replace(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS created_at,
            replace(to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS updated_at
@@ -117,6 +117,7 @@ struct Configuration {
     messenger: Value,
     mail: Value,
     calendar: Value,
+    carddav: Value,
     listener: Value,
 }
 
@@ -129,6 +130,10 @@ impl Configuration {
             messenger: field(row, "messenger_config")?,
             mail: field(row, "mail_config")?,
             calendar: field(row, "calendar_config")?,
+            carddav: match field(row, "carddav_config") {
+                Err(Error::ColumnNotFound(_)) => Value::Null,
+                other => other?,
+            },
             listener: field(row, "listener_config")?,
         })
     }
@@ -157,6 +162,7 @@ impl Configuration {
             ("listener", &self.listener, "webhook"),
             ("mail", &self.mail, "imap_smtp"),
             ("calendar", &self.calendar, "caldav"),
+            ("contact", &self.carddav, "carddav"),
         ];
         json!(
             declared
@@ -425,6 +431,7 @@ pub(super) fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, E
                 projected
             }),
             "has_mail":!cfg.mail.is_null(), "mail_config":protocol_config(&cfg.mail),
+            "has_carddav":!cfg.carddav.is_null(), "carddav_config":protocol_config(&cfg.carddav),
             "has_calendar":!cfg.calendar.is_null() || code == "calendar", "calendar_config":protocol_config(&cfg.calendar),
             "desktop_mcp_relay":desktop_url(&cfg.mcp),
             "has_function_permissions":cfg.functions(code, channels),
@@ -451,7 +458,7 @@ pub async fn connection_options(
     let statement = format!(
         r#"SELECT id, code, label, description, icon, capabilities, can_disable,
                    mcp_config, rest_config, file_share_config, messenger_config, mail_config,
-                   calendar_config, listener_config, connection_schema, {globals_column}
+                   calendar_config, carddav_config, listener_config, connection_schema, {globals_column}
                    replace(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS created_at,
                    replace(to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS updated_at
             FROM public.services ORDER BY code"#,
@@ -493,7 +500,7 @@ fn project_connection_option(
         "capabilities":capabilities, "has_mcp":truthy(&cfg.mcp), "has_api":truthy(&cfg.rest),
         "has_function_permissions":cfg.functions(code, channels), "has_file_share":truthy(&cfg.files),
         "has_messenger":truthy(&cfg.messenger), "has_mail":!cfg.mail.is_null(),
-        "has_calendar":!cfg.calendar.is_null(), "has_listener":truthy(&cfg.listener),
+        "has_carddav":!cfg.carddav.is_null(),"has_calendar":!cfg.calendar.is_null(), "has_listener":truthy(&cfg.listener),
         "desktop_mcp_relay":desktop_url(&cfg.mcp),
         "mcp_config":optional(&cfg.mcp, |mcp| json!({
             "type":mcp["type"], "auth":{"type":mcp["auth"].get("type").cloned().unwrap_or(json!("none"))},
@@ -571,7 +578,7 @@ pub async fn connection_password_fields(
 ) -> Result<BTreeMap<i32, Vec<String>>, Error> {
     let rows = query(
         "SELECT id, code, connection_schema, mcp_config, rest_config, file_share_config,
-                messenger_config, mail_config, calendar_config, listener_config
+                messenger_config, mail_config, calendar_config, carddav_config, listener_config
          FROM public.services WHERE id=ANY($1)",
     )
     .bind(services)
@@ -643,9 +650,15 @@ pub(crate) async fn mail_consent_tool(
     };
     let cfg = Configuration::read(&row)?;
     if !cfg.mail.is_object()
-        || [&cfg.mcp, &cfg.rest, &cfg.listener, &cfg.calendar]
-            .iter()
-            .any(|v| truthy(v))
+        || [
+            &cfg.mcp,
+            &cfg.rest,
+            &cfg.listener,
+            &cfg.calendar,
+            &cfg.carddav,
+        ]
+        .iter()
+        .any(|v| truthy(v))
         || truthy(&field(&row, "work_config")?)
         || [&cfg.files, &cfg.messenger]
             .iter()

@@ -19,6 +19,7 @@ use sqlx::{Postgres, Transaction};
 use grants::Operation;
 pub(crate) mod change;
 mod enabled;
+mod shared;
 mod slots;
 type Tx<'a> = Transaction<'a, Postgres>;
 const INVALID: InferenceError =
@@ -252,6 +253,15 @@ impl Permit {
                 .remove("connection_id");
             result.push(item);
         }
+        if account.native {
+            for feed in event_store::shared_feeds(tx, self.agent, None, None, false)
+                .await
+                .map_err(storage)?
+            {
+                result.push(json!({"id":feed.id,"label":feed.label,"personal":false,"shared":true,
+                    "source_kind":feed.source_kind,"actions_enabled":false,"timezone":feed.timezone}));
+            }
+        }
         if self.memory.is_some() {
             result.push(json!({"id":null,"code":"memory","source_kind":"memory","label":"Memory","writable":false,"personal":false,
                 "actions_enabled":false,"informational":true,"selection":"calendar_events(include_memory=True)"}));
@@ -305,6 +315,9 @@ impl Permit {
         result: &Value,
         key: Option<&Encryption>,
     ) -> Result<(), InferenceError> {
+        if let Some(feed) = self.shared_target(tx, &args).await? {
+            return self.verify_shared(tx, &feed, &args, result).await;
+        }
         if let Some(change) = self.op.change() {
             return self.verify_enabled(tx, change, args, result, key).await;
         }
@@ -323,7 +336,8 @@ impl Permit {
             || event.deleted
             || event.process_definition_id != data.process_definition_id
             || (event.process_definition_id.is_some()
-                && (!event.process_scheduled_by_agent || self.agent != feed.agent_id))
+                && (!event.process_scheduled_by_agent
+                    || self.agent != feed.agent_id.ok_or(InferenceError::Forbidden)?))
             || result["calendar_id"] != id
             || result["event_id"] != json!(event.id)
             || result["revision"] != event.revision
@@ -341,6 +355,9 @@ impl Permit {
         key: &Encryption,
         operation: uuid::Uuid,
     ) -> Result<Value, InferenceError> {
+        if let Some(feed) = self.shared_target(tx, &args).await? {
+            return self.write_shared(tx, &feed, args, key).await;
+        }
         if let Some(change) = self.op.change() {
             return self.write_enabled(tx, change, args, key, operation).await;
         }
@@ -379,10 +396,20 @@ impl Permit {
         if matches!(self.op, Operation::Detail | Operation::Actions) {
             let id = query.calendar_id.ok_or(INVALID)?;
             let uid = query.uid.as_deref().ok_or(INVALID)?;
-            let feed = event_store::delegated_feed(tx, &ids, id, false)
+            let feed = match event_store::delegated_feed(tx, &ids, id, false)
                 .await
                 .map_err(storage)?
-                .ok_or(INVALID)?;
+            {
+                Some(feed) => feed,
+                None if account.native && self.op == Operation::Detail => {
+                    event_store::shared_feeds(tx, self.agent, Some(&[id]), Some(uid), false)
+                        .await
+                        .map_err(storage)?
+                        .pop()
+                        .ok_or(INVALID)?
+                }
+                None => return Err(INVALID),
+            };
             let row = event_store::by_uid(tx, id, uid)
                 .await
                 .map_err(domain)?
@@ -417,9 +444,16 @@ impl Permit {
             return Err(INVALID);
         }
         let requested = query.calendar_ids.as_deref();
-        let feeds = event_store::delegated_feeds(tx, &ids, requested)
+        let mut feeds = event_store::delegated_feeds(tx, &ids, requested)
             .await
             .map_err(storage)?;
+        if account.native {
+            feeds.extend(
+                event_store::shared_feeds(tx, self.agent, requested, None, false)
+                    .await
+                    .map_err(storage)?,
+            );
+        }
         let mut window = event_read::window(tx, key, &feeds, start, end, requested)
             .await
             .map_err(domain)?;

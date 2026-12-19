@@ -61,5 +61,18 @@
       {"role":"owner_label","legacy_parameter":"owner_label","parameter":"owner_label"},
       {"role":"sync_interval_hours","legacy_parameter":"sync_interval_hours","parameter":"sync_interval_hours"}
     ]
+  },
+  "contact": {
+    "parameters": [
+      {"name":"base_url","type":"string","required":true,"default":""},
+      {"name":"login","type":"string","required":true,"default":""},
+      {"name":"password","type":"password","required":true,"default":""},
+      {"name":"address_book","type":"password","required":false,"default":""}
+    ],
+    "bindings": [
+      {"role":"login","legacy_parameter":"login","parameter":"login","login_label":true},
+      {"role":"password","legacy_parameter":"password","parameter":"password"},
+      {"role":"address_book","legacy_parameter":"address_book","parameter":"address_book"}
+    ]
   }
 }

@@ -1,6 +1,23 @@
 <p align="right"><a href="../../fr/user/files.md">Français</a> · <strong>English</strong></p>
 
-# Browse an agent’s files
+# Browse files
+
+## Choose an account and share files
+
+In **Knowledge → Files**, choose a personal account, a location shared with you
+or an agent. **Switch account** returns to the picker. To add a Nextcloud or
+SMB account, open [Connections](services.md) under **Services & connections**.
+
+Open a folder to browse it or a file to download it. Use the breadcrumbs to
+return to accessible folders. With write access you can rename an item in a
+writable folder and delete a file after confirmation.
+
+On your account, use the sharing icon for the open folder or an individual row.
+Select users, agents or teams and grant read or write access. Sharing a folder
+includes its contents and subfolders. A single shared file appears directly
+under **Shared with me**. Recipients can retain access through their team or a
+parent folder after a direct grant is revoked. Shares stay at the original path
+after a rename. Remove them before reusing that path.
 
 <a id="browse-files"></a>
 ## Open a location and find a file

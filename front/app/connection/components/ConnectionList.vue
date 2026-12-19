@@ -7,6 +7,7 @@
         <AgentSelect
           v-model="filterAgent"
           scope="catalogue"
+          :use-remembered="false"
           :label="$t('connection.filterAgent')"
           clearable
           style="min-width: 200px"
@@ -14,6 +15,10 @@
           outlined
           emit-value
           map-options
+        />
+        <WorkspaceUserSelect
+          v-model="filterUser" :options="userOptions" :label="t('connection.personal.filterUser')"
+          :loading="personalLoading" clearable dense outlined hide-bottom-space style="min-width: 200px"
         />
         <ServiceFilterSelect
           v-model="filterTool"
@@ -75,12 +80,17 @@
       </template>
     </q-banner>
 
+    <q-banner v-if="personalFailed" role="alert" class="q-mb-md">
+      {{ t('connection.personal.loadError') }}
+      <template #action><q-btn color="primary" :label="t('common.retry')" @click="reloadPersonal" /></template>
+    </q-banner>
+
     <q-table
       :rows="filteredConnections"
       :columns="columns"
       :grid="$q.screen.lt.md"
       row-key="id"
-      :loading="connectionStore.loading"
+      :loading="connectionStore.loading || personalLoading"
       v-model:pagination="pagination"
       :rows-per-page-options="[10, 20, 50, 100, 500]"
       class="connection-table"
@@ -88,7 +98,7 @@
     >
       <template v-slot:body-cell-agent_id="props">
         <q-td :props="props">
-          {{ getAgentName(props.row.agent_id) }}
+          <q-icon v-if="isPersonal(props.row)" name="person" class="q-mr-xs" />{{ ownerLabel(props.row) }}
         </q-td>
       </template>
       <template v-slot:body-cell-service_id="props">
@@ -107,7 +117,8 @@
             v-if="canManageConnection(props.row)"
             :model-value="props.row.active"
             color="positive"
-            :disable="connectionStore.loading || isSystemTool(props.row.service_id)"
+            :aria-label="isPersonal(props.row) ? t('connection.personal.toggle', { name: accountLabel(props.row) }) : undefined"
+            :disable="connectionStore.loading || personalBusy || isSystemTool(props.row.service_id)"
             @update:model-value="toggleActive(props.row)"
           />
           <q-badge v-else :color="props.row.active ? 'positive' : 'grey-6'"
@@ -135,6 +146,9 @@
         <q-td :props="props" @click.stop>
           <q-btn v-if="props.row.managed === false" flat round color="primary" icon="visibility"
             :aria-label="t('connection.viewConnection')" @click="openDialog(props.row)" />
+          <q-btn v-if="isPersonal(props.row) && props.row.user_id === owner && canBrowse && props.row.active && toolsById.get(props.row.service_id)?.has_file_share"
+            flat round color="primary" icon="folder_open" :aria-label="t('connection.personal.openFiles', { name: accountLabel(props.row) })"
+            :to="{ path: '/files', query: { connection_id: String(props.row.id) } }" />
           <ConnectionTestButton v-if="canTestConnection(props.row)" :connection-id="props.row.id" icon-only />
           <q-btn v-if="canInspectPermissions(props.row) && !canEditSettings(props.row)" flat round color="primary" icon="shield"
             :aria-label="t('permissions.title')" @click="openDialog(props.row)" />
@@ -156,7 +170,7 @@
                     <ServiceOriginBadge :tool="serviceChoices.find(tool => tool.id === props.row.service_id)" class="q-ml-sm" />
                   </div>
                   <div class="text-caption text-grey-7 ellipsis">
-                    {{ getAgentName(props.row.agent_id) }}
+                    <q-icon v-if="isPersonal(props.row)" name="person" class="q-mr-xs" />{{ ownerLabel(props.row) }}
                   </div>
                 </div>
                 <q-toggle
@@ -164,9 +178,9 @@
                   :model-value="props.row.active"
                   color="positive"
                   size="sm"
-                  :disable="connectionStore.loading || isSystemTool(props.row.service_id)"
+                  :disable="connectionStore.loading || personalBusy || isSystemTool(props.row.service_id)"
                   :label="props.row.active ? $t('connection.active') : $t('connection.inactive')"
-                  :aria-label="props.row.active ? $t('connection.active') : $t('connection.inactive')"
+                  :aria-label="isPersonal(props.row) ? t('connection.personal.toggle', { name: accountLabel(props.row) }) : props.row.active ? $t('connection.active') : $t('connection.inactive')"
                   @click.stop
                   @update:model-value="toggleActive(props.row)"
                 />
@@ -201,6 +215,9 @@
               <q-card-actions align="right" class="q-px-sm q-py-xs" @click.stop>
                 <q-btn v-if="props.row.managed === false" flat round color="primary" icon="visibility"
                   :aria-label="t('connection.viewConnection')" @click="openDialog(props.row)" />
+                <q-btn v-if="isPersonal(props.row) && props.row.user_id === owner && canBrowse && props.row.active && toolsById.get(props.row.service_id)?.has_file_share"
+                  flat round color="primary" icon="folder_open" :aria-label="t('connection.personal.openFiles', { name: accountLabel(props.row) })"
+                  :to="{ path: '/files', query: { connection_id: String(props.row.id) } }" />
                 <ConnectionTestButton v-if="canTestConnection(props.row)" :connection-id="props.row.id" icon-only />
                 <q-btn v-if="canInspectPermissions(props.row) && !canEditSettings(props.row)" flat round color="primary" icon="shield"
                   :aria-label="t('permissions.title')" @click="openDialog(props.row)" />
@@ -273,20 +290,29 @@
             <ConnectionPermissions v-if="connectionTab === 'permissions' && showPermissionTab && currentConnection"
               :key="currentConnection.id" :connection="currentConnection" :edit-scope="!showSettings" />
             <div v-if="showSettings" v-show="connectionTab === 'settings'">
+            <q-btn-toggle v-if="!isEdit && owner && personalServices.length" v-model="personal" class="q-mb-md"
+              :disable="personalBusy || connectionStore.loading" no-caps toggle-color="primary"
+              :options="[{ label: t('connection.agent'), value: false }, { label: t('connection.personal.user'), value: true }]" />
             <ConnectionForm
-              :connection="currentConnection"
+              :key="personal ? 'user-' + targetUser : 'agent'"
+              v-model:user-id="targetUser"
+              :user-options="userOptions"
+              :other-user="personal && targetUser !== owner"
+              :personal="personal"
+              :connection="currentPersonal ?? currentConnection"
               :connection-params="currentConnectionParams"
               :configured-params="currentConnectionConfiguredParams"
-              :loading="connectionStore.loading"
+              :loading="connectionStore.loading || personalBusy"
               :agent-options="agentOptions"
               :service-options="serviceOptions"
               :tools="serviceChoices"
-              :default-agent-id="managedFilterAgent"
-              :default-tool-id="filterTool"
-              :persist-for-action="persistForAction"
+              :default-agent-id="personal ? null : managedFilterAgent"
+              :default-tool-id="serviceOptions.some(option => option.id === filterTool) ? filterTool : null"
+              :persist-for-action="personal ? undefined : persistForAction"
               :on-console-software-changed="refreshConsoleSoftware"
               :footer-target="connectionFooter"
               @submit="onSubmit"
+              @submit-personal="savePersonal"
               @configured="onEmbeddedConfigured"
               @cancel="showDialog = false"
             >
@@ -305,7 +331,9 @@
       <q-card class="galaris-dialog-card">
         <DialogHeader :title="$t('connection.deleteTitle')" :close-label="$t('common.close')" />
         <q-card-section class="galaris-dialog-body">
-          {{ $t('connection.deleteMessage') }}
+          {{ connectionToDelete && isPersonal(connectionToDelete)
+            ? t('connection.personal.confirm', { name: ownerLabel(connectionToDelete) + ' · ' + accountLabel(connectionToDelete) })
+            : t('connection.deleteMessage') }}
         </q-card-section>
         <q-card-actions class="galaris-dialog-actions" align="right">
           <q-btn outline  :label="$t('common.cancel')" color="primary" v-close-popup />
@@ -324,7 +352,10 @@ import { reactive, ref, computed, onMounted, onActivated, onDeactivated, onBefor
 import type { QTableProps } from 'quasar'
 import { useQuasar } from 'quasar'
 import { useConnectionStore, type Connection } from '../stores/connectionStore'
-import connectionService, { type ConnectionActionResult, type ConnectionCreate, type ConnectionUpdate } from '../services/connectionService'
+import { accountLabel, useWorkspaceAccounts } from '@/workspaceAccounts'
+import connectionService, { personalConnections, type PersonalConnection, type PersonalDraft,
+  type ConnectionActionResult, type ConnectionCreate, type ConnectionUpdate } from '../services/connectionService'
+import WorkspaceUserSelect from '@/WorkspaceUserSelect.vue'
 import { AgentSelect, useAgentChoices } from '@/app/agent'
 import ConnectionForm from './ConnectionForm.vue'
 import ConnectionTestButton from './ConnectionTestButton.vue'
@@ -337,11 +368,15 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { mailService, type MailApproverOption } from '../services/mailService'
 import { refreshMailAvailability } from '../availability'
 
+const SESSION_FILTER_USER_KEY = 'connection_filter_user_id'
 const SESSION_FILTER_AGENT_KEY = 'connection_filter_agent_id'
 const SESSION_FILTER_TOOL_KEY = 'connection_filter_service_id'
 const SESSION_FILTER_STATE_KEY = 'connection_filter_state'
 const props = defineProps<{ previewConnectionId?: number }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
+
+type ConnectionRow = Connection | PersonalConnection
+function isPersonal(row: ConnectionRow): row is PersonalConnection { return 'user_id' in row }
 
 type FilterState = 'active' | 'inactive' | 'all'
 interface ExistingConnectionTarget {
@@ -374,19 +409,36 @@ const $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.CONNECTION_EDIT))
 const canTest = computed(() => canEdit.value || privilegeStore.hasPrivilege(privileges.CONNECTION_ACCESS))
+const listActive = ref(!props.previewConnectionId)
+const { accounts, users, managementScope, services: personalServices, owner, session, canBrowse, failed: personalFailed,
+  loading: personalLoading, reload: reloadPersonal } = useWorkspaceAccounts({ enabled: listActive })
+const personalById = computed(() => new Map(accounts.value.map(row => [row.id, row])))
+const targetUser = ref<number | null>(null)
+const userOptions = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { label } of users.value) counts.set(label, (counts.get(label) ?? 0) + 1)
+  return users.value.map(({ id, label }) => ({
+    value: id,
+    label: counts.get(label)! > 1 ? label + ' · #' + id : label || t('connection.personal.me'),
+  })).sort((a, b) => a.label.localeCompare(b.label))
+})
+const userLabels = computed(() => new Map(userOptions.value.map(option => [option.value, option.label])))
+const personal = ref(false)
+const personalBusy = ref(false)
+const currentPersonal = ref<PersonalConnection | null>(null)
 const connectionTab = ref('settings')
 const connectionFooter = useTemplateRef<HTMLDivElement>('connection-footer')
 const readOnlyConnection = computed(() => currentConnection.value?.managed === false ? currentConnection.value : null)
 const showSettings = computed(() => !currentConnection.value || !isSystemTool(currentConnection.value.service_id)
   || canEditSettings(currentConnection.value))
-function canManageConnection(connection: Connection): boolean {
-  return canEdit.value && connection.managed !== false
+function canManageConnection(connection: ConnectionRow): boolean {
+  return canEdit.value && (isPersonal(connection) ? userLabels.value.has(connection.user_id) : connection.managed !== false)
 }
-function canTestConnection(connection: Connection): boolean {
-  return canTest.value && connection.managed !== false
+function canTestConnection(connection: ConnectionRow): boolean {
+  return canTest.value && (isPersonal(connection) ? connection.user_id === owner.value : connection.managed !== false)
 }
-function canInspectPermissions(connection: Connection): boolean {
-  return connection.managed !== false && canViewPermissions.value
+function canInspectPermissions(connection: ConnectionRow): boolean {
+  return !isPersonal(connection) && connection.managed !== false && canViewPermissions.value
     && Boolean(serviceChoices.value.find(tool => tool.id === connection.service_id)?.has_function_permissions)
 }
 const showPermissionTab = computed(() => currentConnection.value !== null && canInspectPermissions(currentConnection.value))
@@ -404,7 +456,7 @@ const showDeleteDialog = ref(false)
 const currentConnection = ref<Connection | null>(null)
 const currentConnectionParams = ref<Record<string, unknown> | null>(null)
 const currentConnectionConfiguredParams = ref<string[]>([])
-const connectionToDelete = ref<Connection | null>(null)
+const connectionToDelete = ref<ConnectionRow | null>(null)
 const saveError = ref<string | null>(null)
 const existingConnectionTarget = ref<ExistingConnectionTarget | null>(null)
 const approverLabels = ref<Map<number, string>>(new Map())
@@ -413,15 +465,18 @@ let dialogGeneration = 0
 let previewRequest = 0
 watch(showDialog, open => { if (!open) { dialogGeneration++; previewRequest++ } })
 
+const filterUser = ref<number | null>(null)
 const filterAgent = ref<number | null>(null)
 const filterTool = ref<number | null>(null)
 const filterState = ref<FilterState>('active')
 if (!props.previewConnectionId) loadFiltersFromSession()
 
 function loadFiltersFromSession(): void {
+  const storedUser = Number(sessionStorage.getItem(SESSION_FILTER_USER_KEY))
+  if (Number.isSafeInteger(storedUser) && storedUser > 0) filterUser.value = storedUser
   const agentRaw = sessionStorage.getItem(SESSION_FILTER_AGENT_KEY)
   const toolRaw = sessionStorage.getItem(SESSION_FILTER_TOOL_KEY)
-  if (agentRaw !== null) {
+  if (agentRaw !== null && filterUser.value === null) {
     const parsed = Number(agentRaw)
     filterAgent.value = Number.isFinite(parsed) && parsed > 0 ? parsed : null
   }
@@ -436,6 +491,8 @@ function loadFiltersFromSession(): void {
 }
 
 function saveFiltersToSession(): void {
+  if (filterUser.value !== null) sessionStorage.setItem(SESSION_FILTER_USER_KEY, String(filterUser.value))
+  else sessionStorage.removeItem(SESSION_FILTER_USER_KEY)
   if (filterAgent.value !== null) {
     sessionStorage.setItem(SESSION_FILTER_AGENT_KEY, String(filterAgent.value))
   } else {
@@ -456,12 +513,12 @@ const pagination = ref({
   rowsPerPage: 50
 })
 
-const isEdit = computed(() => !!currentConnection.value || Boolean(props.previewConnectionId))
+const isEdit = computed(() => !!currentPersonal.value || !!currentConnection.value || Boolean(props.previewConnectionId))
 const agentsById = computed(() => new Map(agentOptionsData.value.map(agent => [agent.id, agent])))
 const toolsById = computed(() => new Map(serviceChoices.value.map(tool => [tool.id, tool])))
 
-function canInspectConsoleSoftware(connection: Connection): boolean {
-  return canTestConnection(connection) && toolsById.value.get(connection.service_id)?.code === 'console'
+function canInspectConsoleSoftware(connection: ConnectionRow): boolean {
+  return !isPersonal(connection) && canTestConnection(connection) && toolsById.value.get(connection.service_id)?.code === 'console'
 }
 
 function refreshConsoleSoftware(connectionId: number): void {
@@ -478,9 +535,10 @@ const stateFilterOptions = computed(() => [
 ])
 
 const filteredConnections = computed(() => {
-  let result = connectionStore.connections
-  if (filterAgent.value !== null)
-    result = result.filter(c => c.agent_id === filterAgent.value)
+  let result: ConnectionRow[]
+  if (filterUser.value !== null) result = accounts.value.filter(c => c.user_id === filterUser.value)
+  else if (filterAgent.value !== null) result = connectionStore.connections.filter(c => c.agent_id === filterAgent.value)
+  else result = [...accounts.value, ...connectionStore.connections]
   if (filterTool.value !== null)
     result = result.filter(c => c.service_id === filterTool.value)
   if (filterState.value === 'active')
@@ -491,7 +549,7 @@ const filteredConnections = computed(() => {
 })
 
 const columns = computed<QTableProps['columns']>(() => [
-  { name: 'agent_id', label: t('connection.colAgent'), field: 'agent_id', sortable: true, align: 'left', headerStyle: 'width: 18%', classes: 'connection-identity-cell' },
+  { name: 'agent_id', label: t('connection.personal.owner'), field: ownerLabel, sortable: true, align: 'left', headerStyle: 'width: 18%', classes: 'connection-identity-cell' },
   { name: 'service_id', label: t('connection.colTool'), field: 'service_id', sortable: true, align: 'left', headerStyle: 'width: 22%', classes: 'connection-identity-cell' },
   { name: 'active', label: t('connection.colState'), field: 'active', sortable: true, align: 'center', headerStyle: 'width: 64px' },
   { name: 'params', label: t('connection.colParams'), field: 'params', align: 'left' },
@@ -507,13 +565,18 @@ const agentOptions = computed(() =>
 )
 
 const serviceOptions = computed(() =>
-  serviceChoices.value.filter(tool => tool.can_disable !== false || tool.id === currentConnection.value?.service_id)
+  (personal.value ? personalServices.value : serviceChoices.value).filter(tool => tool.can_disable !== false || tool.id === currentConnection.value?.service_id)
     .map(tool => ({ id: tool.id, label: localizedToolLabel(tool) }))
 )
 
 function localizedToolLabel(tool: Service): string {
   const key = toolMessageKey(tool.code, 'label')
   return key && (!tool.can_edit || tool.label === t(key, {}, { locale: 'en' })) ? t(key) : tool.label
+}
+
+function ownerLabel(row: ConnectionRow) {
+  if (!isPersonal(row)) return getAgentName(row.agent_id)
+  return row.user_id === owner.value ? t('connection.personal.me') : userLabels.value.get(row.user_id) ?? '#' + row.user_id
 }
 
 function getAgentName(agentId: number): string {
@@ -523,7 +586,7 @@ function getAgentName(agentId: number): string {
 function isSystemTool(toolId: number): boolean {
   return toolsById.value.get(toolId)?.can_disable === false
 }
-function canEditSettings(connection: Connection): boolean {
+function canEditSettings(connection: ConnectionRow): boolean {
   return canManageConnection(connection) && (!isSystemTool(connection.service_id)
     || toolsById.value.get(connection.service_id)?.code === 'chat')
 }
@@ -589,7 +652,7 @@ function formatConfigValue(fieldName: string, value: unknown, toolId: number): s
 }
 
 function getConnectionParams(connectionId: number): Record<string, unknown> {
-  return connectionStore.getParamsForConnection(connectionId) || {}
+  return personalById.value.get(connectionId)?.params ?? connectionStore.getParamsForConnection(connectionId) ?? {}
 }
 
 function getVisibleConnectionParams(connectionId: number, toolId: number): VisibleConnectionParam[] {
@@ -606,17 +669,25 @@ function hasVisibleParams(connectionId: number, toolId: number): boolean {
   return getVisibleConnectionParams(connectionId, toolId).length > 0
 }
 
-async function openDialog(connection?: Connection) {
+async function openDialog(row?: ConnectionRow) {
+  if (personalBusy.value) return
+  const userRow = row && isPersonal(row) ? row : null
+  const connection = row && !isPersonal(row) ? row : null
+  if (userRow && !canEditSettings(userRow)) return
   const readOnly = connection?.managed === false
   if (!readOnly && !canEdit.value && !props.previewConnectionId && !(connection && canInspectPermissions(connection))) return
   if (!readOnly && connection && isSystemTool(connection.service_id) && !canEditSettings(connection)
     && !canInspectPermissions(connection)) return
   const generation = ++dialogGeneration
+  currentPersonal.value = userRow
+  targetUser.value = userRow?.user_id ?? filterUser.value ?? (userOptions.value.length === 1 ? userOptions.value[0]!.value : null)
+  personal.value = !!userRow || (!row && (filterUser.value !== null || !agentOptions.value.length)
+    && !!owner.value && !!personalServices.value.length)
   connectionTab.value = connection && !canEditSettings(connection) ? 'permissions' : 'settings'
   actionConnection = null
   saveError.value = null
   existingConnectionTarget.value = null
-  currentConnection.value = connection || null
+  currentConnection.value = connection
   if (readOnly || (connection && isSystemTool(connection.service_id) && !canEditSettings(connection))) {
     currentConnectionParams.value = null
     currentConnectionConfiguredParams.value = []
@@ -637,21 +708,91 @@ async function openDialog(connection?: Connection) {
       return
     }
   } else {
-    currentConnectionParams.value = null
-    currentConnectionConfiguredParams.value = []
+    currentConnectionParams.value = userRow?.params ?? null
+    currentConnectionConfiguredParams.value = userRow?.configured_params ?? []
   }
   showDialog.value = true
 }
 
-function confirmDelete(connection: Connection) {
-  if (!canManageConnection(connection) || isSystemTool(connection.service_id)) return
+watch(personal, () => {
+  saveError.value = null
+  existingConnectionTarget.value = null
+})
+let personalContext = 0
+function resetPersonal() {
+  personalContext++
+  personalBusy.value = false
+  if (personal.value) {
+    showDialog.value = false
+    currentPersonal.value = null
+    currentConnectionParams.value = null
+    currentConnectionConfiguredParams.value = []
+  }
+  if (connectionToDelete.value && isPersonal(connectionToDelete.value)) {
+    showDeleteDialog.value = false
+    connectionToDelete.value = null
+  }
+}
+watch([owner, canEdit, managementScope, session, listActive], resetPersonal, { flush: 'sync' })
+onBeforeUnmount(resetPersonal)
+
+async function changePersonal(action: () => Promise<unknown>, success: string, editing = false) {
+  if (personalBusy.value || !canEdit.value || !owner.value) return
+  const context = personalContext
+  personalBusy.value = true
+  if (editing) saveError.value = null
+  try {
+    await action()
+    if (context !== personalContext) return
+    if (editing) showDialog.value = false
+    emit('changed')
+    $q.notify({ type: 'positive', message: t(success) })
+  } catch (error) {
+    if (context !== personalContext) return
+    const status = isAxiosError(error) ? error.response?.status : undefined
+    if (status === 403 || status === 404) void reloadPersonal()
+    const message = t(status === 409
+      ? 'connection.personal.conflict' : 'connection.saveError')
+    if (editing && showDialog.value) saveError.value = message
+    else $q.notify({ type: 'negative', message })
+  } finally {
+    if (context === personalContext) personalBusy.value = false
+  }
+}
+
+function savePersonal(draft: PersonalDraft) {
+  const row = currentPersonal.value, user = targetUser.value
+  if (!personal.value || !showDialog.value || !user || !userLabels.value.has(user)
+    || !personalServices.value.some(item => item.id === draft.service_id)) return
+  if (row && row.service_id === draft.service_id && row.user_id === user) {
+    void changePersonal(() => personalConnections.update(row.id, { active: draft.active, params: draft.params }), 'connection.updated', true)
+  } else if (!row) {
+    const context = personalContext
+    void changePersonal(async () => {
+      await personalConnections.create(user, draft)
+      if (context !== personalContext || !listActive.value) return
+      if (filterUser.value !== null) filterUser.value = user
+      filterAgent.value = null
+      if (filterTool.value !== draft.service_id) filterTool.value = null
+      if (filterState.value !== 'all') filterState.value = draft.active ? 'active' : 'inactive'
+      pagination.value.page = 1
+    }, 'connection.created', true)
+  }
+}
+
+function confirmDelete(connection: ConnectionRow) {
+  if (personalBusy.value || !canManageConnection(connection) || isSystemTool(connection.service_id)) return
   connectionToDelete.value = connection
   showDeleteDialog.value = true
 }
 
-async function toggleActive(connection: Connection) {
+async function toggleActive(connection: ConnectionRow) {
   if (!canManageConnection(connection) || isSystemTool(connection.service_id)) return
   const newActive = !connection.active
+  if (isPersonal(connection)) {
+    return changePersonal(() => personalConnections.update(connection.id, { active: newActive }),
+      newActive ? 'connection.activated' : 'connection.deactivated')
+  }
   try {
     await connectionStore.updateConnection(connection.id, { active: newActive })
     await refreshMailAvailability()
@@ -752,7 +893,7 @@ async function persistForAction(payload: ConnectionPersistencePayload): Promise<
 }
 
 async function onSubmit(payload: ConnectionPersistencePayload) {
-  if (!canEdit.value) return
+  if (personal.value || !canEdit.value) return
   saveError.value = null
   existingConnectionTarget.value = null
 
@@ -864,6 +1005,14 @@ function apiErrorDetail(error: unknown): string | null {
 async function onDelete() {
   if (!canEdit.value) return
   if (connectionToDelete.value) {
+    const row = connectionToDelete.value
+    if (isPersonal(row)) {
+      connectionToDelete.value = null
+      if (canManageConnection(row) && personalById.value.has(row.id)) {
+        await changePersonal(() => personalConnections.remove(row.id), 'connection.personal.removed')
+      }
+      return
+    }
     try {
       await connectionStore.deleteConnection(connectionToDelete.value.id)
       await refreshMailAvailability()
@@ -897,7 +1046,14 @@ async function loadApproverLabels(): Promise<void> {
   }
 }
 
-watch([filterAgent, filterTool], () => {
+watch(filterUser, user => { if (user !== null) filterAgent.value = null }, { flush: 'sync' })
+watch(filterAgent, agent => { if (agent !== null) filterUser.value = null }, { flush: 'sync' })
+watch([userLabels, personalLoading], () => {
+  if (!listActive.value || personalLoading.value || personalFailed.value) return
+  if (filterUser.value !== null && !userLabels.value.has(filterUser.value)) filterUser.value = null
+  if (personal.value && targetUser.value !== null && !userLabels.value.has(targetUser.value)) resetPersonal()
+})
+watch([filterAgent, filterUser, filterTool], () => {
   if (!props.previewConnectionId) saveFiltersToSession()
   pagination.value.page = 1
 })
@@ -939,13 +1095,16 @@ async function loadPreview(): Promise<void> {
 }
 onMounted(() => props.previewConnectionId ? loadPreview() : loadConnectionsTab())
 let returningFromInactive = false
-onDeactivated(() => { returningFromInactive = true })
+onDeactivated(() => { returningFromInactive = true; listActive.value = false })
 onActivated(() => {
   // Async views can resolve after KeepAlive's initial activation. Only a real
   // departure suppresses the initial read and requires reconciliation on return.
   if (!returningFromInactive) return
   returningFromInactive = false
-  if (!props.previewConnectionId) void loadConnectionsTab()
+  if (!props.previewConnectionId) {
+    listActive.value = true
+    void loadConnectionsTab()
+  }
 })
 
 onBeforeUnmount(() => { dialogGeneration++; previewRequest++ })

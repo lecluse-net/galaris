@@ -1,1 +1,6 @@
-pub(super) const DEFINITIONS: &[&str] = &["CONNECTION_ACCESS", "CONNECTION_EDIT"];
+pub(super) const DEFINITIONS: &[&str] = &[
+    "CONNECTION_ACCESS",
+    "CONNECTION_EDIT",
+    "CONNECTION_MANAGE_TEAM",
+    "CONNECTION_MANAGE_ALL",
+];

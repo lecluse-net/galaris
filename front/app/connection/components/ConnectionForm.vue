@@ -1,7 +1,11 @@
 <template>
   <q-form :id="formId" @submit="onSubmit" class="q-gutter-md">
-    <div class="row no-wrap" style="gap: 16px">
-      <div class="col">
+    <div :class="personal && $q.screen.lt.md ? 'column' : 'row no-wrap'" style="gap: 16px">
+      <div v-if="personal" class="col">
+        <WorkspaceUserSelect v-model="userId" :options="userOptions ?? []" :label="t('connection.personal.user')"
+          :disable="isEdit || loading" filled />
+      </div>
+      <div v-else class="col">
         <AgentSelect
           v-model="form.agent_id"
           :options="agentOptions"
@@ -18,7 +22,7 @@
           :tools="selectableTools"
           :label="t('connection.tool')"
           :clearable="false"
-          :disable="isSystemConnection"
+          :disable="isSystemConnection || (personal && (isEdit || userId == null))"
           :dense="false"
           filled
           @update:model-value="onToolChange"
@@ -61,7 +65,7 @@
     </q-banner>
 
     <McpOAuthConnection
-      v-if="!selectedTool?.desktop_mcp_relay && selectedTool?.mcp_config?.auth?.type === 'oauth' && ['http', 'sse'].includes(selectedTool?.mcp_config?.type ?? '')"
+      v-if="!personal && !selectedTool?.desktop_mcp_relay && selectedTool?.mcp_config?.auth?.type === 'oauth' && ['http', 'sse'].includes(selectedTool?.mcp_config?.type ?? '')"
       :key="`${form.agent_id}:${form.service_id}`"
       :connection-id="props.connection?.agent_id === form.agent_id && props.connection?.service_id === form.service_id ? form.id : null"
       :can-edit="canEdit"
@@ -69,9 +73,9 @@
     />
 
     <McpOAuthConnection
-      v-if="['google', 'microsoft'].includes(selectedTool?.calendar_config?.settings?.source_kind ?? '') || ((selectedTool?.calendar_config?.settings?.source_kind ?? 'caldav') === 'caldav' && selectedTool?.calendar_config?.settings?.auth_type === 'oauth')"
+      v-if="!otherUser && (['google', 'microsoft'].includes(selectedTool?.calendar_config?.settings?.source_kind ?? '') || ((selectedTool?.calendar_config?.settings?.source_kind ?? 'caldav') === 'caldav' && selectedTool?.calendar_config?.settings?.auth_type === 'oauth'))"
       :key="`calendar:${form.agent_id}:${form.service_id}`" purpose="calendar"
-      :connection-id="props.connection?.agent_id === form.agent_id && props.connection?.service_id === form.service_id ? form.id : null"
+      :connection-id="(personal || props.connection?.agent_id === form.agent_id) && props.connection?.service_id === form.service_id ? form.id : null"
       :can-edit="canEdit"
       :prepare-connection="isValidForm && props.persistForAction ? prepareOAuthConnection : undefined"
     />
@@ -105,6 +109,7 @@
           <div class="col-value">
             <MailFolderAccess
               v-if="param.widget === 'mail_folder_tree'"
+              :personal="personal"
               :model-value="effectiveParamValue(param.name)"
               :connection-id="form.id"
               :disable="!canEdit"
@@ -174,7 +179,7 @@
       </q-card-section>
     </q-card>
 
-    <q-card v-if="selectedTool?.has_mail" flat bordered>
+    <q-card v-if="!personal && selectedTool?.has_mail" flat bordered>
       <q-card-section>
         <div class="text-subtitle2 q-mb-sm">{{ t('connection.mail.title') }}</div>
         <q-banner dense rounded class="bg-solaire-blue-light text-solaire-blue q-mb-md">
@@ -310,10 +315,11 @@ import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import { connectionParamLabel, connectionParamMessageKey, sortedConnectionParamEntries } from '@/app/services/facade'
 import { ConnectionParamInput, ServiceFilterSelect, type ConnectionParamDef, type ServiceIcon } from '@/app/services'
+import WorkspaceUserSelect from '@/WorkspaceUserSelect.vue'
 import { AgentSelect } from '@/app/agent'
 import { consoleService } from '@/app/console/facade'
 import { mailService, type MailApproverOption } from '@/app/connection/services/mailService'
-import connectionService, { type ConnectionActionResult } from '../services/connectionService'
+import connectionService, { type ConnectionActionResult, type PersonalDraft } from '../services/connectionService'
 import MailFolderAccess from './MailFolderAccess.vue'
 import McpOAuthConnection from './McpOAuthConnection.vue'
 import { authorizedKeysDeploymentCommands } from '@/app/console/facade'
@@ -366,7 +372,7 @@ interface Service {
 
 interface Connection {
   id: number
-  agent_id: number
+  agent_id?: number
   service_id: number
   active: boolean
 }
@@ -397,6 +403,9 @@ interface PendingHostKey {
 }
 
 const props = defineProps<{
+  personal?: boolean
+  otherUser?: boolean
+  userOptions?: { value: number; label: string }[]
   connection?: Connection | null
   connectionParams?: Record<string, unknown> | null
   configuredParams?: string[]
@@ -413,9 +422,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   submit: [payload: ConnectionSubmitPayload]
+  submitPersonal: [draft: PersonalDraft]
   configured: []
   cancel: []
 }>()
+const userId = defineModel<number | null>('userId', { default: null })
 const formId = useId()
 
 const form = ref({
@@ -501,6 +512,8 @@ const schemaParameters = computed((): SchemaParam[] => {
   const tool = selectedTool.value
   if (!tool?.connection_schema?.params) return []
   return sortedConnectionParamEntries(tool.connection_schema.params)
+    .filter(([, config]) => !props.otherUser || config.widget !== 'mail_folder_tree')
+    .filter(([name]) => !props.personal || !['services.management_scope', 'services.work_delegation_scope'].includes(name))
     .filter(([name]) => tool.code !== 'console' || !['mode', 'code_runtime_port', 'code_runtime_token'].includes(name))
     .map(([name, config]) => ({
       name,
@@ -576,7 +589,8 @@ function effectiveParamValue(name: string): string {
 }
 
 const isValidForm = computed(() => {
-  if (form.value.agent_id === null || form.value.service_id === null) return false
+  if (form.value.service_id === null) return false
+  if (props.personal ? !props.userOptions?.some(user => user.value === userId.value) : form.value.agent_id === null) return false
   if (
     selectedTool.value?.has_mail
     && effectiveParamValue('approval_required') === 'true'
@@ -653,7 +667,7 @@ function initForm(connection?: Connection, params?: Record<string, unknown> | nu
   if (connection) {
     form.value = {
       id: connection.id,
-      agent_id: connection.agent_id,
+      agent_id: connection.agent_id ?? null,
       service_id: connection.service_id,
       active: connection.active,
     }
@@ -686,8 +700,7 @@ function initForm(connection?: Connection, params?: Record<string, unknown> | nu
   }
 }
 
-function buildSubmitPayload(active: boolean = form.value.active): ConnectionSubmitPayload | null {
-  if (form.value.agent_id === null || form.value.service_id === null) return null
+function collectParameters(): PersonalDraft['params'] {
   const filteredParams: Record<string, string | null> = {}
   const configured = new Set([
     ...(props.configuredParams ?? []),
@@ -714,6 +727,11 @@ function buildSubmitPayload(active: boolean = form.value.active): ConnectionSubm
     filteredParams[key] = value !== '' ? value : null
   }
 
+  return filteredParams
+}
+
+function buildSubmitPayload(active: boolean = form.value.active): ConnectionSubmitPayload | null {
+  if (form.value.agent_id === null || form.value.service_id === null) return null
   return {
     id: form.value.id,
     data: {
@@ -721,13 +739,17 @@ function buildSubmitPayload(active: boolean = form.value.active): ConnectionSubm
       service_id: form.value.service_id,
       active,
     },
-    params: filteredParams,
+    params: collectParameters(),
   }
 }
 
 async function onSubmit() {
   if (!canEdit.value) return
-  if (!isValidForm.value || consoleAction.value !== null) return
+  if (!isValidForm.value || consoleAction.value !== null || props.loading) return
+  if (props.personal && form.value.service_id !== null) {
+    emit('submitPersonal', { service_id: form.value.service_id, active: form.value.active, params: collectParameters() })
+    return
+  }
 
   if (selectedTool.value?.code === 'console' && consoleTarget.value === 'embedded') {
     const agentId = form.value.agent_id
@@ -930,7 +952,7 @@ watch(() => [props.connection, props.connectionParams] as const, ([newConnection
 
 watch(() => selectedTool.value, () => {
   if (!props.connection) initParamsFromSchema()
-  if (selectedTool.value?.has_mail) void loadApprovers()
+  if (selectedTool.value?.has_mail && (!props.personal || schemaParameters.value.some(p => p.name === 'approver_user_id'))) void loadApprovers()
 }, { immediate: true })
 
 onBeforeUnmount(() => { consoleContext += 1 })

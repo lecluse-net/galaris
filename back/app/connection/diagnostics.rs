@@ -51,12 +51,75 @@ async fn test_saved(
     Path(id): Path<i32>,
 ) -> Result<Json<Value>, ApiError> {
     actor.require_web_session(&headers)?;
+    authorize::require_any(&state.pool, &actor, &headers, READ_PRIVILEGES).await?;
+    if let Some((service, mail, calendar, files, carddav)) =
+        sqlx::query_as::<_, (i32, bool, bool, bool, bool)>(
+            "SELECT s.id,coalesce(jsonb_typeof(s.mail_config)='object',false),
+            coalesce(jsonb_typeof(s.calendar_config)='object',false),
+            coalesce(jsonb_typeof(s.file_share_config)='object',false),
+            coalesce(jsonb_typeof(s.carddav_config)='object',false)
+         FROM connections c JOIN services s ON s.id=c.service_id WHERE c.id=$1 AND c.user_id=$2",
+        )
+        .bind(id)
+        .bind(actor.user.id)
+        .fetch_optional(&state.pool)
+        .await?
+    {
+        let mut checks = Vec::new();
+        let mut status = "unsupported";
+        for (protocol, enabled) in [
+            ("mail", mail),
+            ("calendar", calendar),
+            ("file_share", files),
+            ("carddav", carddav),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let probe = async {
+                match protocol {
+                    "calendar" => crate::app::calendar::test_saved_connection(&state, id).await,
+                    "file_share" => crate::app::file_share::test_saved_connection(&state, id).await,
+                    "mail" => crate::bridge::mail::test_personal(&state, id, actor.user.id).await,
+                    "carddav" => crate::app::contact::test_carddav(&state, &actor, id).await,
+                    _ => None,
+                }
+            };
+            let ok = matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(30), probe).await,
+                Ok(Some(true))
+            );
+            if !ok {
+                status = "error"
+            } else if status != "error" {
+                status = "success"
+            }
+            checks.push(
+                json!({"protocol":protocol,"status":if ok{"success"}else{"error"},
+                "message":if ok{""}else{check_failure(&headers)}}),
+            );
+        }
+        let mut tx = state.pool.begin().await?;
+        actor.lock_grant(&mut tx, &headers, READ_PRIVILEGES).await?;
+        sqlx::query(
+            "SELECT id FROM connections WHERE id=$1 AND user_id=$2 AND service_id=$3 FOR SHARE",
+        )
+        .bind(id)
+        .bind(actor.user.id)
+        .bind(service)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| super::administration::missing(&headers))?;
+        tx.commit().await?;
+        return Ok(Json(json!({"status":status,"checks":checks})));
+    }
     let (mut tx, account) =
         super::administration::read_managed(&state, &actor, &headers, id).await?;
     let (code, mcp, mut protocols) = sqlx::query_as::<_, (String,bool,Vec<String>)>(
         "SELECT code,coalesce(mcp_config <> 'null'::jsonb,false),
         array_remove(ARRAY[
           CASE WHEN mail_config <> 'null'::jsonb THEN 'mail' END,
+          CASE WHEN carddav_config <> 'null'::jsonb THEN 'carddav' END,
           CASE WHEN calendar_config <> 'null'::jsonb THEN 'calendar' END,
           CASE WHEN rest_config <> 'null'::jsonb THEN 'rest' END,
           CASE WHEN file_share_config <> 'null'::jsonb AND NOT
@@ -128,6 +191,7 @@ async fn test_saved(
                 "messenger" if account.active => {
                     crate::app::messenger::test_saved_connection(&state, id).await
                 }
+                "carddav" => crate::app::contact::test_carddav(&state, &actor, id).await,
                 "calendar" => crate::app::calendar::test_saved_connection(&state, id).await,
                 "file_share" => crate::app::file_share::test_saved_connection(&state, id).await,
                 "internal"
@@ -195,7 +259,7 @@ async fn test_saved(
         }
         checks.push(json!({"protocol":protocol,"status":result,"message":message}));
     }
-    let (mut tx, current) =
+    let (tx, current) =
         super::administration::read_managed(&state, &actor, &headers, id).await?;
     if current.service_id != account.service_id
         || current.agent_id != account.agent_id

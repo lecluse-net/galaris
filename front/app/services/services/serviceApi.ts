@@ -204,6 +204,7 @@ export interface Service {
     has_file_share: boolean
     has_messenger: boolean
     has_listener: boolean
+    has_carddav?: boolean
     has_mail?: boolean
     has_calendar?: boolean
     can_edit: boolean

@@ -1,8 +1,11 @@
 use crate::modules::Module;
 
 pub(crate) mod acquisition;
+mod books;
+mod carddav;
 mod comparison;
 mod coordinates;
+pub(crate) use carddav::probe as test_carddav;
 mod directory;
 pub(crate) mod directory_resources;
 mod discovery;

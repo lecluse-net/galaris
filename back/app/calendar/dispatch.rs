@@ -131,7 +131,9 @@ pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: Cancella
                 }
             },
         }
-        let Some(_permit) = crate::core::health::rollout::enter() else { continue };
+        let Some(_permit) = crate::core::health::rollout::enter() else {
+            continue;
+        };
         let due = sqlx::query_as::<_, (i32, Uuid, Uuid, i32)>(
             "SELECT f.id,t.event_id,t.id,a.user_id FROM public.calendar_triggers t
              JOIN public.calendar_feeds f ON f.id=t.calendar_id
@@ -267,7 +269,10 @@ pub(super) async fn admit(
         || event.deleted
         || event.conflict
         || row.event_revision != event.revision
-        || snapshot.agent_id != feed.agent_id
+        || snapshot.agent_id
+            != feed
+                .agent_id
+                .ok_or_else(|| conflict("Agent required for dispatch"))?
     {
         status(
             &mut tx,
@@ -365,7 +370,8 @@ pub(super) async fn admit(
     let outcome = if let Some(definition) = event.process_definition_id {
         match process_admission::admit_calendar(
             &mut attempt,
-            feed.agent_id,
+            feed.agent_id
+                .ok_or_else(|| conflict("Agent required for dispatch"))?,
             definition,
             trigger,
             event.process_scheduled_by_agent,
@@ -407,7 +413,9 @@ pub(super) async fn admit(
             key,
             CalendarDraft {
                 trigger,
-                agent: feed.agent_id,
+                agent: feed
+                    .agent_id
+                    .ok_or_else(|| conflict("Agent required for dispatch"))?,
                 label: &snapshot.label,
                 instructions: &snapshot.instructions,
                 context: &snapshot.payload,
@@ -520,14 +528,25 @@ pub(super) async fn relaunch(
         ));
     }
     let previous_work = match (original.work_id, original.process_run_id) {
-        (None, None) => calendar_receipts(&mut tx, feed.agent_id, &[trigger])
-            .await?
-            .get(&trigger)
-            .copied(),
+        (None, None) => calendar_receipts(
+            &mut tx,
+            feed.agent_id
+                .ok_or_else(|| conflict("Agent required for dispatch"))?,
+            &[trigger],
+        )
+        .await?
+        .get(&trigger)
+        .copied(),
         (work_id, _) => work_id,
     };
     if let Some(run) = original.process_run_id {
-        let states = process::inspect(&mut tx, feed.agent_id, &[run]).await?;
+        let states = process::inspect(
+            &mut tx,
+            feed.agent_id
+                .ok_or_else(|| conflict("Agent required for dispatch"))?,
+            &[run],
+        )
+        .await?;
         if !states
             .get(&run)
             .is_some_and(|s| matches!(s.execution_state(), "done" | "error" | "cancelled"))
@@ -535,7 +554,13 @@ pub(super) async fn relaunch(
             return Err(conflict("The previous process is active or unavailable"));
         }
     } else if let Some(id) = previous_work {
-        let states = work::inspect(&mut tx, feed.agent_id, &[id]).await?;
+        let states = work::inspect(
+            &mut tx,
+            feed.agent_id
+                .ok_or_else(|| conflict("Agent required for dispatch"))?,
+            &[id],
+        )
+        .await?;
         if !states
             .get(&id)
             .is_some_and(|s| matches!(s.execution_state(), "done" | "error"))

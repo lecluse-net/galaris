@@ -21,6 +21,9 @@ pub(crate) fn handles(args: &Map<String, Value>) -> bool {
     else {
         return false;
     };
+    if locator.starts_with("account/") && locator.contains("/files/") {
+        return true;
+    }
     !matches!(
         scheme,
         "galaris"
@@ -48,7 +51,14 @@ pub(crate) struct Plan {
     info: bool,
     offset: usize,
     count: usize,
-    item: messenger::ArchivedAttachment,
+    item: Source,
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Source {
+    Archive(messenger::ArchivedAttachment),
+    Connected(super::personal::Selection),
 }
 
 impl Plan {
@@ -74,10 +84,20 @@ impl Plan {
             }
             _ => return Err(InferenceError::Forbidden),
         };
-        let item = messenger::resolve_archive(tx, agent, None, &uri)
-            .await
-            .map_err(|_| InferenceError::Storage)?
-            .ok_or(InferenceError::Forbidden)?;
+        let item = if uri.contains("://account/") && uri.contains("/files/") {
+            Source::Connected(
+                super::personal::Selection::admit(tx, agent, &uri)
+                    .await
+                    .map_err(|_| InferenceError::Forbidden)?,
+            )
+        } else {
+            Source::Archive(
+                messenger::resolve_archive(tx, agent, None, &uri)
+                    .await
+                    .map_err(|_| InferenceError::Storage)?
+                    .ok_or(InferenceError::Forbidden)?,
+            )
+        };
         Ok(Self {
             agent,
             info: tool == "file_info",
@@ -105,16 +125,28 @@ impl Plan {
         .into()
     }
     pub(crate) async fn execute(&self, state: &AppState) -> Result<Value, InferenceError> {
+        let item = match &self.item {
+            Source::Connected(selection) => {
+                return Box::pin(selection.read(
+                    state,
+                    self.agent,
+                    self.info,
+                    self.offset,
+                    self.count,
+                ))
+                .await
+                .map_err(|_| InferenceError::Forbidden);
+            }
+            Source::Archive(item) => item,
+        };
         if self.info {
-            return self
-                .item
+            return item
                 .describe(state, self.agent, &self.uri)
                 .await
                 .map_err(|_| InferenceError::Storage)?
                 .ok_or(InferenceError::Forbidden);
         }
-        let mime = self
-            .item
+        let mime = item
             .mime
             .split(';')
             .next()
@@ -129,8 +161,7 @@ impl Plan {
             || mime.ends_with("+json")
             || mime.ends_with("+xml");
         let limit = if text { TEXT_LIMIT } else { BINARY_LIMIT };
-        let file = self
-            .item
+        let file = item
             .read(state, self.agent, &self.uri, limit)
             .await
             .map_err(|_| InferenceError::Storage)?
@@ -143,18 +174,11 @@ impl Plan {
         if bytes.len() as u64 > limit {
             return Err(InferenceError::Forbidden);
         }
-        page(
-            &self.uri,
-            &self.item.mime,
-            &bytes,
-            text,
-            self.offset,
-            self.count,
-        )
+        page(&self.uri, &item.mime, &bytes, text, self.offset, self.count)
     }
 }
 
-fn page(
+pub(super) fn page(
     uri: &str,
     mime: &str,
     bytes: &[u8],

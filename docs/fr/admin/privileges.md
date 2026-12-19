@@ -28,6 +28,17 @@ requis pour l’action.
 équipes. Pour les connexions hors de votre périmètre de gestion, la fiche présente le service
 et l’état en lecture seule.
 
+Pour les comptes utilisateurs, `CONNECTION_ACCESS` permet de consulter ses propres
+connexions. Avec `CONNECTION_EDIT`, on peut les créer, les modifier et les supprimer.
+Deux privilèges complètent `CONNECTION_EDIT` et étendent ces actions à d’autres utilisateurs.
+
+- `CONNECTION_MANAGE_TEAM` couvre les personnes avec qui vous partagez au moins une équipe non archivée.
+- `CONNECTION_MANAGE_ALL` couvre tous les utilisateurs.
+
+Le rôle administrateur reçoit ces droits automatiquement. La gestion des agents reste
+indépendante. Gérer une connexion ne donne aucun droit de lecture sur les mails,
+agendas, contacts ou fichiers du propriétaire.
+
 | Fonction | Consultation | Modification ou contrôle |
 |---|---|---|
 | Agents | `AGENT_ACCESS` | `AGENT_EDIT` |

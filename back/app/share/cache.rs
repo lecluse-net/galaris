@@ -57,6 +57,7 @@ pub(super) const OBJECTS: &[&Object] = &[
         "share_grants", TriggerTiming::After, "DELETE",
         "REFERENCING OLD TABLE AS previous_grants FOR EACH STATEMENT EXECUTE FUNCTION share_grants_changed()",
     )),
+    &watch("connection_resource_shares", "INSERT OR DELETE OR UPDATE OF share_id, connection_id"),
     &watch("projects", "INSERT OR DELETE OR UPDATE OF share_id, owner_user_id, deleted_at"),
     &watch("project_tasks", "INSERT OR DELETE OR UPDATE OF share_id, project_id, owner_user_id, owner_agent_id, deleted_at"),
     &watch("documents", "INSERT OR DELETE OR UPDATE OF share_id, owner_user_id, owner_agent_id, deleted_at"),

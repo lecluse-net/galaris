@@ -102,21 +102,22 @@ async fn serve_with_gate(
     read: bool,
     edits: bool,
 ) -> (u16, JoinHandle<()>) {
-    serve_scenario(security, gate, indexed, search, read, edits, None).await
+    serve_scenario(
+        security,
+        gate,
+        indexed,
+        search,
+        read,
+        if edits { 3 } else { 0 },
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn serve_archive() -> (u16, JoinHandle<()>, oneshot::Receiver<Vec<u8>>) {
     let (writer, mime) = oneshot::channel();
-    let (port, worker) = serve_scenario(
-        Security::Tls,
-        None,
-        false,
-        false,
-        false,
-        false,
-        Some(writer),
-    )
-    .await;
+    let (port, worker) =
+        serve_scenario(Security::Tls, None, false, false, false, 0, Some(writer)).await;
     (port, worker, mime)
 }
 
@@ -126,7 +127,7 @@ async fn serve_scenario(
     indexed: bool,
     search: bool,
     read: bool,
-    edits: bool,
+    edit_count: usize,
     mut archive: Option<oneshot::Sender<Vec<u8>>>,
 ) -> (u16, JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -134,10 +135,13 @@ async fn serve_scenario(
     let worker = tokio::spawn(async move {
         let mut gate = gate;
         // The catalogue and the analysis have independent read proofs.
-        let rounds = if read && gate.is_none() {
+        let edits = edit_count > 0;
+        let rounds = if edits {
+            0..edit_count
+        } else if read && gate.is_none() {
             // The browser opens one exact message without running an agent search.
             1..2
-        } else if indexed || read || edits {
+        } else if indexed || read {
             0..3
         } else {
             0..1
@@ -421,6 +425,10 @@ async fn serve_submission(
         .unwrap();
     });
     (port, worker, done)
+}
+
+pub(crate) async fn serve_flags() -> (u16, JoinHandle<()>) {
+    serve_scenario(Security::Tls, None, false, false, false, 1, None).await
 }
 
 pub(crate) async fn serve_edits() -> (u16, JoinHandle<()>) {

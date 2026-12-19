@@ -176,3 +176,56 @@ async fn dav_writes_require_fresh_tags_and_never_repeat_after_redirect_or_confli
     )
     .await;
 }
+
+#[tokio::test]
+async fn personal_workspace_carddav_preserves_conditional_writes() {
+    use caldav::carddav;
+    const VCARD: &str = "BEGIN:VCARD\nVERSION:3.0\nFN:Test\nEND:VCARD";
+    let mut step = 0;
+    exercise(move |request| {
+        step += 1;
+        assert_eq!(request.headers()[header::AUTHORIZATION],"Basic dXNlcjpwYXNz");
+        if step!=1 { assert_eq!(request.url().path(),"/book/A%20One.vcf"); }
+        match step {
+            1=>{
+                assert_eq!(request.method().as_str(),"REPORT");
+                assert_eq!(request.headers()["depth"],"1");
+                assert!(std::str::from_utf8(content(&request)).unwrap().contains("addressbook-query"));
+                xml(&properties("/book/A%20One.vcf",&format!(r#"<d:getetag>&quot;v1&quot;</d:getetag><v:address-data xmlns:v="urn:ietf:params:xml:ns:carddav">{VCARD}</v:address-data>"#)))
+            }
+            2=>{
+                assert_eq!(request.method(),Method::PUT);
+                assert_eq!(request.headers()[header::IF_MATCH],r#""v1""#);
+                reply(412,"")
+            }
+            3=>{
+                assert_eq!(request.method(),Method::PUT);
+                assert_eq!(request.headers()[header::IF_NONE_MATCH],"*");
+                assert_eq!(content(&request),VCARD.as_bytes());
+                reply(201,"")
+            }
+            4=>{
+                assert_eq!(request.method(),Method::GET);
+                axum::http::Response::builder().status(200).header(header::ETAG,r#""v2""#).body(VCARD.to_owned()).unwrap().into()
+            }
+            5=>{
+                assert_eq!(request.method(),Method::DELETE);
+                assert_eq!(request.headers()[header::IF_MATCH],r#""v2""#);
+                reply(204,"")
+            }
+            _=>panic!("a stale write must not be replayed"),
+        }
+    }, async {
+        let dav=caldav::Provider{auth:Authorization::Basic{username:"user",password:Some("pass")},icloud:false};
+        let base=parse_https("https://private.example.test/book/").unwrap();
+        let rows=carddav::list(&dav,&base).await.unwrap();
+        assert_eq!(rows[0]["locator"],"A%20One.vcf");
+        assert_eq!(rows[0]["vcard"],VCARD);
+        let url=base.join(rows[0]["locator"].as_str().unwrap()).unwrap();
+        assert!(matches!(carddav::put(&dav,&url,VCARD,rows[0]["etag"].as_str()).await,Err(caldav::Error::Conflict)));
+        carddav::put(&dav,&url,VCARD,None).await.unwrap();
+        let card=carddav::read(&dav,&url).await.unwrap();
+        assert_eq!(card["vcard"],VCARD);
+        dav.remove(&url,card["etag"].as_str().unwrap()).await.unwrap();
+    }).await;
+}

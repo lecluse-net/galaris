@@ -10,6 +10,8 @@ export const test = base.extend({
       failures.push(`Unexpected API request: ${route.request().method()} ${route.request().url()}`)
       await route.fulfill({ status: 500, json: { detail: 'Missing component test fixture' } })
     })
+    // Agent-only scenarios start with no personal accounts in the combined list.
+    await page.route('**/api/connections/personal?*', route => route.fulfill({ json: [] }))
     // Documents have no sharing in ordinary editor fixtures. Dedicated sharing tests override this route.
     await page.route('**/api/documents/formats', route => route.fulfill({ json: ['text', 'data'].map(code => ({
       code, version: 1, contract_version: 1, provider: 'galaris', storage_kind: 'text',

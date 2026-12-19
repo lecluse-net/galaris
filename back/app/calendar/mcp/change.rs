@@ -176,7 +176,7 @@ pub(crate) async fn snapshot(
         .await
         .map_err(storage)?
         .ok_or(InferenceError::Forbidden)?;
-    if feed.agent_id != agent
+    if feed.agent_id.ok_or(InferenceError::Forbidden)? != agent
         || !feed.active
         || feed.source_kind != "internal"
         || (op != Change::Action && !feed.writable)
@@ -262,7 +262,12 @@ pub(crate) async fn apply(
         .map_err(storage)?
         .ok_or(InferenceError::Forbidden)?;
     if matches!(op, Change::Create | Change::Update) {
-        resolve_schedule(tx, feed.agent_id, &mut args).await?;
+        resolve_schedule(
+            tx,
+            feed.agent_id.ok_or(InferenceError::Forbidden)?,
+            &mut args,
+        )
+        .await?;
     }
     let fields = args.as_object_mut().ok_or(INVALID)?;
     for name in ["calendar_id", "service_code", "account_email"] {
@@ -276,7 +281,7 @@ pub(crate) async fn apply(
         let receipt = event_commands::create_for_agent(tx, &[connection], id, key, data)
             .await
             .map_err(domain)?;
-        return present(tx, feed.agent_id, receipt).await;
+        return present(tx, feed.agent_id.ok_or(InferenceError::Forbidden)?, receipt).await;
     }
     let event = event_store::by_uid(tx, id, &uid)
         .await
@@ -295,7 +300,7 @@ pub(crate) async fn apply(
             event_commands::delete_in(tx, &feed, event.id, data, key, None).await
         }
         .map_err(domain)?;
-        return present(tx, feed.agent_id, receipt).await;
+        return present(tx, feed.agent_id.ok_or(InferenceError::Forbidden)?, receipt).await;
     }
     let action: Option<Uuid> =
         serde_json::from_value(fields.remove("action_id").unwrap_or(Value::Null))

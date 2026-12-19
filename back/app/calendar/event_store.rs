@@ -20,7 +20,7 @@ use crate::{
 #[derive(FromRow)]
 pub(super) struct Feed {
     pub(super) id: i32,
-    pub(super) agent_id: i32,
+    pub(super) agent_id: Option<i32>,
     pub(super) label: String,
     pub(super) owner_label: Option<String>,
     pub(super) source_kind: String,
@@ -58,10 +58,10 @@ impl Feed {
 }
 
 const FEED: &str = "SELECT f.id,c.agent_id,f.label,f.owner_label,f.source_kind,f.timezone,f.active,
-                           c.active AS connection_active,f.writable,f.actions_enabled,f.initialized,
+                           c.active AS connection_active,f.writable,(c.agent_id IS NOT NULL AND f.actions_enabled) AS actions_enabled,f.initialized,
                            f.last_synced_at,f.last_error,f.sync_interval_hours
                     FROM public.calendar_feeds f JOIN public.connections c ON c.id=f.connection_id
-                    JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL";
+                    LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL";
 
 pub(super) async fn feed(
     db: &mut PgConnection,
@@ -75,8 +75,8 @@ pub(super) async fn feed(
         // connection and agent before the feed row.
         let held:Option<i32>=sqlx::query_scalar(
             "SELECT c.id FROM public.calendar_feeds f JOIN public.connections c ON c.id=f.connection_id
-             JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-             WHERE f.id=$1 AND f.deleted_at IS NULL AND (a.user_id=$2 OR $3) FOR SHARE OF c,a",
+             WHERE f.id=$1 AND f.deleted_at IS NULL AND (c.user_id=$2 OR EXISTS (
+             SELECT 1 FROM agents a WHERE a.id=c.agent_id AND a.deleted_at IS NULL AND (a.user_id=$2 OR $3) FOR SHARE)) FOR SHARE OF c",
         ).bind(calendar).bind(user).bind(global).fetch_optional(&mut *db).await?;
         if held.is_none() {
             return Err(missing("Calendar not found"));
@@ -84,7 +84,7 @@ pub(super) async fn feed(
     }
     let tail = if lock { " FOR UPDATE OF f" } else { "" };
     sqlx::query_as(&format!(
-        "{FEED} WHERE f.id=$1 AND f.deleted_at IS NULL AND (a.user_id=$2 OR $3){tail}"
+        "{FEED} WHERE f.id=$1 AND f.deleted_at IS NULL AND (c.user_id=$2 OR (a.id IS NOT NULL AND (a.user_id=$2 OR $3))){tail}"
     ))
     .bind(calendar)
     .bind(user)
@@ -100,7 +100,7 @@ pub(super) async fn feeds(
     calendar_ids: Option<&[i32]>,
 ) -> Result<Vec<Feed>, ApiError> {
     Ok(sqlx::query_as(&format!(
-        "{FEED} WHERE c.agent_id=$1 AND c.active AND f.active AND f.deleted_at IS NULL
+        "{FEED} WHERE a.id IS NOT NULL AND c.agent_id=$1 AND c.active AND f.active AND f.deleted_at IS NULL
             AND ($2::integer[] IS NULL OR f.id=ANY($2)) ORDER BY f.id"
     ))
     .bind(agent)
@@ -115,7 +115,7 @@ pub(super) async fn delegated_feeds(
     calendar_ids: Option<&[i32]>,
 ) -> Result<Vec<Feed>, sqlx::Error> {
     sqlx::query_as(&format!(
-        "{FEED} WHERE c.id=ANY($1) AND c.active AND f.active AND f.deleted_at IS NULL
+        "{FEED} WHERE a.id IS NOT NULL AND c.id=ANY($1) AND c.active AND f.active AND f.deleted_at IS NULL
             AND ($2::integer[] IS NULL OR f.id=ANY($2)) ORDER BY f.id"
     ))
     .bind(connections)
@@ -136,7 +136,7 @@ pub(super) async fn delegated_feed(
         "FOR SHARE OF f"
     };
     sqlx::query_as(&format!(
-        "{FEED} WHERE c.id=ANY($1) AND c.active AND f.deleted_at IS NULL AND f.id=$2
+        "{FEED} WHERE a.id IS NOT NULL AND c.id=ANY($1) AND c.active AND f.deleted_at IS NULL AND f.id=$2
          {tail}"
     ))
     .bind(connections)
@@ -403,7 +403,11 @@ pub(super) async fn delete(
         .bind(event.id)
         .execute(&mut *db)
         .await?;
-    cancel_pending(db, feed.agent_id, event.id).await?;
+    if let Some(agent) = feed.agent_id {
+        cancel_pending(db, agent, event.id).await?;
+    } else {
+        crate::app::connection::resources::forget_calendar(db, feed.id, Some(event.id)).await?;
+    }
     Ok(deleted)
 }
 
@@ -466,7 +470,9 @@ pub(super) async fn project_revision(
         .bind(event.revision)
         .execute(&mut *db)
         .await?;
-    cancel_pending(db, feed.agent_id, event.id).await?;
+    if let Some(agent) = feed.agent_id {
+        cancel_pending(db, agent, event.id).await?;
+    }
     project(
         db,
         feed,
@@ -674,4 +680,66 @@ pub(super) async fn ensure_coverage(
         }
     }
     Ok(())
+}
+
+/// Event-only grants never authorize feed settings, history or sibling events.
+pub(super) async fn event_feed(
+    db: &mut PgConnection,
+    calendar: i32,
+    user: i32,
+    global: bool,
+    event: Option<Uuid>,
+    write: bool,
+    lock: bool,
+) -> Result<Feed, ApiError> {
+    use crate::app::connection::resources::{Reader, require};
+    let connection: Option<i32> = sqlx::query_scalar(
+        "SELECT c.id FROM calendar_feeds f JOIN connections c ON c.id=f.connection_id
+         WHERE f.id=$1 AND c.user_id IS NOT NULL AND f.deleted_at IS NULL",
+    )
+    .bind(calendar)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(connection) = connection else {
+        return feed(db, calendar, user, global, lock).await;
+    };
+    let mut keys = vec![("calendar", calendar.to_string())];
+    if let Some(event) = event {
+        keys.push(("calendar_event", event.to_string()));
+    }
+    require(db, Reader::User(user), connection, &keys, write).await?;
+    let tail = if lock { " FOR UPDATE OF f" } else { "" };
+    sqlx::query_as(&format!(
+        "{FEED} WHERE f.id=$1 AND c.id=$2 AND f.active AND f.deleted_at IS NULL{tail}"
+    ))
+    .bind(calendar)
+    .bind(connection)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| missing("Calendar not found"))
+}
+
+/// Shared calendars add only the exact authorized feeds, not their siblings
+/// on the same connection. Individual grants require a matching event UID.
+pub(super) async fn shared_feeds(
+    db: &mut PgConnection,
+    agent: i32,
+    ids: Option<&[i32]>,
+    uid: Option<&str>,
+    write: bool,
+) -> Result<Vec<Feed>, sqlx::Error> {
+    let tail = if write { " FOR UPDATE OF f" } else { "" };
+    sqlx::query_as(&format!("{FEED}
+        JOIN users u ON u.id=c.user_id AND u.is_active
+        WHERE c.active AND f.active AND f.deleted_at IS NULL
+          AND ($2::integer[] IS NULL OR f.id=ANY($2))
+          AND EXISTS (
+            SELECT FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
+            WHERE r.connection_id=c.id AND e.agent_id=$1 AND (NOT $4 OR e.can_write) AND
+             ((r.resource_kind='calendar' AND r.locator=f.id::text) OR
+              ($3::text IS NOT NULL AND r.resource_kind='calendar_event' AND EXISTS (
+                SELECT FROM calendar_events ev WHERE ev.calendar_id=f.id AND ev.uid=$3 AND ev.id::text=r.locator)))
+            FOR SHARE OF r,e)
+          ORDER BY f.id FOR SHARE OF c,u{tail}"))
+        .bind(agent).bind(ids).bind(uid).bind(write).fetch_all(db).await
 }

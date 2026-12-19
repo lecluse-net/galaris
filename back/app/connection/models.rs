@@ -5,6 +5,7 @@ pub(super) const MODELS: &[&Model] = &[
     &CONNECTION_OAUTH,
     &CONNECTION_PARAMS,
     &CONNECTIONS,
+    &CONNECTION_RESOURCE_SHARES,
     &SERVICE_FUNCTION_STATE,
 ];
 
@@ -75,20 +76,25 @@ const CONNECTIONS: Model = Model {
     columns: &[
         C::required("id", "serial"),
         C::required("service_id", "integer"),
-        C::required("agent_id", "integer"),
+        C::optional("agent_id", "integer"),
+        C::optional("user_id", "integer"),
         C::required("active", "boolean"),
         C::optional("singleton_key", "integer").default("'0'"),
     ],
     constraints: &[
         "CONSTRAINT ck_connection_singleton_key CHECK (singleton_key IS NULL OR singleton_key = 0)",
+        "CONSTRAINT ck_connection_owner CHECK (num_nonnulls(agent_id,user_id) = 1)",
+        "CONSTRAINT uq_connection_user_service UNIQUE (service_id, user_id, singleton_key)",
         "CONSTRAINT uq_connection_agent_service UNIQUE (service_id, agent_id, singleton_key)",
         "PRIMARY KEY (id)",
     ],
     foreign_keys: &[
+        "FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE RESTRICT",
         "FOREIGN KEY (agent_id) REFERENCES agents (id)",
         "FOREIGN KEY (service_id) REFERENCES services (id)",
     ],
     indexes: &[
+        I::new("ix_connections_user_id", &["user_id"]),
         I::new("ix_connections_agent_id", &["agent_id"]),
         I::new("ix_connections_id", &["id"]),
         I::new("ix_connections_service_id", &["service_id"]),
@@ -116,4 +122,27 @@ const SERVICE_FUNCTION_STATE: Model = Model {
         I::new("ix_service_function_state_id", &["id"]),
         I::new("ix_service_function_state_service_id", &["service_id"]),
     ],
+};
+
+// A binding identifies one resource, never the account credentials. Permissions
+// and effective recipients are maintained exclusively by app.share.
+const CONNECTION_RESOURCE_SHARES: Model = Model {
+    table: "connection_resource_shares",
+    columns: &[
+        C::required("share_id", "uuid"),
+        C::required("connection_id", "integer"),
+        C::required("resource_kind", "varchar(30)"),
+        C::required("locator", "text"),
+    ],
+    constraints: &[
+        "PRIMARY KEY (share_id)",
+        "UNIQUE (connection_id, resource_kind, locator)",
+        "CONSTRAINT ck_connection_resource_kind CHECK (resource_kind IN ('mail_folder','mail_message','file_folder','file','address_book','contact','calendar','calendar_event'))",
+        "CONSTRAINT ck_connection_resource_locator CHECK (octet_length(locator) BETWEEN 1 AND 1800)",
+    ],
+    foreign_keys: &[
+        "FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE RESTRICT",
+        "FOREIGN KEY (share_id,resource_kind) REFERENCES share_configs (id,resource_kind) ON DELETE CASCADE",
+    ],
+    indexes: &[],
 };

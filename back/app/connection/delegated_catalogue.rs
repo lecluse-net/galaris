@@ -112,12 +112,12 @@ pub(crate) async fn mail_addresses(
                 s.messenger_config,s.mail_config,s.calendar_config,s.listener_config,
                 alias.name, p.param_value AS local, s.global_params->alias.name AS inherited
          FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          CROSS JOIN LATERAL (
             SELECT coalesce(s.mail_config->'param_map'->>'email_address','email_address') AS name
          ) alias
          LEFT JOIN public.connection_params p ON p.connection_id=c.id AND p.param_name=alias.name
-         WHERE c.id=ANY($1) AND jsonb_typeof(s.mail_config)='object'
+         WHERE (a.id IS NOT NULL OR EXISTS (SELECT FROM users WHERE id=c.user_id AND is_active)) AND c.id=ANY($1) AND jsonb_typeof(s.mail_config)='object'
            AND s.connection_schema->'params'->alias.name->>'type' IS DISTINCT FROM 'password'",
     )
     .bind(ids)

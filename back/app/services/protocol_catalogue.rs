@@ -1,4 +1,4 @@
-//! Shared Mail and Calendar connection parameter declarations.
+//! Shared Mail, Contacts and Calendar connection parameter declarations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -66,6 +66,7 @@ pub(super) struct Protocol {
 pub(super) struct Catalogue {
     pub mail: Protocol,
     pub calendar: Protocol,
+    pub contact: Protocol,
 }
 
 pub(super) fn catalogue() -> Result<&'static Catalogue, String> {

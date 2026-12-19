@@ -11,16 +11,16 @@ tests remain authoritative for behavior.
 
 - 77 declared backend modules;
 - 39 declared frontend modules;
-- 609 backend dependency edges;
+- 614 backend dependency edges;
 - 240 frontend dependency edges;
-- 388 edges between `app`/`bridge` domains;
-- 101 directly bidirectional domain pairs;
+- 392 edges between `app`/`bridge` domains;
+- 103 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 841 detected HTTP/WebSocket handlers;
-- 245 detected DbAdmin tables;
+- 866 detected HTTP/WebSocket handlers;
+- 248 detected DbAdmin tables;
 - 220 detected native MCP tools;
-- 64 detected Vue pages.
+- 65 detected Vue pages.
 
 ## Backend Modules
 
@@ -40,7 +40,7 @@ tests remain authoritative for behavior.
 | `app.share` | app | no | yes | `cache.rs`, `mod.rs`, `models.rs`, `policy.rs` |
 | `app.harness` | app | no | yes | `checkpoint.rs`, `contracts.rs`, `decision.rs`, `events.rs`, `inference.rs`, `mod.rs`, `native_skills.rs`, `structured_output.rs` |
 | `app.harnesses` | app | no | yes | `administration.rs`, `catalogue.rs`, `changes.rs`, `configuration.rs`, `dbadmin.rs`, `endpoints.rs`, `external.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `router.rs` |
-| `app.connection` | app | no | yes | `administration.rs`, `agent_change.rs`, `calendar_oauth.rs`, `capabilities.rs`, `delegated_catalogue.rs`, `diagnostics.rs`, `initial_grants.rs`, `management_read.rs`, `mcp_oauth.rs`, `messenger_account.rs`, `metadata.rs`, `mod.rs`, `models.rs`, `oauth.rs`, `parameters.rs`, `policy_router.rs`, `privileges.rs`, `refresh.rs`, `runtime.rs`, `singleton_migration.rs` |
+| `app.connection` | app | no | yes | `administration.rs`, `agent_change.rs`, `calendar_oauth.rs`, `capabilities.rs`, `delegated_catalogue.rs`, `diagnostics.rs`, `initial_grants.rs`, `management_read.rs`, `mcp_oauth.rs`, `messenger_account.rs`, `metadata.rs`, `mod.rs`, `models.rs`, `oauth.rs`, `parameters.rs`, `policy_router.rs`, `privileges.rs`, `refresh.rs`, `resources.rs`, `runtime.rs`, `singleton_migration.rs` |
 | `app.calendar` | app | no | yes | `dbadmin.rs`, `diagnostics.rs`, `dispatch.rs`, `event_commands.rs`, `event_read.rs`, `event_store.rs`, `execution_read.rs`, `feed_commands.rs`, `feeds.rs`, `ical.rs`, `ical_wire.rs`, `journal.rs`, `legacy_task_admissions.rs`, `mcp.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `provider_codec.rs`, `resources.rs`, `router.rs`, `sync.rs` |
 | `app.skill` | app | no | yes | `archives.rs`, `authorization.rs`, `change.rs`, `files.rs`, `learning.rs`, `mcp.rs`, `metadata.rs`, `migration.rs`, `mod.rs`, `models.rs`, `ownership.rs`, `personal.rs`, `privileges.rs`, `router.rs`, `runtime.rs`, `seed.rs`, `service.rs`, `storage.rs` |
 | `app.webhook` | app | no | yes | `mod.rs` |
@@ -48,7 +48,7 @@ tests remain authoritative for behavior.
 | `app.topic` | app | no | yes | `catalogue.rs`, `change.rs`, `content.rs`, `edit.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `read.rs`, `resources.rs`, `router.rs`, `tools.rs` |
 | `app.document` | app | no | yes | `agent_library.rs`, `attachment_metadata.rs`, `browse_references.rs`, `chart.rs`, `chat.rs`, `classification.rs`, `create.rs`, `data_lifecycle.rs`, `data_query.rs`, `deletion.rs`, `export_pdf.rs`, `file_browser.rs`, `file_change.rs`, `file_search.rs`, `folder_collections.rs`, `format_migration.rs`, `formats.rs`, `goal_tracking.rs`, `human_memory.rs`, `import.rs`, `library.rs`, `library_facets.rs`, `library_keywords.rs`, `link_card.rs`, `live_acl.rs`, `logical_folder.rs`, `managed_write.rs`, `manager_projection.rs`, `mcp_reads.rs`, `mcp_share.rs`, `mindmap_summary.rs`, `mod.rs`, `models.rs`, `owner_options.rs`, `ownership.rs`, `privilege_migration.rs`, `privileges.rs`, `realtime.rs`, `references.rs`, `resource_cleanup.rs`, `safety.rs`, `sharing_level.rs`, `sharing_reads.rs`, `source.rs`, `summary.rs`, `summary_http.rs`, `summary_source.rs`, `text_attachments.rs`, `text_attachments_test.rs`, `text_edit.rs`, `thumbnail.rs`, `topic_assignment.rs`, `topic_catalogue.rs`, `work_files.rs` |
 | `app.memory` | app | no | yes | `acquisition.rs`, `browse.rs`, `catalogue_projection.rs`, `catalogue_titles.rs`, `cleanup_journal.rs`, `cleanup_runtime.rs`, `contact_projection.rs`, `deduplication.rs`, `file_search.rs`, `finding_router.rs`, `forgetting.rs`, `graph_expand.rs`, `graph_resources.rs`, `graph_roots.rs`, `graph_state.rs`, `indexing.rs`, `item_router.rs`, `items.rs`, `lab_recall.rs`, `legacy_cleanup.rs`, `library_state.rs`, `link_reconciliation.rs`, `link_router.rs`, `managed_cleanup.rs`, `media_analysis.rs`, `metrics.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `projection.rs`, `realtime.rs`, `rebuild.rs`, `recall.rs`, `reference_integrity.rs`, `router.rs`, `storage_retention.rs`, `topic_projection.rs` |
-| `app.contact` | app | no | yes | `acquisition.rs`, `comparison.rs`, `coordinates.rs`, `directory.rs`, `directory_resources.rs`, `discovery.rs`, `edits.rs`, `forget_http.rs`, `forgetting.rs`, `keys.rs`, `mail_key.rs`, `mcp.rs`, `merge.rs`, `mod.rs`, `models.rs`, `phone_key.rs`, `privileges.rs`, `reachable.rs`, `reconciliation.rs`, `reference.rs`, `resources.rs`, `router.rs` |
+| `app.contact` | app | no | yes | `acquisition.rs`, `books.rs`, `carddav.rs`, `comparison.rs`, `coordinates.rs`, `directory.rs`, `directory_resources.rs`, `discovery.rs`, `edits.rs`, `forget_http.rs`, `forgetting.rs`, `keys.rs`, `mail_key.rs`, `mcp.rs`, `merge.rs`, `mod.rs`, `models.rs`, `phone_key.rs`, `privileges.rs`, `reachable.rs`, `reconciliation.rs`, `reference.rs`, `resources.rs`, `router.rs` |
 | `app.dream` | app | no | yes | `actions.rs`, `events.rs`, `findings.rs`, `live.rs`, `manual.rs`, `mod.rs`, `models.rs`, `monitoring.rs`, `privileges.rs`, `receipts.rs`, `scheduler.rs`, `source_admission.rs`, `structure.rs`, `thumbnail.rs`, `topic.rs` |
 | `app.work` | app | no | yes | `collaboration.rs`, `dbadmin.rs`, `execution.rs`, `file_links.rs`, `goal_outcome.rs`, `inference.rs`, `legacy_dispatch.rs`, `legacy_recovery.rs`, `mod.rs`, `models.rs`, `native_budget.rs`, `native_control.rs`, `native_cost.rs`, `native_create.rs`, `native_edit.rs`, `native_plan.rs`, `native_read.rs`, `native_recovery.rs`, `native_retention.rs`, `native_router.rs`, `native_text.rs`, `native_timing.rs`, `privileges.rs`, `process_await_tests.rs`, `process_origin.rs`, `progress.rs`, `project.rs`, `realtime.rs`, `replacement_worker.rs`, `resources.rs`, `result_content.rs`, `scheduled_admission.rs`, `scheduled_status.rs`, `service_deleted.rs`, `skill_admission.rs` |
 | `app.goal` | app | no | yes | `agenda.rs`, `cadence.rs`, `calendar.rs`, `categories.rs`, `commands.rs`, `cycles.rs`, `forced_work.rs`, `judgement.rs`, `manual_run.rs`, `mcp.rs`, `memory_source.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `process.rs`, `read.rs`, `referrers.rs`, `resources.rs`, `retrospective.rs`, `router.rs`, `terminal.rs`, `windows.rs` |
@@ -63,7 +63,7 @@ tests remain authoritative for behavior.
 | `app.audio` | app | no | yes | `mod.rs`, `normalization.rs`, `privileges.rs`, `transcription.rs` |
 | `app.onboarding` | app | no | yes | `mod.rs`, `overview.rs`, `router.rs` |
 | `app.voice` | app | no | yes | `browser.rs`, `deletion.rs`, `hangup.rs`, `history.rs`, `history_notice.rs`, `legacy_service_migration.rs`, `listeners.rs`, `mod.rs`, `models.rs`, `ownership.rs`, `privileges.rs`, `realtime.rs`, `response_gate.rs` |
-| `app.file_share` | app | no | yes | `access.rs`, `agent_directory.rs`, `analysis.rs`, `archive_read.rs`, `browser.rs`, `catalogue_binding.rs`, `catalogue_probe.rs`, `catalogue_resources.rs`, `chat_image.rs`, `connected.rs`, `console_browser.rs`, `console_proof.rs`, `directory_search.rs`, `discovery.rs`, `documentation_navigation.rs`, `documentation_read.rs`, `documentation_uri.rs`, `downloads.rs`, `file_access.rs`, `goal_directory.rs`, `index_graph.rs`, `index_search.rs`, `indexing.rs`, `managed.rs`, `media.rs`, `media_admission.rs`, `media_console.rs`, `media_release.rs`, `mod.rs`, `models.rs`, `observations.rs`, `operation_memos.rs`, `pdf.rs`, `pdf_insights.rs`, `privileges.rs`, `process_directory.rs`, `resource_directory.rs`, `skill_directory.rs`, `test_support.rs`, `uploads.rs` |
+| `app.file_share` | app | no | yes | `access.rs`, `agent_directory.rs`, `analysis.rs`, `archive_read.rs`, `browser.rs`, `catalogue_binding.rs`, `catalogue_probe.rs`, `catalogue_resources.rs`, `chat_image.rs`, `connected.rs`, `console_browser.rs`, `console_proof.rs`, `directory_search.rs`, `discovery.rs`, `documentation_navigation.rs`, `documentation_read.rs`, `documentation_uri.rs`, `downloads.rs`, `file_access.rs`, `goal_directory.rs`, `index_graph.rs`, `index_search.rs`, `indexing.rs`, `managed.rs`, `media.rs`, `media_admission.rs`, `media_console.rs`, `media_release.rs`, `mod.rs`, `models.rs`, `observations.rs`, `operation_memos.rs`, `pdf.rs`, `pdf_insights.rs`, `personal.rs`, `privileges.rs`, `process_directory.rs`, `resource_directory.rs`, `skill_directory.rs`, `test_support.rs`, `uploads.rs` |
 | `app.dataset` | app | no | yes | `mod.rs`, `privileges.rs`, `router.rs` |
 | `app.console` | app | no | yes | `bound.rs`, `deployment.rs`, `files.rs`, `keys.rs`, `legacy.rs`, `manager.rs`, `mod.rs`, `models.rs`, `native.rs`, `privileges.rs`, `provision.rs`, `router.rs`, `sftp.rs`, `transport.rs` |
 | `app.code` | app | no | yes | `checkout.rs`, `editor.rs`, `editor_configuration.rs`, `mod.rs`, `models.rs`, `presentation.rs`, `privileges.rs`, `repositories.rs`, `resources.rs` |
@@ -72,8 +72,8 @@ tests remain authoritative for behavior.
 | `app.mcp` | app | no | yes | `documentation.rs`, `file_directory.rs`, `mod.rs`, `models.rs`, `native.rs`, `principal.rs`, `privileges.rs`, `system.rs`, `tests.rs`, `tokens.rs`, `tools.rs`, `transport.rs` |
 | `bridge.n8n` | bridge | no | yes | `client.rs`, `configuration.rs`, `engine.rs`, `mod.rs`, `tests.rs` |
 | `bridge.code_server` | bridge | no | yes | `mod.rs` |
-| `bridge.mail` | bridge | no | yes | `administration.rs`, `admission.rs`, `agent.rs`, `approval_notifications.rs`, `browser.rs`, `dbadmin.rs`, `diagnostic.rs`, `imap.rs`, `indexed.rs`, `journal.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `smtp.rs` |
-| `bridge.calendar` | bridge | no | yes | `caldav.rs`, `mod.rs`, `monitor.rs`, `rest.rs`, `transport.rs` |
+| `bridge.mail` | bridge | no | yes | `administration.rs`, `admission.rs`, `agent.rs`, `approval_notifications.rs`, `browser.rs`, `dbadmin.rs`, `diagnostic.rs`, `imap.rs`, `indexed.rs`, `journal.rs`, `mod.rs`, `models.rs`, `personal.rs`, `privileges.rs`, `smtp.rs` |
+| `bridge.calendar` | bridge | no | yes | `caldav.rs`, `carddav.rs`, `mod.rs`, `monitor.rs`, `rest.rs`, `transport.rs` |
 | `bridge.one_bot` | bridge | no | yes | `directory.rs`, `mod.rs` |
 | `bridge.matrix` | bridge | no | yes | `directory.rs`, `incoming.rs`, `mod.rs`, `response.rs`, `voice.rs` |
 | `bridge.nextcloud` | bridge | no | yes | `directory.rs`, `history.rs`, `mod.rs`, `talk.rs`, `webdav.rs` |
@@ -118,7 +118,7 @@ tests remain authoritative for behavior.
 | `app/services` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 1 |
 | `app/plugin` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 1 |
 | `app/browser` | yes | `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 1 |
-| `app/connection` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 5 |
+| `app/connection` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 6 |
 | `app/calendar` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 1 |
 | `app/skill` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 1 |
 | `app/llm` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 3 |
@@ -179,7 +179,7 @@ tests remain authoritative for behavior.
 | `app.browser` | `core.http` | `back/app/browser/render.rs` |
 | `app.browser` | `core.params` | `back/app/browser/render.rs` |
 | `app.browser` | `core.storage` | `back/app/browser/session.rs` |
-| `app.calendar` | `app.connection` | `back/app/calendar/mcp/slots.rs` |
+| `app.calendar` | `app.connection` | `back/app/calendar/event_store.rs`, `back/app/calendar/feed_commands.rs`, `back/app/calendar/mcp/slots.rs` |
 | `app.calendar` | `app.contact` | `back/app/calendar/mcp/change.rs` |
 | `app.calendar` | `app.memory` | `back/app/calendar/mcp.rs` |
 | `app.calendar` | `app.process` | `back/app/calendar/event_read.rs`, `back/app/calendar/mcp/change.rs` |
@@ -220,6 +220,7 @@ tests remain authoritative for behavior.
 | `app.code` | `core.user` | `back/app/code/editor/controls.rs` |
 | `app.connection` | `app.calendar` | `back/app/connection/diagnostics.rs` |
 | `app.connection` | `app.console` | `back/app/connection/diagnostics.rs` |
+| `app.connection` | `app.contact` | `back/app/connection/diagnostics.rs` |
 | `app.connection` | `app.file_share` | `back/app/connection/diagnostics.rs` |
 | `app.connection` | `app.llm` | `back/app/connection/refresh/index.rs` |
 | `app.connection` | `app.messenger` | `back/app/connection/diagnostics.rs` |
@@ -236,14 +237,16 @@ tests remain authoritative for behavior.
 | `app.console` | `core.dbadmin` | `back/app/console/models.rs` |
 | `app.console` | `core.http` | `back/app/console/bound/editor.rs`, `back/app/console/bound/editor/endpoint.rs`, `back/app/console/native.rs`, `back/app/console/router.rs` |
 | `app.console` | `core.params` | `back/app/console/bound.rs`, `back/app/console/bound/command.rs`, `back/app/console/files.rs`, `back/app/console/legacy.rs`, `back/app/console/native.rs`, `back/app/console/transport.rs` |
+| `app.contact` | `app.connection` | `back/app/contact/books.rs`, `back/app/contact/carddav.rs` |
 | `app.contact` | `app.harness` | `back/app/contact/acquisition.rs` |
 | `app.contact` | `app.memory` | `back/app/contact/edits.rs`, `back/app/contact/forget_http.rs`, `back/app/contact/forgetting.rs` |
 | `app.contact` | `app.services` | `back/app/contact/mcp.rs` |
+| `app.contact` | `bridge.calendar` | `back/app/contact/carddav.rs` |
 | `app.contact` | `core.dbadmin` | `back/app/contact/models.rs` |
 | `app.contact` | `core.editorial` | `back/app/contact/acquisition/detection.rs`, `back/app/contact/edits/projection.rs` |
 | `app.contact` | `core.events` | `back/app/contact/forget_http.rs`, `back/app/contact/router.rs` |
 | `app.contact` | `core.http` | `back/app/contact/acquisition.rs`, `back/app/contact/edits.rs`, `back/app/contact/mcp.rs`, `back/app/contact/mod.rs`, `back/app/contact/resources.rs` |
-| `app.contact` | `core.params` | `back/app/contact/acquisition/queue.rs` |
+| `app.contact` | `core.params` | `back/app/contact/acquisition/queue.rs`, `back/app/contact/carddav.rs`, `back/app/contact/mcp.rs` |
 | `app.contact` | `core.user` | `back/app/contact/forgetting.rs` |
 | `app.conversation` | `app.agent` | `back/app/conversation/approval_wait/resume.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/execution.rs` |
 | `app.conversation` | `app.contact` | `back/app/conversation/text_admission.rs` |
@@ -312,7 +315,7 @@ tests remain authoritative for behavior.
 | `app.dream` | `core.websocket` | `back/app/dream/events/queue.rs`, `back/app/dream/scheduler/publisher.rs` |
 | `app.file_share` | `app.audio` | `back/app/file_share/downloads/thumbnail.rs` |
 | `app.file_share` | `app.browser` | `back/app/file_share/catalogue_resources/preview/render.rs` |
-| `app.file_share` | `app.connection` | `back/app/file_share/connected.rs`, `back/app/file_share/console_browser/mail.rs`, `back/app/file_share/indexing/start.rs` |
+| `app.file_share` | `app.connection` | `back/app/file_share/connected.rs`, `back/app/file_share/console_browser/mail.rs`, `back/app/file_share/indexing/start.rs`, `back/app/file_share/personal.rs` |
 | `app.file_share` | `app.console` | `back/app/file_share/catalogue_probe.rs`, `back/app/file_share/console_browser.rs`, `back/app/file_share/console_browser/content.rs`, `back/app/file_share/console_proof.rs`, `back/app/file_share/discovery.rs`, `back/app/file_share/media_console.rs` |
 | `app.file_share` | `app.document` | `back/app/file_share/console_browser.rs`, `back/app/file_share/console_browser/documents.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/managed/passages.rs` |
 | `app.file_share` | `app.documentation` | `back/app/file_share/media_admission.rs` |
@@ -327,13 +330,13 @@ tests remain authoritative for behavior.
 | `app.file_share` | `app.services` | `back/app/file_share/documentation_navigation.rs` |
 | `app.file_share` | `bridge.affine` | `back/app/file_share/browser/playback.rs`, `back/app/file_share/connected.rs` |
 | `app.file_share` | `bridge.mail` | `back/app/file_share/catalogue_probe.rs`, `back/app/file_share/catalogue_resources/preview/providers.rs`, `back/app/file_share/connected.rs`, `back/app/file_share/console_browser/mail.rs` |
-| `app.file_share` | `bridge.nextcloud` | `back/app/file_share/browser.rs`, `back/app/file_share/connected.rs` |
+| `app.file_share` | `bridge.nextcloud` | `back/app/file_share/browser.rs`, `back/app/file_share/connected.rs`, `back/app/file_share/personal.rs` |
 | `app.file_share` | `bridge.samba` | `back/app/file_share/browser.rs`, `back/app/file_share/connected.rs` |
 | `app.file_share` | `core.authorize` | `back/app/file_share/browser.rs`, `back/app/file_share/chat_image.rs`, `back/app/file_share/console_browser/mail.rs`, `back/app/file_share/file_access.rs` |
 | `app.file_share` | `core.dbadmin` | `back/app/file_share/file_access.rs`, `back/app/file_share/models.rs` |
 | `app.file_share` | `core.http` | `back/app/file_share/archive_read.rs`, `back/app/file_share/catalogue_resources/preview.rs`, `back/app/file_share/catalogue_resources/preview/render.rs`, `back/app/file_share/chat_image.rs`, `back/app/file_share/console_browser/content.rs`, `back/app/file_share/file_access.rs`, `back/app/file_share/mod.rs`, `back/app/file_share/skill_directory.rs` |
 | `app.file_share` | `core.params` | `back/app/file_share/catalogue_probe.rs`, `back/app/file_share/connected.rs`, `back/app/file_share/console_proof.rs`, `back/app/file_share/indexing/traversal.rs`, `back/app/file_share/media_console.rs` |
-| `app.file_share` | `core.storage` | `back/app/file_share/analysis.rs`, `back/app/file_share/browser.rs`, `back/app/file_share/catalogue_resources/preview/providers.rs`, `back/app/file_share/catalogue_resources/preview/render.rs`, `back/app/file_share/console_browser/chat.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/downloads/thumbnail.rs`, `back/app/file_share/managed.rs`, `back/app/file_share/pdf.rs` |
+| `app.file_share` | `core.storage` | `back/app/file_share/analysis.rs`, `back/app/file_share/browser.rs`, `back/app/file_share/catalogue_resources/preview/providers.rs`, `back/app/file_share/catalogue_resources/preview/render.rs`, `back/app/file_share/console_browser/chat.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/downloads/thumbnail.rs`, `back/app/file_share/managed.rs`, `back/app/file_share/pdf.rs`, `back/app/file_share/personal.rs` |
 | `app.file_share` | `core.user` | `back/app/file_share/chat_image.rs`, `back/app/file_share/media.rs`, `back/app/file_share/mod.rs` |
 | `app.goal` | `app.agent` | `back/app/goal/mcp.rs`, `back/app/goal/mcp/question/external.rs` |
 | `app.goal` | `app.contact` | `back/app/goal/referrers.rs` |
@@ -591,6 +594,7 @@ tests remain authoritative for behavior.
 | `app.services` | `app.conversation` | `back/app/services/authorization_read.rs`, `back/app/services/runtime_grants.rs`, `back/app/services/team_directory/approval/inspection.rs` |
 | `app.services` | `app.dispatch` | `back/app/services/inventory_router/agent_tools.rs` |
 | `app.services` | `app.document` | `back/app/services/service_change.rs`, `back/app/services/team_directory/approval.rs` |
+| `app.services` | `app.file_share` | `back/app/services/discovery.rs` |
 | `app.services` | `app.goal` | `back/app/services/service_change.rs` |
 | `app.services` | `app.harness` | `back/app/services/authorization_read_router.rs`, `back/app/services/delegated_definition.rs`, `back/app/services/native_capabilities/console.rs`, `back/app/services/service_detail.rs`, `back/app/services/team_directory/approval.rs`, `back/app/services/team_directory/members.rs` |
 | `app.services` | `app.harnesses` | `back/app/services/inventory_router.rs`, `back/app/services/runtime_grants.rs` |
@@ -696,17 +700,18 @@ tests remain authoritative for behavior.
 | `bridge.groq` | `app.llm` | `back/bridge/groq/mod.rs` |
 | `bridge.huggingface` | `app.image` | `back/bridge/huggingface/native_image.rs` |
 | `bridge.huggingface` | `app.llm` | `back/bridge/huggingface/mod.rs` |
-| `bridge.mail` | `app.connection` | `back/bridge/mail/administration.rs`, `back/bridge/mail/browser.rs` |
+| `bridge.mail` | `app.connection` | `back/bridge/mail/administration.rs`, `back/bridge/mail/agent.rs`, `back/bridge/mail/browser.rs` |
 | `bridge.mail` | `app.contact` | `back/bridge/mail/agent/read.rs`, `back/bridge/mail/journal/outbound/review.rs` |
 | `bridge.mail` | `app.document` | `back/bridge/mail/agent/outbound/attachments.rs` |
 | `bridge.mail` | `app.messenger` | `back/bridge/mail/approval_notifications.rs`, `back/bridge/mail/journal/outbound/review.rs` |
-| `bridge.mail` | `app.services` | `back/bridge/mail/agent.rs`, `back/bridge/mail/agent/approval.rs`, `back/bridge/mail/agent/outbound/origin.rs`, `back/bridge/mail/agent/read.rs`, `back/bridge/mail/imap/search/change.rs` |
+| `bridge.mail` | `app.services` | `back/bridge/mail/agent.rs`, `back/bridge/mail/agent/approval.rs`, `back/bridge/mail/agent/outbound/origin.rs`, `back/bridge/mail/agent/read.rs`, `back/bridge/mail/browser.rs`, `back/bridge/mail/imap/search/change.rs`, `back/bridge/mail/personal.rs` |
 | `bridge.mail` | `core.authorize` | `back/bridge/mail/approval_notifications.rs` |
 | `bridge.mail` | `core.dbadmin` | `back/bridge/mail/dbadmin.rs`, `back/bridge/mail/models.rs` |
 | `bridge.mail` | `core.events` | `back/bridge/mail/journal/outbound/review.rs` |
 | `bridge.mail` | `core.http` | `back/bridge/mail/diagnostic.rs`, `back/bridge/mail/mod.rs` |
 | `bridge.mail` | `core.params` | `back/bridge/mail/agent.rs`, `back/bridge/mail/diagnostic.rs`, `back/bridge/mail/indexed.rs` |
-| `bridge.mail` | `core.user` | `back/bridge/mail/agent/outbound/message.rs`, `back/bridge/mail/smtp.rs` |
+| `bridge.mail` | `core.storage` | `back/bridge/mail/personal/submission.rs` |
+| `bridge.mail` | `core.user` | `back/bridge/mail/agent/outbound/message.rs`, `back/bridge/mail/browser.rs`, `back/bridge/mail/smtp.rs` |
 | `bridge.mammouth` | `app.llm` | `back/bridge/mammouth/mod.rs` |
 | `bridge.matrix` | `app.messenger` | `back/bridge/matrix/directory.rs`, `back/bridge/matrix/incoming/message.rs` |
 | `bridge.matrix` | `app.voice` | `back/bridge/matrix/voice.rs`, `back/bridge/matrix/voice/outgoing.rs` |
@@ -840,10 +845,10 @@ tests remain authoritative for behavior.
 | `app/dream` | `core/util` | `front/app/dream/components/EventDeliveryList.vue`, `front/app/dream/components/EventDiagnostics.vue`, `front/app/dream/components/EventPanel.vue`, `front/app/dream/components/EventRule.vue`, `front/app/dream/components/EventTrace.vue`, `front/app/dream/pages/index.vue` |
 | `app/dream` | `core/websocket` | `front/app/dream/pages/index.vue` |
 | `app/file_share` | `app/agent` | `front/app/file_share/components/FileIndexSettings.vue`, `front/app/file_share/components/FileTile.vue`, `front/app/file_share/pages/index.vue` |
-| `app/file_share` | `core/api` | `front/app/file_share/components/FileEntryActions.vue`, `front/app/file_share/pages/index.vue`, `front/app/file_share/pages/settings.vue`, `front/app/file_share/services/fileBrowserService.ts`, `front/app/file_share/services/fileIndexService.ts`, `front/app/file_share/services/mailBrowserService.ts` |
-| `app/file_share` | `core/authorize` | `front/app/file_share/components/FileEntryActions.vue`, `front/app/file_share/components/FileIndexSettings.vue`, `front/app/file_share/navigation.ts`, `front/app/file_share/pages/index.vue`, `front/app/file_share/pages/settings.vue` |
+| `app/file_share` | `core/api` | `front/app/file_share/components/FileEntryActions.vue`, `front/app/file_share/pages/index.vue`, `front/app/file_share/pages/settings.vue`, `front/app/file_share/services/fileBrowserService.ts`, `front/app/file_share/services/fileIndexService.ts`, `front/app/file_share/services/mailBrowserService.ts`, `front/app/file_share/services/personalFiles.ts` |
+| `app/file_share` | `core/authorize` | `front/app/file_share/components/FileEntryActions.vue`, `front/app/file_share/components/FileIndexSettings.vue`, `front/app/file_share/components/PersonalFileBrowser.vue`, `front/app/file_share/navigation.ts`, `front/app/file_share/pages/settings.vue` |
 | `app/file_share` | `core/navigation` | `front/app/file_share/navigation.ts` |
-| `app/file_share` | `core/util` | `front/app/file_share/components/AgentFileBrowser.vue`, `front/app/file_share/components/FileEntryActions.vue`, `front/app/file_share/components/FileIndexPanel.vue`, `front/app/file_share/components/FileTile.vue`, `front/app/file_share/components/MailMessageDialog.vue`, `front/app/file_share/components/PendingAttachmentList.vue`, `front/app/file_share/components/PendingAttachmentThumbnail.vue`, `front/app/file_share/pages/index.vue`, `front/app/file_share/pages/settings.vue`, `front/app/file_share/presentation.ts`, `front/app/file_share/richContent.ts`, `front/app/file_share/services/fileBrowserService.ts`, `front/app/file_share/stores/fileSchemeStore.ts` |
+| `app/file_share` | `core/util` | `front/app/file_share/components/AgentFileBrowser.vue`, `front/app/file_share/components/FileEntryActions.vue`, `front/app/file_share/components/FileIndexPanel.vue`, `front/app/file_share/components/FileTile.vue`, `front/app/file_share/components/MailMessageDialog.vue`, `front/app/file_share/components/PendingAttachmentList.vue`, `front/app/file_share/components/PendingAttachmentThumbnail.vue`, `front/app/file_share/components/PersonalFileBrowser.vue`, `front/app/file_share/pages/index.vue`, `front/app/file_share/pages/settings.vue`, `front/app/file_share/presentation.ts`, `front/app/file_share/richContent.ts`, `front/app/file_share/services/fileBrowserService.ts`, `front/app/file_share/stores/fileSchemeStore.ts` |
 | `app/file_share` | `core/websocket` | `front/app/file_share/components/AgentFileBrowser.vue`, `front/app/file_share/useFileRevalidation.ts` |
 | `app/goal` | `app/agent` | `front/app/goal/components/GoalOverview.vue`, `front/app/goal/pages/index.vue` |
 | `app/goal` | `core/api` | `front/app/goal/components/GoalCategoryManager.vue`, `front/app/goal/pages/index.vue`, `front/app/goal/services/categoryService.ts`, `front/app/goal/services/goalService.ts`, `front/app/goal/stores/goalCategoryStore.ts`, `front/app/goal/stores/goalStore.ts` |
@@ -1017,7 +1022,7 @@ tests remain authoritative for behavior.
 | Module | Count | Dependencies |
 |---|---:|---|
 | `app.llm` | 45 | `app.agent`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.mcp`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.realtime`, `app.services`, `app.skill`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.byteplus`, `bridge.cerebras`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mail`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.systemone`, `bridge.together`, `bridge.xai` |
-| `app.services` | 27 | `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.conversation`, `app.dispatch`, `app.document`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.plugin`, `app.process`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
+| `app.services` | 28 | `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.conversation`, `app.dispatch`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.plugin`, `app.process`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
 | `app.mcp` | 26 | `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.code`, `app.connection`, `app.console`, `app.conversation`, `app.dispatch`, `app.document`, `app.documentation`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
 | `app.file_share` | 19 | `app.audio`, `app.browser`, `app.connection`, `app.console`, `app.document`, `app.documentation`, `app.dream`, `app.harness`, `app.image`, `app.llm`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.services`, `bridge.affine`, `bridge.mail`, `bridge.nextcloud`, `bridge.samba` |
 | `app.conversation` | 18 | `app.agent`, `app.contact`, `app.dispatch`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.incident`, `app.llm`, `app.mcp`, `app.messenger`, `app.process`, `app.services`, `app.work`, `bridge.nextcloud`, `bridge.openai_messages`, `bridge.telegram` |
@@ -1030,17 +1035,17 @@ tests remain authoritative for behavior.
 | `app.multimedia` | 11 | `app.audio`, `app.connection`, `app.file_share`, `app.harness`, `app.image`, `app.llm`, `app.services`, `bridge.byteplus`, `bridge.elevenlabs`, `bridge.openrouter`, `bridge.sunoapi` |
 | `app.process` | 11 | `app.agent`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.llm`, `app.messenger`, `app.services`, `app.share`, `app.work`, `bridge.n8n` |
 | `app.goal` | 10 | `app.agent`, `app.contact`, `app.document`, `app.harness`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.work` |
+| `app.connection` | 9 | `app.calendar`, `app.console`, `app.contact`, `app.file_share`, `app.llm`, `app.messenger`, `app.services`, `bridge.calendar`, `bridge.mail` |
 | `app.document` | 9 | `app.browser`, `app.conversation`, `app.file_share`, `app.goal`, `app.harness`, `app.image`, `app.memory`, `app.process`, `app.share` |
 | `app.dream` | 9 | `app.agent`, `app.browser`, `app.contact`, `app.document`, `app.file_share`, `app.llm`, `app.memory`, `app.topic`, `bridge.mail` |
 | `app.image` | 9 | `app.agent`, `app.file_share`, `app.harness`, `app.llm`, `bridge.fireworks`, `bridge.google`, `bridge.huggingface`, `bridge.openai`, `bridge.openrouter` |
-| `app.connection` | 8 | `app.calendar`, `app.console`, `app.file_share`, `app.llm`, `app.messenger`, `app.services`, `bridge.calendar`, `bridge.mail` |
 | `app.voice` | 8 | `app.agent`, `app.chat`, `app.harness`, `app.llm`, `app.messenger`, `app.topic`, `bridge.matrix`, `bridge.openai` |
 | `app.calendar` | 7 | `app.connection`, `app.contact`, `app.memory`, `app.process`, `app.services`, `app.work`, `bridge.calendar` |
+| `app.contact` | 5 | `app.connection`, `app.harness`, `app.memory`, `app.services`, `bridge.calendar` |
 | `app.project` | 5 | `app.dream`, `app.file_share`, `app.harness`, `app.mcp`, `app.services` |
 | `app.skill` | 5 | `app.agent`, `app.connection`, `app.harness`, `app.services`, `app.work` |
 | `bridge.mail` | 5 | `app.connection`, `app.contact`, `app.document`, `app.messenger`, `app.services` |
 | `app.harnesses` | 4 | `app.llm`, `app.mcp`, `app.work`, `bridge.openai_messages` |
-| `app.contact` | 3 | `app.harness`, `app.memory`, `app.services` |
 | `app.topic` | 3 | `app.document`, `app.harness`, `app.memory` |
 | `bridge.claude_agent` | 3 | `app.harness`, `app.llm`, `app.services` |
 | `bridge.openai` | 3 | `app.harness`, `app.image`, `app.llm` |
@@ -1091,14 +1096,14 @@ tests remain authoritative for behavior.
 | `app.services` | 20 | `app.agent`, `app.calendar`, `app.chat`, `app.connection`, `app.contact`, `app.conversation`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.multimedia`, `app.plugin`, `app.process`, `app.project`, `app.skill`, `app.work`, `bridge.claude_agent`, `bridge.mail` |
 | `app.messenger` | 19 | `app.chat`, `app.connection`, `app.conversation`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.process`, `app.services`, `app.voice`, `app.work`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
 | `app.document` | 16 | `app.agent`, `app.chat`, `app.conversation`, `app.dataset`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.topic`, `app.work`, `bridge.mail` |
-| `app.file_share` | 15 | `app.agent`, `app.browser`, `app.chat`, `app.connection`, `app.conversation`, `app.document`, `app.dream`, `app.image`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.project` |
+| `app.file_share` | 16 | `app.agent`, `app.browser`, `app.chat`, `app.connection`, `app.conversation`, `app.document`, `app.dream`, `app.image`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.project`, `app.services` |
 | `app.process` | 15 | `app.agent`, `app.calendar`, `app.chat`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.services`, `app.work`, `bridge.n8n` |
 | `app.agent` | 14 | `app.chat`, `app.conversation`, `app.dream`, `app.goal`, `app.image`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill`, `app.voice`, `app.work` |
-| `app.connection` | 13 | `app.agent`, `app.browser`, `app.calendar`, `app.console`, `app.file_share`, `app.mcp`, `app.messenger`, `app.multimedia`, `app.services`, `app.skill`, `app.work`, `bridge.mail`, `bridge.whatsapp` |
+| `app.connection` | 14 | `app.agent`, `app.browser`, `app.calendar`, `app.console`, `app.contact`, `app.file_share`, `app.mcp`, `app.messenger`, `app.multimedia`, `app.services`, `app.skill`, `app.work`, `bridge.mail`, `bridge.whatsapp` |
 | `app.work` | 13 | `app.calendar`, `app.chat`, `app.conversation`, `app.goal`, `app.harnesses`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.skill` |
 | `app.memory` | 12 | `app.agent`, `app.calendar`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.services`, `app.topic` |
 | `app.image` | 11 | `app.agent`, `app.document`, `app.file_share`, `app.llm`, `app.multimedia`, `app.services`, `bridge.fireworks`, `bridge.google`, `bridge.huggingface`, `bridge.openai`, `bridge.openrouter` |
-| `app.contact` | 9 | `app.calendar`, `app.conversation`, `app.dream`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.work`, `bridge.mail` |
+| `app.contact` | 10 | `app.calendar`, `app.connection`, `app.conversation`, `app.dream`, `app.goal`, `app.llm`, `app.memory`, `app.messenger`, `app.work`, `bridge.mail` |
 | `app.goal` | 9 | `app.chat`, `app.conversation`, `app.document`, `app.llm`, `app.mcp`, `app.memory`, `app.process`, `app.services`, `app.work` |
 | `app.conversation` | 8 | `app.chat`, `app.document`, `app.lab`, `app.llm`, `app.mcp`, `app.services`, `app.work`, `bridge.one_bot` |
 | `app.dispatch` | 8 | `app.agent`, `app.chat`, `app.conversation`, `app.lab`, `app.mcp`, `app.messenger`, `app.services`, `app.work` |
@@ -1120,13 +1125,13 @@ tests remain authoritative for behavior.
 | `app.incident` | 3 | `app.conversation`, `app.llm`, `app.services` |
 | `app.lab` | 3 | `app.llm`, `app.mcp`, `app.services` |
 | `app.plugin` | 3 | `app.file_share`, `app.llm`, `app.services` |
+| `bridge.calendar` | 3 | `app.calendar`, `app.connection`, `app.contact` |
 | `bridge.nextcloud` | 3 | `app.conversation`, `app.file_share`, `app.messenger` |
 | `bridge.openai_messages` | 3 | `app.conversation`, `app.harnesses`, `app.work` |
 | `bridge.openrouter` | 3 | `app.image`, `app.llm`, `app.multimedia` |
 | `app.audio` | 2 | `app.file_share`, `app.multimedia` |
 | `app.code` | 2 | `app.chat`, `app.mcp` |
 | `bridge.byteplus` | 2 | `app.llm`, `app.multimedia` |
-| `bridge.calendar` | 2 | `app.calendar`, `app.connection` |
 | `bridge.elevenlabs` | 2 | `app.llm`, `app.multimedia` |
 | `bridge.fireworks` | 2 | `app.image`, `app.llm` |
 | `bridge.google` | 2 | `app.image`, `app.llm` |
@@ -1174,6 +1179,7 @@ tests remain authoritative for behavior.
 - `app.chat` ↔ `app.services`
 - `app.chat` ↔ `app.voice`
 - `app.connection` ↔ `app.console`
+- `app.connection` ↔ `app.contact`
 - `app.connection` ↔ `app.file_share`
 - `app.connection` ↔ `app.messenger`
 - `app.connection` ↔ `app.services`
@@ -1195,6 +1201,7 @@ tests remain authoritative for behavior.
 - `app.file_share` ↔ `app.memory`
 - `app.file_share` ↔ `app.messenger`
 - `app.file_share` ↔ `app.process`
+- `app.file_share` ↔ `app.services`
 - `app.goal` ↔ `app.memory`
 - `app.goal` ↔ `app.process`
 - `app.goal` ↔ `app.services`
@@ -1367,30 +1374,31 @@ No cyclic component detected.
 | PUT | `/api/agents/teams/{team}/members/{agent}` | `app.agent` | `change_membership` | `back/app/agent/team_membership.rs:31` |
 | GET | `/api/browser/status` | `app.browser` | `status` | `back/app/browser/mod.rs:29` |
 | POST | `/api/browser/network/authorize` | `app.browser` | `network::authorize` | `back/app/browser/mod.rs:30` |
-| GET | `/api/calendars` | `app.calendar` | `list` | `back/app/calendar/router.rs:28` |
-| POST | `/api/calendars` | `app.calendar` | `feed_commands::create` | `back/app/calendar/router.rs:28` |
-| GET | `/api/calendars/{id}` | `app.calendar` | `detail` | `back/app/calendar/router.rs:29` |
-| PUT | `/api/calendars/{id}` | `app.calendar` | `feed_commands::update` | `back/app/calendar/router.rs:29` |
-| DELETE | `/api/calendars/{id}` | `app.calendar` | `feed_commands::delete` | `back/app/calendar/router.rs:29` |
-| POST | `/api/calendars/{id}/test` | `app.calendar` | `feed_commands::test` | `back/app/calendar/router.rs:35` |
-| GET | `/api/calendars/connection-options` | `app.calendar` | `connection_options` | `back/app/calendar/router.rs:36` |
-| GET | `/api/calendars/resources` | `app.calendar` | `resources` | `back/app/calendar/router.rs:37` |
-| GET | `/api/calendars/reminders` | `app.calendar` | `execution_read::reminders` | `back/app/calendar/router.rs:38` |
-| POST | `/api/calendars/{id}/executions/{trigger}/relaunch` | `app.calendar` | `dispatch::relaunch` | `back/app/calendar/router.rs:39` |
-| GET | `/api/calendars/events` | `app.calendar` | `event_read::list` | `back/app/calendar/router.rs:43` |
-| POST | `/api/calendars/execution-states` | `app.calendar` | `execution_read::execution_states` | `back/app/calendar/router.rs:44` |
-| GET | `/api/calendars/{id}/sync-runs` | `app.calendar` | `journal::sync_runs` | `back/app/calendar/router.rs:48` |
-| GET | `/api/calendars/{id}/conflicts` | `app.calendar` | `journal::conflicts` | `back/app/calendar/router.rs:49` |
-| GET | `/api/calendars/{id}/process-options` | `app.calendar` | `event_commands::process_options` | `back/app/calendar/router.rs:50` |
-| POST | `/api/calendars/{id}/events` | `app.calendar` | `event_commands::create` | `back/app/calendar/router.rs:54` |
-| GET | `/api/calendars/{id}/events/{event}` | `app.calendar` | `event_read::detail` | `back/app/calendar/router.rs:55` |
-| PUT | `/api/calendars/{id}/events/{event}` | `app.calendar` | `event_commands::update` | `back/app/calendar/router.rs:55` |
-| DELETE | `/api/calendars/{id}/events/{event}` | `app.calendar` | `event_commands::delete` | `back/app/calendar/router.rs:55` |
-| POST | `/api/calendars/{id}/events/{event}/resolve` | `app.calendar` | `event_commands::resolve` | `back/app/calendar/router.rs:61` |
-| GET | `/api/calendars/{id}/events/{event}/history` | `app.calendar` | `journal::history` | `back/app/calendar/router.rs:65` |
-| GET | `/api/calendars/{id}/events/{event}/actions` | `app.calendar` | `journal::actions` | `back/app/calendar/router.rs:69` |
-| POST | `/api/calendars/{id}/events/{event}/actions` | `app.calendar` | `event_commands::add_action` | `back/app/calendar/router.rs:69` |
-| PUT | `/api/calendars/{id}/events/{event}/actions/{action}` | `app.calendar` | `event_commands::update_action` | `back/app/calendar/router.rs:73` |
+| GET | `/api/calendars/personal` | `app.calendar` | `personal` | `back/app/calendar/router.rs:28` |
+| GET | `/api/calendars` | `app.calendar` | `list` | `back/app/calendar/router.rs:29` |
+| POST | `/api/calendars` | `app.calendar` | `feed_commands::create` | `back/app/calendar/router.rs:29` |
+| GET | `/api/calendars/{id}` | `app.calendar` | `detail` | `back/app/calendar/router.rs:30` |
+| PUT | `/api/calendars/{id}` | `app.calendar` | `feed_commands::update` | `back/app/calendar/router.rs:30` |
+| DELETE | `/api/calendars/{id}` | `app.calendar` | `feed_commands::delete` | `back/app/calendar/router.rs:30` |
+| POST | `/api/calendars/{id}/test` | `app.calendar` | `feed_commands::test` | `back/app/calendar/router.rs:36` |
+| GET | `/api/calendars/connection-options` | `app.calendar` | `connection_options` | `back/app/calendar/router.rs:37` |
+| GET | `/api/calendars/resources` | `app.calendar` | `resources` | `back/app/calendar/router.rs:38` |
+| GET | `/api/calendars/reminders` | `app.calendar` | `execution_read::reminders` | `back/app/calendar/router.rs:39` |
+| POST | `/api/calendars/{id}/executions/{trigger}/relaunch` | `app.calendar` | `dispatch::relaunch` | `back/app/calendar/router.rs:40` |
+| GET | `/api/calendars/events` | `app.calendar` | `event_read::list` | `back/app/calendar/router.rs:44` |
+| POST | `/api/calendars/execution-states` | `app.calendar` | `execution_read::execution_states` | `back/app/calendar/router.rs:45` |
+| GET | `/api/calendars/{id}/sync-runs` | `app.calendar` | `journal::sync_runs` | `back/app/calendar/router.rs:49` |
+| GET | `/api/calendars/{id}/conflicts` | `app.calendar` | `journal::conflicts` | `back/app/calendar/router.rs:50` |
+| GET | `/api/calendars/{id}/process-options` | `app.calendar` | `event_commands::process_options` | `back/app/calendar/router.rs:51` |
+| POST | `/api/calendars/{id}/events` | `app.calendar` | `event_commands::create` | `back/app/calendar/router.rs:55` |
+| GET | `/api/calendars/{id}/events/{event}` | `app.calendar` | `event_read::detail` | `back/app/calendar/router.rs:56` |
+| PUT | `/api/calendars/{id}/events/{event}` | `app.calendar` | `event_commands::update` | `back/app/calendar/router.rs:56` |
+| DELETE | `/api/calendars/{id}/events/{event}` | `app.calendar` | `event_commands::delete` | `back/app/calendar/router.rs:56` |
+| POST | `/api/calendars/{id}/events/{event}/resolve` | `app.calendar` | `event_commands::resolve` | `back/app/calendar/router.rs:62` |
+| GET | `/api/calendars/{id}/events/{event}/history` | `app.calendar` | `journal::history` | `back/app/calendar/router.rs:66` |
+| GET | `/api/calendars/{id}/events/{event}/actions` | `app.calendar` | `journal::actions` | `back/app/calendar/router.rs:70` |
+| POST | `/api/calendars/{id}/events/{event}/actions` | `app.calendar` | `event_commands::add_action` | `back/app/calendar/router.rs:70` |
+| PUT | `/api/calendars/{id}/events/{event}/actions/{action}` | `app.calendar` | `event_commands::update_action` | `back/app/calendar/router.rs:74` |
 | GET | `/api/chat/rooms/active-agents` | `app.chat` | `read` | `back/app/chat/active_agents.rs:15` |
 | POST | `/api/chat/rooms/{room_id}/activity/{round_id}/control` | `app.chat` | `control::apply` | `back/app/chat/activity_router.rs:27` |
 | GET | `/api/chat/rooms/{room_id}/calls/status` | `app.chat` | `status` | `back/app/chat/calls.rs:119` |
@@ -1468,24 +1476,28 @@ No cyclic component detected.
 | POST | `/api/code/agents/{agent}/repository` | `app.code` | `register` | `back/app/code/repositories.rs:35` |
 | GET | `/api/code/workspaces/{id}` | `app.code` | `workspace` | `back/app/code/repositories.rs:36` |
 | GET | `/api/code/rooms/{room}` | `app.code` | `room_workspaces` | `back/app/code/repositories.rs:37` |
-| GET | `/api/connections` | `app.connection` | `list` | `back/app/connection/administration.rs:46` |
-| GET | `/api/connections/overview` | `app.connection` | `overview` | `back/app/connection/administration.rs:47` |
-| GET | `/api/connections/find-by-param` | `app.connection` | `find_by_parameter` | `back/app/connection/administration.rs:48` |
-| GET | `/api/connections/service-options` | `app.connection` | `service_options` | `back/app/connection/administration.rs:49` |
-| GET | `/api/connections/permission-options` | `app.connection` | `permission_options` | `back/app/connection/administration.rs:50` |
-| GET | `/api/connections/{id}` | `app.connection` | `detail` | `back/app/connection/administration.rs:54` |
-| GET | `/api/connections/{id}/params` | `app.connection` | `read_params` | `back/app/connection/administration.rs:55` |
-| GET | `/api/connections/{id}/params/{name}` | `app.connection` | `read_param` | `back/app/connection/administration.rs:56` |
-| POST | `/api/connections` | `app.connection` | `create` | `back/app/connection/administration.rs:57` |
-| PATCH | `/api/connections/{id}` | `app.connection` | `update` | `back/app/connection/administration.rs:58` |
-| DELETE | `/api/connections/{id}` | `app.connection` | `remove` | `back/app/connection/administration.rs:58` |
-| POST | `/api/connections/{id}/params` | `app.connection` | `add_param` | `back/app/connection/administration.rs:59` |
-| POST | `/api/connections/{id}/params/bulk` | `app.connection` | `add_params` | `back/app/connection/administration.rs:60` |
-| PATCH | `/api/connections/{id}/params/{name}` | `app.connection` | `patch_param` | `back/app/connection/administration.rs:61` |
-| DELETE | `/api/connections/{id}/params/{name}` | `app.connection` | `remove_param` | `back/app/connection/administration.rs:61` |
-| PUT | `/api/connections/{id}/management-scope` | `app.connection` | `delegation` | `back/app/connection/administration.rs:65` |
-| PUT | `/api/connections/{id}/work-delegation-scope` | `app.connection` | `work_delegation` | `back/app/connection/administration.rs:66` |
-| PUT | `/api/connections/{id}/voice-auto-answer` | `app.connection` | `voice_auto_answer` | `back/app/connection/administration.rs:70` |
+| GET | `/api/connections/personal` | `app.connection` | `personal::list` | `back/app/connection/administration.rs:47` |
+| GET | `/api/connections/user-options` | `app.connection` | `personal::users` | `back/app/connection/administration.rs:48` |
+| PATCH | `/api/connections/personal/{id}` | `app.connection` | `personal::update` | `back/app/connection/administration.rs:49` |
+| DELETE | `/api/connections/personal/{id}` | `app.connection` | `personal::remove` | `back/app/connection/administration.rs:49` |
+| GET | `/api/connections` | `app.connection` | `list` | `back/app/connection/administration.rs:53` |
+| GET | `/api/connections/overview` | `app.connection` | `overview` | `back/app/connection/administration.rs:54` |
+| GET | `/api/connections/find-by-param` | `app.connection` | `find_by_parameter` | `back/app/connection/administration.rs:55` |
+| GET | `/api/connections/service-options` | `app.connection` | `service_options` | `back/app/connection/administration.rs:56` |
+| GET | `/api/connections/permission-options` | `app.connection` | `permission_options` | `back/app/connection/administration.rs:57` |
+| GET | `/api/connections/{id}` | `app.connection` | `detail` | `back/app/connection/administration.rs:61` |
+| GET | `/api/connections/{id}/params` | `app.connection` | `read_params` | `back/app/connection/administration.rs:62` |
+| GET | `/api/connections/{id}/params/{name}` | `app.connection` | `read_param` | `back/app/connection/administration.rs:63` |
+| POST | `/api/connections` | `app.connection` | `create` | `back/app/connection/administration.rs:64` |
+| PATCH | `/api/connections/{id}` | `app.connection` | `update` | `back/app/connection/administration.rs:65` |
+| DELETE | `/api/connections/{id}` | `app.connection` | `remove` | `back/app/connection/administration.rs:65` |
+| POST | `/api/connections/{id}/params` | `app.connection` | `add_param` | `back/app/connection/administration.rs:66` |
+| POST | `/api/connections/{id}/params/bulk` | `app.connection` | `add_params` | `back/app/connection/administration.rs:67` |
+| PATCH | `/api/connections/{id}/params/{name}` | `app.connection` | `patch_param` | `back/app/connection/administration.rs:68` |
+| DELETE | `/api/connections/{id}/params/{name}` | `app.connection` | `remove_param` | `back/app/connection/administration.rs:68` |
+| PUT | `/api/connections/{id}/management-scope` | `app.connection` | `delegation` | `back/app/connection/administration.rs:72` |
+| PUT | `/api/connections/{id}/work-delegation-scope` | `app.connection` | `work_delegation` | `back/app/connection/administration.rs:73` |
+| PUT | `/api/connections/{id}/voice-auto-answer` | `app.connection` | `voice_auto_answer` | `back/app/connection/administration.rs:77` |
 | GET | `/api/connections/{id}/oauth` | `app.connection` | `status` | `back/app/connection/calendar_oauth.rs:35` |
 | DELETE | `/api/connections/{id}/oauth` | `app.connection` | `disconnect` | `back/app/connection/calendar_oauth.rs:35` |
 | POST | `/api/connections/{id}/oauth/start` | `app.connection` | `start` | `back/app/connection/calendar_oauth.rs:39` |
@@ -1501,6 +1513,9 @@ No cyclic component detected.
 | PUT | `/api/connections/{id}/capabilities` | `app.connection` | `set_exact` | `back/app/connection/policy_router.rs:49` |
 | POST | `/api/connections/refresh-tools` | `app.connection` | `refresh` | `back/app/connection/refresh.rs:25` |
 | POST | `/api/connections/sync-integrated` | `app.connection` | `refresh` | `back/app/connection/refresh.rs:26` |
+| GET | `/api/connections/{id}/sharing` | `app.connection` | `inspect` | `back/app/connection/resources.rs:27` |
+| PUT | `/api/connections/{id}/sharing` | `app.connection` | `replace` | `back/app/connection/resources.rs:27` |
+| GET | `/api/connections/shared` | `app.connection` | `shared` | `back/app/connection/resources.rs:28` |
 | POST | `/api/console/host-key/scan` | `app.console` | `scan` | `back/app/console/router.rs:40` |
 | POST | `/api/console/connections/{id}/test` | `app.console` | `test_connection` | `back/app/console/router.rs:41` |
 | GET | `/api/console/connections/{id}/software` | `app.console` | `software` | `back/app/console/router.rs:42` |
@@ -1512,15 +1527,25 @@ No cyclic component detected.
 | DELETE | `/api/console/connections/{id}/helper` | `app.console` | `remove_helper` | `back/app/console/router.rs:54` |
 | POST | `/api/console/connections/{id}/install-editor` | `app.console` | `install_editor` | `back/app/console/router.rs:58` |
 | POST | `/api/console/embedded/provision` | `app.console` | `provision_embedded` | `back/app/console/router.rs:62` |
+| GET | `/api/address-books/personal` | `app.contact` | `personal` | `back/app/contact/books.rs:28` |
+| GET | `/api/address-books/{connection}/contacts` | `app.contact` | `list` | `back/app/contact/books.rs:29` |
+| POST | `/api/address-books/{connection}/contacts` | `app.contact` | `create` | `back/app/contact/books.rs:29` |
+| GET | `/api/address-books/{connection}/contacts/{contact}` | `app.contact` | `detail` | `back/app/contact/books.rs:33` |
+| PUT | `/api/address-books/{connection}/contacts/{contact}` | `app.contact` | `update` | `back/app/contact/books.rs:33` |
+| DELETE | `/api/address-books/{connection}/contacts/{contact}` | `app.contact` | `remove` | `back/app/contact/books.rs:33` |
+| GET | `/api/address-books/{connection}/carddav` | `app.contact` | `list` | `back/app/contact/carddav.rs:29` |
+| GET | `/api/address-books/{connection}/carddav/{card}` | `app.contact` | `read` | `back/app/contact/carddav.rs:30` |
+| PUT | `/api/address-books/{connection}/carddav/{card}` | `app.contact` | `put` | `back/app/contact/carddav.rs:30` |
+| DELETE | `/api/address-books/{connection}/carddav/{card}` | `app.contact` | `delete` | `back/app/contact/carddav.rs:30` |
 | DELETE | `/api/contacts/{id}` | `app.contact` | `forget` | `back/app/contact/forget_http.rs:24` |
-| GET | `/api/contacts` | `app.contact` | `list` | `back/app/contact/router.rs:29` |
-| GET | `/api/contacts/defaults` | `app.contact` | `defaults` | `back/app/contact/router.rs:30` |
-| GET | `/api/contacts/discovery` | `app.contact` | `discovery` | `back/app/contact/router.rs:31` |
-| GET | `/api/contacts/{id}` | `app.contact` | `detail` | `back/app/contact/router.rs:32` |
-| POST | `/api/contacts` | `app.contact` | `create` | `back/app/contact/router.rs:33` |
-| PATCH | `/api/contacts/{id}` | `app.contact` | `update` | `back/app/contact/router.rs:34` |
-| POST | `/api/contacts/{id}/merge` | `app.contact` | `merge_contacts` | `back/app/contact/router.rs:35` |
-| DELETE | `/api/contacts/{id}` | `app.contact` | `no_storage` | `back/app/contact/router.rs:41` |
+| GET | `/api/contacts` | `app.contact` | `list` | `back/app/contact/router.rs:31` |
+| GET | `/api/contacts/defaults` | `app.contact` | `defaults` | `back/app/contact/router.rs:32` |
+| GET | `/api/contacts/discovery` | `app.contact` | `discovery` | `back/app/contact/router.rs:33` |
+| GET | `/api/contacts/{id}` | `app.contact` | `detail` | `back/app/contact/router.rs:34` |
+| POST | `/api/contacts` | `app.contact` | `create` | `back/app/contact/router.rs:35` |
+| PATCH | `/api/contacts/{id}` | `app.contact` | `update` | `back/app/contact/router.rs:36` |
+| POST | `/api/contacts/{id}/merge` | `app.contact` | `merge_contacts` | `back/app/contact/router.rs:37` |
+| DELETE | `/api/contacts/{id}` | `app.contact` | `no_storage` | `back/app/contact/router.rs:43` |
 | GET | `/api/conversations/messages` | `app.conversation` | `messages` | `back/app/conversation/monitoring.rs:23` |
 | GET | `/api/conversations/rounds/{round_id}` | `app.conversation` | `read` | `back/app/conversation/rounds.rs:31` |
 | DELETE | `/api/conversations/rounds/{round_id}` | `app.conversation` | `remove` | `back/app/conversation/rounds.rs:31` |
@@ -1664,6 +1689,9 @@ No cyclic component detected.
 | POST | `/api/file-share/indexing/repairs/retry` | `app.file_share` | `retry` | `back/app/file_share/indexing.rs:108` |
 | GET | `/api/file-share/browser/media/{identifier}` | `app.file_share` | `read` | `back/app/file_share/media.rs:47` |
 | DELETE | `/api/file-share/browser/media/{identifier}` | `app.file_share` | `release` | `back/app/file_share/media_release.rs:17` |
+| GET | `/api/connections/{id}/files` | `app.file_share` | `browse` | `back/app/file_share/personal.rs:27` |
+| PATCH | `/api/connections/{id}/files` | `app.file_share` | `rename` | `back/app/file_share/personal.rs:27` |
+| DELETE | `/api/connections/{id}/files` | `app.file_share` | `remove` | `back/app/file_share/personal.rs:27` |
 | POST | `/api/file-share/files` | `app.file_share` | `upload` | `back/app/file_share/uploads.rs:31` |
 | GET | `/api/goals/agenda` | `app.goal` | `read_agenda` | `back/app/goal/router.rs:65` |
 | GET | `/api/goals/runtime-status` | `app.goal` | `runtime_status` | `back/app/goal/router.rs:66` |
@@ -2099,6 +2127,10 @@ No cyclic component detected.
 | GET | `/api/mail/status` | `bridge.mail` | `status` | `back/bridge/mail/journal.rs:53` |
 | GET | `/api/mail/inbound` | `bridge.mail` | `list` | `back/bridge/mail/journal.rs:54` |
 | GET | `/api/mail/inbound/{receipt_id}` | `bridge.mail` | `detail` | `back/bridge/mail/journal.rs:55` |
+| GET | `/api/connections/{id}/mail` | `bridge.mail` | `read` | `back/bridge/mail/personal.rs:35` |
+| PATCH | `/api/connections/{id}/mail` | `bridge.mail` | `change` | `back/bridge/mail/personal.rs:35` |
+| GET | `/api/connections/{id}/mail/attachment/{reference}/{part}/{filename}` | `bridge.mail` | `attachment` | `back/bridge/mail/personal.rs:36` |
+| POST | `/api/connections/{id}/mail/send` | `bridge.mail` | `submission::send` | `back/bridge/mail/personal.rs:40` |
 | GET | `/api/n8n/settings` | `bridge.n8n` | `defaults` | `back/bridge/n8n/configuration.rs:87` |
 | POST | `/api/n8n/test` | `bridge.n8n` | `probe` | `back/bridge/n8n/configuration.rs:88` |
 | GET | `/ws/onebot/{platform}/{user_id}` | `bridge.one_bot` | `upgrade` | `back/bridge/one_bot/directory/transport.rs:38` |
@@ -2210,13 +2242,15 @@ No cyclic component detected.
 | `code_grants` | `CODE_GRANTS` | `app.code` | `back/app/code/models.rs:56` |
 | `code_sessions` | `CODE_SESSIONS` | `app.code` | `back/app/code/models.rs:84` |
 | `code_workspaces` | `CODE_WORKSPACES` | `app.code` | `back/app/code/models.rs:126` |
-| `connection_function_state` | `CONNECTION_FUNCTION_STATE` | `app.connection` | `back/app/connection/models.rs:11` |
-| `connection_oauth` | `CONNECTION_OAUTH` | `app.connection` | `back/app/connection/models.rs:37` |
-| `connection_params` | `CONNECTION_PARAMS` | `app.connection` | `back/app/connection/models.rs:52` |
-| `connections` | `CONNECTIONS` | `app.connection` | `back/app/connection/models.rs:73` |
-| `service_function_state` | `SERVICE_FUNCTION_STATE` | `app.connection` | `back/app/connection/models.rs:98` |
+| `connection_function_state` | `CONNECTION_FUNCTION_STATE` | `app.connection` | `back/app/connection/models.rs:12` |
+| `connection_oauth` | `CONNECTION_OAUTH` | `app.connection` | `back/app/connection/models.rs:38` |
+| `connection_params` | `CONNECTION_PARAMS` | `app.connection` | `back/app/connection/models.rs:53` |
+| `connections` | `CONNECTIONS` | `app.connection` | `back/app/connection/models.rs:74` |
+| `service_function_state` | `SERVICE_FUNCTION_STATE` | `app.connection` | `back/app/connection/models.rs:104` |
+| `connection_resource_shares` | `CONNECTION_RESOURCE_SHARES` | `app.connection` | `back/app/connection/models.rs:129` |
 | `console_exec_credentials` | `CONSOLE_EXEC_CREDENTIALS` | `app.console` | `back/app/console/models.rs:5` |
 | `contact_discovery_jobs` | `CONTACT_DISCOVERY_JOBS` | `app.contact` | `back/app/contact/models.rs:5` |
+| `address_book_contacts` | `ADDRESS_BOOK_CONTACTS` | `app.contact` | `back/app/contact/models.rs:54` |
 | `conversation_delivery_resolutions` | `CONVERSATION_DELIVERY_RESOLUTIONS` | `app.conversation` | `back/app/conversation/models.rs:17` |
 | `conversation_notification_resolutions` | `CONVERSATION_NOTIFICATION_RESOLUTIONS` | `app.conversation` | `back/app/conversation/models.rs:35` |
 | `conversation_process_links` | `CONVERSATION_PROCESS_LINKS` | `app.conversation` | `back/app/conversation/models.rs:61` |
@@ -2388,7 +2422,7 @@ No cyclic component detected.
 | `service_action_authorizations` | `SERVICE_ACTION_AUTHORIZATIONS` | `app.services` | `back/app/services/models.rs:106` |
 | `service_work_mcp_receipts` | `SERVICE_WORK_MCP_RECEIPTS` | `app.services` | `back/app/services/models.rs:194` |
 | `services` | `SERVICES` | `app.services` | `back/app/services/models.rs:215` |
-| `tool_search_documents` | `TOOL_SEARCH_DOCUMENTS` | `app.services` | `back/app/services/models.rs:252` |
+| `tool_search_documents` | `TOOL_SEARCH_DOCUMENTS` | `app.services` | `back/app/services/models.rs:253` |
 | `share_configs` | `SHARE_CONFIGS` | `app.share` | `back/app/share/models.rs:5` |
 | `share_effective_access` | `SHARE_EFFECTIVE_ACCESS` | `app.share` | `back/app/share/models.rs:36` |
 | `share_grants` | `SHARE_GRANTS` | `app.share` | `back/app/share/models.rs:59` |
@@ -2405,8 +2439,9 @@ No cyclic component detected.
 | `work_attempts` | `WORK_ATTEMPTS` | `app.work` | `back/app/work/models.rs:40` |
 | `work_file_link_repairs` | `WORK_FILE_LINK_REPAIRS` | `app.work` | `back/app/work/models.rs:68` |
 | `work` | `TASKS` | `app.work` | `back/app/work/models.rs:85` |
-| `mail_inbound_receipts` | `MAIL_INBOUND_RECEIPTS` | `bridge.mail` | `back/bridge/mail/models.rs:5` |
-| `mail_outbound_deliveries` | `MAIL_OUTBOUND_DELIVERIES` | `bridge.mail` | `back/bridge/mail/models.rs:55` |
+| `mail_inbound_receipts` | `MAIL_INBOUND_RECEIPTS` | `bridge.mail` | `back/bridge/mail/models.rs:9` |
+| `mail_outbound_deliveries` | `MAIL_OUTBOUND_DELIVERIES` | `bridge.mail` | `back/bridge/mail/models.rs:59` |
+| `mail_personal_submissions` | `MAIL_PERSONAL_SUBMISSIONS` | `bridge.mail` | `back/bridge/mail/models.rs:143` |
 | `privilege_lists` | `PRIVILEGE_LIST` | `core.authorize` | `back/core/authorize/models.rs:3` |
 | `privilege_list_defaults` | `PRIVILEGE_LIST_DEFAULT` | `core.authorize` | `back/core/authorize/models.rs:15` |
 | `privileges` | `PRIVILEGE` | `core.authorize` | `back/core/authorize/models.rs:27` |
@@ -2677,8 +2712,10 @@ No cyclic component detected.
 | `DEFINITIONS` | `app.chat` | CHAT_MANAGE | `back/app/chat/privileges.rs:5` |
 | `DEFINITIONS` | `app.chat` | CHAT_SEND | `back/app/chat/privileges.rs:6` |
 | `DEFINITIONS` | `app.code` | CODE_ACCESS | `back/app/code/privileges.rs:1` |
-| `DEFINITIONS` | `app.connection` | CONNECTION_ACCESS | `back/app/connection/privileges.rs:1` |
-| `DEFINITIONS` | `app.connection` | CONNECTION_EDIT | `back/app/connection/privileges.rs:1` |
+| `DEFINITIONS` | `app.connection` | CONNECTION_ACCESS | `back/app/connection/privileges.rs:2` |
+| `DEFINITIONS` | `app.connection` | CONNECTION_EDIT | `back/app/connection/privileges.rs:3` |
+| `DEFINITIONS` | `app.connection` | CONNECTION_MANAGE_TEAM | `back/app/connection/privileges.rs:4` |
+| `DEFINITIONS` | `app.connection` | CONNECTION_MANAGE_ALL | `back/app/connection/privileges.rs:5` |
 | `DEFINITIONS` | `app.console` | CONSOLE_ACCESS | `back/app/console/privileges.rs:1` |
 | `DEFINITIONS` | `app.console` | CONSOLE_ADMIN | `back/app/console/privileges.rs:1` |
 | `DEFINITIONS` | `app.contact` | CONTACT_ACCESS | `back/app/contact/privileges.rs:1` |
@@ -2846,6 +2883,7 @@ No cyclic component detected.
 | `/connection/mail` | `app/connection` | `front/app/connection/pages/mail.vue` |
 | `/connection/oauth-callback` | `app/connection` | `front/app/connection/pages/oauth-callback.vue` |
 | `/connection/permissions` | `app/connection` | `front/app/connection/pages/legacy-permissions.vue` |
+| `/connection/personal` | `app/connection` | `front/app/connection/pages/legacy-personal.vue` |
 | `/console/executor` | `app/console` | `front/app/console/pages/executor.vue` |
 | `/dataset/:id?` | `app/dataset` | `front/app/dataset/pages/[[id]].vue` |
 | `/documents` | `app/document` | `front/app/document/pages/documents.vue` |

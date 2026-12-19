@@ -69,7 +69,7 @@ pub(super) fn connected(uri: &str) -> bool {
 
 pub(crate) async fn test_saved_connection(state: &AppState, id: i32) -> Option<bool> {
     let mut db = state.pool.acquire().await.ok()?;
-    let (agent, code, protocol): (i32, String, String) = sqlx::query_as(
+    let (agent, code, protocol): (Option<i32>, String, String) = sqlx::query_as(
         "SELECT c.agent_id,s.code,s.file_share_config->>'service'
          FROM connections c JOIN services s ON s.id=c.service_id WHERE c.id=$1",
     )
@@ -81,7 +81,7 @@ pub(crate) async fn test_saved_connection(state: &AppState, id: i32) -> Option<b
         return None;
     }
     let client =
-        accounts::load_account(&mut db, agent, id, &code, state.encryption.as_deref(), true).await;
+        accounts::load_bound(&mut db, agent, id, &code, state.encryption.as_deref(), true).await;
     drop(db);
     Some(match client {
         Ok(Some(dav)) => dav.browse("", true).await.is_ok(),

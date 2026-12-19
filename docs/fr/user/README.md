@@ -26,7 +26,8 @@ pourrait répéter une action déjà effectuée.
 | Organiser les contenus rédigés | [Bibliothèque documentaire](documents.md) |
 | Écrire, relier, partager et exporter | [Contenus riches](rich-content.md) |
 | Gérer des données JSON | [Documents Données](datasets.md) |
-| Explorer les emplacements et contacts d'un agent | [Fichiers](files.md) |
+| Configurer mes comptes de messagerie, agenda, contacts ou fichiers | [Services & connexions](services.md) |
+| Parcourir mes fichiers, les partages et les emplacements d’un agent | [Fichiers](files.md) |
 | Modifier un dépôt avec un agent | [Éditeur Git conversationnel](code-editor.md) |
 | Construire et observer un workflow | [Processus métier internes](internal-processes.md) |
 | Organiser les accès aux agents | [Équipes et autorisations de dialogue](teams.md) |
@@ -120,11 +121,11 @@ La barre latérale ne montre que les écrans autorisés par votre rôle :
 | [Gestion de projet](project.md) | assigner des tâches et suivre les branches, les dates et le temps |
 | Dossiers thématiques | retrouver les sujets globaux et les connaissances liées entre plusieurs canaux |
 | Mémoire | rechercher, lire et corriger les souvenirs privés d’un agent et les synthèses des documents autorisés ; oublier uniquement les souvenirs autonomes |
-| [Fichiers](files.md) | choisir un agent, explorer ses emplacements et ouvrir ses fichiers, dont la liste complète se charge automatiquement avant les miniatures |
+| [Fichiers](files.md) | choisir un compte personnel, un partage ou un agent, parcourir ses dossiers et partager mes ressources |
 | Dream | suivre le travail de fond, consulter son historique et gérer l’indexation des fichiers par agent |
 | Lab IA | analyser un travail et mesurer les mécanismes IA sur des jeux de cas reproductibles |
 | Processus | construire et suivre un workflow BPMN interne, ou lancer un workflow externe comme n8n |
-| Services | voir les capacités MCP et API REST et les connexions des agents ; principalement destiné aux responsables |
+| Services & connexions | gérer mes comptes et les connexions des agents autorisés, consulter les capacités MCP et API REST selon mes droits |
 
 La liste **Services** s'ouvre sur **Services personnalisés** ; **Services internes à Galaris** suit.
 Le champ **Service** d'une connexion regroupe aussi les choix sous **Galaris** et **Personnalisé**.

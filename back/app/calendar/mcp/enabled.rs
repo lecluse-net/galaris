@@ -28,7 +28,7 @@ impl Permit {
             || !feed.connection_active
             || (op == Change::Action && !feed.actions_enabled)
             || (op != Change::Action && !feed.writable)
-            || (feed.agent_id != self.agent
+            || (feed.agent_id.ok_or(InferenceError::Forbidden)? != self.agent
                 && (!args["process_code"].is_null()
                     || args["clear_process"] == true
                     || !args["contact_id"].is_null()
@@ -116,7 +116,8 @@ impl Permit {
             "updated"
         };
         let receipt = event_store::receipt(&feed, &event, state);
-        let fresh = change::present(tx, feed.agent_id, receipt).await?;
+        let fresh =
+            change::present(tx, feed.agent_id.ok_or(InferenceError::Forbidden)?, receipt).await?;
         for key in [
             "event_id",
             "calendar_id",

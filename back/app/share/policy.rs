@@ -170,6 +170,10 @@ pub(crate) struct Policy {
 }
 
 impl Policy {
+    pub(crate) fn revision(&self) -> i32 {
+        self.revision
+    }
+
     pub(crate) async fn read(
         db: &mut PgConnection,
         share_id: Uuid,

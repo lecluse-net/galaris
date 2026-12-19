@@ -219,6 +219,8 @@
       },
       {
         "files": [
+          "back/app/calendar/event_store.rs",
+          "back/app/calendar/feed_commands.rs",
           "back/app/calendar/mcp/slots.rs"
         ],
         "source": "app.calendar",
@@ -566,6 +568,13 @@
           "back/app/connection/diagnostics.rs"
         ],
         "source": "app.connection",
+        "target": "app.contact"
+      },
+      {
+        "files": [
+          "back/app/connection/diagnostics.rs"
+        ],
+        "source": "app.connection",
         "target": "app.file_share"
       },
       {
@@ -705,6 +714,14 @@
       },
       {
         "files": [
+          "back/app/contact/books.rs",
+          "back/app/contact/carddav.rs"
+        ],
+        "source": "app.contact",
+        "target": "app.connection"
+      },
+      {
+        "files": [
           "back/app/contact/acquisition.rs"
         ],
         "source": "app.contact",
@@ -725,6 +742,13 @@
         ],
         "source": "app.contact",
         "target": "app.services"
+      },
+      {
+        "files": [
+          "back/app/contact/carddav.rs"
+        ],
+        "source": "app.contact",
+        "target": "bridge.calendar"
       },
       {
         "files": [
@@ -762,7 +786,9 @@
       },
       {
         "files": [
-          "back/app/contact/acquisition/queue.rs"
+          "back/app/contact/acquisition/queue.rs",
+          "back/app/contact/carddav.rs",
+          "back/app/contact/mcp.rs"
         ],
         "source": "app.contact",
         "target": "core.params"
@@ -1392,7 +1418,8 @@
         "files": [
           "back/app/file_share/connected.rs",
           "back/app/file_share/console_browser/mail.rs",
-          "back/app/file_share/indexing/start.rs"
+          "back/app/file_share/indexing/start.rs",
+          "back/app/file_share/personal.rs"
         ],
         "source": "app.file_share",
         "target": "app.connection"
@@ -1519,7 +1546,8 @@
       {
         "files": [
           "back/app/file_share/browser.rs",
-          "back/app/file_share/connected.rs"
+          "back/app/file_share/connected.rs",
+          "back/app/file_share/personal.rs"
         ],
         "source": "app.file_share",
         "target": "bridge.nextcloud"
@@ -1585,7 +1613,8 @@
           "back/app/file_share/downloads.rs",
           "back/app/file_share/downloads/thumbnail.rs",
           "back/app/file_share/managed.rs",
-          "back/app/file_share/pdf.rs"
+          "back/app/file_share/pdf.rs",
+          "back/app/file_share/personal.rs"
         ],
         "source": "app.file_share",
         "target": "core.storage"
@@ -3961,6 +3990,13 @@
       },
       {
         "files": [
+          "back/app/services/discovery.rs"
+        ],
+        "source": "app.services",
+        "target": "app.file_share"
+      },
+      {
+        "files": [
           "back/app/services/service_change.rs"
         ],
         "source": "app.services",
@@ -4917,6 +4953,7 @@
       {
         "files": [
           "back/bridge/mail/administration.rs",
+          "back/bridge/mail/agent.rs",
           "back/bridge/mail/browser.rs"
         ],
         "source": "bridge.mail",
@@ -4951,7 +4988,9 @@
           "back/bridge/mail/agent/approval.rs",
           "back/bridge/mail/agent/outbound/origin.rs",
           "back/bridge/mail/agent/read.rs",
-          "back/bridge/mail/imap/search/change.rs"
+          "back/bridge/mail/browser.rs",
+          "back/bridge/mail/imap/search/change.rs",
+          "back/bridge/mail/personal.rs"
         ],
         "source": "bridge.mail",
         "target": "app.services"
@@ -4997,7 +5036,15 @@
       },
       {
         "files": [
+          "back/bridge/mail/personal/submission.rs"
+        ],
+        "source": "bridge.mail",
+        "target": "core.storage"
+      },
+      {
+        "files": [
           "back/bridge/mail/agent/outbound/message.rs",
+          "back/bridge/mail/browser.rs",
           "back/bridge/mail/smtp.rs"
         ],
         "source": "bridge.mail",
@@ -5458,6 +5505,10 @@
         ],
         [
           "app.connection",
+          "app.contact"
+        ],
+        [
+          "app.connection",
           "app.file_share"
         ],
         [
@@ -5539,6 +5590,10 @@
         [
           "app.file_share",
           "app.process"
+        ],
+        [
+          "app.file_share",
+          "app.services"
         ],
         [
           "app.goal",
@@ -5809,7 +5864,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 388,
+      "domain_edges": 392,
       "fan_in": [
         {
           "count": 39,
@@ -5962,7 +6017,7 @@
           ]
         },
         {
-          "count": 15,
+          "count": 16,
           "module": "app.file_share",
           "modules": [
             "app.agent",
@@ -5979,7 +6034,8 @@
             "app.messenger",
             "app.multimedia",
             "app.process",
-            "app.project"
+            "app.project",
+            "app.services"
           ]
         },
         {
@@ -6024,13 +6080,14 @@
           ]
         },
         {
-          "count": 13,
+          "count": 14,
           "module": "app.connection",
           "modules": [
             "app.agent",
             "app.browser",
             "app.calendar",
             "app.console",
+            "app.contact",
             "app.file_share",
             "app.mcp",
             "app.messenger",
@@ -6097,10 +6154,11 @@
           ]
         },
         {
-          "count": 9,
+          "count": 10,
           "module": "app.contact",
           "modules": [
             "app.calendar",
+            "app.connection",
             "app.conversation",
             "app.dream",
             "app.goal",
@@ -6350,6 +6408,15 @@
         },
         {
           "count": 3,
+          "module": "bridge.calendar",
+          "modules": [
+            "app.calendar",
+            "app.connection",
+            "app.contact"
+          ]
+        },
+        {
+          "count": 3,
           "module": "bridge.nextcloud",
           "modules": [
             "app.conversation",
@@ -6397,14 +6464,6 @@
           "modules": [
             "app.llm",
             "app.multimedia"
-          ]
-        },
-        {
-          "count": 2,
-          "module": "bridge.calendar",
-          "modules": [
-            "app.calendar",
-            "app.connection"
           ]
         },
         {
@@ -6685,7 +6744,7 @@
           ]
         },
         {
-          "count": 27,
+          "count": 28,
           "module": "app.services",
           "modules": [
             "app.agent",
@@ -6697,6 +6756,7 @@
             "app.conversation",
             "app.dispatch",
             "app.document",
+            "app.file_share",
             "app.goal",
             "app.harness",
             "app.harnesses",
@@ -6973,6 +7033,21 @@
         },
         {
           "count": 9,
+          "module": "app.connection",
+          "modules": [
+            "app.calendar",
+            "app.console",
+            "app.contact",
+            "app.file_share",
+            "app.llm",
+            "app.messenger",
+            "app.services",
+            "bridge.calendar",
+            "bridge.mail"
+          ]
+        },
+        {
+          "count": 9,
           "module": "app.document",
           "modules": [
             "app.browser",
@@ -7018,20 +7093,6 @@
         },
         {
           "count": 8,
-          "module": "app.connection",
-          "modules": [
-            "app.calendar",
-            "app.console",
-            "app.file_share",
-            "app.llm",
-            "app.messenger",
-            "app.services",
-            "bridge.calendar",
-            "bridge.mail"
-          ]
-        },
-        {
-          "count": 8,
           "module": "app.voice",
           "modules": [
             "app.agent",
@@ -7054,6 +7115,17 @@
             "app.process",
             "app.services",
             "app.work",
+            "bridge.calendar"
+          ]
+        },
+        {
+          "count": 5,
+          "module": "app.contact",
+          "modules": [
+            "app.connection",
+            "app.harness",
+            "app.memory",
+            "app.services",
             "bridge.calendar"
           ]
         },
@@ -7098,15 +7170,6 @@
             "app.mcp",
             "app.work",
             "bridge.openai_messages"
-          ]
-        },
-        {
-          "count": 3,
-          "module": "app.contact",
-          "modules": [
-            "app.harness",
-            "app.memory",
-            "app.services"
           ]
         },
         {
@@ -9209,37 +9272,44 @@
       {
         "constant": "CONNECTION_FUNCTION_STATE",
         "file": "back/app/connection/models.rs",
-        "line": 11,
+        "line": 12,
         "module": "app.connection",
         "table": "connection_function_state"
       },
       {
         "constant": "CONNECTION_OAUTH",
         "file": "back/app/connection/models.rs",
-        "line": 37,
+        "line": 38,
         "module": "app.connection",
         "table": "connection_oauth"
       },
       {
         "constant": "CONNECTION_PARAMS",
         "file": "back/app/connection/models.rs",
-        "line": 52,
+        "line": 53,
         "module": "app.connection",
         "table": "connection_params"
       },
       {
         "constant": "CONNECTIONS",
         "file": "back/app/connection/models.rs",
-        "line": 73,
+        "line": 74,
         "module": "app.connection",
         "table": "connections"
       },
       {
         "constant": "SERVICE_FUNCTION_STATE",
         "file": "back/app/connection/models.rs",
-        "line": 98,
+        "line": 104,
         "module": "app.connection",
         "table": "service_function_state"
+      },
+      {
+        "constant": "CONNECTION_RESOURCE_SHARES",
+        "file": "back/app/connection/models.rs",
+        "line": 129,
+        "module": "app.connection",
+        "table": "connection_resource_shares"
       },
       {
         "constant": "CONSOLE_EXEC_CREDENTIALS",
@@ -9254,6 +9324,13 @@
         "line": 5,
         "module": "app.contact",
         "table": "contact_discovery_jobs"
+      },
+      {
+        "constant": "ADDRESS_BOOK_CONTACTS",
+        "file": "back/app/contact/models.rs",
+        "line": 54,
+        "module": "app.contact",
+        "table": "address_book_contacts"
       },
       {
         "constant": "CONVERSATION_DELIVERY_RESOLUTIONS",
@@ -10455,7 +10532,7 @@
       {
         "constant": "TOOL_SEARCH_DOCUMENTS",
         "file": "back/app/services/models.rs",
-        "line": 252,
+        "line": 253,
         "module": "app.services",
         "table": "tool_search_documents"
       },
@@ -10574,16 +10651,23 @@
       {
         "constant": "MAIL_INBOUND_RECEIPTS",
         "file": "back/bridge/mail/models.rs",
-        "line": 5,
+        "line": 9,
         "module": "bridge.mail",
         "table": "mail_inbound_receipts"
       },
       {
         "constant": "MAIL_OUTBOUND_DELIVERIES",
         "file": "back/bridge/mail/models.rs",
-        "line": 55,
+        "line": 59,
         "module": "bridge.mail",
         "table": "mail_outbound_deliveries"
+      },
+      {
+        "constant": "MAIL_PERSONAL_SUBMISSIONS",
+        "file": "back/bridge/mail/models.rs",
+        "line": 143,
+        "module": "bridge.mail",
+        "table": "mail_personal_submissions"
       },
       {
         "constant": "PRIVILEGE_LIST",
@@ -11080,6 +11164,7 @@
           "policy_router.rs",
           "privileges.rs",
           "refresh.rs",
+          "resources.rs",
           "runtime.rs",
           "singleton_migration.rs"
         ],
@@ -11347,6 +11432,8 @@
       {
         "capabilities": [
           "acquisition.rs",
+          "books.rs",
+          "carddav.rs",
           "comparison.rs",
           "coordinates.rs",
           "directory.rs",
@@ -11760,6 +11847,7 @@
           "operation_memos.rs",
           "pdf.rs",
           "pdf_insights.rs",
+          "personal.rs",
           "privileges.rs",
           "process_directory.rs",
           "resource_directory.rs",
@@ -12005,6 +12093,7 @@
           "journal.rs",
           "mod.rs",
           "models.rs",
+          "personal.rs",
           "privileges.rs",
           "smtp.rs"
         ],
@@ -12017,6 +12106,7 @@
       {
         "capabilities": [
           "caldav.rs",
+          "carddav.rs",
           "mod.rs",
           "monitor.rs",
           "rest.rs",
@@ -12484,16 +12574,30 @@
       {
         "constant": "DEFINITIONS",
         "file": "back/app/connection/privileges.rs",
-        "line": 1,
+        "line": 2,
         "module": "app.connection",
         "value": "CONNECTION_ACCESS"
       },
       {
         "constant": "DEFINITIONS",
         "file": "back/app/connection/privileges.rs",
-        "line": 1,
+        "line": 3,
         "module": "app.connection",
         "value": "CONNECTION_EDIT"
+      },
+      {
+        "constant": "DEFINITIONS",
+        "file": "back/app/connection/privileges.rs",
+        "line": 4,
+        "module": "app.connection",
+        "value": "CONNECTION_MANAGE_TEAM"
+      },
+      {
+        "constant": "DEFINITIONS",
+        "file": "back/app/connection/privileges.rs",
+        "line": 5,
+        "module": "app.connection",
+        "value": "CONNECTION_MANAGE_ALL"
       },
       {
         "constant": "DEFINITIONS",
@@ -13794,10 +13898,18 @@
         "module": "app.browser"
       },
       {
+        "declared_path": "/api/calendars/personal",
+        "file": "back/app/calendar/router.rs",
+        "handler": "personal",
+        "line": 28,
+        "method": "GET",
+        "module": "app.calendar"
+      },
+      {
         "declared_path": "/api/calendars",
         "file": "back/app/calendar/router.rs",
         "handler": "list",
-        "line": 28,
+        "line": 29,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13805,7 +13917,7 @@
         "declared_path": "/api/calendars",
         "file": "back/app/calendar/router.rs",
         "handler": "feed_commands::create",
-        "line": 28,
+        "line": 29,
         "method": "POST",
         "module": "app.calendar"
       },
@@ -13813,7 +13925,7 @@
         "declared_path": "/api/calendars/{id}",
         "file": "back/app/calendar/router.rs",
         "handler": "detail",
-        "line": 29,
+        "line": 30,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13821,7 +13933,7 @@
         "declared_path": "/api/calendars/{id}",
         "file": "back/app/calendar/router.rs",
         "handler": "feed_commands::update",
-        "line": 29,
+        "line": 30,
         "method": "PUT",
         "module": "app.calendar"
       },
@@ -13829,7 +13941,7 @@
         "declared_path": "/api/calendars/{id}",
         "file": "back/app/calendar/router.rs",
         "handler": "feed_commands::delete",
-        "line": 29,
+        "line": 30,
         "method": "DELETE",
         "module": "app.calendar"
       },
@@ -13837,7 +13949,7 @@
         "declared_path": "/api/calendars/{id}/test",
         "file": "back/app/calendar/router.rs",
         "handler": "feed_commands::test",
-        "line": 35,
+        "line": 36,
         "method": "POST",
         "module": "app.calendar"
       },
@@ -13845,7 +13957,7 @@
         "declared_path": "/api/calendars/connection-options",
         "file": "back/app/calendar/router.rs",
         "handler": "connection_options",
-        "line": 36,
+        "line": 37,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13853,7 +13965,7 @@
         "declared_path": "/api/calendars/resources",
         "file": "back/app/calendar/router.rs",
         "handler": "resources",
-        "line": 37,
+        "line": 38,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13861,7 +13973,7 @@
         "declared_path": "/api/calendars/reminders",
         "file": "back/app/calendar/router.rs",
         "handler": "execution_read::reminders",
-        "line": 38,
+        "line": 39,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13869,7 +13981,7 @@
         "declared_path": "/api/calendars/{id}/executions/{trigger}/relaunch",
         "file": "back/app/calendar/router.rs",
         "handler": "dispatch::relaunch",
-        "line": 39,
+        "line": 40,
         "method": "POST",
         "module": "app.calendar"
       },
@@ -13877,7 +13989,7 @@
         "declared_path": "/api/calendars/events",
         "file": "back/app/calendar/router.rs",
         "handler": "event_read::list",
-        "line": 43,
+        "line": 44,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13885,7 +13997,7 @@
         "declared_path": "/api/calendars/execution-states",
         "file": "back/app/calendar/router.rs",
         "handler": "execution_read::execution_states",
-        "line": 44,
+        "line": 45,
         "method": "POST",
         "module": "app.calendar"
       },
@@ -13893,7 +14005,7 @@
         "declared_path": "/api/calendars/{id}/sync-runs",
         "file": "back/app/calendar/router.rs",
         "handler": "journal::sync_runs",
-        "line": 48,
+        "line": 49,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13901,7 +14013,7 @@
         "declared_path": "/api/calendars/{id}/conflicts",
         "file": "back/app/calendar/router.rs",
         "handler": "journal::conflicts",
-        "line": 49,
+        "line": 50,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13909,7 +14021,7 @@
         "declared_path": "/api/calendars/{id}/process-options",
         "file": "back/app/calendar/router.rs",
         "handler": "event_commands::process_options",
-        "line": 50,
+        "line": 51,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13917,7 +14029,7 @@
         "declared_path": "/api/calendars/{id}/events",
         "file": "back/app/calendar/router.rs",
         "handler": "event_commands::create",
-        "line": 54,
+        "line": 55,
         "method": "POST",
         "module": "app.calendar"
       },
@@ -13925,7 +14037,7 @@
         "declared_path": "/api/calendars/{id}/events/{event}",
         "file": "back/app/calendar/router.rs",
         "handler": "event_read::detail",
-        "line": 55,
+        "line": 56,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13933,7 +14045,7 @@
         "declared_path": "/api/calendars/{id}/events/{event}",
         "file": "back/app/calendar/router.rs",
         "handler": "event_commands::update",
-        "line": 55,
+        "line": 56,
         "method": "PUT",
         "module": "app.calendar"
       },
@@ -13941,7 +14053,7 @@
         "declared_path": "/api/calendars/{id}/events/{event}",
         "file": "back/app/calendar/router.rs",
         "handler": "event_commands::delete",
-        "line": 55,
+        "line": 56,
         "method": "DELETE",
         "module": "app.calendar"
       },
@@ -13949,7 +14061,7 @@
         "declared_path": "/api/calendars/{id}/events/{event}/resolve",
         "file": "back/app/calendar/router.rs",
         "handler": "event_commands::resolve",
-        "line": 61,
+        "line": 62,
         "method": "POST",
         "module": "app.calendar"
       },
@@ -13957,7 +14069,7 @@
         "declared_path": "/api/calendars/{id}/events/{event}/history",
         "file": "back/app/calendar/router.rs",
         "handler": "journal::history",
-        "line": 65,
+        "line": 66,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13965,7 +14077,7 @@
         "declared_path": "/api/calendars/{id}/events/{event}/actions",
         "file": "back/app/calendar/router.rs",
         "handler": "journal::actions",
-        "line": 69,
+        "line": 70,
         "method": "GET",
         "module": "app.calendar"
       },
@@ -13973,7 +14085,7 @@
         "declared_path": "/api/calendars/{id}/events/{event}/actions",
         "file": "back/app/calendar/router.rs",
         "handler": "event_commands::add_action",
-        "line": 69,
+        "line": 70,
         "method": "POST",
         "module": "app.calendar"
       },
@@ -13981,7 +14093,7 @@
         "declared_path": "/api/calendars/{id}/events/{event}/actions/{action}",
         "file": "back/app/calendar/router.rs",
         "handler": "event_commands::update_action",
-        "line": 73,
+        "line": 74,
         "method": "PUT",
         "module": "app.calendar"
       },
@@ -14602,10 +14714,42 @@
         "module": "app.code"
       },
       {
+        "declared_path": "/api/connections/personal",
+        "file": "back/app/connection/administration.rs",
+        "handler": "personal::list",
+        "line": 47,
+        "method": "GET",
+        "module": "app.connection"
+      },
+      {
+        "declared_path": "/api/connections/user-options",
+        "file": "back/app/connection/administration.rs",
+        "handler": "personal::users",
+        "line": 48,
+        "method": "GET",
+        "module": "app.connection"
+      },
+      {
+        "declared_path": "/api/connections/personal/{id}",
+        "file": "back/app/connection/administration.rs",
+        "handler": "personal::update",
+        "line": 49,
+        "method": "PATCH",
+        "module": "app.connection"
+      },
+      {
+        "declared_path": "/api/connections/personal/{id}",
+        "file": "back/app/connection/administration.rs",
+        "handler": "personal::remove",
+        "line": 49,
+        "method": "DELETE",
+        "module": "app.connection"
+      },
+      {
         "declared_path": "/api/connections",
         "file": "back/app/connection/administration.rs",
         "handler": "list",
-        "line": 46,
+        "line": 53,
         "method": "GET",
         "module": "app.connection"
       },
@@ -14613,7 +14757,7 @@
         "declared_path": "/api/connections/overview",
         "file": "back/app/connection/administration.rs",
         "handler": "overview",
-        "line": 47,
+        "line": 54,
         "method": "GET",
         "module": "app.connection"
       },
@@ -14621,7 +14765,7 @@
         "declared_path": "/api/connections/find-by-param",
         "file": "back/app/connection/administration.rs",
         "handler": "find_by_parameter",
-        "line": 48,
+        "line": 55,
         "method": "GET",
         "module": "app.connection"
       },
@@ -14629,7 +14773,7 @@
         "declared_path": "/api/connections/service-options",
         "file": "back/app/connection/administration.rs",
         "handler": "service_options",
-        "line": 49,
+        "line": 56,
         "method": "GET",
         "module": "app.connection"
       },
@@ -14637,7 +14781,7 @@
         "declared_path": "/api/connections/permission-options",
         "file": "back/app/connection/administration.rs",
         "handler": "permission_options",
-        "line": 50,
+        "line": 57,
         "method": "GET",
         "module": "app.connection"
       },
@@ -14645,7 +14789,7 @@
         "declared_path": "/api/connections/{id}",
         "file": "back/app/connection/administration.rs",
         "handler": "detail",
-        "line": 54,
+        "line": 61,
         "method": "GET",
         "module": "app.connection"
       },
@@ -14653,7 +14797,7 @@
         "declared_path": "/api/connections/{id}/params",
         "file": "back/app/connection/administration.rs",
         "handler": "read_params",
-        "line": 55,
+        "line": 62,
         "method": "GET",
         "module": "app.connection"
       },
@@ -14661,7 +14805,7 @@
         "declared_path": "/api/connections/{id}/params/{name}",
         "file": "back/app/connection/administration.rs",
         "handler": "read_param",
-        "line": 56,
+        "line": 63,
         "method": "GET",
         "module": "app.connection"
       },
@@ -14669,7 +14813,7 @@
         "declared_path": "/api/connections",
         "file": "back/app/connection/administration.rs",
         "handler": "create",
-        "line": 57,
+        "line": 64,
         "method": "POST",
         "module": "app.connection"
       },
@@ -14677,7 +14821,7 @@
         "declared_path": "/api/connections/{id}",
         "file": "back/app/connection/administration.rs",
         "handler": "update",
-        "line": 58,
+        "line": 65,
         "method": "PATCH",
         "module": "app.connection"
       },
@@ -14685,7 +14829,7 @@
         "declared_path": "/api/connections/{id}",
         "file": "back/app/connection/administration.rs",
         "handler": "remove",
-        "line": 58,
+        "line": 65,
         "method": "DELETE",
         "module": "app.connection"
       },
@@ -14693,7 +14837,7 @@
         "declared_path": "/api/connections/{id}/params",
         "file": "back/app/connection/administration.rs",
         "handler": "add_param",
-        "line": 59,
+        "line": 66,
         "method": "POST",
         "module": "app.connection"
       },
@@ -14701,7 +14845,7 @@
         "declared_path": "/api/connections/{id}/params/bulk",
         "file": "back/app/connection/administration.rs",
         "handler": "add_params",
-        "line": 60,
+        "line": 67,
         "method": "POST",
         "module": "app.connection"
       },
@@ -14709,7 +14853,7 @@
         "declared_path": "/api/connections/{id}/params/{name}",
         "file": "back/app/connection/administration.rs",
         "handler": "patch_param",
-        "line": 61,
+        "line": 68,
         "method": "PATCH",
         "module": "app.connection"
       },
@@ -14717,7 +14861,7 @@
         "declared_path": "/api/connections/{id}/params/{name}",
         "file": "back/app/connection/administration.rs",
         "handler": "remove_param",
-        "line": 61,
+        "line": 68,
         "method": "DELETE",
         "module": "app.connection"
       },
@@ -14725,7 +14869,7 @@
         "declared_path": "/api/connections/{id}/management-scope",
         "file": "back/app/connection/administration.rs",
         "handler": "delegation",
-        "line": 65,
+        "line": 72,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -14733,7 +14877,7 @@
         "declared_path": "/api/connections/{id}/work-delegation-scope",
         "file": "back/app/connection/administration.rs",
         "handler": "work_delegation",
-        "line": 66,
+        "line": 73,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -14741,7 +14885,7 @@
         "declared_path": "/api/connections/{id}/voice-auto-answer",
         "file": "back/app/connection/administration.rs",
         "handler": "voice_auto_answer",
-        "line": 70,
+        "line": 77,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -14866,6 +15010,30 @@
         "module": "app.connection"
       },
       {
+        "declared_path": "/api/connections/{id}/sharing",
+        "file": "back/app/connection/resources.rs",
+        "handler": "inspect",
+        "line": 27,
+        "method": "GET",
+        "module": "app.connection"
+      },
+      {
+        "declared_path": "/api/connections/{id}/sharing",
+        "file": "back/app/connection/resources.rs",
+        "handler": "replace",
+        "line": 27,
+        "method": "PUT",
+        "module": "app.connection"
+      },
+      {
+        "declared_path": "/api/connections/shared",
+        "file": "back/app/connection/resources.rs",
+        "handler": "shared",
+        "line": 28,
+        "method": "GET",
+        "module": "app.connection"
+      },
+      {
         "declared_path": "/api/console/host-key/scan",
         "file": "back/app/console/router.rs",
         "handler": "scan",
@@ -14954,6 +15122,86 @@
         "module": "app.console"
       },
       {
+        "declared_path": "/api/address-books/personal",
+        "file": "back/app/contact/books.rs",
+        "handler": "personal",
+        "line": 28,
+        "method": "GET",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/contacts",
+        "file": "back/app/contact/books.rs",
+        "handler": "list",
+        "line": 29,
+        "method": "GET",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/contacts",
+        "file": "back/app/contact/books.rs",
+        "handler": "create",
+        "line": 29,
+        "method": "POST",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/contacts/{contact}",
+        "file": "back/app/contact/books.rs",
+        "handler": "detail",
+        "line": 33,
+        "method": "GET",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/contacts/{contact}",
+        "file": "back/app/contact/books.rs",
+        "handler": "update",
+        "line": 33,
+        "method": "PUT",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/contacts/{contact}",
+        "file": "back/app/contact/books.rs",
+        "handler": "remove",
+        "line": 33,
+        "method": "DELETE",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/carddav",
+        "file": "back/app/contact/carddav.rs",
+        "handler": "list",
+        "line": 29,
+        "method": "GET",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/carddav/{card}",
+        "file": "back/app/contact/carddav.rs",
+        "handler": "read",
+        "line": 30,
+        "method": "GET",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/carddav/{card}",
+        "file": "back/app/contact/carddav.rs",
+        "handler": "put",
+        "line": 30,
+        "method": "PUT",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/address-books/{connection}/carddav/{card}",
+        "file": "back/app/contact/carddav.rs",
+        "handler": "delete",
+        "line": 30,
+        "method": "DELETE",
+        "module": "app.contact"
+      },
+      {
         "declared_path": "/api/contacts/{id}",
         "file": "back/app/contact/forget_http.rs",
         "handler": "forget",
@@ -14965,7 +15213,7 @@
         "declared_path": "/api/contacts",
         "file": "back/app/contact/router.rs",
         "handler": "list",
-        "line": 29,
+        "line": 31,
         "method": "GET",
         "module": "app.contact"
       },
@@ -14973,7 +15221,7 @@
         "declared_path": "/api/contacts/defaults",
         "file": "back/app/contact/router.rs",
         "handler": "defaults",
-        "line": 30,
+        "line": 32,
         "method": "GET",
         "module": "app.contact"
       },
@@ -14981,7 +15229,7 @@
         "declared_path": "/api/contacts/discovery",
         "file": "back/app/contact/router.rs",
         "handler": "discovery",
-        "line": 31,
+        "line": 33,
         "method": "GET",
         "module": "app.contact"
       },
@@ -14989,7 +15237,7 @@
         "declared_path": "/api/contacts/{id}",
         "file": "back/app/contact/router.rs",
         "handler": "detail",
-        "line": 32,
+        "line": 34,
         "method": "GET",
         "module": "app.contact"
       },
@@ -14997,22 +15245,6 @@
         "declared_path": "/api/contacts",
         "file": "back/app/contact/router.rs",
         "handler": "create",
-        "line": 33,
-        "method": "POST",
-        "module": "app.contact"
-      },
-      {
-        "declared_path": "/api/contacts/{id}",
-        "file": "back/app/contact/router.rs",
-        "handler": "update",
-        "line": 34,
-        "method": "PATCH",
-        "module": "app.contact"
-      },
-      {
-        "declared_path": "/api/contacts/{id}/merge",
-        "file": "back/app/contact/router.rs",
-        "handler": "merge_contacts",
         "line": 35,
         "method": "POST",
         "module": "app.contact"
@@ -15020,8 +15252,24 @@
       {
         "declared_path": "/api/contacts/{id}",
         "file": "back/app/contact/router.rs",
+        "handler": "update",
+        "line": 36,
+        "method": "PATCH",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/contacts/{id}/merge",
+        "file": "back/app/contact/router.rs",
+        "handler": "merge_contacts",
+        "line": 37,
+        "method": "POST",
+        "module": "app.contact"
+      },
+      {
+        "declared_path": "/api/contacts/{id}",
+        "file": "back/app/contact/router.rs",
         "handler": "no_storage",
-        "line": 41,
+        "line": 43,
         "method": "DELETE",
         "module": "app.contact"
       },
@@ -16166,6 +16414,30 @@
         "file": "back/app/file_share/media_release.rs",
         "handler": "release",
         "line": 17,
+        "method": "DELETE",
+        "module": "app.file_share"
+      },
+      {
+        "declared_path": "/api/connections/{id}/files",
+        "file": "back/app/file_share/personal.rs",
+        "handler": "browse",
+        "line": 27,
+        "method": "GET",
+        "module": "app.file_share"
+      },
+      {
+        "declared_path": "/api/connections/{id}/files",
+        "file": "back/app/file_share/personal.rs",
+        "handler": "rename",
+        "line": 27,
+        "method": "PATCH",
+        "module": "app.file_share"
+      },
+      {
+        "declared_path": "/api/connections/{id}/files",
+        "file": "back/app/file_share/personal.rs",
+        "handler": "remove",
+        "line": 27,
         "method": "DELETE",
         "module": "app.file_share"
       },
@@ -19650,6 +19922,38 @@
         "module": "bridge.mail"
       },
       {
+        "declared_path": "/api/connections/{id}/mail",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "read",
+        "line": 35,
+        "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "change",
+        "line": 35,
+        "method": "PATCH",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/attachment/{reference}/{part}/{filename}",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "attachment",
+        "line": 36,
+        "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/send",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "submission::send",
+        "line": 40,
+        "method": "POST",
+        "module": "bridge.mail"
+      },
+      {
         "declared_path": "/api/n8n/settings",
         "file": "back/bridge/n8n/configuration.rs",
         "handler": "defaults",
@@ -21140,7 +21444,8 @@
           "front/app/file_share/pages/settings.vue",
           "front/app/file_share/services/fileBrowserService.ts",
           "front/app/file_share/services/fileIndexService.ts",
-          "front/app/file_share/services/mailBrowserService.ts"
+          "front/app/file_share/services/mailBrowserService.ts",
+          "front/app/file_share/services/personalFiles.ts"
         ],
         "source": "app/file_share",
         "target": "core/api"
@@ -21149,8 +21454,8 @@
         "files": [
           "front/app/file_share/components/FileEntryActions.vue",
           "front/app/file_share/components/FileIndexSettings.vue",
+          "front/app/file_share/components/PersonalFileBrowser.vue",
           "front/app/file_share/navigation.ts",
-          "front/app/file_share/pages/index.vue",
           "front/app/file_share/pages/settings.vue"
         ],
         "source": "app/file_share",
@@ -21172,6 +21477,7 @@
           "front/app/file_share/components/MailMessageDialog.vue",
           "front/app/file_share/components/PendingAttachmentList.vue",
           "front/app/file_share/components/PendingAttachmentThumbnail.vue",
+          "front/app/file_share/components/PersonalFileBrowser.vue",
           "front/app/file_share/pages/index.vue",
           "front/app/file_share/pages/settings.vue",
           "front/app/file_share/presentation.ts",
@@ -23567,6 +23873,11 @@
             "route_hint": "/connection/permissions"
           },
           {
+            "file": "front/app/connection/pages/legacy-personal.vue",
+            "module": "app/connection",
+            "route_hint": "/connection/personal"
+          },
+          {
             "file": "front/app/connection/pages/mail.vue",
             "module": "app/connection",
             "route_hint": "/connection/mail"
@@ -24189,6 +24500,11 @@
         "file": "front/app/connection/pages/legacy-permissions.vue",
         "module": "app/connection",
         "route_hint": "/connection/permissions"
+      },
+      {
+        "file": "front/app/connection/pages/legacy-personal.vue",
+        "module": "app/connection",
+        "route_hint": "/connection/personal"
       },
       {
         "file": "front/app/console/pages/executor.vue",

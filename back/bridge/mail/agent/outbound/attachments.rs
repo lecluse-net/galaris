@@ -2,7 +2,7 @@
 //! another Work's private Data. Repeat this export on approval and on replay.
 use super::*;
 
-pub(super) struct Attachment {
+pub(in crate::bridge::mail) struct Attachment {
     pub name: String,
     pub content: Vec<u8>,
 }
@@ -16,7 +16,7 @@ impl Attachment {
     }
 }
 
-fn limit(
+pub(in crate::bridge::mail) fn limit(
     settings: &Value,
     name: &str,
     default: usize,

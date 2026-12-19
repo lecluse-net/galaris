@@ -10,3 +10,5 @@ UNION ALL SELECT share_id, owner_user_id, agent_id FROM process_definitions p
         EXISTS (SELECT FROM users u WHERE u.id=p.owner_user_id AND u.is_active)
         OR EXISTS (SELECT FROM agents a WHERE a.id=p.agent_id AND a.deleted_at IS NULL)
     )
+UNION ALL SELECT r.share_id, c.user_id, c.agent_id
+    FROM connection_resource_shares r JOIN connections c ON c.id=r.connection_id

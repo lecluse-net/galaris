@@ -33,7 +33,7 @@ pub(crate) struct Permit {
 }
 
 pub(crate) fn schema(tool: Tool) -> Value {
-    match tool {
+    let mut schema = match tool {
         Tool::List => json!({
             "type": "object", "additionalProperties": false,
             "properties": {
@@ -52,7 +52,32 @@ pub(crate) fn schema(tool: Tool) -> Value {
             "required": ["contact_id"]
         }),
         Tool::Create | Tool::Update => write_schema(tool),
+    };
+    schema["properties"]["address_book_connection_id"] = json!({"type":"integer","minimum":1,
+        "description":"Explicit shared personal address book connection. Requires a current resource grant."});
+    if matches!(tool, Tool::Update) {
+        schema["properties"]["expected_revision"] = json!({"type":"integer","minimum":1});
     }
+    schema["properties"]["service_code"] = json!({"type":"string","description":"Exact service code for a CardDAV connection. Supply address_book_connection_id and the provider locator as contact_id."});
+    if !matches!(tool, Tool::List) {
+        schema["properties"]["contact_id"] = json!({"type":"string","minLength":1});
+    }
+    if matches!(tool, Tool::Update | Tool::Create) {
+        let required = schema.as_object_mut().unwrap().remove("required").unwrap();
+        schema["properties"]["vcard"] = json!({"type":"string","description":"Complete CardDAV vCard, preserving unknown fields."});
+        let mut remote = json!([
+            "service_code",
+            "address_book_connection_id",
+            "contact_id",
+            "vcard"
+        ]);
+        if matches!(tool, Tool::Update) {
+            schema["properties"]["etag"] = json!({"type":"string"});
+            remote.as_array_mut().unwrap().push(json!("etag"));
+        }
+        schema["anyOf"] = json!([{"required":required},{"required":remote}]);
+    }
+    schema
 }
 
 fn write_schema(tool: Tool) -> Value {
@@ -162,11 +187,36 @@ impl Permit {
         })
     }
 
+    pub(crate) async fn call_with_key(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        arguments: Map<String, Value>,
+        encryption: Option<&crate::core::params::crypto::Encryption>,
+    ) -> Result<Value, ReadError> {
+        if arguments.contains_key("service_code") {
+            return Box::pin(super::carddav::delegated(
+                tx,
+                self.caller,
+                self.tool,
+                Value::Object(arguments),
+                encryption,
+            ))
+            .await
+            .map_err(write_error);
+        }
+        self.call(tx, arguments).await
+    }
+
     pub(crate) async fn call(
         self,
         tx: &mut Transaction<'_, Postgres>,
         arguments: Map<String, Value>,
     ) -> Result<Value, ReadError> {
+        if arguments.contains_key("address_book_connection_id") {
+            return super::books::delegated(tx, self.caller, self.tool, arguments)
+                .await
+                .map_err(write_error);
+        }
         match self.tool {
             Tool::Create | Tool::Update => self.write(tx, arguments).await,
             Tool::List => {

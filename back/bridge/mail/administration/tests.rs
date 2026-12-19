@@ -14,6 +14,8 @@ use uuid::Uuid;
 use super::*;
 use crate::core::params;
 
+mod personal;
+
 #[tokio::test]
 #[ignore = "requires a synchronized disposable rust_test PostgreSQL database"]
 async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only() {
@@ -148,6 +150,8 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
     let stop = cancellation.clone();
     let app = router(Transport::Fixture(imap::fixture::trust()))
         .merge(super::super::journal::routes())
+        .merge(super::super::personal::routes())
+        .merge(crate::app::connection::routes())
         .merge(crate::app::file_share::coexist_routes())
         .with_state(AppState {
             pool: pool.clone(),
@@ -441,6 +445,20 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
         .execute(&pool)
         .await
         .unwrap();
+    personal::exercise(
+        &pool,
+        &http,
+        endpoint.trim_end_matches("/api/mail/connections"),
+        service,
+        owner,
+        other,
+        &owner_jwt,
+        &other_jwt,
+        &api_token,
+        &encryption,
+        &message,
+    )
+    .await;
     let (port, provider, on_list, resume) = imap::fixture::serve_paused().await;
     save_protocol(&pool, service, protocol(port, "tls")).await;
     let request = tokio::spawn(http.get(&uri).bearer_auth(&owner_jwt).send());

@@ -4,65 +4,89 @@
 
 <template>
   <q-page class="files-page q-py-md q-pl-md" :class="{ 'viewport-page--desktop': !$q.screen.lt.md }" :style-fn="pageStyle">
-    <PageHeader icon="folder_open" :title="t('nav.files')" :description="t('nav.files_desc')" />
-    <div v-if="agentId !== null" class="row items-center no-wrap q-gutter-md q-mb-md">
-      <AgentSelect v-model="agentId" class="file-agent col" :options="agentOptions" :load-agents="false" outlined dense :label="t('agent.selectPlaceholder')" :loading="loading" />
-      <span v-if="browser && browser.loadedCount > 0" class="file-loaded text-caption">{{ t('files.loaded', { count: browser.loadedCount }) }}</span>
-    </div>
-    <q-banner v-if="error" role="alert" class="q-mb-md">
+    <PageHeader icon="folder_open" :title="t('nav.files')" :description="t('nav.files_desc')">
+      <template v-if="canBrowse" #actions>
+        <div class="row items-center q-gutter-sm q-pr-md">
+          <q-btn v-if="selected" icon="switch_account" color="primary" :label="t('connection.personal.switch')" @click="choose()" />
+          <q-btn v-else-if="canView" icon="link" color="primary" :label="t('services.tabConnections')" to="/services?tab=connections" />
+          <AgentSelect v-if="agentId !== null" v-model="agentId" class="file-agent col" :options="agentOptions"
+            :load-agents="false" outlined dense :label="t('agent.selectPlaceholder')" :loading="loading" />
+          <span v-if="browser && browser.loadedCount > 0" class="file-loaded text-caption">{{ t('files.loaded', { count: browser.loadedCount }) }}</span>
+          <q-chip v-if="account" :icon="account.kind === 'shared' ? 'folder_shared' : 'cloud'">{{ t('connection.personal.' + account.kind) }}</q-chip>
+        </div>
+      </template>
+    </PageHeader>
+    <q-banner v-if="error && !account" role="alert" class="q-mb-md">
       {{ t('files.agentError') }}
-      <template #action><q-btn color="primary" outline :label="t('common.retry')" @click="loadAgents" /></template>
+      <template #action><q-btn color="primary" :label="t('common.retry')" @click="loadAgents" /></template>
     </q-banner>
     <AgentFileBrowser v-if="agentId !== null && canBrowse" ref="browser" :key="`${agentId}:${session}`" :agent-id="agentId" :initial-uri="resourceUri" @navigate="locationChanged" />
-    <section v-else class="file-agent-picker" :aria-label="t('files.chooseAgent')">
-      <p class="text-body1">{{ t('files.chooseAgent') }}</p>
-      <div v-if="loading" class="row items-center q-gutter-sm" role="status">
-        <q-spinner color="primary" size="24px" /><span>{{ t('files.loading') }}</span>
-      </div>
-      <div v-else-if="!error" class="file-agent-cards">
-        <q-btn v-for="agent in agents" :key="agent.id" outline rounded no-caps padding="12px 16px" class="file-agent-card"
-          :aria-label="t('files.openAgent', { name: agent.label })" @click="agentId = agent.id">
-          <AgentAvatar :agent-id="agent.id" :name="agent.label" :has-avatar="agent.has_avatar" size="44px" />
-          <span class="col ellipsis text-left" :title="agent.label">{{ agent.label }}</span>
-          <FolderIcon size="32px" />
-        </q-btn>
-        <p v-if="!agents.length" class="text-body2">{{ t('agent.noAgent') }}</p>
-      </div>
-    </section>
+    <template v-else-if="canBrowse">
+      <q-banner v-if="failed" role="alert">
+        {{ t('connection.personal.loadError') }}
+        <template #action><q-btn color="primary" :label="t('common.retry')" @click="reload" /></template>
+      </q-banner>
+      <q-linear-progress v-if="loadingAccounts" indeterminate :aria-label="t('files.loading')" />
+      <PersonalFileBrowser v-else-if="account" :key="JSON.stringify([session, account.id, path])"
+        :account="account" :path="path" @navigate="navigate" @refresh="reload" />
+      <section v-else class="file-agent-picker q-pr-md" :aria-label="t('connection.personal.choose')">
+        <q-banner v-if="selected && !loading && !loadingAccounts && !failed" role="alert">{{ t('files.loadError') }}</q-banner>
+        <div v-if="loading" class="row items-center q-gutter-sm" role="status">
+          <q-spinner color="primary" size="24px" /><span>{{ t('files.loading') }}</span>
+        </div>
+        <WorkspaceAccountPicker :agents="agents" :accounts="fileAccounts" @select="choose" />
+        <p v-if="!agents.length && !fileAccounts.length && !loading && !loadingAccounts && !error && !failed">{{ t('files.personal.empty') }}</p>
+      </section>
+    </template>
+    <q-banner v-else role="alert">{{ t('connection.personal.denied') }}</q-banner>
   </q-page>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import { AgentAvatar, AgentSelect, getAgentSelection, useAgentChoices } from '@/app/agent'
-import { FolderIcon, PageHeader } from '@/core/util'
+import { AgentSelect, getAgentSelection, useAgentChoices } from '@/app/agent'
+import { PageHeader } from '@/core/util'
 import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
 import AgentFileBrowser from '../components/AgentFileBrowser.vue'
-import { privileges, usePrivilegeStore } from '@/core/authorize'
+import WorkspaceAccountPicker from '@/WorkspaceAccountPicker.vue'
+import { useWorkspaceAccounts, type WorkspaceAccount } from '@/workspaceAccounts'
+import PersonalFileBrowser from '../components/PersonalFileBrowser.vue'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
-const privilegeStore = usePrivilegeStore()
-const canBrowse = computed(() => privilegeStore.hasAnyPrivilege([privileges.FILE_ACCESS, privileges.FILE_EDIT]))
+const selected = computed(() => route.query.agent_id != null || route.query.connection_id != null)
+const showAccounts = computed(() => route.query.agent_id == null || (!loading.value && agentId.value === null))
+const path = computed(() => typeof route.query.folder === 'string' ? route.query.folder : '')
 const resourceUri = computed(() => typeof route.query.uri === 'string' && route.query.uri.length <= 4096 ? route.query.uri : null)
 function pageStyle(offset: number, height: number): { height: string } {
   return { height: `${Math.max(0, height - offset)}px` }
 }
 const choices = useAgentChoices()
 const agents = computed(() => choices.agents)
+const loading = ref(true), error = ref(false), session = ref(0)
 const agentId = computed<number | null>({
   get: () => typeof route.query.agent_id === 'string'
     ? agents.value.find(agent => String(agent.id) === route.query.agent_id)?.id ?? null : null,
-  set: value => {
-    if (value === agentId.value) return
-    void router.push({ path: route.path, query: { ...route.query, agent_id: value === null ? undefined : String(value),
-      uri: agentId.value === null && value !== null ? route.query.uri : undefined } })
-  },
+  set: value => { if (value !== agentId.value) choose('agent', value ?? undefined) },
 })
-const loading = ref(false), error = ref(false), session = ref(0)
+const { fileAccounts, canView, canBrowse, failed, loading: loadingAccounts, reload } = useWorkspaceAccounts({ files: showAccounts })
+watch(() => route.query.connection_id, (id, previous) => {
+  if (previous != null && id == null && route.query.agent_id == null) void reload()
+})
+const account = computed(() => route.query.agent_id == null
+  ? fileAccounts.value.find(item => String(item.id) === route.query.connection_id) : undefined)
+function choose(kind?: WorkspaceAccount['kind'] | 'agent', id?: number) {
+  const agent = kind === 'agent' && id
+  void router.push({ path: route.path, query: { ...route.query,
+    agent_id: agent ? String(id) : undefined, connection_id: !agent && id ? String(id) : undefined, folder: undefined,
+    uri: agent && !selected.value ? route.query.uri : undefined } })
+}
+function navigate(folder: string) {
+  if (account.value) void router.push({ path: route.path, query: { ...route.query, folder: folder || undefined } })
+}
 const browser = useTemplateRef<InstanceType<typeof AgentFileBrowser>>('browser')
 onBeforeRouteUpdate((to, from) => to.query.agent_id === from.query.agent_id && to.query.uri === from.query.uri
   ? true : browser.value?.canLeave() ?? true)
@@ -92,19 +116,15 @@ onBeforeUnmount(() => { controller?.abort(); window.removeEventListener(AUTH_TOK
 
 <style scoped>
 .files-page { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
-.files-page > :not(.file-browser-container):not(.file-agent-picker) { flex-shrink: 0; }
+.files-page > :not(.file-browser-container):not(.file-agent-picker):not(.personal-browser) { flex-shrink: 0; }
 .files-page :deep(.file-browser-container > .file-workspace) {
   border-top-right-radius: 0;
   border-bottom-left-radius: 0;
 }
 .file-agent { max-width: 420px; }
 .file-loaded { flex-shrink: 0; color: var(--solaire-gray-accent); }
-.file-agent-picker { --file-agent-surface: #fff; --file-agent-border: rgba(35, 46, 66, .14); --file-agent-text: #252b36; flex: 1; min-height: 0; overflow: auto; padding-bottom: 16px; }
-.file-agent-cards { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
-.file-agent-card { width: 280px; max-width: 100%; color: var(--file-agent-border); background: var(--file-agent-surface) !important; --q-primary: var(--solaire-blue-accent); }
-.file-agent-card :deep(.q-btn__content) { flex-wrap: nowrap; gap: 12px; color: var(--file-agent-text); }
-:global(body.body--dark .file-agent-picker) { --file-agent-surface: #1b1e23; --file-agent-border: rgba(255, 255, 255, .15); --file-agent-text: #e7ebf2; }
-@media (max-width: 1023px) {
-  .file-agent-card { width: 100%; }
+.file-agent-picker { flex: 1; min-height: 0; overflow: auto; padding-bottom: 16px; }
+@media (max-width: 599px) {
+  .file-agent { flex: 0 0 calc(100% - 8px); }
 }
 </style>

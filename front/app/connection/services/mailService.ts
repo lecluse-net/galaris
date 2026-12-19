@@ -115,6 +115,10 @@ export interface MailDeliveryQuery {
 }
 
 export const mailService = {
+  async personalMailboxes(connectionId: number, signal: AbortSignal): Promise<MailFolderOption[]> {
+    const { data } = await api.get<Omit<MailFolderOption, 'label'>[]>(`/connections/${connectionId}/mail`, { signal })
+    return data.map(folder => ({ ...folder, label: folder.name }))
+  },
   listMailboxes(connectionId: number, signal?: AbortSignal): Promise<AxiosResponse<MailFolderOption[]>> {
     return api.get(`/mail/connections/${connectionId}/mailboxes`, { signal })
   },

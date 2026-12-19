@@ -99,6 +99,7 @@ fn catalogue(extensions: &[(String, String)]) -> Result<Vec<Value>, ApiError> {
         ("listener", &["webhook"]),
         ("mail", &["imap_smtp"]),
         ("calendar", &["caldav"]),
+        ("contact", &["carddav"]),
     ] {
         let choices = match code {
             "file_share" => {
@@ -119,6 +120,7 @@ fn catalogue(extensions: &[(String, String)]) -> Result<Vec<Value>, ApiError> {
         let (parameters, connection) = match code {
             "mail" => settings(code, &source.mail)?,
             "calendar" => settings(code, &source.calendar)?,
+            "contact" => settings(code, &source.contact)?,
             _ => (json!({}), json!({})),
         };
         let protocols=choices.into_iter().map(|(key,label)|{
@@ -141,7 +143,11 @@ fn editor_separates_settings_from_shared_account_parameters_and_extensions() {
             .flat_map(|item| item["protocols"].as_array().unwrap())
             .find(|row| row["value"] == name)
     };
-    assert_eq!(choices.len(), 7);
+    assert_eq!(choices.len(), 8);
+    let book = protocol("carddav.contact").unwrap();
+    assert_eq!(book["parameters"]["base_url"]["type"], "string");
+    assert_eq!(book["connection_parameters"]["login"]["parameter"], "login");
+    assert_eq!(book["connection_parameters"]["password"]["definition"]["type"], "password");
     assert!(protocol("mail.messenger").is_none());
     assert!(protocol("internal.messenger").is_none());
     let extension = protocol("synthetic.storage.file_share").unwrap();

@@ -1,6 +1,26 @@
 <p align="right"><strong>Français</strong> · <a href="../../en/user/files.md">English</a></p>
 
-# Explorer les fichiers d’un agent
+# Explorer les fichiers
+
+## Choisir un compte et partager des fichiers
+
+Dans **Connaissances → Fichiers**, choisissez un compte personnel, un
+emplacement partagé avec vous ou un agent. **Changer de compte** revient à
+cette sélection. Pour ajouter un compte Nextcloud ou SMB, ouvrez
+[Connexions](services.md) dans **Services & connexions**.
+
+Ouvrez un dossier pour parcourir son contenu, ou un fichier pour le télécharger.
+Le fil d’Ariane permet de remonter dans les dossiers accessibles. Avec le droit
+d’écriture, vous pouvez renommer un élément dans un dossier modifiable et
+supprimer un fichier après confirmation.
+
+Sur votre compte, utilisez l’icône de partage du dossier ouvert ou d’une ligne.
+Choisissez les utilisateurs, les agents ou les équipes et accordez la lecture
+ou l’écriture. Un dossier partage son contenu, sous-dossiers compris.
+Un fichier partagé seul apparaît directement dans **Partagés avec moi**.
+Un destinataire peut conserver des droits par son équipe ou un dossier parent
+après la révocation d’un partage direct. Les partages restent associés à leur
+chemin d’origine après renommage. Retirez-les avant de réutiliser ce chemin.
 
 <a id="browse-files"></a>
 ## Ouvrir un emplacement et retrouver un fichier

@@ -35,6 +35,7 @@ pub(super) const CONFIG: &[(&str, &str, &[&str])] = &[
     ("listener", "listener_config", &["webhook"]),
     ("mail", "mail_config", &["imap_smtp"]),
     ("calendar", "calendar_config", &["caldav"]),
+    ("contact", "carddav_config", &["carddav"]),
 ];
 const SCHEMA_CHANGES: &[&str] = &[
     "connection_schema",
@@ -44,6 +45,7 @@ const SCHEMA_CHANGES: &[&str] = &[
     "messenger_config",
     "mail_config",
     "calendar_config",
+    "carddav_config",
 ];
 const FIELDS: &[&str] = &[
     "label",
@@ -61,6 +63,7 @@ const FIELDS: &[&str] = &[
     "listener_config",
     "mail_config",
     "calendar_config",
+    "carddav_config",
 ];
 const SECRET_MASK: &str = "********";
 
@@ -524,6 +527,45 @@ fn plan(
         .filter(|schema| !schema.is_null())
         .unwrap_or(previous_schema);
     rest_parameters(&configurations["rest_config"], declared)?;
+    let dav = &configurations["carddav_config"];
+    if !dav.is_null() {
+        let map = &dav["param_map"];
+        let settings = &dav["settings"];
+        if dav.as_object().is_none_or(|o| {
+            o.keys()
+                .any(|k| !matches!(k.as_str(), "settings" | "param_map"))
+        }) || settings.as_object().is_none_or(|o| o.len() != 1)
+            || settings["base_url"].as_str().is_none_or(|s| {
+                !s.is_empty()
+                    && !url::Url::parse(s).is_ok_and(|u| {
+                        u.scheme() == "https"
+                            && u.username().is_empty()
+                            && u.password().is_none()
+                            && u.query().is_none()
+                            && u.fragment().is_none()
+                    })
+            })
+            || map.as_object().is_none_or(|o| {
+                o.keys()
+                    .any(|k| !matches!(k.as_str(), "login" | "password" | "address_book"))
+            })
+            || map.get("address_book").is_some_and(|v| {
+                v.as_str()
+                    .is_none_or(|name| declared["params"][name]["type"] != "password")
+            })
+            || ![("login", "string"), ("password", "password")]
+                .iter()
+                .all(|(role, kind)| {
+                    map[*role]
+                        .as_str()
+                        .is_some_and(|name| declared["params"][name]["type"] == *kind)
+                })
+        {
+            return Err(bad(
+                "CardDAV requires a collection URL and mapped login and password",
+            ));
+        }
+    }
     if supplied_schema.is_some_and(Value::is_null) {
         rest_parameters(&configurations["rest_config"], &Value::Null)?;
     }
@@ -677,12 +719,12 @@ pub async fn create_locked(
     };
     let saved: Option<i32> = query_scalar("INSERT INTO public.services
         (code,label,description,icon,catalog,capabilities,connection_schema,global_params,
-         mcp_config,rest_config,listener_config,mail_config,calendar_config,work_config,file_share_config,messenger_config)
+         mcp_config,rest_config,listener_config,mail_config,carddav_config,calendar_config,work_config,file_share_config,messenger_config)
          VALUES($1,$2::jsonb->>'label',$2->>'description',NULLIF($2->'icon','null'::jsonb),NULLIF($2->'catalog','null'::jsonb),
                 $2->'capabilities',$2->'connection_schema',$2->'global_params',
                 NULLIF($2->'mcp_config','null'::jsonb),NULLIF($2->'rest_config','null'::jsonb),
                 NULLIF($2->'listener_config','null'::jsonb),NULLIF($2->'mail_config','null'::jsonb),
-                NULLIF($2->'calendar_config','null'::jsonb),NULLIF($2->'work_config','null'::jsonb),
+                NULLIF($2->'carddav_config','null'::jsonb),NULLIF($2->'calendar_config','null'::jsonb),NULLIF($2->'work_config','null'::jsonb),
                 NULLIF($2->'file_share_config','null'::jsonb),NULLIF($2->'messenger_config','null'::jsonb))
          ON CONFLICT(code) DO NOTHING RETURNING id")
         .bind(code).bind(record).fetch_optional(&mut **tx).await?;
@@ -739,14 +781,14 @@ pub async fn write_locked(
     };
     if !original["mail_config"].is_null() && changes.get("mail_config").is_some_and(Value::is_null)
     {
-        let duplicate:bool=query_scalar("SELECT EXISTS(SELECT FROM public.connections WHERE service_id=$1 GROUP BY agent_id HAVING count(*)>1)")
+        let duplicate:bool=query_scalar("SELECT EXISTS(SELECT FROM public.connections WHERE service_id=$1 AND agent_id IS NOT NULL GROUP BY agent_id HAVING count(*)>1)")
             .bind(id).fetch_one(&mut **tx).await?;
         if duplicate {
             return Ok(Outcome::Rejected(bad(
                 "Remove duplicate mailbox accounts before changing the Service protocol",
             )));
         }
-        query("UPDATE public.connections SET singleton_key=0 WHERE service_id=$1 AND singleton_key IS NULL")
+        query("UPDATE public.connections SET singleton_key=0 WHERE service_id=$1 AND agent_id IS NOT NULL AND singleton_key IS NULL")
             .bind(id).execute(&mut **tx).await?;
     }
     if let Some(names) = retired {
@@ -765,6 +807,7 @@ pub async fn write_locked(
             listener_config=COALESCE($2->'listener_config',listener_config),
             file_share_config=COALESCE($2->'file_share_config',file_share_config),
             messenger_config=COALESCE($2->'messenger_config',messenger_config),
+            carddav_config=COALESCE($2->'carddav_config',carddav_config),
             mail_config=COALESCE($2->'mail_config',mail_config), calendar_config=COALESCE($2->'calendar_config',calendar_config),
             work_config=COALESCE($2->'work_config',work_config),
             connection_schema=COALESCE($2->'connection_schema',connection_schema),

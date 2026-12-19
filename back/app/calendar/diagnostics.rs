@@ -19,8 +19,8 @@ struct Source {
 }
 
 pub(crate) async fn test_saved_connection(state: &AppState, id: i32) -> Option<bool> {
-    let agent = match sqlx::query_scalar::<_, i32>(
-        "SELECT c.agent_id FROM public.connections c JOIN public.services s ON s.id=c.service_id
+    let (agent,user) = match sqlx::query_as::<_, (Option<i32>,Option<i32>)>(
+        "SELECT c.agent_id,c.user_id FROM public.connections c JOIN public.services s ON s.id=c.service_id
          WHERE c.id=$1 AND jsonb_typeof(s.calendar_config)='object'",
     )
     .bind(id)
@@ -30,13 +30,13 @@ pub(crate) async fn test_saved_connection(state: &AppState, id: i32) -> Option<b
         Ok(agent) => agent?,
         Err(_) => return Some(false),
     };
-    Some(probe(state, id, agent).await.is_some())
+    Some(probe(state, id, agent, user).await.is_some())
 }
 
-async fn probe(state: &AppState, id: i32, agent: i32) -> Option<()> {
+async fn probe(state: &AppState, id: i32, agent: Option<i32>, user: Option<i32>) -> Option<()> {
     let key = state.encryption.as_deref()?;
     let mut db = state.pool.acquire().await.ok()?;
-    let binding = calendar::resolve(&mut db, agent, Some(id), None, false)
+    let binding = calendar::resolve_owner(&mut db, agent, user, Some(id), None, false)
         .await
         .ok()?;
     let kind = binding.setting("source_kind").unwrap_or("caldav");
@@ -87,7 +87,7 @@ async fn probe(state: &AppState, id: i32, agent: i32) -> Option<()> {
             || (source.kind != "ical" && binding.setting("auth_type") == Some("oauth"))
         {
             Some(
-                calendar_oauth::access_token(&state.pool, id, agent, key)
+                calendar_oauth::access_token_for(&state.pool, id, agent, user, key)
                     .await
                     .ok()?,
             )

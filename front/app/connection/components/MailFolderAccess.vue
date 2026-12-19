@@ -31,7 +31,7 @@ import { useI18n } from 'vue-i18n'
 import { useFormChild } from 'quasar'
 import { mailService, type MailFolderOption } from '../services/mailService'
 
-const props = defineProps<{ connectionId: number | null; disable?: boolean }>()
+const props = defineProps<{ connectionId: number | null; disable?: boolean; personal?: boolean }>()
 const model = defineModel<string>({ default: '' })
 const { t } = useI18n()
 const folders = ref<MailFolderOption[]>([])
@@ -145,9 +145,11 @@ async function loadFolders(): Promise<void> {
   loading.value = true
   error.value = false
   try {
-    const response = await mailService.listMailboxes(props.connectionId, pending.signal)
+    const data = props.personal
+      ? await mailService.personalMailboxes(props.connectionId, pending.signal)
+      : (await mailService.listMailboxes(props.connectionId, pending.signal)).data
     if (request !== pending || pending.signal.aborted) return
-    folders.value = response.data
+    folders.value = data
     loaded.value = true
   } catch {
     if (request === pending && !pending.signal.aborted) error.value = true

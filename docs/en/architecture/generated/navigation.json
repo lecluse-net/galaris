@@ -336,8 +336,8 @@
       "route": "/files",
       "href": null,
       "description": {
-        "fr": "Explorer les fichiers et ressources accessibles à chaque agent",
-        "en": "Browse files and resources available to each agent"
+        "fr": "Explorer vos fichiers, les éléments partagés et les ressources des agents",
+        "en": "Browse your files, shared items and agent resources"
       },
       "privilege_groups": [
         [

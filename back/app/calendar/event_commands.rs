@@ -1,6 +1,7 @@
 //! Calendar commands. The HTTP adapters supply the owner's authorization and
 //! the store commits the revision, occurrence projection, and outbound work together.
 
+use crate::core::events::Fact;
 use axum::{
     Json,
     extract::{Path, State},
@@ -11,7 +12,6 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
-use crate::core::events::Fact;
 
 use super::{
     event_store::{self as store, Event, Feed, Receipt, Save},
@@ -79,11 +79,16 @@ fn revision(event: &Event, expected: i32) -> Result<(), ApiError> {
 
 async fn validate_contact(
     db: &mut PgConnection,
-    agent: i32,
+    agent: Option<i32>,
     contact: Option<Uuid>,
 ) -> Result<(), ApiError> {
     if let Some(id) = contact
-        && !reference::validate(db, agent, id).await?
+        && !reference::validate(
+            db,
+            agent.ok_or_else(|| invalid("Agent contact unavailable"))?,
+            id,
+        )
+        .await?
     {
         return Err(invalid("Contact not found for this calendar agent"));
     }
@@ -102,16 +107,20 @@ async fn process_privilege(
 
 async fn validate_process(
     db: &mut PgConnection,
-    agent: i32,
+    agent: Option<i32>,
     id: Option<i32>,
 ) -> Result<(), ApiError> {
     if let Some(id) = id {
         if id <= 0 {
             return Err(invalid("Invalid process definition"));
         }
-        if scheduled_definition::options(db, agent, Some(id))
-            .await?
-            .is_empty()
+        if scheduled_definition::options(
+            db,
+            agent.ok_or_else(|| forbidden("Agent required for scheduling"))?,
+            Some(id),
+        )
+        .await?
+        .is_empty()
         {
             return Err(forbidden(
                 "The selected process is unavailable to the scheduled agent",
@@ -297,14 +306,14 @@ pub(super) async fn create(
     let encryption = key(&state)?;
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
     // Contact merges lock the directory before touching Calendar references.
-    let owner = store::feed(&mut tx, id, actor.user.id, global, false)
+    let owner = store::event_feed(&mut tx, id, actor.user.id, global, None, true, false)
         .await?
         .agent_id;
     if data.process_definition_id.is_some() {
         process_privilege(&mut tx, &actor).await?;
     }
     validate_contact(&mut tx, owner, data.contact_id).await?;
-    let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
+    let feed = store::event_feed(&mut tx, id, actor.user.id, global, None, true, true).await?;
     if feed.agent_id != owner {
         return Err(conflict("Calendar ownership changed"));
     }
@@ -330,17 +339,17 @@ pub(super) async fn create_for_agent(
     .fetch_optional(&mut *db)
     .await?
     .ok_or_else(|| missing("Calendar not found"))?;
-    validate_contact(db, owner, data.contact_id).await?;
+    validate_contact(db, Some(owner), data.contact_id).await?;
     let feed = store::delegated_feed(db, connections, id, true)
         .await?
         .ok_or_else(|| missing("Calendar not found"))?;
-    if feed.agent_id != owner {
+    if feed.agent_id != Some(owner) {
         return Err(conflict("Calendar ownership changed"));
     }
     create_in(db, &feed, encryption, data, None).await.map(|(receipt, _)| receipt)
 }
 
-async fn create_in(
+pub(super) async fn create_in(
     db: &mut PgConnection,
     feed: &Feed,
     encryption: &Encryption,
@@ -349,6 +358,13 @@ async fn create_in(
 ) -> Result<(Receipt, bool), ApiError> {
     let id = feed.id;
     writable(feed)?;
+    if feed.agent_id.is_none()
+        && (data.contact_id.is_some() || data.process_definition_id.is_some())
+    {
+        return Err(invalid(
+            "Personal appointments cannot schedule agent resources",
+        ));
+    }
     let document = create_content(&data, feed.zone()?)?;
     restrict_provider(feed, ical::recurring(&document, 0))?;
     let uid = document.children[0].text("UID", 255);
@@ -485,9 +501,14 @@ fn update_content(document: &mut Component, data: &Update, feed_zone: Tz) -> Res
     }
     let target = &mut document.children[target];
     let recurrence = |event: &Component| {
-        ["RRULE","RDATE","EXDATE","EXRULE"].into_iter().flat_map(|key|
-            event.all(key).map(move |property| (key, property.value.clone()))
-        ).collect::<Vec<_>>()
+        ["RRULE", "RDATE", "EXDATE", "EXRULE"]
+            .into_iter()
+            .flat_map(|key| {
+                event
+                    .all(key)
+                    .map(move |property| (key, property.value.clone()))
+            })
+            .collect::<Vec<_>>()
     };
     let before = recurrence(target);
     if let Some(location) = &data.location && target.text("LOCATION", ical::MAX_BYTES) != *location {
@@ -698,14 +719,15 @@ pub(super) async fn update(
     data.validate()?;
     let encryption = key(&state)?;
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    let owner = store::feed(&mut tx, id, actor.user.id, global, false)
+    let owner = store::event_feed(&mut tx, id, actor.user.id, global, Some(event), true, false)
         .await?
         .agent_id;
     if data.process_definition_id.is_some() {
         process_privilege(&mut tx, &actor).await?;
     }
     validate_contact(&mut tx, owner, data.contact_id.flatten()).await?;
-    let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
+    let feed =
+        store::event_feed(&mut tx, id, actor.user.id, global, Some(event), true, true).await?;
     if feed.agent_id != owner {
         return Err(conflict("Calendar ownership changed"));
     }
@@ -828,7 +850,8 @@ pub(super) async fn delete(
 ) -> Result<Json<Receipt>, ApiError> {
     let encryption = key(&state)?;
     let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    let feed = store::feed(&mut tx, id, actor.user.id, global, true).await?;
+    let feed =
+        store::event_feed(&mut tx, id, actor.user.id, global, Some(event), true, true).await?;
     let series = data.scope == Scope::Series;
     let result = delete_in(&mut tx, &feed, event, data, encryption, Some(actor.user.id)).await?;
     let fact = if series { Fact::CalendarEventDeleted } else { Fact::CalendarOccurrenceExcluded };
@@ -1012,7 +1035,12 @@ pub(super) async fn process_options(
     let feed = store::feed(&mut tx, id, actor.user.id, global, false).await?;
     process_privilege(&mut tx, &actor).await?;
     writable(&feed)?;
-    let result = scheduled_definition::options(&mut tx, feed.agent_id, None).await?;
+    let result = scheduled_definition::options(
+        &mut tx,
+        feed.agent_id.ok_or_else(|| forbidden("Agent required"))?,
+        None,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(result))
 }

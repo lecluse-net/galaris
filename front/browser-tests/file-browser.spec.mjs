@@ -53,6 +53,7 @@ for (const picker of [false, true]) for (const width of [1440, 390]) test(`syste
 })
 
 async function setup(page) {
+  await jsonRoute(page, '**/api/connections/shared?*', [])
   await jsonRoute(page, '**/api/agents/selection?*', [
     { id: 7, label: 'Alice Example', has_avatar: false }, { id: 8, label: 'Bob Example', has_avatar: false },
   ])

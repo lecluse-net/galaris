@@ -1,6 +1,6 @@
 use crate::core::dbadmin::model::{Column as C, Index as I, Model};
 
-pub(super) const MODELS: &[&Model] = &[&CONTACT_DISCOVERY_JOBS];
+pub(super) const MODELS: &[&Model] = &[&CONTACT_DISCOVERY_JOBS, &ADDRESS_BOOK_CONTACTS];
 
 const CONTACT_DISCOVERY_JOBS: Model = Model {
     table: "contact_discovery_jobs",
@@ -49,4 +49,25 @@ const CONTACT_DISCOVERY_JOBS: Model = Model {
         ),
         I::new("ix_contact_discovery_queue", &["status", "available_at"]),
     ],
+};
+
+const ADDRESS_BOOK_CONTACTS: Model = Model {
+    table: "address_book_contacts",
+    columns: &[
+        C::required("id", "uuid"),
+        C::required("connection_id", "integer"),
+        C::required("display_name", "varchar(500)"),
+        C::optional("email", "varchar(320)"),
+        C::required("coordinates", "jsonb"),
+        C::required("revision", "integer").default("1"),
+    ],
+    constraints: &[
+        "PRIMARY KEY (id)",
+        "CONSTRAINT ck_address_book_revision CHECK (revision > 0)",
+    ],
+    foreign_keys: &["FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE RESTRICT"],
+    indexes: &[I::new(
+        "ix_address_book_contacts_connection_id",
+        &["connection_id"],
+    )],
 };

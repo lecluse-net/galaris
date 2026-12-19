@@ -14,10 +14,12 @@ use serde_json::{Value, json};
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Account {
-    settings: imap::Settings,
-    allowed: Vec<String>,
-    limits: Value,
-    fingerprint: [u8; 32],
+    pub(super) settings: imap::Settings,
+    pub(super) smtp: imap::Settings,
+    pub(super) sender: Option<String>,
+    pub(super) allowed: Vec<String>,
+    pub(super) limits: Value,
+    pub(super) fingerprint: [u8; 32],
     pub(crate) approver: Option<i32>,
 }
 
@@ -43,13 +45,34 @@ fn failure(error: Failure) -> ApiError {
 
 impl Account {
     pub(crate) fn from_saved(saved: &ManagedMailAccount, key: &Encryption) -> Option<Self> {
-        let params = saved.values.consent_parameters(key)?;
-        let protocol = &saved.protocol;
-        if !saved.active || !indexed::valid_account(&params, protocol, &saved.values) {
+        if !saved.active {
             return None;
         }
-        let settings = administration::configuration(protocol, &saved.values, Some(key)).ok()?;
-        administration::smtp_configuration(protocol, &saved.values, key).ok()?;
+        Self::configured(saved.service_id, &saved.protocol, &saved.values, key)
+    }
+
+    pub(super) fn configured(
+        service: i32,
+        protocol: &Value,
+        values: &crate::app::connection::runtime::ConnectionValues,
+        key: &Encryption,
+    ) -> Option<Self> {
+        let params = values.consent_parameters(key)?;
+        if !indexed::valid_account(&params, protocol, values) {
+            return None;
+        }
+        let settings = administration::configuration(protocol, values, Some(key)).ok()?;
+        let smtp = administration::smtp_configuration(protocol, values, key).ok()?;
+        let name = protocol["param_map"]["email_address"]
+            .as_str()
+            .unwrap_or("email_address");
+        let sender = if values.is_secret(name) {
+            None
+        } else {
+            params[name]
+                .as_str()
+                .and_then(crate::core::user::normalized_email)
+        };
         let allowed = indexed::allowed_mailboxes(&params, protocol)?;
         let source = protocol["settings"]
             .as_object()
@@ -70,11 +93,12 @@ impl Account {
             .ok()?;
         let fingerprint = key.authenticate(
             b"galaris-mail-browser-v1:",
-            &serde_json::to_vec(&(&saved.service_id, protocol, &saved.values.schema, &params))
-                .ok()?,
+            &serde_json::to_vec(&(&service, protocol, &values.schema, &params)).ok()?,
         );
         Some(Self {
             settings,
+            smtp,
+            sender,
             allowed,
             limits,
             fingerprint,
@@ -136,6 +160,44 @@ impl Account {
             ));
         }
         Ok(body)
+    }
+
+    pub(super) async fn search(&self, filters: Value) -> Result<Value, ApiError> {
+        let query = search::Query::parse(filters, &self.allowed).map_err(failure)?;
+        search::search(self.settings.clone(), query)
+            .await
+            .map_err(failure)
+    }
+
+    pub(super) async fn change(
+        self,
+        input: Value,
+        action: crate::app::services::native_capabilities::mail::Change,
+    ) -> Result<Value, ApiError> {
+        let edit = search::Edit::new(input, action, &self.allowed, None).map_err(failure)?;
+        edit.execute(self.settings, self.allowed)
+            .await
+            .map_err(failure)
+    }
+
+    pub(super) async fn message(
+        &self,
+        reference: &str,
+        offset: usize,
+        id: i32,
+    ) -> Result<Value, ApiError> {
+        let body = search::Body::browser(
+            json!({"message_ref":reference,"body_offset":offset}),
+            &self.limits,
+            format!("/api/connections/{id}/mail/"),
+        )
+        .map_err(failure)?;
+        if !body.allowed(&self.allowed) {
+            return Err(crate::app::connection::resources::unavailable());
+        }
+        search::read(self.settings.clone(), body)
+            .await
+            .map_err(failure)
     }
 
     pub(crate) async fn header(&self, mailbox: &str, reference: &str) -> Result<Value, ApiError> {

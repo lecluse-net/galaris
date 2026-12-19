@@ -22,7 +22,7 @@ pub(super) async fn find(
             crate::app::connection::runtime::values_for_active_account(
                 tx,
                 config.id,
-                config.agent_id,
+                config.agent_id.ok_or(InferenceError::Forbidden)?,
                 &config.service_code,
                 true,
                 None,

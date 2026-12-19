@@ -26,7 +26,8 @@ action that already ran.
 | Organize authored content | [Document library](documents.md) |
 | Write, link, share and export | [Rich content](rich-content.md) |
 | Manage JSON data | [Data documents](datasets.md) |
-| Explore an agent's locations and contacts | [Files](files.md) |
+| Set up my mail, calendar, contact or file accounts | [Services & connections](services.md) |
+| Browse my files, shared items and agent locations | [Files](files.md) |
 | Edit a repository with an agent | [Conversational Git editor](code-editor.md) |
 | Build and observe a workflow | [Internal business processes](internal-processes.md) |
 | Organize agent access | [Teams and dialogue permissions](teams.md) |
@@ -113,11 +114,11 @@ The sidebar shows only the screens authorized by your role:
 | [Project management](project.md) | assign tasks and track branches, dates and time |
 | Topics | find global topics and related knowledge across multiple channels |
 | Memory | search, read and correct an Agent’s private memories and authorised document syntheses; forget only standalone memories |
-| [Files](files.md) | choose an Agent, browse their locations and open their files, with the full listing loading automatically before thumbnails |
+| [Files](files.md) | choose a personal account, shared location or agent, browse folders and share my resources |
 | Dream | track background work, inspect its history, and manage file indexing per agent |
 | AI Lab | analyze a work item and measure AI mechanisms on reproducible case sets |
 | Processes | build and track an internal BPMN workflow, or launch an external workflow such as n8n |
-| Services | view MCP and REST API capabilities and agent connections; primarily intended for administrators |
+| Services & connections | manage my accounts and authorized agents’ connections, and view MCP and REST API capabilities according to my permissions |
 
 The **Services** list opens on **Custom services**, followed by **Galaris built-in services**.
 A connection's **Service** field also groups choices under **Galaris** and **Custom**.

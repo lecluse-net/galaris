@@ -4,8 +4,36 @@
 
 Un **Service** représente un fournisseur, comme Nextcloud ou GitLab, ou une fonction
 intégrée de Galaris. Ses protocoles donnent accès aux fichiers, à la messagerie ou à une
-API. Une **Connexion** relie un agent à ce service avec ses paramètres et ses identifiants.
+API. Une **Connexion** relie un utilisateur ou un agent à ce service avec ses paramètres et ses identifiants.
 Les fonctions MCP restent les opérations que l'agent peut appeler.
+
+## Ajouter ou retrouver un compte utilisateur
+
+Dans **Configurer → Services & connexions → Connexions**, la colonne **Propriétaire**
+indique **Moi**, le nom de l’utilisateur ou celui de l’agent. Choisissez un utilisateur
+pour voir ses connexions. Sélectionner un agent efface le filtre utilisateur et
+inversement. Les filtres de service et d’état restent applicables.
+
+Cliquez sur **Nouvelle Connexion**, puis sur **Utilisateur**. Sélectionnez votre nom
+ou une personne dont vous pouvez gérer les connexions. Si vous avez filtré la liste
+par utilisateur, son nom est déjà sélectionné. Choisissez un Service configuré pour
+les fichiers, les mails, les agendas ou les contacts, puis saisissez les paramètres.
+Vous pouvez créer plusieurs connexions au même Service. Le propriétaire est fixe
+après création.
+
+Les [privilèges de gestion](../admin/privileges.md) permettent de configurer le compte
+d’un autre utilisateur sans donner accès à son contenu. Seul le propriétaire peut
+tester son compte personnel depuis cette liste.
+
+Utilisez **Tester** pour vérifier les paramètres enregistrés. Pour modifier un
+compte, ouvrez le crayon. Un mot de passe enregistré reste inchangé si vous
+laissez le champ vide. Désactivez la connexion pour suspendre son utilisation.
+Avant de changer de compte distant, révoquez les partages existants.
+La suppression retire la connexion et ses partages dans Galaris. Elle peut être
+refusée si des ressources en dépendent.
+
+Le bouton de dossier ouvre les [fichiers du compte](files.md) si votre rôle
+le permet.
 
 <a id="connect-service"></a>
 ## Connecter un agent à un Service du catalogue

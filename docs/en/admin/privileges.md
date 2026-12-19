@@ -25,6 +25,17 @@ or to holders of global delegation, with the privileges required for the action.
 `CONNECTION_ACCESS` lets you view connections for your managed agents and agents on your
 teams. Outside your management scope, the view shows the service and status in read-only mode.
 
+For user accounts, `CONNECTION_ACCESS` lets you view your connections.
+With `CONNECTION_EDIT`, you can create, edit and delete them. Two privileges
+extend `CONNECTION_EDIT` to other users.
+
+- `CONNECTION_MANAGE_TEAM` covers people who share at least one unarchived team with you.
+- `CONNECTION_MANAGE_ALL` covers all users.
+
+The administrator role receives these privileges automatically. Agent management
+remains independent. Managing a connection grants no access to the owner’s mail,
+calendars, contacts or files.
+
 | Function | Read | Edit or control |
 |---|---|---|
 | Agents | `AGENT_ACCESS` | `AGENT_EDIT` |

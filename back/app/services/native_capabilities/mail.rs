@@ -229,12 +229,24 @@ impl Read {
     pub(crate) async fn admit(self, tx: &mut Tx<'_>, agent: i32) -> Result<Permit, InferenceError> {
         lock_active_manager(tx, agent).await?;
         lock_internal_execute(tx).await?;
-        let rows: Vec<(i32, i32, String)> = sqlx::query_as(
-            "SELECT s.id,c.id,s.code FROM public.connections c
+        let rows: Vec<(i32, i32, String, bool)> = sqlx::query_as(
+            "SELECT s.id,c.id,s.code,c.user_id IS NOT NULL FROM public.connections c
           JOIN public.services s ON s.id=c.service_id AND jsonb_typeof(s.mail_config)='object'
-          WHERE c.agent_id=$1 AND c.active ORDER BY c.id FOR SHARE OF c,s",
+          WHERE (c.agent_id=$1 OR ($2 AND EXISTS (
+              SELECT FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
+              JOIN users u ON u.id=c.user_id AND u.is_active
+              WHERE r.connection_id=c.id AND e.agent_id=$1
+              AND (r.resource_kind='mail_folder' OR ($3 AND r.resource_kind='mail_message'))
+              AND (NOT $4 OR e.can_write)
+          ))) AND c.active ORDER BY c.id FOR SHARE OF c,s",
         )
         .bind(agent)
+        .bind(matches!(
+            self,
+            Self::Get | Self::Search | Self::Change(Change::Flags)
+        ))
+        .bind(self != Self::Search)
+        .bind(self == Self::Change(Change::Flags))
         .fetch_all(&mut **tx)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -246,7 +258,7 @@ impl Read {
             .await
             .map_err(|_| InferenceError::Storage)?;
         let mut accounts = vec![];
-        for (service, id, code) in rows {
+        for (service, id, code, shared) in rows {
             let mut approve_change = false;
             let enabled = if let Self::Change(op) = self {
                 let state = policy(tx, service, id, op.tool().capability())
@@ -269,6 +281,7 @@ impl Read {
                 }
             };
             accounts.push(Account {
+                shared,
                 service,
                 id,
                 code,
@@ -284,6 +297,7 @@ impl Read {
     }
 }
 pub(crate) struct Account {
+    pub shared: bool,
     pub service: i32,
     pub id: i32,
     pub code: String,

@@ -88,11 +88,12 @@ interface AgentSelectOption {
   hasAvatar?: boolean
 }
 
-const { options, allLabel, label, scope = 'management' } = defineProps<{
+const { options, allLabel, label, scope = 'management', useRemembered = true } = defineProps<{
   options?: readonly AgentSelectOption[]
   allLabel?: string
   label?: string
   loadAgents?: boolean
+  useRemembered?: boolean
   scope?: AgentSelectionScope
 }>()
 const model = defineModel<number | null>({ required: true })
@@ -103,7 +104,7 @@ const failed = ref(false)
 const failureDetail = ref('')
 let request = 0
 let popupOpen = false
-let defaultPending = model.value === null
+let defaultPending = useRemembered && model.value === null
 const { t } = useI18n()
 const allowedIds = computed(() => new Set(authorized.value.map(agent => agent.id)))
 const allowedOptions = computed(() => {

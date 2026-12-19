@@ -1063,7 +1063,7 @@ async fn call_ordinary(
                 !outcome.succeeded(),
             )
         }
-        Authorized::Contact(permit) => match permit.call(tx, arguments).await {
+        Authorized::Contact(permit) => match Box::pin(permit.call_with_key(tx, arguments, encryption)).await {
             Ok(object) => (object, false),
             Err(contact::ReadError::InvalidArguments) => return Ok(invalid_arguments(&schema)),
             Err(contact::ReadError::OutsideScope) => {

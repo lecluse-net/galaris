@@ -1,19 +1,18 @@
 code: nextcloud
 label: Nextcloud
 description: |-
-  WebDAV files and Nextcloud Talk. Enter your instance URL in both protocols.
+  WebDAV, Talk, CalDAV and CardDAV. Configure the instance URL and the address book collection URL.
 
-  Fichiers WebDAV et messagerie Nextcloud Talk. Renseignez l’adresse de votre instance dans les deux protocoles.
+  WebDAV, Talk, CalDAV et CardDAV. Configurez l’instance et l’URL du carnet.
 
   https://docs.nextcloud.com/server/latest/user_manual/en/files/access_webdav.html
 catalog:
   format_version: 1
-  version: 1.0.0
+  version: 1.1.0
   minimum_galaris_version: 0.1.0
   summary:
-    fr: Fichiers WebDAV et messagerie Nextcloud Talk. Renseignez l’adresse de votre
-      instance dans les deux protocoles.
-    en: WebDAV files and Nextcloud Talk. Enter your instance URL in both protocols.
+    fr: Fichiers WebDAV, Talk, agendas CalDAV et carnets CardDAV.
+    en: WebDAV files, Talk, CalDAV calendars and CardDAV address books.
   documentation: https://docs.nextcloud.com/server/latest/user_manual/en/files/access_webdav.html
   icon_credit: Simple Icons contributors, CC0-1.0; nextcloud.svg at cd796c98565fc466923fc1128b962e133fa3c612.
     Monochrome adaptation to Solaire blue. Brand names and marks belong to their owners.
@@ -25,6 +24,22 @@ icon:
 capabilities:
 - nextcloud.file_share
 - nextcloud_talk.messenger
+- caldav.calendar
+- carddav.contact
+calendar_config:
+  settings:
+    source_kind: caldav
+  param_map:
+    url: url
+    username: login
+    password: password
+carddav_config:
+  settings:
+    base_url: ''
+  param_map:
+    login: login
+    password: password
+    address_book: address_book
 file_share_config:
   service: nextcloud
   base_url: ''
@@ -40,6 +55,14 @@ messenger_config:
     password: password
 connection_schema:
   params:
+    address_book:
+      type: password
+      label: CardDAV collection URL
+      required: false
+    url:
+      type: password
+      label: CalDAV URL
+      required: false
     login:
       type: string
       label: Login

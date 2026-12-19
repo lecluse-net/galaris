@@ -15,6 +15,7 @@ mod approval;
 mod outbound;
 use crate::app::services::native_capabilities::mail::Change;
 pub(crate) use outbound::{Archive, Direct};
+pub(super) use outbound::{Attachment, Message, attachment_limit};
 #[cfg(test)]
 pub(crate) mod fixture;
 mod read;
@@ -30,6 +31,9 @@ pub(crate) struct Plan {
     search: Option<imap::search::Query>,
     consent: Option<String>,
     body: Option<read::Grant>,
+    shared: bool,
+    inherited: Option<(String, Vec<String>)>,
+    shared_body: Option<imap::search::Body>,
     mutation: Option<(imap::search::Edit, Value)>,
     delivery: Option<Box<outbound::Delivery>>,
     source: Option<Box<outbound::Origin>>,
@@ -42,14 +46,15 @@ pub(crate) struct Plan {
 }
 #[cfg(test)]
 pub(crate) use super::imap::fixture::{
-    serve_archive, serve_delivery, serve_edits, serve_mail, serve_outgoing, serve_smtp,
+    serve_archive, serve_delivery, serve_edits, serve_flags, serve_mail, serve_outgoing, serve_smtp,
 };
 
 impl Plan {
     pub(super) fn verifies(&self, account: i32, receipt: uuid::Uuid) -> bool {
-        self.account == account && self.body.as_ref().is_some_and(|grant| {
-            grant.receipt.id == receipt && grant.receipt.authorized && !grant.pending
-        })
+        self.account == account
+            && self.body.as_ref().is_some_and(|grant| {
+                grant.receipt.id == receipt && grant.receipt.authorized && !grant.pending
+            })
     }
 
     pub(crate) async fn prepare(
@@ -80,6 +85,47 @@ impl Plan {
         } else {
             permit.select(args)?
         };
+        let mut inherited = None;
+        if selected.shared {
+            if args["service_code"].as_str().is_none() || args["account_email"].as_str().is_none() {
+                return Err(InferenceError::Forbidden);
+            }
+            use crate::app::connection::resources::{Reader, require};
+            let mut keys = Vec::new();
+            match operation {
+                Read::Search => keys.push((
+                    "mail_folder",
+                    filters["mailbox"].as_str().unwrap_or("INBOX").to_owned(),
+                )),
+                Read::Get | Read::Change(Change::Flags) => {
+                    let reference = filters["message_ref"]
+                        .as_str()
+                        .ok_or(InferenceError::Forbidden)?;
+                    let folder =
+                        imap::search::mailbox(reference).map_err(|_| InferenceError::Forbidden)?;
+                    keys.push(("mail_message", reference.to_owned()));
+                    keys.push(("mail_folder", folder));
+                }
+                _ => return Err(InferenceError::Forbidden),
+            }
+            let write = operation == Read::Change(Change::Flags);
+            if let Err(error) = require(tx, Reader::Agent(agent), selected.id, &keys, write).await {
+                if error.status() != axum::http::StatusCode::NOT_FOUND {
+                    return Err(InferenceError::Storage);
+                }
+                let folder = keys.pop().ok_or(InferenceError::Forbidden)?.1;
+                // A prefix is only a candidate until LIST confirms the hierarchy separator.
+                let candidates=sqlx::query_scalar::<_,String>(
+                    "SELECT r.locator FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
+                     WHERE r.connection_id=$1 AND e.agent_id=$2 AND r.resource_kind='mail_folder'
+                     AND starts_with($3,r.locator) AND (NOT $4 OR e.can_write) ORDER BY r.locator FOR SHARE OF r,e")
+                     .bind(selected.id).bind(agent).bind(&folder).bind(write).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+                if candidates.is_empty() {
+                    return Err(InferenceError::Forbidden);
+                }
+                inherited = Some((folder, candidates));
+            }
+        }
         let cfg = management_read::connection_configuration(tx, selected.service)
             .await
             .map_err(|_| InferenceError::Storage)?
@@ -88,8 +134,8 @@ impl Plan {
                        COALESCE((SELECT jsonb_object_agg(p.param_name,p.param_value)
                       FROM public.connection_params p WHERE p.connection_id=c.id),'{}') AS locals
             FROM public.connections c JOIN public.services s ON s.id=c.service_id
-            WHERE c.id=$1 AND c.agent_id=$2 AND c.active AND s.id=$3 AND s.code=$4 AND s.mail_config=$5 FOR SHARE OF c,s")
-            .bind(selected.id).bind(agent).bind(selected.service).bind(&selected.code).bind(&cfg.mail)
+            WHERE c.id=$1 AND (c.agent_id=$2 OR ($6 AND c.user_id IS NOT NULL)) AND c.active AND s.id=$3 AND s.code=$4 AND s.mail_config=$5 FOR SHARE OF c,s")
+            .bind(selected.id).bind(agent).bind(selected.service).bind(&selected.code).bind(&cfg.mail).bind(selected.shared)
             .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
         values.schema = cfg.schema;
         let params = values
@@ -129,7 +175,32 @@ impl Plan {
         } else {
             None
         };
-        let body = if matches!(operation, Read::Get | Read::Process) {
+        let shared_body = if selected.shared && operation == Read::Get {
+            if !crate::app::services::native_capabilities::mail::processing(tx, selected)
+                .await?
+                .allows(false)
+            {
+                return Err(InferenceError::Forbidden);
+            }
+            let settings = cfg.mail["settings"]
+                .as_object()
+                .filter(|o| !o.is_empty())
+                .map(|_| &cfg.mail["settings"])
+                .unwrap_or(&params);
+            let request = imap::search::Body::browser(
+                filters.clone(),
+                settings,
+                format!("{}://account/{}/", selected.code, selected.id),
+            )
+            .map_err(|_| InferenceError::Forbidden)?;
+            if !request.allowed(&allowed) {
+                return Err(InferenceError::Forbidden);
+            }
+            Some(request)
+        } else {
+            None
+        };
+        let body = if !selected.shared && matches!(operation, Read::Get | Read::Process) {
             if !allowed.is_empty() && !allowed.iter().any(|a| a.eq_ignore_ascii_case("INBOX")) {
                 return Err(InferenceError::Forbidden);
             }
@@ -231,6 +302,9 @@ impl Plan {
             service: selected.service,
             settings,
             body,
+            shared: selected.shared,
+            inherited,
+            shared_body,
             consent,
             search: if operation == Read::Search {
                 Some(
@@ -249,14 +323,43 @@ impl Plan {
         })
     }
 
+    async fn inherits(&self) -> bool {
+        let Some((name, candidates)) = &self.inherited else {
+            return true;
+        };
+        #[cfg(test)]
+        let folders =
+            imap::discover_with_trust(self.settings.clone(), imap::fixture::trust()).await;
+        #[cfg(not(test))]
+        let folders = imap::discover(self.settings.clone()).await;
+        folders.is_ok_and(|items| {
+            items.into_iter().any(|f| {
+                f.name == *name
+                    && f.selectable
+                    && super::personal::ancestors(name, f.delimiter.as_deref())
+                        .iter()
+                        .any(|(_, p)| candidates.contains(p))
+            })
+        })
+    }
+
     pub(crate) async fn execute(&self) -> Option<Value> {
-        if self.pending() || self.operation == Read::Process || self.delivery.is_some() {
+        if self.pending()
+            || self.operation == Read::Process
+            || self.delivery.is_some()
+            || !self.inherits().await
+        {
             return None;
         }
         if let Some((edit, _)) = &self.mutation {
             return edit
                 .clone()
                 .execute(self.settings.clone(), self.allowed.clone())
+                .await
+                .ok();
+        }
+        if let Some(body) = &self.shared_body {
+            return imap::search::read(self.settings.clone(), body.clone())
                 .await
                 .ok();
         }
@@ -311,7 +414,7 @@ impl Plan {
     }
 
     pub(crate) async fn apply_edit(self, pool: &sqlx::PgPool) -> Result<Value, InferenceError> {
-        if !self.approve_change {
+        if !self.approve_change || !self.inherits().await {
             return Err(InferenceError::Forbidden);
         }
         if let Some(delivery) = self.delivery {
@@ -333,6 +436,9 @@ impl Plan {
     ) -> Result<(), sqlx::Error> {
         if let Some(body) = &self.body {
             return body.record(tx, page).await;
+        }
+        if self.shared {
+            return Ok(());
         }
         if self.search.is_some()
             && page["mailbox"]
