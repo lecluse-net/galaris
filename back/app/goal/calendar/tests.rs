@@ -368,6 +368,55 @@ async fn recurrence(
     let timed = start(json!(0), Value::Null).await;
     let child = start(Value::Null, json!(timed)).await;
     Box::pin(automatic::verify(&pool, &encryption, runner, timed, child)).await?;
+    // Exercise the standalone HTTP routes used by the self-learning tab.
+    let mut tx = pool.begin().await?;
+    let review =
+        crate::app::goal::initialize_retrospective(&mut tx, owner, agent, &Default::default())
+            .await
+            .expect("create review")
+            .unwrap();
+    tx.commit().await?;
+    let endpoint = format!("{uri}/{review}");
+    let (status, mut current) = call(&client, Method::GET, &endpoint, Some(&editor), None).await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    for action in ["pause", "resume", "edit", "run-now", "pause"] {
+        let mut data = json!({"expected_revision": current["revision"]});
+        if action == "resume" {
+            let (denied, _) = call(
+                &client,
+                Method::POST,
+                &command(review, "run-now"),
+                Some(&editor),
+                Some(data.clone()),
+            )
+            .await;
+            assert_eq!(denied, StatusCode::CONFLICT);
+        }
+        let (method, url) = if action == "edit" {
+            data["recurrence"] = current["recurrence"].clone();
+            data["recurrence"]["frequency"] = json!("MONTHLY");
+            data["recurrence"]["interval"] = json!(2);
+            (Method::PUT, endpoint.clone())
+        } else {
+            (Method::POST, command(review, action))
+        };
+        let (status, updated) = call(&client, method, &url, Some(&editor), Some(data)).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {updated}");
+        assert_eq!(
+            updated["status"],
+            if action == "pause" {
+                "PAUSED"
+            } else {
+                "ACTIVE"
+            }
+        );
+        if action == "run-now" {
+            assert_eq!(updated["recurrence"]["frequency"], "MONTHLY");
+            assert_eq!(updated["recurrence"]["interval"], 2);
+            assert!(updated["manual_run_requested_at"].is_string());
+        }
+        current = updated;
+    }
     server.abort();
     Ok(())
 }

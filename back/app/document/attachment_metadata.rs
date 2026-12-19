@@ -142,6 +142,21 @@ pub(crate) async fn lock_owned_image(
     requester: i32,
     role: Option<i32>,
 ) -> Result<Option<Entry>, sqlx::Error> {
+    Ok(
+        lock_owned_attachment(db, document, attachment, agent, requester, role)
+            .await?
+            .filter(|entry| matches!(entry.media_type.as_str(), "image/png" | "image/jpeg")),
+    )
+}
+
+pub(crate) async fn lock_owned_attachment(
+    db: &mut Transaction<'_, Postgres>,
+    document: Uuid,
+    attachment: Uuid,
+    agent: i32,
+    requester: i32,
+    role: Option<i32>,
+) -> Result<Option<Entry>, sqlx::Error> {
     if !authorize::lock_any(db, requester, role, ACCESS).await? {
         return Ok(None);
     }
@@ -155,7 +170,7 @@ pub(crate) async fn lock_owned_image(
          WHERE d.id=$1 AND d.owner_agent_id=$3 AND d.owner_user_id IS NULL AND d.deleted_at IS NULL
            AND d.provider_code='native' AND d.storage_kind='text' AND d.document_format='text'
            AND NOT (d.metadata ?| ARRAY['evidence_validator','source_evidence'])
-           AND f.media_type IN ('image/png','image/jpeg') AND f.size_bytes > 0
+           AND f.size_bytes > 0
          FOR SHARE OF d,s,a,f",
     )
     .bind(document)

@@ -373,13 +373,6 @@ pub(in crate::app::goal) async fn update_shared(
     } else {
         row.process_definition_id
     };
-    if native && row.is_weekly_retrospective
-        && recurrence.as_ref().is_none_or(|r| r["frequency"] != "WEEKLY")
-    {
-        return Err(conflict(
-            "This Goal scheduling mode is not available in the native runtime.",
-        ));
-    }
     if sent("parent_goal_id") {
         validate_parent(tx, actor, global, id, parent, enabled).await?;
     }

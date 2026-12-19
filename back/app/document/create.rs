@@ -45,7 +45,7 @@ pub(super) struct Input {
     pub(super) document_format: Format,
     #[serde(default)]
     folder: String,
-    import_from: Option<Value>,
+    import_from: Option<super::import::Reference>,
 }
 
 struct Owner {
@@ -83,8 +83,8 @@ pub(super) async fn managed(
     state: AppState,
     actor: Actor,
     headers: HeaderMap,
-    input: Input,
-    imported: Option<super::import::Prepared>,
+    mut input: Input,
+    mut imported: Option<super::import::Prepared>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let title = input.title.trim();
     if title.is_empty() || input.title.chars().count() > 500 || title.contains('\0') {
@@ -100,10 +100,40 @@ pub(super) async fn managed(
     {
         return Err(invalid("The owner Agent must also be the initial editor."));
     }
-    if input.import_from.is_some() {
-        return Err(invalid(
-            "Document import from a resource is not available in the Rust backend",
-        ));
+    let new_id = Uuid::new_v4();
+    if let Some(reference) = &input.import_from {
+        if imported.is_some()
+            || reference.agent_id < 1
+            || reference.uri.is_empty()
+            || reference.uri.chars().count() > 4096
+        {
+            return Err(invalid("Invalid source resource."));
+        }
+        if headers
+            .get("x-editorial-profile-version")
+            .and_then(|v| v.to_str().ok())
+            != Some("1")
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Editorial HTML profile 1 is required.",
+            ));
+        }
+        if reference.document().is_none() {
+            let (format, prepared) = reference.prepare_file(&state, &actor).await?;
+            input.document_format = format;
+            imported = Some(prepared);
+        }
+    }
+    let mut tx = state.pool.begin().await?;
+    actor.lock_grant(&mut tx, &headers, EDIT).await?;
+    if let Some(reference) = &input.import_from {
+        lock_managed_agent(&mut tx, &actor, reference.agent_id).await?;
+        if let Some(id) = reference.document() {
+            let (format, prepared) = reference.copy_document(&mut tx, &actor, id, new_id).await?;
+            input.document_format = format;
+            imported = Some(prepared);
+        }
     }
     if !matches!(input.document_format, Format::Data)
         && (!super::safety::safe_text(title) || !super::safety::safe_text(&folder))
@@ -113,8 +143,6 @@ pub(super) async fn managed(
         ));
     }
 
-    let mut tx = state.pool.begin().await?;
-    actor.lock_grant(&mut tx, &headers, EDIT).await?;
     if let Some(editor) = input.actor_agent_id {
         lock_managed_agent(&mut tx, &actor, editor).await?;
     }
@@ -131,9 +159,10 @@ pub(super) async fn managed(
             agent: Some(input.owner_id),
         },
     };
-    let mut projection = persist(
+    let mut projection = persist_with_id(
         &mut tx,
-        &actor,
+        Some(actor.user.id),
+        new_id,
         NewDocument {
             owner,
             title,
@@ -148,10 +177,11 @@ pub(super) async fn managed(
     super::source::normalize_dates(&mut projection)?;
     let mut facts = vec![crate::core::events::Fact::DocumentCreated];
     if let Some(prepared) = imported {
-        prepared.finish(&mut tx, id, &mut projection).await?;
         facts.push(crate::core::events::Fact::DocumentImported);
+        prepared.finish(tx, id, &mut projection, facts).await?;
+    } else {
+        crate::core::events::commit(tx, facts).await?;
     }
-    crate::core::events::commit(tx, facts).await?;
     if !matches!(input.document_format, Format::Data)
         && crate::app::memory::enqueue_document_projection(&state.pool, id)
             .await
@@ -251,7 +281,15 @@ async fn persist_as(
     creator: Option<i32>,
     input: NewDocument<'_>,
 ) -> Result<Value, ApiError> {
-    let id = Uuid::new_v4();
+    persist_with_id(tx, creator, Uuid::new_v4(), input).await
+}
+
+async fn persist_with_id(
+    tx: &mut Transaction<'_, Postgres>,
+    creator: Option<i32>,
+    id: Uuid,
+    input: NewDocument<'_>,
+) -> Result<Value, ApiError> {
     let share = Uuid::new_v4();
     let pointer = Uuid::new_v4().to_string();
     let (format, media, initial, profile) = input.format.initial();

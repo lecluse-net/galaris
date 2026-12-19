@@ -47,49 +47,74 @@ struct Upload {
 pub(super) struct Prepared {
     pub(super) source: String,
     search: String,
-    original: Option<Upload>,
+    attachments: Vec<(Uuid, Upload)>,
     size: usize,
 }
 
 impl Prepared {
     pub(super) async fn finish(
         self,
-        tx: &mut Tx<'_>,
+        mut tx: Tx<'_>,
         id: Uuid,
         projection: &mut Value,
+        facts: Vec<crate::core::events::Fact>,
     ) -> Result<(), ApiError> {
         let limit = data_lifecycle::source_limit(
-            stored_value_in(&mut **tx, "MEMORY_RESOURCE_MAX_BYTES").await?,
+            stored_value_in(&mut *tx, "MEMORY_RESOURCE_MAX_BYTES").await?,
         );
         if self.size.max(self.source.len()) > limit {
             return Err(too_large(limit));
         }
-        let pending = self.search.chars().count() > data_lifecycle::summary_min_chars(tx).await?;
+        let pending =
+            self.search.chars().count() > data_lifecycle::summary_min_chars(&mut tx).await?;
         sqlx::query("UPDATE public.documents SET search_text=$2,summary_pending=$3 WHERE id=$1")
             .bind(id)
             .bind(self.search)
             .bind(pending)
-            .execute(&mut **tx)
+            .execute(&mut *tx)
             .await?;
-        if let Some(original) = self.original {
-            #[cfg(target_os = "linux")]
-            super::attachment_metadata::upload::attach_original(
-                tx,
-                id,
-                projection,
-                original.name,
-                original.mime,
-                original.bytes,
-                limit as u64,
-            )
-            .await?;
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = (projection, original);
-                return Err(invalid("Attachment storage is unavailable."));
-            }
+        if self.attachments.is_empty() {
+            crate::core::events::commit(tx, facts).await?;
+            return Ok(());
         }
-        Ok(())
+        #[cfg(target_os = "linux")]
+        {
+            use super::attachment_metadata::upload::{attach_original, storage_error};
+            use crate::core::storage::StagedFile;
+            let mut uploads = Vec::new();
+            let mut entries = Vec::new();
+            for (file_id, file) in self.attachments {
+                let (entry, staged, disk) = attach_original(
+                    &mut tx,
+                    id,
+                    file_id,
+                    file.name,
+                    file.mime,
+                    file.bytes,
+                    limit as u64,
+                )
+                .await?;
+                entries.push(entry);
+                uploads.push((staged, disk, file_id));
+            }
+            projection["metadata"]["document_attachments"] = serde_json::json!(entries);
+            sqlx::query("UPDATE public.documents SET metadata=$2 WHERE id=$1")
+                .bind(id)
+                .bind(&projection["metadata"])
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE public.document_revisions SET metadata=$2 WHERE document_id=$1 AND revision=1")
+                .bind(id).bind(&projection["metadata"]).execute(&mut *tx).await?;
+            crate::core::events::commit_with(tx, facts, move |tx| {
+                StagedFile::commit_uploads(tx, uploads, storage_error)
+            })
+            .await
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = projection;
+            Err(invalid("Attachment storage is unavailable."))
+        }
     }
 }
 
@@ -182,9 +207,155 @@ struct Archive {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Reference {
-    uri: String,
-    agent_id: i32,
+pub(super) struct Reference {
+    pub(super) uri: String,
+    pub(super) agent_id: i32,
+}
+
+impl Reference {
+    pub(super) fn document(&self) -> Option<Uuid> {
+        let path = self
+            .uri
+            .strip_prefix("document://")
+            .or_else(|| self.uri.strip_prefix("data://"))?;
+        Uuid::parse_str(path)
+            .ok()
+            .filter(|id| id.to_string() == path)
+    }
+
+    pub(super) async fn prepare_file(
+        &self,
+        state: &AppState,
+        actor: &Actor,
+    ) -> Result<(Format, Prepared), ApiError> {
+        let limit = data_lifecycle::source_limit(
+            stored_value_in(&state.pool, "MEMORY_RESOURCE_MAX_BYTES").await?,
+        );
+        let (name, mime, bytes) =
+            crate::app::file_share::import_resource(state, actor, self.agent_id, &self.uri, limit)
+                .await?;
+        convert::prepare(state, Upload { name, mime, bytes }, limit).await
+    }
+
+    pub(super) async fn copy_document(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: &Actor,
+        source_id: Uuid,
+        destination: Uuid,
+    ) -> Result<(Format, Prepared), ApiError> {
+        let missing = || ApiError::new(StatusCode::NOT_FOUND, "Source document unavailable.");
+        let limit = data_lifecycle::source_limit(
+            stored_value_in(&mut **tx, "MEMORY_RESOURCE_MAX_BYTES").await?,
+        );
+        // Only the selected managed agent and the signed-in user may supply the read grant.
+        let mut snapshot = None;
+        let mut selected_agent = None;
+        for principal in [None, Some(self.agent_id)] {
+            snapshot = sqlx::query_as::<_, (String, String, String, Option<Value>, Option<Value>, String)>(
+                concat!(include_str!("access.sql"),
+                "SELECT d.document_format,d.content,coalesce(d.search_text,''),d.metadata->'document_attachments',
+                        d.metadata->'retained_document_attachments',d.content_hash
+                 FROM access a JOIN public.documents d ON d.id=a.id
+                 WHERE a.allowed AND d.provider_code='native' AND d.content IS NOT NULL
+                   AND octet_length(d.content)<=$7 AND d.document_format IN ('text','data','mindmap')
+                 FOR SHARE OF d")
+            ).bind(source_id).bind(actor.user.id).bind(principal).bind(false)
+                .bind(true).bind(false).bind(limit as i64).fetch_optional(&mut **tx).await?;
+            if snapshot.is_some() {
+                selected_agent = principal;
+                break;
+            }
+        }
+        let (kind, mut source, search, active, retained, hash) = snapshot.ok_or_else(missing)?;
+        use sha2::{Digest, Sha256};
+        if hex::encode(Sha256::digest(source.as_bytes())) != hash {
+            return Err(invalid("Document content does not match its resource."));
+        }
+        let format = match kind.as_str() {
+            "data" => {
+                if !authorize::lock_any(
+                    tx,
+                    actor.user.id,
+                    actor.role_id,
+                    &["DATASET_READ", "DATASET_EDIT", "DATASET_ADMIN"],
+                )
+                .await?
+                {
+                    return Err(missing());
+                }
+                data_lifecycle::validate_source(tx, &source).await?;
+                Format::Data
+            }
+            "text" if !self.uri.starts_with("data://") => Format::Text,
+            "mindmap" if !self.uri.starts_with("data://") => Format::Mindmap,
+            _ => return Err(missing()),
+        };
+        let mut size = source.len();
+        let mut attachments = Vec::new();
+        if !matches!(format, Format::Data) {
+            use super::attachment_metadata::entries;
+            let prefix = format!("document://{source_id}/attachments/");
+            let active_count = active
+                .as_ref()
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            let mut files: Vec<_> = entries(active).collect();
+            if files.len() != active_count {
+                return Err(missing());
+            }
+            files.extend(
+                entries(retained).filter(|item| source.contains(&format!("{prefix}{}", item.id))),
+            );
+            if files.len() > 50 {
+                return Err(invalid("A document accepts at most 50 attachments."));
+            }
+            for item in files {
+                #[cfg(target_os = "linux")]
+                {
+                    use crate::core::storage::{configured_file_root, read_immutable_file};
+                    let (name, mime, len): (String, String, i64) = sqlx::query_as(
+                        "SELECT f.name,f.media_type,f.size_bytes FROM public.document_attachments a
+                         JOIN public.files f ON f.id=a.id AND f.deleted_at IS NULL AND f.purged_at IS NULL
+                         WHERE a.document_id=$1 AND a.id=$2 AND EXISTS (
+                            SELECT FROM public.file_context_access r WHERE r.file_id=a.id
+                              AND r.in_document AND (r.user_id=$3 OR r.agent_id=$4))
+                         FOR SHARE OF a,f"
+                    ).bind(source_id).bind(item.id).bind(selected_agent.is_none().then_some(actor.user.id)).bind(selected_agent)
+                        .fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
+                    let len = usize::try_from(len).map_err(|_| missing())?;
+                    size = size
+                        .checked_add(len)
+                        .filter(|n| *n <= limit)
+                        .ok_or_else(|| too_large(limit))?;
+                    let bytes = read_immutable_file(
+                        tx,
+                        &configured_file_root().ok_or_else(missing)?,
+                        item.id,
+                    )
+                    .await
+                    .map_err(|_| missing())?;
+                    let id = Uuid::new_v4();
+                    source = source.replace(
+                        &format!("{prefix}{}", item.id),
+                        &format!("document://{destination}/attachments/{id}"),
+                    );
+                    attachments.push((id, Upload { name, mime, bytes }));
+                }
+                #[cfg(not(target_os = "linux"))]
+                return Err(missing());
+            }
+        }
+        Ok((
+            format,
+            Prepared {
+                source,
+                search,
+                attachments,
+                size,
+            },
+        ))
+    }
 }
 
 async fn expand(

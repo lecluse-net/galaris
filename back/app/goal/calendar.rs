@@ -250,6 +250,31 @@ pub(super) async fn advance(
     Ok(())
 }
 
+pub(super) async fn cycle_requester(
+    tx: &mut Transaction<'_, Postgres>,
+    goal: &commands::LockedGoal,
+) -> Result<Option<i32>, sqlx::Error> {
+    if !goal.is_weekly_retrospective {
+        return goal.live_requester(tx).await;
+    }
+    if !goal.review_mode() {
+        return Ok(None);
+    }
+    use crate::app::services::native_capabilities::ReviewOperation;
+    for op in [ReviewOperation::Evidence, ReviewOperation::Record] {
+        match op.account(tx, goal.agent_id).await {
+            Ok(_) => (),
+            Err(crate::app::harness::contracts::InferenceError::Storage) => {
+                return Err(sqlx::Error::Protocol(
+                    "Goal review Service unavailable".into(),
+                ));
+            }
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(goal.manager_user_id))
+}
+
 pub(super) async fn advance_one(
     pool: &PgPool,
     encryption: &Encryption,
@@ -271,25 +296,8 @@ pub(super) async fn advance_one(
     if !super::windows::allowed(&mut tx, &goal, now).await? {
         return Ok(());
     }
-    let requester = if goal.review_mode() {
-        use crate::app::services::native_capabilities::ReviewOperation;
-        for op in [ReviewOperation::Evidence, ReviewOperation::Record] {
-            match op.account(&mut tx, goal.agent_id).await {
-                Ok(_) => (),
-                Err(crate::app::harness::contracts::InferenceError::Storage) => {
-                    return Err(sqlx::Error::Protocol(
-                        "Goal review Service unavailable".into(),
-                    ));
-                }
-                Err(_) => return Ok(()),
-            }
-        }
-        goal.manager_user_id
-    } else {
-        let Some(user) = goal.live_requester(&mut tx).await? else {
-            return Ok(());
-        };
-        user
+    let Some(requester) = cycle_requester(&mut tx, &goal).await? else {
+        return Ok(());
     };
     let occurrence = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM public.goal_occurrences WHERE goal_id=$1 AND plan_id IS NOT NULL AND state='waiting'

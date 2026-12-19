@@ -1,8 +1,8 @@
-//! A weekly review can only inspect outcomes from its own preceding period.
+//! A review can only inspect outcomes from its own preceding period.
 //! The run, scope and occurrence are derived from Work, never from tool input.
 use super::*;
 use crate::app::{document, services::native_capabilities::ReviewOperation};
-use chrono::{DateTime, Days, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Map;
 mod evidence;
@@ -48,29 +48,9 @@ impl Review {
           AND w.data->'goal_cycle_id'=to_jsonb(c.id)
           AND w.data->'native_goal_admission'=jsonb_build_object('schema_version','galaris.goal-work-admission/v1','goal_id',g.id,'cycle_id',c.id)
         FOR SHARE OF a,w,c,o,p FOR NO KEY UPDATE OF g").bind(work).bind(agent).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
-        if config["frequency"] != "WEEKLY" {
-            return Err(DENIED);
-        }
-        let zone: chrono_tz::Tz = config["timezone"]
-            .as_str()
-            .ok_or(DENIED)?
-            .parse()
-            .map_err(|_| DENIED)?;
-        let interval = config
-            .get("interval")
-            .map_or(Some(1), Value::as_u64)
-            .filter(|n| (1..=365).contains(n))
-            .ok_or(DENIED)?;
-        let wall = end
-            .with_timezone(&zone)
-            .naive_local()
-            .checked_sub_days(Days::new(7 * interval))
-            .ok_or(DENIED)?;
-        let start = zone
-            .from_local_datetime(&wall)
-            .earliest()
-            .ok_or(DENIED)?
-            .with_timezone(&Utc);
+        let cadence: super::super::cadence::Cadence =
+            serde_json::from_value(config).map_err(|_| DENIED)?;
+        let start = cadence.period_start(end).ok_or(DENIED)?;
         Ok(Self {
             goal,
             user,

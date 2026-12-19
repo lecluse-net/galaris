@@ -23,7 +23,7 @@ mod promote;
 #[cfg(target_os = "linux")]
 mod upload;
 use promote::alias;
-pub(super) use promote::{claim_image, release_image};
+pub(super) use promote::{claim_file, release_file};
 #[cfg(target_os = "linux")]
 pub(super) use upload::Incoming;
 
@@ -79,6 +79,11 @@ impl Content {
             || self.effort > 5
             || self.files.len() > 20
             || self.resources.len() > 20
+            || self
+                .files
+                .iter()
+                .enumerate()
+                .any(|(i, file)| self.files[..i].iter().any(|f| f.key == file.key))
             || self
                 .files
                 .iter()
@@ -426,35 +431,46 @@ pub(super) async fn finish(
     Ok(())
 }
 
+pub(super) enum Selection {
+    Private(Uuid),
+    Upload(usize),
+}
+
+/// A saved draft preserves the original interleaving of private uploads and
+/// files still in transit. Only consume it when all of its files are accounted for.
 pub(super) async fn verify(
     db: &mut Tx<'_>,
     actor: &Actor,
     room: Uuid,
     body: &MessageCreate,
-    upload: Option<&serde_json::Value>,
-) -> Result<(Completion, Option<Uuid>), Rejection> {
-    let key = body.draft_key();
-    if body.draft_revision.is_none() && key.is_none() {
-        return Ok((Completion::Preserve, None));
-    }
-    let saved = lock_draft(db, Scope::for_actor(actor, room)).await?;
+    uploads: &[serde_json::Value],
+) -> Result<(Completion, Vec<Selection>), Rejection> {
+    let keys = body.draft_file_keys.as_deref().unwrap_or_default();
+    let supplied = || {
+        keys.iter()
+            .copied()
+            .map(Selection::Private)
+            .chain((0..uploads.len()).map(Selection::Upload))
+            .collect::<Vec<_>>()
+    };
+    let scope = Scope::for_actor(actor, room);
     let Some(revision) = body.draft_revision else {
-        return Ok((Completion::Preserve, key));
+        if !keys.is_empty() {
+            lock_draft(db, scope).await?;
+        }
+        return Ok((Completion::Preserve, supplied()));
     };
     let explicit = body.draft_file_keys.is_some();
-    let Some(saved) = saved else {
-        return if explicit {
-            Ok((
-                if revision == 0 {
-                    Completion::EmptyRevision
-                } else {
-                    Completion::Preserve
-                },
-                key,
-            ))
+    let Some(saved) = lock_draft(db, scope).await? else {
+        if !explicit {
+            return Err(Rejection::DraftConflict("Draft changed before sending."));
+        }
+        let completion = if revision == 0 {
+            Completion::EmptyRevision
         } else {
-            Err(Rejection::DraftConflict("Draft changed before sending."))
+            Completion::Preserve
         };
+        return Ok((completion, supplied()));
     };
     let content = saved.content()?;
     let same_snapshot = content
@@ -464,15 +480,23 @@ pub(super) async fn verify(
         .as_ref()
         .map(|item| item.files.as_slice())
         .unwrap_or_default();
-    let selected = key.is_some_and(|id| files.iter().any(|file| file.key == id));
-    if saved.revision != revision as i32 && (!explicit || !same_snapshot) {
-        // Never consume an upload referenced by a newer, unrelated draft.
-        return if selected {
+    let selected = files.iter().any(|file| keys.contains(&file.key));
+    let unchanged = same_snapshot
+        && content.as_ref().is_some_and(|item| {
+            item.text == body.text
+                && item.topic_id == body.topic_id
+                && item.reply_to_message_id == body.reply_to_message_id
+                && item
+                    .resources
+                    .iter()
+                    .map(|r| &r.uri)
+                    .eq(body.resource_uris.iter())
+        });
+    if saved.revision != revision as i32 && (!explicit || !unchanged || !uploads.is_empty()) {
+        return if selected || !explicit {
             Err(Rejection::DraftConflict(CONFLICT))
-        } else if explicit {
-            Ok((Completion::Preserve, key))
         } else {
-            Err(Rejection::DraftConflict("Draft changed before sending."))
+            Ok((Completion::Preserve, supplied()))
         };
     }
     if !explicit && !same_snapshot {
@@ -483,16 +507,41 @@ pub(super) async fn verify(
     if saved.revision == i32::MAX {
         return Err(Rejection::DraftConflict(CONFLICT));
     }
-    if let ([file], Some(upload)) = (files, upload) {
-        if !same_snapshot || saved.revision != revision as i32 {
-            return Ok((Completion::Preserve, None));
+    if !same_snapshot && content.is_some() && (!selected || !uploads.is_empty()) {
+        return if selected {
+            Err(Rejection::DraftConflict(CONFLICT))
+        } else {
+            Ok((Completion::Preserve, supplied()))
+        };
+    }
+    if files.is_empty() {
+        return Ok((Completion::Clear(saved.id), supplied()));
+    }
+    if !explicit {
+        return Ok((
+            Completion::Clear(saved.id),
+            files.iter().map(|f| Selection::Private(f.key)).collect(),
+        ));
+    }
+    if files.len() != keys.len() + uploads.len() {
+        if !selected {
+            return Ok((Completion::Preserve, supplied()));
         }
-        // The composer may send before its private upload completes. Reuse an
-        // identical upload if it won the race, otherwise publish the staged bytes.
+        return Err(Rejection::DraftConflict(CONFLICT));
+    }
+    let mut selected_files = Vec::new();
+    let mut next = 0;
+    for file in files {
+        if keys.contains(&file.key) {
+            selected_files.push(Selection::Private(file.key));
+            continue;
+        }
+        let upload = uploads
+            .get(next)
+            .ok_or(Rejection::DraftConflict(CONFLICT))?;
         if upload["name"] != file.name || upload["size"] != file.size {
             return Err(Rejection::DraftConflict(CONFLICT));
         }
-        let scope = Scope::for_actor(actor, room);
         let existing = sqlx::query_scalar::<_, bool>(
             "SELECT f.sha256=$5 AND f.media_type=$6 AND f.name=$7
              FROM public.chat_draft_files d JOIN public.files f ON f.id=d.file_id
@@ -507,18 +556,15 @@ pub(super) async fn verify(
         .bind(&file.name)
         .fetch_optional(&mut **db)
         .await?;
-        return match existing {
-            Some(false) => Err(Rejection::DraftConflict(CONFLICT)),
-            _ => Ok((Completion::Clear(saved.id), existing.map(|_| file.key))),
-        };
+        selected_files.push(match existing {
+            Some(false) => return Err(Rejection::DraftConflict(CONFLICT)),
+            Some(true) => Selection::Private(file.key),
+            None => Selection::Upload(next),
+        });
+        next += 1;
     }
-    match files {
-        [] if key.is_some() && content.is_some() && !same_snapshot => {
-            Ok((Completion::Preserve, key))
-        }
-        [] => Ok((Completion::Clear(saved.id), key)),
-        [file] if selected || !explicit => Ok((Completion::Clear(saved.id), Some(file.key))),
-        _ if explicit && !selected => Ok((Completion::Preserve, key)),
-        _ => Err(Rejection::Unsupported),
+    if next != uploads.len() {
+        return Err(Rejection::DraftConflict(CONFLICT));
     }
+    Ok((Completion::Clear(saved.id), selected_files))
 }

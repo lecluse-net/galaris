@@ -19,9 +19,8 @@ pub(crate) async fn published(
     }
     let row: Option<(bool, String, bool)> = sqlx::query_as(&format!(
         "SELECT message.direction='outbound',message.text,
-                COALESCE(NOT (message.metadata ? 'rust_chat_file')
-                    AND jsonb_typeof(message.metadata->'resource_uris')='array'
-                    AND (message.metadata->'resource_uris') ? $5, false)
+                COALESCE((CASE WHEN message.metadata ? 'rust_chat_file' THEN message.metadata->'chat_references'
+                        ELSE message.metadata->'resource_uris' END) ? $5, false)
          FROM public.messenger_messages message
          WHERE {VISIBLE_MESSAGES} AND message.id=$4 FOR SHARE OF message"
     ))
@@ -72,7 +71,7 @@ pub(crate) async fn message_references(
            JOIN public.services s ON s.id=c.service_id WHERE r.id=$1 AND r.deleted_at IS NULL
          )
          SELECT message.direction='outbound',message.text,
-           CASE WHEN NOT (message.metadata ? 'rust_chat_file') THEN message.metadata->'resource_uris' END,
+           CASE WHEN message.metadata ? 'rust_chat_file' THEN message.metadata->'chat_references' ELSE message.metadata->'resource_uris' END,
            scope.native AND message.metadata ? 'rust_native_image'
          FROM public.messenger_messages message CROSS JOIN scope
          WHERE {} AND message.id=$2 FOR SHARE OF message", super::CHAT_VISIBLE_MESSAGES

@@ -353,7 +353,8 @@ impl LockedGoal {
             && self
                 .recurrence
                 .as_ref()
-                .is_some_and(|v| v["frequency"] == "WEEKLY")
+                .and_then(|v| serde_json::from_value::<Cadence>(v.clone()).ok())
+                .is_some_and(|cadence| cadence.valid())
             && self.parent_goal_id.is_none()
             && self.process_definition_id.is_none()
             && self.cycle_delay_seconds.is_none()
@@ -444,10 +445,13 @@ pub(super) async fn apply_as(
             "Goal revision conflict. Read the current Goal before retrying.",
         ));
     }
-    if !matches!(action, Action::Pause | Action::Complete) && target.is_weekly_retrospective {
-        return Err(conflict(
-            "This Goal scheduling mode is not available in the native runtime.",
-        ));
+    if target.is_weekly_retrospective && !matches!(action, Action::Pause | Action::Complete) {
+        if !target.review_mode() {
+            return Err(conflict("Invalid self-learning Goal configuration."));
+        }
+        if matches!(action, Action::RunNow) && target.status == "PAUSED" {
+            return Err(conflict("Resume the Goal before starting another cycle."));
+        }
     }
     let mut facts = vec![Fact::GoalUpdated];
     if matches!(action, Action::Pause | Action::Complete) {
@@ -479,7 +483,7 @@ pub(super) async fn apply_as(
         crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
         return Ok(facts);
     }
-    if target.live_requester(tx).await?.is_none() {
+    if !target.is_weekly_retrospective && target.live_requester(tx).await?.is_none() {
         return Err(conflict(
             "The Goal's Chat referrer or connection is no longer available.",
         ));

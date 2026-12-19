@@ -112,6 +112,17 @@ pub(crate) async fn internal_attachment(
     Ok(item)
 }
 
+pub(crate) async fn can_attach_in_chat(
+    state: &AppState,
+    actor: &Actor,
+    agent: i32,
+    uri: &str,
+) -> bool {
+    reads::describe(state, actor, agent, uri, false)
+        .await
+        .is_ok_and(|item| item["uri"] == uri && attachable(&item))
+}
+
 fn attachable(item: &Value) -> bool {
     let (Some(uri), Some(caps)) = (item["uri"].as_str(), item["capabilities"].as_array()) else {
         return false;
@@ -642,6 +653,61 @@ async fn search(
     });
     record(&state, &actor, &headers, query.agent_id, &binding, &result).await?;
     Ok(Json(result))
+}
+
+/// Read through the same provider and permissions as a selection in the file
+/// browser. Never forward the caller's range or cache headers to the provider.
+pub(crate) async fn import_resource(
+    state: &AppState,
+    actor: &Actor,
+    agent: i32,
+    uri: &str,
+    limit: usize,
+) -> Result<(String, String, Vec<u8>), ApiError> {
+    let headers = HeaderMap::new();
+    use futures_util::StreamExt;
+    let oversized = || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Import exceeds the resource quota.",
+        )
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let info = reads::describe(state, actor, agent, uri, true).await?;
+        if !attachable(&info) || info["is_collection"] == true {
+            return Err(invalid(&headers));
+        }
+        if info["size"]
+            .as_u64()
+            .is_some_and(|size| size > limit as u64)
+        {
+            return Err(oversized());
+        }
+        let name = info["name"]
+            .as_str()
+            .ok_or_else(|| invalid(&headers))?
+            .to_owned();
+        let mime = info["media_type"]
+            .as_str()
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let response = reads::load(state, actor, agent, uri, true).await?;
+        if response.status() != StatusCode::OK {
+            return Err(unavailable(&headers));
+        }
+        let mut stream = response.into_body().into_data_stream();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| unavailable(&headers))?;
+            if chunk.len() > limit.saturating_sub(bytes.len()) {
+                return Err(oversized());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((name, mime, bytes))
+    })
+    .await
+    .map_err(|_| unavailable(&headers))?
 }
 
 async fn download(

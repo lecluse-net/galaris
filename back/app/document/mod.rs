@@ -74,8 +74,8 @@ pub(crate) use text_edit::{rename_goal_tracking_system, update_goal_tracking_as}
 mod topic_assignment;
 mod topic_catalogue;
 
-pub(crate) use attachment_metadata::lock_owned_image;
 pub(crate) use attachment_metadata::Entry as AttachmentEntry;
+pub(crate) use attachment_metadata::{lock_owned_attachment, lock_owned_image};
 pub(crate) use manager_projection::reconcile_folder_placements;
 #[cfg(target_os="linux")]
 pub(crate) use attachment_metadata::readable_attachment;

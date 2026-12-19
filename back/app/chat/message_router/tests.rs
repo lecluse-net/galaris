@@ -245,6 +245,19 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         .unwrap();
     assert_eq!(agent_member["external_id"], format!("agent:{agent_id}"));
     assert_eq!(agent_member["is_ai"], true);
+    let denied =
+        json!({"client_message_id":Uuid::new_v4(),"text":"Classified message","topic_id":topic});
+    assert_eq!(
+        send(
+            client,
+            &format!("{rooms}/{room}/messages"),
+            Some(&owner_token),
+            &denied
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
 
     sqlx::query(
         "INSERT INTO role_privileges (role_id, privilege_id)
@@ -359,6 +372,9 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     draft["context_text"] = json!("Selected excerpt.");
     draft["draft_revision"] = json!(drafts.sent_revision);
     draft["draft_file_keys"] = json!([]);
+    draft["topic_id"] = json!(topic);
+    draft["text"] = json!(" @topic Sample greeting. ");
+    draft["text_format"] = json!("composer_with_topic");
     let desktop = desktop_http::Tab::open(client, &origin, &drafts.primary, &owner_token, &reader).await;
     let (first, replay) = tokio::join!(
         desktop.send(&endpoint, &draft),
@@ -369,6 +385,14 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     let receipt = first.1;
     assert_eq!(receipt["external_id"], json!(client_id));
     assert_eq!(receipt["room_id"], json!(room));
+    assert_eq!(receipt["topic_id"], json!(topic));
+    assert_eq!(receipt["topic_overridden"], true);
+    let mut unclassified = draft.clone();
+    unclassified["topic_id"] = Value::Null;
+    assert_eq!(
+        desktop.send(&endpoint, &unclassified).await.0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(receipt["sender"]["id"], json!(sender));
     assert_eq!(receipt["status"], "admitted");
     assert_eq!(receipt["text"], "Sample greeting.");
@@ -383,6 +407,16 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         StatusCode::CONFLICT
     );
     let (round, attempt) = queued(&pool, room).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT topic_id FROM conversation_rounds WHERE id=$1"
+        )
+        .bind(round)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        Some(topic)
+    );
     Box::pin(desktop.exercise(&pool, &encryption, room, round, &receipt, &drafts.another_browser)).await;
     let activity =
         activity_http::Journey::new(&endpoint, &owner_token, round, receipt["id"].clone());
@@ -442,7 +476,7 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         &reader,
         &outsider,
         stranger,
-        draft["text"].as_str().unwrap(),
+        original["text"].as_str().unwrap(),
     )
     .await;
     super::super::room_list_router::tests::assert_listing(

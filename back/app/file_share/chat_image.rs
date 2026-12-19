@@ -6,6 +6,34 @@ use uuid::Uuid;
 
 use crate::app::{document, harness::contracts::InferenceError, messenger::native_resources};
 
+pub(crate) async fn resolve_chat_file(
+    db: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    agent: i32,
+    requester: i32,
+    role: i32,
+    uri: &str,
+) -> Result<Option<(Uuid, bool)>, InferenceError> {
+    let Some((parent, file)) = attachment_ids(uri) else {
+        return native_resources::resolve_chat_file(db, room, agent, requester, role, uri).await;
+    };
+    if native_resources::lock_chat_target(db, room, agent, requester, role)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let entry = document::lock_owned_attachment(db, parent, file, agent, requester, Some(role))
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(entry.map(|entry| {
+        (
+            entry.id,
+            matches!(entry.media_type.as_str(), "image/png" | "image/jpeg"),
+        )
+    }))
+}
+
 pub(crate) async fn resolve_chat_image(
     db: &mut Transaction<'_, Postgres>,
     room: Uuid,

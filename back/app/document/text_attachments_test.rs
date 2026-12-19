@@ -175,15 +175,61 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
     let path = format!("{base}/{id}/attachments/{attachment}");
     let delegated = format!("{path}?agent_id={reader_agent}");
     let file_id = Uuid::parse_str(attachment).unwrap();
+    let copy = || {
+        client
+            .post(&base)
+            .bearer_auth(&reader_token)
+            .header("x-editorial-profile-version", "1")
+            .json(
+                &json!({"owner_kind":"user","owner_id":reader,"title":"Copied illustration",
+            "import_from":{"agent_id":reader_agent,"uri":format!("document://{id}")}}),
+            )
+            .send()
+    };
     // A parent grant alone cannot serve bytes when the file projection is absent.
     sqlx::query("DELETE FROM file_agent_access WHERE file_id=$1 AND agent_id=$2")
         .bind(file_id).bind(reader_agent).execute(&pool).await.unwrap();
+    assert_eq!(copy().await.unwrap().status(), StatusCode::NOT_FOUND);
     assert_eq!(client.get(&delegated).bearer_auth(&reader_token).send().await.unwrap().status(),
         StatusCode::NOT_FOUND);
     assert_eq!(client.get(&path).bearer_auth(&owner_token).send().await.unwrap().status(),
         StatusCode::OK);
     sqlx::query("SELECT refresh_file_access(ARRAY[$1::uuid])")
-        .bind(file_id).execute(&pool).await.unwrap();
+        .bind(file_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let copied: Value = copy()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let destination: Uuid = serde_json::from_value(copied["id"].clone()).unwrap();
+    let attachments = copied["metadata"]["document_attachments"]
+        .as_array()
+        .unwrap();
+    assert_eq!(attachments.len(), 2);
+    for entry in attachments {
+        let key: Uuid = serde_json::from_value(entry["id"].clone()).unwrap();
+        assert_ne!(key, file_id);
+        assert_ne!(key.to_string(), source_id);
+        store.files.push(store.root.join(storage::file_key(key)));
+    }
+    let copied_image = attachments[0]["id"].as_str().unwrap();
+    let copied_content = sqlx::query_scalar::<_, String>(
+        "SELECT r.content FROM document_revisions r JOIN documents d ON d.id=r.document_id
+         WHERE d.id=$1 AND d.revision=1 AND r.revision=1 AND d.metadata=r.metadata AND r.content=d.content"
+    ).bind(destination).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        copied_content,
+        html.replace(
+            &format!("document://{id}/attachments/{attachment}"),
+            &format!("document://{destination}/attachments/{copied_image}")
+        )
+    );
     let response = client
         .get(&delegated)
         .bearer_auth(&reader_token)

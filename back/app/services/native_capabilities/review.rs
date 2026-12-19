@@ -23,7 +23,7 @@ impl ReviewOperation {
             },
             Self::Record => &Tool {
                 name: "goal_retrospective_record",
-                description: "Write a short HTML summary of your weekly review. Cite Work URIs without private details. Supply goal_revision from the evidence tool as expected_revision.",
+                description: "Write a short HTML summary of your review. Cite Work URIs without private details. Supply goal_revision from the evidence tool as expected_revision.",
                 default: State::Enabled,
                 conversation: false,
             },

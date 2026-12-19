@@ -79,6 +79,22 @@ pub(crate) async fn resolve_chat_image(
     selected_role: i32,
     uri: &str,
 ) -> Result<Option<Uuid>, InferenceError> {
+    Ok(
+        resolve_chat_file(db, room_id, agent_id, requester, selected_role, uri)
+            .await?
+            .and_then(|(id, image)| image.then_some(id)),
+    )
+}
+
+/// Require the same published message, room, agent and file rights for every MIME type.
+pub(crate) async fn resolve_chat_file(
+    db: &mut Transaction<'_, Postgres>,
+    room_id: Uuid,
+    agent_id: i32,
+    requester: i32,
+    selected_role: i32,
+    uri: &str,
+) -> Result<Option<(Uuid, bool)>, InferenceError> {
     let Some((locator, attachment_id)) = attachment_reference(uri) else {
         return Ok(None);
     };
@@ -101,8 +117,9 @@ pub(crate) async fn resolve_chat_image(
 
     // Chat registers the local Messenger attachment UUID under the exact
     // room URI. The alias alone does not establish a published attachment.
-    sqlx::query_scalar(&format!(
-        "SELECT stored.id
+    sqlx::query_as(&format!(
+        "SELECT stored.id, coalesce(file.kind = 'image' AND lower(file.mime_type) LIKE 'image/%'
+                    AND lower(stored.media_type) LIKE 'image/%',false)
          FROM public.messenger_files file
          JOIN public.messenger_message_files attachment ON attachment.file_id = file.id
          JOIN public.messenger_messages message ON message.id = attachment.message_id
@@ -111,11 +128,9 @@ pub(crate) async fn resolve_chat_image(
          JOIN public.file_aliases alias ON alias.uri = $6 AND alias.file_id = file.id
          JOIN public.files stored ON stored.id = alias.file_id AND stored.backend = 'disk'
               AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
-              AND lower(stored.media_type) LIKE 'image/%'
          WHERE {VISIBLE_MESSAGES}
            AND room.external_id = $5
            AND file.id = $4 AND file.connection_id = $2 AND file.deleted_at IS NULL
-           AND file.kind = 'image' AND lower(file.mime_type) LIKE 'image/%'
          ORDER BY message.journal_position LIMIT 1
          FOR SHARE OF message, attachment, file, alias, stored",
     ))

@@ -268,7 +268,20 @@ async fn delivered(pool: &sqlx::PgPool, provider: &Provider, receipt: &Value) {
     .unwrap();
     wait_fragment(pool, attempt).await;
     let sent = provider.seen.lock().unwrap().last().unwrap()["input"].to_string();
-    assert!(sent.contains(uri) && sent.contains(&format!("data:image/png;base64,{PNG}")));
+    assert!(sent.contains(uri));
+    if receipt["files"].as_array().unwrap().len() == 1 {
+        assert!(sent.contains(&format!("data:image/png;base64,{PNG}")));
+    } else {
+        for reference in receipt["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| &f["uri"])
+            .chain(receipt["resource_uris"].as_array().unwrap())
+        {
+            assert!(sent.contains(reference.as_str().unwrap()));
+        }
+    }
     provider.release.notify_one();
     wait_round(pool, round, "SUCCEEDED").await;
 }
@@ -358,4 +371,82 @@ pub(super) async fn fallback(
     );
     delivered(pool, provider, &receipt).await;
     assert_eq!(provider.seen.lock().unwrap().len(), before + 1);
+
+    let reference = &receipt["files"][0]["uri"];
+    let key = Uuid::new_v4();
+    let note = Part::bytes(b"Private note".to_vec())
+        .file_name("note.txt")
+        .mime_str("text/plain")
+        .unwrap();
+    client
+        .post(format!("{url}/files/{key}"))
+        .bearer_auth(&owner)
+        .multipart(Form::new().part("file", note))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mixed_id = Uuid::new_v4();
+    let upload_mixed = |last: &str, references: Value| {
+        let form = Form::new()
+            .text("client_message_id", mixed_id.to_string())
+            .text("draft_file_keys", key.to_string())
+            .text("resource_uris", references.to_string())
+            .part(
+                "files",
+                Part::bytes(b"first".to_vec()).file_name("first.txt"),
+            )
+            .part(
+                "files",
+                Part::bytes(last.as_bytes().to_vec()).file_name("last.txt"),
+            );
+        client
+            .post(&endpoint)
+            .bearer_auth(&owner)
+            .multipart(form)
+            .send()
+    };
+    // A denied reference rolls back both registrations without consuming the private file.
+    let unavailable = format!("chat://missing/{}", Uuid::new_v4());
+    assert_eq!(
+        upload_mixed("second", json!([reference, unavailable]))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let mixed = upload_mixed("second", json!([reference]))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let files = mixed["files"].as_array().unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["note.txt", "first.txt", "last.txt"]
+    );
+    assert_eq!(mixed["resource_uris"], json!([reference]));
+    let replay = upload_mixed("second", json!([reference]))
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(replay, mixed);
+    assert_eq!(
+        upload_mixed("changed", json!([reference]))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    delivered(pool, provider, &mixed).await;
+    assert_eq!(provider.seen.lock().unwrap().len(), before + 2);
 }

@@ -57,7 +57,8 @@ async fn postgres_document_import_keeps_original_revision_and_enforces_scope()
         "rust_test"
     );
     let mut tx = pool.begin().await?;
-    let (owner, token) = user(&mut tx, EDIT).await;
+    let (owner, token) = user(&mut tx, &["DOCUMENT_EDIT", "DATASET_READ"]).await;
+    let selected = agent(&mut tx, owner, "Synthetic reader", false).await;
     let (other, visitor) = user(&mut tx, EDIT).await;
     let (_, reader) = user(&mut tx, &["DOCUMENT_ACCESS"]).await;
     let foreign = agent(&mut tx, other, "Synthetic recipient", false).await;
@@ -191,6 +192,48 @@ async fn postgres_document_import_keeps_original_revision_and_enforces_scope()
         assert_eq!(actual, source);
         assert_eq!(actual, revision);
         assert_eq!(count, 1);
+        let copy = |actor: i32, principal: i32, bearer: &str| {
+            let scheme = if format == "data" { "data" } else { "document" };
+            client
+                .post(url.trim_end_matches("/import"))
+                .bearer_auth(bearer)
+                .header("x-editorial-profile-version", "1")
+                .json(
+                    &json!({"owner_kind":"user","owner_id":principal,"title":"Independent copy",
+                    "import_from":{"agent_id":actor,"uri":format!("{scheme}://{id}")}}),
+                )
+                .send()
+        };
+        assert_eq!(
+            copy(foreign, other, &visitor).await?.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            copy(foreign, owner, &token).await?.status(),
+            StatusCode::NOT_FOUND
+        );
+        let result = copy(selected, owner, &token).await?;
+        assert_eq!(
+            result.status(),
+            StatusCode::CREATED,
+            "{}",
+            result.text().await?
+        );
+        let copied: Value = result.json().await?;
+        let new_id: Uuid = serde_json::from_value(copied["id"].clone())?;
+        assert_ne!(id, new_id);
+        assert_eq!(copied["document_format"], format);
+        let independent = sqlx::query_scalar::<_, bool>(
+            "SELECT d.content=$3 AND r.content=d.content AND d.share_id<>original.share_id
+             FROM documents d JOIN document_revisions r ON r.document_id=d.id AND r.revision=1
+             JOIN documents original ON original.id=$2 WHERE d.id=$1 AND d.revision=1",
+        )
+        .bind(new_id)
+        .bind(id)
+        .bind(source)
+        .fetch_one(&pool)
+        .await?;
+        assert!(independent);
     }
     server.abort();
     Ok(())

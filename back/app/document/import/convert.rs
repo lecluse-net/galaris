@@ -261,7 +261,10 @@ pub(super) async fn prepare(
         Prepared {
             source,
             search,
-            original,
+            attachments: original
+                .into_iter()
+                .map(|file| (Uuid::new_v4(), file))
+                .collect(),
             size,
         },
     ))

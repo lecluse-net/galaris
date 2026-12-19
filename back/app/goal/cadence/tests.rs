@@ -49,3 +49,18 @@ fn goal_recurrence_keeps_fold_and_python_passage_identity() {
         Uuid::new_v5(&Uuid::nil(), b"2026-10-25T01:30:00.027000+00:00")
     );
 }
+
+#[test]
+fn review_period_uses_the_occurrence_timezone_and_interval() {
+    let end = time("2026-03-30T07:00:00Z");
+    for (frequency, expected) in [
+        ("DAILY", "2026-03-28T08:00:00Z"),
+        ("WEEKLY", "2026-03-16T08:00:00Z"),
+        ("MONTHLY", "2026-01-30T08:00:00Z"),
+        ("YEARLY", "2024-03-30T08:00:00Z"),
+    ] {
+        let mut plan = cadence("2026-01-01T09:00:00+01:00", frequency);
+        plan.interval = 2;
+        assert_eq!(plan.period_start(end), Some(time(expected)));
+    }
+}

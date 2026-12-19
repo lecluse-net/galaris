@@ -25,13 +25,15 @@ mod chat_image;
 pub(crate) use chat_image::attachment_ids;
 #[cfg(target_os = "linux")]
 pub(crate) use chat_image::readable_html_file;
-pub(crate) use chat_image::{Image as ChatImage, describe_chat_image, resolve_chat_image};
+pub(crate) use chat_image::{
+    Image as ChatImage, describe_chat_image, resolve_chat_file, resolve_chat_image,
+};
 mod catalogue_probe;
 pub(crate) use catalogue_binding::{catalogue_entries_sql, journal_entries_sql};
 pub(crate) use catalogue_probe::{CatalogueEntry, CatalogueProbeError, probe_catalogue};
 pub(crate) mod browser;
 mod console_browser;
-pub(crate) use console_browser::internal_attachment;
+pub(crate) use console_browser::{can_attach_in_chat, import_resource, internal_attachment};
 #[cfg(target_os = "linux")]
 pub(crate) use console_browser::{agent_resource, youtube_thumbnail};
 #[cfg(target_os = "linux")]

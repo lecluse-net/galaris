@@ -344,12 +344,21 @@ impl JournalEntry {
     pub(crate) fn attachment_source(&self) -> Option<&Value> {
         self.metadata.get("rust_chat_file")
     }
-    pub(crate) fn draft_key(&self) -> Option<Uuid> {
-        self.metadata["rust_chat_file"].as_str()?.parse().ok()
+    pub(crate) fn matches_topic(&self, topic: Option<Uuid>) -> bool {
+        self.metadata["chat_requested_topic"] == json!(topic)
     }
 
-    pub(crate) fn draft_uri(&self) -> Option<&str> {
-        self.metadata["resource_uris"].as_array()?.first()?.as_str()
+    pub(crate) fn uploaded_uris(&self) -> Option<Vec<String>> {
+        let count = self
+            .attachment_source()
+            .map_or(0, |source| source.as_array().map_or(1, Vec::len));
+        let mut uris: Vec<String> =
+            serde_json::from_value(self.metadata["resource_uris"].clone()).ok()?;
+        if uris.len() < count {
+            return None;
+        }
+        uris.truncate(count);
+        Some(uris)
     }
 
     pub(crate) fn matches(
@@ -367,7 +376,6 @@ impl JournalEntry {
             && self.status == "admitted"
             && self.text == input.text
             && self.reply_to.as_deref() == input.reply
-            && !self.topic_overridden
             && self.metadata["chat_composer_text_format"].as_str() == input.format
             && self.metadata["chat_expected_deep"].as_bool() == input.expected_deep
             && self.metadata["rust_chat_displayed_repository"] == json!(input.displayed_repository)
@@ -411,12 +419,15 @@ impl JournalEntry {
             direction: "inbound",
             is_mine: true,
             resource_uris: if self.metadata.get("rust_chat_file").is_some() {
-                vec![]
+                serde_json::from_value(self.metadata["chat_references"].clone()).unwrap_or_default()
             } else {
                 serde_json::from_value(self.metadata["resource_uris"].clone()).unwrap_or_default()
             },
             mcp_presentations: [],
-            files: self.attachment.into_iter().collect(),
+            files: self
+                .attachment
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default(),
             deep_submission_id: None,
             deep_can_fork: false,
             interaction: None,
@@ -471,12 +482,13 @@ pub(crate) async fn existing(
                 sender_messenger_user_id, text, reply_to, status, created_at, topic_id, topic_overridden,
                 metadata, deleted_at IS NULL AS live,
                 CASE WHEN metadata ? 'rust_chat_file' THEN (
-                    SELECT jsonb_build_object('id',f.id,'name',stored.name,'kind',f.kind,'mime_type',f.mime_type,
-                              'size_bytes',f.size_bytes,'uri',messenger_messages.metadata->'resource_uris'->>0)
+                    SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',stored.name,'kind',f.kind,'mime_type',f.mime_type,
+                              'size_bytes',f.size_bytes,'uri',messenger_messages.metadata->'resource_uris'->>(l.position::int))
+                              ORDER BY l.position)
                     FROM public.messenger_message_files l JOIN public.messenger_files f ON f.id=l.file_id
                     JOIN public.files stored ON stored.id=f.id AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
                     JOIN public.file_user_access rights ON rights.user_id=$3 AND rights.file_id=f.id AND rights.in_chat
-                    WHERE l.message_id=messenger_messages.id AND l.position=0 AND f.connection_id=$1 AND f.deleted_at IS NULL
+                    WHERE l.message_id=messenger_messages.id AND f.connection_id=$1 AND f.deleted_at IS NULL
                 ) END AS attachment
          FROM public.messenger_messages
          WHERE connection_id = $1 AND remote_message_id = $2 AND direction = 'inbound' FOR SHARE",
@@ -545,8 +557,10 @@ pub(crate) async fn insert_with_work(
         metadata["chat_desktop_screen_source"] = json!(source);
     }
     work.write_to(&mut metadata);
-    if let Some(image) = image {
+    if !input.resource_uris.is_empty() {
         metadata["resource_uris"] = json!(input.resource_uris);
+    }
+    if let Some(image) = image {
         metadata["rust_native_image"] = json!(image);
     }
     let contact = chat_contact(db, target.agent_id, target.requester).await?;
@@ -608,10 +622,14 @@ pub(crate) async fn history(
     current: Uuid,
 ) -> Result<Vec<PromptMessage>, sqlx::Error> {
     let rows = sqlx::query_as::<_, (String, String)>(
-        "SELECT m.direction, left(m.text, 8000)
+        "SELECT m.direction, left(m.text || CASE
+             WHEN m.direction='inbound' AND jsonb_typeof(m.metadata->'resource_uris')='array'
+               THEN E'\\n\\n[Attached resources: ' || (m.metadata->'resource_uris')::text || ']'
+             ELSE '' END, 8000)
          FROM public.messenger_messages m
          WHERE m.messenger_room_id = $1 AND m.connection_id = $2 AND m.service_id = $3
-           AND m.platform = 'internal' AND m.deleted_at IS NULL AND m.text <> '' AND m.id <> $6
+           AND m.platform = 'internal' AND m.deleted_at IS NULL AND m.id <> $6
+           AND (m.text <> '' OR (m.direction='inbound' AND jsonb_typeof(m.metadata->'resource_uris')='array'))
            AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
            AND ((m.direction = 'inbound' AND m.status = 'admitted' AND m.sender_messenger_user_id = $4)
              OR (m.direction = 'outbound' AND m.status IN ('accepted','sent') AND m.sender_messenger_user_id = $5))
@@ -636,40 +654,59 @@ pub(crate) async fn history(
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// Transfer one already verified, locked draft image into the journal. Both
-/// aliases coexist until the private session releases its own reference.
-pub(crate) async fn publish_image(
+/// Store the original topic separately so a later reclassification cannot
+/// change the identity of a retried message.
+pub(crate) async fn publish_post(
     db: &mut Tx<'_>,
     target: &Target,
     message: Uuid,
-    source: Value,
-    image: Uuid,
+    topic: Option<Uuid>,
+    source: Option<Value>,
+    files: &[Uuid],
+    references: &[String],
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO public.messenger_files(id,connection_id,name,mime_type,size_bytes,kind)
-         SELECT id,$2,name,media_type,size_bytes,'image' FROM public.files WHERE id=$1
-           AND backend='disk' AND media_type IN ('image/png','image/jpeg')
-           AND deleted_at IS NULL AND purged_at IS NULL",
-    )
-    .bind(image)
-    .bind(target.connection_id)
-    .execute(&mut **db)
-    .await?;
-    sqlx::query(
-        "INSERT INTO public.messenger_message_files(message_id,position,file_id) VALUES($1,0,$2)",
-    )
-    .bind(message)
-    .bind(image)
-    .execute(&mut **db)
-    .await?;
-    sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
-        .bind(image)
-        .bind(target.file_uri(image))
+    let mut metadata = json!({});
+    if let Some(topic) = topic {
+        metadata["chat_requested_topic"] = json!(topic);
+        metadata["native_topic"] = json!("explicit");
+    }
+    if let Some(source) = source {
+        metadata["rust_chat_file"] = source;
+        metadata["chat_references"] = json!(references);
+    }
+    if topic.is_some() || !files.is_empty() {
+        sqlx::query(
+            "UPDATE public.messenger_messages SET metadata=metadata||$2::jsonb,
+               topic_id=$3, topic_overridden=($3 IS NOT NULL)
+             WHERE id=$1 AND messenger_room_id=$4 AND connection_id=$5",
+        )
+        .bind(message)
+        .bind(metadata)
+        .bind(topic)
+        .bind(target.room_id)
+        .bind(target.connection_id)
         .execute(&mut **db)
         .await?;
-    sqlx::query(
-        "UPDATE public.messenger_messages SET metadata=metadata||jsonb_build_object('rust_chat_file',$2::jsonb)
-         WHERE id=$1 AND messenger_room_id=$3 AND connection_id=$4",
-    ).bind(message).bind(source).bind(target.room_id).bind(target.connection_id).execute(&mut **db).await?;
+    }
+    for (position, file) in files.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO public.messenger_files(id,connection_id,name,mime_type,size_bytes,kind)
+             SELECT id,$2,name,media_type,size_bytes,
+               CASE WHEN media_type LIKE 'image/%' THEN 'image'
+                    WHEN media_type LIKE 'audio/%' THEN 'audio'
+                    WHEN media_type LIKE 'video/%' THEN 'video' ELSE 'other' END
+             FROM public.files WHERE id=$1 AND backend='disk' AND deleted_at IS NULL AND purged_at IS NULL",
+        ).bind(file).bind(target.connection_id).execute(&mut **db).await?;
+        sqlx::query(
+            "INSERT INTO public.messenger_message_files(message_id,position,file_id) VALUES($1,$2,$3)",
+        ).bind(message).bind(position as i32).bind(file).execute(&mut **db).await?;
+        sqlx::query(
+            "INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)",
+        )
+        .bind(file)
+        .bind(target.file_uri(*file))
+        .execute(&mut **db)
+        .await?;
+    }
     Ok(())
 }

@@ -208,10 +208,10 @@ async fn reserve(
     {
         return Ok(Admission::Obsolete);
     }
-    if goal.is_weekly_retrospective || windows::paused(tx).await? {
+    if windows::group_paused(tx, goal.is_weekly_retrospective).await? {
         return Ok(Admission::Deferred);
     }
-    let Some(requester) = goal.live_requester(tx).await? else {
+    let Some(requester) = calendar::cycle_requester(tx, &goal).await? else {
         return Ok(Admission::Deferred);
     };
     let result = stage_cycle(
@@ -380,11 +380,19 @@ pub(super) async fn stage_cycle(
             } else {
                 None
             };
+            // The review tools read the cadence in force at admission, even after edits.
+            let plan: Option<Uuid> = if goal.review_mode() {
+                Some(sqlx::query_scalar(
+                    "SELECT id FROM public.goal_calendar_plans WHERE goal_id=$1 AND valid_until IS NULL FOR SHARE",
+                ).bind(goal_id).fetch_one(&mut **tx).await?)
+            } else {
+                None
+            };
             sqlx::query(
-                "INSERT INTO public.goal_occurrences (id,goal_id,cycle_id,scheduled_at,title,timezone,state)
+                "INSERT INTO public.goal_occurrences (id,goal_id,cycle_id,scheduled_at,title,timezone,state,plan_id)
                  VALUES($1,$2,$3,coalesce($5,statement_timestamp()),$4,
-                     coalesce((SELECT recurrence->>'timezone' FROM public.goals WHERE id=$2),'UTC'),'linked')",
-            ).bind(Uuid::new_v4()).bind(goal_id).bind(id).bind(&goal.title).bind(scheduled).execute(&mut **tx).await?;
+                     coalesce((SELECT recurrence->>'timezone' FROM public.goals WHERE id=$2),'UTC'),'linked',$6)",
+            ).bind(Uuid::new_v4()).bind(goal_id).bind(id).bind(&goal.title).bind(scheduled).bind(plan).execute(&mut **tx).await?;
             if let Cause::Relational { trigger, .. } = cause {
                 let result=sqlx::query("UPDATE goal_cycle_triggers SET consumed_cycle_id=$2,consumed_at=clock_timestamp()
                    WHERE id=$1 AND goal_id=$3 AND consumed_cycle_id IS NULL")

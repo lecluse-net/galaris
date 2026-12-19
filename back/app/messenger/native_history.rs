@@ -347,7 +347,7 @@ async fn load_messages(
     let mut messages: Vec<StoredMessage> = sqlx::query_as(&format!(
         r"SELECT scope.room_id, message.id, message.remote_message_id AS external_id, message.direction,
                regexp_replace(message.text, '(?<!\w)@(work|eff(ort)?)\y[ \t]*', '', 'gi') AS text,
-               CASE WHEN NOT (message.metadata ? 'rust_chat_file') THEN message.metadata->'resource_uris' END AS resource_uris,
+               CASE WHEN message.metadata ? 'rust_chat_file' THEN message.metadata->'chat_references' ELSE message.metadata->'resource_uris' END AS resource_uris,
                CASE WHEN scope.native AND message.direction = 'outbound'
                     THEN (message.metadata->'galaris.mcp-presentations/v1')::text END AS stored_presentations,
                choice.projected::text AS stored_prompt, answer.projected AS recorded_answer,

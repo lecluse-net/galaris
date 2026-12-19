@@ -99,9 +99,21 @@ async fn runtime(tx: &mut sqlx::PgConnection) -> Result<Option<Runtime>, sqlx::E
 }
 
 pub(super) async fn paused(tx: &mut Transaction<'_, Postgres>) -> Result<bool, sqlx::Error> {
-    Ok(runtime(tx)
-        .await?
-        .is_none_or(|runtime| runtime.goals_paused.unwrap_or(runtime.globally_paused)))
+    group_paused(tx, false).await
+}
+
+pub(super) async fn group_paused(
+    tx: &mut Transaction<'_, Postgres>,
+    review: bool,
+) -> Result<bool, sqlx::Error> {
+    Ok(runtime(tx).await?.is_none_or(|runtime| {
+        let paused = if review {
+            runtime.self_learning_paused
+        } else {
+            runtime.goals_paused
+        };
+        paused.unwrap_or(runtime.globally_paused)
+    }))
 }
 
 pub(super) async fn allowed(

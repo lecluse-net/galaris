@@ -219,7 +219,9 @@ pub(super) async fn receive(
     if count >= 20 {
         return Err(Rejection::Invalid("A draft accepts at most 20 attachments").into());
     }
-    let (id, disk) = incoming.register_inner(&mut db, Some(scope.user)).await?;
+    let (id, disk) = incoming
+        .register_inner(&mut db, Some(scope.user), 0)
+        .await?;
     sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
         .bind(id)
         .bind(alias(scope, key))
@@ -232,19 +234,10 @@ pub(super) async fn receive(
         incoming.reserved.publication_lock =
             Some(shared_quota::acquire(&mut db, chat_root, root, item.size).await?);
     }
-    incoming.commit(db, id, disk).await?;
+    Incoming::commit_batch(db, vec![(incoming, id, disk)]).await?;
     Ok(Json(item))
 }
 
-async fn commit(
-    staged: StagedFile,
-    disk: DiskIdentity,
-    id: Uuid,
-    db: Tx<'static>,
-    _reserved: Reservation,
-) -> Result<(), Error> {
-    StagedFile::commit_uploads(db, [(staged, disk, id)], disk_error).await
-}
 pub(in crate::app::chat::message_router) struct Incoming {
     item: File,
     staged: StagedFile,
@@ -297,14 +290,21 @@ impl Incoming {
     pub(in crate::app::chat::message_router) async fn register(
         &self,
         db: &mut Tx<'_>,
+        total: &mut u64,
     ) -> Result<(Uuid, DiskIdentity), Rejection> {
-        self.register_inner(db, None).await.map_err(Rejection::from)
+        let registration = self
+            .register_inner(db, None, *total)
+            .await
+            .map_err(Rejection::from)?;
+        *total += self.item.size;
+        Ok(registration)
     }
 
     async fn register_inner(
         &self,
         db: &mut Tx<'_>,
         created_by: Option<i32>,
+        pending: u64,
     ) -> Result<(Uuid, DiskIdentity), Error> {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('chat.upload.capacity',0))")
             .execute(&mut **db)
@@ -315,7 +315,7 @@ impl Incoming {
         if item.size > limit {
             return Err(too_large(limit));
         }
-        if item.size > available {
+        if item.size > available.saturating_sub(pending) {
             return Err(full());
         }
         let id = Uuid::new_v4();
@@ -330,17 +330,23 @@ impl Incoming {
         Ok((id, disk))
     }
 
-    pub(in crate::app::chat::message_router) async fn commit(
-        self,
+    pub(in crate::app::chat::message_router) async fn commit_batch(
         db: Tx<'static>,
-        id: Uuid,
-        disk: DiskIdentity,
+        batch: Vec<(Self, Uuid, DiskIdentity)>,
     ) -> Result<(), Rejection> {
-        // Disconnects after publication must not abandon the registration.
-        tokio::spawn(commit(self.staged, disk, id, db, self.reserved))
-            .await
-            .map_err(|_| Rejection::Unavailable)?
-            .map_err(Rejection::from)
+        // Disconnects during publication must not abandon the registration.
+        tokio::spawn(async move {
+            let mut reservations = Vec::new();
+            let mut uploads = Vec::new();
+            for (file, id, disk) in batch {
+                reservations.push(file.reserved);
+                uploads.push((file.staged, disk, id));
+            }
+            StagedFile::commit_uploads(db, uploads, disk_error).await
+        })
+        .await
+        .map_err(|_| Rejection::Unavailable)?
+        .map_err(Rejection::from)
     }
 }
 
@@ -365,30 +371,25 @@ pub(super) async fn direct(
     use serde_json::{Map, Value};
     let mut db = authorize_draft(&state, &actor, room, &headers).await?;
     let root = configured_file_root().ok_or(Rejection::Unavailable)?;
-    let mut disk = Some(
-        DiskIdentity::select(&mut db, &root)
-            .await
-            .map_err(disk_error)?,
-    );
     let limits = capacity(&mut db).await?;
     db.commit().await?;
-    let mut incoming = None;
+    let mut incoming = Vec::new();
+    let mut keys = Vec::new();
     let mut values = Map::new();
     let mut remaining = 1_200_000;
     while let Some(mut field) = input.next_field().await.map_err(multipart)? {
         let name = field.name().unwrap_or_default().to_owned();
         if name == "files" {
-            let item = Incoming::read(
-                field,
-                disk.take().ok_or(Rejection::Unsupported)?,
-                Uuid::new_v4(),
-                limits,
-            )
-            .await?;
-            if !matches!(item.item.mime.as_str(), "image/png" | "image/jpeg") {
-                return Err(Rejection::Unsupported.into());
+            if incoming.len() + keys.len() >= 20 {
+                return Err(Rejection::Invalid("A message accepts at most 20 attachments.").into());
             }
-            incoming = Some(item);
+            let disk = {
+                let mut db = state.pool.acquire().await?;
+                DiskIdentity::select(&mut db, &root)
+                    .await
+                    .map_err(disk_error)?
+            };
+            incoming.push(Incoming::read(field, disk, Uuid::new_v4(), limits).await?);
             continue;
         }
         if name.len() > 64 || values.len() >= 24 || field.file_name().is_some() {
@@ -405,9 +406,23 @@ pub(super) async fn direct(
         let text =
             String::from_utf8(bytes).map_err(|_| Rejection::Invalid("Invalid attachment text."))?;
         let (target, value) = match name.as_str() {
-            "files" | "draft_file_keys" | "resource_uris" => {
-                return Err(Rejection::Unsupported.into());
+            "draft_file_keys" => {
+                if incoming.len() + keys.len() >= 20 {
+                    return Err(
+                        Rejection::Invalid("A message accepts at most 20 attachments.").into(),
+                    );
+                }
+                keys.push(
+                    Uuid::parse_str(&text)
+                        .map_err(|_| Rejection::Invalid("Invalid attachment key."))?,
+                );
+                continue;
             }
+            "resource_uris" => (
+                "resource_uris",
+                serde_json::from_str(&text)
+                    .map_err(|_| Rejection::Invalid("Invalid resources."))?,
+            ),
             "composer_text" => (
                 "text",
                 Value::String(
@@ -429,16 +444,17 @@ pub(super) async fn direct(
     }
     let mut body: MessageCreate = serde_json::from_value(Value::Object(values))
         .map_err(|_| Rejection::Invalid("Invalid attachment fields."))?;
-    body.draft_file_keys = Some(vec![]);
-    let upload = incoming.ok_or(Rejection::Invalid("Missing attachment."))?;
+    body.draft_file_keys = Some(keys);
+    if incoming.is_empty() {
+        return Err(Rejection::Invalid("Missing attachment.").into());
+    }
     let receipt = super::super::submit(
-        &state.pool,
-        state.encryption.as_deref(),
+        &state,
         &actor,
         room,
         &body,
         crate::app::chat::desktop_screen::identity(&actor, &headers),
-        Some(upload),
+        incoming,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(receipt)).into_response())

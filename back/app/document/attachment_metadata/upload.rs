@@ -37,7 +37,7 @@ fn invalid(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message)
 }
 
-fn storage_error(error: DiskError) -> ApiError {
+pub(in crate::app::document) fn storage_error(error: DiskError) -> ApiError {
     match error {
         DiskError::Database(cause) => cause.into(),
         _ => ApiError::new(
@@ -248,13 +248,12 @@ async fn register(
 pub(in crate::app::document) async fn attach_original(
     tx: &mut Transaction<'_, Postgres>,
     document: Uuid,
-    projection: &mut Value,
+    id: Uuid,
     name: String,
     mime: String,
     bytes: Vec<u8>,
     limit: u64,
-) -> Result<(), ApiError> {
-    let id = Uuid::new_v4();
+) -> Result<(Entry, StagedFile, DiskIdentity), ApiError> {
     let name = display_name(&name).ok_or_else(|| invalid("Invalid file name."))?;
     let root = configured_file_root().ok_or_else(|| storage_error(DiskError::Unavailable))?;
     let disk = DiskIdentity::select(tx, &root).await.map_err(storage_error)?;
@@ -265,13 +264,8 @@ pub(in crate::app::document) async fn attach_original(
         id, memory_item_id: None, name, media_type, size_bytes: staged.size(), created_at: Utc::now(),
     };
     register(tx, document, &entry, &staged).await?;
-    projection["metadata"]["document_attachments"] = json!([entry]);
-    sqlx::query("UPDATE public.documents SET metadata=$2 WHERE id=$1")
-        .bind(document).bind(&projection["metadata"]).execute(&mut **tx).await?;
-    sqlx::query("UPDATE public.document_revisions SET metadata=$2 WHERE document_id=$1 AND revision=1")
-        .bind(document).bind(&projection["metadata"]).execute(&mut **tx).await?;
     let disk = DiskIdentity::select(tx, &root).await.map_err(storage_error)?;
-    staged.publish(disk, id).await.map_err(storage_error)
+    Ok((entry, staged, disk))
 }
 
 pub(crate) async fn media(name: &str, declared: &str, prefix: &[u8], staged: &mut StagedFile) -> Result<String, ApiError> {

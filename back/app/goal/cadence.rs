@@ -44,6 +44,29 @@ impl Cadence {
             && (1..=9999).contains(&self.start_at.year())
     }
 
+    /// One calendar period in the plan's local time, including manual reviews.
+    pub(super) fn period_start(&self, end: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        if !self.valid() {
+            return None;
+        }
+        let zone: Tz = self.timezone.parse().ok()?;
+        let wall = end.with_timezone(&zone).naive_local();
+        let n = u32::from(self.interval);
+        let start = match self.frequency {
+            Frequency::Daily => wall.checked_sub_days(Days::new(u64::from(n))),
+            Frequency::Weekly => wall.checked_sub_days(Days::new(7 * u64::from(n))),
+            Frequency::Monthly => wall.checked_sub_months(chrono::Months::new(n)),
+            Frequency::Yearly => wall.checked_sub_months(chrono::Months::new(12 * n)),
+        }?;
+        // A spring-forward gap has no local instant. Move to the first valid minute.
+        (0..=180).find_map(|minutes| {
+            let at = start.checked_add_signed(chrono::TimeDelta::minutes(minutes))?;
+            zone.from_local_datetime(&at)
+                .earliest()
+                .map(|time| time.to_utc())
+        })
+    }
+
     pub(super) fn next(&self, lower: DateTime<Utc>, inclusive: bool) -> Option<DateTime<Utc>> {
         if !self.valid() {
             return None;

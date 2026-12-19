@@ -9,7 +9,9 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+#[cfg(test)]
+use sqlx::PgPool;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -27,7 +29,6 @@ use crate::{
     core::{
         authorize,
         http::{ApiError, AppState},
-        params::crypto::Encryption,
         user::Actor,
     },
 };
@@ -113,14 +114,35 @@ impl MessageCreate {
         }
     }
 
-    fn draft_key(&self) -> Option<Uuid> {
-        self.draft_file_keys.as_ref()?.first().copied()
+    fn standard_text(&self) -> std::borrow::Cow<'_, str> {
+        if self.topic_id.is_some()
+            || matches!(self.text_format, Some(ComposerFormat::ComposerWithTopic))
+        {
+            let mut start = 0;
+            let mut text = String::new();
+            for (offset, tag) in crate::app::dispatch::directives(&self.text) {
+                if tag.eq_ignore_ascii_case("topic") {
+                    text.push_str(&self.text[start..offset]);
+                    let tail = &self.text[offset + 1 + tag.len()..];
+                    start = self.text.len() - tail.trim_start_matches([' ', '\t']).len();
+                }
+            }
+            if start != 0 {
+                text.push_str(&self.text[start..]);
+                return std::borrow::Cow::Owned(text.trim().to_owned());
+            }
+        }
+        if self.text_format.is_some() {
+            self.text.trim().into()
+        } else {
+            self.text.as_str().into()
+        }
     }
 
     fn validate(&self, multipart: bool) -> Result<(), Rejection> {
         if (self.text.trim().is_empty()
             && self.resource_uris.is_empty()
-            && self.draft_key().is_none()
+            && self.draft_file_keys.as_ref().is_none_or(Vec::is_empty)
             && self.draft_revision.is_none()
             && !multipart)
             || self.text.contains('\0')
@@ -139,14 +161,22 @@ impl MessageCreate {
         if self.project_task_id.is_some_and(|id| id <= 0 || self.displayed_repository_id.is_some()) {
             return Err(Rejection::Invalid("Invalid project task context."));
         }
-        if self.topic_id.is_some()
-            || self.resource_uris.len() > 1
-            || self
-                .draft_file_keys
-                .as_ref()
-                .is_some_and(|keys| keys.len() > 1)
-            || (self.draft_key().is_some() && !self.resource_uris.is_empty())
-            || self.displayed_document_id.is_some()
+        let keys = self.draft_file_keys.as_deref().unwrap_or_default();
+        if self.resource_uris.len() + keys.len() > 20
+            || self.resource_uris.iter().enumerate().any(|(i, uri)| {
+                uri.is_empty()
+                    || uri.chars().count() > 4096
+                    || uri.chars().any(char::is_control)
+                    || self.resource_uris[..i].contains(uri)
+            })
+            || keys
+                .iter()
+                .enumerate()
+                .any(|(i, key)| keys[..i].contains(key))
+        {
+            return Err(Rejection::Invalid("Invalid attachment selection."));
+        }
+        if self.displayed_document_id.is_some()
             || self.document_focus.is_some()
             || self.process_editor_context.is_some()
             || self.document_editor
@@ -277,14 +307,13 @@ async fn create(
         return error.into_response();
     }
     match submit(
-        &state.pool,
-        state.encryption.as_deref(),
+        &state,
         &actor,
         room_id,
         &body,
         super::desktop_screen::identity(&actor, &headers),
         #[cfg(target_os = "linux")]
-        None,
+        Vec::new(),
     )
     .await
     {
@@ -293,26 +322,77 @@ async fn create(
     }
 }
 
+fn native_file(uri: &str) -> bool {
+    uri.starts_with("chat://") || crate::app::file_share::attachment_ids(uri).is_some()
+}
+
+// Resolve provider references outside the admission transaction. They remain
+// references only and every subsequent read still requires the provider's ACL.
+async fn check_references(
+    state: &AppState,
+    actor: &Actor,
+    room: Uuid,
+    body: &MessageCreate,
+) -> Result<Option<(i32, bool)>, Rejection> {
+    if body.resource_uris.iter().all(|uri| native_file(uri)) {
+        return Ok(None);
+    }
+    let mut db = state.pool.begin().await?;
+    let target = journal::text_target(&mut db, room, actor.user.id)
+        .await
+        .map_err(Rejection::Inference)?
+        .ok_or(Rejection::Denied)?;
+    if !lock_human_dialogue_for_role(&mut db, target.agent_id, target.requester, actor.role_id)
+        .await?
+    {
+        return Err(Rejection::Denied);
+    }
+    let replay = journal::existing(&mut db, &target, body.client_message_id)
+        .await?
+        .is_some();
+    db.commit().await?;
+    if !replay {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            for uri in body.resource_uris.iter().filter(|uri| !native_file(uri)) {
+                if !crate::app::file_share::can_attach_in_chat(state, actor, target.agent_id, uri)
+                    .await
+                {
+                    return Err(Rejection::Denied);
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| Rejection::Unavailable)??;
+    }
+    Ok(Some((target.agent_id, replay)))
+}
+
 async fn submit(
-    pool: &PgPool,
-    encryption: Option<&Encryption>,
+    state: &AppState,
     actor: &Actor,
     room_id: Uuid,
     body: &MessageCreate,
     desktop: Option<Uuid>,
-    #[cfg(target_os = "linux")] incoming: Option<draft::Incoming>,
+    #[cfg(target_os = "linux")] incoming: Vec<draft::Incoming>,
 ) -> Result<Receipt, Rejection> {
     #[cfg(target_os = "linux")]
-    let upload = incoming.as_ref().map(draft::Incoming::signature);
+    let uploads: Vec<Value> = incoming.iter().map(draft::Incoming::signature).collect();
     #[cfg(not(target_os = "linux"))]
-    let upload: Option<Value> = None;
-    body.validate(upload.is_some())?;
+    let uploads: Vec<Value> = Vec::new();
+    let pool = &state.pool;
+    let encryption = state.encryption.as_deref();
+    body.validate(!uploads.is_empty())?;
     let work = body.work()?;
+    let checked = check_references(state, actor, room_id, body).await?;
     let mut db = pool.begin().await?;
-    let target = journal::lock_target(&mut db, room_id, actor.user.id)
+    let mut target = journal::lock_target(&mut db, room_id, actor.user.id)
         .await
         .map_err(Rejection::Inference)?
         .ok_or(Rejection::Denied)?;
+    if checked.is_some_and(|(agent, _)| agent != target.agent_id) {
+        return Err(Rejection::Denied);
+    }
     let language = lock_chat_grant(&mut db, actor, SEND)
         .await?
         .ok_or(Rejection::Denied)?;
@@ -346,46 +426,99 @@ async fn submit(
         .or_else(|| default_language.as_deref().and_then(language_code))
         .unwrap_or("en");
     let existing = journal::existing(&mut db, &target, body.client_message_id).await?;
-    let (draft_completion, draft_key) = if let Some(row) = existing.as_ref() {
-        let key = if body.draft_file_keys.is_none() && body.draft_revision.is_some() {
-            row.draft_key()
-        } else {
-            body.draft_key()
-        };
-        (draft::Completion::Preserve, key)
-    } else {
-        draft::verify(&mut db, actor, room_id, body, upload.as_ref()).await?
-    };
-    let attachment = upload.or_else(|| draft_key.map(|key| json!(key)));
-    if attachment.is_some() && !body.resource_uris.is_empty() {
-        return Err(Rejection::Unsupported);
+    if matches!(checked, Some((_, true))) && existing.is_none() {
+        return Err(Rejection::IdConflict);
     }
+    let (draft_completion, selection) = if existing.is_some() {
+        (draft::Completion::Preserve, Vec::new())
+    } else {
+        draft::verify(&mut db, actor, room_id, body, &uploads).await?
+    };
+    if selection.len() + body.resource_uris.len() > 20 {
+        return Err(Rejection::Invalid(
+            "A message accepts at most 20 attachments.",
+        ));
+    }
+
+    // Bind retries to the request, even if a concurrent draft upload supplied
+    // the actual file. A replay no longer has access to consumed private keys.
+    let mut parts: Vec<Value> = body
+        .draft_file_keys
+        .iter()
+        .flatten()
+        .map(|key| json!(key))
+        .collect();
+    if body.draft_file_keys.is_none() && body.draft_revision.is_some() {
+        if let Some(row) = &existing {
+            if let Some(source) = row.attachment_source() {
+                parts = source
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_else(|| vec![source.clone()]);
+                if !parts.iter().all(Value::is_string) {
+                    return Err(Rejection::IdConflict);
+                }
+            }
+        } else {
+            for item in &selection {
+                if let draft::Selection::Private(key) = item {
+                    parts.push(json!(key));
+                }
+            }
+        }
+    }
+    parts.extend(uploads);
+    let attachment = match parts.len() {
+        0 => None,
+        1 => parts.pop(),
+        _ => Some(Value::Array(parts)),
+    };
     if attachment.is_none() && body.text.trim().is_empty() && body.resource_uris.is_empty() {
         return Err(Rejection::Invalid("A valid text message is required."));
     }
-    if existing
-        .as_ref()
-        .is_some_and(|row| row.attachment_source() != attachment.as_ref())
-    {
+    if existing.as_ref().is_some_and(|row| {
+        row.attachment_source() != attachment.as_ref() || !row.matches_topic(body.topic_id)
+    }) {
         return Err(Rejection::IdConflict);
     }
-    // A replay must not need the private alias consumed by the first send.
-    let claimed = match (draft_key, &existing) {
-        (Some(key), None) => Some(draft::claim_image(&mut db, actor, room_id, key).await?),
-        _ => None,
-    };
+    let mut file_ids = Vec::new();
+    let mut private = Vec::new();
     #[cfg(target_os = "linux")]
-    let registration = match (&incoming, &existing) {
-        (Some(item), None) if claimed.is_none() => Some(item.register(&mut db).await?),
-        _ => None,
+    let (mut incoming, mut batch, mut total) = (
+        incoming.into_iter().map(Some).collect::<Vec<_>>(),
+        Vec::new(),
+        0u64,
+    );
+    for item in selection {
+        let id = match item {
+            draft::Selection::Private(key) => {
+                let id = draft::claim_file(&mut db, actor, room_id, key).await?;
+                private.push((key, id));
+                id
+            }
+            #[cfg(target_os = "linux")]
+            draft::Selection::Upload(index) => {
+                let item = incoming
+                    .get_mut(index)
+                    .and_then(Option::take)
+                    .ok_or(Rejection::DraftFileUnavailable)?;
+                let (id, disk) = item.register(&mut db, &mut total).await?;
+                batch.push((item, id, disk));
+                id
+            }
+            #[cfg(not(target_os = "linux"))]
+            draft::Selection::Upload(_) => return Err(Rejection::Unsupported),
+        };
+        if file_ids.contains(&id) {
+            return Err(Rejection::DraftFileUnavailable);
+        }
+        file_ids.push(id);
+    }
+    let mut resources = match (&existing, &attachment) {
+        (Some(row), Some(_)) => row.uploaded_uris().ok_or(Rejection::IdConflict)?,
+        _ => file_ids.iter().map(|id| target.file_uri(*id)).collect(),
     };
-    #[cfg(target_os = "linux")]
-    let claimed = claimed.or_else(|| registration.as_ref().map(|(id, _)| *id));
-    let resources = match (&attachment, claimed, &existing) {
-        (_, Some(id), _) => vec![target.file_uri(id)],
-        (Some(_), _, Some(row)) => vec![row.draft_uri().ok_or(Rejection::IdConflict)?.to_owned()],
-        _ => body.resource_uris.clone(),
-    };
+    resources.extend(body.resource_uris.iter().cloned());
     // Bind retries to the same context without copying editor text into the journal.
     let context_hash = (body.object_uri.is_some() || body.context_text.is_some()).then(|| {
         use sha2::{Digest, Sha256};
@@ -405,12 +538,9 @@ async fn submit(
         context_service: body.object_uri.as_deref().and_then(super::context::service)
             .or(body.project_task_id.map(|_| "project")),
     };
+    let standard_text = body.standard_text();
     let standard = TextInput {
-        text: if body.text_format.is_some() {
-            body.text.trim()
-        } else {
-            &body.text
-        },
+        text: &standard_text,
         format: body.text_format.map(|_| "standard"),
         ..raw
     };
@@ -423,6 +553,18 @@ async fn submit(
             Err(Rejection::IdConflict)
         };
     }
+    if let Some(topic) = body.topic_id {
+        if lock_chat_grant(&mut db, actor, "TOPIC_EDIT")
+            .await?
+            .is_none()
+        {
+            return Err(Rejection::Denied);
+        }
+        if !crate::app::topic::lock_existing(&mut db, topic).await? {
+            return Err(Rejection::Invalid("Topic not found."));
+        }
+        target.topic_id = Some(topic);
+    }
     let mode = deep::mode(
         &mut db,
         room_id,
@@ -432,6 +574,9 @@ async fn submit(
     )
     .await?;
     let pending = if matches!(mode, Mode::Standard) {
+        if standard.text.trim().is_empty() && resources.is_empty() {
+            return Err(Rejection::Invalid("A valid text message is required."));
+        }
         journal::pending_interaction(&mut db, &target).await?
     } else {
         None
@@ -443,7 +588,8 @@ async fn submit(
     {
         return Err(Rejection::IdConflict);
     }
-    if answer && (work.requested() || !raw.resource_uris.is_empty() || contains_directive(raw.text))
+    if answer
+        && (work.requested() || !raw.resource_uris.is_empty() || contains_directive(standard.text))
     {
         return Err(Rejection::Unsupported);
     }
@@ -471,17 +617,14 @@ async fn submit(
         } else {
             None
         };
-    let image = if let [uri] = input.resource_uris {
-        if !matches!(mode, Mode::Standard | Mode::Deep { .. })
-            || crate::core::storage::configured_image_root().is_none()
-        {
+    let mut image = None;
+    if !resources.is_empty() {
+        if !matches!(mode, Mode::Standard | Mode::Deep { .. }) {
             return Err(Rejection::Unsupported);
         }
         let role_id = actor.role_id.ok_or(Rejection::Denied)?;
-        let file_id = if let Some(image) = claimed {
-            image
-        } else {
-            crate::app::file_share::resolve_chat_image(
+        for uri in body.resource_uris.iter().filter(|uri| native_file(uri)) {
+            let (file_id, is_image) = crate::app::file_share::resolve_chat_file(
                 &mut db,
                 room_id,
                 target.agent_id,
@@ -491,38 +634,73 @@ async fn submit(
             )
             .await
             .map_err(Rejection::Inference)?
-            .ok_or(Rejection::Denied)?
-        };
-        Some(journal::ImageBinding { file_id, role_id })
-    } else {
-        None
-    };
+            .ok_or(Rejection::Denied)?;
+            if resources.len() == 1 && is_image {
+                image = Some(journal::ImageBinding { file_id, role_id });
+            }
+        }
+        if let [file_id] = file_ids.as_slice()
+            && resources.len() == 1
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT media_type IN ('image/png','image/jpeg') FROM public.files WHERE id=$1",
+            )
+            .bind(file_id)
+            .fetch_one(&mut *db)
+            .await?
+        {
+            image = Some(journal::ImageBinding {
+                file_id: *file_id,
+                role_id,
+            });
+        }
+        if image.is_some() && crate::core::storage::configured_image_root().is_none() {
+            return Err(Rejection::Unsupported);
+        }
+    }
     let source = super::desktop_screen::live_source(&mut db, actor, desktop).await?;
-    let message_id = journal::insert_with_work(&mut db, &target, input, image.as_ref(), work, source)
-        .await.map_err(Rejection::Inference)?
-        .ok_or(Rejection::IdConflict)?;
-    if let (Some(source), Some(id), Some(binding)) = (attachment, claimed, image.as_ref()) {
-        journal::publish_image(&mut db, &target, message_id, source, id).await?;
-        // Check the new binding against exactly the policy the worker uses.
-        let current = crate::app::file_share::resolve_chat_image(
+    let message_id =
+        journal::insert_with_work(&mut db, &target, input, image.as_ref(), work, source)
+            .await
+            .map_err(Rejection::Inference)?
+            .ok_or(Rejection::IdConflict)?;
+    journal::publish_post(
+        &mut db,
+        &target,
+        message_id,
+        body.topic_id,
+        attachment,
+        &file_ids,
+        &body.resource_uris,
+    )
+    .await?;
+    for (id, uri) in file_ids.iter().zip(&resources) {
+        let current = crate::app::file_share::resolve_chat_file(
             &mut db,
             room_id,
             target.agent_id,
             target.requester,
-            binding.role_id,
-            &resources[0],
+            actor.role_id.ok_or(Rejection::Denied)?,
+            uri,
         )
         .await
         .map_err(Rejection::Inference)?;
-        if current != Some(id) {
+        if !current.is_some_and(|(file, is_image)| file == *id && (image.is_none() || is_image)) {
             return Err(Rejection::Denied);
         }
-        // An explicit key alone publishes the file, not the draft. The private
-        // reference stays available until the browser removes it.
-        if let Some(key) = draft_key && body.draft_revision.is_some() {
-            draft::release_image(&mut db, actor, room_id, key, id).await?;
+    }
+    if !matches!(draft_completion, draft::Completion::Preserve) {
+        for (key, id) in private {
+            draft::release_file(&mut db, actor, room_id, key, id).await?;
         }
     }
+    let image_uri = image.as_ref().map(|_| resources[0].as_str());
+    let message_prompt = |text: &str| {
+        let mut prompt = body.prompt(text).into_owned();
+        if image_uri.is_none() && !resources.is_empty() {
+            prompt.push_str(&format!("\n\n[Attached resources: {}]", json!(resources)));
+        }
+        prompt
+    };
     let store = InferenceStore::new(pool.clone());
     match mode {
         Mode::Standard if answer && !model_turn => {
@@ -587,10 +765,10 @@ async fn submit(
                 plan,
                 Turn {
                     message_id,
-                    text: &body.prompt(input.text),
+                    text: &message_prompt(input.text),
                     language,
                     reply: reply.as_ref(),
-                    image_uri: input.resource_uris.first().map(String::as_str),
+                    image_uri,
                 },
             )
             .await?;
@@ -609,10 +787,10 @@ async fn submit(
                 &target,
                 Turn {
                     message_id,
-                    text: &body.prompt(prompt),
+                    text: &message_prompt(prompt),
                     language,
                     reply: reply.as_ref(),
-                    image_uri: input.resource_uris.first().map(String::as_str),
+                    image_uri,
                 },
                 encryption,
                 input.displayed_repository,
@@ -640,8 +818,8 @@ async fn submit(
         .ok_or(Rejection::Inference(InferenceError::Storage))?
         .receipt(&target);
     #[cfg(target_os = "linux")]
-    if let (Some(item), Some((id, disk))) = (incoming, registration) {
-        item.commit(db, id, disk).await?;
+    if !batch.is_empty() {
+        draft::Incoming::commit_batch(db, batch).await?;
         return Ok(receipt);
     }
     db.commit().await?;
