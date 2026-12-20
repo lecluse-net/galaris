@@ -164,19 +164,10 @@
           </div>
         </div>
 
-        <TopicSelect
-          v-if="canSelectTopic && topicSelectOpen"
-          :key="roomId"
-          :model-value="topicId"
-          allow-create
-          :disable="sending"
-          dense
-          outlined
-          clearable
-          hide-bottom-space
-          class="topic-context-select"
-          :label="t('chat.currentTopic')"
-          @update:model-value="$emit('update:topicId', $event)"
+        <TopicAssignmentEditor
+          v-if="topicSelectOpen" :key="roomId" class="topic-context-select"
+          :topic-id="topicId" editable :saving="sending" :label="t('chat.currentTopic')"
+          @save="$emit('update:topicId', $event)"
         />
 
         <div v-if="effortSelectOpen" class="effort-context-control">
@@ -229,7 +220,7 @@ import { PendingAttachmentList, type PendingResource } from '@/app/file_share/in
 import { pendingResource, resolveAttachment } from '@/attachmentUri'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { projectReference } from '@/app/project/interface'
-import { TopicSelect } from '@/app/topic'
+import { TopicAssignmentEditor } from '@/app/topic'
 import { chatService, DictationNotConfiguredError } from '../services/chatService'
 import { visibleMessageText } from '../messageDirectives'
 import type { ChatCommandCode, MessengerMessage, ReasoningEffort } from '../types'

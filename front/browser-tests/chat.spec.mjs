@@ -243,6 +243,7 @@ test('room creation can create and select a topic while preserving conversation 
   await jsonRoute(page, '**/api/agents/selection?scope=dialogue', [{ id: 7, label: 'Alice', has_avatar: false }])
   await jsonRoute(page, '**/api/topics/keywords', [])
   await jsonRoute(page, '**/api/topics/new-topic', topic)
+  await jsonRoute(page, '**/api/topics/refs?*', [topic])
   await page.route('**/api/topics', async route => {
     created.push(route.request().postDataJSON())
     await route.fulfill({ status: 201, json: topic })
@@ -255,6 +256,7 @@ test('room creation can create and select a topic while preserving conversation 
   await page.getByRole('option', { name: 'Alice' }).click()
   await page.getByRole('textbox', { name: 'Conversation name', exact: true }).fill('Private conversation')
   await page.getByRole('switch').click()
+  await page.getByRole('button', { name: 'No topic', exact: true }).click()
   await page.getByRole('button', { name: 'Create a thematic dossier', exact: true }).click()
   const topicForm = page.getByRole('dialog').last()
   await topicForm.getByRole('textbox', { name: 'Dossier', exact: true }).fill('  New subject  ')
@@ -274,8 +276,13 @@ test('cancelling or failing topic creation preserves the existing conversation t
   await mount(page, 'app/chat/components/RoomCreateDialog.vue', { privileges: ['TOPIC_EDIT', 'AGENT_MANAGE_ALL'], props: {
     modelValue: true, canEditTopic: true, agents: [],
   } })
+  const existing = { id: 'existing', title: 'Existing subject' }
+  await jsonRoute(page, '**/api/topics/refs?*', [existing])
+  await jsonRoute(page, '**/api/topics/existing', existing)
+  await page.getByRole('button', { name: 'No topic', exact: true }).click()
   await page.getByRole('combobox', { name: 'Default topic', exact: true }).click()
   await page.getByRole('option', { name: 'Existing subject' }).click()
+  await page.getByRole('button', { name: 'Existing subject', exact: true }).click()
   await page.getByRole('button', { name: 'Create a thematic dossier', exact: true }).click()
   const topicForm = page.getByRole('dialog').last()
   await topicForm.getByRole('textbox', { name: 'Dossier', exact: true }).fill('Unsuccessful subject')
@@ -283,12 +290,12 @@ test('cancelling or failing topic creation preserves the existing conversation t
   await expect(page.getByText('The dossier operation failed.', { exact: true })).toBeVisible()
   await expect(topicForm.getByRole('textbox', { name: 'Dossier', exact: true })).toHaveValue('Unsuccessful subject')
   await page.locator('.q-dialog__backdrop').last().click({ position: { x: 3, y: 3 } })
-  await expect(page.getByRole('dialog')).toHaveCount(1)
-  await expect(page.getByText('Existing subject', { exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(2)
+  await expect(page.getByRole('dialog').last().getByText('Existing subject', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Create a thematic dossier', exact: true }).click()
   await expect(topicForm.getByRole('textbox', { name: 'Dossier', exact: true })).toHaveValue('')
   await topicForm.getByRole('button', { name: 'Cancel', exact: true }).last().click()
-  await expect(page.getByText('Existing subject', { exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog').last().getByText('Existing subject', { exact: true })).toBeVisible()
 })
 
 test('room preferences emit archive and restore for the displayed room', async ({ page }) => {

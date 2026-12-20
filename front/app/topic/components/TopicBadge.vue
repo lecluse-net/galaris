@@ -5,8 +5,8 @@
     class="topic-badge-shell"
     :class="{ 'topic-badge-shell--regular': size === 'regular' }"
     :disabled="disabled"
-    :aria-label="triggerLabel || t('topic.assignmentAudit.open', { title: displayTitle })"
-    @click.stop="activate ? activate() : openAssignmentAudit()"
+    :aria-label="triggerLabel || (canReassignTopic ? displayTitle : auditLabel)"
+    @click.stop="activate ? activate() : openBadge()"
   >
     <q-badge outline color="solaire-iris" class="topic-badge no-wrap">
       <q-icon name="folder" :size="size === 'regular' ? '13px' : '10px'" class="q-mr-xs" />
@@ -14,6 +14,20 @@
     </q-badge>
     <q-tooltip>{{ displayTitle }}</q-tooltip>
   </button>
+
+  <TopicPickerDialog v-if="picking" v-model="picking" :topic-id="topicId" allow-create
+    :clearable="false" :busy="topicChangeLoading" @select="changeTopic">
+    <template #actions>
+      <q-btn v-if="topicId" flat round dense icon="info_outline" :aria-label="auditLabel" :disable="topicChangeLoading" @click="openAssignmentAudit">
+        <q-tooltip>{{ auditLabel }}</q-tooltip>
+      </q-btn>
+    </template>
+    <q-checkbox v-if="subjectKind === 'message'" v-model="following" dense class="q-mt-sm"
+      :disable="topicChangeLoading" :label="t('topic.assignmentAudit.changeFollowingSameTopic')" />
+    <q-banner v-if="topicChangeError" role="alert" rounded class="bg-solaire-red-light text-negative q-mt-sm">
+      {{ topicChangeError }}
+    </q-banner>
+  </TopicPickerDialog>
 
   <q-dialog v-model="auditOpen">
     <q-card class="topic-assignment-audit-card galaris-dialog-card">
@@ -96,79 +110,29 @@
               {{ t(topicId ? 'topic.assignmentAudit.manualHint' : 'topic.unassignedBadge') }}
             </q-banner>
           </q-card-section>
-
-          <template v-if="canReassignTopic">
-            <q-separator />
-            <q-card-section class="topic-reassignment">
-              <div class="text-subtitle2 q-mb-sm">
-                {{ t('topic.assignmentAudit.changeTopic') }}
-              </div>
-              <TopicSelect
-                :key="subjectId"
-                v-model="selectedTopicId"
-                allow-create
-                :label="t('topic.assignment')"
-                :clearable="false"
-                :disable="topicChangeLoading"
-              />
-              <q-banner
-                v-if="topicChangeError"
-                rounded
-                class="bg-solaire-red-light text-negative q-mt-sm"
-              >
-                <q-icon name="error_outline" class="q-mr-xs" />
-                {{ topicChangeError }}
-              </q-banner>
-              <div class="topic-reassignment-actions q-mt-md">
-                <q-btn
-                  outline
-                  no-caps
-                  color="primary"
-                  icon="edit"
-                  :label="t(subjectKind === 'message' ? 'topic.assignmentAudit.changeThisMessage' : 'topic.saveAssignment')"
-                  :disable="!canSubmitTopicChange"
-                  :loading="topicChangeLoading && topicChangeScope === 'message'"
-                  @click="changeTopic('message')"
-                />
-                <q-btn
-                  v-if="subjectKind === 'message'"
-                  unelevated
-                  no-caps
-                  color="primary"
-                  icon="playlist_add_check"
-                  :label="t('topic.assignmentAudit.changeFollowingSameTopic')"
-                  :disable="!canSubmitTopicChange"
-                  :loading="topicChangeLoading && topicChangeScope === 'following_same_topic'"
-                  @click="changeTopic('following_same_topic')"
-                />
-              </div>
-            </q-card-section>
-          </template>
-
-          <q-separator />
-
-          <q-card-actions align="right" class="galaris-dialog-actions">
-            <q-btn
-              v-if="canOpenTopic"
-              outline
-              no-caps
-              color="solaire-iris"
-              icon="folder_open"
-              :label="t('topic.assignmentAudit.openTopic')"
-              @click="openTopic"
-            />
-            <q-btn
-              v-if="audit.dream_receipt_id && canOpenDream"
-              unelevated
-              no-caps
-              color="primary"
-              icon="bedtime"
-              :label="t('topic.assignmentAudit.openDreamAction')"
-              @click="openDreamAction(audit.dream_receipt_id)"
-            />
-          </q-card-actions>
         </template>
       </div>
+      <template v-if="audit && (canOpenTopic || (audit.dream_receipt_id && canOpenDream))">
+        <q-separator />
+        <q-card-actions align="right" class="galaris-dialog-actions">
+          <q-btn
+            v-if="canOpenTopic"
+            no-caps
+            color="solaire-iris"
+            icon="folder_open"
+            :label="t('topic.assignmentAudit.openTopic')"
+            @click="openTopic"
+          />
+          <q-btn
+            v-if="audit.dream_receipt_id && canOpenDream"
+            no-caps
+            color="primary"
+            icon="bedtime"
+            :label="t('topic.assignmentAudit.openDreamAction')"
+            @click="openDreamAction(audit.dream_receipt_id)"
+          />
+        </q-card-actions>
+      </template>
     </q-card>
   </q-dialog>
 </template>
@@ -182,7 +146,7 @@ import { apiErrorDetail } from '@/core/api'
 import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
 import { topicService } from '../services/topicService'
-import TopicSelect from './TopicSelect.vue'
+import TopicPickerDialog from './TopicPickerDialog.vue'
 import type {
   TopicAssignmentAudit,
   TopicAssignmentChangeScope,
@@ -218,10 +182,10 @@ const auditOpen = ref(false)
 const auditLoading = ref(false)
 const auditError = ref('')
 const audit = ref<TopicAssignmentAudit | null>(null)
-const selectedTopicId = ref<string | null>(props.topicId)
+const picking = ref(false)
+const following = ref(false)
 const topicChangeLoading = ref(false)
 const topicChangeError = ref('')
-const topicChangeScope = ref<TopicAssignmentChangeScope | null>(null)
 const canOpenTopic = computed(() => (
   Boolean(props.topicId) && (privilegeStore.hasPrivilege(privileges.TOPIC_ACCESS)
   || privilegeStore.hasPrivilege(privileges.TOPIC_EDIT))
@@ -234,17 +198,24 @@ const canReassignTopic = computed(() => (
   && Boolean(props.reassignTopic)
   && privilegeStore.hasPrivilege(privileges.TOPIC_EDIT)
 ))
-const canSubmitTopicChange = computed(() => (
-  Boolean(selectedTopicId.value)
-  && selectedTopicId.value !== props.topicId
-  && !topicChangeLoading.value
-))
 const displayTitle = computed(() => props.topicId ? props.title?.trim() || t('topic.unnamedBadge') : t('topic.unassignedBadge'))
+const auditLabel = computed(() => t('topic.assignmentAudit.open', { title: displayTitle.value }))
+// Resource editors temporarily disable changes while their request is in flight.
+watch([canReassignTopic, topicChangeLoading], ([allowed, saving]) => {
+  if (!allowed && !saving) picking.value = false
+})
 let auditGeneration = 0
 let disposed = false
-watch(() => [props.topicId, props.subjectId, props.subjectKind], () => { auditGeneration++; auditOpen.value = false }, { flush: 'sync' })
+watch(() => [props.topicId, props.subjectId, props.subjectKind], () => { auditGeneration++; auditOpen.value = picking.value = false }, { flush: 'sync' })
 watch(auditOpen, open => { if (!open) auditGeneration++ }, { flush: 'sync' })
 onBeforeUnmount(() => { disposed = true; auditGeneration++ })
+
+function openBadge() {
+  if (!canReassignTopic.value) return openAssignmentAudit()
+  following.value = false
+  topicChangeError.value = ''
+  picking.value = true
+}
 
 async function openAssignmentAudit(): Promise<void> {
   if (!props.subjectKind || !props.subjectId) {
@@ -256,9 +227,6 @@ async function openAssignmentAudit(): Promise<void> {
   auditLoading.value = true
   auditError.value = ''
   audit.value = null
-  selectedTopicId.value = props.topicId
-  topicChangeError.value = ''
-  topicChangeScope.value = null
   if (!props.topicId) {
     audit.value = { topic_id: '', subject_id: props.subjectId, subject_kind: props.subjectKind,
       origin: 'manual', reason: null, action: null, confidence: null, human_confirmed: false,
@@ -280,39 +248,40 @@ async function openAssignmentAudit(): Promise<void> {
   }
 }
 
-async function changeTopic(scope: TopicAssignmentChangeScope): Promise<void> {
-  if (!selectedTopicId.value || !canSubmitTopicChange.value || !props.reassignTopic) return
+async function changeTopic(id: string | null): Promise<void> {
+  if (!id || !canReassignTopic.value || topicChangeLoading.value || !props.reassignTopic) return
+  const scope = following.value ? 'following_same_topic' : 'message'
   const subjectId = props.subjectId, subjectKind = props.subjectKind
   topicChangeLoading.value = true
-  topicChangeScope.value = scope
   topicChangeError.value = ''
   try {
-    const updated = await props.reassignTopic(selectedTopicId.value, scope)
+    const updated = await props.reassignTopic(id, scope)
     if (disposed || subjectId !== props.subjectId || subjectKind !== props.subjectKind) return
-    auditOpen.value = false
+    picking.value = false
     $q.notify({
       type: 'positive',
       message: subjectKind === 'message' ? t('topic.assignmentAudit.changeSuccess', { count: updated }) : t('topic.assignmentUpdated'),
     })
   } catch (error) {
     if (!disposed && subjectId === props.subjectId && subjectKind === props.subjectKind) {
-      topicChangeError.value = apiErrorDetail(error)
-        ?? t('topic.assignmentAudit.changeError')
+      const message = apiErrorDetail(error)
+        ?? t(subjectKind === 'message' ? 'topic.assignmentAudit.changeError' : 'topic.assignmentUpdateError')
+      if (picking.value) topicChangeError.value = message
+      else $q.notify({ type: 'negative', message })
     }
   } finally {
     topicChangeLoading.value = false
-    topicChangeScope.value = null
   }
 }
 
 function openTopic(): void {
   if (!canOpenTopic.value || !props.topicId) return
-  auditOpen.value = false
+  picking.value = auditOpen.value = false
   void router.push(`/topic/${encodeURIComponent(props.topicId)}`)
 }
 
 function openDreamAction(receiptId: string): void {
-  auditOpen.value = false
+  picking.value = auditOpen.value = false
   void router.push({ path: '/dream', query: { receipt_id: receiptId } })
 }
 
@@ -329,7 +298,7 @@ function formatDate(value: string): string {
     timeStyle: 'medium',
   }).format(new Date(value))
 }
-defineExpose({ open: openAssignmentAudit })
+defineExpose({ open: openBadge })
 </script>
 
 <style scoped>
@@ -371,24 +340,6 @@ defineExpose({ open: openAssignmentAudit })
   font-size: 12px;
   font-weight: 400;
   line-height: 1;
-}
-
-.topic-reassignment-actions {
-  display: flex;
-  align-items: stretch;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.topic-reassignment-actions :deep(.q-btn) {
-  min-height: 38px;
-}
-
-@media (max-width: 599px) {
-  .topic-reassignment-actions :deep(.q-btn) {
-    width: 100%;
-  }
 }
 
 .topic-badge-title {

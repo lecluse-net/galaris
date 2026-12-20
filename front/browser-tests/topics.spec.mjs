@@ -6,6 +6,7 @@ for (const form of ['preferences', 'composer', 'assignment']) {
   test(`the ${form} form uses the created topic in its submitted value`, async ({ page }) => {
     await jsonRoute(page, '**/api/topics/keywords', [])
     await page.route('**/api/topics', route => route.fulfill({ status: 201, json: { id: 'created', title: 'Created subject' } }))
+    await jsonRoute(page, '**/api/topics/refs?*', [{ id: 'created', title: 'Created subject' }])
     await jsonRoute(page, '**/api/chat/emojis/frequent', { items: [] })
     const components = {
       preferences: ['app/chat/components/RoomPreferencesDialog.vue', { modelValue: true, canEditTopic: true,
@@ -16,6 +17,7 @@ for (const form of ['preferences', 'composer', 'assignment']) {
     const [component, props] = components[form]
     await mount(page, component, { privileges: ['TOPIC_EDIT', 'AGENT_MANAGE_ALL'], props })
     if (form === 'composer') await page.locator('textarea').fill('@topic Message draft')
+    await page.getByRole('button', { name: 'No topic', exact: true }).click()
     await page.getByRole('button', { name: 'Create a thematic dossier', exact: true }).click()
     const dialog = page.getByRole('dialog').last()
     await dialog.getByRole('textbox', { name: 'Dossier', exact: true }).fill('Created subject')
@@ -25,8 +27,10 @@ for (const form of ['preferences', 'composer', 'assignment']) {
         .toEqual(['created'])
       await expect(page.locator('textarea')).toHaveValue('@topic Message draft')
     } else {
-      await expect(page.getByText('Created subject', { exact: true })).toBeVisible()
-      await page.getByRole('button', { name: form === 'assignment' ? 'Save dossier' : 'Save', exact: true }).click()
+      if (form === 'preferences') {
+        await expect(page.getByText('Created subject', { exact: true })).toBeVisible()
+        await page.getByRole('button', { name: 'Save', exact: true }).click()
+      }
       await expect.poll(() => page.evaluate(() => window.testApp.events.find(event => event.name === 'save')?.args))
         .toEqual(form === 'assignment' ? ['created'] : ['Conversation', true, 'created'])
     }

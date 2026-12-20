@@ -12,13 +12,9 @@
           :label="t('chat.roomPreferences.name')"
         />
         <div v-if="modelValue && canEditTopic">
-          <TopicSelect
-            :key="room?.id"
-            v-model="topicId"
-            allow-create
-            :disable="saving || archiving"
-            outlined
-            :label="t('chat.roomPreferences.topic')"
+          <TopicAssignmentEditor :key="room?.id"
+            :topic-id="topicId" editable :saving="saving || archiving"
+            :label="t('chat.roomPreferences.topic')" @save="topicId = $event"
           />
           <div class="text-caption text-grey-7 q-mt-xs">
             {{ t('chat.roomPreferences.topicHint') }}
@@ -63,7 +59,7 @@
 import { DialogHeader } from '@/core/util'
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { TopicSelect } from '@/app/topic'
+import { TopicAssignmentEditor } from '@/app/topic'
 import type { MessengerRoom } from '../types'
 
 const { modelValue, room, saving = false, archiving = false, canEditTopic = false } = defineProps<{

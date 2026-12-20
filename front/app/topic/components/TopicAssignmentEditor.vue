@@ -1,83 +1,52 @@
 <template>
-  <div class="topic-assignment-editor">
-    <TopicSelect
-      v-model="draftTopicId"
-      allow-create
-      dense
-      outlined
-      hide-bottom-space
-      :label="t('topic.assignment')"
-      :disable="!editable || saving"
-      class="topic-assignment-select"
-    />
-    <q-btn
-      v-if="editable"
-      class="topic-assignment-save"
-      no-caps
-      color="solaire-iris"
-      icon="save"
-      :label="t('topic.saveAssignment')"
-      :loading="saving"
-      :disable="saving || !dirty"
-      @click="emit('save', draftTopicId)"
-    />
+  <div class="topic-assignment-editor row items-center">
+    <span v-if="label" class="text-caption q-mr-sm">{{ label }}</span>
+    <TopicBadge :topic-id="topicId" :title="topicTitle(topicId)" :disabled="!editable || saving"
+      :trigger-label="topicTitle(topicId) || t(topicId ? 'topic.unnamedBadge' : 'topic.unassignedBadge')"
+      :activate="openPicker" />
+    <TopicPickerDialog v-if="editable" v-model="picking" :topic-id="topicId" :busy="saving"
+      :label="label" :allow-create="allowCreate" @select="save" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import TopicSelect from './TopicSelect.vue'
+import { useTopicRefs } from '../composables/useTopicRefs'
+import TopicBadge from './TopicBadge.vue'
+import TopicPickerDialog from './TopicPickerDialog.vue'
 
 const props = withDefaults(defineProps<{
+  allowCreate?: boolean
   topicId: string | null
+  label?: string
   editable?: boolean
   saving?: boolean
-}>(), {
-  editable: false,
-  saving: false,
-})
-
-const emit = defineEmits<{
-  save: [topicId: string | null]
-}>()
-
+}>(), { allowCreate: true })
+const emit = defineEmits<{ save: [topicId: string | null] }>()
 const { t } = useI18n()
-const draftTopicId = ref<string | null>(props.topicId)
-const dirty = computed(() => draftTopicId.value !== props.topicId)
+const { resolveTopicRefs, topicTitle } = useTopicRefs()
+const picking = ref(false)
+watch(() => props.topicId, id => {
+  picking.value = false
+  void resolveTopicRefs([id])
+}, { immediate: true })
+watch(() => props.editable, () => { picking.value = false })
 
-watch(() => props.topicId, value => {
-  draftTopicId.value = value
-})
+function openPicker() {
+  if (props.editable && !props.saving) picking.value = true
+}
+
+function save(id: string | null) {
+  if (!props.editable || props.saving) return
+  picking.value = false
+  emit('save', id)
+}
 </script>
 
 <style scoped>
 .topic-assignment-editor {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
   min-width: 0;
   padding: 6px 16px;
-}
-
-.topic-assignment-select {
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-.topic-assignment-save {
-  flex: 0 0 auto;
-  min-height: 40px;
-}
-
-@media (max-width: 1023px) {
-  .topic-assignment-editor {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .topic-assignment-select {
-    flex-basis: auto;
-  }
 }
 </style>

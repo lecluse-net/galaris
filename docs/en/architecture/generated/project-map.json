@@ -22244,6 +22244,7 @@
           "front/app/chat/components/Composer.vue",
           "front/app/chat/components/EmbeddedConversationPanel.vue",
           "front/app/chat/components/MessageResourcePreviews.vue",
+          "front/app/chat/components/MessageTimeline.vue",
           "front/app/chat/navigation.ts",
           "front/app/chat/pages/index.vue",
           "front/app/chat/stores/chat.ts"

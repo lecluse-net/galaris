@@ -31,12 +31,9 @@
         />
 
         <div v-if="modelValue && canEditTopic">
-          <TopicSelect
-            v-model="topicId"
-            allow-create
-            :disable="saving"
-            outlined
-            :label="t('chat.roomPreferences.topic')"
+          <TopicAssignmentEditor
+            :topic-id="topicId" editable :saving="saving"
+            :label="t('chat.roomPreferences.topic')" @save="topicId = $event"
           />
           <div class="text-caption text-grey-7 q-mt-xs">
             {{ t('chat.roomPreferences.topicHint') }}
@@ -84,7 +81,7 @@
 import { DialogHeader } from '@/core/util'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { TopicSelect } from '@/app/topic'
+import { TopicAssignmentEditor } from '@/app/topic'
 import type { MessengerAgent } from '../types'
 import { AgentSelect } from '@/app/agent'
 import InternalAgentAvatar from './InternalAgentAvatar.vue'

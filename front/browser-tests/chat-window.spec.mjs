@@ -6,15 +6,36 @@ const message = index => ({ id: `message-${index}`, external_id: `message-${inde
   created_at: '2026-10-01T12:00:00Z' })
 const messages = count => Array.from({ length: count }, (_, index) => message(index))
 
-async function timeline(page, items) {
+async function timeline(page, items, privileges = []) {
   await jsonRoute(page, '**/api/chat/rooms/*/speech/status*', { available_agent_ids: [] })
   await mount(page, 'app/chat/components/MessageTimeline.vue', {
+    privileges,
     containerStyle: { height: '480px', overflow: 'auto' },
     props: { roomId: 'window-room', messages: items, activity: [], liveRound: null,
       agentId: 7, agentName: 'Agent', showAgentAvatars: false },
   })
   return page.locator('.q-page-container')
 }
+
+test('message topic changes only include subsequent messages when selected', async ({ page }) => {
+  const changes = []
+  await jsonRoute(page, '**/api/topics?*', { items: [{ id: 'release', title: 'Release notes' }], total: 1 })
+  await page.route('**/api/chat/rooms/window-room/messages/message-1/topic', route => {
+    changes.push(route.request().postDataJSON())
+    return route.fulfill({ json: { updated_messages: 1 } })
+  })
+  await timeline(page, [{ ...message(1), topic_id: null }], ['TOPIC_EDIT'])
+  for (const scope of ['following_same_topic', 'message']) {
+    await page.getByRole('button', { name: 'No topic', exact: true }).click()
+    const picker = page.getByRole('dialog', { name: 'Change thematic dossier' })
+    if (scope === 'following_same_topic') await picker.getByRole('checkbox').click()
+    await picker.getByRole('combobox').click()
+    await page.getByRole('option', { name: 'Release notes' }).click()
+    await expect(picker).toHaveCount(0)
+    expect(changes.at(-1)).toEqual({ topic_id: 'release', scope })
+  }
+  expect(changes).toHaveLength(2)
+})
 
 async function scrollTo(page, position) {
   await page.locator('.q-page-container').evaluate((element, position) => {

@@ -112,7 +112,7 @@
 
       <TopicAssignmentEditor
         :key="roundId ?? message.id"
-        :topic-id="round?.topic_id || message.topic_id"
+        :topic-id="round ? round.topic_id : message.topic_id"
         :editable="canEdit && Boolean(roundId)"
         :saving="topicSaving"
         @save="saveTopic"

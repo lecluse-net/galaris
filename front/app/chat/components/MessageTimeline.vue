@@ -67,13 +67,12 @@
             </template>
           </button>
           <TopicBadge
-            v-if="entry.message?.topic_id"
-            :hide-trigger="$q.screen.lt.md"
+            v-if="entry.message && (entry.message.topic_id || canAssignMessageTopic)"
             :topic-id="entry.message.topic_id"
             :title="topicTitle(entry.message.topic_id)"
             subject-kind="message"
             :subject-id="entry.message.id"
-            :allow-topic-change="viewerAgentId === null"
+            :allow-topic-change="canAssignMessageTopic"
             :reassign-topic="(topicId, scope) => reassignMessageTopic(entry.message!, topicId, scope)"
           />
           <TopicBadge
@@ -370,6 +369,7 @@ import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { apiErrorDetail } from '@/core/api'
 import { browserResourceKind, FullscreenPreview, isolatedBrowserResourceUrl, TextResourcePreview, shouldOpenInline, model3dFormat, Model3dThumbnail, Model3dViewer, queuePreview, type Model3dSource } from '@/core/util'
+import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { TopicBadge, useTopicRefs, type TopicAssignmentChangeScope } from '@/app/topic'
 import SafeMessageContent from './SafeMessageContent.vue'
 import McpResultCard from './McpResultCard.vue'
@@ -435,6 +435,8 @@ async function renameFile(file: MessengerFile, name: string): Promise<void> {
   if (previewFile.value?.id === file.id) previewFile.value = { ...file, name }
 }
 useMessagePreviewFreshness()
+const topicAccess = usePrivilegeStore()
+const canAssignMessageTopic = computed(() => props.viewerAgentId === null && topicAccess.hasPrivilege(privileges.TOPIC_EDIT))
 const { resolveTopicRefs, topicTitle } = useTopicRefs()
 const timelineElement = useTemplateRef<HTMLElement>('timelineElement')
 const timelineWindow = useTemplateRef<{ goTo(key: string): Promise<boolean> }>('timelineWindow')

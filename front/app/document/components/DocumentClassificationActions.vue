@@ -11,7 +11,10 @@
           <q-banner role="note">{{ help }}</q-banner>
           <div>{{ names }}</div>
           <q-input v-if="operation === 'rename-keyword'" v-model="name" outlined autofocus :label="t('documents.library.name')" maxlength="100" :disable="saving" />
-          <TopicSelect v-if="operation === 'merge-topics' || operation === 'move' && mode === 'topics'" v-model="target" outlined :clearable="operation === 'move'" :disable="saving" :label="t('documents.classification.destination')" :hint="operation === 'move' && target === null ? t('documents.library.withoutTopic') : undefined" />
+          <TopicAssignmentEditor v-if="operation === 'move' && mode === 'topics'" editable :allow-create="false"
+            :topic-id="target" :saving="saving" :label="t('documents.classification.destination')" @save="target = $event" />
+          <TopicSelect v-if="operation === 'merge-topics'" v-model="target" outlined :clearable="false"
+            :disable="saving" :label="t('documents.classification.destination')" />
           <q-select v-if="operation === 'merge-keywords'" v-model="name" outlined :options="mergeKeywordOptions" :label="t('documents.classification.destination')" :disable="saving" />
           <AgentTeamSelect v-if="operation === 'move' && mode === 'agents'" v-model="agentTarget" outlined
             :options="agentOptions" :display-value="agentOptions.find(option => option.value === agentTarget)?.label"
@@ -36,7 +39,7 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { DialogHeader, type ContextAction } from '@/core/util'
 import { AgentTeamSelect } from '@/app/agent'
-import { TopicFormDialog, TopicSelect, topicService, type Topic } from '@/app/topic'
+import { TopicAssignmentEditor, TopicFormDialog, TopicSelect, topicService, type Topic } from '@/app/topic'
 import { documentService } from '../services/documentService'
 import type { DocumentLibraryEntry, DocumentTopicBranch, DocumentLibraryFilters } from '../types'
 import type { DocumentClassificationNode, DocumentClassificationContext } from '../classificationTypes'

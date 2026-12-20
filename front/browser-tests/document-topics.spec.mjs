@@ -16,6 +16,7 @@ async function fixture(page) {
   values[1].item.owner_agent_id = 8
   values[3].item.owner_agent_id = null; values[3].item.owner_user_id = 1
   await jsonRoute(page, '**/api/topics/keywords', [])
+  await page.route('**/api/topics/refs?*', route => route.fulfill({ json: topicDefinitions }))
   await page.route('**/api/topics?*', route => route.fulfill({ json: { items: topicDefinitions, total: topicDefinitions.length } }))
   for (const id of ['alpha', 'beta']) await page.route(`**/api/topics/${id}`, route => {
     const topic = topicDefinitions.find(topic => topic.id === id)
@@ -300,7 +301,8 @@ for (const mode of ['topics', 'agents']) test(`${mode} context menus move the se
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText(mode === 'topics' ? 'Synthetic Alpha' : 'Synthetic owner Alpha', { exact: true })).toBeVisible()
   expect(data.writes).toHaveLength(0); expect(data.ownerWrites).toHaveLength(0)
-  await dialog.getByRole('combobox', { name: 'Destination', exact: true }).click()
+  if (mode === 'topics') await dialog.getByRole('button', { name: 'Synthetic Alpha', exact: true }).click()
+  await dialog.last().getByRole('combobox', { name: 'Destination', exact: true }).click()
   await page.getByRole('option', { name: mode === 'topics' ? 'Synthetic Beta' : 'Synthetic owner Beta', exact: true }).click()
   await dialog.getByRole('combobox', { name: 'Keywords', exact: true }).click()
   await page.getByRole('option', { name: 'Without a tag', exact: true }).click()

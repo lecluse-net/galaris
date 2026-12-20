@@ -37,13 +37,12 @@ test('Document and Dataset topic badges persist manual assignments through the r
     await errors.settle()
     await page.goto(kind === 'document' ? `/documents?document_id=${resource.id}` : `/dataset/${resource.id}`)
     await page.getByRole('button', { name: new RegExp(topics[0].title) }).click()
-    const audit = page.getByRole('dialog').last()
-    await audit.getByRole('combobox').click()
-    await page.getByRole('option', { name: topics[1].title, exact: true }).click()
+    const picker = page.getByRole('dialog').last()
+    await picker.getByRole('combobox').click()
     // Text and Data use the common Document editor; the dataset API above
     // remains a compatibility entry point for the initial assignment.
     const saved = page.waitForResponse(response => response.url().endsWith(`/topics/resources/document/${resource.id}`) && response.request().method() === 'PUT')
-    await audit.getByRole('button', { name: /^(Enregistrer le sujet|Save dossier)$/, exact: true }).click()
+    await page.getByRole('option', { name: topics[1].title, exact: true }).click()
     expect((await saved).ok()).toBeTruthy()
     await expect(page.getByRole('button', { name: new RegExp(topics[1].title) })).toBeVisible()
     const read = await checked(await request.get(kind === 'document' ? `/api/documents/${resource.id}` : `/api/datasets/${resource.id}`, { headers }))
