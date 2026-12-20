@@ -58,27 +58,23 @@ pub(super) async fn request(
         });
     };
     let changed = sqlx::query(
-        "UPDATE public.conversation_rounds
-         SET status='CANCELLED',encrypted_checkpoint=NULL,lease_token=NULL,
-             lease_owner=NULL,lease_expires_at=NULL
-         WHERE id=$1 AND voice_session_id=$2",
-    )
-    .bind(turn)
-    .bind(session.id)
-    .execute(&mut *db)
-    .await?;
-    if changed.rows_affected() == 0 {
-        return Ok(Request::Absent);
-    }
-    sqlx::query(
-        "INSERT INTO public.voice_turn_deletions(id,session_id,agent_id,status,requested_at)
-         VALUES($1,$2,$3,'PENDING',statement_timestamp())",
+        "WITH cancelled AS (
+           UPDATE public.conversation_rounds
+           SET status='CANCELLED',encrypted_checkpoint=NULL,lease_token=NULL,
+               lease_owner=NULL,lease_expires_at=NULL
+           WHERE id=$1 AND voice_session_id=$2 RETURNING id,voice_session_id
+         )
+         INSERT INTO public.voice_turn_deletions(id,session_id,agent_id,status,requested_at)
+         SELECT id,voice_session_id,$3,'PENDING',statement_timestamp() FROM cancelled",
     )
     .bind(turn)
     .bind(session.id)
     .bind(session.agent_id)
     .execute(&mut *db)
     .await?;
+    if changed.rows_affected() == 0 {
+        return Ok(Request::Absent);
+    }
     revoke_contexts_in(
         db,
         session.agent_id,

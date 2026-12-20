@@ -155,6 +155,7 @@ pub(crate) async fn revoke_stale_remembered(
         .execute(&mut **db)
         .await
         .map_err(storage)?;
+        super::notifications::changed(db).await.map_err(storage)?;
         return Ok(Some(HumanDecision::Approved));
     }
     Ok(Some(HumanDecision::Denied))

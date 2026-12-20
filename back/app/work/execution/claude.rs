@@ -3,14 +3,14 @@ use std::time::Duration;
 use chrono::Utc;
 use futures_util::{FutureExt, StreamExt};
 use sqlx::PgPool;
-use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::app::{
     harness::claude_execution::{ClaudeClaim, ClaudeExecution},
-    harness::contracts::{AIResult, AgentEvent, AgentStream, InferenceError, InferenceRequest},
-    llm::store::{Claim, ExecutionControl, InferenceStore},
+    harness::contracts::{AIResult, AgentEvent, AgentStream, InferenceError, InferenceOrigin, InferenceRequest},
+    llm::store::{Changes, Claim, ExecutionControl, InferenceStore},
+    work::Control,
 };
 
 use super::{
@@ -141,12 +141,14 @@ pub(super) fn observe(
 ) -> AgentStream {
     Box::pin(async_stream::stream! {
         let _cancel_on_drop = cancellation.clone().drop_guard();
-        let mut clock = tokio::time::interval(Duration::from_secs(1));
-        clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut changes = Changes::new(claim.lease.inference_id);
+        let mut control = match request.origin {
+            InferenceOrigin::Work { work_id, .. } => Some(Control::subscribe(&pool, work_id)),
+            _ => None,
+        };
         // Authorize before polling the SDK for the first time. Later probes
         // may wait for a Work row held by a tool callback inside events.next().
         // Keep polling both futures until that callback can commit its receipt.
-        clock.tick().await;
         let mut control_error = if cancellation.is_cancelled() {
             None
         } else {
@@ -157,7 +159,15 @@ pub(super) fn observe(
         }
         let monitor = async {
             loop {
-                clock.tick().await;
+                tokio::select! {
+                    _ = changes.changed() => {}
+                    _ = async {
+                        match &mut control {
+                            Some(control) => control.wait().await,
+                            None => tokio::time::sleep(Duration::from_secs(1)).await,
+                        }
+                    } => {}
+                }
                 if let Err(error) = heartbeat(&pool, &store, &claim, &request).await {
                     break error;
                 }

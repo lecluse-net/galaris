@@ -354,5 +354,6 @@ async fn publish_projection(
     if written.rows_affected() != 1 {
         return Err(PlanPublishError::Forbidden);
     }
+    crate::app::work::control::publish(tx, stage.publication.work_id).await?;
     Ok(())
 }

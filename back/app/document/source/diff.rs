@@ -19,40 +19,17 @@ pub(in crate::app::document) fn routes() -> Router<AppState> {
     )
 }
 
-#[derive(sqlx::FromRow)]
-struct Current {
-    revision: i32,
-    content_hash: String,
-    media_type: String,
-    content_type: String,
-    content: Option<String>,
-    file_id: Option<Uuid>,
-    provider_code: String,
-    resource_id: String,
-}
-
 async fn compare(
     State(state): State<AppState>, actor: Actor, headers: HeaderMap,
     Path((id, revision)): Path<(Uuid,i32)>,
 ) -> Result<Response, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx).await?;
-    let (global, admin) = scope(&mut tx, &actor, None, true).await?;
-    let previous: RevisionSnapshot = sqlx::query_as(concat!(
-        include_str!("../access.sql"), include_str!("../history-detail.sql")
-    ))
-    .bind(id).bind(actor.user.id).bind(None::<i32>).bind(admin).bind(global)
-    .bind(true).bind(revision).fetch_optional(&mut *tx).await?
-    .filter(|row: &RevisionSnapshot| row.allowed).ok_or_else(denied)?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    let (previous, current) = History::open(&mut tx, &actor, &headers).await?
+        .revision(id, revision, true).await?;
+    let current = current.ok_or_else(ApiError::internal)?;
     let metadata = previous.metadata.ok_or_else(|| {
         ApiError::new(StatusCode::NOT_FOUND, "Document content revision not found.")
     })?;
-    let current: Current = sqlx::query_as(
-        "SELECT revision,content_hash,media_type,content_type,content,file_id,provider_code,resource_id
-         FROM public.documents WHERE id=$1"
-    ).bind(id).fetch_one(&mut *tx).await?;
     let changed = metadata["content_hash"] != current.content_hash;
     let current_revision = current.revision;
     if previous.content_type.as_deref() == Some("binary") || current.content_type == "binary" {

@@ -11,22 +11,31 @@ pub(super) async fn record(
     file_keys: Option<Vec<Uuid>>,
 ) -> Result<Option<access_events::Capture>> {
     let versioned = !matches!(action, "comment" | "time" | "work");
-    if versioned && action != "create" {
-        sqlx::query("UPDATE project_tasks SET lock_version=lock_version+1,updated_at=clock_timestamp(),updated_by=$2 WHERE id=$1")
-        .bind(id).bind(a.user).execute(&mut *db).await?;
-    }
-    // Explicit projection keeps descriptions and indirect references out of
-    // history even if more editorial fields are introduced later.
-    let readers = sqlx::query_scalar("INSERT INTO project_task_events(id,task_id,version,snapshot,event_type,actor_user_id,actor_agent_id,cause_event_id,changes)
-        SELECT $1,t.id,CASE WHEN $3 THEN lock_version END,
-          CASE WHEN $3 THEN jsonb_build_object('title',title,'priority',priority,'status',s.code,'progress',progress,
-            'tracker_id',tracker_id,'category_id',category_id,'owner_user_id',owner_user_id,'owner_agent_id',owner_agent_id,
-            'start_date',start_date,'due_date',due_date,'archived_at',t.archived_at,'completed_at',completed_at,'closed_at',closed_at) END,
-          $4,$5,$6,$7,$8
-        FROM project_tasks t JOIN project_task_status s ON s.id=t.status_id WHERE t.id=$2
-        RETURNING CASE WHEN $9::uuid[] IS NOT NULL THEN project_file_readers(NULL,task_id,$9) END")
-    .bind(event).bind(id).bind(versioned).bind(action).bind(a.user).bind(a.agent).bind(cause).bind(changes)
-    .bind(file_keys).fetch_one(db).await?;
+    // Only the returned version changes in this statement. The explicit
+    // snapshot excludes descriptions, private shares and indirect references.
+    let readers = sqlx::query_scalar(concat!(
+        "WITH bumped AS (
+            UPDATE project_tasks SET lock_version=lock_version+1,updated_at=clock_timestamp(),updated_by=$5
+            WHERE id=$2 AND $3 AND $4::text<>'create' RETURNING lock_version
+         )
+         INSERT INTO project_task_events(id,task_id,version,snapshot,event_type,
+                                         actor_user_id,actor_agent_id,cause_event_id,changes)
+         SELECT $1,t.id,CASE WHEN $3 THEN coalesce((SELECT lock_version FROM bumped),t.lock_version) END,
+                CASE WHEN $3 THEN ", include_str!("task_snapshot.sql"), " END,$4,$5,$6,$7,$8
+         FROM project_tasks t JOIN project_task_status s ON s.id=t.status_id WHERE t.id=$2
+         RETURNING CASE WHEN $9::uuid[] IS NOT NULL THEN project_file_readers(NULL,task_id,$9) END",
+    ))
+    .bind(event)
+    .bind(id)
+    .bind(versioned)
+    .bind(action)
+    .bind(a.user)
+    .bind(a.agent)
+    .bind(cause)
+    .bind(changes)
+    .bind(file_keys)
+    .fetch_one(db)
+    .await?;
     Ok(readers)
 }
 
@@ -65,13 +74,28 @@ pub(super) async fn rollup(
        ) SELECT id FROM path GROUP BY id ORDER BY max(depth),id"
     ).bind(parents).fetch_all(&mut *db).await?;
     for id in path {
-        if let Some((status_changed, before, after)) = sqlx::query_as(include_str!("rollup.sql"))
-            .bind(id)
-            .fetch_optional(&mut *db)
-            .await?
+        let event = Uuid::new_v4();
+        // Keep the child-before-parent order. A changed ancestor gets one
+        // physical update and exactly one event with the resulting version.
+        if let Some((status_changed, before, after)) = sqlx::query_as(concat!(
+            "WITH changed AS (", include_str!("rollup.sql"), ",", include_str!("task_snapshot.sql"), " AS snapshot),
+             logged AS (
+                INSERT INTO project_task_events(id,task_id,version,snapshot,event_type,
+                                                actor_user_id,actor_agent_id,cause_event_id)
+                SELECT $3,id,lock_version,snapshot,'rollup',$2,$4,$5 FROM changed
+                RETURNING task_id
+             )
+             SELECT t.status_changed,t.previous_progress,t.progress
+             FROM changed t JOIN logged e ON e.task_id=t.id",
+        ))
+        .bind(id)
+        .bind(a.user)
+        .bind(event)
+        .bind(a.agent)
+        .bind(cause)
+        .fetch_optional(&mut *db)
+        .await?
         {
-            let event = Uuid::new_v4();
-            record(db, a, id, event, "rollup", Some(cause), json!({}), None).await?;
             progress_events(batch, event, status_changed, before, after);
         }
     }

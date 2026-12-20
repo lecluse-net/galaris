@@ -15,6 +15,9 @@ WITH active AS (
     WHERE NOT EXISTS (SELECT FROM active)
     RETURNING id,agent_id,root_uri,status,scanned,directories,max_entries,max_depth,
               attempts,error_type,started_at,updated_at,next_attempt_at
+), queued AS MATERIALIZED (
+    -- A replay returns the active row without waking the scheduler.
+    SELECT to_jsonb(created) AS run, pg_catalog.pg_notify($7,$8) FROM created
 )
 SELECT to_jsonb(active) FROM active
-UNION ALL SELECT to_jsonb(created) FROM created
+UNION ALL SELECT run FROM queued

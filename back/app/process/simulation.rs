@@ -1,8 +1,10 @@
 //! Replay an editor draft and its saved revision using only the supplied
 //! activity answers. The comparison never creates a Process run or a Work.
-use super::{bpmn_linear_compiler::validation, definition_write, lab_simulation, sharing_router};
+use super::{
+    bpmn_linear_compiler::validation, definition_store::Current, definition_write,
+    lab_simulation, run_access::Grants,
+};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -49,39 +51,35 @@ async fn compare(
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
+    let mut tx = state
+        .pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await?;
+    let scope = Grants::require(&mut tx, &actor, &headers, EDIT).await?.management();
     let Json(mut body) = body.map_err(|_| invalid())?;
     profile::request(&body).ok_or_else(invalid)?;
     let code = body["definition"]["code"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    let mut tx = state
-        .pool
-        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .await?;
     let saved = if code.is_empty() {
         None
     } else {
-        let record = sharing_router::scoped_definition(&mut tx, &code, &actor, EDIT).await?;
-        let (revision,archived,previous,sources):(i32,bool,String,Option<Value>)=sqlx::query_as(
-            "SELECT d.revision,d.archived,d.bpmn_xml,r.bpmn_sources FROM public.process_definitions d
-             LEFT JOIN public.process_definition_revisions r ON r.process_id=d.id AND r.revision=d.revision WHERE d.id=$1")
-             .bind(record.id).fetch_one(&mut *tx).await?;
-        if body["definition"]["revision"] != revision {
+        let current = Current::read(&mut tx, &code, &actor, scope, true).await?;
+        if body["definition"]["revision"] != current.revision {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "Process revision changed; reload before simulating",
             ));
         }
-        if archived {
+        if current.archived {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "This process is archived",
             ));
         }
-        definition_write::inherit_sources(&mut body, sources.as_ref())?;
-        let mut model = tokio::task::spawn_blocking(move || validation::simulation(&previous))
+        definition_write::inherit_sources(&mut body, current.sources.as_ref())?;
+        let mut model = tokio::task::spawn_blocking(move || validation::simulation(&current.bpmn_xml))
             .await
             .map_err(|_| ApiError::internal())?
             .ok_or_else(invalid)?;

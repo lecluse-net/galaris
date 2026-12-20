@@ -181,7 +181,8 @@ pub(super) async fn request(
     let patch = json!({"call_recovery":control,"native_recovery_call":generation});
     sqlx::query("UPDATE public.work_attempts
                  SET data=coalesce(nullif(data,'null'::jsonb),'{}'::jsonb)||$2::jsonb WHERE id=$1")
-        .bind(active.attempt).bind(patch).execute(db).await?;
+        .bind(active.attempt).bind(patch).execute(&mut *db).await?;
+    super::control::wake_owner(db, work).await?;
     Ok(control)
 }
 

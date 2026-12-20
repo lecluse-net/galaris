@@ -70,8 +70,8 @@ async fn reorder(
     authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
     let Json(request) = body.map_err(|_| invalid_placement(&headers))?;
     request.validate(&headers)?;
-    let mut tx = tree_write(&state, &actor, &headers).await?;
-    reorder_in(&mut tx, &actor, &headers, request).await?;
+    let (mut tx, global) = tree_write(&state, &actor, &headers).await?;
+    reorder_in(&mut tx, &actor, global, &headers, request).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -79,6 +79,7 @@ async fn reorder(
 async fn reorder_in(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
+    global: bool,
     headers: &HeaderMap,
     request: Move,
 ) -> Result<(), ApiError> {
@@ -86,23 +87,14 @@ async fn reorder_in(
     let id = request.node.id;
     let selection = [id];
     let requested = request.documents_to_read();
-    let global = !requested.is_empty()
-        && authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
     let db = &mut **tx;
     let old_folder = if request.node.kind == Kind::Tag {
-        let old = require_folder(db, user, id, headers).await?;
-        let mut cursor = request.parent_id;
-        let mut seen = HashSet::from([id]);
-        while let Some(parent) = cursor {
-            if !seen.insert(parent) {
-                return Err(invalid_placement(headers));
-            }
-            cursor = require_folder(db, user, parent, headers).await?.parent_id;
-        }
+        let old = folder_parent(db, user, id, headers).await?;
+        folders::validate_parent(db, user, Some(id), request.parent_id, headers).await?;
         Some(old)
     } else {
         if let Some(parent) = request.parent_id {
-            require_folder(db, user, parent, headers).await?;
+            folder_parent(db, user, parent, headers).await?;
         }
         None
     };
@@ -153,19 +145,17 @@ async fn reorder_in(
         ));
     }
 
-    let folder_changed = old_folder
-        .as_ref()
-        .is_some_and(|old| old.parent_id != request.parent_id);
+    let folder_changed = old_folder.is_some_and(|old| old != request.parent_id);
     let moving_document = old_folder.is_none() && !request.list_only;
     let previous = if folder_changed || moving_document {
         Some(PlacementSnapshot::load(db, user).await?)
     } else {
         None
     };
-    let (mut changed_tags, mut changed_documents) = if moving_document {
+    let (mut changed_tags, mut changed_documents, _) = if moving_document {
         detach_documents(db, user, &selection, matches!(branch, Some(Branch::List))).await?
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), false)
     };
     let had_folder = !changed_tags.is_empty();
     if folder_changed {
@@ -173,7 +163,7 @@ async fn reorder_in(
             "UPDATE public.document_tags SET parent_id=$2,updated_at=now(),updated_by=$3 WHERE id=$1",
         )
         .bind(id).bind(request.parent_id).bind(user).execute(&mut *db).await?;
-        changed_tags.extend(old_folder.and_then(|folder| folder.parent_id));
+        changed_tags.extend(old_folder.flatten());
     }
     if !request.list_only {
         changed_tags.extend(request.parent_id);

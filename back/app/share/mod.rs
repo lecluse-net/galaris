@@ -6,7 +6,7 @@ mod policy;
 
 pub(crate) use policy::{
     Collaborator, Grant, Kind, Level, Policy, Principal, SingleGrantUpdate, State, Update,
-    UpdateError,
+    UpdateError, transfer_grants,
 };
 
 pub(crate) const MODULE: Module = Module {

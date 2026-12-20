@@ -23,29 +23,14 @@ impl Origin {
         if !allowed.is_empty() && !allowed.iter().any(|s| s.eq_ignore_ascii_case("INBOX")) {
             return Err(DENY);
         }
-        let permission = Read::Get.admit(tx, agent).await?;
-        if permission
-            .select(&json!({"service_code":account.code,"account_email":account.email}))?
-            .id
-            != account.id
-        {
-            return Err(DENY);
-        }
         let request = imap::search::Body::new(
             json!({"message_ref":filters["message_ref"],"body_limit":50000}),
             protocol,
             format!("{}://account/{}/", account.code, account.id),
         )
         .map_err(|_| DENY)?;
-        let grant = read::Grant::admit(tx, agent, account, fingerprint, request).await?;
-        if !grant.receipt.authorized {
-            return Err(DENY);
-        }
-        let content:Value=sqlx::query_scalar("SELECT content FROM mail_inbound_receipts WHERE id=$1 AND read_at IS NOT NULL
-            AND content->>'ref'=message_ref AND content->>'message_id' IS NOT DISTINCT FROM summary->>'message_id'
-            AND content->>'from_address'=sender_address AND content->>'subject'=subject
-            AND content->>'body_start'='0' AND jsonb_typeof(content->'body')='string'")
-        .bind(grant.receipt.id).fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENY)?;
+        let mut grant = read::Grant::admit(tx, agent, account, fingerprint, request, true).await?;
+        let content = grant.receipt.origin.take().ok_or(DENY)?;
         if quote && !content["next_body_offset"].is_null() && content["body_end"] != 50000 {
             return Err(InferenceError::InvalidRequest(
                 "Read the first 50000 characters using mail_get before forwarding.",

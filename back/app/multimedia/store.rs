@@ -7,6 +7,10 @@ use uuid::Uuid;
 
 use super::contracts::{Failure, MAX_OUTPUT_BYTES, MAX_OUTPUTS, MediaType, Snapshot, Status};
 
+mod requests;
+pub(crate) use requests::ResultView;
+pub(super) use requests::{callback_matches, enqueue_in, lock_invocation, managed_by, read_in};
+
 #[derive(Debug)]
 pub(crate) enum RunError {
     Database(sqlx::Error),
@@ -171,35 +175,36 @@ pub(super) async fn claim_next(
     pool: &PgPool,
     scope: WorkerScope,
 ) -> Result<Option<Lease>, RunError> {
-    Ok(sqlx::query_as(
-        "WITH candidate AS (
-           SELECT g.id FROM multimedia_generations g
-           WHERE g.checkpoint->>'multimedia_executor' = 'rust' AND NOT authorization_settled
-           AND status IN ('queued','running','waiting','cancelling','unknown','success','error','cancelled')
-           AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-           AND (NOT $2 OR (
-                g.work_id IS NULL AND g.input->>'runtime'='internal' AND g.input->>'destination'='file://'
-                AND COALESCE(g.input->'frames','[]'::jsonb) IN ('null'::jsonb,'[]'::jsonb)
-                AND EXISTS (SELECT 1 FROM public.service_action_authorizations p
-                    WHERE p.id = CASE WHEN pg_input_is_valid(g.dispatch->>'authorization_permit','uuid')
-                        THEN (g.dispatch->>'authorization_permit')::uuid END
-                    AND p.agent_id=g.agent_id AND p.runtime='internal' AND p.source='mcp'
-                    AND p.capability_kind='tool' AND p.capability_name=(g.input->'request'->>'operation')
-                    AND p.runtime_grant_id IS NULL AND p.runtime_grant_ref IS NULL
-                    AND p.context_key ~ '^principal:[1-9][0-9]{0,9}$'
-                    AND pg_input_is_valid(split_part(p.context_key,':',2),'integer'))
-           ))
-           ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+    Ok(sqlx::query_as(concat!(
+        "WITH candidate AS (SELECT g.id ",
+        include_str!("store/pending.sql"),
+        " AND (g.lease_expires_at IS NULL OR g.lease_expires_at <= now())
+           ORDER BY g.updated_at,g.id LIMIT 1 FOR UPDATE SKIP LOCKED
          )
-         UPDATE multimedia_generations g SET lease_token=$1,lease_expires_at=now()+interval '25 minutes'
+         UPDATE multimedia_generations g SET lease_token=$2,lease_expires_at=now()+interval '25 minutes'
          FROM candidate c WHERE g.id=c.id
          RETURNING g.id,g.lease_token AS token,g.agent_id,g.work_id,g.input,g.authority,g.dispatch,
                    g.callback_token,g.checkpoint,g.status",
-    )
-    .bind(Uuid::new_v4())
+    ))
     .bind(matches!(scope, WorkerScope::ManagedPrincipal))
+    .bind(Uuid::new_v4())
     .fetch_optional(pool)
     .await?)
+}
+
+/// Include due rows skipped under a competing lock. The scheduler retries
+/// those promptly and sleeps until the earliest durable retry otherwise.
+pub(super) async fn next_due(
+    pool: &PgPool,
+    scope: WorkerScope,
+) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT min(coalesce(g.lease_expires_at, now())) ",
+        include_str!("store/pending.sql"),
+    ))
+    .bind(matches!(scope, WorkerScope::ManagedPrincipal))
+    .fetch_one(pool)
+    .await
 }
 
 pub(crate) async fn settled_outcome(
@@ -238,11 +243,20 @@ pub(crate) async fn settled_outcome(
 pub(crate) async fn mark_settled(
     tx: &mut Transaction<'_, Postgres>,
     lease: &Lease,
+    scheduled: bool,
 ) -> Result<(), RunError> {
-    sqlx::query("UPDATE multimedia_generations SET authorization_settled=true WHERE id=$1")
-        .bind(lease.id)
-        .execute(&mut **tx)
-        .await?;
+    // The row is locked by settled_outcome. Release the lease in the same
+    // commit as the receipt, including when recovering a terminal generation.
+    sqlx::query(
+        "UPDATE multimedia_generations SET authorization_settled=true,
+            lease_token=NULL,lease_expires_at=NULL,
+            updated_at=CASE WHEN $2 THEN clock_timestamp() ELSE updated_at END
+         WHERE id=$1",
+    )
+    .bind(lease.id)
+    .bind(scheduled)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -455,18 +469,17 @@ pub(crate) async fn announce_outputs(
     Ok(())
 }
 
-pub(crate) async fn receipt_exists(
+pub(super) async fn receipt_ordinals(
     pool: &PgPool,
     lease: &Lease,
-    ordinal: i32,
-) -> Result<bool, RunError> {
+) -> Result<Vec<i32>, RunError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM multimedia_output_receipts
-        WHERE generation_id=$1 AND ordinal=$2)",
+        "SELECT ordinal FROM multimedia_output_receipts
+         WHERE generation_id=$1 AND ordinal>=0 AND ordinal<$2",
     )
     .bind(lease.id)
-    .bind(ordinal)
-    .fetch_one(pool)
+    .bind(MAX_OUTPUTS as i32)
+    .fetch_all(pool)
     .await?)
 }
 
@@ -557,13 +570,14 @@ pub(crate) struct Delivery {
     pub delivery_attempts: i32,
 }
 
-pub(crate) async fn begin_delivery(
-    pool: &PgPool,
+pub(super) async fn begin_delivery_in(
+    tx: &mut Transaction<'_, Postgres>,
     lease: &Lease,
     ordinal: i32,
 ) -> Result<Option<Delivery>, RunError> {
-    let mut tx = pool.begin().await?;
-    let checkpoint = lock(&mut tx, lease).await?;
+    // Recheck the deadline after the authorization work while its locks
+    // are still held. Commit the resulting fence before the external effect.
+    let checkpoint = lock(tx, lease).await?;
     if !matches!(next(&checkpoint)?, Next::Deliver(count) if (0..count as i32).contains(&ordinal)) {
         return Err(RunError::InvalidCheckpoint);
     }
@@ -573,14 +587,13 @@ pub(crate) async fn begin_delivery(
          WHERE generation_id=$1 AND ordinal=$2 AND NOT delivery_started AND uri IS NULL
          AND octet_length(content) BETWEEN 1 AND $3
          RETURNING id,ordinal,external_id,media_type,content,delivery_attempts",
-    ).bind(lease.id).bind(ordinal).bind(MAX_OUTPUT_BYTES as i32).fetch_optional(&mut *tx).await?;
+    ).bind(lease.id).bind(ordinal).bind(MAX_OUTPUT_BYTES as i32).fetch_optional(&mut **tx).await?;
     if let Some(ref delivery) = delivery
         && !MediaType::from_name(&delivery.media_type)
             .is_some_and(|media| media.valid(&delivery.content))
     {
         return Err(RunError::InvalidOutput);
     }
-    tx.commit().await?;
     Ok(delivery)
 }
 
@@ -952,6 +965,7 @@ pub(crate) async fn resolve_delivery(
         .bind(run)
         .execute(&mut **tx)
         .await?;
+    crate::core::websocket::notify(tx, "multimedia.wake", None, Value::Null).await?;
     Ok(())
 }
 

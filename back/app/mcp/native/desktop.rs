@@ -66,9 +66,10 @@ pub(crate) async fn extend(
 ) -> Result<(), InferenceError> {
     let Some(grant) = live(tx, context, key).await? else { return Ok(()) };
     let Context::Conversation { claim, .. } = context else { return Err(DENIED) };
-    if !sqlx::query_scalar::<_, bool>(
-        "SELECT input_image FROM llms WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    ).bind(claim.model_id).fetch_optional(&mut **tx).await.map_err(|_| InferenceError::Storage)?.unwrap_or(false) {
+    if !crate::app::llm::profile_selection::lock_model_accepts_image(tx, claim.model_id)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    {
         return Ok(());
     }
     // The control channel cannot service a separate one-shot image prompt.

@@ -27,13 +27,7 @@ pub(super) async fn ensure(
     .await?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Run not found."))?;
     if let (Some(parent), None) = (parent, child) {
-        let value = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT value FROM public.params WHERE name=$1",
-        )
-        .bind(TIMEOUT)
-        .fetch_optional(&mut **tx)
-        .await?
-        .flatten();
+        let value = params::stored_value_in(&mut **tx, TIMEOUT).await?;
         let timeout = params::normalized_runtime_value(TIMEOUT, value.as_deref())
             .and_then(|v| v.parse().ok())
             .ok_or_else(ApiError::internal)?;

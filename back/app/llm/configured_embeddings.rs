@@ -28,22 +28,78 @@ pub(crate) struct ConfiguredEmbedding {
 pub(crate) async fn current(
     db: &mut PgConnection,
 ) -> Result<Option<ConfiguredEmbedding>, sqlx::Error> {
-    let result = sqlx::query_as::<_, ConfiguredEmbedding>(
-        "SELECT p.id AS provider_id, p.provider_type, p.catalog_code, p.base_url, p.api_key,
-                m.code AS model_code, m.llm_name AS model_name
+    Ok(selected(db, Projection::Runtime).await?.and_then(Selection::configured))
+}
+
+pub(crate) async fn current_key(db: &mut PgConnection) -> Result<Option<String>, sqlx::Error> {
+    Ok(selected(db, Projection::Identity).await?.and_then(Selection::configured).map(|row| row.key()))
+}
+
+enum Projection {
+    Runtime,
+    Identity,
+    FileSearch,
+}
+
+#[derive(sqlx::FromRow)]
+struct Selection {
+    profile_code: String,
+    embedding: bool,
+    #[sqlx(flatten)]
+    model: ConfiguredEmbedding,
+}
+
+impl Selection {
+    fn configured(self) -> Option<ConfiguredEmbedding> {
+        (self.embedding && !self.model.base_url.trim().is_empty()).then_some(self.model)
+    }
+}
+
+/// File search requires the canonical current pointer and a shared account.
+/// Keys are read without a credential. The caller retains the locks through
+/// admission, which reports its own protocol and capability errors.
+pub(super) async fn shared_search_key(
+    db: &mut PgConnection,
+) -> Result<Option<String>, sqlx::Error> {
+    Ok(selected(db, Projection::FileSearch).await?.and_then(Selection::configured).map(|row| row.key()))
+}
+
+pub(super) async fn shared_selector(
+    db: &mut PgConnection,
+) -> Result<Option<String>, sqlx::Error> {
+    Ok(selected(db, Projection::FileSearch).await?.map(|row| {
+        format!("{}/embedding/default", row.profile_code)
+    }))
+}
+
+async fn selected(
+    db: &mut PgConnection,
+    projection: Projection,
+) -> Result<Option<Selection>, sqlx::Error> {
+    let scope = match projection {
+        Projection::FileSearch => "AND f.id::text=btrim(v.value) AND p.user_id IS NULL
+            AND NOT m.is_subscription FOR SHARE OF v,f FOR NO KEY UPDATE OF m,p",
+        _ => "",
+    };
+    sqlx::query_as::<_, Selection>(&format!(
+        "SELECT f.code AS profile_code,p.id AS provider_id,p.provider_type,p.catalog_code,p.base_url,
+                CASE WHEN $2 THEN p.api_key END AS api_key,
+                m.code AS model_code, m.llm_name AS model_name,
+                m.resource_type = 'model' AND (m.primary_capability = 'embedding'
+                    OR m.service_capabilities ? 'embedding') AS embedding
          FROM public.params v
          JOIN public.llm_profiles f ON f.id = CASE WHEN pg_input_is_valid(btrim(v.value), 'integer')
                          THEN btrim(v.value)::integer END
          JOIN public.llms m ON m.id = f.vector_llm_id
          JOIN public.llm_providers p ON p.id = m.llm_provider_id
-         WHERE v.name = $1 AND m.resource_type = 'model'
+         WHERE v.name = $1
            AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
-           AND (m.primary_capability = 'embedding' OR m.service_capabilities ? 'embedding')",
-    )
+           {scope}",
+    ))
     .bind(CURRENT_PROFILE_PARAM)
+    .bind(matches!(projection, Projection::Runtime))
     .fetch_optional(db)
-    .await?;
-    Ok(result.filter(|model| !model.base_url.trim().is_empty()))
+    .await
 }
 
 impl ConfiguredEmbedding {

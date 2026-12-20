@@ -199,34 +199,28 @@ pub(crate) async fn create(
     let name = tag_name(&input.name)?;
     let mut tx = tree_write(state, actor, headers).await?;
     let user = actor.user.id;
-    let tree = own_tree(&mut tx, user).await?;
-    if tree.len() >= 500 {
+    let (count, parent): (i64, bool) = sqlx::query_as(
+        "SELECT count(*), $2::uuid IS NULL OR count(*) FILTER(WHERE id=$2)>0
+         FROM public.dataset_tags WHERE user_id=$1 AND deleted_at IS NULL",
+    ).bind(user).bind(input.parent_id).fetch_one(&mut *tx).await?;
+    if count >= 500 {
         return Err(invalid("At most 500 personal Dataset tags are supported"));
     }
-    let icon = if let Some(parent) = input.parent_id {
-        tag(&tree, parent)?;
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT icon FROM public.dataset_tags WHERE user_id=$1 AND id=$2",
-        )
-        .bind(user)
-        .bind(parent)
-        .fetch_one(&mut *tx)
-        .await?
-    } else {
-        None
-    };
+    if !parent {
+        return Err(missing());
+    }
     let position = next_position(&mut tx, user, input.parent_id).await?;
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.dataset_tags (id,user_id,name,parent_id,position,icon,created_by)
-         VALUES($1,$2,$3,$4,$5,$6,$2)",
+         VALUES($1,$2,$3,$4,$5,
+             (SELECT icon FROM public.dataset_tags WHERE user_id=$2 AND id=$4 AND deleted_at IS NULL),$2)",
     )
     .bind(id)
     .bind(user)
     .bind(name)
     .bind(input.parent_id)
     .bind(position)
-    .bind(icon)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -254,7 +248,8 @@ pub(crate) async fn update(
     };
     sqlx::query(
         "UPDATE public.dataset_tags SET name=$3,parent_id=$4,icon=$5,position=$6,
-        updated_at=clock_timestamp(),updated_by=$1 WHERE user_id=$1 AND id=$2",
+        updated_at=clock_timestamp(),updated_by=$1 WHERE user_id=$1 AND id=$2
+          AND (name,parent_id,icon,position) IS DISTINCT FROM ($3,$4,$5,$6)",
     )
     .bind(user)
     .bind(id)
@@ -277,54 +272,34 @@ pub(crate) async fn remove(
 ) -> Result<Value, ApiError> {
     let mut tx = tree_write(state, actor, headers).await?;
     let user = actor.user.id;
-    let tree = own_tree(&mut tx, user).await?;
-    tag(&tree, id)?;
-    let mut branch = BTreeSet::from([id]);
-    loop {
-        let count = branch.len();
-        let children: Vec<_> = tree
-            .iter()
-            .filter(|item| {
-                item.parent_id
-                    .is_some_and(|parent| branch.contains(&parent))
-            })
-            .map(|item| item.id)
-            .collect();
-        branch.extend(children);
-        if branch.len() == count {
-            break;
-        }
-    }
-    let branch: Vec<_> = branch.into_iter().collect();
-    let affected: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT dataset_id FROM public.dataset_tag_assignments WHERE tag_id=ANY($1)",
+    // A confirmed branch removal unclassifies every affected Dataset from
+    // all of this caller's folders. Never return other accounts' placements.
+    // UNION also terminates if a legacy tree contains a cycle.
+    let (tags, documents, deleted): (i64, i64, bool) = sqlx::query_as(
+        "WITH RECURSIVE branch(id) AS (
+            SELECT id FROM public.dataset_tags WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL
+            UNION
+            SELECT t.id FROM public.dataset_tags t JOIN branch b ON b.id=t.parent_id
+            WHERE t.user_id=$1 AND t.deleted_at IS NULL
+         ), affected AS MATERIALIZED (
+            SELECT DISTINCT dataset_id FROM public.dataset_tag_assignments a JOIN branch b ON a.tag_id=b.id
+         ), counts AS (
+            SELECT (SELECT count(*) FROM branch) AS tags,(SELECT count(*) FROM affected) AS documents
+         ), decision AS MATERIALIZED (
+            SELECT tags,documents,$3::boolean OR (tags=1 AND documents=0) AS retire
+            FROM counts WHERE tags>0
+         ), detached AS (
+            DELETE FROM public.dataset_tag_assignments a USING public.dataset_tags t,affected d,decision
+            WHERE decision.retire AND t.user_id=$1 AND a.tag_id=t.id AND a.dataset_id=d.dataset_id
+         ), retired AS (
+            UPDATE public.dataset_tags t SET deleted_at=clock_timestamp(),deleted_by=$1
+            FROM branch b,decision WHERE decision.retire AND t.user_id=$1 AND t.id=b.id
+         ) SELECT tags,documents,retire FROM decision",
     )
-    .bind(&branch)
-    .fetch_all(&mut *tx)
-    .await?;
-    let deleted = confirmed || (affected.is_empty() && branch.len() == 1);
-    if deleted {
-        // A confirmed branch removal unclassifies every affected Dataset from
-        // all of this caller's folders, but never changes another user's tree.
-        sqlx::query(
-            "DELETE FROM public.dataset_tag_assignments a USING public.dataset_tags t
-            WHERE a.tag_id=t.id AND t.user_id=$1 AND a.dataset_id=ANY($2)",
-        )
-        .bind(user)
-        .bind(&affected)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE public.dataset_tags SET deleted_at=clock_timestamp(),deleted_by=$1
-            WHERE user_id=$1 AND id=ANY($2)",
-        )
-        .bind(user)
-        .bind(&branch)
-        .execute(&mut *tx)
-        .await?;
-    }
+    .bind(user).bind(id).bind(confirmed)
+    .fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
     tx.commit().await?;
-    Ok(json!({"deleted": deleted, "tag_count": branch.len(), "dataset_count": affected.len()}))
+    Ok(json!({"deleted": deleted, "tag_count": tags, "dataset_count": documents}))
 }
 
 async fn clear_assignments(
@@ -372,23 +347,32 @@ pub(crate) async fn classify(
     let user = actor.user.id;
     let global = global_agents(&mut tx, actor).await?;
     require_document(&mut tx, user, id, global).await?;
-    if !choices.is_empty() {
-        let tree = own_tree(&mut tx, user).await?;
-        for selected in &choices {
-            tag(&tree, *selected)?;
-        }
+    // Keep existing assignment identities on a repeated classification.
+    // No writes run until every requested folder belongs to the caller.
+    let admitted: bool = sqlx::query_scalar(
+        "WITH selected AS MATERIALIZED (
+            SELECT id FROM public.dataset_tags WHERE user_id=$1 AND id=ANY($3) AND deleted_at IS NULL
+         ), admitted AS MATERIALIZED (
+            SELECT 1 WHERE (SELECT count(*) FROM selected)=cardinality($3::uuid[])
+         ), removed AS (
+            DELETE FROM public.dataset_tag_assignments a USING public.dataset_tags t,admitted
+            WHERE a.tag_id=t.id AND t.user_id=$1 AND a.dataset_id=$2 AND NOT (a.tag_id=ANY($3))
+         ), attached AS (
+            INSERT INTO public.dataset_tag_assignments AS a (id,dataset_id,tag_id,position)
+            SELECT gen_random_uuid(),$2,t.id,0 FROM selected t CROSS JOIN admitted WHERE true
+            ON CONFLICT (dataset_id,tag_id) DO UPDATE SET position=0 WHERE a.position<>0
+         ), appearance AS (
+            INSERT INTO public.dataset_appearances AS p (id,dataset_id,user_id,icon,position,at_root)
+            SELECT gen_random_uuid(),$2,$1,$4,$5,false FROM admitted WHERE true
+            ON CONFLICT (user_id,dataset_id) DO UPDATE SET icon=EXCLUDED.icon,position=EXCLUDED.position,at_root=false
+            WHERE (p.icon,p.position,p.at_root) IS DISTINCT FROM (EXCLUDED.icon,EXCLUDED.position,false)
+         ) SELECT EXISTS(SELECT FROM admitted)",
+    )
+    .bind(user).bind(id).bind(&input.tags).bind(icon).bind(input.position)
+    .fetch_one(&mut *tx).await?;
+    if !admitted {
+        return Err(missing());
     }
-    clear_assignments(&mut tx, user, id).await?;
-    if !input.tags.is_empty() {
-        let ids: Vec<_> = input.tags.iter().map(|_| Uuid::new_v4()).collect();
-        sqlx::query("INSERT INTO public.dataset_tag_assignments (id,dataset_id,tag_id,position)
-            SELECT item.assignment_id,$1,item.tag_id,0 FROM unnest($2::uuid[],$3::uuid[]) item(assignment_id,tag_id)")
-            .bind(id).bind(ids).bind(input.tags).execute(&mut *tx).await?;
-    }
-    sqlx::query("INSERT INTO public.dataset_appearances (id,dataset_id,user_id,icon,position,at_root)
-        VALUES($1,$2,$3,$4,$5,false)
-        ON CONFLICT (user_id,dataset_id) DO UPDATE SET icon=EXCLUDED.icon,position=EXCLUDED.position,at_root=false")
-        .bind(Uuid::new_v4()).bind(id).bind(user).bind(icon).bind(input.position).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }

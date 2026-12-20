@@ -125,7 +125,7 @@ fn snapshot(registry: &Registry) -> Value {
 
 async fn read(State(state): State<AppState>, actor: Actor) -> Result<Json<Value>, ApiError> {
     let mut db = state.pool.begin().await?;
-    super::item_router::authorize_agent(&mut db, &actor, None, super::privileges::READ, false)
+    super::access::authorize_agent(&mut db, &actor, None, super::privileges::READ, false)
         .await?;
     db.commit().await?;
     // Keep sorting off the request executor and outside the writer lock.

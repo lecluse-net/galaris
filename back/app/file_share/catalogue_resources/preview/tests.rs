@@ -75,6 +75,31 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
         .bind(agent).bind(item).bind(&uri).bind(&meta).bind(hex::encode(Sha256::digest(b"first")))
         .bind(version(&meta)).bind(connection).fetch_one(&pool).await.unwrap();
 
+    // A settings change inside this transaction must invalidate the old
+    // account proof immediately, including before any provider I/O.
+    {
+        use crate::app::file_share::connected::{binding, bound_account};
+        let mut tx = pool.begin().await.unwrap();
+        let initial = binding(&mut tx, agent, &uri).await.unwrap().unwrap();
+        sqlx::query(
+            "UPDATE public.connection_params SET param_value='replaced'
+             WHERE connection_id=$1 AND param_name='login'",
+        )
+        .bind(connection)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert!(bound_account(
+            &mut tx, agent, &uri, Some((connection, &initial.stamp)), Some(&encryption),
+        ).await.unwrap().is_none());
+        let (current, _) = bound_account(&mut tx, agent, &uri, None, Some(&encryption))
+            .await.unwrap().unwrap();
+        assert_ne!(current.stamp, initial.stamp);
+        tx.rollback().await.unwrap();
+        let mut db = pool.acquire().await.unwrap();
+        assert_eq!(binding(&mut db, agent, &uri).await.unwrap(), Some(initial));
+    }
+
     let gets = Arc::new(AtomicUsize::new(0));
     let seen = gets.clone();
     let provider=Router::new().fallback(move |request:axum::extract::Request|{

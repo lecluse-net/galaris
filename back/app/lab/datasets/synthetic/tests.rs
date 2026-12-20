@@ -244,6 +244,23 @@ async fn postgres_lab_synthetic_dataset_validates_before_publishing_reviewable_d
     assert_eq!(staged_case["reference"]["llm"]["id"], model);
     assert_eq!(staged_case["reference"]["source_context"]["revision"], 2);
     assert_eq!(staged_case["created_by"], op.user);
+    sqlx::query(
+        "INSERT INTO params(name,value) VALUES ('WORK_PLAN_MAX_DEPTH','3'),('WORK_PLAN_MAX_LEAVES','1')
+         ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let single = json!({"steps":[{}]});
+    let double = json!({"steps":[{},{}]});
+    let question = json!({"clarification_questions":["Where?"]});
+    case_edit::check_plans(&mut tx, "planner", &[&single, &question, &single])
+        .await
+        .unwrap();
+    assert!(case_edit::check_plans(&mut tx, "planner", &[&single, &double]).await.is_err());
+    sqlx::query("UPDATE params SET value='2' WHERE name='WORK_PLAN_MAX_LEAVES'")
+        .execute(&mut *tx)
+        .await?;
+    case_edit::check_plans(&mut tx, "planner", &[&double]).await.unwrap();
     tx.rollback().await?;
     assert!(
         !sqlx::query_scalar::<_, bool>(

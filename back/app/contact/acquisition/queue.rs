@@ -2,6 +2,7 @@
 
 use super::super::{
     comparison::{canonical, digest},
+    discovery::{ENABLED, capture_enabled},
     keys::Observation,
     phone_key::NativePhone,
 };
@@ -10,13 +11,14 @@ use crate::core::params;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 
-const ENABLED: &str = "CONTACT_CAPTURE_ENABLED";
-
 pub(super) async fn enabled(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
     let value = params::stored_value_in(db, ENABLED).await?;
-    params::normalized_runtime_value(ENABLED, value.as_deref())
-        .and_then(|v| v.to_lowercase().parse().ok())
-        .ok_or_else(|| sqlx::Error::Protocol("Invalid Contact capture setting".into()))
+    capture_enabled(value.as_deref())
+}
+
+// Other instances may still be sleeping until the previous lease expires.
+pub(super) async fn wake(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    crate::core::websocket::notify(db, "contact.wake", None, Value::Null).await
 }
 
 pub(crate) struct Source {
@@ -30,6 +32,7 @@ pub(crate) struct Source {
 
 /// Commit before the source message is consumed. The hash deliberately uses
 /// the Python serialization so a replay across an upgrade is idempotent.
+#[cfg(test)]
 pub(crate) async fn enqueue(pool: &PgPool, source: Source) -> Result<u64, Failure> {
     if source.coordinates.is_empty() {
         return Ok(0);
@@ -61,32 +64,31 @@ pub(super) async fn enqueue_in(tx: &mut PgConnection, source: &Source) -> Result
     for chunk in source.coordinates.chunks(100) {
         let mut records = Vec::with_capacity(chunk.len());
         for coordinate in chunk.iter().cloned() {
-        let info: Observation = serde_json::from_value(coordinate)?;
-        let key = info.key(&NativePhone).map_err(|_| Failure::Invalid)?;
-        if chars
-            .get(info.start..info.end)
-            .is_none_or(|v| v.iter().copied().ne(info.value.chars()))
-        {
-            return Err(Failure::Invalid);
+            let info: Observation = serde_json::from_value(coordinate)?;
+            let key = info.key(&NativePhone).map_err(|_| Failure::Invalid)?;
+            if chars
+                .get(info.start..info.end)
+                .is_none_or(|v| v.iter().copied().ne(info.value.chars()))
+            {
+                return Err(Failure::Invalid);
+            }
+            let hash = digest(&canonical(&json!([
+                source.source_kind,
+                source.source_ref,
+                text_hash,
+                [key.kind, key.platform, key.value]
+            ])));
+            let current = if chars.len() > 32000 {
+                chars[info.start.saturating_sub(8000)..(info.end + 8000).min(chars.len())]
+                    .iter()
+                    .collect::<String>()
+            } else {
+                source.current_text.clone()
+            };
+            records.push(
+                json!({"key":hash,"coordinate":info,"context":{"history":messages,"current":current}}),
+            );
         }
-        let hash = digest(&canonical(&json!([
-            source.source_kind,
-            source.source_ref,
-            text_hash,
-            [key.kind, key.platform, key.value]
-        ])));
-        let current = if chars.len() > 32000 {
-            chars[info.start.saturating_sub(8000)..(info.end + 8000).min(chars.len())]
-                .iter()
-                .collect::<String>()
-        } else {
-            source.current_text.clone()
-        };
-        records.push(
-            json!({"key":hash,"coordinate":info,"context":{"history":messages,"current":current}}),
-        );
-    }
-
         inserted += sqlx::query(
             "INSERT INTO public.contact_discovery_jobs
                 (id,agent_id,source_kind,source_ref,observation_key,coordinate,context,status)
@@ -97,21 +99,22 @@ pub(super) async fn enqueue_in(tx: &mut PgConnection, source: &Source) -> Result
             .bind(json!(records)).execute(&mut *tx).await?.rows_affected();
     }
     if inserted > 0 {
-        crate::core::websocket::notify(tx, "contact.wake", None, Value::Null).await?;
+        wake(tx).await?;
     }
     Ok(inserted)
 }
 
 pub(crate) async fn next_due(pool: &PgPool) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
-    let mut db = pool.acquire().await?;
-    if !enabled(&mut db).await? {
+    // This is a wakeup hint only. Claim, inference and application each
+    // recheck current capture authority in their own transaction.
+    if !capture_enabled(params::stored_value(pool, ENABLED).await?.as_deref())? {
         return Ok(None);
     }
     sqlx::query_scalar(
         "SELECT min(CASE WHEN status='running' THEN lease_expires_at ELSE available_at END)
          FROM public.contact_discovery_jobs WHERE deleted_at IS NULL
            AND (status='running' OR (attempts<5 AND status IN ('pending','retry')))"
-    ).fetch_one(&mut *db).await
+    ).fetch_one(pool).await
 }
 
 pub(super) async fn claim(pool: &PgPool, provider: &impl Provider) -> Result<Option<Job>, Failure> {
@@ -185,14 +188,20 @@ pub(super) async fn release(pool: &PgPool, job: &Job, error: Failure) -> Result<
         Failure::Storage => "StorageError",
         Failure::LostLease => return Ok(()),
     };
-    sqlx::query(
+    let mut tx = pool.begin().await?;
+    let retry = sqlx::query_scalar::<_, bool>(
         "UPDATE public.contact_discovery_jobs SET lease_token=NULL,lease_expires_at=NULL,last_error=$3,
           status=CASE WHEN attempts>=5 AND NOT $4 THEN 'error' ELSE 'retry' END,
           attempts=greatest(0,attempts-CASE WHEN $4 THEN 1 ELSE 0 END),
           available_at=clock_timestamp()+interval '1 second' *
             CASE WHEN $3='Interrupted' THEN 0 WHEN $3='BudgetUnavailable' THEN 60 ELSE power(2,attempts) END
-         WHERE id=$1 AND status='running' AND lease_token=$2 AND deleted_at IS NULL"
+         WHERE id=$1 AND status='running' AND lease_token=$2 AND deleted_at IS NULL
+         RETURNING status='retry' AND attempts<5"
     ).bind(job.id).bind(job.token).bind(code).bind(matches!(error, Failure::Interrupted | Failure::Budget))
-        .execute(pool).await?;
+        .fetch_optional(&mut *tx).await?;
+    if retry == Some(true) {
+        wake(&mut tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }

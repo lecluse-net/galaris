@@ -1,15 +1,18 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
 
 use crate::app::llm::provider_resources::{client, directional, number, request_json, resource};
 use crate::core::http::ApiError;
+
+mod registry;
+use registry::Registry;
 
 const URL: &str = "https://models.dev/api.json";
 const CACHE_TTL: Duration = Duration::from_secs(3600);
@@ -24,8 +27,13 @@ pub(crate) struct Catalog<'a> {
 }
 
 struct Cache {
-    generation: u64,
-    value: Option<(Instant, Arc<Value>)>,
+    loading: Weak<Refresh>,
+    value: Option<(Instant, Arc<Registry>)>,
+}
+
+struct Refresh {
+    forced: bool,
+    result: OnceCell<Arc<Registry>>,
 }
 
 impl<'a> Catalog<'a> {
@@ -33,7 +41,7 @@ impl<'a> Catalog<'a> {
         Self {
             url,
             cache: Mutex::const_new(Cache {
-                generation: 0,
+                loading: Weak::new(),
                 value: None,
             }),
         }
@@ -46,49 +54,50 @@ impl<'a> Catalog<'a> {
 
     pub(crate) async fn clear(&self) {
         let mut cache = self.cache.lock().await;
-        cache.generation = cache.generation.wrapping_add(1);
+        cache.loading = Weak::new();
         cache.value = None;
     }
 
-    async fn registry(&self, force: bool, strict: bool) -> Result<Option<Arc<Value>>, ApiError> {
-        let generation = {
-            let cache = self.cache.lock().await;
+    async fn registry(&self, force: bool, strict: bool) -> Result<Option<Arc<Registry>>, ApiError> {
+        let loading = {
+            let mut cache = self.cache.lock().await;
             if let Some((loaded, value)) = &cache.value
                 && !force
                 && loaded.elapsed() < CACHE_TTL
             {
                 return Ok(Some(value.clone()));
             }
-            cache.generation
+            // Only active callers own the load. Dropping the last waiter
+            // cannot leave an abandoned fetch or an oversized result here.
+            cache.loading
+                .upgrade()
+                .filter(|refresh| !force || refresh.forced)
+                .unwrap_or_else(|| {
+                    let slot = Arc::new(Refresh {
+                        forced: force,
+                        result: OnceCell::new(),
+                    });
+                    cache.loading = Arc::downgrade(&slot);
+                    slot
+                })
         };
-        let now = Instant::now();
-        // Do not hold the catalogue mutex across a slow or unavailable network request.
-        let fetched = async {
-            let request = client()?.get(self.url).timeout(REQUEST_TIMEOUT);
-            let value = request_json(request).await?;
-            if value.as_object().is_none_or(Map::is_empty) {
-                return Err(ApiError::new(
-                    StatusCode::BAD_GATEWAY,
-                    "Invalid models.dev catalog",
-                ));
-            }
-            Ok(value)
-        }
-        .await;
+        let fetched = loading.result
+            .get_or_try_init(|| async {
+                let request = client()?.get(self.url).timeout(REQUEST_TIMEOUT);
+                Registry::project(request_json(request).await?).map(Arc::new)
+            })
+            .await;
         let mut cache = self.cache.lock().await;
+        // A nightly clear or explicit refresh detaches older reads. A failed
+        // initializer leaves any remaining waiter free to retry and publish.
+        if let Ok(value) = fetched.as_ref()
+            && cache.loading.ptr_eq(&Arc::downgrade(&loading))
+        {
+            cache.loading = Weak::new();
+            cache.value = value.retain.then(|| (Instant::now(), Arc::clone(value)));
+        }
         match fetched {
-            Ok(value) => {
-                let value = Arc::new(value);
-                if cache.generation == generation
-                    && cache
-                        .value
-                        .as_ref()
-                        .is_none_or(|(loaded, _)| *loaded <= now)
-                {
-                    cache.value = Some((now, value.clone()));
-                }
-                Ok(Some(value))
-            }
+            Ok(value) => Ok(Some(value.clone())),
             // Stale data is useful for display only. Do not write old rates as current.
             Err(error) if strict => Err(error),
             Err(_) => Ok(cache.value.as_ref().map(|(_, value)| value.clone())),
@@ -97,8 +106,8 @@ impl<'a> Catalog<'a> {
 
     async fn model(&self, provider: &str, id: &str, force: bool) -> Option<Value> {
         let registry = self.registry(force, false).await.ok()??;
-        let raw = raw_model(&registry, provider, id)?.as_object()?;
-        (!raw.is_empty()).then(|| normalize(id, raw))
+        let raw = registry.provider(provider)?.model(id)?;
+        Some(normalize(id, &raw))
     }
 
     pub(crate) async fn enrich(
@@ -114,15 +123,13 @@ impl<'a> Catalog<'a> {
         let Ok(Some(registry)) = self.registry(force, false).await else {
             return;
         };
+        let Some(provider) = registry.provider(provider) else { return };
         for row in rows {
             let Some(id) = row["id"].as_str() else {
                 continue;
             };
-            if let Some(raw) = raw_model(&registry, provider, catalog_model_id(id))
-                .and_then(Value::as_object)
-                .filter(|raw| !raw.is_empty())
-            {
-                let metadata = normalize(id, raw);
+            if let Some(raw) = provider.model(catalog_model_id(id)) {
+                let metadata = normalize(id, &raw);
                 merge(row, &metadata);
             }
         }
@@ -133,44 +140,20 @@ impl<'a> Catalog<'a> {
         provider: &str,
         ids: &[&str],
     ) -> Result<PriceCatalog, ApiError> {
+        if ids.is_empty() {
+            return Ok(PriceCatalog::new());
+        }
         let Some(registry) = self.registry(false, true).await? else {
+            return Ok(PriceCatalog::new());
+        };
+        let Some(provider) = registry.provider(provider) else {
             return Ok(PriceCatalog::new());
         };
         Ok(ids
             .iter()
-            .filter_map(|&id| {
-                let raw = registry
-                    .get(provider)?
-                    .get("models")?
-                    .get(id)?
-                    .as_object()?;
-                Some((id.to_owned(), Value::Object(pricing(raw.get("cost")))))
-            })
+            .filter_map(|&id| Some((id.to_owned(), provider.prices(id)?)))
             .collect())
     }
-}
-
-fn raw_model<'a>(registry: &'a Value, provider: &str, id: &str) -> Option<&'a Value> {
-    let models = registry.get(provider)?.get("models")?.as_object()?;
-    let candidates = [
-        Some(id),
-        id.rsplit_once("/models/").map(|(_, rest)| rest),
-        id.rsplit_once('/').map(|(_, rest)| rest),
-    ];
-    for candidate in candidates.into_iter().flatten().filter(|id| !id.is_empty()) {
-        if let Some(value) = models.get(candidate).filter(|value| value.is_object()) {
-            return Some(value);
-        }
-    }
-    for candidate in candidates.into_iter().flatten().filter(|id| !id.is_empty()) {
-        if let Some((_, value)) = models
-            .iter()
-            .find(|(key, value)| key.eq_ignore_ascii_case(candidate) && value.is_object())
-        {
-            return Some(value);
-        }
-    }
-    None
 }
 
 fn pricing(cost: Option<&Value>) -> Map<String, Value> {
@@ -323,18 +306,15 @@ mod tests {
 
     #[test]
     fn exact_catalog_identity_beats_alias_and_live_prices_win() {
-        let registry = json!({
+        let registry = Registry::project(json!({
             "synthetic":{"models":{
                 "publisher/model":{"cost":{"input":2.0,"output":6.0}},
                 "model":{"cost":{"input":7.0}},
             }}
-        });
+        })).unwrap();
         let metadata = normalize(
             "publisher/model",
-            raw_model(&registry, "synthetic", "publisher/model")
-                .unwrap()
-                .as_object()
-                .unwrap(),
+            &registry.provider("synthetic").unwrap().model("publisher/model").unwrap(),
         );
         let mut row = resource("publisher/model", "Live label", "model", "provider");
         row["pricing"] = json!({"input":0.0});
@@ -359,7 +339,7 @@ mod tests {
                     let request = calls.fetch_add(1, Ordering::SeqCst);
                     match request {
                         2 | 4 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                        3 => axum::Json(json!({})).into_response(),
+                        3 => axum::Json(json!({"error":"invalid response"})).into_response(),
                         _ => axum::Json(json!({
                             "synthetic": {"models": {
                                 "example/model": {
@@ -393,9 +373,17 @@ mod tests {
         live["capabilities"] = json!({"reasoning":false});
         live["service_capabilities"] = json!(["chat"]);
         let mut rows = vec![live, unknown.clone()];
-        catalog
-            .enrich("synthetic", &mut rows, false, |model| model)
-            .await;
+        assert!(catalog.prices("synthetic", &[]).await.unwrap().is_empty());
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+        // Discovery, pricing and single-model lookup share one cold request.
+        let (_, other, initial) = tokio::join!(
+            catalog.enrich("synthetic", &mut rows, false, |model| model),
+            catalog.model("other", "example/model", false),
+            catalog.prices("synthetic", &["example/model"]),
+        );
+        assert_eq!(other.unwrap()["pricing"]["input"], 777.0);
+        assert_eq!(initial.unwrap()["example/model"]["input"], 2.0);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1], unknown);
         let model = &rows[0];
@@ -490,7 +478,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_delayed_catalog_read_cannot_repopulate_the_cache_after_nightly_invalidation() {
+    async fn an_abandoned_refresh_cannot_block_later_discovery() {
+        use tokio::sync::Notify;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api.json", listener.local_addr().unwrap());
+        let started = Arc::new(Notify::new());
+        let route = {
+            let started = started.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            get(move || {
+                let (started, calls) = (started.clone(), calls.clone());
+                async move {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        started.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    axum::Json(json!({"synthetic":{"models":{"model":{"name":"Recovered"}}}}))
+                }
+            })
+        };
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new().route("/api.json", route))
+                .await
+                .unwrap()
+        });
+        let catalog = Catalog::new(&url);
+        let recovered = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                _ = started.notified() => {}
+                _ = catalog.model("synthetic", "model", true) => panic!("refresh did not block"),
+            }
+            catalog.model("synthetic", "model", false).await.unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(recovered["name"], "Recovered");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_delayed_catalog_read_cannot_overwrite_nightly_or_explicit_refresh() {
+        delayed_catalog_read(false).await;
+        delayed_catalog_read(true).await;
+    }
+
+    async fn delayed_catalog_read(force: bool) {
         use tokio::sync::Notify;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -524,10 +557,14 @@ mod tests {
         let delayed = async { catalog.model("synthetic", "model", false).await.unwrap() };
         let refresh = async {
             old_started.notified().await;
-            catalog.clear().await;
-            let prices = catalog.prices("synthetic", &["model"]).await.unwrap();
+            let rate = if force {
+                catalog.model("synthetic", "model", true).await.unwrap()["pricing"]["input"].clone()
+            } else {
+                catalog.clear().await;
+                catalog.prices("synthetic", &["model"]).await.unwrap()["model"]["input"].clone()
+            };
             release_old.notify_one();
-            prices
+            rate
         };
         let (old, new) = tokio::time::timeout(Duration::from_secs(3), async {
             tokio::join!(delayed, refresh)
@@ -535,7 +572,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(old["pricing"]["input"], 1.0);
-        assert_eq!(new["model"]["input"], 2.0);
+        assert_eq!(new, 2.0);
         assert_eq!(
             catalog.prices("synthetic", &["model"]).await.unwrap()["model"]["input"],
             2.0

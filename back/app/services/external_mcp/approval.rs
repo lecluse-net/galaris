@@ -242,7 +242,7 @@ pub(super) async fn reserve(
         .bind(local).bind(&context).bind(&id.fingerprint).bind(&id.configuration).bind(source).bind(account.version)
         .bind(account.qualify(local)).bind(key.encrypt(&sealed)).bind(account.kind.as_str()).bind(template).execute(&mut **tx).await?;
     Ok(if inserted.rows_affected() == 1 {
-        crate::core::websocket::notify(tx, "approval.request", None, Value::Null).await?;
+        crate::app::services::authorization_read::notifications::requested(tx).await?;
         Decision::Pending(request)
     } else {
         Decision::Invalid
@@ -289,10 +289,10 @@ pub(crate) async fn review(
     else {
         return Ok(None);
     };
-    let valid=sqlx::query_scalar::<_,bool>("SELECT true FROM public.agent_mcp_tokens t JOIN public.agents a ON t.agent_id=a.id
-        WHERE t.id=$1 AND a.id=$2 AND a.agent_driver='internal' AND t.enabled AND NOT t.hidden FOR SHARE OF t")
-        .bind(proposal.token).bind(agent).fetch_optional(&mut **db).await.map_err(|_|InferenceError::Storage)?;
-    if valid != Some(true) || proposal.request != request {
+    let token = crate::app::mcp::lock_visible_token(db, agent, proposal.token)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    if token.is_none() || proposal.request != request {
         return Ok(None);
     }
     let Some(account) = live.iter().find(|a| a.connection == row.connection_id) else {
@@ -389,7 +389,8 @@ impl Review {
         };
         if !ledger::lock_human_privilege(tx, actor, role, privilege).await?
             || actor.user.id != self.owner
-                && !ledger::lock_human_privilege(tx, actor, role, "AGENT_MANAGE_ALL").await?
+                && !crate::core::authorize::lock_any(tx, actor.user.id, Some(role), &["AGENT_MANAGE_ALL"])
+                    .await.map_err(|_| InferenceError::Storage)?
         {
             return Err(InferenceError::Forbidden);
         }

@@ -4,7 +4,7 @@ use super::read;
 use crate::app::harness::contracts::InferenceError;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -34,14 +34,6 @@ fn first() -> i64 {
 }
 fn size() -> i64 {
     50
-}
-
-fn hide_aggregates(value: &mut Value) -> Result<(), InferenceError> {
-    let fields = value.as_object_mut().ok_or(InferenceError::Storage)?;
-    for key in ["pattern", "pattern_status", "pattern_occurrence_count"] {
-        fields.remove(key);
-    }
-    Ok(())
 }
 
 pub(crate) async fn inspect(
@@ -83,29 +75,16 @@ pub(crate) async fn inspect(
         )
         .await
         .map_err(|_| InferenceError::Storage)?;
-        let mut page = json!(rows);
-        if members.is_some() {
-            for row in page["items"]
-                .as_array_mut()
-                .ok_or(InferenceError::Storage)?
-            {
-                hide_aggregates(row)?;
-            }
-        }
-        page
+        serde_json::to_string(&rows)
     } else {
         let q: Selection = serde_json::from_value(args).map_err(|_| invalid())?;
         let detail = read::detail(db, q.incident_id, members)
             .await
             .map_err(|_| InferenceError::Storage)?
             .ok_or(InferenceError::Forbidden)?;
-        let mut body = json!(detail);
-        if members.is_some() {
-            hide_aggregates(&mut body)?;
-        }
-        body
+        serde_json::to_string(&detail)
     }
-    .to_string();
+    .map_err(|_| InferenceError::Storage)?;
     if output.len() > 1_048_576 {
         return Err(InferenceError::Forbidden);
     }

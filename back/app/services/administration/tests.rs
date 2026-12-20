@@ -413,6 +413,10 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
         .await
         .unwrap();
     assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let before = crate::app::services::management_read::connection_options(&pool, false).await.unwrap();
+    let before = serde_json::to_value(before).unwrap();
+    assert_ne!(before.as_array().unwrap().iter()
+        .find(|row| row["id"] == service).unwrap()["description"], "Updated synthetic calendar");
     let updated = call(
         Method::PUT,
         format!("/api/services/{service}"),
@@ -461,6 +465,39 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
         .await
         .unwrap();
     assert!(!index.contains("secret-ics-path"));
+    // The same viewer can lose Service access while retaining Connections.
+    // Reopening, including as another manager, must never reuse global values.
+    let options = |token: &str| call(Method::GET, "/api/connections/service-options".into(), token);
+    let privilege: i32 = sqlx::query_scalar(
+        "DELETE FROM public.role_privileges WHERE role_id=$1 AND privilege_id=(
+            SELECT id FROM public.privileges WHERE code='SERVICE_EDIT'
+         ) RETURNING privilege_id",
+    )
+    .bind(role)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for token in [&owner_token, &other_token] {
+        let rows: Vec<Value> = options(token).send().await.unwrap()
+            .error_for_status().unwrap().json().await.unwrap();
+        let item = rows.iter().find(|row| row["id"] == service).unwrap();
+        assert_eq!(item["description"], "Updated synthetic calendar");
+        assert_eq!(item["global_params"], json!({}));
+        assert!(!item.to_string().contains("secret-ics-path"));
+        assert!(!item.to_string().contains("Imposed name"));
+    }
+    sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) VALUES($1,$2)")
+        .bind(role)
+        .bind(privilege)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let rows: Vec<Value> = options(&owner_token).send().await.unwrap()
+        .error_for_status().unwrap().json().await.unwrap();
+    let item = rows.iter().find(|row| row["id"] == service).unwrap();
+    assert_eq!(item["global_params"]["label"]["value"], "Imposed name");
+    assert_eq!(item["global_params"]["url"], params["params"]["url"]);
+    assert!(!item.to_string().contains("secret-ics-path"));
     // Import, overwrite and export the same binding without copying its credentials.
     let bridge = format!("bridge-{}", Uuid::new_v4().simple());
     let definition = json!({

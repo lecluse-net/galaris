@@ -31,7 +31,13 @@ async fn scheduled(pool: &PgPool, id: Uuid, hours: i64, delays: Value) {
 
 async fn exercise(pool: &PgPool, id: Uuid, first: i64, second: i64) -> Uuid {
     scheduled(pool, id, first, json!([second * 3600])).await;
-    batch(pool, Some(id)).await.unwrap();
+    assert_eq!(batch(pool, Some(id)).await.unwrap(), IDLE);
+    sqlx::query(
+        "UPDATE public.messenger_interactions SET metadata=metadata||jsonb_build_object(
+            '_reminder_due',clock_timestamp()+interval '2 minutes') WHERE id=$1",
+    ).bind(id).execute(pool).await.unwrap();
+    let next = batch(pool, Some(id)).await.unwrap();
+    assert!(next > Duration::ZERO && next <= Duration::from_secs(120));
     due(pool, id).await;
     let (a, b) = tokio::join!(batch(pool, Some(id)), batch(pool, Some(id)));
     a.unwrap();

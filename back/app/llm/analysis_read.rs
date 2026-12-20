@@ -5,7 +5,9 @@ mod cancel;
 use crate::app::{
     document::work_files, harness::contracts::InferenceError, services::native_capabilities,
 };
-pub(crate) use cancel::{cancel, cancel_snapshot, drain_cancellations};
+pub(crate) use cancel::{cancel, cancel_snapshot, drain_with_deadline};
+#[cfg(test)]
+pub(crate) use cancel::drain_cancellations;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -47,13 +49,10 @@ pub(crate) async fn offer(
         Some((work, user)) => (Some(work), user),
         None => (
             None,
-            sqlx::query_scalar(
-                "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-            )
-            .bind(agent)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(storage)?,
+            crate::app::agent::lock_manager(tx, agent)
+                .await
+                .map_err(storage)?
+                .ok_or(InferenceError::Storage)?,
         ),
     };
     if !crate::core::authorize::lock_any(

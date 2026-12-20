@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized, query_flag},
     user::Actor,
 };
@@ -86,21 +85,12 @@ async fn list(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, READ).await? {
-        return Err(authorize::missing_privileges(&headers, READ));
-    }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *tx, &actor, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
+        .await?
+        .management();
     if let Some(id) = filters.agent_id
         && !global
-        && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.agents
-         WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL)",
-        )
-        .bind(id)
-        .bind(actor.user.id)
-        .fetch_one(&mut *tx)
-        .await?
+        && !crate::app::agent::managed(&mut *tx, id, actor.user.id, false).await?
     {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,

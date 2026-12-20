@@ -695,14 +695,7 @@ async fn authorize_history(
         {
             None
         } else {
-            Some(
-                sqlx::query_scalar::<_, i32>(
-                    "SELECT id FROM agents WHERE user_id = $1 AND deleted_at IS NULL",
-                )
-                .bind(actor.user.id)
-                .fetch_all(&mut *tx)
-                .await?,
-            )
+            Some(crate::app::agent::owned_ids(&mut tx, actor.user.id).await?)
         };
     tx.commit().await?;
     let store = InferenceStore::new(state.pool.clone());

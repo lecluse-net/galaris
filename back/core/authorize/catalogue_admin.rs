@@ -2,11 +2,11 @@ use axum::{
     Extension, Json, Router,
     extract::{Path, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{PgExecutor, types::Json as SqlJson};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 
 use super::{
     MANAGE_PRIVILEGE, MANAGE_ROLE, Privilege, READ_PRIVILEGE, READ_ROLE, Role, RoleWithPrivileges,
@@ -14,6 +14,7 @@ use super::{
 };
 use crate::core::{
     http::{ApiError, AppState, localized},
+    store,
     user::{Actor, LocalizedAccount, UserAccessObserver, notify_access_changed},
 };
 
@@ -106,14 +107,11 @@ async fn create_privilege(
     LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<NewPrivilege>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
+    let writer = DefinitionWriter::begin(&state.pool, &actor, &headers).await?;
     let body = input(body)?;
     validate(Some(&body.code), 100)?;
     validate(body.display_name.as_deref(), 255)?;
-    let result: Privilege = sqlx::query_as("INSERT INTO privileges (code,display_name,privilege_list_id) VALUES ($1,$2,$3) RETURNING id,code,display_name,privilege_list_id")
-        .bind(body.code).bind(body.display_name).bind(body.privilege_list_id).fetch_one(&mut *tx).await
-        .map_err(|error| write_error(error,"Privilege code already exists"))?;
-    tx.commit().await?;
+    let result = writer.create_privilege(body).await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
 
@@ -122,20 +120,8 @@ async fn delete_privilege(
     LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
-    let protected: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM role_privileges p JOIN roles r ON r.id=p.role_id WHERE r.code='admin' AND p.privilege_id=$1)")
-        .bind(id).fetch_one(&mut *tx).await?;
-    if protected {
-        return Err(protect_admin(&headers));
-    }
-    let result = sqlx::query("DELETE FROM privileges WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    if result.rows_affected() == 0 {
-        return Err(missing("Privilege not found"));
-    }
-    tx.commit().await?;
+    let writer = DefinitionWriter::begin(&state.pool, &actor, &headers).await?;
+    writer.remove_privilege(id, &headers).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -150,22 +136,11 @@ async fn create_role(
     LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<NewRole>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
+    let tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
     let body = input(body)?;
     validate(Some(&body.code), 100)?;
     validate(body.display_name.as_deref(), 150)?;
-    // Current roles start with explicit grants only. NULL markers are reserved
-    // for rows that need the historical privilege projections.
-    let role: Role = sqlx::query_as(
-        "INSERT INTO roles(code,display_name,domain_privileges_initialized_at,functional_isolation_initialized_at)
-         VALUES($1,$2,now(),now()) RETURNING id,code,display_name",
-    )
-    .bind(body.code)
-    .bind(body.display_name)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| write_error(error, "Role code already exists"))?;
-    crate::core::events::Fact::RoleCreated.commit(tx).await?;
+    let role = Role::create(tx, body).await?;
     Ok((StatusCode::CREATED, Json(role)))
 }
 
@@ -188,23 +163,11 @@ async fn update_role(
     Path(id): Path<i32>,
     body: Result<Json<RoleChange>, JsonRejection>,
 ) -> Result<Json<Role>, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
+    let tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
     let body = input(body)?;
     validate(body.code.as_deref(), 100)?;
     validate(body.display_name.as_ref().and_then(|v| v.as_deref()), 150)?;
-    let current: String = sqlx::query_scalar("SELECT code FROM roles WHERE id=$1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| missing("Role not found"))?;
-    if current == "admin" && body.code.as_deref().is_some_and(|code| code != current) {
-        return Err(protect_admin(&headers));
-    }
-    let role=sqlx::query_as("UPDATE roles SET code=coalesce($2,code),display_name=CASE WHEN $3 THEN $4 ELSE display_name END WHERE id=$1 RETURNING id,code,display_name")
-        .bind(id).bind(body.code).bind(body.display_name.is_some()).bind(body.display_name.flatten())
-        .fetch_one(&mut *tx).await.map_err(|error|write_error(error,"Role code already exists"))?;
-    crate::core::events::Fact::RoleUpdated.commit(tx).await?;
-    Ok(Json(role))
+    Ok(Json(Role::change(tx, id, body, &headers).await?))
 }
 
 async fn delete_role(
@@ -213,20 +176,8 @@ async fn delete_role(
     LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
-    let current: String = sqlx::query_scalar("SELECT code FROM roles WHERE id=$1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| missing("Role not found"))?;
-    if current == "admin" {
-        return Err(protect_admin(&headers));
-    }
-    sqlx::query("DELETE FROM roles WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    crate::core::events::Fact::RoleDeleted.commit(tx).await?;
+    let tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
+    Role::remove(tx, id, &headers).await?;
     notify_access_changed(
         observer.map(|Extension(observer)| observer),
         &state.pool,
@@ -288,28 +239,9 @@ async fn role_links(
     body: Result<Json<PrivilegeIds>, JsonRejection>,
     add: bool,
 ) -> Result<Json<RoleWithPrivileges>, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
+    let tx = admin_write(&state.pool, &actor, &headers, MANAGE_ROLE).await?;
     let ids = input(body)?.privilege_ids;
-    let role: String = sqlx::query_scalar("SELECT code FROM roles WHERE id=$1 FOR UPDATE")
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| missing("Role not found"))?;
-    if !add && !ids.is_empty() && role == "admin" {
-        return Err(protect_admin(&headers));
-    }
-    let statement = if add {
-        "INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE id=ANY($2) ON CONFLICT DO NOTHING"
-    } else {
-        "DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id=ANY($2)"
-    };
-    let changes = sqlx::query(statement)
-        .bind(id)
-        .bind(ids)
-        .execute(&mut *tx)
-        .await?;
-    let result = role_with_privileges(&mut *tx, id, &headers).await?;
-    crate::core::events::Fact::RolePrivilegesChanged.commit_if(tx, changes.rows_affected() > 0).await?;
+    let result = Role::set_links(tx, id, ids, add, &headers).await?;
     notify_access_changed(observer, &state.pool, None).await;
     Ok(Json(result))
 }
@@ -324,43 +256,24 @@ struct ListChange {
     display_name: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(FromRow, Serialize)]
 struct PrivilegeList {
     id: i32,
     display_name: String,
     translation_key: Option<String>,
+    #[sqlx(json)]
     privileges: Vec<Privilege>,
 }
 
-type ListRow = (i32, String, Option<String>, SqlJson<Vec<Privilege>>);
 const LIST_SQL: &str =
     "SELECT l.id,l.display_name,l.translation_key,coalesce((SELECT json_agg(p ORDER BY p.id)
-    FROM privileges p WHERE p.privilege_list_id=l.id),'[]'::json) FROM privilege_lists l";
-
-impl From<ListRow> for PrivilegeList {
-    fn from((id, display_name, translation_key, privileges): ListRow) -> Self {
-        Self {
-            id,
-            display_name,
-            translation_key,
-            privileges: privileges.0,
-        }
-    }
-}
-
-async fn list_item(db: impl PgExecutor<'_>, id: i32) -> Result<PrivilegeList, ApiError> {
-    sqlx::query_as::<_, ListRow>(&format!("{LIST_SQL} WHERE l.id=$1"))
-        .bind(id)
-        .fetch_optional(db)
-        .await?
-        .map(Into::into)
-        .ok_or_else(|| missing("Privilege list not found"))
-}
+     FROM public.privileges p WHERE p.privilege_list_id=l.id),'[]'::json) AS privileges
+     FROM public.privilege_lists l";
 
 async fn lists(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,
-) -> Result<Json<Vec<PrivilegeList>>, ApiError> {
+) -> Result<Response, ApiError> {
     require_any(
         &state.pool,
         &actor,
@@ -368,10 +281,10 @@ async fn lists(
         &[READ_PRIVILEGE, MANAGE_PRIVILEGE, READ_ROLE, MANAGE_ROLE],
     )
     .await?;
-    let rows = sqlx::query_as::<_, ListRow>(&format!("{LIST_SQL} ORDER BY l.display_name"))
-        .fetch_all(&state.pool)
-        .await?;
-    Ok(Json(rows.into_iter().map(Into::into).collect()))
+    if let Some(data) = super::catalogue::definitions(&state.pool).await? {
+        return Ok(Json(data.lists()).into_response());
+    }
+    Ok(Json(PrivilegeList::all(&state.pool).await?).into_response())
 }
 
 async fn create_list(
@@ -379,25 +292,10 @@ async fn create_list(
     LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<ListName>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
+    let writer = DefinitionWriter::begin(&state.pool, &actor, &headers).await?;
     let display_name = input(body)?.display_name;
     validate(Some(&display_name), 255)?;
-    let id =
-        sqlx::query_scalar("INSERT INTO privilege_lists(display_name) VALUES($1) RETURNING id")
-            .bind(&display_name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| write_error(error, "Privilege list already exists"))?;
-    tx.commit().await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(PrivilegeList {
-            id,
-            display_name,
-            translation_key: None,
-            privileges: vec![],
-        }),
-    ))
+    Ok((StatusCode::CREATED, Json(writer.create_list(display_name).await?)))
 }
 
 async fn update_list(
@@ -406,15 +304,10 @@ async fn update_list(
     Path(id): Path<i32>,
     body: Result<Json<ListChange>, JsonRejection>,
 ) -> Result<Json<PrivilegeList>, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
-    if let Some(name) = input(body)?.display_name {
-        validate(Some(&name), 255)?;
-        sqlx::query("UPDATE privilege_lists SET display_name=$2,translation_key=CASE WHEN display_name=$2 THEN translation_key ELSE NULL END WHERE id=$1")
-            .bind(id).bind(name).execute(&mut *tx).await.map_err(|error|write_error(error,"Privilege list already exists"))?;
-    }
-    let result = list_item(&mut *tx, id).await?;
-    tx.commit().await?;
-    Ok(Json(result))
+    let writer = DefinitionWriter::begin(&state.pool, &actor, &headers).await?;
+    let name = input(body)?.display_name;
+    validate(name.as_deref(), 255)?;
+    Ok(Json(writer.rename_list(id, name).await?))
 }
 
 async fn delete_list(
@@ -422,15 +315,8 @@ async fn delete_list(
     LocalizedAccount(actor, headers): LocalizedAccount,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
-    let result = sqlx::query("DELETE FROM privilege_lists WHERE id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    if result.rows_affected() == 0 {
-        return Err(missing("Privilege list not found"));
-    }
-    tx.commit().await?;
+    let writer = DefinitionWriter::begin(&state.pool, &actor, &headers).await?;
+    writer.remove_list(id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -460,24 +346,234 @@ async fn list_links(
     body: Result<Json<PrivilegeIds>, JsonRejection>,
     add: bool,
 ) -> Result<Json<PrivilegeList>, ApiError> {
-    let mut tx = admin_write(&state.pool, &actor, &headers, MANAGE_PRIVILEGE).await?;
+    let writer = DefinitionWriter::begin(&state.pool, &actor, &headers).await?;
     let ids = input(body)?.privilege_ids;
-    sqlx::query_scalar::<_, i32>("SELECT id FROM privilege_lists WHERE id=$1 FOR UPDATE")
+    Ok(Json(writer.set_list_links(id, ids, add).await?))
+}
+
+impl Role {
+    async fn lock(db: &mut PgConnection, id: i32) -> Result<Self, ApiError> {
+        sqlx::query_as("SELECT id,code,display_name FROM public.roles WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            .ok_or_else(|| missing("Role not found"))
+    }
+
+    async fn create(mut tx: Transaction<'_, Postgres>, body: NewRole) -> Result<Self, ApiError> {
+        // Current roles start with explicit grants only. NULL markers are reserved
+        // for rows that need the historical privilege projections.
+        let role: Role = sqlx::query_as(
+            "INSERT INTO roles(code,display_name,domain_privileges_initialized_at,functional_isolation_initialized_at)
+             VALUES($1,$2,now(),now()) RETURNING id,code,display_name",
+        )
+        .bind(body.code)
+        .bind(body.display_name)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| write_error(error, "Role code already exists"))?;
+        crate::core::events::Fact::RoleCreated.commit(tx).await?;
+        Ok(role)
+    }
+
+    async fn change(
+        mut tx: Transaction<'_, Postgres>,
+        id: i32,
+        body: RoleChange,
+        headers: &HeaderMap,
+    ) -> Result<Self, ApiError> {
+        let current = Self::lock(&mut tx, id).await?;
+        let renamed = body.code.as_ref().is_some_and(|code| code != &current.code);
+        if current.code == "admin" && renamed {
+            return Err(protect_admin(headers));
+        }
+        if !renamed && body.display_name.as_ref().is_none_or(|name| name == &current.display_name) {
+            tx.commit().await?;
+            return Ok(current);
+        }
+        let role = sqlx::query_as(
+            "UPDATE public.roles SET code=coalesce($2,code),
+             display_name=CASE WHEN $3 THEN $4 ELSE display_name END
+             WHERE id=$1 RETURNING id,code,display_name",
+        )
         .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| missing("Privilege list not found"))?;
-    let statement = if add {
-        "UPDATE privileges SET privilege_list_id=$1 WHERE id=ANY($2)"
-    } else {
-        "UPDATE privileges SET privilege_list_id=NULL WHERE privilege_list_id=$1 AND id=ANY($2)"
-    };
-    sqlx::query(statement)
+        .bind(body.code)
+        .bind(body.display_name.is_some())
+        .bind(body.display_name.flatten())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| write_error(error, "Role code already exists"))?;
+        crate::core::events::Fact::RoleUpdated.commit(tx).await?;
+        Ok(role)
+    }
+
+    async fn set_links(
+        mut tx: Transaction<'_, Postgres>,
+        id: i32,
+        ids: Vec<i32>,
+        add: bool,
+        headers: &HeaderMap,
+    ) -> Result<RoleWithPrivileges, ApiError> {
+        let role = Self::lock(&mut tx, id).await?;
+        if !add && !ids.is_empty() && role.code == "admin" {
+            return Err(protect_admin(headers));
+        }
+        let statement = if add {
+            "INSERT INTO public.role_privileges(role_id,privilege_id)
+             SELECT $1,id FROM public.privileges WHERE id=ANY($2) ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM public.role_privileges WHERE role_id=$1 AND privilege_id=ANY($2)"
+        };
+        let changed = !ids.is_empty() && sqlx::query(statement)
+            .bind(id)
+            .bind(ids)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected() > 0;
+        let result = role_with_privileges(&mut *tx, id, headers).await?;
+        crate::core::events::Fact::RolePrivilegesChanged.commit_if(tx, changed).await?;
+        Ok(result)
+    }
+
+    async fn remove(mut tx: Transaction<'_, Postgres>, id: i32, headers: &HeaderMap) -> Result<(), ApiError> {
+        if Self::lock(&mut tx, id).await?.code == "admin" {
+            return Err(protect_admin(headers));
+        }
+        sqlx::query("DELETE FROM public.roles WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        crate::core::events::Fact::RoleDeleted.commit(tx).await?;
+        Ok(())
+    }
+}
+
+impl PrivilegeList {
+    async fn all(pool: &PgPool) -> Result<Vec<Self>, sqlx::Error> {
+        sqlx::query_as(&format!("{LIST_SQL} ORDER BY l.display_name"))
+            .fetch_all(pool)
+            .await
+    }
+}
+
+/// All edits to display definitions use the same administrative locks and
+/// commit their invalidation before any subsequent request can reuse them.
+struct DefinitionWriter<'a> {
+    pool: &'a PgPool,
+    tx: Transaction<'a, Postgres>,
+}
+
+impl<'a> DefinitionWriter<'a> {
+    async fn begin(pool: &'a PgPool, actor: &Actor, headers: &HeaderMap) -> Result<Self, ApiError> {
+        let tx = admin_write(pool, actor, headers, MANAGE_PRIVILEGE).await?;
+        Ok(Self { pool, tx })
+    }
+
+    async fn create_privilege(mut self, body: NewPrivilege) -> Result<Privilege, ApiError> {
+        let row = sqlx::query_as(
+            "INSERT INTO public.privileges(code,display_name,privilege_list_id)
+             VALUES($1,$2,$3) RETURNING id,code,display_name,privilege_list_id",
+        )
+        .bind(body.code)
+        .bind(body.display_name)
+        .bind(body.privilege_list_id)
+        .fetch_one(&mut *self.tx)
+        .await
+        .map_err(|error| write_error(error, "Privilege code already exists"))?;
+        store::commit(self.tx, self.pool, &["privileges"]).await?;
+        Ok(row)
+    }
+
+    async fn remove_privilege(mut self, id: i32, headers: &HeaderMap) -> Result<(), ApiError> {
+        let removed = sqlx::query(
+            "DELETE FROM public.privileges WHERE id=$1 AND NOT EXISTS (
+                 SELECT FROM public.role_privileges p JOIN public.roles r ON r.id=p.role_id
+                 WHERE r.code='admin' AND p.privilege_id=$1
+             )",
+        )
         .bind(id)
-        .bind(ids)
-        .execute(&mut *tx)
+        .execute(&mut *self.tx)
         .await?;
-    let result = list_item(&mut *tx, id).await?;
-    tx.commit().await?;
-    Ok(Json(result))
+        if removed.rows_affected() == 0 {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.privileges WHERE id=$1)")
+                .bind(id).fetch_one(&mut *self.tx).await?;
+            return Err(if exists { protect_admin(headers) } else { missing("Privilege not found") });
+        }
+        store::commit(self.tx, self.pool, &["privileges"]).await?;
+        Ok(())
+    }
+
+    async fn create_list(mut self, name: String) -> Result<PrivilegeList, ApiError> {
+        let item = sqlx::query_as(
+            "INSERT INTO public.privilege_lists(display_name) VALUES($1)
+             RETURNING id,display_name,translation_key,'[]'::json AS privileges",
+        )
+        .bind(name)
+        .fetch_one(&mut *self.tx)
+        .await
+        .map_err(|error| write_error(error, "Privilege list already exists"))?;
+        store::commit(self.tx, self.pool, &["privilege_lists"]).await?;
+        Ok(item)
+    }
+
+    async fn remove_list(mut self, id: i32) -> Result<(), ApiError> {
+        let result = sqlx::query("DELETE FROM public.privilege_lists WHERE id=$1")
+            .bind(id)
+            .execute(&mut *self.tx)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(missing("Privilege list not found"));
+        }
+        // The foreign key also clears privilege_list_id on each former member.
+        store::commit(self.tx, self.pool, &["privilege_lists", "privileges"]).await?;
+        Ok(())
+    }
+
+    async fn rename_list(mut self, id: i32, name: Option<String>) -> Result<PrivilegeList, ApiError> {
+        let changed = if let Some(name) = name {
+            sqlx::query(
+                "UPDATE public.privilege_lists SET display_name=$2,translation_key=NULL
+                 WHERE id=$1 AND display_name IS DISTINCT FROM $2",
+            )
+            .bind(id)
+            .bind(name)
+            .execute(&mut *self.tx)
+            .await
+            .map_err(|error| write_error(error, "Privilege list already exists"))?
+            .rows_affected() > 0
+        } else {
+            false
+        };
+        self.finish_list(id, changed, "privilege_lists").await
+    }
+
+    async fn set_list_links(mut self, id: i32, ids: Vec<i32>, add: bool) -> Result<PrivilegeList, ApiError> {
+        sqlx::query_scalar::<_, i32>("SELECT id FROM public.privilege_lists WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *self.tx)
+            .await?
+            .ok_or_else(|| missing("Privilege list not found"))?;
+        let statement = if add {
+            "UPDATE public.privileges SET privilege_list_id=$1 WHERE id=ANY($2) AND privilege_list_id IS DISTINCT FROM $1"
+        } else {
+            "UPDATE public.privileges SET privilege_list_id=NULL WHERE privilege_list_id=$1 AND id=ANY($2)"
+        };
+        let changed = !ids.is_empty() && sqlx::query(statement)
+            .bind(id).bind(ids).execute(&mut *self.tx).await?.rows_affected() > 0;
+        self.finish_list(id, changed, "privileges").await
+    }
+
+    async fn finish_list(mut self, id: i32, changed: bool, table: &'static str) -> Result<PrivilegeList, ApiError> {
+        let result = sqlx::query_as(&format!("{LIST_SQL} WHERE l.id=$1"))
+            .bind(id)
+            .fetch_optional(&mut *self.tx)
+            .await?
+            .ok_or_else(|| missing("Privilege list not found"))?;
+        if changed {
+            store::commit(self.tx, self.pool, &[table]).await?;
+        } else {
+            self.tx.commit().await?;
+        }
+        Ok(result)
+    }
 }

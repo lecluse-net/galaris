@@ -3,7 +3,7 @@ use super::{
     access,
     cases::{Case, lock_dataset, missing},
     create::{invalid, valid_name},
-    edit::{MECHANISMS, parameters},
+    edit::parameters,
 };
 use crate::core::{
     http::{ApiError, AppState},
@@ -49,7 +49,7 @@ struct Contract {
 }
 
 static CONTRACTS: LazyLock<BTreeMap<&'static str, Contract>> = LazyLock::new(|| {
-    MECHANISMS
+    crate::app::lab::catalogue::REGISTRY
         .iter()
         .filter_map(|definition| {
             let key = definition["key"].as_str()?;
@@ -296,28 +296,30 @@ pub(super) async fn update(
         items.retain(|name| seen.insert(name.clone()));
     }
     let dataset = lock_dataset(&mut tx, &mechanism, id, &headers).await?;
-    let previous=sqlx::query_as::<_,Case>("SELECT * FROM lab_evaluation_cases WHERE id=$1 AND dataset_id=$2 AND deleted_at IS NULL FOR UPDATE")
-        .bind(id).bind(dataset).fetch_optional(&mut *tx).await?.ok_or_else(||missing(&headers))?;
-    if data.revision != previous.revision {
+    let current = super::store::lock_edit_case(&mut tx, id, &mechanism, Some(dataset), false)
+        .await?
+        .ok_or_else(|| missing(&headers))?;
+    let revision = current.revision;
+    if data.revision != revision {
         return Err(super::edit::revision_conflict(&headers));
     }
-    let shared = sqlx::query_scalar("SELECT parameters FROM lab_evaluation_datasets WHERE id=$1")
-        .bind(dataset)
-        .fetch_one(&mut *tx)
-        .await?;
-    let shared = parameters(&mechanism, shared)?;
+    let shared = parameters(&mechanism, current.parameters)?;
     let (input, output) = validate(&mechanism, data.input_data, data.expected_output, &shared)?;
     check_plan(&mut tx, &mechanism, &output).await?;
-    let updated=sqlx::query_as::<_,Case>(
-        "UPDATE lab_evaluation_cases SET name=coalesce($2,name),categories=coalesce($3,categories),
-             input_data=$4,expected_output=$5,readiness='ready',revision=revision+1,updated_by=$6,updated_at=now()
-         WHERE id=$1 AND (name,categories,input_data,expected_output,readiness)
-           IS DISTINCT FROM (coalesce($2,name),coalesce($3,categories),$4,$5,'ready')
-         RETURNING *")
-        .bind(id).bind(data.name.as_deref().map(str::trim)).bind(data.categories.map(|v|json!(v)))
-        .bind(input).bind(output).bind(actor.user.id).fetch_optional(&mut *tx).await?;
-    crate::core::events::Fact::LabCaseUpdated.commit_if(tx, updated.is_some()).await?;
-    Ok(Json(updated.unwrap_or(previous)))
+    let saved = super::store::CasePatch {
+        name: data.name.as_deref().map(str::trim),
+        categories: data.categories.map(|v| json!(v)),
+        input: Some(input),
+        output: Some(output),
+        readiness: Some("ready"),
+        ..Default::default()
+    }
+    .save(&mut tx, id, Some(actor.user.id))
+    .await?;
+    crate::core::events::Fact::LabCaseUpdated
+        .commit_if(tx, saved.revision != revision)
+        .await?;
+    Ok(Json(saved))
 }
 
 #[cfg(test)]
@@ -432,19 +434,43 @@ pub(in crate::app::lab) async fn check_plan(
     key: &str,
     output: &Value,
 ) -> Result<(), ApiError> {
-    if key != "planner"
-        || output["clarification_questions"]
-            .as_array()
-            .is_some_and(|q| !q.is_empty())
-    {
+    check_plans(tx, key, &[output]).await
+}
+
+fn requires_steps(output: &Value) -> bool {
+    output["clarification_questions"].as_array().is_none_or(Vec::is_empty)
+}
+
+pub(super) async fn check_plans(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &str,
+    outputs: &[&Value],
+) -> Result<(), ApiError> {
+    if key != "planner" || !outputs.iter().any(|output| requires_steps(output)) {
         return Ok(());
     }
-    let mut depth = 3usize;
-    let mut leaves = 200usize;
-    for (name,value) in sqlx::query_as::<_,(String,String)>("SELECT name,value FROM public.params WHERE name IN ('WORK_PLAN_MAX_DEPTH','WORK_PLAN_MAX_LEAVES') FOR SHARE").fetch_all(&mut **tx).await?{
-        let n=value.trim().parse::<usize>().map_err(|_|invalid())?;
-        if name=="WORK_PLAN_MAX_DEPTH"{depth=n;}else{leaves=n;}
+    // One locked policy per publication. Each plan gets its own leaf budget.
+    let limits = crate::core::params::lock_stored_values(
+        tx,
+        &["WORK_PLAN_MAX_DEPTH", "WORK_PLAN_MAX_LEAVES"],
+    )
+    .await?;
+    let limit = |name: &str, default| match limits.get(name) {
+        None => Ok(default),
+        Some(value) => value.as_deref().ok_or_else(invalid)?.trim()
+            .parse::<usize>().map_err(|_| invalid()),
+    };
+    let depth = limit("WORK_PLAN_MAX_DEPTH", 3)?;
+    let leaves = limit("WORK_PLAN_MAX_LEAVES", 200)?;
+    for output in outputs {
+        if requires_steps(output) {
+            check_steps(output, depth, leaves)?;
+        }
     }
+    Ok(())
+}
+
+fn check_steps(output: &Value, depth: usize, mut leaves: usize) -> Result<(), ApiError> {
     let mut trailing = false;
     let mut pending = vec![(&output["steps"], 1usize)];
     while let Some((steps, level)) = pending.pop() {

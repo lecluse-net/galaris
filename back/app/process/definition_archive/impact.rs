@@ -168,8 +168,7 @@ pub(in crate::app::process) async fn check(
     digest.update(legacy(&json!([code, row.revision, change])));
     let mut callers = vec![];
     let mut truncated = false;
-    let global = authorize::check_any_in(&mut **tx, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut **tx, actor, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::super::run_access::Grants::read(&mut *tx, actor).await?.management();
     let sql = format!(
         "{PRINCIPALS}
         SELECT d.code,d.label,d.bpmn_xml FROM public.process_definitions d {SHARE_CONFIG}

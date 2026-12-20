@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, time::Duration};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::FromRow;
+use tokio::time::Instant;
 
 use super::{
     provider_admin::{self, CODEX, Provider},
@@ -26,23 +27,101 @@ struct Claim {
 }
 
 pub(crate) async fn serve(state: AppState) {
-    let tz = std::env::var("TZ").unwrap_or_else(|_| "UTC".into());
-    let mut ticker = tokio::time::interval(Duration::from_secs(60));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let cadence = Duration::from_secs(60);
+    let mut ticker = crate::app::signals::PRICING.clock(cadence);
+    let mut zone = None;
     loop {
         tokio::select! {
+            biased;
             _ = state.shutdown.cancelled() => return,
             _ = ticker.tick() => (),
         }
-        tokio::select! {
+        let _permit = tokio::select! {
+            biased;
             _ = state.shutdown.cancelled() => return,
-            result = refresh(&state,&tz) => {
-                if let Err(error) = result {
+            permit = crate::core::health::rollout::admitted() => permit,
+        };
+        // A burst of configuration edits must not accelerate public API
+        // requests. Preserve the previous maximum of one batch per minute.
+        let earliest = Instant::now() + cadence;
+        ticker.not_before(earliest);
+        tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => return,
+            result = cycle(&state, &mut zone) => match result {
+                Ok(delay) => ticker.at(Instant::now() + delay),
+                Err(error) => {
+                    ticker.at(earliest);
                     tracing::warn!(cause=%crate::core::dbadmin::DbAdminError::from(error),"Model pricing refresh failed");
                 }
             },
         }
     }
+}
+
+async fn cycle(
+    state: &AppState,
+    zone: &mut Option<(String, String)>,
+) -> Result<Duration, sqlx::Error> {
+    let requested = std::env::var("TZ").unwrap_or_else(|_| "UTC".into());
+    // Keep PostgreSQL's own names and historical UTC fallback. Consult its
+    // timezone catalogue only on first use and after a timezone change.
+    if zone.as_ref().is_none_or(|(old, _)| old != &requested) {
+        let valid = sqlx::query_scalar(
+            "SELECT coalesce((SELECT name FROM pg_timezone_names WHERE name=$1),'UTC')",
+        )
+        .bind(&requested)
+        .fetch_one(&state.pool)
+        .await?;
+        *zone = Some((requested, valid));
+    }
+    let name = &zone.as_ref().expect("validated timezone").1;
+    let delay = next_delay(state, name, None).await?;
+    if !delay.is_zero() {
+        return Ok(delay);
+    }
+    refresh(state, name).await?;
+    next_delay(state, name, None).await
+}
+
+// Both cutoffs are local wall times. Adding 24 hours to an absolute instant
+// would move the next refresh across the spring and autumn transitions.
+const BOUNDS: &str = "WITH wall AS (
+    SELECT coalesce($2::timestamptz,now()) AS at, $1::text AS zone
+), local_day AS (
+    SELECT at,zone,date_trunc('day',(at AT TIME ZONE zone)-interval '3 hours')
+        +interval '3 hours' AS start_at FROM wall
+), bounds AS (
+    SELECT at,start_at AT TIME ZONE zone AS night,
+        (start_at+interval '1 day') AT TIME ZONE zone AS next_night FROM local_day
+)";
+
+const PENDING: &str = "FROM public.llms l JOIN public.llm_providers p ON p.id=l.llm_provider_id
+    CROSS JOIN bounds b WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL
+    AND l.pricing_auto_update AND l.resource_type='model' AND p.is_active
+    AND p.provider_type <> 'ollama'
+    AND (l.pricing_updated_at IS NULL OR l.pricing_updated_at<b.night)";
+
+async fn next_delay(
+    state: &AppState,
+    zone: &str,
+    reference: Option<DateTime<Utc>>,
+) -> Result<Duration, sqlx::Error> {
+    // Recompute after applying prices. A failed or interrupted claim keeps
+    // its durable 30-minute retry. A skipped lock or full page may be due now.
+    let ms: i64 = sqlx::query_scalar(&format!(
+        "{BOUNDS}, retries AS (
+            SELECT min(coalesce(l.pricing_last_attempt_at+interval '30 minutes',b.at)) AS due
+            {PENDING}
+        )
+        SELECT ceil(1000*extract(epoch FROM least(next_night,due)-at))::bigint
+        FROM bounds CROSS JOIN retries",
+    ))
+    .bind(zone)
+    .bind(reference)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(Duration::from_millis(ms.max(0) as u64))
 }
 
 async fn claim(state: &AppState, zone: &str) -> Result<Vec<Claim>, sqlx::Error> {
@@ -54,26 +133,17 @@ async fn claim_at(
     zone: &str,
     reference: Option<DateTime<Utc>>,
 ) -> Result<Vec<Claim>, sqlx::Error> {
-    sqlx::query_as(
-        "WITH wall AS (
-            SELECT COALESCE($2::timestamptz,now()) AS at, COALESCE((SELECT name FROM pg_timezone_names WHERE name=$1),'UTC') AS zone
-        ), bounds AS (
-            SELECT at, (date_trunc('day', (at AT TIME ZONE zone) - interval '3 hours')
-                + interval '3 hours') AT TIME ZONE zone AS night FROM wall
-        ), selected AS (
+    sqlx::query_as(&format!(
+        "{BOUNDS}, selected AS (
             SELECT l.id,p.updated_at AS provider_revision,b.at
-            FROM public.llms l JOIN public.llm_providers p ON p.id=l.llm_provider_id
-            CROSS JOIN bounds b WHERE l.deleted_at IS NULL AND p.deleted_at IS NULL
-            AND l.pricing_auto_update AND l.resource_type='model' AND p.is_active
-            AND p.provider_type <> 'ollama'
-            AND (l.pricing_updated_at IS NULL OR l.pricing_updated_at<b.night)
+            {PENDING}
             AND (l.pricing_last_attempt_at IS NULL OR l.pricing_last_attempt_at<=b.at-interval '30 minutes')
             ORDER BY l.pricing_last_attempt_at NULLS FIRST,l.id LIMIT 100
             FOR UPDATE OF l SKIP LOCKED
         ) UPDATE public.llms l SET pricing_last_attempt_at=s.at FROM selected s WHERE l.id=s.id
           RETURNING l.id,l.llm_provider_id,l.llm_name,l.primary_capability,l.updated_at,
                     l.pricing_last_attempt_at AS attempted_at,s.provider_revision",
-    ).bind(zone).bind(reference).fetch_all(&state.pool).await
+    )).bind(zone).bind(reference).fetch_all(&state.pool).await
 }
 
 async fn refresh(state: &AppState, zone: &str) -> Result<(), sqlx::Error> {
@@ -437,8 +507,9 @@ mod tests {
             .execute(&state.pool)
             .await
             .unwrap();
-            for (at, count) in [(before, 0), (due, 1), (due, 0)] {
-                let ready = claim_at(&state, "Europe/Paris", Some(at.parse().unwrap()))
+            for (at, count, delay) in [(before, 0, 1), (due, 1, 1800), (due, 0, 1800)] {
+                let reference = Some(at.parse().unwrap());
+                let ready = claim_at(&state, "Europe/Paris", reference)
                     .await
                     .unwrap();
                 let selected: Vec<_> = ready.iter().filter(|row| ids.contains(&row.id)).collect();
@@ -446,6 +517,13 @@ mod tests {
                 assert!(
                     selected.iter().all(|row| row.id == ids[1]),
                     "manual prices are excluded"
+                );
+                // A restart uses the database's local cutoff, then the
+                // persisted retry deadline if a claim did not finish.
+                assert_eq!(
+                    next_delay(&state, "Europe/Paris", reference).await.unwrap(),
+                    Duration::from_secs(delay),
+                    "next price refresh after {at}"
                 );
             }
         }

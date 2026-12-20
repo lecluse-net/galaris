@@ -1,13 +1,15 @@
 //! Topic tools share live account checks and the HTTP edit service.
 
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use chrono::Utc;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{Postgres, Transaction, types::Json};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{catalogue, read};
+use super::catalogue;
 use crate::app::{
+    agent,
+    connection::runtime,
     connection::capabilities::{self, Capability, Kind, State},
     document::agent_topic_resources,
     harness::contracts::InferenceError,
@@ -76,15 +78,9 @@ async fn binding(
     agent: i32,
     read: Operation,
 ) -> Result<Option<(i32, i32, i32)>, InferenceError> {
-    let owner = sqlx::query_scalar::<_, i32>(
-        "SELECT manager.id FROM public.agents a
-         JOIN public.users manager ON manager.id=a.user_id AND manager.is_active
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND a.agent_driver='internal' FOR SHARE OF a,manager",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
+    let owner = agent::lock_active_internal_manager(db, agent)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
     let Some(owner) = owner else {
         return Ok(None);
     };
@@ -94,27 +90,16 @@ async fn binding(
         Err(ReadError::InvalidStoredPolicy) => return Ok(None),
         Err(ReadError::Database(_)) => return Err(InferenceError::Storage),
     }
-    let service = sqlx::query_scalar::<_, i32>("SELECT id FROM public.services WHERE code='topic'")
-        .fetch_optional(&mut **db)
+    let service = capabilities::lock_service_policy_by_code(db, "topic")
         .await
         .map_err(|_| InferenceError::Storage)?;
     let Some(service) = service else {
         return Ok(None);
     };
-    capabilities::lock_service_policy_read(&mut **db, service)
+    let account = runtime::lock_active_account(db, agent, service, "topic")
         .await
         .map_err(|_| InferenceError::Storage)?;
-    let accounts = sqlx::query_scalar::<_, i32>(
-        "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         WHERE c.agent_id=$1 AND c.service_id=$2 AND s.code='topic' AND c.active
-         ORDER BY c.id LIMIT 2 FOR SHARE OF c,s",
-    )
-    .bind(agent)
-    .bind(service)
-    .fetch_all(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    let [account] = accounts.as_slice() else {
+    let Some(account) = account else {
         return Ok(None);
     };
     if matches!(read, Operation::Create)
@@ -130,10 +115,10 @@ async fn binding(
         default: State::Enabled,
         native: true,
     };
-    let policy = capabilities::resolve(&mut **db, *account, service, capability)
+    let policy = capabilities::resolve(&mut **db, account, service, capability)
         .await
         .map_err(|_| InferenceError::Storage)?;
-    Ok((policy.effective_state == State::Enabled).then_some((owner, service, *account)))
+    Ok((policy.effective_state == State::Enabled).then_some((owner, service, account)))
 }
 
 impl Operation {
@@ -180,26 +165,6 @@ struct ItemArgs {
     offset: i64,
     #[serde(default = "limit")]
     limit: i64,
-}
-
-#[derive(Deserialize, Serialize)]
-struct ItemRow {
-    item_type: String,
-    item_id: Uuid,
-    title: String,
-    preview: String,
-    created_at: DateTime<Utc>,
-    metadata: Value,
-}
-
-fn preview(text: &str, max_chars: usize) -> String {
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.chars().count() > max_chars {
-        let first = normalized.chars().take(max_chars - 1).collect::<String>();
-        format!("{}…", first.trim_end())
-    } else {
-        normalized
-    }
 }
 
 fn invalid() -> InferenceError {
@@ -281,64 +246,12 @@ pub(crate) async fn execute(
                 return Err(invalid());
             }
             let id = Uuid::parse_str(args.topic_id.trim()).map_err(|_| invalid())?;
-            read::detail(db, id)
-                .await
-                .map_err(|_| InferenceError::Storage)?
-                .ok_or(InferenceError::Unavailable("Topic not found."))?;
-            items(db, agent, user, id, kind, args.offset, args.limit, None).await
+            if !super::lock_existing(db, id).await.map_err(|_| InferenceError::Storage)? {
+                return Err(InferenceError::Unavailable("Topic not found."));
+            }
+            super::content::items(db, agent, user, id, kind, args.offset, args.limit, None).await
         }
     }
-}
-
-pub(super) async fn items(
-    db: &mut Transaction<'_, Postgres>,
-    agent: i32,
-    user: i32,
-    id: Uuid,
-    kind: Option<String>,
-    offset: i64,
-    limit: i64,
-    selected: Option<&[Uuid]>,
-) -> Result<Value, InferenceError> {
-    let docs = if matches!(kind.as_deref(), None | Some("document")) {
-        agent_topic_resources(db, &[id], user, agent)
-            .await
-            .map_err(|_| InferenceError::Storage)?
-            .into_iter()
-            .map(|d| d.id)
-            .collect::<Vec<_>>()
-    } else {
-        vec![]
-    };
-    let (total, Json(rows)): (i64, Json<Vec<ItemRow>>) =
-        sqlx::query_as(include_str!("tool_items.sql"))
-            .bind(id)
-            .bind(kind)
-            .bind(offset)
-            .bind(limit)
-            .bind(agent)
-            .bind(&docs)
-            .bind(selected)
-            .fetch_one(&mut **db)
-            .await
-            .map_err(|_| InferenceError::Storage)?;
-    let items = rows
-        .into_iter()
-        .map(|mut row| {
-            row.preview = preview(&row.preview, 500);
-            if row.item_type == "message" {
-                let from_text = preview(&row.preview, 120);
-                if !from_text.is_empty() {
-                    row.title = from_text;
-                }
-            }
-            let mut out =
-                serde_json::to_value(row).expect("Topic item has only serializable fields");
-            out["topic_id"] = json!(id);
-            out
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({"items":items,"total":total,"offset":offset,"limit":limit}))
 }
 
 #[cfg(test)]

@@ -53,34 +53,19 @@ impl Browser {
         actor
             .lock_grant(&mut tx, &headers, &["MAIL_ACCESS", "MAIL_EDIT"])
             .await?;
-        if code != "mail"
-            && !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, rights.grants()).await?
-        {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "File privilege required",
-            ));
+        let codes = [rights.grants(), super::GLOBAL].concat();
+        let grants = authorize::lock_granted_codes_in(
+            &mut tx, actor.user.id, actor.role_id, &codes,
+        ).await?;
+        if code != "mail" && !super::super::access::any(&grants, rights.grants()) {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "File privilege required"));
         }
-        let global =
-            authorize::lock_any(&mut tx, actor.user.id, actor.role_id, super::GLOBAL).await?;
-        let (service, mixed): (i32, bool) = sqlx::query_as(
-            "SELECT id, coalesce(file_share_config->>'service' <> 'mail', false)
-             FROM public.services WHERE code=$1 AND jsonb_typeof(mail_config)='object'
-               AND EXISTS(SELECT FROM public.agents WHERE id=$2 AND deleted_at IS NULL
-                   AND ($3 OR user_id=$4))",
-        )
-        .bind(code)
-        .bind(agent)
-        .bind(global)
-        .bind(actor.user.id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(missing)?;
+        let global = grants.contains("AGENT_MANAGE_ALL");
+        let rows = runtime::managed_mailboxes(&mut tx, code, agent, global, actor.user.id).await?;
+        let &(service, mixed, _, _) = rows.first().ok_or_else(missing)?;
         let base = if mixed { "mail/" } else { "" };
         let locator = locator.strip_prefix(base).ok_or_else(missing)?;
-        let ids:Vec<i32>=sqlx::query_scalar(
-            "SELECT id FROM public.connections WHERE service_id=$1 AND agent_id=$2 AND active ORDER BY id",
-        ).bind(service).bind(agent).fetch_all(&mut *tx).await?;
+        let ids: Vec<_> = rows.iter().map(|row| row.2).collect();
         let (connection, path, prefix) = if let Some(rest) = locator.strip_prefix("account/") {
             let (id, path) = rest.split_once('/').ok_or_else(invalid)?;
             let n = id.parse::<i32>().map_err(|_| invalid())?;
@@ -113,50 +98,21 @@ impl Browser {
                 .ok_or_else(missing)?;
             let account = Account::from_saved(&saved, key).ok_or_else(invalid)?;
             if let Some(approver) = account.approver
-                && !sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT FROM public.users WHERE id=$1 AND is_active)",
-                )
-                .bind(approver)
-                .fetch_one(&mut *tx)
-                .await?
+                && !crate::core::user::is_active(&mut *tx, approver).await?
             {
                 return Err(invalid());
             }
             browser.account = Some(account);
             if path.starts_with("indexed/") {
                 let normalized = format!("{code}://account/{id}/{path}");
-                probe = Some(
-                    indexed::prepare(&mut tx, agent, id, &normalized, key)
-                        .await?
-                        .ok_or_else(missing)?,
-                );
-                browser.indexed=Some(sqlx::query_scalar(
-                    "SELECT r.content FROM public.mail_inbound_receipts r
-                     JOIN public.connections c ON r.connection_id=c.id AND c.agent_id=r.agent_id
-                     LEFT JOIN public.connection_function_state l ON l.connection_id=c.id
-                        AND l.capability_kind='tool' AND l.function_name='mail_process'
-                     LEFT JOIN public.service_function_state g ON g.service_id=c.service_id
-                        AND g.capability_kind='tool' AND g.function_name='mail_process'
-                     WHERE c.id=$1 AND r.message_ref=split_part($2,'/',2)
-                       AND r.authorization_generation::text=split_part($2,'/',3)
-                       AND r.authorized_at IS NOT NULL AND r.status NOT IN ('blocked','rejected')
-                       AND coalesce(l.state, CASE l.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END,
-                           g.state, CASE g.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END,'ask') <> 'disabled'
-                     FOR SHARE OF r"
-                ).bind(id).bind(path).fetch_optional(&mut *tx).await?.ok_or_else(missing)?);
+                let (check, content) = indexed::prepare_with_content(
+                    &mut tx, agent, id, &normalized, key, true,
+                ).await?.ok_or_else(missing)?;
+                probe = Some(check);
+                browser.indexed = Some(content);
             }
         } else {
-            // Resolve labels from the non-secret email parameter only.
-            let rows: Vec<(i32,String)>=sqlx::query_as(
-                "SELECT c.id,coalesce(CASE WHEN s.connection_schema->'params'->p.key->>'type'='string' THEN
-                     CASE WHEN s.global_params->p.key->>'forced'='true' THEN s.global_params->p.key->>'value'
-                     ELSE coalesce(nullif(v.param_value,''),s.global_params->p.key->>'value') END END,s.label)
-                 FROM public.connections c JOIN public.services s ON s.id=c.service_id
-                 CROSS JOIN LATERAL (SELECT coalesce(s.mail_config#>>'{param_map,email_address}','email_address') AS key) p
-                 LEFT JOIN public.connection_params v ON v.connection_id=c.id AND v.param_name=p.key
-                 WHERE c.agent_id=$1 AND c.service_id=$2 AND c.active ORDER BY c.id",
-            ).bind(agent).bind(service).fetch_all(&mut *tx).await?;
-            browser.labels = rows;
+            browser.labels = rows.into_iter().map(|(_, _, id, label)| (id, label)).collect();
         }
         tx.commit().await?;
         Ok((browser, probe))

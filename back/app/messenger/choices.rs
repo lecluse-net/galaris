@@ -1,7 +1,7 @@
 //! A model may transmit only the exact, authenticated, one-time decision
 //! already expressed in the current direct Chat message.
 use super::{
-    native_input::{self, Target},
+    native_input::Target,
     process_choices::{Participant, Recipient},
 };
 use crate::{
@@ -36,9 +36,6 @@ async fn channel(tx: &mut Tx<'_>, agent: i32, user: i32) -> Result<Recipient, In
     let recipient = Recipient::admit(tx, agent, user).await?;
     let (_, service, connection) = recipient.identity();
     if native_capabilities::choice_access(tx, agent).await? != (service, connection)
-        || !native_input::connection_channel_enabled(tx, service, connection)
-            .await
-            .map_err(db)?
         || !crate::core::authorize::lock_any(tx, user, None, &["PERMISSION_DECIDE"])
             .await
             .map_err(db)?
@@ -349,14 +346,7 @@ pub(crate) async fn expire_mail_approval(
     .bind(format!("mail-approval:{id}"))
     .fetch_all(&mut **tx)
     .await?;
-    for (room, prompt) in prompts {
-        if let (Some(room), Some(prompt)) = (room, prompt)
-            && let Ok(room) = Uuid::parse_str(&room)
-        {
-            super::notify_chat_message(tx, room, &prompt, false).await?;
-        }
-    }
-    Ok(())
+    super::notify_prompt_updates(tx, &prompts).await
 }
 
 /// Identity of a committed decision. The Mail journal locks the delivery

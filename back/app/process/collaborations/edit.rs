@@ -1,5 +1,5 @@
 //! Changes to pools, links and diagrams form one optimistic definition revision.
-use super::super::definition_archive::{self, WRITE};
+use super::super::definition_store::{Current, Save, WRITE};
 use super::*;
 use crate::core::authorize;
 use axum::extract::rejection::JsonRejection;
@@ -29,37 +29,32 @@ pub(super) async fn save(
     let Json(edit) = input.map_err(|_| invalid(INPUT))?;
     let expected = request(&edit)?;
     let mut tx = state.pool.begin().await?;
-    let current = definition_archive::lock(&mut tx, &code, &actor, &headers).await?;
-    if current.revision != expected {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Process revision changed; reload before saving",
-        ));
-    }
+    let current = Current::lock(&mut tx, &code, &actor, &headers, true).await?;
+    current.expect_revision(expected)?;
     let previous = &current.bpmn_xml;
     let content = update(previous, &identity, &edit)?;
     if content == *previous {
         tx.commit().await?;
         return catalogue(previous, expected).map(Json);
     }
-    let sources = sqlx::query_scalar::<_, Option<Value>>(
-        "SELECT bpmn_sources FROM public.process_definition_revisions WHERE process_id=$1 AND revision=$2"
-    ).bind(current.id).bind(expected).fetch_optional(&mut *tx).await?.flatten();
     let revision = expected
         .checked_add(1)
         .ok_or_else(|| invalid("Process revision limit reached"))?;
     let result = catalogue(&content, revision)?;
-    let sources = validate(&content, &identity, previous, sources.as_ref()).await?;
-    let revised = definition_archive::store_revision(
-        &mut tx,
-        current.id,
-        actor.user.id,
-        &content,
-        sources.as_ref(),
-    )
+    let sources = validate(&content, &identity, previous, current.sources.as_ref()).await?;
+    let changes = Save {
+        id: current.id,
+        expected,
+        xml: &content,
+        sources: sources.as_ref(),
+        title: None,
+        description: None,
+        author: None,
+    }
+    .apply(&mut tx, actor.user.id)
     .await?;
     crate::core::events::Fact::ProcessDefinitionRevised
-        .commit_if(tx, revised)
+        .commit_if(tx, changes.revised)
         .await?;
     Ok(Json(result))
 }

@@ -245,6 +245,55 @@ async fn postgres_external_ingress_keeps_telegram_journal_and_offset_atomic_unde
         .await?
     );
 
+    // A round reads its exact ordered input set or fails as a whole. A
+    // savepoint keeps the rest of the replay and revocation fixture intact.
+    let mut batch = db.begin().await?;
+    let later = record(
+        &mut batch, scope, Some(14), 15,
+        Some(ObservedText { remote_id: "-912:46", ..message("Second observation.") }),
+    ).await?.message.unwrap();
+    let ids = [later, canonical];
+    let inputs = input::lock_round_inputs(&mut batch, scope, &ids).await?;
+    assert_eq!(inputs.iter().map(input::ExternalInput::id).collect::<Vec<_>>(), ids);
+    assert!(!push::has_any_media(&mut batch, scope, &ids).await?);
+    assert!(matches!(
+        input::lock_round_inputs(&mut batch, scope, &[later, Uuid::new_v4()]).await,
+        Err(IngressError::Revoked)
+    ));
+    // A provider can repeat a file ID in an album. Preserve both positions,
+    // use the last descriptor, and reuse anonymous IDs only by exact slot.
+    let entry = |id: &str, name: &str, size| push::ReceivedFile {
+        id: id.into(),
+        name: name.into(),
+        mime: "image/png".into(),
+        url: None,
+        size,
+        kind: "image",
+    };
+    let mut album = [
+        entry("same", "first.png", Some(37)),
+        entry("", "anonymous.png", Some(12)),
+        entry("same", "last.png", None),
+    ];
+    let mut anonymous = None;
+    for name in ["anonymous.png", "edited.png"] {
+        album[1].name = name.to_owned();
+        push::attachments(&mut batch, connection, "-912", &[(later, album.as_slice())]).await?;
+        let rows: Vec<(Uuid,String,Option<i64>)> = sqlx::query_as(
+            "SELECT f.id,f.name,f.size_bytes FROM public.messenger_message_files l
+             JOIN public.messenger_files f ON f.id=l.file_id WHERE l.message_id=$1 ORDER BY l.position",
+        ).bind(later).fetch_all(&mut *batch).await?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], rows[2]);
+        assert_eq!(rows[0].1, "last.png");
+        assert_eq!(rows[0].2, Some(37));
+        assert_ne!(rows[0].0, rows[1].0);
+        assert_eq!(rows[1].0, *anonymous.get_or_insert(rows[1].0));
+        assert_eq!(rows[1].1, name);
+    }
+    assert!(push::has_any_media(&mut batch, scope, &ids).await?);
+    batch.rollback().await?;
+
     for wrong in [
         Scope { agent_id: -1, ..scope },
         Scope { service_id: -1, ..scope },

@@ -1,7 +1,6 @@
 //! Visible agent tokens are bearer capabilities, not user sessions.
 
 use axum::http::{HeaderMap, StatusCode, header};
-use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 
 use crate::core::http::{ApiError, AppState, localized};
@@ -57,7 +56,7 @@ pub(super) async fn authenticate(
             invalid()
         }
     })?;
-    let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+    let token_hash = super::credentials::digest(token);
     let missing_agent = || {
         ApiError::new(
             StatusCode::NOT_FOUND,
@@ -72,17 +71,9 @@ pub(super) async fn authenticate(
     }
 
     let mut tx = state.pool.begin().await?;
-    let (agent_id, driver) = sqlx::query_as::<_, (i32, String)>(
-        if reserve {
-            "SELECT id,agent_driver FROM public.agents WHERE code=$1 AND deleted_at IS NULL FOR NO KEY UPDATE"
-        } else {
-            "SELECT id, agent_driver FROM public.agents WHERE code = $1 AND deleted_at IS NULL FOR SHARE"
-        },
-    )
-    .bind(agent_code)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(missing_agent)?;
+    let (agent_id, driver) = crate::app::agent::lock_by_code(&mut tx, agent_code, reserve)
+        .await?
+        .ok_or_else(missing_agent)?;
     let (token_id, hidden) = sqlx::query_as::<_, (i32, bool)>(
         "SELECT id,hidden FROM public.agent_mcp_tokens
          WHERE agent_id = $1 AND token_hash = $2 AND enabled FOR SHARE",
@@ -128,6 +119,44 @@ pub(super) async fn authenticate(
         },
         tx,
     ))
+}
+
+/// Bind approval and replay to the same visible token on a live internal
+/// agent. Hold both rows until the caller commits its authorization decision.
+pub(crate) async fn lock_visible_token(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    token: i32,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT t.token_hash FROM public.agent_mcp_tokens t
+         JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
+         WHERE t.id=$1 AND a.id=$2 AND a.agent_driver='internal' AND t.enabled AND NOT t.hidden
+         FOR SHARE OF t,a",
+    )
+    .bind(token)
+    .bind(agent)
+    .fetch_optional(db)
+    .await
+}
+
+/// Durable jobs also require a live human manager. Lock the owner in the
+/// same statement as the credential so a reassignment cannot cross the read.
+pub(crate) async fn lock_visible_principal(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    token: i32,
+) -> Result<Option<(i32, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT u.id,t.token_hash FROM public.agent_mcp_tokens t
+         JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL AND a.agent_driver='internal'
+         JOIN public.users u ON u.id=a.user_id AND u.is_active
+         WHERE t.id=$1 AND t.agent_id=$2 AND t.enabled AND NOT t.hidden FOR SHARE OF t,a,u",
+    )
+    .bind(token)
+    .bind(agent)
+    .fetch_optional(db)
+    .await
 }
 
 pub(super) fn bearer(headers: &HeaderMap) -> Option<&str> {

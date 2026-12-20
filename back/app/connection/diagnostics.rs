@@ -8,7 +8,8 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, types::Json as SqlJson};
+use sqlx::{FromRow, PgConnection, Row, postgres::PgRow, types::Json as SqlJson};
+use std::collections::BTreeMap;
 
 use super::{
     management_read::{Metadata, READ_PRIVILEGES},
@@ -18,7 +19,7 @@ use super::{
 use crate::{
     app::services::{
         external_mcp::{self, Inventory},
-        management_read::connection_configuration,
+        management_read::{CONNECTION_COLUMNS, configuration_from_row},
     },
     core::{
         authorize,
@@ -44,6 +45,116 @@ fn check_failure(headers: &HeaderMap) -> &'static str {
     )
 }
 
+#[derive(sqlx::FromRow)]
+struct Probe {
+    service_id: i32,
+    agent_id: Option<i32>,
+    active: bool,
+    service_code: String,
+    mcp: bool,
+    protocols: Vec<String>,
+}
+
+impl Probe {
+    /// Select credentials only for an authorized MCP probe. All other
+    /// adapters receive a protocol name and perform their own live binding.
+    async fn select(
+        state: &AppState,
+        actor: &Actor,
+        headers: &HeaderMap,
+        id: i32,
+    ) -> Result<(Self, Option<Inventory>), ApiError> {
+        let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
+        let global = super::administration::account_scope(&mut *tx, actor, headers, READ_PRIVILEGES).await?;
+        let row = sqlx::query(&format!(
+            "SELECT c.service_id,c.agent_id,c.active,s.code AS service_code,
+              target.code IS NOT NULL AS mcp,target.*,
+              array_remove(CASE
+                WHEN c.user_id IS NOT NULL THEN ARRAY[
+                    CASE WHEN jsonb_typeof(s.mail_config)='object' THEN 'mail' END,
+                    CASE WHEN jsonb_typeof(s.calendar_config)='object' THEN 'calendar' END,
+                    CASE WHEN jsonb_typeof(s.file_share_config)='object' THEN 'file_share' END,
+                    CASE WHEN jsonb_typeof(s.carddav_config)='object' THEN 'carddav' END]
+                WHEN s.code='console' THEN ARRAY['console']
+                ELSE ARRAY[
+                    CASE WHEN s.mail_config <> 'null'::jsonb THEN 'mail' END,
+                    CASE WHEN s.carddav_config <> 'null'::jsonb THEN 'carddav' END,
+                    CASE WHEN s.calendar_config <> 'null'::jsonb THEN 'calendar' END,
+                    CASE WHEN s.rest_config <> 'null'::jsonb THEN 'rest' END,
+                    CASE WHEN s.file_share_config <> 'null'::jsonb AND NOT
+                      (coalesce(s.mail_config <> 'null'::jsonb,false) AND coalesce(s.file_share_config->>'service','')='mail')
+                      THEN 'file_share' END,
+                    CASE WHEN s.messenger_config <> 'null'::jsonb AND NOT
+                      (coalesce(s.mail_config <> 'null'::jsonb,false) AND coalesce(s.messenger_config->>'service','')='mail')
+                      THEN 'messenger' END,
+                    CASE WHEN s.listener_config <> 'null'::jsonb THEN 'listener' END]
+              END,NULL) AS protocols
+             FROM public.connections c JOIN public.services s ON s.id=c.service_id
+             LEFT JOIN LATERAL (
+                SELECT {CONNECTION_COLUMNS},can_disable,global_params,
+                    coalesce((SELECT jsonb_object_agg(p.param_name,p.param_value)
+                              FROM public.connection_params p WHERE p.connection_id=c.id),'{{}}') AS locals
+                WHERE c.agent_id IS NOT NULL AND s.mcp_config <> 'null'::jsonb
+             ) target ON true
+             WHERE c.id=$1 AND (c.user_id=$2 OR EXISTS (
+                SELECT FROM public.agents a WHERE a.id=c.agent_id
+                  AND ($3 OR (a.user_id=$2 AND a.deleted_at IS NULL))))"
+        ))
+        .bind(id)
+        .bind(actor.user.id)
+        .bind(global)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| super::administration::missing(headers))?;
+        let probe = Self::from_row(&row)?;
+        let target = if let (true, Some(agent)) = (probe.mcp, probe.agent_id) {
+            let SqlJson(locals) = row.try_get("locals")?;
+            inventory(&mut tx, state, probe.service_id, Some((id, agent)), locals, &row).await?
+        } else {
+            None
+        };
+        tx.commit().await?;
+        Ok((probe, target))
+    }
+
+    /// Check the exact original authorization again after provider I/O.
+    /// Successful MCP requests additionally bind to the original credentials.
+    async fn recheck(
+        &self,
+        state: &AppState,
+        actor: &Actor,
+        headers: &HeaderMap,
+        id: i32,
+        verified: Option<&Inventory>,
+    ) -> Result<(), ApiError> {
+        if let Some(agent) = self.agent_id {
+            let (mut tx, current) = super::administration::read_managed(state, actor, headers, id).await?;
+            if current.service_id != self.service_id
+                || current.agent_id != agent
+                || current.active != self.active
+                || (verified.is_some() && saved(&mut tx, state, &current).await?.as_ref() != verified)
+            {
+                return Err(super::administration::missing(headers));
+            }
+            tx.commit().await?;
+        } else {
+            let mut tx = state.pool.begin().await?;
+            actor.lock_grant(&mut tx, headers, READ_PRIVILEGES).await?;
+            sqlx::query(
+                "SELECT id FROM public.connections WHERE id=$1 AND user_id=$2 AND service_id=$3 FOR SHARE",
+            )
+            .bind(id)
+            .bind(actor.user.id)
+            .bind(self.service_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| super::administration::missing(headers))?;
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+}
+
 async fn test_saved(
     State(state): State<AppState>,
     actor: Actor,
@@ -51,33 +162,13 @@ async fn test_saved(
     Path(id): Path<i32>,
 ) -> Result<Json<Value>, ApiError> {
     actor.require_web_session(&headers)?;
-    authorize::require_any(&state.pool, &actor, &headers, READ_PRIVILEGES).await?;
-    if let Some((service, mail, calendar, files, carddav)) =
-        sqlx::query_as::<_, (i32, bool, bool, bool, bool)>(
-            "SELECT s.id,coalesce(jsonb_typeof(s.mail_config)='object',false),
-            coalesce(jsonb_typeof(s.calendar_config)='object',false),
-            coalesce(jsonb_typeof(s.file_share_config)='object',false),
-            coalesce(jsonb_typeof(s.carddav_config)='object',false)
-         FROM connections c JOIN services s ON s.id=c.service_id WHERE c.id=$1 AND c.user_id=$2",
-        )
-        .bind(id)
-        .bind(actor.user.id)
-        .fetch_optional(&state.pool)
-        .await?
-    {
+    let (mut account, target) = Probe::select(&state, &actor, &headers, id).await?;
+    if account.agent_id.is_none() {
         let mut checks = Vec::new();
         let mut status = "unsupported";
-        for (protocol, enabled) in [
-            ("mail", mail),
-            ("calendar", calendar),
-            ("file_share", files),
-            ("carddav", carddav),
-        ] {
-            if !enabled {
-                continue;
-            }
+        for protocol in &account.protocols {
             let probe = async {
-                match protocol {
+                match protocol.as_str() {
                     "calendar" => crate::app::calendar::test_saved_connection(&state, id).await,
                     "file_share" => crate::app::file_share::test_saved_connection(&state, id).await,
                     "mail" => crate::bridge::mail::test_personal(&state, id, actor.user.id).await,
@@ -99,63 +190,18 @@ async fn test_saved(
                 "message":if ok{""}else{check_failure(&headers)}}),
             );
         }
-        let mut tx = state.pool.begin().await?;
-        actor.lock_grant(&mut tx, &headers, READ_PRIVILEGES).await?;
-        sqlx::query(
-            "SELECT id FROM connections WHERE id=$1 AND user_id=$2 AND service_id=$3 FOR SHARE",
-        )
-        .bind(id)
-        .bind(actor.user.id)
-        .bind(service)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| super::administration::missing(&headers))?;
-        tx.commit().await?;
+        account.recheck(&state, &actor, &headers, id, None).await?;
         return Ok(Json(json!({"status":status,"checks":checks})));
     }
-    let (mut tx, account) =
-        super::administration::read_managed(&state, &actor, &headers, id).await?;
-    let (code, mcp, mut protocols) = sqlx::query_as::<_, (String,bool,Vec<String>)>(
-        "SELECT code,coalesce(mcp_config <> 'null'::jsonb,false),
-        array_remove(ARRAY[
-          CASE WHEN mail_config <> 'null'::jsonb THEN 'mail' END,
-          CASE WHEN carddav_config <> 'null'::jsonb THEN 'carddav' END,
-          CASE WHEN calendar_config <> 'null'::jsonb THEN 'calendar' END,
-          CASE WHEN rest_config <> 'null'::jsonb THEN 'rest' END,
-          CASE WHEN file_share_config <> 'null'::jsonb AND NOT
-            (coalesce(mail_config <> 'null'::jsonb,false) AND coalesce(file_share_config->>'service','')='mail')
-            THEN 'file_share' END,
-          CASE WHEN messenger_config <> 'null'::jsonb AND NOT
-            (coalesce(mail_config <> 'null'::jsonb,false) AND coalesce(messenger_config->>'service','')='mail')
-            THEN 'messenger' END,
-          CASE WHEN listener_config <> 'null'::jsonb THEN 'listener' END
-        ],NULL) FROM public.services WHERE id=$1",
-    ).bind(account.service_id).fetch_one(&mut *tx).await?;
-    if code == "console" {
-        protocols = vec![code.clone()];
-    }
-    let target = if mcp {
-        saved(&mut tx, &state, &account).await?
-    } else {
-        None
-    };
-    tx.commit().await?;
     let mut checks = Vec::new();
     let mut status = "success";
-    if mcp {
+    if account.mcp {
         let success = match &target {
             Some(target) => target.list(&state.pool, false).await.is_some(),
             None => false,
         };
-        let (mut tx, current) =
-            super::administration::read_managed(&state, &actor, &headers, id).await?;
-        if current.service_id != account.service_id
-            || current.agent_id != account.agent_id
-            || (success && saved(&mut tx, &state, &current).await? != target)
-        {
-            return Err(super::administration::missing(&headers));
-        }
-        tx.commit().await?;
+        let verified = target.as_ref().filter(|_| success);
+        account.recheck(&state, &actor, &headers, id, verified).await?;
         let message = if success {
             localized(
                 &headers,
@@ -171,10 +217,10 @@ async fn test_saved(
         };
         checks.push(json!({"protocol":"mcp","status":status,"message":message}));
     }
-    if !mcp && protocols.is_empty() {
-        protocols.push("internal".into());
+    if !account.mcp && account.protocols.is_empty() {
+        account.protocols.push("internal".into());
     }
-    for protocol in protocols {
+    for protocol in &account.protocols {
         let probe = async {
             match protocol.as_str() {
                 "console" => {
@@ -197,7 +243,7 @@ async fn test_saved(
                 "internal"
                     if crate::app::services::inventory_router::definitions()
                         .iter()
-                        .any(|d| d.service == code) =>
+                        .any(|d| d.service == account.service_code) =>
                 {
                     Some(true)
                 }
@@ -259,15 +305,9 @@ async fn test_saved(
         }
         checks.push(json!({"protocol":protocol,"status":result,"message":message}));
     }
-    let (tx, current) =
-        super::administration::read_managed(&state, &actor, &headers, id).await?;
-    if current.service_id != account.service_id
-        || current.agent_id != account.agent_id
-        || current.active != account.active
-    {
-        return Err(super::administration::missing(&headers));
+    if !account.protocols.is_empty() {
+        account.recheck(&state, &actor, &headers, id, None).await?;
     }
-    tx.commit().await?;
     Ok(Json(json!({"status":status,"checks":checks})))
 }
 
@@ -276,20 +316,68 @@ pub(crate) async fn saved(
     state: &AppState,
     account: &Metadata,
 ) -> Result<Option<Inventory>, ApiError> {
-    let locals: SqlJson<LocalParams> = sqlx::query_scalar(
-        "SELECT coalesce(jsonb_object_agg(param_name,param_value),'{}'::jsonb)
-         FROM public.connection_params WHERE connection_id=$1",
-    )
-    .bind(account.id)
-    .fetch_one(&mut *db)
-    .await?;
-    prepare(
-        db,
-        state,
-        account.service_id,
-        Some((account.id, account.agent_id)),
-        locals.0,
-    )
+    Ok(saved_many(db, state, std::slice::from_ref(account))
+        .await?
+        .remove(&account.id))
+}
+
+/// Resolve the exact authorized accounts in one snapshot. Keep projected
+/// rows in bounded batches and never carry settings into a later request.
+/// OAuth leases still require a fresh lock on their individual grants.
+pub(crate) async fn saved_many(
+    db: &mut PgConnection,
+    state: &AppState,
+    accounts: &[Metadata],
+) -> Result<BTreeMap<i32, Inventory>, ApiError> {
+    let mut inventories = BTreeMap::new();
+    for batch in accounts.chunks(64) {
+        let mut ids = Vec::new();
+        let mut agents = Vec::new();
+        let mut services = Vec::new();
+        let mut active = Vec::new();
+        for account in batch.iter().filter(|account| account.managed) {
+            ids.push(account.id);
+            agents.push(account.agent_id);
+            services.push(account.service_id);
+            active.push(account.active);
+        }
+        if ids.is_empty() {
+            continue;
+        }
+        let rows = sqlx::query(&format!(
+            "SELECT c.id,c.agent_id,c.service_id,{CONNECTION_COLUMNS},can_disable,global_params,
+                    coalesce((SELECT jsonb_object_agg(p.param_name,p.param_value)
+                              FROM public.connection_params p WHERE p.connection_id=c.id),'{{}}') AS locals
+             FROM unnest($1::int[],$2::int[],$3::int[],$4::bool[]) r(account,agent,service,enabled)
+             JOIN public.connections c ON c.id=r.account AND c.agent_id=r.agent
+               AND c.service_id=r.service AND c.active=r.enabled
+             JOIN public.services s ON s.id=c.service_id ORDER BY c.id"
+        ))
+        .bind(ids)
+        .bind(agents)
+        .bind(services)
+        .bind(active)
+        .fetch_all(&mut *db)
+        .await?;
+        for row in rows {
+            let id = row.try_get("id")?;
+            let saved = Some((id, row.try_get("agent_id")?));
+            let SqlJson(locals) = row.try_get("locals")?;
+            let service = row.try_get("service_id")?;
+            if let Some(target) = inventory(db, state, service, saved, locals, &row).await? {
+                inventories.insert(id, target);
+            }
+        }
+    }
+    Ok(inventories)
+}
+
+async fn service_row(db: &mut PgConnection, service: i32) -> Result<Option<PgRow>, sqlx::Error> {
+    sqlx::query(&format!(
+        "SELECT {CONNECTION_COLUMNS},can_disable,global_params FROM public.services WHERE id=$1"
+    ))
+    .bind(service)
+    .fetch_optional(db)
     .await
 }
 
@@ -300,12 +388,25 @@ pub(crate) async fn prepare(
     saved: Option<(i32, i32)>,
     locals: LocalParams,
 ) -> Result<Option<Inventory>, ApiError> {
-    let Some(settings) = connection_configuration(db, service).await? else {
+    let Some(row) = service_row(db, service).await? else {
         return Ok(None);
     };
-    let values = ConnectionValues::diagnostic(settings, locals)?;
+    inventory(db, state, service, saved, locals, &row).await
+}
+
+async fn inventory(
+    db: &mut PgConnection,
+    state: &AppState,
+    service: i32,
+    saved: Option<(i32, i32)>,
+    locals: LocalParams,
+    row: &PgRow,
+) -> Result<Option<Inventory>, ApiError> {
+    let source = row.try_get::<Option<Value>, _>("mcp_config")?.unwrap_or_default();
+    let settings = configuration_from_row(row)?;
+    let values = ConnectionValues::configured(settings.schema, settings.globals, locals)?;
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-    Ok(external_mcp::inventory(db, key, service, saved, &values).await?)
+    Ok(external_mcp::inventory_from_source(db, key, service, saved, &values, &source).await?)
 }
 
 #[derive(Deserialize)]
@@ -322,18 +423,12 @@ async fn preview(
     Json(input): Json<Preview>,
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ_PRIVILEGES).await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    let mcp = sqlx::query_scalar::<_, bool>(
-        "SELECT coalesce(jsonb_typeof(mcp_config)='object',false) FROM public.services WHERE id=$1",
-    )
-    .bind(input.service_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if mcp != Some(true) {
-        let template = if mcp.is_none() {
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    let row = service_row(&mut tx, input.service_id).await?;
+    let mcp = row.as_ref().map(|row| row.try_get::<Option<Value>, _>("mcp_config"))
+        .transpose()?.flatten();
+    if !mcp.is_some_and(|source| source.is_object()) {
+        let template = if row.is_none() {
             localized(
                 &headers,
                 [
@@ -355,7 +450,15 @@ async fn preview(
         let message = template.replace("{}", &input.service_id.to_string());
         return Ok(Json(json!({"success":false,"message":message,"tools":[]})));
     }
-    let target = prepare(&mut tx, &state, input.service_id, None, input.params).await?;
+    let target = inventory(
+        &mut tx,
+        &state,
+        input.service_id,
+        None,
+        input.params,
+        &row.ok_or_else(ApiError::internal)?,
+    )
+    .await?;
     tx.commit().await?;
     let rows = match target {
         Some(target) => target.public_list(&state.pool, false).await,

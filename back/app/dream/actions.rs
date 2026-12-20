@@ -1,6 +1,10 @@
 //! Foreground maintenance choices. Never infer ownership from a read grant.
 use crate::{
-    app::{document, file_share, messenger},
+    app::{
+        agent, document,
+        file_share::{self, CatalogueLocation as Entry},
+        memory, messenger,
+    },
     core::{
         authorize,
         http::{ApiError, AppState},
@@ -15,6 +19,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -120,58 +125,87 @@ pub(super) fn media_actions(descriptor: &Value) -> Vec<&'static str> {
     actions
 }
 
-pub(super) async fn inspect(
+const READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
+// Valid only for the same read snapshot as the item's source checks.
+struct CatalogueAccess {
+    mail: bool,
+    local_archives: Vec<i32>,
+}
+
+async fn inspect(
     db: &mut PgConnection,
     state: &AppState,
     actor: &Actor,
     agent: i32,
     id: Uuid,
-) -> Result<Item, ApiError> {
-    if !authorize::check_any_in(&mut *db, actor, &["MEMORY_EDIT", "MEMORY_ADMIN"]).await? {
+) -> Result<(Item, CatalogueAccess), ApiError> {
+    let grants = authorize::granted_codes_in(
+        &mut *db,
+        actor,
+        &[
+            "MEMORY_EDIT",
+            "MEMORY_ADMIN",
+            "AGENT_MANAGE_ALL",
+            "MAIL_ACCESS",
+            "MAIL_EDIT",
+        ],
+    )
+    .await?;
+    if !grants.contains("MEMORY_EDIT") && !grants.contains("MEMORY_ADMIN") {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Memory editing required",
         ));
     }
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3))")
-        .bind(agent).bind(actor.user.id).bind(global).fetch_one(&mut *db).await?{
-        return Err(ApiError::new(StatusCode::NOT_FOUND,"Agent not found"));
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    if !agent::managed(&mut *db, agent, actor.user.id, global).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Agent not found"));
     }
+    let (item, local_archives) = inspect_authorized(db, state, actor, agent, id).await?;
+    let mail = grants.contains("MAIL_ACCESS") || grants.contains("MAIL_EDIT");
+    Ok((item, CatalogueAccess { mail, local_archives }))
+}
+
+// Both read-only inspection and manual maintenance resolve the live grants
+// and the agent first. The latter holds their locks through the operation.
+pub(super) async fn inspect_authorized(
+    db: &mut PgConnection,
+    state: &AppState,
+    actor: &Actor,
+    agent: i32,
+    id: Uuid,
+) -> Result<(Item, Vec<i32>), ApiError> {
     // Independent notes need no archive credentials, graph traversal or remote
     // providers. Recheck source markers before taking this fast path.
-    let independent: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.memory_items m
-         WHERE m.id=$1 AND m.owner_agent_id=$2 AND m.deleted_at IS NULL
-           AND m.node_kind='memory' AND NOT m.source_managed
-           AND NOT (m.metadata ?| ARRAY['evidence_validator','source_evidence'])
-           AND NOT EXISTS (SELECT FROM public.memory_sources s
-               WHERE s.item_id=m.id AND s.metadata ?| ARRAY['evidence_validator','source_evidence']))"
-    ).bind(id).bind(agent).fetch_one(&mut *db).await?;
-    if independent {
-        return Ok(Item {
+    if memory::independent_note(db, id, agent).await? {
+        let item = Item {
             node_kind: "memory".to_owned(),
             source_managed: false,
             document_format: None,
             descriptor: None,
             owned: true,
-        });
+        };
+        return Ok((item, Vec::new()));
     }
     let archives =
         messenger::archived_accounts(&mut *db, agent, state.encryption.as_deref(), &[]).await?;
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let evidence = super::evidence_source_sql();
-    let sql = include_str!("action_item.sql")
-        .replace(
-            "/* references */",
-            &document::agent_browse_graph_references_sql(&evidence),
-        )
-        .replace("/* source */", &evidence);
-    let item: Item = sqlx::query_as(&messenger::with_archive_accounts(&sql, "$4::jsonb"))
+    static INSPECT: LazyLock<String> = LazyLock::new(|| {
+        let evidence = super::evidence_source_sql();
+        let sql = include_str!("action_item.sql")
+            .replace(
+                "/* references */",
+                &document::agent_browse_graph_references_sql(evidence),
+            )
+            .replace("/* source */", evidence);
+        messenger::with_archive_accounts(&sql, "$4::jsonb")
+    });
+    let item: Item = sqlx::query_as(&INSPECT)
         .bind(agent)
         .bind(id)
         .bind(actor.user.id)
-        .bind(json!(archives))
+        .bind(sqlx::types::Json(&archives))
         .fetch_optional(db)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Memory not found."))?;
@@ -188,18 +222,7 @@ pub(super) async fn inspect(
             },
         ));
     }
-    Ok(item)
-}
-
-#[derive(FromRow)]
-pub(super) struct Entry {
-    pub(super) location_id: Uuid,
-    pub(super) binding_stamp: String,
-    pub(super) source_version: Option<String>,
-    pub(super) file_sha256: Option<String>,
-    #[sqlx(flatten)]
-    entry: file_share::CatalogueEntry,
-    pub(super) descriptor: Value,
+    Ok((item, archives))
 }
 
 async fn files(
@@ -207,29 +230,16 @@ async fn files(
     state: &AppState,
     agent: i32,
     id: Uuid,
-    mail: bool,
+    access: CatalogueAccess,
     verified: &[messenger::VerifiedArchive],
 ) -> Result<Vec<Entry>, ApiError> {
-    let archives =
-        messenger::archived_accounts(&mut *db, agent, state.encryption.as_deref(), verified)
-            .await?;
-    let sql = format!(
-        "WITH args AS (SELECT $2::uuid AS item,$3::integer,$4::integer,$7::jsonb)
-        SELECT current_entry.*,e.descriptor,e.id AS location_id,e.source_version,e.file_sha256 FROM ({}) current_entry
-        JOIN public.file_catalog_entries e ON e.id=current_entry.id CROSS JOIN args
-        WHERE current_entry.node_id=args.item ORDER BY current_entry.id LIMIT 500",
-        messenger::with_archive_accounts(file_share::catalogue_entries_sql(), "$7::jsonb")
-    );
-    Ok(sqlx::query_as(&sql)
-        .bind(agent)
-        .bind(id)
-        .bind(0_i32)
-        .bind(0_i32)
-        .bind(mail)
-        .bind(vec![id])
-        .bind(json!(archives))
-        .fetch_all(db)
-        .await?)
+    let mut archives = access.local_archives;
+    if !verified.is_empty() {
+        archives.extend(
+            messenger::verified_archives(db, agent, state.encryption.as_deref(), verified).await?,
+        );
+    }
+    Ok(file_share::catalogue_locations(db, agent, id, access.mail, json!(archives)).await?)
 }
 
 pub(super) async fn available(
@@ -249,9 +259,8 @@ pub(super) async fn available(
         return Err(invalid());
     }
     let id = Uuid::parse_str(&item).map_err(|_| invalid())?;
-    const READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
     let mut tx = state.pool.begin_with(READ).await?;
-    let node = inspect(&mut tx, &state, &actor, agent, id).await?;
+    let (node, access) = inspect(&mut tx, &state, &actor, agent, id).await?;
     let actions = match node.node_kind.as_str() {
         "memory" if !node.source_managed => vec!["findings"],
         "folder" => vec!["structure"],
@@ -265,8 +274,7 @@ pub(super) async fn available(
                 .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Attachment not found"))?,
         ),
         "file" => {
-            tx.commit().await?;
-            let actions = catalogue(&state, &actor, agent, id)
+            let actions = catalogue_in(tx, &state, &actor, agent, id, access)
                 .await?
                 .map(|e| media_actions(&e.descriptor))
                 .unwrap_or_default();
@@ -284,46 +292,52 @@ pub(super) async fn catalogue(
     agent: i32,
     id: Uuid,
 ) -> Result<Option<Entry>, ApiError> {
-    const READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
     let mut tx = state.pool.begin_with(READ).await?;
-    inspect(&mut tx, state, actor, agent, id).await?;
+    let (item, access) = inspect(&mut tx, state, actor, agent, id).await?;
+    if item.node_kind != "file" {
+        return Err(ApiError::new(StatusCode::CONFLICT, "File source changed"));
+    }
+    catalogue_in(tx, state, actor, agent, id, access).await
+}
 
-    let mut mail = authorize::check_any_in(&mut *tx, actor, &["MAIL_ACCESS", "MAIL_EDIT"]).await?;
+// Enter with an authorized snapshot. Drop the transaction before each remote
+// operation, then repeat all source and grant checks in a fresh snapshot.
+async fn catalogue_in(
+    mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    state: &AppState,
+    actor: &Actor,
+    agent: i32,
+    id: Uuid,
+    mut access: CatalogueAccess,
+) -> Result<Option<Entry>, ApiError> {
     let mut archives = Vec::new();
-    let remote = messenger::remote_archives(&mut tx, agent).await?;
-    if !remote.is_empty() && state.encryption.is_some() {
-        let targets: Vec<(i32, i32, String)> = sqlx::query_as(&format!(
-            "WITH args AS (SELECT $4::integer)
-                     SELECT DISTINCT c.id,c.service_id,s.messenger_config->>'service'
-                     FROM ({}) e JOIN public.connections c ON c.id=e.connection_id
-                     JOIN public.services s ON s.id=c.service_id
-                     WHERE e.node_id=$2 AND e.journal AND c.id=ANY($3::integer[])",
-            file_share::catalogue_entries_sql()
-        ))
-        .bind(agent)
-        .bind(id)
-        .bind(remote)
-        .bind(0_i32)
-        .bind(mail)
-        .bind(None::<Vec<Uuid>>)
-        .fetch_all(&mut *tx)
-        .await?;
+    if state.encryption.is_some() {
+        let remote = messenger::remote_archives(&mut tx, agent).await?;
+        let targets =
+            file_share::catalogue_archives(&mut tx, agent, id, access.mail, &remote).await?;
         for (connection, service, protocol) in targets {
             tx.commit().await?;
             archives.extend(
                 messenger::verify_archive(state, agent, connection, service, &protocol).await,
             );
             tx = state.pool.begin_with(READ).await?;
-            inspect(&mut tx, state, actor, agent, id).await?;
-            mail = authorize::check_any_in(&mut *tx, actor, &["MAIL_ACCESS", "MAIL_EDIT"]).await?;
+            let (fresh, allowed) = inspect(&mut tx, state, actor, agent, id).await?;
+            if fresh.node_kind != "file" {
+                return Err(ApiError::new(StatusCode::CONFLICT, "File source changed"));
+            }
+            access = allowed;
         }
     }
-    let candidates = files(&mut tx, state, agent, id, mail, &archives)
+    let mail = access.mail;
+    let candidates = files(&mut tx, state, agent, id, access, &archives)
         .await?
         .into_iter()
         .map(|e| e.entry)
         .collect::<Vec<_>>();
     tx.commit().await?;
+    if candidates.is_empty() {
+        return Ok(None);
+    }
     let verified = file_share::probe_catalogue(
         &state.pool,
         state.encryption.as_deref(),
@@ -340,12 +354,11 @@ pub(super) async fn catalogue(
         }
     })?;
     tx = state.pool.begin_with(READ).await?;
-    let fresh = inspect(&mut tx, state, actor, agent, id).await?;
+    let (fresh, access) = inspect(&mut tx, state, actor, agent, id).await?;
     if fresh.node_kind != "file" {
         return Err(ApiError::new(StatusCode::CONFLICT, "File source changed"));
     }
-    let mail = authorize::check_any_in(&mut *tx, actor, &["MAIL_ACCESS", "MAIL_EDIT"]).await?;
-    let result = files(&mut tx, state, agent, id, mail, &archives)
+    let result = files(&mut tx, state, agent, id, access, &archives)
         .await?
         .into_iter()
         .find(|e| verified.contains(&e.entry));

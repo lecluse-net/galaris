@@ -3,7 +3,7 @@ use super::super::{access, console_browser::uri};
 use super::*;
 use crate::app::connection::runtime::ConnectionValues;
 use axum::extract::rejection::JsonRejection;
-use sha2::{Digest, Sha256};
+use crate::core::params::crypto::Encryption;
 
 #[derive(Deserialize)]
 pub(super) struct Request {
@@ -66,7 +66,7 @@ fn excluded() -> ApiError {
 }
 
 impl Binding {
-    fn validate(&self, state: &AppState) -> Result<(), ApiError> {
+    fn validate(&self, encryption: Option<&Encryption>) -> Result<(), ApiError> {
         let protocol = self.config["service"].as_str().ok_or_else(excluded)?;
         if !matches!(protocol, "nextcloud" | "samba") {
             return Err(excluded());
@@ -82,7 +82,7 @@ impl Binding {
                 return Ok(None);
             };
             self.values
-                .effective_value(name, state.encryption.as_deref())
+                .effective_value(name, encryption)
                 .map_err(|_| invalid())
         };
         for key in ["login", "password"] {
@@ -121,15 +121,53 @@ impl Binding {
         }
         Ok(())
     }
+}
 
-    fn lock_key(&self) -> i64 {
-        // Python lock_binding uses the signed big-endian prefix of this digest.
-        let key = format!(
-            "file-catalogue:{}:{}:internal",
-            self.connection_id, self.binding_stamp
-        );
-        let digest = Sha256::digest(key.as_bytes());
-        i64::from_be_bytes(digest[..8].try_into().expect("SHA256 prefix"))
+impl Runs<'_> {
+    async fn queue(
+        &mut self,
+        scheme: &str,
+        root: &str,
+        max_entries: i32,
+        max_depth: i32,
+        encryption: Option<&Encryption>,
+    ) -> Result<Value, ApiError> {
+        // Keep local parameter values confined to admission. The binding
+        // digest and the effective settings use the very same snapshot.
+        static ADMISSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            include_str!("../live_bindings.sql")
+                .replace("/* admission locals */", ", params.snapshot AS locals")
+                +
+            "SELECT b.connection_id,b.binding_stamp,b.indexing_mode,s.file_share_config AS config,
+                    s.connection_schema AS schema,s.global_params AS globals,
+                    coalesce(b.locals,'{}') AS locals
+             FROM live_bindings b JOIN public.connections c ON c.id=b.connection_id
+             JOIN public.services s ON s.id=c.service_id
+             WHERE b.service_code=$2 AND jsonb_typeof(s.file_share_config)='object'
+               AND NOT EXISTS (SELECT FROM public.connections other
+                   WHERE other.agent_id=$1 AND other.service_id=c.service_id AND other.active AND other.id<>c.id)
+             FOR SHARE OF c,s"
+        });
+        let binding = sqlx::query_as::<_, Binding>(&ADMISSION)
+            .bind(self.agent)
+            .bind(scheme)
+            .fetch_optional(&mut *self.db)
+            .await?
+            .ok_or_else(excluded)?;
+        binding.validate(encryption)?;
+        runs::lock_catalogue(self.db, binding.connection_id, &binding.binding_stamp, "internal").await?;
+        let run: Value = sqlx::query_scalar(include_str!("start.sql"))
+            .bind(self.agent)
+            .bind(binding.connection_id)
+            .bind(binding.binding_stamp)
+            .bind(root)
+            .bind(max_entries)
+            .bind(max_depth)
+            .bind(crate::core::websocket::CHANNEL)
+            .bind(runs::wake_notice()?)
+            .fetch_one(&mut *self.db)
+            .await?;
+        Ok(run)
     }
 }
 
@@ -153,33 +191,10 @@ pub(super) async fn create(
         &["FILE_INDEX_RUN"],
     )
     .await?;
-    let binding = sqlx::query_as::<_,Binding>(concat!(
-        include_str!("../live_bindings.sql"),
-        "SELECT b.connection_id,b.binding_stamp,b.indexing_mode,s.file_share_config AS config,
-                s.connection_schema AS schema,s.global_params AS globals,
-                coalesce((SELECT jsonb_object_agg(p.param_name,p.param_value)
-                          FROM public.connection_params p WHERE p.connection_id=c.id),'{}') AS locals
-         FROM live_bindings b JOIN public.connections c ON c.id=b.connection_id
-         JOIN public.services s ON s.id=c.service_id
-         WHERE b.service_code=$2 AND jsonb_typeof(s.file_share_config)='object'
-           AND NOT EXISTS (SELECT FROM public.connections other
-               WHERE other.agent_id=$1 AND other.service_id=c.service_id AND other.active AND other.id<>c.id)
-         FOR SHARE OF c,s"
-    )).bind(request.agent_id).bind(&scheme).fetch_optional(&mut *tx).await?.ok_or_else(excluded)?;
-    binding.validate(&state)?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(binding.lock_key())
-        .execute(&mut *tx)
-        .await?;
-    let run: Value = sqlx::query_scalar(include_str!("start.sql"))
-        .bind(request.agent_id)
-        .bind(binding.connection_id)
-        .bind(binding.binding_stamp)
-        .bind(root)
-        .bind(request.max_entries)
-        .bind(request.max_depth)
-        .fetch_one(&mut *tx)
-        .await?;
+    let mut runs = Runs { db: &mut tx, agent: request.agent_id };
+    let run = runs.queue(
+        &scheme, &root, request.max_entries, request.max_depth, state.encryption.as_deref(),
+    ).await?;
     tx.commit().await?;
     Ok(Json(run))
 }

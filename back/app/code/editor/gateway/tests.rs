@@ -32,6 +32,27 @@ async fn editor_rejects_missing_or_ambiguous_scoped_cookies() {
 }
 
 #[tokio::test]
+async fn editor_streams_share_revocation_only_until_the_last_matching_stream_ends() {
+    let app = state();
+    let id = Uuid::new_v4();
+    let connect = |state: AppState, id, cookie: &str| Gate { state, id, cookie: digest(cookie) }.subscribe();
+    let first = connect(app.clone(), id, "original");
+    let other = connect(app.clone(), id, "original");
+    assert!(Arc::ptr_eq(&first, &other));
+    assert!(!Arc::ptr_eq(&first, &connect(app.clone(), id, "rotated")));
+    assert!(!Arc::ptr_eq(&first, &connect(app.clone(), Uuid::new_v4(), "original")));
+    assert!(!Arc::ptr_eq(&first, &connect(state(), id, "original")));
+    let released = Arc::downgrade(&first);
+    drop(first);
+    assert!(released.upgrade().is_some());
+    app.shutdown.cancel();
+    timeout(Duration::from_secs(1), other.revoked.clone()).await.unwrap();
+    assert!(!Arc::ptr_eq(&other, &connect(app, id, "original")));
+    drop(other);
+    assert!(released.upgrade().is_none());
+}
+
+#[tokio::test]
 async fn proxy_isolates_credentials_rewrites_redirects_and_signals_native_readiness() {
     for native in [false, true] {
         let id = Uuid::new_v4();

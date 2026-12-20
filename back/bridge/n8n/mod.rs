@@ -4,13 +4,12 @@ mod client;
 mod configuration;
 mod engine;
 
-pub(crate) use client::Error;
 pub(crate) use configuration::{
-    API_SETTINGS, EXECUTION_LOOKUP, LAUNCH_SETTINGS, discover_definitions, load_configuration,
+    API_SETTINGS, EXECUTION_LOOKUP, LAUNCH_SETTINGS, discover_definitions,
     prepare_discovery, prepare_launch, routes,
 };
 pub(crate) use engine::{
-    CANCEL_MODE, Engine, PreparedStart, RunReference, RunStatus, SERVICE_CODE, Snapshot, StartReceipt, WebhookFile,
+    CANCEL_MODE, Engine, RunReference, RunStatus, SERVICE_CODE, Snapshot, StartReceipt, WebhookFile,
 };
 
 #[cfg(test)]

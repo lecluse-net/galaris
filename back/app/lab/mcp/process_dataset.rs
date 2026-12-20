@@ -82,10 +82,12 @@ pub(super) async fn destination(
     prior: Option<&Value>,
 ) -> Result<Value, InferenceError> {
     let creation = key(agent, args)?;
-    let saved:Option<(Uuid,i32,bool)>=sqlx::query_as("SELECT id,revision,coalesce(owner_agent_id=$2 AND owner_user_id IS NULL AND deleted_at IS NULL AND document_format='data',false) FROM documents WHERE creation_key=$1 FOR SHARE")
-        .bind(&creation).bind(agent).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+    let saved = crate::app::document::work_files::data::lock_synthetic_destination(
+        tx, agent, &creation,
+    )
+    .await?;
     match (saved, prior) {
-        (Some((id, rev, true)), Some(p))
+        (Some((id, rev)), Some(p))
             if p["dataset_id"] == json!(id) && p["revision"] == rev =>
         {
             Ok(json!({"eligible":true,"id":id,"revision":rev}))

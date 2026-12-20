@@ -56,6 +56,35 @@ async fn read(request: RequestBuilder) -> Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
 }
 
+// A committed marker fences earlier notices without relying on a delay.
+async fn dream_wakes(pool: &PgPool, notices: &mut sqlx::postgres::PgListener) -> usize {
+    let marker = Uuid::new_v4().to_string();
+    sqlx::query("SELECT pg_notify('file_index_barrier',$1)")
+        .bind(&marker)
+        .execute(pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut count = 0;
+        loop {
+            let notice = notices.recv().await.unwrap();
+            if notice.channel() == "file_index_barrier" {
+                if notice.payload() == marker {
+                    return count;
+                }
+                continue;
+            }
+            let event: Value = serde_json::from_str(notice.payload()).unwrap();
+            if event["name"] == "dream.wake" {
+                assert!(event["room"].is_null() && event["data"].is_null());
+                count += 1;
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
 async fn seed(pool: &PgPool, agent_id: i32, status: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO public.file_index_runs
@@ -176,22 +205,33 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
     assert_eq!(last["runs"], json!([initial["runs"][1]]));
     assert_eq!(last["total"], 2);
 
+    let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+    notices.listen(crate::core::websocket::CHANNEL).await.unwrap();
+    notices.listen("file_index_barrier").await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let mut runs = Runs { db: &mut tx, agent: first };
+    assert!(runs.cancel(running, &mut events::Batch::new(None)).await.unwrap());
+    tx.rollback().await.unwrap();
+    assert_eq!(initial, read(progress()).await);
     send(cancel(running).bearer_auth(&reader), StatusCode::FORBIDDEN).await;
     send(retry().bearer_auth(&reader), StatusCode::FORBIDDEN).await;
     send(retry().bearer_auth(&operator), StatusCode::NOT_FOUND).await;
     send(cancel(foreign).bearer_auth(&manager), StatusCode::NOT_FOUND).await;
-    for id in [running, finished] {
-        assert_eq!(
-            read(cancel(id).bearer_auth(&manager)).await,
-            json!({"cancelled": true})
-        );
-    }
+    assert_eq!(dream_wakes(&pool, &mut notices).await, 0);
+    let (cancelled, repeated) = tokio::join!(
+        read(cancel(running).bearer_auth(&manager)),
+        read(cancel(running).bearer_auth(&manager)),
+    );
+    assert_eq!(cancelled, json!({"cancelled": true}));
+    assert_eq!(repeated, cancelled);
+    assert_eq!(read(cancel(finished).bearer_auth(&manager)).await, cancelled);
     let cancelled = read(progress()).await;
     assert_eq!(cancelled["runs"][0]["status"], "cancelled");
     assert_eq!(cancelled["runs"][1], initial["runs"][1]);
     read(cancel(running).bearer_auth(&manager)).await;
     assert_eq!(cancelled, read(progress()).await);
     assert_eq!(recorded(&pool, connection).await, [events::INDEX_CANCELLED]);
+    assert_eq!(dream_wakes(&pool, &mut notices).await, 1);
     clear_rules(&pool, owner).await;
 
     let (one, two) = tokio::join!(
@@ -237,6 +277,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
     send(start(&operator), StatusCode::NOT_FOUND).await;
     let (a, b) = tokio::join!(read(start(&manager)), read(start(&manager)));
     assert_eq!(a, b);
+    assert_eq!(dream_wakes(&pool, &mut notices).await, 1);
     assert_eq!(a["root_uri"], format!("{service}://Archive%20space/"));
     assert_eq!(a["status"], "queued");
     assert_eq!(a["max_depth"], 3);
@@ -255,11 +296,13 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
     );
     read(cancel(id).bearer_auth(&manager)).await;
     assert_ne!(read(start(&manager)).await["id"], a["id"]);
+    assert_eq!(dream_wakes(&pool, &mut notices).await, 2);
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
         .bind(connection)
         .execute(&pool)
         .await
         .unwrap();
     send(start(&manager), StatusCode::FORBIDDEN).await;
+    assert_eq!(dream_wakes(&pool, &mut notices).await, 0);
     server.abort();
 }

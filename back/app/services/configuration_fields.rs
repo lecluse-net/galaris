@@ -148,7 +148,7 @@ pub(super) fn integrated(code: &str) -> bool {
 }
 
 /// Canonical installed identities, excluding reserved historical names.
-pub(super) fn integrated_codes() -> &'static HashSet<String> {
+fn integrated_codes() -> &'static HashSet<String> {
     static CODES: OnceLock<HashSet<String>> = OnceLock::new();
     CODES.get_or_init(|| {
         let seed: Value = serde_json::from_str(include_str!("builtin_service_codes.json"))
@@ -165,6 +165,12 @@ pub(super) fn integrated_codes() -> &'static HashSet<String> {
             })
             .collect()
     })
+}
+
+/// Borrow the bundled identifiers directly in SQL array bindings.
+pub(super) fn integrated_list() -> &'static [&'static str] {
+    static LIST: OnceLock<Vec<&'static str>> = OnceLock::new();
+    LIST.get_or_init(|| integrated_codes().iter().map(String::as_str).collect())
 }
 
 pub(super) fn connection_schema(value: &Value) -> Result<Value, &'static str> {

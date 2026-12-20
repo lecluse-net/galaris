@@ -45,13 +45,12 @@ pub(crate) async fn decide(
     if !matches!(initial, DispatchSelection::Infer(_)) {
         return Ok(initial);
     }
-    let toggle = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='messenger.ai-contribution-gate' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .flatten();
+    const GATE: &str = "messenger.ai-contribution-gate";
+    let toggle = crate::core::params::lock_stored_values(db, &[GATE])
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .remove(GATE)
+        .flatten();
     if toggle.as_deref().is_some_and(|value| {
         matches!(
             value.trim().to_ascii_lowercase().as_str(),
@@ -66,14 +65,9 @@ pub(crate) async fn decide(
             .await
             .map_err(|_| InferenceError::Storage)?,
     };
-    let available = sqlx::query_scalar::<_, bool>(
-        "SELECT text_low_llm_id IS NOT NULL FROM public.llm_profiles WHERE id=$1 FOR SHARE",
-    )
-    .bind(profile)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .unwrap_or(false);
+    let available = profile_selection::lock_low_model_available(db, profile)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
     Ok(select(true, available))
 }
 

@@ -198,7 +198,7 @@ async fn rename_legacy_work(db: &mut PgConnection) -> Result<(), DbAdminError> {
 
 pub(super) async fn ensure_connections(
     db: &mut PgConnection,
-    agent_id: Option<i32>,
+    agents: Option<&[i32]>,
 ) -> Result<(), DbAdminError> {
     let services: Vec<(i32, String, Value, Option<Value>)> = sqlx::query_as(
         "SELECT id,code,connection_schema,messenger_config FROM public.services
@@ -241,39 +241,34 @@ pub(super) async fn ensure_connections(
             ));
         }
     }
-    if let Some(agent_id) = agent_id
-        && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.agents WHERE id=$1 AND deleted_at IS NULL)",
-        )
-        .bind(agent_id)
-        .fetch_one(&mut *db)
-        .await?
-    {
+    let ids = services.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
+    let chat_id = services
+        .iter()
+        .find(|(_, code, ..)| code == CHAT)
+        .map(|(id, ..)| *id)
+        .ok_or(DbAdminError::Message("The mandatory Chat Service is missing"))?;
+    let (missing, ambiguous): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM unnest($2::integer[]) selected(id)
+                       WHERE NOT EXISTS(SELECT FROM public.agents a
+                                        WHERE a.id=selected.id AND a.deleted_at IS NULL)),
+                EXISTS(SELECT FROM public.connections c JOIN public.agents a ON a.id=c.agent_id
+                       WHERE c.service_id=ANY($1) AND ($2 IS NULL OR c.agent_id=ANY($2))
+                         AND a.deleted_at IS NULL AND c.singleton_key IS NULL)",
+    )
+    .bind(&ids)
+    .bind(agents)
+    .fetch_one(&mut *db)
+    .await?;
+    if missing {
         return Err(DbAdminError::Message(
             "Cannot provision mandatory accounts for an absent or archived agent",
         ));
     }
-    let ids = services.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM public.connections c JOIN public.agents a ON a.id=c.agent_id
-         WHERE c.service_id=ANY($1) AND ($2::integer IS NULL OR c.agent_id=$2)
-           AND a.deleted_at IS NULL AND c.singleton_key IS NULL)",
-    )
-    .bind(&ids)
-    .bind(agent_id)
-    .fetch_one(&mut *db)
-    .await?
-    {
+    if ambiguous {
         return Err(DbAdminError::Message(
             "A mandatory Service has a non-singleton connection",
         ));
     }
-    for (id, code, ..) in &services {
-        if code == CHAT {
-            runtime::ensure_system_chat_connections(&mut *db, *id, agent_id).await?;
-        } else {
-            runtime::ensure_system_connections(&mut *db, *id, agent_id).await?;
-        }
-    }
+    runtime::ensure_system_connections(db, &ids, chat_id, agents).await?;
     Ok(())
 }

@@ -29,6 +29,7 @@ pub(super) async fn park(
     }
     if !work.deferred {
         close_attempt(tx, work, "SUCCESS", attempt_cost, None).await?;
+        crate::app::work::control::publish(tx, work.work_id).await.map_err(storage)?;
     }
     Ok(())
 }
@@ -133,30 +134,7 @@ pub(super) async fn deny(
     .await
 }
 
-pub(super) async fn reconcile(
-    pool: &PgPool,
-    store: &InferenceStore,
-    encryption: Option<&Encryption>,
-) -> Result<(), InferenceError> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM public.work WHERE status='DISPATCH' AND lease_owner=$1
-          AND lease_token IS NULL AND NOT paused AND NOT cancel_requested AND deleted_at IS NULL
-          AND next_attempt_at<=clock_timestamp() AND data ? 'native_dispatch_wait'
-         ORDER BY next_attempt_at,id LIMIT 20",
-    )
-    .bind(NATIVE_OWNER)
-    .fetch_all(pool)
-    .await
-    .map_err(storage)?;
-    for id in ids {
-        if let Err(error) = process(pool, store, encryption, id).await {
-            tracing::warn!(work_id=%id,%error,"Could not release a deferred Work phase");
-        }
-    }
-    Ok(())
-}
-
-async fn process(
+pub(super) async fn process(
     pool: &PgPool,
     store: &InferenceStore,
     encryption: Option<&Encryption>,
@@ -165,7 +143,7 @@ async fn process(
     let mut tx = pool.begin().await.map_err(storage)?;
     let work: Option<OwnedWork> = sqlx::query_as(
         "SELECT t.id AS work_id,a.id AS attempt_id,t.agent_id,t.requester_user_id,a.lease_token,t.status::text,
-            NULL::timestamptz AS lease_until,false AS expired,false AS paused,false AS cancelled,
+            NULL::timestamptz AS lease_until,false AS expired,false AS renewal_due,false AS paused,false AS cancelled,
             false AS deleted,false AS planned_leaf,COALESCE(a.data ? 'native_chat_work_link',false) AS chat_work,
             CASE WHEN pg_input_is_valid(a.data->>'native_chat_work_link','uuid')
                  THEN (a.data->>'native_chat_work_link')::uuid END AS chat_link,

@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 use super::{
     bpmn_linear_compiler::validation::authoring,
-    definition_archive::{self, WRITE, impact},
+    definition_archive::{self, impact},
+    definition_store::{Current, New, Save, WRITE},
     definition_detail,
     definition_owner::{Kind, manages_agent, owner_principal},
     definition_validation,
@@ -111,10 +112,10 @@ async fn create(
     }
 
     let mut tx = state.pool.begin().await?;
-    actor.lock_grant(&mut tx, &headers, WRITE).await?;
     let user = actor.user.id;
-    let global = authorize::lock_any(&mut tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::lock_any(&mut tx, user, actor.role_id, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::run_access::Grants::pin(&mut tx, &actor, &headers, WRITE)
+        .await?
+        .management();
     if !manages_agent(&mut tx, meta.agent_id, user, global).await? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -125,12 +126,15 @@ async fn create(
         Kind::Agent => meta.agent_id,
         Kind::User => user,
     });
-    let (agent, owner) =
-        owner_principal(&mut tx, meta.owner, principal, user, global, admin).await?;
+    let (agent, owner) = if matches!(meta.owner, Kind::Agent) && principal == meta.agent_id {
+        // Already locked and authorized as the launch principal.
+        (Some(principal), None)
+    } else {
+        owner_principal(&mut tx, meta.owner, principal, user, global, admin).await?
+    };
     let (xml, sources, _) = definition_validation::prepare(&code, &body).await?;
     let service: i32 =
-        sqlx::query_scalar("SELECT id FROM public.services WHERE code='galaris' FOR SHARE")
-            .fetch_optional(&mut *tx)
+        crate::app::services::management_read::lock_by_code(&mut tx, "galaris")
             .await?
             .ok_or_else(|| {
                 ApiError::new(
@@ -138,26 +142,17 @@ async fn create(
                     "The Galaris system Tool is unavailable",
                 )
             })?;
-    let id: i32 = sqlx::query_scalar(
-        "WITH config AS (
-             INSERT INTO public.share_configs(id,resource_kind)
-             VALUES(gen_random_uuid(),'process') RETURNING id
-         )
-         INSERT INTO public.process_definitions(
-            agent_id,owner_user_id,service_id,engine_process_id,code,label,description,
-            bpmn_xml,share_id,share_kind,created_by)
-         SELECT $1,$2,$3,$4,$4,$5,$6,$7,config.id,'process',$8 FROM config
-         ON CONFLICT DO NOTHING RETURNING id",
-    )
-    .bind(agent)
-    .bind(owner)
-    .bind(service)
-    .bind(&code)
-    .bind(title)
-    .bind(meta.description)
-    .bind(&xml)
-    .bind(user)
-    .fetch_optional(&mut *tx)
+    let id = New {
+        agent,
+        owner,
+        service,
+        code: &code,
+        title,
+        description: meta.description.as_deref(),
+        xml: &xml,
+        sources: sources.as_ref(),
+    }
+    .insert(&mut tx, user)
     .await?
     .ok_or_else(|| {
         ApiError::new(
@@ -165,17 +160,6 @@ async fn create(
             "This process code has already been used",
         )
     })?;
-    sqlx::query(
-        "INSERT INTO public.process_definition_revisions(
-        id,process_id,revision,bpmn_xml,bpmn_sources,author_agent_id)
-        VALUES(gen_random_uuid(),$1,1,$2,$3,$4)",
-    )
-    .bind(id)
-    .bind(xml)
-    .bind(sources)
-    .bind(agent)
-    .execute(&mut *tx)
-    .await?;
     Ok((
         StatusCode::CREATED,
         definition_detail::finish_response(tx, id, &actor, true, vec![Fact::ProcessDefinitionCreated])
@@ -235,28 +219,14 @@ async fn update(
         return Err(invalid());
     }
     let mut tx = state.pool.begin().await?;
-    let row = definition_archive::lock(&mut tx, &code, &actor, &headers).await?;
-    if row.revision != meta.expected_revision {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Process revision changed; reload before saving",
-        ));
-    }
-    let previous: Option<Value> = sqlx::query_scalar::<_, Option<Value>>(
-        "SELECT nullif(bpmn_sources,'null'::jsonb) FROM public.process_definition_revisions
-         WHERE process_id=$1 AND revision=$2",
-    )
-    .bind(row.id)
-    .bind(row.revision)
-    .fetch_optional(&mut *tx)
-    .await?
-    .flatten();
-    inherit_sources(&mut body, previous.as_ref())?;
+    let row = Current::lock(&mut tx, &code, &actor, &headers, true).await?;
+    row.expect_revision(meta.expected_revision)?;
+    let previous = row.sources.as_ref();
+    inherit_sources(&mut body, previous)?;
     // Imported models may be renamed without replacing their immutable source
     // files. Never permit a graph conversion or an explicit empty bundle to
     // silently discard dependencies outside the standalone compiler.
-    let revised = if let Some(bundle) = previous
-        .as_ref()
+    let (xml, sources) = if let Some(bundle) = previous
         .filter(|v| v["imports"].as_object().is_some_and(|m| !m.is_empty()))
     {
         if body["xml"] != row.bpmn_xml
@@ -269,14 +239,7 @@ async fn update(
                 "Cannot replace an imported Process in the standalone editor",
             ));
         }
-        definition_archive::store_revision(
-            &mut tx,
-            row.id,
-            actor.user.id,
-            &row.bpmn_xml,
-            Some(bundle),
-        )
-        .await?
+        (row.bpmn_xml, row.sources)
     } else {
         let namespace = if body["graph"].is_null() {
             None
@@ -286,9 +249,9 @@ async fn update(
         let (xml, mut sources, model) =
             definition_validation::prepare_in_namespace(&code, &body, namespace.as_deref()).await?;
         if namespace.is_some() {
-            sources = previous.clone();
+            sources = row.sources.clone();
         }
-        if row.bpmn_xml != xml || sources != previous {
+        if row.bpmn_xml != xml || sources.as_ref() != previous {
             let digest = impact::update_digest(&xml, sources.as_ref());
             if let Some(reply) =
                 impact::check(&mut tx, &actor, &row, &code, Some((digest, &model)), review).await?
@@ -296,22 +259,25 @@ async fn update(
                 return Ok(reply);
             }
         }
-        definition_archive::store_revision(&mut tx, row.id, actor.user.id, &xml, sources.as_ref())
-            .await?
+        (xml, sources)
     };
+    let changes = Save {
+        id: row.id,
+        expected: meta.expected_revision,
+        xml: &xml,
+        sources: sources.as_ref(),
+        author: None,
+        title,
+        description: meta.description.as_deref(),
+    }
+    .apply(&mut tx, actor.user.id)
+    .await?;
     let mut facts = Vec::new();
-    if revised {
+    if changes.revised {
         facts.push(Fact::ProcessDefinitionRevised);
     }
-    if title.is_some() || meta.description.is_some() {
-        let update = sqlx::query("UPDATE public.process_definitions
-            SET label=coalesce($2,label),description=coalesce($3,description)
-            WHERE id=$1 AND (label IS DISTINCT FROM coalesce($2,label)
-                OR description IS DISTINCT FROM coalesce($3,description))")
-            .bind(row.id).bind(title).bind(meta.description).execute(&mut *tx).await?;
-        if update.rows_affected() == 1 {
-            facts.push(Fact::ProcessDefinitionUpdated);
-        }
+    if changes.renamed {
+        facts.push(Fact::ProcessDefinitionUpdated);
     }
     Ok(definition_detail::finish_response(tx, row.id, &actor, true, facts)
         .await?

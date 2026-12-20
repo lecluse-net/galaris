@@ -11,10 +11,10 @@ use sqlx::FromRow;
 
 use super::{
     bpmn_linear_compiler::validation,
+    definition_store::{self, Definition},
     run_access::{NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
 };
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -36,8 +36,9 @@ async fn read(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let (tx, id) = super::definition_history::snapshot(&state, &actor, &headers, &code).await?;
-    finish_response(tx, id, &actor, true, Vec::new()).await
+    let (mut tx, scope) = definition_store::snapshot(&state, &actor, &headers).await?;
+    let definition = Definition::read(&mut tx, &code, &actor, scope).await?;
+    respond(tx, definition.id, &actor, scope, true, Vec::new()).await
 }
 
 /// Read under the caller's authorization, commit the command and its facts
@@ -49,8 +50,18 @@ pub(super) async fn finish_response(
     include_imports: bool,
     facts: Vec<crate::core::events::Fact>,
 ) -> Result<Json<Value>, ApiError> {
-    let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *tx, actor, &["PROCESS_ADMIN"]).await?;
+    let scope = super::run_access::Grants::read(&mut tx, actor).await?.management();
+    respond(tx, id, actor, scope, include_imports, facts).await
+}
+
+async fn respond(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    id: i32,
+    actor: &Actor,
+    (global, admin): (bool, bool),
+    include_imports: bool,
+    facts: Vec<crate::core::events::Fact>,
+) -> Result<Json<Value>, ApiError> {
     let saved: Saved = sqlx::query_as(&format!(
         "{PRINCIPALS}
          SELECT d.bpmn_xml AS xml,CASE WHEN $6 THEN r.bpmn_sources END AS sources,

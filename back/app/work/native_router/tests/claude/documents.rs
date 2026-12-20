@@ -102,7 +102,21 @@ pub(super) async fn serve(
     };
     state["step"] = json!(step + 1);
     *slot.lock().unwrap() = state.to_string();
-    tool_response(&request, step, name, input)
+    let response = tool_response(&request, step, name, input).into_response();
+    if step != 1 || state["interrupt"] == true {
+        return response;
+    }
+    // Let the official SDK see a complete tool block well before the final
+    // usage and stop events arrive. An early callback would find no receipt.
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap();
+    let split = std::str::from_utf8(&bytes).unwrap().find("event: message_delta").unwrap();
+    let stream = async_stream::stream! {
+        yield Ok::<_, std::convert::Infallible>(bytes.slice(..split));
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        yield Ok::<_, std::convert::Infallible>(bytes.slice(split..));
+    };
+    Response::from_parts(parts, axum::body::Body::from_stream(stream))
 }
 
 pub(super) async fn journey(

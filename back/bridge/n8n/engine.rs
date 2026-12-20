@@ -167,15 +167,13 @@ impl Engine {
 
     /// Connection diagnostic: API access only, never inspect or call a webhook.
     pub(crate) async fn health(&self) -> Result<usize, Error> {
-        Ok(self.client.list_workflows(None).await?.len())
+        self.client.visit_workflows(None, |_| Ok(())).await
     }
 
     pub(crate) async fn sync_definitions(&self) -> Result<Vec<WorkflowDefinition>, Error> {
+        let mut definitions = Vec::new();
         self.client
-            .list_workflows(None)
-            .await?
-            .into_iter()
-            .map(|row| {
+            .visit_workflows(None, |row| {
                 let definition: WorkflowDefinition = serde_json::from_value(Value::Object(row))
                     .map_err(|_| Error::new("invalid_response", false))?;
                 if definition.engine_process_id.trim().is_empty()
@@ -183,9 +181,11 @@ impl Engine {
                 {
                     return Err(Error::new("invalid_response", false));
                 }
-                Ok(definition)
+                definitions.push(definition);
+                Ok(())
             })
-            .collect()
+            .await?;
+        Ok(definitions)
     }
 
     pub(crate) async fn start_run(

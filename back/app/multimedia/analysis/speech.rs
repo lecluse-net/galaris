@@ -1,5 +1,6 @@
 //! Bounded speech segments. Longer sources require an explicit prefix.
 use super::*;
+use axum::body::Bytes;
 use crate::app::file_share::{lock_operation_memos, read_operation_memo, store_conversion_memo};
 pub(super) const LIMIT: f64 = crate::app::audio::normalization::TRANSCRIPTION_CHUNK_SECONDS as f64;
 const RATE: f64 = 32_000.;
@@ -48,13 +49,13 @@ impl Speech {
         bytes: Vec<u8>,
     ) -> Result<std::collections::VecDeque<Segment>> {
         let prefix = self.limit.unwrap_or(2. * LIMIT + 1.);
-        let pcm = pcm(bytes, prefix, 2. * LIMIT).await?;
+        let pcm = pcm(bytes.into(), prefix, 2. * LIMIT).await?;
         self.duration = pcm.len() as f64 / 2. / RATE;
         encode_parts(pcm).await
     }
 }
 
-async fn pcm(bytes: Vec<u8>, prefix: f64, limit: f64) -> Result<Vec<u8>> {
+async fn pcm(bytes: Bytes, prefix: f64, limit: f64) -> Result<Vec<u8>> {
     let seconds = prefix.to_string();
     let pcm = codec::decode(
         bytes,
@@ -92,7 +93,7 @@ async fn pcm(bytes: Vec<u8>, prefix: f64, limit: f64) -> Result<Vec<u8>> {
     Ok(pcm)
 }
 
-async fn encode(pcm: Vec<u8>) -> Result<Vec<u8>> {
+async fn encode(pcm: Bytes) -> Result<Vec<u8>> {
     codec::decode(
         pcm,
         false,
@@ -130,17 +131,20 @@ pub(super) struct Segment {
     pub bytes: Vec<u8>,
 }
 
-pub(super) async fn segments(input: Vec<u8>) -> Result<std::collections::VecDeque<Segment>> {
+pub(super) async fn segments(input: Bytes) -> Result<std::collections::VecDeque<Segment>> {
     let pcm = pcm(input, 1201., 1200.).await?;
     encode_parts(pcm).await
 }
 
 async fn encode_parts(pcm: Vec<u8>) -> Result<std::collections::VecDeque<Segment>> {
     let mut segments = std::collections::VecDeque::new();
-    for (n, part) in pcm.chunks((LIMIT * RATE * 2.) as usize).enumerate() {
-        let start = n as f64 * LIMIT;
+    let mut pcm = Bytes::from(pcm);
+    let chunk = (LIMIT * RATE * 2.) as usize;
+    while !pcm.is_empty() {
+        let part = pcm.split_to(chunk.min(pcm.len()));
+        let start = segments.len() as f64 * LIMIT;
         let end = start + part.len() as f64 / 2. / RATE;
-        let bytes = encode(part.to_owned()).await?;
+        let bytes = encode(part).await?;
         segments.push_back(Segment { start, end, bytes });
     }
     Ok(segments)

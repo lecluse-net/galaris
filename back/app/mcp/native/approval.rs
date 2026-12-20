@@ -57,6 +57,7 @@ pub(super) fn refused(binding: &Binding) -> &'static str {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn catalogue_with_approval(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -69,31 +70,52 @@ pub(crate) async fn catalogue_with_key(
     context: &Context,
     key: Option<&Encryption>,
 ) -> Result<Vec<Definition>, InferenceError> {
-    let mut list = catalogue(tx, context).await?;
-    if !matches!(context, Context::Work { .. }) {
-        return Ok(list);
-    }
+    list_catalogue(tx, context, true, key).await
+}
+
+pub(super) async fn list_catalogue(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    approvals: bool,
+    key: Option<&Encryption>,
+) -> Result<Vec<Definition>, InferenceError> {
     let access = context.lock(tx).await?;
-    if access.activity||access.review||access.leaf.is_some() {
-        return Ok(list);
-    }
+    caps::Catalogue::new(tx, access.identity.0).scope(async {
+        let mut list = locked_catalogue(tx, context, &access).await?;
+        if approvals && matches!(context, Context::Work { .. })
+            && !access.activity && !access.review && access.leaf().is_none()
+        {
+            add_approvals(tx, context, &access, key, &mut list).await?;
+        }
+        caps::Catalogue::finish(tx).await?;
+        access.check_lease(tx).await?;
+        Ok(list)
+    }).await
+}
+
+async fn add_approvals(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    access: &Access,
+    key: Option<&Encryption>,
+    list: &mut Vec<Definition>,
+) -> Result<(), InferenceError> {
     let (agent, run) = access.identity;
     for tool in std::iter::once(Tool::Detail).chain(caps::ServiceRead::ALL.map(Tool::AdminRead)) {
         if !access.allows(tool) {
             continue;
         }
-        match tool.bind(tx, (agent, run), context, false).await {
+        match tool.bind(tx, access, context, false).await {
             Ok((definition, _)) => list.push(definition),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
             Err(error) => return Err(error),
         }
     }
-    let (claim, _) = context.work()?;
-    let requester = authorize_work(tx, claim).await?.requester_user_id;
+    let requester = access.work_requester()?;
     if key.is_some() && !list.iter().any(|d| d.name == search::SEARCH_WEB.name) {
         let account = async {
             let pair = search::account(tx, agent, State::Ask).await?;
-            service_reads::require_owner(tx, agent, requester).await?;
+            access.work_owner()?;
             Ok(pair)
         }.await;
         match account {
@@ -125,10 +147,10 @@ pub(crate) async fn catalogue_with_key(
                 Err(error) => return Err(error),
             }
         }
-        return Ok(list);
+        return Ok(());
     }
     if let Some(key) = key {
-        match Box::pin(console::definitions(tx, agent, run, requester, key)).await {
+        match Box::pin(console::definitions(tx, access, key)).await {
             Ok(commands) => list.extend(commands),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
             Err(error) => return Err(error),
@@ -138,7 +160,7 @@ pub(crate) async fn catalogue_with_key(
                 continue;
             }
             let account = async {
-                service_reads::require_owner(tx, agent, requester).await?;
+                access.work_owner()?;
                 caps::browser::ask(tx, agent, tool).await
             }.await;
             match account {
@@ -321,7 +343,7 @@ pub(crate) async fn catalogue_with_key(
             },
         });
     }
-    Ok(list)
+    Ok(())
 }
 
 async fn file_proposal(tx: &mut Tx<'_>, agent: i32, run: Uuid) -> Result<Definition, InferenceError> {
@@ -501,7 +523,7 @@ pub(super) async fn proposal(
         call,
     )?;
     if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
-        service_reads::require_owner(tx,claim.agent_id,active.requester_user_id).await?;
+        active.owner()?;
         let permit=mail.operation().admit(tx,claim.agent_id).await?;
         if binding.context_hash!=Some(permit.binding(tx).await?.2) || permit.select(&mail.selector())?.id!=mail.account{
             return Err(InferenceError::Forbidden)
@@ -525,14 +547,14 @@ pub(super) async fn proposal(
     } else if matches!(proposal.arguments, DirectoryApprovalInput::Console(..)) {
         Box::pin(console::check(tx, context, binding, call)).await?;
     } else if let DirectoryApprovalInput::Browser(tool, _, _) = &proposal.arguments {
-        service_reads::require_owner(tx, claim.agent_id, active.requester_user_id).await?;
+        active.owner()?;
         if caps::browser::ask(tx, claim.agent_id, tool).await?
             != (proposal.scope.service_id, proposal.scope.connection_id)
         {
             return Err(InferenceError::Forbidden);
         }
     } else if let DirectoryApprovalInput::SearchWeb(input) = &proposal.arguments {
-        service_reads::require_owner(tx, claim.agent_id, active.requester_user_id).await?;
+        active.owner()?;
         if search::account(tx, claim.agent_id, State::Ask).await?
             != (proposal.scope.service_id, proposal.scope.connection_id)
         {
@@ -599,16 +621,25 @@ pub(crate) async fn invoke_with_approval(
 }
 
 pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, InferenceError> {
-    approval::expire_work_action(tx, request_id).await?;
-    let Some((agent,service,connection,name))=sqlx::query_as::<_,(i32,i32,i32,String)>(
-        "SELECT r.agent_id,r.service_id,r.connection_id,r.capability_name
-           FROM public.service_action_authorizations r
-           JOIN public.agents a ON r.agent_id=a.id AND a.deleted_at IS NULL
-             AND a.authorization_version=r.policy_version AND a.user_id=r.approver_user_id
-          WHERE r.id=$1 AND r.context_key LIKE 'work:%' AND r.runtime='internal' AND r.source='mcp'
-            AND r.mode='ask' AND r.status='pending' AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
-            AND r.service_id IS NOT NULL AND r.connection_id IS NOT NULL",
-    ).bind(request_id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)? else {return Ok(false)};
+    Ok(pending_action(tx, request_id).await?.is_some())
+}
+
+pub(super) async fn pending_action(
+    tx: &mut Tx<'_>,
+    request_id: Uuid,
+) -> Result<Option<approval::PendingWorkAction>, InferenceError> {
+    let Some(action) = approval::pending_work_action(tx, request_id).await? else {
+        return Ok(None);
+    };
+    Ok(still_requires_approval(tx, &action).await?.then_some(action))
+}
+
+async fn still_requires_approval(
+    tx: &mut Tx<'_>,
+    action: &approval::PendingWorkAction,
+) -> Result<bool, InferenceError> {
+    let (agent, service, connection) = (action.agent_id, action.service_id, action.connection_id);
+    let name = action.capability_name.as_str();
     if let Some(op)=caps::mail::Read::ALL.into_iter().find(|op|name==op.tool().name){
         let current=caps::policy(tx,service,connection,op.tool().capability()).await;
         return match current{
@@ -617,7 +648,7 @@ pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, I
             Err(e)=>Err(e)
         }
     }
-    if let Some(approval::Action::Service(op)) = approval::Action::from_name(&name) {
+    if let Some(approval::Action::Service(op)) = approval::Action::from_name(name) {
         if matches!(op, caps::ServiceChange::Generation(_)) { return Ok(false); }
         return match crate::app::services::service_change::grant(tx, agent, op).await {
             Ok(grant) => {
@@ -627,7 +658,7 @@ pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, I
             Err(error) => Err(error),
         };
     }
-    if let Some(approval::Action::Console(op)) = approval::Action::from_name(&name) {
+    if let Some(approval::Action::Console(op)) = approval::Action::from_name(name) {
         return match caps::console::binding(tx, agent).await {
             Ok((s, c, _)) if (s, c) == (service, connection) => {
                 Ok(caps::policy(tx, s, c, op.tool().capability()).await?.effective_state == State::Ask)
@@ -636,14 +667,14 @@ pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, I
             Err(error) => Err(error),
         };
     }
-    if let Some(approval::Action::Browser(tool)) = approval::Action::from_name(&name) {
+    if let Some(approval::Action::Browser(tool)) = approval::Action::from_name(name) {
         return match caps::browser::ask(tx, agent, tool).await {
             Ok(pair) => Ok(pair == (service, connection)),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
             Err(error) => Err(error),
         };
     }
-    if let Some(approval::Action::Inspect(op)) = approval::Action::from_name(&name) {
+    if let Some(approval::Action::Inspect(op)) = approval::Action::from_name(name) {
         return match approval::inspection::grant(tx, agent, op).await {
             Ok(grant) => {
                 Ok(grant.scope.service_id == service && grant.scope.connection_id == connection)
@@ -667,7 +698,7 @@ pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, I
         };
     }
     if let Some(query) =
-        approval::Action::from_name(&name).and_then(approval::Action::administration)
+        approval::Action::from_name(name).and_then(approval::Action::administration)
     {
         return match agent_management::Permit::authorize_with_mode(tx, agent, query, true).await {
             Ok((s, c, _)) => Ok(s == service && c == connection),
@@ -675,7 +706,7 @@ pub(crate) async fn pending(tx: &mut Tx<'_>, request_id: Uuid) -> Result<bool, I
             Err(error) => Err(error),
         };
     }
-    let Some(read) = DirectoryRead::from_name(&name) else {
+    let Some(read) = DirectoryRead::from_name(name) else {
         return Ok(false);
     };
     match team_directory::lock_work_proposal_scope(tx, agent, read).await {

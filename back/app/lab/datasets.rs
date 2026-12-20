@@ -29,6 +29,7 @@ mod configuration;
 mod create;
 mod edit;
 mod reviews;
+pub(super) mod store;
 pub(super) mod runs;
 pub(super) mod synthetic;
 
@@ -80,6 +81,17 @@ struct Dataset {
     updated_at: Option<DateTime<Utc>>,
 }
 
+pub(super) fn permissions(mechanism: &str) -> Result<[&'static str; 2], ApiError> {
+    read_privileges(mechanism)
+        .filter(|_| !mechanism.starts_with("task_"))
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Invalid evaluation mechanism",
+            )
+        })
+}
+
 pub(super) async fn access(
     state: &AppState,
     actor: &Actor,
@@ -87,14 +99,7 @@ pub(super) async fn access(
     mechanism: &str,
     edit: bool,
 ) -> Result<Transaction<'static, Postgres>, ApiError> {
-    let codes = read_privileges(mechanism)
-        .filter(|_| !mechanism.starts_with("task_"))
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid evaluation mechanism",
-            )
-        })?;
+    let codes = permissions(mechanism)?;
     if edit {
         let mut tx = state.pool.begin().await?;
         actor.lock_grant(&mut tx, headers, &codes[1..]).await?;
@@ -117,18 +122,12 @@ async fn list(
     Path(mechanism): Path<String>,
 ) -> Result<Json<Vec<Dataset>>, ApiError> {
     let mut tx = access(&state, &actor, &headers, &mechanism, false).await?;
-    let mut datasets = sqlx::query_as::<_, Dataset>(
-        "SELECT d.id,d.revision,d.mechanism,d.purpose,d.name,d.description,
-                CASE WHEN d.mechanism <> 'dispatcher' THEN d.prompt_suffix END AS prompt_suffix,
-                d.configuration,d.parameters,d.created_at,d.updated_at,
-                count(c.id) AS case_count,
-                count(c.id) FILTER(WHERE c.enabled AND c.readiness='ready') AS ready_case_count
-         FROM lab_evaluation_datasets d
-         LEFT JOIN lab_evaluation_cases c ON c.dataset_id=d.id AND c.deleted_at IS NULL
-         WHERE d.mechanism=$1 AND d.deleted_at IS NULL
-         GROUP BY d.id ORDER BY d.updated_at DESC NULLS LAST,d.created_at DESC",
-    )
+    let mut datasets = sqlx::query_as::<_, Dataset>(concat!(
+        include_str!("datasets/datasets.sql"),
+        " ORDER BY d.updated_at DESC NULLS LAST,d.created_at DESC"
+    ))
     .bind(&mechanism)
+    .bind(None::<Uuid>)
     .fetch_all(&mut *tx)
     .await?;
     // Only legacy rows missing their frozen configuration follow live settings.
@@ -168,25 +167,10 @@ async fn remove(
     Path((mechanism, id)): Path<(String, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
-    // Admission, resume and rejudgment hold FOR SHARE on this dataset.
-    // A separate statement after the lock sees any newly committed run.
-    sqlx::query(
-        "SELECT id FROM lab_evaluation_datasets
-         WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(id)
-    .bind(mechanism)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing_dataset(&headers))?;
-    let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM lab_evaluation_runs WHERE dataset_id=$1
-         AND deleted_at IS NULL AND status IN ('queued','running'))",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if active {
+    store::lock_dataset(&mut tx, &mechanism, id, false)
+        .await?
+        .ok_or_else(|| missing_dataset(&headers))?;
+    if store::has_active_runs(&mut tx, id).await? {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             localized(
@@ -199,22 +183,7 @@ async fn remove(
             ),
         ));
     }
-    sqlx::query(
-        "UPDATE lab_evaluation_datasets SET deleted_at=now(),deleted_by=$1,revision=revision+1
-         WHERE id=$2",
-    )
-    .bind(actor.user.id)
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE lab_evaluation_cases SET deleted_at=now(),deleted_by=$1,revision=revision+1
-         WHERE dataset_id=$2 AND deleted_at IS NULL",
-    )
-    .bind(actor.user.id)
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
+    store::retire_dataset(&mut tx, id, Some(actor.user.id)).await?;
     crate::core::events::Fact::LabDatasetDeleted.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)
 }

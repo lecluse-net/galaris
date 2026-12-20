@@ -1091,20 +1091,25 @@ pour compiler le frontend et suit le générateur `core.params.access`, sans éd
 manuelle de ses politiques. Une simple génération ne nécessite pas de redémarrer
 le frontend ; un changement de montage du backend s'applique à sa prochaine création.
 
-Les droits sont mis en cache uniquement pendant une requête HTTP, séparément par session
-SQL, utilisateur et rôle actif. Le cache est invalidé après un flush, une écriture SQL ou
-une fin de transaction, y compris un rollback ou un savepoint. Les contrôles WebSocket et
-les traitements autonomes restent sans cache de droits. Le compte déjà validé est réutilisé
-dans la requête, mais son activité, sa version d’authentification et sa session sont
-revérifiées à la requête suivante.
+Les façades Rust de `core.user` et `core.authorize` vérifient les identités et les
+droits au moment de l’opération. Plusieurs contrôles peuvent partager une lecture
+dans la même transaction. Le transport WebSocket groupe les vérifications et conserve
+la correspondance avec chaque jeton, session et rôle. Une nouvelle requête ou une
+nouvelle livraison vérifie à nouveau les droits.
 
-Les Params disposent déjà d’un cache mémoire par processus et d’une vue typée
-`runtime_settings`. Leurs lectures courantes ne consultent pas PostgreSQL. Chargements et
-écritures sont sérialisés ; les écritures publient après commit, les rechargements publient
-une vue complète et conservent la précédente en cas d’échec. Les notifications s’exécutent
-hors verrou. Ce cache ne propage pas une modification SQL externe vers les autres processus :
-une telle modification nécessite un rechargement explicite dans chacun d’eux ou un redémarrage.
-Voir la [décision sur les caches API](../../../_bmad-output/decisions/0138-request-authorization-cache.md).
+Les petites nomenclatures et les réglages publics réutilisables appartiennent
+à leur service. `core::store::Store` les charge à la première demande autorisée
+et partage les objets immuables dans le processus. La façade `core::params`
+regroupe les lectures des clés admises dans `params/store.rs`. Les secrets,
+les opérations d’administration et les lectures sous verrou passent par la base.
+
+Une modification validée invalide les vues qui dépendent des tables modifiées.
+La perte de l’écoute PostgreSQL suspend le partage. Pour relire une nomenclature,
+appeler `core::store::invalidate(pool, &["services"])` puis sa façade. Un tableau
+vide invalide toutes les vues locales. Les autres processus reçoivent les changements
+de l’application par notification transactionnelle. Une écriture SQL de maintenance
+directe nécessite une invalidation explicite. Voir la
+[décision sur les façades](../../../_bmad-output/decisions/0349-domain-entity-stores.md).
 
 ### Packages MCP de management agentique
 

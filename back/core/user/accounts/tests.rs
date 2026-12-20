@@ -160,12 +160,19 @@ async fn account_lifecycle_observer_sees_only_committed_changes() {
     )
     .await;
     let admin_id = administrator["id"].as_i64().unwrap() as i32;
+    let account_version = || {
+        sqlx::query_scalar::<_, String>("SELECT xmin::text FROM public.users WHERE id=$1")
+            .bind(admin_id)
+            .fetch_one(&pool)
+    };
+    let fresh = account_version().await.unwrap();
     let session = request(
         client.post(format!("{base}/login-json")).json(&credentials),
         StatusCode::OK,
     )
     .await;
     let browser = session["access_token"].as_str().unwrap();
+    assert_eq!(fresh, account_version().await.unwrap(), "a clean login need not rewrite the account");
 
     let created = request(
         client
@@ -195,7 +202,10 @@ async fn account_lifecycle_observer_sees_only_committed_changes() {
     };
     request(change_language(), StatusCode::OK).await;
     // Explicit no-op language commits can retry an earlier failed observer.
+    let changed = account_version().await.unwrap();
+    assert_ne!(fresh, changed);
     request(change_language(), StatusCode::OK).await;
+    assert_eq!(changed, account_version().await.unwrap());
 
     let invited_id: i32 = sqlx::query_scalar(
         "INSERT INTO users(email, hashed_password, is_active, invitation_pending, invitation_digest, invitation_expires_at, language)

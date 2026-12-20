@@ -139,25 +139,27 @@ impl Request<'_> {
         } else {
             &["MEMORY_ACCESS", "MEMORY_EDIT", "MEMORY_ADMIN"]
         };
-        let mut db = file_share::access::for_agent(
+        let (mut db, grants) = file_share::access::for_agent_with_grants(
             self.state,
             self.actor,
             &HeaderMap::new(),
             self.agent,
             privileges,
-        )
-        .await?;
-        let mail = authorize::lock_any(
-            &mut db,
-            self.actor.user.id,
-            self.actor.role_id,
             &["MAIL_ACCESS", "MAIL_EDIT"],
         )
         .await?;
-        let sql=concat!(include_str!("../live_bindings.sql"),include_str!("preview/location.sql"))
-            .replace("/* mail binding */",&include_str!("../mail_binding.sql").replace("$5::boolean","$4::boolean")
-            .replace("coalesce(s.file_share_config->>'service','mail')='mail'", "source.mail_prefix=CASE WHEN coalesce(s.file_share_config->>'service','mail')='mail' THEN '' ELSE 'mail/' END"));
-        let location = sqlx::query_as::<_, Location>(&sql)
+        let mail = file_share::access::any(&grants, &["MAIL_ACCESS", "MAIL_EDIT"]);
+        static LOCATION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let mail = include_str!("../mail_binding.sql")
+                .replace("$5::boolean", "$4::boolean")
+                .replace(
+                    "coalesce(s.file_share_config->>'service','mail')='mail'",
+                    "source.mail_prefix=CASE WHEN coalesce(s.file_share_config->>'service','mail')='mail' THEN '' ELSE 'mail/' END",
+                );
+            concat!(include_str!("../live_bindings.sql"), include_str!("preview/location.sql"))
+                .replace("/* mail binding */", &mail)
+        });
+        let location = sqlx::query_as::<_, Location>(&LOCATION)
             .bind(self.agent)
             .bind(self.item)
             .bind(self.entry)

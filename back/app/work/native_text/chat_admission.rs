@@ -283,7 +283,7 @@ pub(crate) async fn validate_auto_models_in(
     if standard.driver != WorkDriver::Internal {
         return Err(LaunchError::Unsupported);
     }
-    catalog::resolve_dispatch(db, agent_id, requester, encryption).await?;
+    catalog::resolve_dispatch_profile(db, standard.profile, requester, encryption).await?;
     Ok(())
 }
 
@@ -314,7 +314,7 @@ pub(crate) async fn admit_prepared_in(
     )
     .await?;
     if !started {
-        crate::core::websocket::notify(db, "chat_work.wake", None, json!(null)).await?;
+        crate::app::work::control::wake_chat(db).await?;
     }
     Ok(work_id)
 }
@@ -330,7 +330,7 @@ pub(crate) async fn queue_submission_in(
         return Err(LaunchError::Forbidden);
     }
     let (id, _, _) = insert_in(db, target, draft).await?;
-    crate::core::websocket::notify(db, "chat_work.wake", None, json!(null)).await?;
+    crate::app::work::control::wake_chat(db).await?;
     Ok(id)
 }
 
@@ -754,6 +754,7 @@ async fn start_in(
                 run,
                 request,
                 DispatchStart {
+                    profile: executor.profile,
                     contact_infos,
                     choices,
                     language: if draft.language == "fr" {

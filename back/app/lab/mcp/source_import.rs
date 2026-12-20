@@ -1,4 +1,8 @@
-use super::super::datasets::commands::restore::{self, Prepared};
+use super::super::datasets::{
+    self,
+    commands::restore::{self, Prepared},
+    store::{self, imports::{self, CapturedCase}},
+};
 use super::*;
 pub(in crate::app::lab) mod dispatch;
 pub(in crate::app::lab) mod executor;
@@ -22,7 +26,14 @@ pub(super) fn schema() -> Value {
     }})
 }
 
-async fn source(tx: &mut Tx<'_>, args: &Value) -> Result<(Uuid, Value, Value), InferenceError> {
+struct Source {
+    dataset: Uuid,
+    journal: Value,
+    proof: Value,
+    target: Option<imports::Target>,
+}
+
+async fn source(tx: &mut Tx<'_>, args: &Value, capture: bool) -> Result<Source, InferenceError> {
     let mechanism = args["mechanism"].as_str().ok_or(INVALID)?;
     let call = match (mechanism, args["data"]["source_kind"].as_str()) {
         ("work_executor", Some("work"))
@@ -35,8 +46,21 @@ async fn source(tx: &mut Tx<'_>, args: &Value) -> Result<(Uuid, Value, Value), I
     let dataset: Uuid = serde_json::from_value(args["dataset_id"].clone()).map_err(|_| INVALID)?;
     let target: Uuid =
         serde_json::from_value(args["data"]["source_id"].clone()).map_err(|_| INVALID)?;
-    let revision:i32=sqlx::query_scalar("SELECT revision FROM lab_evaluation_datasets WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR UPDATE")
-        .bind(dataset).bind(mechanism).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
+    // Approval and replay only need the revision. For publication load the
+    // frozen target in that same lock acquisition.
+    let (revision, destination) = if capture && mechanism != "topic_classification" {
+        let info = imports::lock_target(tx, dataset, mechanism)
+            .await
+            .map_err(storage)?
+            .ok_or(INVALID)?;
+        (info.1, Some(info))
+    } else {
+        let (_, revision) = store::lock_dataset(tx, mechanism, dataset, false)
+            .await
+            .map_err(storage)?
+            .ok_or(INVALID)?;
+        (revision, None)
+    };
     let journal: Value = if mechanism.ends_with("_executor") {
         Box::pin(executor::load(tx, mechanism, target)).await?
     } else if mechanism == "dispatcher" {
@@ -60,29 +84,28 @@ async fn source(tx: &mut Tx<'_>, args: &Value) -> Result<(Uuid, Value, Value), I
     if bytes.len() > 1_000_000 {
         return Err(INVALID);
     }
-    Ok((
+    Ok(Source {
         dataset,
         journal,
-        json!({"eligible":true,"revision":revision,"source":hex::encode(Sha256::digest(bytes))}),
-    ))
+        proof: json!({"eligible":true,"revision":revision,"source":hex::encode(Sha256::digest(bytes))}),
+        target: destination,
+    })
 }
 
 #[cfg(test)]
 pub(in crate::app::lab) async fn capture_fixture(
     tx: &mut Tx<'_>,
-    agent: i32,
     args: &Value,
 ) -> Result<Value, InferenceError> {
     let before = snapshot(tx, args, None).await?;
-    capture(tx, agent, args, &before).await
+    capture(tx, args, &before).await
 }
-
 pub(super) async fn snapshot(
     tx: &mut Tx<'_>,
     args: &Value,
     prior: Option<&Value>,
 ) -> Result<Value, InferenceError> {
-    let (dataset, _, proof) = source(tx, args).await?;
+    let Source { dataset, proof, .. } = source(tx, args, false).await?;
     if let Some(result) = prior {
         if result["code"] == "dataset_parameters_mismatch" {
             if result["source_digest"] != proof["source"]
@@ -104,57 +127,33 @@ pub(super) async fn snapshot(
 
 pub(super) async fn capture(
     tx: &mut Tx<'_>,
-    agent: i32,
     args: &Value,
     before: &Value,
 ) -> Result<Value, InferenceError> {
-    let (dataset, journal, proof) = source(tx, args).await?;
+    let Source { dataset, journal, proof, target } = source(tx, args, true).await?;
     if &proof != before {
         return Err(InferenceError::Forbidden);
     }
-    if args["mechanism"] != "topic_classification" {
-        return Box::pin(trace::capture(tx, agent, dataset, args, journal, proof)).await;
+    if let Some(info) = target {
+        return Box::pin(trace::capture(tx, info, args, journal, proof)).await;
     }
-    let TopicCase {
-        name,
-        input,
-        output,
-        reference,
-        mut captured,
-    } = topic_case(
+    let mut draft = topic_case(
         journal,
         &args["data"]["source_id"],
         args["data"]["name"].as_str(),
     )?;
-    captured["source_digest"] = proof["source"].clone();
-    let id=sqlx::query_scalar("INSERT INTO lab_evaluation_cases(id,dataset_id,name,enabled,readiness,input_data,expected_output,reference,source_capture)
-        VALUES(gen_random_uuid(),$1,$2,true,'draft',$3,$4,$5,$6) RETURNING id")
-        .bind(dataset).bind(name).bind(input).bind(output).bind(reference).bind(captured).fetch_one(&mut **tx).await.map_err(storage)?;
-    super::super::datasets::mcp::query(
-        tx,
-        "topic_classification",
-        LabRead::CaseGet,
-        Some(id),
-        None,
-        agent,
-        None,
-    )
-    .await
+    draft.captured["source_digest"] = proof["source"].clone();
+    let row = draft.insert(tx, dataset, "topic_classification", None)
+        .await
+        .map_err(storage)?
+        .ok_or(INVALID)?;
+    datasets::mcp::response(row)
 }
-
-pub(in crate::app::lab) struct TopicCase {
-    pub name: String,
-    pub input: Value,
-    pub output: Value,
-    pub reference: Value,
-    pub captured: Value,
-}
-
 pub(in crate::app::lab) fn topic_case(
     mut journal: Value,
     source: &Value,
     requested: Option<&str>,
-) -> Result<TopicCase, InferenceError> {
+) -> Result<CapturedCase, InferenceError> {
     let mut messages = vec![];
     let mut texts = vec![];
     let mut context = vec![];
@@ -205,7 +204,10 @@ pub(in crate::app::lab) fn topic_case(
         "conversation":{"connection_id":journal["connection_id"],"platform":journal["platform"],"room_id":journal["room_id"]},
         "target_journal_message_id":reference["source_id"],"history_truncated":journal["history_truncated"],"messages":journal["messages"],
         "previous_topics":previous,"current_topic_provenance":if initial.is_some(){"latest_prior_scoped_work"}else{"unavailable"}}});
-    Ok(TopicCase {
+    Ok(CapturedCase {
+        readiness: "draft",
+        work: None,
+        revision: None,
         name,
         input,
         output: json!({"topics":vec!["";texts.len()]}),

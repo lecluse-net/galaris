@@ -23,12 +23,10 @@ async fn check(
     actor: &Actor,
     agent: i32,
 ) -> Result<String, ApiError> {
-    if !authorize::check_any_in(&mut **tx, actor, READ).await? {
-        return Err(denied());
-    }
-    let global = authorize::check_any_in(&mut **tx, actor, &["AGENT_MANAGE_ALL"]).await?;
-    sqlx::query_scalar("SELECT agent_driver FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3)")
-        .bind(agent).bind(actor.user.id).bind(global).fetch_optional(&mut **tx).await?.ok_or_else(agent_missing)
+    let global = management_access(tx, actor, READ).await?.ok_or_else(denied)?;
+    crate::app::agent::managed_driver(tx, agent, actor.user.id, global)
+        .await?
+        .ok_or_else(agent_missing)
 }
 
 fn connection(
@@ -135,65 +133,51 @@ pub(super) async fn catalog(
     Path(agent): Path<i32>,
     Query(scope): Query<Scope>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     check(&mut tx, &actor, agent).await?;
-    let ids=sqlx::query_as::<_,(i32,i32,bool)>("SELECT c.id,c.service_id,c.active FROM public.connections c
-        JOIN public.services s ON s.id=c.service_id WHERE c.agent_id=$1 AND ($2::int IS NULL OR c.id=$2)
-        AND s.mcp_config <> 'null'::jsonb AND (c.active OR $2::int IS NOT NULL) ORDER BY c.id")
-        .bind(agent).bind(scope.connection_id).fetch_all(&mut *tx).await?;
-    let mut requests = Vec::new();
-    for (id, service_id, active) in ids {
-        let account = Metadata {
-            id,
-            agent_id: agent,
-            service_id,
-            active,
-            managed: true,
-        };
-        if let Some(target) = diagnostics::saved(&mut tx, &state, &account).await? {
-            requests.push(probe(state.pool.clone(), id, target));
-        }
-    }
+    let targets = probe_targets(&mut tx, &state, agent, scope.connection_id).await?;
     tx.commit().await?;
+    let requests = targets.into_iter().map(|(id, target)| probe(state.pool.clone(), id, target));
     let mut remote = BTreeMap::new();
     let mut responses = stream::iter(requests).buffer_unordered(4);
     while let Some((id, target, items)) = responses.next().await {
         remote.insert(id, (target, items));
     }
 
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     actor.lock_identity(&mut tx, &headers).await?;
     let driver = check(&mut tx, &actor, agent).await?;
     let runtime = super::capabilities_for_driver(&mut tx, &driver).await?;
-    let accounts=sqlx::query_as::<_,(i32,i32,bool)>("SELECT c.id,c.service_id,c.active FROM public.connections c
-        JOIN public.services s ON s.id=c.service_id WHERE c.agent_id=$1 AND ($2::int IS NULL OR c.id=$2) ORDER BY s.code,c.id")
-        .bind(agent).bind(scope.connection_id).fetch_all(&mut *tx).await?.into_iter()
-        .map(|(id,service_id,active)|Metadata{id,agent_id:agent,service_id,active,managed:true}).collect::<Vec<_>>();
+    let accounts = account_sources(&mut tx, agent, scope.connection_id, false).await?;
     let ids = accounts.iter().map(|a| a.service_id).collect::<Vec<_>>();
     let channels = read::configured_channels(&mut tx).await?;
-    let services = sqlx::query_as::<_, Service>(&format!("{SELECT} WHERE id=ANY($1)"))
-        .bind(&ids)
-        .fetch_all(&mut *tx)
-        .await?
-        .into_iter()
-        .map(|s| (s.id, s))
-        .collect::<BTreeMap<_, _>>();
+    let catalog = catalog_entries(&mut tx, &channels, Selection::Connected(&ids)).await?;
+    let mut services = BTreeMap::new();
     let mut public = BTreeMap::new();
-    for row in sqlx::query(&format!("{} WHERE id=ANY($1)", read::COLUMNS))
-        .bind(&ids)
-        .fetch_all(&mut *tx)
-        .await?
-    {
-        let entry = read::project(&row, &channels)?;
-        public.insert(entry.id, entry.public);
+    let mut native_by_service = BTreeMap::new();
+    for entry in catalog {
+        let id = entry.service.id;
+        native_by_service.insert(id, entry.service.native(&channels));
+        services.insert(id, entry.service);
+        public.insert(id, entry.public);
     }
     let mut locals = management_read::local_parameters(&mut tx, &accounts).await?;
+    let checked = accounts.iter()
+        .filter(|a| services[&a.service_id].external && (a.active || scope.connection_id.is_some()))
+        .filter(|a| matches!(remote.get(&a.id), Some((_, Some(_)))))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut current = diagnostics::saved_many(&mut tx, &state, &checked).await?;
+    let chat_accounts = accounts.iter().filter(|a| services[&a.service_id].code == "chat")
+        .map(|a| (a.service_id, a.id)).collect::<Vec<_>>();
+    let channels_enabled = crate::app::messenger::native_input::enabled_connections(&mut tx, &chat_accounts).await?;
+    let pairs = accounts.iter().map(|a| (a.id, a.service_id)).collect::<Vec<_>>();
+    let mut policies = BTreeMap::<i32, Vec<_>>::new();
+    for (id, local, kind, name, policy) in capabilities::account_policies(&mut tx, &pairs, None, None).await? {
+        if kind != "resource" {
+            policies.entry(id).or_default().push((local, kind, name, policy));
+        }
+    }
     let mut connections = Vec::new();
     let mut capabilities = Vec::new();
     let mut unavailable = Vec::new();
@@ -201,12 +185,8 @@ pub(super) async fn catalog(
         let service = &services[&account.service_id];
         let local = locals.remove(&account.id).unwrap_or_default();
         connections.push(connection(service, &account, &public[&service.id], &local));
-        let native = service.native(&channels);
-        let chat = service.code != "chat"
-            || crate::app::messenger::native_input::connection_channel_enabled(
-                &mut tx, service.id, account.id,
-            )
-            .await?;
+        let native = &native_by_service[&account.service_id];
+        let chat = service.code != "chat" || channels_enabled.contains(&(service.id, account.id));
         let mut items = BTreeMap::new();
         for d in native.values() {
             items.insert(
@@ -218,10 +198,7 @@ pub(super) async fn catalog(
             let mut ok = false;
             if (account.active || scope.connection_id.is_some())
                 && let Some((target, Some(rows))) = remote.remove(&account.id)
-                && diagnostics::saved(&mut tx, &state, &account)
-                    .await?
-                    .as_ref()
-                    == Some(&target)
+                && current.remove(&account.id).as_ref() == Some(&target)
             {
                 ok = true;
                 for (kind, name, description) in rows {
@@ -232,14 +209,8 @@ pub(super) async fn catalog(
                 unavailable.push(service.label.clone());
             }
         }
-        let policies=sqlx::query_as::<_,(bool,String,String,Policy)>(
-            "SELECT true,capability_kind,function_name,coalesce(state,case enabled when true then 'enabled' else 'disabled' end)::text
-             FROM public.connection_function_state WHERE connection_id=$1 AND capability_kind<>'resource'
-             UNION ALL SELECT false,capability_kind,function_name,coalesce(state,case enabled when true then 'enabled' else 'disabled' end)::text
-             FROM public.service_function_state WHERE service_id=$2 AND capability_kind<>'resource'")
-             .bind(account.id).bind(service.id).fetch_all(&mut *tx).await?;
         let mut overrides = BTreeMap::new();
-        for (local, kind, name, policy) in policies {
+        for (local, kind, name, policy) in policies.remove(&account.id).unwrap_or_default() {
             items
                 .entry((kind.clone(), name.clone()))
                 .or_insert((String::new(), false));

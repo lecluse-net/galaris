@@ -7,6 +7,44 @@ use crate::app::harness::checkpoint::effects::EffectCall;
 use sha2::{Digest, Sha256};
 pub(crate) mod service_skill;
 
+/// An empty tool history is distinct from a missing or superseded attempt.
+pub(crate) async fn locked_tool_proof(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+    lease: Uuid,
+) -> Result<Option<serde_json::Value>, InferenceError> {
+    sqlx::query_scalar(
+        "SELECT data->'native_tools' FROM public.work_attempts
+         WHERE id=$1 AND work_id=$2 AND lease_token=$3 AND status='CLAIMED' AND finished_at IS NULL
+           AND NOT data ?| ARRAY['native_wait','native_pending_effect'] FOR SHARE",
+    )
+    .bind(claim.attempt_id)
+    .bind(claim.work_id)
+    .bind(lease)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)
+}
+
+/// The role is frozen at admission. A malformed snapshot must never
+/// silently become an unscoped requester.
+pub(crate) async fn requester_role(
+    tx: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+) -> Result<Option<i32>, InferenceError> {
+    let role = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT coalesce(data->'native_chat_work_role_id',data#>'{native_openai,role}','null'::jsonb)
+         FROM public.work_attempts WHERE id=$1 AND work_id=$2 FOR SHARE",
+    )
+    .bind(claim.attempt_id)
+    .bind(claim.work_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    serde_json::from_value(role).map_err(|_| InferenceError::Forbidden)
+}
+
 /// Called after authorize_work has locked the attempt and its Work.
 pub(crate) async fn french(
     tx: &mut Transaction<'_, Postgres>,
@@ -26,6 +64,28 @@ pub(crate) async fn french(
 fn digest<T: serde::Serialize>(value: T) -> Result<String, InferenceError> {
     let bytes = serde_json::to_vec(&value).map_err(|_| InferenceError::Storage)?;
     Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+/// A discovery leaf can only contribute one inventory to its parked plan.
+pub(crate) async fn can_create_inventory(
+    tx: &mut Transaction<'_, Postgres>,
+    root: Uuid,
+    leaf: Uuid,
+) -> Result<bool, InferenceError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.work w
+         JOIN public.work discovery ON discovery.parent_id=w.id
+         WHERE w.id=$1 AND w.status='PLAN' AND w.paused AND w.plan ? 'collection'
+           AND w.plan->'cursor'='0' AND discovery.id=$2 AND discovery.data->'plan_step'='0'
+           AND NOT EXISTS(SELECT FROM jsonb_array_elements(w.data#>'{working_set,resources}') item
+             WHERE item->'producer_work_id'=to_jsonb(discovery.id)
+               AND item#>>'{metadata,last_operation}'='file_create'))",
+    )
+    .bind(root)
+    .bind(leaf)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)
 }
 
 pub(crate) async fn reserve(

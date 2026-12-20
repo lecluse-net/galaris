@@ -1,21 +1,35 @@
 use super::*;
-use crate::app::services::native_capabilities::Reference;
-use std::sync::LazyLock;
+use std::{collections::BTreeMap, sync::{LazyLock, OnceLock}};
+
+struct Input {
+    schema: Value,
+    validator: OnceLock<Option<jsonschema::Validator>>,
+}
+
+fn input(change: Reference) -> Option<&'static Input> {
+    static INPUTS: LazyLock<BTreeMap<String, Input>> = LazyLock::new(|| {
+        serde_json::from_str::<BTreeMap<String, Value>>(include_str!("reference_inputs.json"))
+            .expect("Agent reference schemas")
+            .into_iter()
+            .map(|(name, schema)| (name, Input { schema, validator: OnceLock::new() }))
+            .collect()
+    });
+    INPUTS.get(change.tool().name)
+}
 
 pub(super) fn schema(change: Reference) -> Value {
-    static INPUTS: LazyLock<Value> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("reference_inputs.json"))
-            .expect("Agent reference schemas")
-    });
-    INPUTS[change.tool().name].clone()
+    input(change).map_or(Value::Null, |definition| definition.schema.clone())
 }
 
 pub(crate) fn reference_target(
     change: Reference,
     arguments: &Value,
 ) -> Result<Option<i32>, InferenceError> {
-    if !jsonschema::validator_for(&schema(change))
-        .map_err(|_| InferenceError::Storage)?
+    let definition = input(change).ok_or(InferenceError::Storage)?;
+    if !definition.validator
+        .get_or_init(|| jsonschema::validator_for(&definition.schema).ok())
+        .as_ref()
+        .ok_or(InferenceError::Storage)?
         .is_valid(arguments)
     {
         return Err(INVALID);
@@ -106,12 +120,15 @@ impl Permit {
         if op.account() {
             let agent = id.ok_or(INVALID)?;
             self.target(tx, agent).await?;
-            if op == Reference::AccountFunction
-                && (!has(tx, self.manager, "PERMISSION_DECIDE").await?
-                    || (matches!(arguments["state"].as_str(), Some("disabled" | "ask"))
-                        && !has(tx, self.manager, "PERMISSION_REVOKE").await?))
-            {
-                return Err(InferenceError::Forbidden);
+            if op == Reference::AccountFunction {
+                let required: &[&str] = if matches!(arguments["state"].as_str(), Some("disabled" | "ask")) {
+                    &["PERMISSION_DECIDE", "PERMISSION_REVOKE"]
+                } else {
+                    &["PERMISSION_DECIDE"]
+                };
+                if !has_all(tx, self.manager, required).await? {
+                    return Err(InferenceError::Forbidden);
+                }
             }
             return crate::app::connection::agent_change::snapshot(tx, agent, op, arguments).await;
         }

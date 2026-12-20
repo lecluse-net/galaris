@@ -6,10 +6,12 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::get,
 };
-use sqlx::{FromRow, PgConnection};
-use uuid::Uuid;
+use sqlx::{PgConnection, Postgres, Transaction};
 
-use super::run_access::{NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG};
+use super::{
+    definition_store::{self, Definition, READ, WRITE},
+    run_access::Grants,
+};
 use crate::{
     app::{
         agent::share_directory::directory,
@@ -22,8 +24,6 @@ use crate::{
     },
 };
 
-const READ: &[&str] = &["PROCESS_READ", "PROCESS_EDIT", "PROCESS_ADMIN"];
-const WRITE: &[&str] = &["PROCESS_EDIT", "PROCESS_ADMIN"];
 const RESOURCE: &str = "process";
 
 mod options;
@@ -45,17 +45,6 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
-#[derive(FromRow)]
-pub(super) struct Definition {
-    pub(super) id: i32,
-    share_id: Uuid,
-    agent_id: Option<i32>,
-    owner_user_id: Option<i32>,
-    lock_version: i32,
-    allowed: bool,
-    can_manage: bool,
-}
-
 impl Definition {
     fn owner(&self) -> Option<Principal> {
         self.agent_id
@@ -70,71 +59,14 @@ impl Definition {
     }
 }
 
-fn not_found() -> ApiError {
-    ApiError::new(StatusCode::NOT_FOUND, "Process not found")
-}
-
-fn permission_denied() -> ApiError {
-    ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied")
-}
-
-pub(super) async fn scoped_definition(
-    db: &mut PgConnection,
-    code: &str,
-    actor: &Actor,
-    privileges: &[&str],
-) -> Result<Definition, ApiError> {
-    if !authorize::check_any_in(&mut *db, actor, privileges).await? {
-        return Err(permission_denied());
-    }
-    definition_access(db, code, actor, NATIVE_ACL).await
-}
-
-pub(super) async fn definition_access(
-    db: &mut PgConnection,
-    code: &str,
-    actor: &Actor,
-    acl: &'static str,
-) -> Result<Definition, ApiError> {
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
-    // Sharing visibility follows the same live policy used by native run reads.
-    // An editable grant deliberately does not make the reader an owner.
-    let definition: Definition = sqlx::query_as(&format!(
-        "{PRINCIPALS}
-         SELECT d.id,d.share_id,d.agent_id,d.owner_user_id,d.lock_version,
-                COALESCE({acl},false) AS allowed,
-                COALESCE($5 OR d.owner_user_id=$2 OR d.agent_id IN (SELECT id FROM principals),false) AS can_manage
-         FROM public.process_definitions d
-         {SHARE_CONFIG}
-         WHERE d.code=$1 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL"
-    ))
-    .bind(code)
-    .bind(actor.user.id)
-    .bind(global)
-    .bind(None::<i32>)
-    .bind(admin)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(not_found)?;
-    if !definition.allowed {
-        return Err(permission_denied());
-    }
-    Ok(definition)
-}
-
 async fn read(
     AxumState(state): AxumState<AppState>,
     actor: Actor,
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Result<Json<State>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, READ).await?;
-    let mut tx = state
-        .pool
-        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .await?;
-    let definition = scoped_definition(&mut tx, &code, &actor, READ).await?;
+    let (mut tx, scope) = definition_store::snapshot(&state, &actor, &headers).await?;
+    let definition = Definition::read(&mut tx, &code, &actor, scope).await?;
     let policy = definition.policy(&mut tx).await?;
     let directory = directory(&mut tx).await?;
     let response = policy.state(
@@ -160,44 +92,45 @@ async fn update(
         return Err(invalid("Invalid sharing request"));
     }
     let mut tx = state.pool.begin().await?;
-    // Serialize the owning definition before reading its version and policy.
-    // READ COMMITTED deliberately refreshes ACL and role facts after this wait.
-    let _: i32 = sqlx::query_scalar(
-        "SELECT id FROM public.process_definitions
-         WHERE code=$1 AND bpmn_xml IS NOT NULL AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(&code)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(not_found)?;
-    actor.lock_grant(&mut tx, &headers, WRITE).await?;
-    let definition = definition_access(&mut tx, &code, &actor, NATIVE_WRITE_ACL).await?;
-    // Only writers may learn that the submitted version is stale. An up-to-date
-    // version still requires ownership or Process administration to replace grants.
-    if definition.lock_version != input.expected_lock_version {
-        return Err(update_error(UpdateError::Conflict));
-    }
-    if !definition.can_manage {
-        return Err(update_error(UpdateError::NotManager));
-    }
-    let policy = definition.policy(&mut tx).await?;
-    let directory = directory(&mut tx).await?;
-    let owner = definition.owner();
-    let current = policy.state(&directory, owner, true, definition.lock_version);
-    policy
-        .replace(&mut tx, &current, &input)
-        .await
-        .map_err(update_error)?;
-    let lock_version = sqlx::query_scalar(
-        "UPDATE public.process_definitions SET lock_version=lock_version+1, updated_at=now(),updated_by=$2
-         WHERE id=$1 RETURNING lock_version",
-    ).bind(definition.id).bind(actor.user.id).fetch_one(&mut *tx).await?;
-    let response = definition
-        .policy(&mut tx)
-        .await?
-        .state(&directory, owner, true, lock_version);
+    let definition = Definition::lock(&mut tx, &code, &actor, &headers).await?;
+    let response = definition.replace(&mut tx, actor.user.id, &input).await?;
     tx.commit().await?;
     Ok(Json(response))
+}
+
+impl Definition {
+    async fn replace(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        user: i32,
+        input: &Update,
+    ) -> Result<State, ApiError> {
+        // Only writers may learn that the submitted version is stale. An up-to-date
+        // version still requires ownership or Process administration to replace grants.
+        if self.lock_version != input.expected_lock_version {
+            return Err(update_error(UpdateError::Conflict));
+        }
+        if !self.can_manage {
+            return Err(update_error(UpdateError::NotManager));
+        }
+        let policy = self.policy(tx).await?;
+        let directory = directory(tx).await?;
+        let owner = self.owner();
+        let current = policy.state(&directory, owner, true, self.lock_version);
+        policy
+            .replace(tx, &current, input)
+            .await
+            .map_err(update_error)?;
+        let lock_version = sqlx::query_scalar(
+            "UPDATE public.process_definitions SET lock_version=lock_version+1, updated_at=now(),updated_by=$2
+             WHERE id=$1 RETURNING lock_version",
+        ).bind(self.id).bind(user).fetch_one(&mut **tx).await?;
+        let response = self
+            .policy(tx)
+            .await?
+            .state(&directory, owner, true, lock_version);
+        Ok(response)
+    }
 }
 
 fn invalid(message: &'static str) -> ApiError {
@@ -229,9 +162,10 @@ pub(crate) async fn chat_readers(
     actor: &Actor,
     code: &str,
 ) -> Result<Vec<i32>, ApiError> {
-    if !authorize::check_any_in(&mut *db, actor, READ).await? {
-        return Err(permission_denied());
+    let grants = Grants::read(db, actor).await?;
+    if !grants.any(READ) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied"));
     }
-    let definition = definition_access(db, code, actor, NATIVE_ACL).await?;
+    let definition = Definition::read(db, code, actor, grants.management()).await?;
     Ok(crate::app::share::agent_readers(db, definition.share_id).await?)
 }

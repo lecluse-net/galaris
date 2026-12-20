@@ -136,14 +136,49 @@ async fn postgres_storage_purges_only_committed_unreferenced_tombstones_and_reco
         &[format!("document://{group}/attachmentsxy/other")],
     )
     .await;
-    sqlx::query(
-        "INSERT INTO public.file_derivatives(id,file_id,namespace,fingerprint,payload)
-            VALUES(gen_random_uuid(),$1,'fixture',repeat('0',64),'{}')",
-    )
-    .bind(shared)
-    .execute(&pool)
-    .await
-    .unwrap();
+    use crate::core::storage::{
+        DerivativeWrite::{ChangedPayload, NewFingerprint}, FileRegistration, derivative,
+        derivative_status, lock_manifest, store_derivative,
+    };
+    let hash = hex::encode(Sha256::digest(BYTES));
+    // One conflicting alias aborts the entire batch. Neither fresh manifest
+    // may survive a failed import and the existing owner stays authoritative.
+    let new_file = |id| FileRegistration {
+        id,
+        name: "Batch fixture",
+        media_type: "text/plain",
+        size_bytes: BYTES.len() as u64,
+        sha256: &hash,
+        created_by: None,
+    };
+    let fresh = [Uuid::new_v4(), Uuid::new_v4()];
+    let batch = [
+        (new_file(fresh[0]), format!("{prefix}fresh")),
+        (new_file(fresh[1]), shared_aliases[0].clone()),
+    ];
+    let mut tx = pool.begin().await.unwrap();
+    let conflict = FileRegistration::register_many(&mut tx, &batch).await.unwrap_err();
+    assert!(conflict.as_database_error().is_some_and(|e| e.is_unique_violation()));
+    tx.rollback().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    for file in fresh {
+        assert!(lock_manifest(&mut tx, file).await.unwrap().is_none());
+    }
+    assert!(lock_manifest(&mut tx, shared).await.unwrap().is_some());
+    let payload = serde_json::json!({"page": 1});
+    let changed = serde_json::json!({"page": 2});
+    let first = store_derivative(&mut tx, shared, "fixture", &hash, &payload, NewFingerprint)
+        .await.unwrap().unwrap();
+    assert!(derivative_status(&mut tx, shared, Some("fixture")).await.unwrap().3);
+    assert!(store_derivative(&mut tx, shared, "fixture", &hash, &changed, NewFingerprint)
+        .await.unwrap().is_none());
+    assert_eq!(derivative(&mut tx, shared, "fixture", &hash, 100).await.unwrap(), Some(payload));
+    assert_eq!(store_derivative(&mut tx, shared, "fixture", &hash, &changed, ChangedPayload)
+        .await.unwrap(), Some(first));
+    assert!(store_derivative(&mut tx, shared, "fixture", &hash, &changed, ChangedPayload)
+        .await.unwrap().is_none());
+    assert!(derivative(&mut tx, shared, "fixture", &hash, 2).await.unwrap().is_none());
+    tx.commit().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
     assert!(matches!(
@@ -159,6 +194,22 @@ async fn postgres_storage_purges_only_committed_unreferenced_tombstones_and_reco
     assert_eq!(fs::read(root.path(retired)).unwrap(), BYTES);
     tx.rollback().await.unwrap();
     assert_eq!(state(&pool, retired).await, (false, false, 1, 0));
+
+    let mut tx = pool.begin().await.unwrap();
+    let mut exact = [
+        (shared, shared_aliases[0].clone()),
+        (shared, retired_alias.clone()),
+    ];
+    assert!(matches!(
+        retire_aliases(&mut tx, &root.0, &exact, None).await,
+        Err(PurgeError::InvalidReference)
+    ));
+    // A mismatched second entry cannot remove the first alias. After
+    // correcting it, the shared file still has two independent references.
+    exact[1].0 = retired;
+    assert_eq!(retire_aliases(&mut tx, &root.0, &exact, None).await.unwrap(), [retired]);
+    tx.rollback().await.unwrap();
+    assert_eq!(state(&pool, shared).await, (false, false, 3, 1));
     assert_eq!(
         purge_retired_file(&pool, &root.0, retired).await.unwrap(),
         PurgeOutcome::NotRetired

@@ -1,10 +1,8 @@
 //! Composer preferences follow the authenticated human across rooms and roles.
 
 use super::*;
-use crate::core::user::LocalizedAccount;
+use crate::app::chat::preferences::{EMOJI_LIMIT, frequent_emoji};
 use axum::routing::get;
-
-const LIMIT: i64 = 25;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -37,7 +35,7 @@ async fn frequent(
     LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<Frequent>, ApiError> {
     let db = authorized(&state, &actor, &headers).await?;
-    list(db, actor.user.id).await
+    list(db, actor.user.id, None).await
 }
 
 async fn record(
@@ -45,7 +43,7 @@ async fn record(
     LocalizedAccount(actor, headers): LocalizedAccount,
     input: Result<Json<Usage>, JsonRejection>,
 ) -> Result<Json<Frequent>, ApiError> {
-    let mut db = authorized(&state, &actor, &headers).await?;
+    let db = authorized(&state, &actor, &headers).await?;
     let Json(usage) = input.map_err(|_| invalid(&headers))?;
     if usage.emoji.is_empty() {
         return Err(ApiError::body_validation(
@@ -67,30 +65,11 @@ async fn record(
             "Invalid emoji.",
         ));
     }
-    sqlx::query(
-        "INSERT INTO public.chat_emoji_usages AS usage (user_id, emoji)
-         VALUES ($1, $2) ON CONFLICT (user_id, emoji)
-         DO UPDATE SET usage_count = usage.usage_count + 1, last_used_at = now()",
-    )
-    .bind(actor.user.id)
-    .bind(usage.emoji)
-    .execute(&mut *db)
-    .await?;
-    list(db, actor.user.id).await
+    list(db, actor.user.id, Some(&usage.emoji)).await
 }
 
-async fn list(mut db: Tx, user: i32) -> Result<Json<Frequent>, ApiError> {
-    let items = sqlx::query_scalar(
-        "SELECT emoji FROM public.chat_emoji_usages WHERE user_id = $1
-         ORDER BY usage_count DESC, last_used_at DESC, emoji LIMIT $2",
-    )
-    .bind(user)
-    .bind(LIMIT)
-    .fetch_all(&mut *db)
-    .await?;
+async fn list(mut db: Tx, user: i32, used: Option<&str>) -> Result<Json<Frequent>, ApiError> {
+    let items = frequent_emoji(&mut db, user, used).await?;
     db.commit().await?;
-    Ok(Json(Frequent {
-        items,
-        limit: LIMIT,
-    }))
+    Ok(Json(Frequent { items, limit: EMOJI_LIMIT }))
 }

@@ -73,14 +73,15 @@ pub(crate) async fn available(
     .map_err(|_| InferenceError::Storage)
 }
 
-async fn work_contact(
+async fn work_scope(
     db: &mut PgConnection,
     agent: i32,
     work: Uuid,
-) -> Result<Option<Uuid>, InferenceError> {
-    let contact = sqlx::query_scalar::<_,Option<Uuid>>(
-        "SELECT contact_memory_item_id FROM public.work WHERE id=$1 AND agent_id=$2 AND deleted_at IS NULL FOR SHARE")
-        .bind(work).bind(agent).fetch_one(&mut *db).await.map_err(|_| InferenceError::Storage)?;
+) -> Result<(Option<Uuid>, Option<Uuid>), InferenceError> {
+    let (contact, topic) = crate::app::work::memory_scope(db, agent, work)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Storage)?;
     if let Some(id) = contact
         && !contact::reference::validate(db, agent, id)
             .await
@@ -88,7 +89,7 @@ async fn work_contact(
     {
         return Err(InferenceError::Forbidden);
     }
-    Ok(contact)
+    Ok((contact, topic))
 }
 
 pub(crate) async fn remember(
@@ -116,7 +117,7 @@ pub(crate) async fn remember(
         .await
         .map_err(|_| InferenceError::Storage)?;
     validate_contacts(db, agent, &draft).await?;
-    let contact = work_contact(db, agent, work).await?;
+    let (contact, topic) = work_scope(db, agent, work).await?;
     let target = correction::Target::lock(db, agent, contact, &args).await?;
     validate_documents(db, requester, agent, work, &draft, true).await?;
     let mut result = store_scoped(
@@ -130,10 +131,11 @@ pub(crate) async fn remember(
     )
     .await
     .map_err(|_| InferenceError::Storage)?;
-    associate_work(
+    associate_locked_work(
         db,
         agent,
         WorkSource { work, contact },
+        topic,
         std::slice::from_mut(&mut result),
     )
     .await?;
@@ -201,7 +203,7 @@ pub(crate) async fn verify(
     if value["memory_id"].is_null() {
         return Ok(());
     }
-    let contact = work_contact(db, agent, work).await?;
+    let (contact, _) = work_scope(db, agent, work).await?;
     let item = value["memory_id"]
         .as_str()
         .and_then(|v| Uuid::parse_str(v).ok())
@@ -233,11 +235,32 @@ struct WorkSource {
     contact: Option<Uuid>,
 }
 
-/// A Topic owns the projection link only. The fact stays private to its agent.
+/// Recheck the origin after extraction. A change of contact invalidates the batch.
 async fn associate_work(
     db: &mut PgConnection,
     agent: i32,
+    source: WorkSource,
+    results: &mut [Value],
+) -> Result<Vec<Uuid>, InferenceError> {
+    if !results.iter().any(|r| r["memory_id"].is_string()) {
+        return Ok(Vec::new());
+    }
+    let (contact, topic) = crate::app::work::memory_scope(db, agent, source.work)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Storage)?;
+    if contact != source.contact {
+        return Err(InferenceError::Storage);
+    }
+    associate_locked_work(db, agent, source, topic, results).await
+}
+
+/// A Topic owns the projection link only. The fact stays private to its agent.
+async fn associate_locked_work(
+    db: &mut PgConnection,
+    agent: i32,
     WorkSource { work, contact }: WorkSource,
+    topic: Option<Uuid>,
     results: &mut [Value],
 ) -> Result<Vec<Uuid>, InferenceError> {
     let ids = results
@@ -248,10 +271,6 @@ async fn associate_work(
     if ids.is_empty() {
         return Ok(ids);
     }
-    let topic: Option<Uuid> = sqlx::query_scalar(
-        "SELECT w.topic_id FROM public.work w WHERE w.id=$1 AND w.agent_id=$2 AND w.deleted_at IS NULL
-         AND w.contact_memory_item_id IS NOT DISTINCT FROM $3 FOR SHARE OF w")
-        .bind(work).bind(agent).bind(contact).fetch_one(&mut *db).await.map_err(|_| InferenceError::Storage)?;
     let topic = super::topic_projection::current_item(db, topic)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -486,11 +505,13 @@ async fn store_scoped(
         VALUES(gen_random_uuid(),$1,$2,$6,$3,left($4,1000),$5)
         ON CONFLICT(item_id,source_kind,source_ref) DO NOTHING")
         .bind(item).bind(room.is_none().then_some(work)).bind(&source).bind(&draft.html).bind(metadata).bind(kind).execute(&mut *db).await?;
-    for (role, target) in draft.contacts.into_iter().chain(draft.documents) {
+    let (roles, targets): (Vec<_>, Vec<_>) = draft.contacts.into_iter().chain(draft.documents).unzip();
+    if !targets.is_empty() {
         sqlx::query("INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,created_by_agent_id,projection_key,projection_version)
-            VALUES(gen_random_uuid(),$1,$2,$3,$4,'atomic_fact',1)
+            SELECT gen_random_uuid(),$1,target,relation,$4,'atomic_fact',1
+            FROM unnest($2::uuid[],$3::text[]) AS facts(target,relation)
             ON CONFLICT(source_item_id,target_item_id,relation_type) DO NOTHING")
-            .bind(item).bind(target).bind(role).bind(agent).execute(&mut *db).await?;
+            .bind(item).bind(&targets).bind(&roles).bind(agent).execute(&mut *db).await?;
     }
     super::realtime::invalidate_agent(db, agent).await?;
     Ok(response(id, true, status, Some(item)))

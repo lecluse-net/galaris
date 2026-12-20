@@ -334,13 +334,9 @@ async fn reserve_locked(
         .ok_or(PlanPublishError::Unsupported)?;
     let default_language = match &previous {
         Some(stage) => stage.default_language.clone(),
-        None => sqlx::query_scalar::<_, Option<String>>(
-            "SELECT value FROM public.params WHERE name='DEFAULT_LANGUAGE'",
-        )
-        .fetch_optional(&mut **tx)
-        .await?
-        .flatten()
-        .unwrap_or_else(|| "en".into()),
+        None => crate::core::params::stored_value_in(&mut **tx, "DEFAULT_LANGUAGE")
+            .await?
+            .unwrap_or_else(|| "en".into()),
     };
     let aggregate = ordered_leaf_text(
         leaves.iter().map(|leaf| SynthesisLeaf {
@@ -402,6 +398,8 @@ async fn reserve_locked(
         };
     }
     persist_stage(tx, &stage).await?;
+    // The following pass starts synthesis from the committed stage.
+    crate::core::websocket::notify(tx, "work.wake", None, Value::Null).await?;
     Ok(Some(stage))
 }
 

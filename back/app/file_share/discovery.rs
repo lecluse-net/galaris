@@ -67,10 +67,10 @@ async fn bridges(
             "Service privilege required",
         ));
     }
-    let mut list = bridge_protocols()
-        .into_iter()
-        .map(|(code, label)| protocol(code, label))
-        .collect::<Vec<_>>();
+    static BUILT_INS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(|| {
+        bridge_protocols().into_iter().map(|(code, label)| protocol(code, label)).collect()
+    });
+    let mut list = BUILT_INS.clone();
     for (code, label) in crate::app::plugin::active_file_protocols(&state.pool).await? {
         list.push(json!({"service":code,"label":label,"supports_share":false,"params":[],"indexing_modes":["excluded","known_uris"]}));
     }
@@ -133,6 +133,36 @@ struct Target {
 }
 
 impl Target {
+    async fn visible(
+        db: &mut sqlx::PgConnection,
+        agent: i32,
+        files: bool,
+        mail: bool,
+    ) -> Result<Vec<Self>, sqlx::Error> {
+        if !files && !mail {
+            return Ok(Vec::new());
+        }
+        static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            super::catalogue_binding::targeted_sql() + "
+            SELECT DISTINCT ON (s.code) s.code,coalesce(nullif(s.label,''),s.code) AS label,
+             CASE WHEN jsonb_typeof(s.mail_config)='object' AND coalesce(s.file_share_config->>'service','mail')='mail'
+                  THEN 'mail' ELSE coalesce(s.file_share_config->>'service','') END AS protocol,
+             coalesce(s.messenger_config->>'service' IN ('internal','matrix','nextcloud_talk','telegram','one_bot','whatsapp'),false) AS messenger,
+             coalesce(b.indexing_mode,'excluded') AS indexing
+            FROM public.connections c JOIN public.services s ON s.id=c.service_id
+            LEFT JOIN live_bindings b ON b.connection_id=c.id
+            WHERE c.active AND c.agent_id=$1 AND s.code NOT IN ('console','file','document','data','galaris','memory','https','http')
+              AND CASE WHEN s.code='mail' THEN $3::bool ELSE $2::bool END
+            ORDER BY s.code,c.id"
+        });
+        sqlx::query_as(&SQL)
+            .bind(agent)
+            .bind(files)
+            .bind(mail)
+            .fetch_all(db)
+            .await
+    }
+
     fn description(&self, plugins: &[String]) -> Option<Value> {
         let protocol = self.protocol.as_str();
         let mut caps = match protocol {
@@ -183,9 +213,9 @@ async fn schemes(
     Query(Agent { agent_id: agent }): Query<Agent>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     let all = [FILE, DOCUMENT, MEMORY, BUSINESS, MAIL].concat();
-    let mut db = access::for_agent(&state, &actor, &headers, agent, &all).await?;
+    let (mut db, grants) = access::for_agent_with_grants(&state, &actor, &headers, agent, &all, &[]).await?;
     let mut list = BTreeMap::<String, Value>::new();
-    if authorize::check_any_in(&mut *db, &actor, MEMORY).await? {
+    if access::any(&grants, MEMORY) {
         list.insert(
             "memory".into(),
             native(
@@ -196,7 +226,7 @@ async fn schemes(
             ),
         );
     }
-    if authorize::check_any_in(&mut *db, &actor, DOCUMENT).await? {
+    if access::any(&grants, DOCUMENT) {
         list.insert(
             "document".into(),
             native(
@@ -210,13 +240,13 @@ async fn schemes(
             ),
         );
     }
-    if authorize::check_any_in(&mut *db, &actor, BUSINESS).await? {
+    if access::any(&grants, BUSINESS) {
         let mut caps = vec![
             "copy", "info", "list", "read", "search", "create", "delete", "edit", "write",
         ];
-        let management:bool=sqlx::query_scalar("SELECT count(*)=1 AND coalesce(bool_and(p.param_value IN ('personal','team','all')),false)
- FROM public.connections c JOIN public.services s ON s.id=c.service_id LEFT JOIN public.connection_params p ON p.connection_id=c.id AND p.param_name='services.management_scope'
- WHERE c.active AND c.agent_id=$1 AND s.code='skills'").bind(agent).fetch_one(&mut *db).await?;
+        let management = crate::app::services::native_capabilities::has_management_scope(
+            &mut db, agent, "skills",
+        ).await?;
         if management {
             caps.extend(["append", "move"]);
         }
@@ -230,8 +260,8 @@ async fn schemes(
             ),
         );
     }
-    let files = authorize::check_any_in(&mut *db, &actor, FILE).await?;
-    let mail = authorize::check_any_in(&mut *db, &actor, MAIL).await?;
+    let files = access::any(&grants, FILE);
+    let mail = access::any(&grants, MAIL);
     if files {
         list.insert(
             "file".into(),
@@ -266,15 +296,7 @@ async fn schemes(
             list.insert("console".into(), console);
         }
     }
-    let targets=sqlx::query_as::<_,Target>(concat!(include_str!("live_bindings.sql"),"
- SELECT DISTINCT ON (s.code) s.code,coalesce(nullif(s.label,''),s.code) AS label,
- CASE WHEN jsonb_typeof(s.mail_config)='object' AND coalesce(s.file_share_config->>'service','mail')='mail'
- THEN 'mail' ELSE coalesce(s.file_share_config->>'service','') END AS protocol,
- coalesce(s.messenger_config->>'service' IN ('internal','matrix','nextcloud_talk','telegram','one_bot','whatsapp'),false) AS messenger,
- coalesce(b.indexing_mode,'excluded') AS indexing
- FROM public.connections c JOIN public.services s ON s.id=c.service_id LEFT JOIN live_bindings b ON b.connection_id=c.id
- WHERE c.active AND c.agent_id=$1 AND s.code NOT IN ('console','file','document','data','galaris','memory','https','http')
- ORDER BY s.code,c.id")).bind(agent).fetch_all(&mut *db).await?;
+    let targets = Target::visible(&mut db, agent, files, mail).await?;
     db.commit().await?;
     let plugins = if targets.iter().any(|t| {
         !matches!(
@@ -291,9 +313,7 @@ async fn schemes(
         Vec::new()
     };
     for target in targets {
-        if (if target.code == "mail" { mail } else { files })
-            && let Some(value) = target.description(&plugins)
-        {
+        if let Some(value) = target.description(&plugins) {
             list.insert(target.code, value);
         }
     }
@@ -342,7 +362,7 @@ mod tests {
             "rust_test"
         );
         let (owner, reader) = user(&pool, &["FILE_ACCESS"]).await;
-        let (_, admin) = user(&pool, &["SERVICE_ACCESS"]).await;
+        let (_, admin) = user(&pool, &["SERVICE_ACCESS", "AGENT_MANAGE_ALL"]).await;
         let (_, outside) = user(&pool, &["FILE_ACCESS"]).await;
         let agent = agent(&pool, owner).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -407,6 +427,20 @@ mod tests {
                 .await
                 .unwrap()
                 .status(),
+            StatusCode::FORBIDDEN
+        );
+        // Keep the assignment live so only the grant changes when the
+        // exact same actor reopens the browser.
+        sqlx::query(
+            "DELETE FROM public.role_privileges p USING public.assignments a
+             WHERE p.role_id=a.role_id AND a.user_id=$1",
+        )
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            get(&schemes, &reader).await.unwrap().status(),
             StatusCode::FORBIDDEN
         );
         task.abort();

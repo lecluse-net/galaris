@@ -27,9 +27,12 @@ async fn load(
     // Older reminders only carry the interaction ID and numbered message key.
     let wait:Wait=sqlx::query_as(
  "SELECT i.id,w.id AS work,c.id AS child,w.agent_id AS agent,i.room_id AS room,i.body,m.id AS prompt,i.metadata->'native_referrer' AS signature
- FROM public.messenger_interactions i JOIN public.messenger_messages m ON m.id::text=i.prompt_message_id
- JOIN public.work w ON i.metadata->'work_id'=to_jsonb(w.id)
- JOIN public.work c ON i.metadata->'await_work_id'=to_jsonb(c.id) AND c.parent_id=w.id AND c.source_work_id=w.id AND c.goal_id=w.goal_id
+ FROM public.messenger_interactions i JOIN public.messenger_messages m ON m.id=CASE WHEN pg_input_is_valid(i.prompt_message_id,'uuid')
+    THEN i.prompt_message_id::uuid END AND m.id::text=i.prompt_message_id
+ JOIN public.work w ON w.id=CASE WHEN pg_input_is_valid(i.metadata->>'work_id','uuid')
+    THEN (i.metadata->>'work_id')::uuid END AND i.metadata->'work_id'=to_jsonb(w.id)
+ JOIN public.work c ON c.id=CASE WHEN pg_input_is_valid(i.metadata->>'await_work_id','uuid')
+    THEN (i.metadata->>'await_work_id')::uuid END AND i.metadata->'await_work_id'=to_jsonb(c.id) AND c.parent_id=w.id AND c.source_work_id=w.id AND c.goal_id=w.goal_id
  WHERE i.id=$1 AND i.kind='goal_referrer_question' AND i.status='PENDING' AND i.free_text AND i.expires_at>clock_timestamp()
  AND i.agent_id=w.agent_id AND i.connection_id=c.messenger_connection_id AND i.room_id=c.message_group_id
  AND i.metadata->'goal_id'=to_jsonb(w.goal_id) AND m.user_id=i.user_id
@@ -148,16 +151,10 @@ async fn resume(
 }
 
 pub(crate) async fn advance(pool: &PgPool) -> Result<(), InferenceError> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT i.id FROM public.messenger_interactions i
-   JOIN public.work c ON c.id::text=i.metadata->>'await_work_id'
-   WHERE i.kind='goal_referrer_question' AND i.status='PENDING' AND i.metadata ? 'native_referrer'
-   AND NOT (i.metadata ?| ARRAY['matrix_delivery','matrix_answer','telegram_delivery','telegram_answer','whatsapp_delivery','whatsapp_answer','nextcloud_talk_delivery','nextcloud_talk_answer','one_bot_delivery','one_bot_answer'])
-   AND c.status='DISPATCH' AND c.paused AND c.deleted_at IS NULL
-   AND CASE WHEN pg_input_is_valid(c.data#>>'{awaiting_reply,next_action_at}','timestamp with time zone')
-       THEN (c.data#>>'{awaiting_reply,next_action_at}')::timestamptz<=clock_timestamp() ELSE false END
-   ORDER BY i.created_at LIMIT 12",
-    )
+    let ids: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "WITH reminders AS (", include_str!("reminders.sql"), ")
+         SELECT id FROM reminders WHERE due_at<=statement_timestamp() ORDER BY created_at,id LIMIT 12",
+    ))
     .fetch_all(pool)
     .await
     .map_err(storage)?;
@@ -177,43 +174,53 @@ pub(crate) async fn advance(pool: &PgPool) -> Result<(), InferenceError> {
         if !q.scope.active {
             continue;
         }
-        let count:Option<i32>=sqlx::query_scalar("SELECT (data#>>'{awaiting_reply,reminders_sent}')::integer FROM public.work
-       WHERE id=$1 AND (data#>>'{awaiting_reply,next_action_at}')::timestamptz<=clock_timestamp() FOR UPDATE")
-       .bind(w.child).fetch_optional(&mut *tx).await.map_err(storage)?;
-        let Some(count) = count else { continue };
-        if count >= q.scope.reminders {
-            sqlx::query("UPDATE public.goals SET status='PAUSED',next_cycle_at=NULL,pause_reason='REFERRER_NO_RESPONSE',updated_at=clock_timestamp(),revision=revision+1 WHERE id=$1")
-        .bind(q.scope.goal).execute(&mut *tx).await.map_err(storage)?;
-            sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{awaiting_reply}',(data->'awaiting_reply')||jsonb_build_object('next_action_at',NULL,'auto_paused',true,'auto_paused_at',clock_timestamp(),'exhausted',true)) WHERE id=$1")
-        .bind(w.child).execute(&mut *tx).await.map_err(storage)?;
-            super::super::super::calendar::sync_plan(&mut tx, q.scope.goal, false)
-                .await
-                .map_err(storage)?;
-            crate::core::websocket::notify(
-                &mut tx,
-                "goal.update",
-                None,
-                json!({"id":q.scope.goal}),
-            )
+        // Advance the locked child and deliver in the same transaction. A
+        // failed delivery rolls back the counter and leaves the reminder due.
+        let Some(reminder) = referrer::advance_reminder(&mut tx, w.child, q.scope.reminders)
             .await
-            .map_err(storage)?;
-            crate::app::memory::stage_goal_projections(&mut tx, &[q.scope.goal])
+            .map_err(storage)?
+        else {
+            continue;
+        };
+        match reminder {
+            referrer::Reminder::Exhausted => {
+                sqlx::query(
+                    "UPDATE public.goals SET status='PAUSED',next_cycle_at=NULL,
+                        pause_reason='REFERRER_NO_RESPONSE',updated_at=clock_timestamp(),
+                        revision=revision+1 WHERE id=$1",
+                )
+                .bind(q.scope.goal)
+                .execute(&mut *tx)
                 .await
                 .map_err(storage)?;
-        } else {
-            match q.recipient {
+                super::super::super::calendar::sync_plan(&mut tx, q.scope.goal, false)
+                    .await
+                    .map_err(storage)?;
+                crate::core::websocket::notify(
+                    &mut tx,
+                    "goal.update",
+                    None,
+                    json!({"id":q.scope.goal}),
+                )
+                .await
+                .map_err(storage)?;
+                crate::app::memory::stage_goal_projections(&mut tx, &[q.scope.goal])
+                    .await
+                    .map_err(storage)?;
+            }
+            referrer::Reminder::Send(number) => match q.recipient {
                 Destination::Chat(_) => {
-                    messenger::process_choices::remind(&mut tx, w.prompt, id, count + 1).await?
+                    messenger::process_choices::remind(&mut tx, w.prompt, id, number).await?
                 }
                 Destination::External(_) => {
-                    let delivery = Uuid::new_v5(&id, format!("reminder:{}", count + 1).as_bytes());
+                    let delivery = Uuid::new_v5(&id, format!("reminder:{number}").as_bytes());
                     sqlx::query("UPDATE messenger_interactions SET metadata=metadata||jsonb_build_object($3::text,$2::uuid) WHERE id=$1")
                         .bind(id).bind(delivery).bind(format!("{}_delivery", q.scope.platform)).execute(&mut *tx).await.map_err(storage)?;
+                    crate::core::websocket::notify(&mut tx, "goal.referrer", None, Value::Null)
+                        .await
+                        .map_err(storage)?;
                 }
-            }
-            sqlx::query("UPDATE public.work SET data=jsonb_set(data,'{awaiting_reply}',(data->'awaiting_reply')||jsonb_build_object(
-            'reminders_sent',$2::integer,'last_reminder_at',clock_timestamp(),'send_failures',0,'next_action_at',clock_timestamp()+interval '24 hours')) WHERE id=$1")
-            .bind(w.child).bind(count+1).execute(&mut *tx).await.map_err(storage)?;
+            },
         }
         tx.commit().await.map_err(storage)?;
     }

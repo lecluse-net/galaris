@@ -22,12 +22,10 @@ pub(crate) fn archive_identity(scope: Scope, platform: &str, user: &str) -> Stri
 
 pub(super) async fn pin(tx: &mut Tx<'_>, account: &Binding) -> Option<String> {
     let id = archive_identity(account.scope, &account.platform, &account.user);
-    let result=sqlx::query("INSERT INTO messenger_listener_state AS s(connection_id,platform,protocol_cursors,available)
-        VALUES($1,'one_bot',jsonb_build_object('one_bot_archive',$2::text),true)
-        ON CONFLICT(connection_id) DO UPDATE SET protocol_cursors=s.protocol_cursors||excluded.protocol_cursors
-        WHERE NOT s.protocol_cursors ? 'one_bot_archive' OR s.protocol_cursors->>'one_bot_archive'=$2")
-        .bind(account.scope.connection_id).bind(&id).execute(&mut **tx).await.ok()?;
-    (result.rows_affected() == 1).then_some(id)
+    crate::app::messenger::listeners::pin_one_bot(tx, account.scope, &id)
+        .await
+        .ok()?
+        .then_some(id)
 }
 
 fn decode(data: &Value, id: &str, limit: u64) -> Option<Vec<u8>> {

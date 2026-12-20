@@ -185,10 +185,17 @@ impl Run {
             tokio::select! {
                 result=&mut pending=>return plan(result.map_err(|_|INVALID)?),
                 _ = control.tick() => {
-                    control.after(Duration::from_secs(5));
-                    if !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM llm_document_analyses
-                      WHERE id=$1 AND lease_token=$2 AND lease_expires_at>clock_timestamp() AND status IN ('queued','running'))")
-                        .bind(self.id).bind(lease).fetch_one(pool).await.map_err(storage)? {
+                    // Cancellation emits analysis.cancel. The lease is the only
+                    // other deadline while this converter owns the row.
+                    let remaining = sqlx::query_scalar::<_, i64>(
+                        "SELECT ceil(1000*extract(epoch FROM lease_expires_at-clock_timestamp()))::bigint
+                         FROM llm_document_analyses WHERE id=$1 AND lease_token=$2
+                           AND lease_expires_at>clock_timestamp() AND status IN ('queued','running')",
+                    )
+                    .bind(self.id).bind(lease).fetch_optional(pool).await.map_err(storage)?;
+                    if let Some(ms) = remaining.filter(|ms| *ms > 0) {
+                        control.after(Duration::from_millis(ms as u64));
+                    } else {
                         cancel.cancel();
                         let _=pending.await;
                         return Err(InferenceError::Cancelled)

@@ -3,7 +3,7 @@
 mod tests;
 
 use super::{
-    datasets::{cases, missing_dataset},
+    datasets::{cases, store},
     from_source::{Capture, save, scope},
     mcp::source_import::executor,
 };
@@ -65,19 +65,9 @@ async fn work(
     headers: &HeaderMap,
 ) -> Result<Value, ApiError> {
     // A globally managed historical work may have no assigned agent.
-    let mut row: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('label',w.label,'revision',w.revision,'objective',w.objective,
-            'status',w.status,'language',w.data->>'language','driver',coalesce(a.agent_driver,''),
-            'execution_result',w.execution_result,'agent',jsonb_build_object('first_name',a.first_name,
-            'last_name',a.last_name,'code',a.code,'job_title',a.job_title,'personality',a.personality,
-            'job_description',a.job_description))
-         FROM work w LEFT JOIN LATERAL (
-            SELECT * FROM agents WHERE id=w.agent_id AND deleted_at IS NULL FOR SHARE
-         ) a ON true
-         WHERE w.id=$1 AND w.deleted_at IS NULL AND ($2::integer IS NULL OR a.user_id=$2)
-         FOR SHARE OF w",
-    ).bind(source).bind(owner).fetch_optional(&mut *db).await?.ok_or_else(||cases::missing(headers))?;
-    crate::app::work::result_content::hydrate(db, source, &mut row["execution_result"]).await?;
+    let row = crate::app::work::lock_execution_evidence(db, source, owner)
+        .await?
+        .ok_or_else(|| cases::missing(headers))?;
     let mut trace = executor::work_projection(&row, source).map_err(failure)?;
     // Preserve the prompt, reply and observed tool requests. The Lab is
     // readable independently of Work, so never copy checkpoints or raw results.
@@ -124,15 +114,7 @@ async fn import(
         return Err(invalid());
     }
     let (mut tx, owner) = scope(&state, &actor, &headers, &key).await?;
-    sqlx::query(
-        "SELECT id FROM lab_evaluation_datasets
-         WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL",
-    )
-    .bind(dataset)
-    .bind(&key)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing_dataset(&headers))?;
+    store::require_dataset(&mut tx, &key, dataset, &headers).await?;
     let id = request.source_id;
     let mut trace = match key.as_str() {
         "work_executor" => work(&mut tx, id, owner, &headers).await?,
@@ -141,21 +123,7 @@ async fn import(
             let raw = if voice {
                 // Voice inspection spans multiple reads. Keep the manager,
                 // session and turn bound together through case creation.
-                sqlx::query(
-                    "SELECT t.id FROM conversation_rounds t
-                    JOIN voice_sessions s ON s.id=t.voice_session_id AND s.deleted_at IS NULL
-                    JOIN messenger_rooms r ON r.id=s.messenger_room_id AND r.id=t.room_id
-                    JOIN connections c ON c.id=r.connection_id
-                    JOIN agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-                    WHERE t.id=$1 AND ($2::integer IS NULL OR a.user_id=$2)
-                    FOR SHARE OF t,s,r,c,a",
-                )
-                .bind(id)
-                .bind(owner)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or_else(|| failure(InferenceError::Forbidden))?;
-                Box::pin(voice::inspect_turn(&mut tx, owner, None, id)).await
+                Box::pin(voice::inspect_locked_turn(&mut tx, owner, id)).await
             } else {
                 Box::pin(conversation::inspect_round(&mut tx, owner, None, id)).await
             }

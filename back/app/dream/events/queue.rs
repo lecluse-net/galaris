@@ -2,10 +2,14 @@
 use super::{CHANGED, FILES, GAINED, GRANTED, GRANT_CHANGED, MAIL, MONITOR, REVOKED};
 use crate::core::websocket;
 use serde_json::{Value, json};
-use crate::app::file_share::pdf_insights;
+use crate::app::file_share::{self, pdf_insights};
 use crate::core::http::ApiError;
 use sqlx::{Connection, PgConnection, Postgres, Transaction};
+use std::sync::LazyLock;
 use uuid::Uuid;
+
+mod inspection;
+pub(super) use inspection::{Trace, View, Window};
 
 pub(in crate::app::dream) const KEY: &str = "events.delivery";
 
@@ -51,26 +55,15 @@ pub(in crate::app::dream) async fn admit(
             AS (key text,action text,priority smallint)) WITH ORDINALITY AS b
         ORDER BY input.ordinality,b.ordinality
     )
-    SELECT count(*) FROM admitted")
-        .bind(sqlx::types::Json(events)).bind(revision).fetch_one(db).await?;
+    SELECT count(*), CASE WHEN count(*)>0 THEN pg_catalog.pg_notify($3,$4) END
+    FROM admitted")
+        .bind(sqlx::types::Json(events))
+        .bind(revision)
+        .bind(websocket::CHANNEL)
+        .bind(websocket::encode_notice("dream.wake", None, Value::Null)?)
+        .fetch_one(db)
+        .await?;
     Ok(admitted as u64)
-}
-
-pub(in crate::app::dream) async fn recover(
-    db: &mut PgConnection,
-    max: i32,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE dream_event_deliveries SET
-        status=CASE WHEN attempts >= $1 THEN 'error' ELSE 'retry' END,
-        lease_expirations=lease_expirations+1,
-        lease_token=NULL,lease_expires_at=NULL,reason='lease_expired',updated_at=clock_timestamp()
-        WHERE status='running' AND lease_expires_at<=statement_timestamp()",
-    )
-    .bind(max)
-    .execute(db)
-    .await?;
-    Ok(())
 }
 
 #[derive(sqlx::FromRow)]
@@ -101,7 +94,7 @@ pub(in crate::app::dream) async fn claim(
     token: Uuid,
     seconds: i32,
 ) -> Result<Option<Delivery>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    static CLAIM: LazyLock<String> = LazyLock::new(|| format!(
         "WITH {ACTIVE}, candidate AS (
        SELECT d.id,e.recipient_id,e.resource_key,e.resource_hash,
           d.status='retry' AND d.reason IS NOT DISTINCT FROM 'action_failed' AS retry_due
@@ -116,30 +109,51 @@ pub(in crate::app::dream) async fn claim(
         updated_at=clock_timestamp(),reason=NULL
     FROM candidate c WHERE d.id=c.id
     RETURNING d.id,c.retry_due,d.action,c.recipient_id,c.resource_key,c.resource_hash",
-    ))
-    .bind(token)
-    .bind(seconds)
-    .fetch_optional(db)
-    .await
+    ));
+    sqlx::query_as(&CLAIM)
+        .bind(token)
+        .bind(seconds)
+        .fetch_optional(db)
+        .await
 }
 
-/// Shorten only an idle wait. Already due or suspended rows must never
-/// cause zero-delay polling when another transaction holds a row lock.
-pub(in crate::app::dream) async fn next_retry(
+/// Use the time of the admission probe. A deadline reached while inspecting
+/// maintenance sources must not disappear until the next recovery scan.
+pub(in crate::app::dream) async fn next_delivery(
     db: &mut PgConnection,
-    idle_wait: std::time::Duration,
-) -> Result<Option<std::time::Duration>, sqlx::Error> {
-    let ms: Option<i64> = sqlx::query_scalar(&format!(
+    observed_at: chrono::DateTime<chrono::Utc>,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
+    static NEXT: LazyLock<String> = LazyLock::new(|| format!(
         "WITH {ACTIVE}
-         SELECT ceil(extract(epoch FROM min(d.available_at)-statement_timestamp())*1000)::bigint
+         SELECT min(d.available_at)
          FROM dream_event_deliveries d JOIN dream_event_occurrences e ON e.id=d.occurrence_id
-         WHERE d.status='retry' AND d.available_at>statement_timestamp()
-            AND d.available_at<statement_timestamp()+make_interval(secs=>$1) AND {ELIGIBLE}"
-    ))
-    .bind(idle_wait.as_secs_f64())
-    .fetch_one(db)
+         WHERE d.status IN ('pending','retry') AND d.available_at>$1 AND {ELIGIBLE}"
+    ));
+    sqlx::query_scalar(&NEXT).bind(observed_at).fetch_one(db).await
+}
+
+/// Move an error back to the ready queue exactly once while the caller's
+/// authorization is pinned. Wake the worker only after the change commits.
+pub(super) async fn retry(
+    mut tx: Transaction<'_, Postgres>,
+    engine: &super::Engine,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query(
+        "UPDATE public.dream_event_deliveries SET
+            status='pending',available_at=clock_timestamp(),updated_at=clock_timestamp(),reason='manual_retry'
+         WHERE id=$1 AND status='error'",
+    )
+    .bind(id)
+    .execute(&mut *tx)
     .await?;
-    Ok(ms.map(|ms| std::time::Duration::from_millis(ms as u64)))
+    if updated.rows_affected() != 1 {
+        return Ok(false);
+    }
+    websocket::notify(&mut tx, "dream.wake", None, Value::Null).await?;
+    tx.commit().await?;
+    engine.candidate_ready();
+    Ok(true)
 }
 
 pub(in crate::app::dream) async fn settle(
@@ -170,7 +184,7 @@ const MAX_REFRESH_RECEIPTS: i64 = 500;
 /// requests at commit. Never reserve a second lease or consume a retry.
 async fn cover_monitor_refreshes(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
     let mut savepoint = db.begin().await?;
-    let result = sqlx::query(&format!(
+    static COVER: LazyLock<String> = LazyLock::new(|| format!(
         "WITH {ACTIVE}, head AS (
             SELECT d.priority, d.action, e.ruleset_id, e.resource_key
             FROM dream_event_deliveries d JOIN dream_event_occurrences e ON e.id=d.occurrence_id
@@ -197,12 +211,13 @@ async fn cover_monitor_refreshes(db: &mut PgConnection, id: Uuid) -> Result<(), 
         UPDATE dream_event_deliveries d SET status='success',attempts=1,
             reason='coalesced',updated_at=clock_timestamp()
         FROM locked WHERE d.id=locked.id"
-    ))
-    .bind(id)
-    .bind(&SHARE_CHANGES[..])
-    .bind(MAX_REFRESH_RECEIPTS - 1)
-    .execute(&mut *savepoint)
-    .await;
+    ));
+    let result = sqlx::query(&COVER)
+        .bind(id)
+        .bind(&SHARE_CHANGES[..])
+        .bind(MAX_REFRESH_RECEIPTS - 1)
+        .execute(&mut *savepoint)
+        .await;
     match result {
         Ok(_) => savepoint.commit().await,
         // A rejected sibling must not poison the leased action. Leave all
@@ -232,13 +247,14 @@ pub(in crate::app::dream) async fn apply(
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended('galaris:dream:event_rules',0))")
         .execute(&mut *db)
         .await?;
-    let owned: Option<(String, String, Option<i32>, Option<i32>, Option<Uuid>, Option<String>, Option<i32>)> = sqlx::query_as(&format!(
+    static OWNED: LazyLock<String> = LazyLock::new(|| format!(
         "WITH {ACTIVE}
          SELECT d.action,e.event_type,e.recipient_id,e.agent_id,e.resource_key,e.resource_hash,e.connection_id
          FROM dream_event_deliveries d JOIN dream_event_occurrences e ON e.id=d.occurrence_id
          WHERE d.id=$1 AND d.lease_token=$2 AND d.status='running' AND d.lease_expires_at>clock_timestamp()
            AND {ELIGIBLE}
-         FOR UPDATE OF d"))
+         FOR UPDATE OF d"));
+    let owned: Option<(String, String, Option<i32>, Option<i32>, Option<Uuid>, Option<String>, Option<i32>)> = sqlx::query_as(&OWNED)
         .bind(id).bind(token).fetch_optional(&mut *db).await?;
     let Some((action, event, recipient, agent, file, hash, connection)) = owned else {
         return Ok(false);
@@ -258,18 +274,7 @@ pub(in crate::app::dream) async fn apply(
             _ => false,
         },
         (GAINED | CHANGED, Some(file)) if !pdf_insights::is_action(&action) => {
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM file_user_access WHERE file_id=$1 AND user_id=$2
-              AND (via_task OR via_document OR via_chat))
-              OR EXISTS(SELECT FROM file_agent_access WHERE file_id=$1 AND agent_id=$3
-              AND (via_task OR via_document OR via_chat OR EXISTS (
-                  SELECT FROM file_owners WHERE file_id=$1 AND agent_id=$3)))",
-            )
-            .bind(file)
-            .bind(recipient)
-            .bind(agent)
-            .fetch_one(&mut *db)
-            .await?
+            file_share::has_event_access(db, file, recipient, agent).await?
         }
         _ => true,
     };

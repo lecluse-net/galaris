@@ -1,5 +1,6 @@
 use crate::modules::Module;
 
+mod access;
 mod active_agents;
 mod context;
 mod calls;
@@ -24,6 +25,7 @@ pub(crate) mod room_router;
 mod models;
 mod privileges;
 mod preference_router;
+mod preferences;
 mod push_delivery;
 mod push_router;
 mod speech_status;

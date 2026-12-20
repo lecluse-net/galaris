@@ -10,6 +10,62 @@ use super::{
     native_text::{self, LaunchError, WORKER},
 };
 
+/// A selective move edits the visible Work, but never changes the revision
+/// held by a running attempt. Topic locks and validates both endpoints.
+pub(crate) async fn move_topic_items(
+    db: &mut sqlx::PgConnection,
+    source: Uuid,
+    target: Uuid,
+    agent: i32,
+    ids: &[Uuid],
+) -> Result<u64, sqlx::Error> {
+    let updated = sqlx::query(
+        "UPDATE public.work
+         SET topic_id=$2, revision=revision+CASE WHEN lease_token IS NULL THEN 1 ELSE 0 END
+         WHERE topic_id=$1 AND id=ANY($3) AND deleted_at IS NULL AND agent_id=$4",
+    )
+    .bind(source)
+    .bind(target)
+    .bind(ids)
+    .bind(agent)
+    .execute(db)
+    .await?;
+    Ok(updated.rows_affected())
+}
+
+/// Retiring a topic relinks even historical references without editing the
+/// Work or changing a revision, including when there is no replacement.
+pub(crate) async fn reassign_retired_topic(
+    db: &mut sqlx::PgConnection,
+    source: Uuid,
+    replacement: Option<Uuid>,
+) -> Result<u64, sqlx::Error> {
+    let updated = sqlx::query("UPDATE public.work SET topic_id=$2 WHERE topic_id=$1")
+        .bind(source)
+        .bind(replacement)
+        .execute(db)
+        .await?;
+    Ok(updated.rows_affected())
+}
+
+/// A merge moves only visible links. Forgetting a contact must also break
+/// references on archived Work so restoration cannot reattach the contact.
+pub(crate) async fn replace_contact_reference(
+    db: &mut sqlx::PgConnection,
+    from: Uuid,
+    to: Option<Uuid>,
+) -> Result<u64, sqlx::Error> {
+    let updated = sqlx::query(
+        "UPDATE public.work SET contact_memory_item_id=$2
+         WHERE contact_memory_item_id=$1 AND ($2::uuid IS NULL OR deleted_at IS NULL)",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(db)
+    .await?;
+    Ok(updated.rows_affected())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Patch {
@@ -182,19 +238,10 @@ pub(super) async fn apply(
         {
             return Err(LaunchError::InvalidInput);
         }
-        if agent != row.agent_id {
-            let allowed = sqlx::query_scalar::<_, i32>(
-                "SELECT id FROM public.agents WHERE id=$1
-                AND deleted_at IS NULL AND ($2 OR user_id=$3) FOR SHARE",
-            )
-            .bind(agent)
-            .bind(scope.global)
-            .bind(scope.user)
-            .fetch_optional(&mut **tx)
-            .await?;
-            if allowed.is_none() {
-                return Err(LaunchError::NotFound);
-            }
+        if agent != row.agent_id
+            && !crate::app::agent::lock_managed(tx, agent, scope.user, scope.global).await?
+        {
+            return Err(LaunchError::NotFound);
         }
         if row.python && objective != row.objective {
             let demand = objective.as_deref().unwrap_or_default();

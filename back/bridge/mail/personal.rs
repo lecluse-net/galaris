@@ -8,12 +8,9 @@ use axum::{
 };
 mod submission;
 use crate::{
-    app::{
-        connection::{
-            resources::{Reader, require, unavailable},
-            runtime::ConnectionValues,
-        },
-        services::management_read,
+    app::connection::{
+        resources::{Reader, has_mail_share, mail_folder_grants, require, unavailable},
+        runtime,
     },
     core::{
         http::{ApiError, AppState},
@@ -28,7 +25,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection};
+use sqlx::PgConnection;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -61,35 +58,20 @@ struct Request {
     unread: Option<bool>,
 }
 
-#[derive(FromRow)]
-struct Stored {
-    service_id: i32,
-    user_id: i32,
-    #[sqlx(flatten)]
-    values: ConnectionValues,
-}
-
 async fn load(
     db: &mut PgConnection,
     state: &AppState,
     id: i32,
 ) -> Result<(Account, i32), ApiError> {
-    let mut row=sqlx::query_as::<_,Stored>("SELECT c.service_id,c.user_id,s.connection_schema AS schema,
-        s.global_params AS globals,coalesce((SELECT jsonb_object_agg(param_name,param_value)
-        FROM connection_params WHERE connection_id=c.id),'{}') AS locals
-        FROM connections c JOIN services s ON s.id=c.service_id JOIN users u ON u.id=c.user_id
-        WHERE c.id=$1 AND c.active AND u.is_active AND jsonb_typeof(s.mail_config)='object' FOR SHARE OF c,s")
-        .bind(id).fetch_optional(&mut *db).await?.ok_or_else(unavailable)?;
-    let config = management_read::connection_configuration(db, row.service_id)
+    if runtime::active_mail_agent(db, id).await? != Some(None) {
+        return Err(unavailable());
+    }
+    let (service, user, protocol, values) = runtime::personal_mail_account(db, id)
         .await?
         .ok_or_else(unavailable)?;
-    row.values.schema = config.schema;
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-    Ok((
-        Account::configured(row.service_id, &config.mail, &row.values, key)
-            .ok_or_else(unavailable)?,
-        row.user_id,
-    ))
+    let account = Account::configured(service, &protocol, &values, key).ok_or_else(unavailable)?;
+    Ok((account, user))
 }
 
 pub(super) fn ancestors(folder: &str, delimiter: Option<&str>) -> Vec<(&'static str, String)> {
@@ -112,11 +94,8 @@ async fn selected(
     write: bool,
 ) -> Result<(Account, i32), ApiError> {
     let (account, owner) = load(db, state, id).await?;
-    if owner != user {
-        sqlx::query("SELECT 1 FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
-            WHERE r.connection_id=$1 AND e.user_id=$2 AND r.resource_kind IN ('mail_folder','mail_message')
-            AND (NOT $3 OR e.can_write)")
-            .bind(id).bind(user).bind(write).fetch_optional(db).await?.ok_or_else(unavailable)?;
+    if owner != user && !has_mail_share(db, id, user, write).await? {
+        return Err(unavailable());
     }
     Ok((account, owner))
 }
@@ -202,9 +181,7 @@ async fn read(
         let granted: std::collections::BTreeSet<String> = if owner == actor.user.id {
             Default::default()
         } else {
-            sqlx::query_scalar("SELECT r.locator FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
-                WHERE r.connection_id=$1 AND r.resource_kind='mail_folder' AND e.user_id=$2 FOR SHARE OF r,e")
-                .bind(id).bind(actor.user.id).fetch_all(&mut *tx).await?.into_iter().collect()
+            mail_folder_grants(&mut tx, id, actor.user.id).await?.into_keys().collect()
         };
         let visible = folders
             .into_iter()

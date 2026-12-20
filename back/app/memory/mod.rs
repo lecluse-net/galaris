@@ -1,9 +1,10 @@
 use crate::{core::http::AppState, modules::Module};
 use axum::Router;
 
+mod access;
 pub(crate) mod acquisition;
 mod browse;
-pub(crate) use browse::file_search::{file_search, file_search_allowed, read_file};
+pub(crate) use browse::file_search::{browse_files, file_search, file_search_allowed, read_file};
 pub(crate) use browse::file_search::{FileOrigin, indexed_query, ranked_files};
 #[cfg(test)]
 pub(crate) use browse::file_search::{seed_private_text, seed_indexed_text};
@@ -11,6 +12,11 @@ pub(crate) use browse::calendar_match::canonical_anchor;
 pub(crate) use browse::federated;
 mod catalogue_titles;
 pub(crate) mod catalogue_projection;
+mod companions;
+pub(crate) use companions::{
+    companions, document_reference_targets, lock_attachment_nodes, project_attachment_nodes,
+    reconcile_structure_links, refresh_indexes, retire_folder_nodes,
+};
 pub(crate) use catalogue_titles::reconcile_service_root_titles;
 pub(crate) use browse::agenda::agenda;
 pub(crate) use browse::upcoming;
@@ -18,11 +24,15 @@ mod cleanup_journal;
 #[cfg(target_os = "linux")]
 mod cleanup_runtime;
 pub(crate) mod contact_projection;
+pub(crate) use contact_projection::merge_contact_links;
 pub(crate) mod deduplication;
 mod forgetting;
 mod graph_state;
 mod link_router;
+mod links;
 mod finding_router;
+mod findings;
+pub(crate) use findings::{FindingCandidate, ProposedFinding, finding_candidates, propose_findings};
 mod graph_roots;
 mod graph_expand;
 mod graph_resources;
@@ -30,8 +40,10 @@ mod graph_resources;
 pub(crate) use forgetting::retire_managed_file;
 pub(crate) use forgetting::forget_resource_memories;
 pub(crate) mod indexing;
+pub(crate) use indexing::documents::document_wakeup;
 mod item_router;
 mod items;
+pub(crate) use items::independent_note;
 mod lab_recall;
 pub(crate) use lab_recall::lab_recall;
 mod legacy_cleanup;
@@ -44,7 +56,8 @@ mod privileges;
 mod projection;
 pub(crate) use projection::sources::process::project_process;
 pub(crate) use projection::enqueue_embedding_reconciliation;
-pub(crate) use projection::{fingerprint as semantic_fingerprint, stage_index};
+#[cfg(test)]
+pub(crate) use projection::stage_index;
 pub(crate) use projection::{stage_agent_archive, stage_agent_profiles, stage_goal_projections};
 pub(crate) use projection::{enqueue_document_projections, enqueue_document_projection, stage_document_structure};
 mod recall;

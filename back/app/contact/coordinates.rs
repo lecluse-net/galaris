@@ -6,6 +6,9 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use crate::core::params;
+
+pub(super) const LOCALIZATION: &str = "LOCALIZATION";
 
 // Generated from Babel 2.18.0 / CLDR territory names for en, fr and zh with the
 // application’s territory precedence and exclusions. See the adjoining license.
@@ -38,14 +41,14 @@ pub(super) fn country_from_localization(localization: &str) -> &'static str {
 }
 
 pub(super) async fn default_country(db: &mut PgConnection) -> Result<&'static str, sqlx::Error> {
-    let localization: Option<String> = sqlx::query_scalar(
-        "SELECT COALESCE(value,'') FROM public.params WHERE name='LOCALIZATION'",
-    )
-    .fetch_optional(db)
-    .await?;
+    let localization = params::stored_value_in(db, LOCALIZATION).await?;
     Ok(country_from_localization(
         localization.as_deref().unwrap_or(""),
     ))
+}
+
+pub(super) fn configured_country(values: &BTreeMap<String, Option<String>>) -> &'static str {
+    country_from_localization(values.get(LOCALIZATION).and_then(Option::as_deref).unwrap_or(""))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -97,6 +100,19 @@ fn normalize(value: &mut String, min: usize, max: usize) -> bool {
 }
 
 impl Coordinates {
+    /// Only omitted countries depend on the setting. Explicit empty values
+    /// and email-only cards stay independent of localization.
+    pub(super) async fn normalize_input(&mut self, db: &mut PgConnection) -> Result<bool, sqlx::Error> {
+        let country = if self.phone_numbers.iter().any(|entry| entry.country.is_none())
+            || self.postal_addresses.iter().any(|entry| entry.country.is_none())
+        {
+            default_country(db).await?
+        } else {
+            ""
+        };
+        Ok(self.normalize(country))
+    }
+
     /// Storage/response always includes every public field. Omission only affects
     /// whether a write applies the configured default.
     pub(super) fn normalize(&mut self, default_country: &str) -> bool {

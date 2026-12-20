@@ -57,7 +57,7 @@ impl Plan {
         key: Option<&Encryption>,
         shutdown: CancellationToken,
     ) -> Result<()> {
-        let speech = self.current(&mut tx, key).await?;
+        let (speech, _) = self.current(&mut tx, key).await?;
         if self.source_work.is_some() {
             return Err(DENIED);
         }

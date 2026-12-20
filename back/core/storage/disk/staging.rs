@@ -14,9 +14,10 @@ pub(crate) struct StagedFile {
 }
 
 impl DiskIdentity {
-    pub(crate) async fn stage(self, max_bytes: u64) -> Result<StagedFile, DiskError> {
+    pub(crate) async fn stage(&self, max_bytes: u64) -> Result<StagedFile, DiskError> {
         let store = self.id;
-        let file = tokio::task::spawn_blocking(move || anonymous_stage(&root(&self.path, store)?))
+        let path = self.path.clone();
+        let file = tokio::task::spawn_blocking(move || anonymous_stage(&root(&path, store)?))
             .await
             .map_err(|_| DiskError::Unavailable)??;
         Ok(StagedFile {

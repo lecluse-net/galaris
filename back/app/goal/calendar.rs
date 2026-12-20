@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{
     cadence::{Cadence, passage_id},
-    commands, manual_run,
+    commands, manual_run, schedule::Schedule,
 };
 use crate::core::params::crypto::Encryption;
 use crate::core::events::{self, Fact};
@@ -29,17 +29,20 @@ pub(super) async fn sync_plan(
     goal: Uuid,
     active: bool,
 ) -> Result<(), sqlx::Error> {
-    let (title, raw, now): (String, Option<Value>, DateTime<Utc>) = sqlx::query_as(
-        "SELECT title,recurrence,statement_timestamp() FROM public.goals WHERE id=$1",
+    let (title, raw, now, current, unchanged): (String, Option<Value>, DateTime<Utc>, Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT g.title,g.recurrence,statement_timestamp(),p.id,
+                coalesce(g.title=p.title AND g.recurrence=p.config,false)
+         FROM public.goals g
+         LEFT JOIN LATERAL (
+             SELECT id,title,config FROM public.goal_calendar_plans
+             WHERE goal_id=g.id AND valid_until IS NULL FOR UPDATE
+         ) p ON true WHERE g.id=$1",
     )
     .bind(goal)
     .fetch_one(&mut **tx)
     .await?;
-    let current: Option<(Uuid, String, Value)> = sqlx::query_as(
-        "SELECT id,title,config FROM public.goal_calendar_plans WHERE goal_id=$1 AND valid_until IS NULL FOR UPDATE",
-    ).bind(goal).fetch_optional(&mut **tx).await?;
-    if let Some((id, snapshot, config)) = current {
-        if active && raw.as_ref() == Some(&config) && title == snapshot {
+    if let Some(id) = current {
+        if active && unchanged {
             return Ok(());
         }
         sqlx::query(
@@ -104,67 +107,7 @@ pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(),
         if budget == 0 {
             break;
         }
-        let mut tx = pool.begin().await?;
-        if !lock_goal(&mut tx, goal).await? {
-            continue;
-        }
-        let Some(mut plan) = sqlx::query_as::<_, Plan>(
-            "SELECT title,config,valid_until,next_at
-             FROM public.goal_calendar_plans WHERE id=$1 AND goal_id=$2 FOR UPDATE",
-        )
-        .bind(id)
-        .bind(goal)
-        .fetch_optional(&mut *tx)
-        .await?
-        else {
-            continue;
-        };
-        let config = &plan.config.0;
-        if !config.valid() {
-            continue;
-        }
-        let mut facts = Vec::new();
-        while let Some(at) = plan
-            .next_at
-            .filter(|at| *at <= now && plan.valid_until.is_none_or(|end| *at < end))
-        {
-            let expiry = expires(config, at);
-            let inserted = sqlx::query(
-                "INSERT INTO public.goal_occurrences
-                    (id,goal_id,plan_id,scheduled_at,title,timezone,expires_at,state)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (plan_id,scheduled_at) DO NOTHING",
-            )
-            .bind(passage_id(id, at))
-            .bind(goal)
-            .bind(id)
-            .bind(at)
-            .bind(&plan.title)
-            .bind(&config.timezone)
-            .bind(expiry)
-            .bind(if now > expiry { "skipped" } else { "waiting" })
-            .execute(&mut *tx)
-            .await?;
-            if inserted.rows_affected() == 1 {
-                facts.push(if now > expiry {
-                    Fact::GoalOccurrenceSkipped
-                } else {
-                    Fact::GoalOccurrenceDue
-                });
-            }
-            plan.next_at = config
-                .next(at, false)
-                .filter(|next| plan.valid_until.is_none_or(|end| *next < end));
-            budget -= 1;
-            if budget == 0 {
-                break;
-            }
-        }
-        sqlx::query("UPDATE public.goal_calendar_plans SET next_at=$2 WHERE id=$1")
-            .bind(id)
-            .bind(plan.next_at)
-            .execute(&mut *tx)
-            .await?;
-        events::commit(tx, facts).await?;
+        budget -= materialize_plan(pool, now, id, goal, budget).await?;
     }
 
     let expired: Vec<Uuid> = sqlx::query_scalar(
@@ -189,6 +132,82 @@ pub(super) async fn materialize(pool: &PgPool, now: DateTime<Utc>) -> Result<(),
         events::commit(tx, vec![Fact::GoalOccurrenceSkipped; expired.rows_affected() as usize]).await?;
     }
     Ok(())
+}
+
+/// Preserve the original calendar segment and publish only passages actually
+/// inserted. A competing scheduler may have advanced the plan since discovery.
+async fn materialize_plan(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+    id: Uuid,
+    goal: Uuid,
+    budget: usize,
+) -> Result<usize, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    if !lock_goal(&mut tx, goal).await? {
+        return Ok(0);
+    }
+    let Some(mut plan) = sqlx::query_as::<_, Plan>(
+        "SELECT title,config,valid_until,next_at
+         FROM public.goal_calendar_plans WHERE id=$1 AND goal_id=$2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(goal)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(0);
+    };
+    let config = &plan.config.0;
+    if !config.valid() {
+        return Ok(0);
+    }
+    let mut ids = Vec::new();
+    let mut scheduled = Vec::new();
+    let mut expiries = Vec::new();
+    while ids.len() < budget {
+        let Some(at) = plan.next_at.filter(|at| *at <= now && plan.valid_until.is_none_or(|end| *at < end)) else {
+            break;
+        };
+        ids.push(passage_id(id, at));
+        scheduled.push(at);
+        expiries.push(expires(config, at));
+        plan.next_at = config
+            .next(at, false)
+            .filter(|next| plan.valid_until.is_none_or(|end| *next < end));
+    }
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let skipped: Vec<bool> = sqlx::query_scalar(
+        "WITH added AS (
+            INSERT INTO public.goal_occurrences
+                (id,goal_id,plan_id,scheduled_at,title,timezone,expires_at,state)
+            SELECT id,$1,$2,scheduled,$3,$4,expiry,
+                   CASE WHEN expiry<$5 THEN 'skipped' ELSE 'waiting' END
+            FROM unnest($6::uuid[],$7::timestamptz[],$8::timestamptz[]) AS batch(id,scheduled,expiry)
+            ON CONFLICT (plan_id,scheduled_at) DO NOTHING RETURNING scheduled_at,state
+         ), advanced AS (
+            UPDATE public.goal_calendar_plans SET next_at=$9 WHERE id=$2
+         )
+         SELECT state='skipped' FROM added ORDER BY scheduled_at",
+    )
+    .bind(goal)
+    .bind(id)
+    .bind(&plan.title)
+    .bind(&config.timezone)
+    .bind(now)
+    .bind(&ids)
+    .bind(scheduled)
+    .bind(expiries)
+    .bind(plan.next_at)
+    .fetch_all(&mut *tx)
+    .await?;
+    let facts = skipped.into_iter().map(|skipped| {
+        if skipped { Fact::GoalOccurrenceSkipped } else { Fact::GoalOccurrenceDue }
+    }).collect();
+    events::commit(tx, facts).await?;
+    Ok(ids.len())
 }
 
 pub(super) type AdmissionCursor = Option<(DateTime<Utc>, Uuid)>;
@@ -225,18 +244,27 @@ pub(super) async fn advance(
     pool: &PgPool,
     encryption: &Encryption,
     cursor: &mut AdmissionCursor,
+    schedule: &Schedule,
 ) -> Result<(), sqlx::Error> {
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT statement_timestamp()")
-        .fetch_one(pool)
-        .await?;
-    materialize(pool, now).await?;
-    let candidates: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(include_str!("calendar/due.sql"))
-        .bind(now)
-        .bind(cursor.as_ref().map(|(due, _)| due))
-        .bind(cursor.as_ref().map(|(_, goal)| goal))
-        .bind(CANDIDATE_LIMIT)
-        .fetch_all(pool)
-        .await?;
+    let now = schedule.observed_at;
+    if schedule.materialize {
+        materialize(pool, now).await?;
+    }
+    let candidates: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(concat!(
+        "WITH pending AS (", include_str!("calendar/due.sql"), ")
+         SELECT id,due_at FROM pending g WHERE due_at<=$1
+           AND NOT EXISTS(SELECT FROM work w WHERE w.agent_id=g.agent_id AND w.deleted_at IS NULL
+             AND w.status IN ('CREATE','DISPATCH','EXEC','PLAN')
+             AND (NOT w.paused OR (w.lease_token IS NOT NULL AND w.lease_expires_at>$1)))
+           AND ($2::timestamptz IS NULL OR (due_at,g.id)>($2,$3))
+         ORDER BY due_at,g.id LIMIT $4",
+    ))
+    .bind(now)
+    .bind(cursor.as_ref().map(|(due, _)| due))
+    .bind(cursor.as_ref().map(|(_, goal)| goal))
+    .bind(CANDIDATE_LIMIT)
+    .fetch_all(pool)
+    .await?;
     let wrap = candidates.len() < CANDIDATE_LIMIT as usize;
     for (goal_id, due) in candidates {
         // A page of refused/blocked older Goals cannot starve the next page.
@@ -261,18 +289,13 @@ pub(super) async fn cycle_requester(
         return Ok(None);
     }
     use crate::app::services::native_capabilities::ReviewOperation;
-    for op in [ReviewOperation::Evidence, ReviewOperation::Record] {
-        match op.account(tx, goal.agent_id).await {
-            Ok(_) => (),
-            Err(crate::app::harness::contracts::InferenceError::Storage) => {
-                return Err(sqlx::Error::Protocol(
-                    "Goal review Service unavailable".into(),
-                ));
-            }
-            Err(_) => return Ok(None),
+    match ReviewOperation::cycle_account(tx, goal.agent_id).await {
+        Ok(_) => Ok(Some(goal.manager_user_id)),
+        Err(crate::app::harness::contracts::InferenceError::Storage) => {
+            Err(sqlx::Error::Protocol("Goal review Service unavailable".into()))
         }
+        Err(_) => Ok(None),
     }
-    Ok(Some(goal.manager_user_id))
 }
 
 pub(super) async fn advance_one(
@@ -299,10 +322,14 @@ pub(super) async fn advance_one(
     let Some(requester) = cycle_requester(&mut tx, &goal).await? else {
         return Ok(());
     };
-    let occurrence = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM public.goal_occurrences WHERE goal_id=$1 AND plan_id IS NOT NULL AND state='waiting'
-           AND scheduled_at<=$2 AND expires_at>=$2 ORDER BY scheduled_at,id LIMIT 1 FOR UPDATE",
-    ).bind(goal_id).bind(now).fetch_optional(&mut *tx).await?;
+    let occurrence = if goal.recurrence.is_some() {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM public.goal_occurrences WHERE goal_id=$1 AND plan_id IS NOT NULL AND state='waiting'
+               AND scheduled_at<=$2 AND expires_at>=$2 ORDER BY scheduled_at,id LIMIT 1 FOR UPDATE",
+        ).bind(goal_id).bind(now).fetch_optional(&mut *tx).await?
+    } else {
+        None
+    };
     let relational = if let Some(parent) = goal.parent_goal_id {
         sqlx::query_as::<_, (Uuid, Uuid)>(
             "SELECT t.id,t.source_cycle_id FROM goal_cycle_triggers t
@@ -318,8 +345,7 @@ pub(super) async fn advance_one(
         None
     };
     use manual_run::Cause;
-    let (cycle, cause) = if let Some(occurrence) = occurrence.filter(|_| goal.recurrence.is_some())
-    {
+    let (cycle, cause) = if let Some(occurrence) = occurrence {
         (
             Uuid::new_v5(&occurrence, b"galaris:goal:recurrence-cycle/v1"),
             Cause::Occurrence(occurrence),

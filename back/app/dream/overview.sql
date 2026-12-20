@@ -1,7 +1,6 @@
 WITH observation AS MATERIALIZED (
-    SELECT runtime,pending FROM public.dream_monitoring
+    SELECT runtime,pending,pending_at,pending_requested FROM public.dream_monitoring
     WHERE id=1 AND published_at >= clock_timestamp() - interval '15 seconds'
-        AND pending IS NOT NULL AND pending_at >= clock_timestamp() - interval '5 seconds'
 ), mechanisms AS (
     SELECT fact->>'mechanism_key' AS mechanism_key, (fact->>'pending')::bigint AS pending, position
     FROM observation CROSS JOIN LATERAL jsonb_array_elements(pending) WITH ORDINALITY AS facts(fact,position)
@@ -34,7 +33,15 @@ WITH observation AS MATERIALIZED (
     WHERE r.status='success' AND r.mechanism_key IN (
         'memory.extract_work','memory.extract_conversation_round','memory.extract_voice_turn')
 )
-SELECT to_jsonb(totals)||to_jsonb(applied)||jsonb_build_object(
-    'runtime',observation.runtime,'total_operations',pending_operations+completed_operations,
-    'terminal_work_items',(SELECT count(*) FROM public.work WHERE status IN ('SUCCESS','ERROR') AND deleted_at IS NULL))
-FROM observation CROSS JOIN totals CROSS JOIN applied
+-- A stale reader only needs the request flag. Defer the receipt scans until
+-- the authorized snapshot contains fresh mechanism counters.
+SELECT CASE WHEN o.pending IS NOT NULL AND
+            o.pending_at >= clock_timestamp() - make_interval(secs=>$1::integer)
+        THEN (
+            SELECT to_jsonb(totals)||to_jsonb(applied)||jsonb_build_object(
+                'runtime',o.runtime,'total_operations',pending_operations+completed_operations,
+                'terminal_work_items',(SELECT count(*) FROM public.work
+                    WHERE status IN ('SUCCESS','ERROR') AND deleted_at IS NULL))
+            FROM totals CROSS JOIN applied
+        ) END AS payload, o.pending_requested
+FROM observation o

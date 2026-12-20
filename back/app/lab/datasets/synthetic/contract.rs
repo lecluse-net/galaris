@@ -1,6 +1,6 @@
 //! Static parts of the synthetic generation request, exported from the Lab
 //! contracts. User instructions, shared parameters and model choices stay live.
-use crate::app::lab::mcp::REGISTRY;
+use crate::app::lab::catalogue;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
@@ -40,7 +40,7 @@ pub(super) fn payload(mechanism: &str) -> Option<Value> {
     static GENERATION: LazyLock<Value> = LazyLock::new(|| {
         serde_json::from_str(include_str!("generation.json")).expect("Synthetic Lab contexts")
     });
-    let descriptor = REGISTRY.iter().find(|item| item["key"] == mechanism)?;
+    let descriptor = catalogue::mechanism(mechanism)?;
     let mut data = GENERATION["mechanisms"].get(mechanism)?.clone();
     data["mechanism"] = descriptor["key"].clone();
     data["contract"] = descriptor["contract"].clone();
@@ -65,13 +65,14 @@ pub(super) fn payload(mechanism: &str) -> Option<Value> {
                 "/contract/variable_schema/oneOf/1/properties/work_trace/additionalProperties/$ref",
             )?;
             *reference = json!("#/$defs/JsonValue");
-            data["native_input_schema"] =
-                serde_json::from_str(include_str!("../memory_input.json"))
-                    .expect("MemoryExtractionInput contract");
+            data["native_input_schema"] = catalogue::MEMORY_INPUT.clone();
         }
         "topic_classification" => {
-            data["native_input_schema"] = serde_json::from_str(include_str!("topic_input.json"))
-                .expect("TopicDetectionLabInput contract");
+            static TOPIC_INPUT: LazyLock<Value> = LazyLock::new(|| {
+                serde_json::from_str(include_str!("topic_input.json"))
+                    .expect("TopicDetectionLabInput contract")
+            });
+            data["native_input_schema"] = TOPIC_INPUT.clone();
         }
         _ => {}
     }
@@ -84,7 +85,7 @@ mod tests {
 
     #[test]
     fn generation_describes_every_registered_mechanism_and_only_simulated_executor_tools() {
-        for descriptor in REGISTRY.iter() {
+        for descriptor in catalogue::REGISTRY.iter() {
             let mechanism = descriptor["key"].as_str().unwrap();
             let data = payload(mechanism).unwrap();
             assert_eq!(data["contract"]["key"], mechanism);

@@ -9,7 +9,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    app::{llm::store::InferenceAuthority, services::deferred::Context},
+    app::{
+        llm::store::InferenceAuthority,
+        services::{deferred::{self, Context}, native_capabilities},
+    },
     core::params::crypto::Encryption,
 };
 
@@ -22,7 +25,7 @@ use super::{
 };
 mod admission;
 pub(crate) use admission::{
-    admit_managed_in, generation_available_in, managed_model_in, replay_managed_in,
+    admit_managed_in, generation_available_in, generation_offers_in, managed_model_in, replay_managed_in,
 };
 
 pub(crate) struct ManagedPrincipal<'a> {
@@ -30,7 +33,6 @@ pub(crate) struct ManagedPrincipal<'a> {
     pub root: &'a Path,
 }
 
-#[derive(sqlx::FromRow)]
 struct Origin {
     context_key: String,
     service_id: Option<i32>,
@@ -77,18 +79,15 @@ async fn origin_in(tx: &mut Transaction<'_, Postgres>, lease: &Lease) -> Result<
         .ok_or(RunError::Unauthorized)?;
     let operation = serde_json::from_value(lease.input["request"]["operation"].clone())
         .map_err(|_| RunError::InvalidCheckpoint)?;
-    let origin: Origin = sqlx::query_as(
-        "SELECT context_key,service_id,connection_id FROM public.service_action_authorizations
-         WHERE id=$1 AND agent_id=$2 AND source='mcp' AND capability_kind='tool'
-         AND capability_name=$3 AND runtime='internal' AND runtime_grant_id IS NULL
-         AND runtime_grant_ref IS NULL",
+    let (context_key, service_id, connection_id) = deferred::principal_origin(
+        tx,
+        id,
+        lease.agent_id,
+        permit::function(operation)?.name,
     )
-    .bind(id)
-    .bind(lease.agent_id)
-    .bind(permit::function(operation)?.name)
-    .fetch_optional(&mut **tx)
     .await?
     .ok_or(RunError::Unauthorized)?;
+    let origin = Origin { context_key, service_id, connection_id };
     origin.token()?;
     Ok(origin)
 }
@@ -99,51 +98,18 @@ async fn live_in(
     agent: i32,
 ) -> Result<(i32, Value, (i32, i32)), RunError> {
     let token = origin.token()?;
-    let (manager, token_hash): (i32, String) = sqlx::query_as(
-        "SELECT u.id,t.token_hash FROM public.agent_mcp_tokens t
-         JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL AND a.agent_driver='internal'
-         JOIN public.users u ON u.id=a.user_id AND u.is_active
-         WHERE t.id=$1 AND t.agent_id=$2 AND t.enabled AND NOT t.hidden FOR SHARE OF t,a,u",
+    let (manager, token_hash) = crate::app::mcp::lock_visible_principal(tx, agent, token)
+        .await?
+        .ok_or(RunError::Unauthorized)?;
+    let can_disable = native_capabilities::lock_bare_account(
+        tx,
+        agent,
+        origin.service_id,
+        origin.connection_id,
+        "multimedia",
     )
-    .bind(token)
-    .bind(agent)
-    .fetch_optional(&mut **tx)
     .await?
     .ok_or(RunError::Unauthorized)?;
-    let can_disable: bool = sqlx::query_scalar(
-        "SELECT s.can_disable FROM public.services s
-         JOIN public.connections c ON c.service_id=s.id AND c.id=$2 AND c.agent_id=$3 AND c.active
-         WHERE s.id=$1 AND s.code='multimedia'
-         AND COALESCE(s.mcp_config,'null'::jsonb)='null'::jsonb
-         AND COALESCE(s.rest_config,'null'::jsonb)='null'::jsonb
-         AND COALESCE(s.file_share_config,'null'::jsonb)='null'::jsonb
-         AND COALESCE(s.messenger_config,'null'::jsonb)='null'::jsonb
-         AND COALESCE(s.mail_config,'null'::jsonb)='null'::jsonb
-         AND COALESCE(s.calendar_config,'null'::jsonb)='null'::jsonb
-         AND COALESCE(s.listener_config,'null'::jsonb)='null'::jsonb
-         AND COALESCE(s.work_config,'null'::jsonb)='null'::jsonb
-         AND s.connection_schema IN ('{}'::jsonb,'{\"params\":{}}'::jsonb)
-         AND COALESCE(s.global_params,'null'::jsonb) IN ('null'::jsonb,'{}'::jsonb)
-         FOR SHARE OF s,c",
-    )
-    .bind(origin.service_id)
-    .bind(origin.connection_id)
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(RunError::Unauthorized)?;
-    let has_account_parameter = sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM public.connection_params WHERE connection_id=$1
-         AND param_value IS NOT NULL AND param_value<>'' LIMIT 1 FOR SHARE",
-    )
-    .bind(origin.connection_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .is_some();
-    if has_account_parameter {
-        return Err(RunError::Unauthorized);
-    }
-    use crate::app::services::native_capabilities;
     native_capabilities::lock_internal_execute(tx)
         .await
         .map_err(access_error)?;
@@ -293,8 +259,8 @@ pub(super) async fn serve_managed_at(
         callback_base,
         runtime: &runtime,
     };
-    let mut timer = tokio::time::interval(Duration::from_secs(1));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    const POLL: Duration = Duration::from_secs(1);
+    let mut timer = crate::app::signals::MULTIMEDIA.clock(POLL);
     loop {
         tokio::select! {
             biased;
@@ -307,10 +273,24 @@ pub(super) async fn serve_managed_at(
             // fence if shutdown interrupts an external effect.
             _ = shutdown.cancelled() => return Ok(()),
             outcome = coordinator::turn_next(pool, &effects, WorkerScope::ManagedPrincipal) => match outcome {
-                Ok(_) => {},
+                Ok(None) if crate::app::signals::online() => {
+                    let next = tokio::select! {
+                        biased;
+                        _ = shutdown.cancelled() => return Ok(()),
+                        next = super::store::next_due(pool, WorkerScope::ManagedPrincipal) => next,
+                    };
+                    if matches!(next, Ok(Some(_))) {
+                        // Another instance can shorten a live lease on release.
+                        timer.scanned(false);
+                    }
+                    timer.deadline(next);
+                }
+                Ok(_) | Err(RunError::LostLease) => timer.retry(),
                 Err(RunError::StorageUnavailable) => return Err(RunError::StorageUnavailable),
-                Err(RunError::LostLease) => {},
-                Err(_) => tracing::warn!("Managed multimedia worker could not advance its operation"),
+                Err(_) => {
+                    timer.retry();
+                    tracing::warn!("Managed multimedia worker could not advance its operation");
+                }
             },
         }
     }

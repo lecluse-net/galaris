@@ -148,6 +148,15 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     )
     .await;
     assert_eq!(second["items"][0]["id"], older.to_string());
+    let beyond = value(
+        read(&format!("{list}&page=3"), &reader)
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(beyond["total"], 2);
+    assert_eq!(beyond["items"], json!([]));
     let recovered = value(
         read(&format!("{list}&recovered=yes"), &reader)
             .send()
@@ -250,6 +259,14 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
     assert_eq!(reopened["diagnosis"], "Synthetic diagnosis");
     assert_eq!(reopened["fixed_by_commit"], "abc123");
     assert_eq!(reopened["regression_test"], "synthetic_check");
+    let unchanged = value(
+        change(&editor, json!({"status":"triaged","diagnosis":"Synthetic diagnosis"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(unchanged, reopened);
     for token in [&reader, &editor, &outsider] {
         assert_eq!(
             purge_pattern(pattern, token).send().await.unwrap().status(),

@@ -1,6 +1,6 @@
 //! HTTP composition of the native Service catalogue and write-only defaults.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use axum::{
     Json, Router,
@@ -10,7 +10,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 
 use super::{definition_update as definitions, management_read as management};
 
@@ -21,7 +20,6 @@ mod exchange;
 mod tests;
 use crate::{
     app::connection::{
-        capabilities::lock_service,
         parameters::{self, GlobalParams, GlobalUpdate},
     },
     core::{
@@ -138,10 +136,8 @@ async fn update(
     if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["SERVICE_EDIT"]).await? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Missing privilege"));
     }
-    if !lock_service(&mut tx, id).await? {
-        return Err(not_found(&headers));
-    }
-    let outcome = definitions::write_locked(&mut tx, id, body, state.encryption.as_deref()).await?;
+    let current = definitions::lock_for_update(&mut tx, id).await?.ok_or_else(|| not_found(&headers))?;
+    let outcome = current.write(&mut tx, body, state.encryption.as_deref()).await?;
     let changed = matches!(&outcome, definitions::Outcome::Updated { changed: true, .. });
     let definition = definition_result(outcome, &headers)?;
     crate::core::events::Fact::ServiceUpdated.commit_if(tx, changed).await?;
@@ -164,26 +160,10 @@ async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, management::READ_PRIVILEGES).await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = state.pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let services = management::list(&mut tx).await?;
-    let counts = sqlx::query_as::<_, (i32, i64)>(
-        "SELECT service_id,count(*) FROM public.connections GROUP BY service_id",
-    )
-    .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .collect::<HashMap<_, _>>();
-    let result = services
-        .into_iter()
-        .map(|mut service| {
-            service.public["connection_count"] =
-                json!(counts.get(&service.id).copied().unwrap_or_default());
-            service.public
-        })
-        .collect();
+    let result = management::list(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -243,39 +223,48 @@ async fn write_globals(
             ),
         ));
     }
-    if !lock_service(&mut tx, id).await? {
-        return Err(not_found(&headers));
-    }
-    let record = sqlx::query(&format!("{} WHERE id=$1", management::COLUMNS))
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if !record.try_get::<bool, _>("can_disable")? {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            localized(
-                &headers,
-                [
-                    "System Service is read-only",
-                    "Le service système est en lecture seule",
-                    "系统服务为只读",
-                ],
-            ),
-        ));
-    }
-    let schema = management::effective_parameter_schema(&record)?;
-    let stored = management::field(&record, "global_params")?;
+    let (schema, stored) = match management::lock_globals(&mut tx, id).await? {
+        management::Edit::Missing => return Err(not_found(&headers)),
+        management::Edit::ReadOnly => {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                localized(
+                    &headers,
+                    [
+                        "System Service is read-only",
+                        "Le service système est en lecture seule",
+                        "系统服务为只读",
+                    ],
+                ),
+            ));
+        }
+        management::Edit::Allowed(values) => values,
+    };
     let params: GlobalParams = if stored.is_null() {
         GlobalParams::new()
     } else {
-        serde_json::from_value(stored).map_err(|_| ApiError::internal())?
+        serde_json::from_value(stored.clone()).map_err(|_| ApiError::internal())?
     };
     let next =
         parameters::update_globals(&schema, &params, body.params, state.encryption.as_deref())
             .map_err(|error| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, error))?;
     let changed = parameters::globals_changed(&schema, &params, &next, state.encryption.as_deref());
-    let result = persist_globals(&mut tx, id, &schema, next).await?;
-    crate::core::events::Fact::ServiceGlobalParametersChanged.commit_if(tx, changed).await?;
+    let next = serde_json::to_value(next).map_err(|_| ApiError::internal())?;
+    let result = if next == stored {
+        tx.commit().await?;
+        json!({"service_id":id, "params":management::global_params(&schema,&next)})
+    } else {
+        let (result, written) = write_global_values(&mut tx, id, &schema, next).await?;
+        if !written {
+            tx.commit().await?;
+        } else if changed {
+            crate::core::events::Fact::ServiceGlobalParametersChanged.commit(tx).await?;
+        } else {
+            // Legacy cleartext may have been sealed without a logical value change.
+            crate::core::store::commit(tx, &state.pool, &["services"]).await?;
+        }
+        result
+    };
     Ok(Json(result))
 }
 
@@ -284,9 +273,18 @@ pub(super) async fn persist_globals(
     id: i32,
     schema: &Value,
     next: GlobalParams,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, bool), ApiError> {
     let next = serde_json::to_value(next).map_err(|_| ApiError::internal())?;
-    sqlx::query(
+    write_global_values(db, id, schema, next).await
+}
+
+async fn write_global_values(
+    db: &mut sqlx::PgConnection,
+    id: i32,
+    schema: &Value,
+    next: Value,
+) -> Result<(Value, bool), ApiError> {
+    let update = sqlx::query(
         "UPDATE public.services SET global_params=$2, updated_at=clock_timestamp()
                  WHERE id=$1 AND global_params IS DISTINCT FROM $2",
     )
@@ -294,5 +292,8 @@ pub(super) async fn persist_globals(
     .bind(&next)
     .execute(db)
     .await?;
-    Ok(json!({"service_id":id,"params":management::global_params(schema,&next)}))
+    Ok((
+        json!({"service_id":id,"params":management::global_params(schema,&next)}),
+        update.rows_affected() != 0,
+    ))
 }

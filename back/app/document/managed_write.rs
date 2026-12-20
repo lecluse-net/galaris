@@ -4,7 +4,35 @@ use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::core::{authorize, http::ApiError, user::Actor};
+use crate::core::{http::ApiError, user::Actor};
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Head {
+    pub revision: i32,
+    pub lock_version: i32,
+    pub document_format: String,
+    pub native_data_version: Option<i32>,
+}
+
+/// Lock both source and policy first. An ACL read after a competing writer
+/// commits needs a new statement snapshot, even when the version matches.
+pub(super) async fn lock_head(
+    db: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<Head>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT d.revision,d.lock_version,d.document_format,
+            CASE WHEN d.document_format='data' AND d.provider_code='native'
+                   AND d.storage_kind='text' AND d.content_type='text' AND d.media_type='application/json'
+                 THEN d.format_version END AS native_data_version
+         FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+         WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+           AND s.resource_kind='document' FOR UPDATE OF d,s",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
 
 pub(super) struct Writer {
     pub(super) user: i32,
@@ -19,10 +47,8 @@ pub(super) async fn find(
     document: Uuid,
     allow_legacy_process: bool,
 ) -> Result<Option<Writer>, ApiError> {
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let process_admin = allow_legacy_process
-        && authorize::lock_any(tx, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?;
+    let (global, process_admin) = super::live_acl::lock_management(tx, actor).await?;
+    let process_admin = allow_legacy_process && process_admin;
     let selected = sqlx::query_scalar::<_, Option<i32>>(concat!(
         include_str!("access.sql"),
         " SELECT p.agent_id FROM document d CROSS JOIN permissions p

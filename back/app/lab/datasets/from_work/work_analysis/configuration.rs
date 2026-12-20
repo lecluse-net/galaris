@@ -36,20 +36,7 @@ pub(super) async fn read(
         return Ok(payload);
     };
     let default = llm::profile_selection::current_profile_id(tx).await?;
-    let mut config = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object('personality',a.personality,'job_title',a.job_title,
-           'job_description',a.job_description,
-           'standard_model',CASE WHEN s.id IS NOT NULL THEN jsonb_build_object('id',s.id,'label',s.label,'model',s.llm_name) END,
-           'high_model',CASE WHEN h.id IS NOT NULL THEN jsonb_build_object('id',h.id,'label',h.label,'model',h.llm_name) END)
-         FROM agents a LEFT JOIN llm_profiles p ON p.id=coalesce(a.profile_id,$2)
-         LEFT JOIN llms s ON s.id=p.text_standard_llm_id
-         LEFT JOIN llms h ON h.id=coalesce(p.text_high_llm_id,p.text_standard_llm_id)
-         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a",
-    )
-    .bind(id)
-    .bind(default)
-    .fetch_one(&mut **tx)
-    .await?;
+    let mut config = crate::app::agent::lock_analysis_profile(tx, id, default).await?;
     for field in ["id", "code", "name", "driver"] {
         config[field] = agent[field].clone();
     }
@@ -75,18 +62,7 @@ pub(super) async fn read(
                     .any(|tool| tool["name"] == "documentation_catalog" && tool["enabled"] == true)
             })
     });
-    let skills = sqlx::query_scalar::<_, String>(
-        "SELECT s.code FROM skills s
-         LEFT JOIN agent_skill_categories c ON c.category_id=s.category_id AND c.agent_id=$1
-         LEFT JOIN agent_skills a ON a.skill_id=s.id AND a.agent_id=$1
-         WHERE s.owner_agent_id IS NULL AND s.enabled AND s.deleted_at IS NULL
-           AND coalesce(a.active,c.active,s.global_enabled)
-           AND ($2 OR s.code<>'galaris-knowledge') ORDER BY s.code",
-    )
-    .bind(id)
-    .bind(documentation)
-    .fetch_all(&mut **tx)
-    .await?;
+    let skills = crate::app::skill::runtime::active_shared_codes(tx, id, documentation).await?;
     payload["agent_configuration"] = config;
     payload["available_tools"] = Value::Array(tools);
     payload["active_skills"] = json!(skills);

@@ -43,7 +43,14 @@ pub(super) async fn snapshots(
         }
         _ => None,
     };
-    let effort = super::configuration::reasoning_effort(db, mechanism, agent).await?;
+    // Both high-tier settings come from the same locked profile, even
+    // when the judge model was overridden. Reuse its resolved effort.
+    let effort = match mechanism {
+        "dispatcher" | "memory_extraction" | "topic_classification" => {
+            super::configuration::reasoning_effort(db, mechanism, agent).await?
+        }
+        _ => configuration["judge_reasoning_effort"].as_str().map(str::to_owned),
+    };
     let count = cases.len();
     let mut snapshots = Vec::with_capacity(count * repetitions as usize);
     for case in cases {

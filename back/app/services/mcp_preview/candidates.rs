@@ -201,20 +201,18 @@ pub(super) async fn prepare(
     }
     let mut tx = state.pool.begin().await?;
     actor.lock_identity(&mut tx, &headers).await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["SERVICE_EDIT"]).await? {
+    let grants = authorize::lock_granted_codes_in(
+        &mut tx,
+        actor.user.id,
+        actor.role_id,
+        &["SERVICE_EDIT", "AGENT_MANAGE_ALL"],
+    ).await?;
+    if !grants.contains("SERVICE_EDIT") {
         return Err(denied());
     }
-    let all =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let found: Option<i32> = sqlx::query_scalar(
-        "SELECT id FROM agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-    )
-    .bind(data.agent_id)
-    .bind(actor.user.id)
-    .bind(all)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if found.is_none() {
+    if !crate::app::agent::lock_managed(
+        &mut tx, data.agent_id, actor.user.id, grants.contains("AGENT_MANAGE_ALL"),
+    ).await? {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             not_found(&headers, data.agent_id),

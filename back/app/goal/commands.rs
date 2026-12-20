@@ -92,17 +92,10 @@ pub(super) async fn lock_managed_agent(
     actor: i32,
     global: bool,
 ) -> Result<(), ApiError> {
-    sqlx::query_scalar::<_, i32>(
-        "SELECT a.id FROM public.agents a JOIN public.users u ON u.id=a.user_id AND u.is_active
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND (a.user_id=$2 OR $3) FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .bind(actor)
-    .bind(global)
-    .fetch_optional(&mut **tx)
-    .await?
-    .map(|_| ())
-    .ok_or_else(missing)
+    crate::app::agent::lock_managed_active(tx, &[agent], actor, global)
+        .await?
+        .then_some(())
+        .ok_or_else(missing)
 }
 
 pub(super) async fn create(
@@ -201,12 +194,7 @@ async fn insert(
     }
     let description = goal_description(&input.description)
         .ok_or_else(|| invalid("Provide a valid text-only Goal description."))?;
-    if let Some(category) = input.category_id
-        && sqlx::query_scalar::<_, i32>(
-            "SELECT id FROM public.goal_categories WHERE id=$1 AND created_by=$2 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(category).bind(operator).fetch_optional(&mut **tx).await?.is_none()
-    {
+    if !super::categories::lock_assignment(tx, operator, input.category_id).await? {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Goal category not found"));
     }
     lock_managed_agent(tx, input.agent_id, operator, global).await?;
@@ -287,9 +275,27 @@ pub(super) struct LockedGoal {
 
 #[derive(FromRow)]
 struct PreviousCycle {
+    id: Uuid,
     status: String,
     verdict: Option<String>,
     finished_at: Option<DateTime<Utc>>,
+}
+
+impl PreviousCycle {
+    async fn latest(
+        db: &mut sqlx::PgConnection,
+        goal: Uuid,
+        for_retry: bool,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let lock = if for_retry { " FOR UPDATE" } else { "" };
+        sqlx::query_as(&format!(
+            "SELECT id,status::text,verdict::text,coalesce(process_finished_at,work_finished_at) AS finished_at
+             FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC LIMIT 1{lock}",
+        ))
+        .bind(goal)
+        .fetch_optional(db)
+        .await
+    }
 }
 
 pub(super) async fn lock_target(
@@ -392,10 +398,7 @@ impl LockedGoal {
             match referrers::resolve(tx,self.agent_id,connection,identity).await {
                 Ok((Some(id),platform)) if id==requester &&
                     self.referrer_platform.as_deref()==Some(platform.as_str())=>{
-                        return sqlx::query_scalar(
-                            "SELECT id FROM public.users WHERE id=$1 AND is_active
-                             AND NOT invitation_pending FOR SHARE",
-                        ).bind(id).fetch_optional(&mut **tx).await;
+                        return Ok(crate::core::user::lock_auth_version(tx, id).await?.map(|_| id));
                     },
                 Err(error) if error.status().is_server_error()=>return Err(sqlx::Error::Protocol(
                     "Goal referrer verification failed".into())),
@@ -488,11 +491,7 @@ pub(super) async fn apply_as(
             "The Goal's Chat referrer or connection is no longer available.",
         ));
     }
-    let previous: Option<PreviousCycle> = sqlx::query_as(
-        "SELECT status::text,verdict::text,coalesce(process_finished_at,work_finished_at) AS finished_at
-         FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC LIMIT 1",
-    )
-    .bind(goal).fetch_optional(&mut **tx).await?;
+    let previous = PreviousCycle::latest(tx, goal, false).await?;
     if previous
         .as_ref()
         .is_some_and(|cycle| cycle.status == "ERROR" && cycle.verdict.is_none())
@@ -575,6 +574,14 @@ pub(super) async fn apply_as(
     Ok(facts)
 }
 
+pub(super) async fn notify_updates(db: &mut sqlx::PgConnection, ids: &[Uuid]) -> Result<(), sqlx::Error> {
+    for chunk in ids.chunks(256) {
+        let notices = chunk.iter().map(|id| serde_json::json!({"id":id})).collect();
+        crate::core::websocket::notify_many(db, "goal.update", None, notices).await?;
+    }
+    Ok(())
+}
+
 /// Mirror the Goal observer after a Document classification commits.
 /// Ordered locks also serialize two concurrent batches touching the same Goals.
 pub(crate) async fn tracking_documents_changed(
@@ -582,6 +589,9 @@ pub(crate) async fn tracking_documents_changed(
     documents: &[Uuid],
     author: i32,
 ) -> Result<Vec<Uuid>, sqlx::Error> {
+    if documents.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut tx = pool.begin().await?;
     let ids = sqlx::query_scalar::<_, Uuid>(
         "WITH tracked AS (
@@ -597,10 +607,7 @@ pub(crate) async fn tracking_documents_changed(
     .bind(author)
     .fetch_all(&mut *tx)
     .await?;
-    for id in &ids {
-        crate::core::websocket::notify(&mut tx, "goal.update", None, serde_json::json!({"id":id}))
-            .await?;
-    }
+    notify_updates(&mut tx, &ids).await?;
     tx.commit().await?;
     Ok(ids)
 }

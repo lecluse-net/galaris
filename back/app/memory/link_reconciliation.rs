@@ -1,11 +1,12 @@
 //! Synchronous global and targeted sweeps share a single advisory lock.
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::item_router::authorize_agent;
+use super::access::authorize_agent;
 use crate::core::{
     http::{ApiError, AppState},
     params::crypto::Encryption,
@@ -19,6 +20,57 @@ mod topic_maintenance;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/memory/link-reconciliation", post(launch))
+}
+
+#[derive(sqlx::FromRow)]
+struct Sweep {
+    status: Option<String>,
+    trigger: Option<String>,
+    created_at: Option<DateTime<Utc>>,
+    scheduled_at: Option<DateTime<Utc>>,
+    completed_at: Option<DateTime<Utc>>,
+}
+
+pub(super) async fn status(
+    db: &mut PgConnection,
+    mode: String,
+    hours: i64,
+) -> Result<Value, sqlx::Error> {
+    let sweep = sqlx::query_as::<_, Sweep>(
+        "WITH sweeps AS (
+             SELECT status, nullif(payload->>'trigger', '') AS trigger, created_at, updated_at,
+                    idempotency_key LIKE 'link_reconcile_global:scheduled:%' AS scheduled
+             FROM public.memory_automation_jobs
+             WHERE kind = 'link_reconcile' AND idempotency_key LIKE 'link_reconcile_global:%'
+         ), dates AS (
+             SELECT max(created_at) FILTER (WHERE scheduled) AS scheduled_at,
+                    max(updated_at) FILTER (WHERE status = 'success') AS completed_at
+             FROM sweeps
+         )
+         SELECT * FROM dates LEFT JOIN (
+             SELECT status, trigger, created_at FROM sweeps ORDER BY created_at DESC LIMIT 1
+         ) latest ON true",
+    )
+    .fetch_one(db)
+    .await?;
+    let scheduled = matches!(mode.as_str(), "scheduled" | "after_dream_and_scheduled");
+    let next = scheduled.then(|| {
+        let now = Utc::now();
+        sweep.scheduled_at.map_or(now, |last| (last + chrono::Duration::hours(hours)).max(now))
+    });
+    Ok(serde_json::json!({
+        "trigger_mode": mode,
+        "after_dream_enabled": matches!(mode.as_str(), "after_dream" | "after_dream_and_scheduled"),
+        "scheduled_enabled": scheduled,
+        "interval_hours": hours,
+        "idle_only": true,
+        "latest_job_status": sweep.status,
+        "latest_job_trigger": sweep.trigger,
+        "latest_job_created_at": sweep.created_at,
+        "last_completed_at": sweep.completed_at,
+        "next_scheduled_at": next,
+        "job_pending": matches!(sweep.status.as_deref(), Some("pending" | "running")),
+    }))
 }
 
 #[derive(Default, Serialize)]

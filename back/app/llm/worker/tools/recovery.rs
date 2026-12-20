@@ -38,43 +38,9 @@ impl Turn {
         let Context::Work { claim, lease_token } = &context else {
             return Err(InferenceError::Forbidden);
         };
-        let proof = if interrupted {
-            Some(sqlx::query_scalar::<_,Value>(
-                "SELECT p.data->'native_tools' FROM public.work_attempts a
-                 JOIN public.work_attempts p ON p.work_id=a.work_id AND p.id=$4 AND p.attempt_number=a.attempt_number-1
-                 JOIN public.llm_inferences i ON p.data#>'{native_text,inference_id}'=to_jsonb(i.id)
-                 WHERE a.id=$1 AND a.work_id=$2 AND a.lease_token=$3 AND a.status='CLAIMED' AND a.finished_at IS NULL
-                   AND a.data->'native_restore_from'=to_jsonb(p.id) AND a.data->'native_retry_of'=to_jsonb(p.id)
-                   AND NOT p.data ? 'native_pending_effect'
-                   AND NOT a.data ?| ARRAY['native_wait','native_pending_effect'] AND ((p.status='ERROR' AND i.status='interrupted')
-                      OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'
-                          AND i.status IN ('completed','failed','stopped','interrupted')))
-                   AND i.request->'run_id'=to_jsonb($5::uuid) AND i.authority#>'{origin_claim,claim,attempt_id}'=to_jsonb(p.id)
-                   AND (p.data->'native_tools'=a.data->'native_tools'
-                     OR a.data->'native_tools'=jsonb_build_object(
-                       'effects',p.data#>'{native_tools,effects}',
-                       'record','restore:v1:'||encode(sha256(convert_to((p.data->'native_tools')::text,'UTF8')),'hex'),
-                       'recovery','restore:v1:'||p.id::text))
-                   FOR SHARE OF p,i")
-                .bind(claim.attempt_id).bind(claim.work_id).bind(lease_token).bind(predecessor).bind(request.run_id)
-                .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?)
-        } else {
-            sqlx::query_scalar::<_, Option<Value>>(
-                "SELECT data->'native_tools' FROM public.work_attempts WHERE id=$1 AND work_id=$2
-             AND lease_token=$3 AND status='CLAIMED' AND finished_at IS NULL
-             AND data->'native_recovery_call'=to_jsonb($4::uuid)
-             AND data#>>'{call_recovery,state}'='accepted' AND NOT data ?| ARRAY['native_wait','native_pending_effect'] FOR SHARE",
-            )
-            .bind(claim.attempt_id)
-            .bind(claim.work_id)
-            .bind(lease_token)
-            .bind(predecessor)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|_| InferenceError::Storage)?
-            .ok_or(InferenceError::Forbidden)?
-        };
-        let Some(proof) = proof else {
+        let Some(proof) = checkpoint::recovery_proof(
+            tx, claim, *lease_token, predecessor, request.run_id, interrupted,
+        ).await? else {
             return Ok(None);
         };
         let key = encryption.ok_or(InferenceError::Forbidden)?;
@@ -171,20 +137,7 @@ impl Turn {
             let Context::Work { claim, .. } = &turn.context else {
                 return Err(InferenceError::Forbidden);
             };
-            let proof = checkpoint::stage(tx, claim, token, Kind::Tools, proof).await?;
-            let changed = sqlx::query(
-                "UPDATE public.work_attempts SET data=jsonb_set(data,'{native_tools}',$3::jsonb)
-                 WHERE id=$1 AND lease_token=$2 AND status='CLAIMED' AND finished_at IS NULL",
-            )
-            .bind(current)
-            .bind(token)
-            .bind(proof)
-            .execute(&mut **tx)
-            .await
-            .map_err(|_| InferenceError::Storage)?;
-            if changed.rows_affected() != 1 {
-                return Err(InferenceError::Forbidden);
-            }
+            checkpoint::save_restored_tools(tx, claim, token, proof).await?;
         }
         Ok(Some(turn))
     }

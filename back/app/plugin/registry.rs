@@ -170,6 +170,42 @@ async fn present(
     watermark: Option<&VerifiedIndex>,
     coexist: bool,
 ) -> Result<Release, Error> {
+    present_all(db, std::slice::from_ref(row), policy, watermark, coexist)
+        .await?
+        .pop()
+        .ok_or(Error::NotFound)
+}
+
+async fn present_all(
+    db: &mut PgConnection,
+    rows: &[StoredMetadata],
+    policy: &ProviderPolicy,
+    watermark: Option<&VerifiedIndex>,
+    coexist: bool,
+) -> Result<Vec<Release>, Error> {
+    let mut releases = Vec::with_capacity(rows.len());
+    let mut candidates = std::collections::BTreeMap::new();
+    for row in rows {
+        let (release, eligible) = describe(row, policy, watermark, coexist)?;
+        if eligible {
+            candidates.insert(row.id, releases.len());
+        }
+        releases.push(release);
+    }
+    let selected: Vec<_> = rows.iter().filter(|row| candidates.contains_key(&row.id)).collect();
+    StoredMetadata::verify_selected(db, policy, true, &selected, |id, bundle| {
+        releases[candidates[&id]].active = bundle.presets_supported;
+    })
+    .await?;
+    Ok(releases)
+}
+
+fn describe(
+    row: &StoredMetadata,
+    policy: &ProviderPolicy,
+    watermark: Option<&VerifiedIndex>,
+    coexist: bool,
+) -> Result<(Release, bool), Error> {
     let manifest: Value =
         serde_json::from_str(&row.manifest).map_err(|_| Error::Conflict("invalid_bundle"))?;
     let revoked = row.revoked || watermark.is_some_and(|index| index.is_revoked(&row.digest));
@@ -188,15 +224,11 @@ async fn present(
         }
     }
     let forced = policy.forced(row.forced_host.as_deref());
-    let active = row.active
+    let eligible = row.active
         && effective
         && row.installed
-        && (compatibility == "supported" || compatibility == "host_version" && forced)
-        && row
-            .verify(db, policy, true)
-            .await?
-            .is_some_and(|bundle| bundle.presets_supported);
-    Ok(Release {
+        && (compatibility == "supported" || compatibility == "host_version" && forced);
+    let release = Release {
         preview: Preview {
             manifest,
             digest: row.digest.clone(),
@@ -208,9 +240,10 @@ async fn present(
         },
         installed: row.installed,
         selected: row.active && !revoked,
-        active,
+        active: false,
         forced,
-    })
+    };
+    Ok((release, eligible))
 }
 
 pub(super) async fn install(
@@ -511,9 +544,8 @@ pub(super) async fn inventory(
     policy: &ProviderPolicy,
     coexist: bool,
 ) -> Result<Vec<InventoryEntry>, Error> {
-    let mut db = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *db)
+    let mut db = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     let rows: Vec<StoredMetadata> = sqlx::query_as(&format!(
         "SELECT DISTINCT ON (code) {RELEASE_FIELDS} FROM public.plugin_releases
@@ -527,8 +559,8 @@ pub(super) async fn inventory(
         .into_iter()
         .map(|(code, sample)| (code, InventoryEntry::Sample(sample)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    for row in rows {
-        let release = present(&mut db, &row, policy, watermark.as_ref(), coexist).await?;
+    let signed = present_all(&mut db, &rows, policy, watermark.as_ref(), coexist).await?;
+    for (row, release) in rows.into_iter().zip(signed) {
         releases.insert(row.code, InventoryEntry::Signed(release));
     }
     db.commit().await?;
@@ -556,9 +588,8 @@ pub(super) async fn detail(
     code: String,
     coexist: bool,
 ) -> Result<Detail, Error> {
-    let mut db = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *db)
+    let mut db = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     let rows: Vec<StoredMetadata> = sqlx::query_as(&format!(
         "SELECT {RELEASE_FIELDS} FROM public.plugin_releases
@@ -580,12 +611,11 @@ pub(super) async fn detail(
         });
     }
     let watermark = policy.watermark().await?;
-    let mut releases = Vec::new();
-    for row in rows {
-        releases.push(InventoryEntry::Signed(
-            present(&mut db, &row, policy, watermark.as_ref(), coexist).await?,
-        ));
-    }
+    let releases = present_all(&mut db, &rows, policy, watermark.as_ref(), coexist)
+        .await?
+        .into_iter()
+        .map(InventoryEntry::Signed)
+        .collect();
     let events = sqlx::query_as(
         "SELECT version, operation, occurred_at, forced FROM public.plugin_events
          JOIN public.plugin_releases ON release_id=plugin_releases.id

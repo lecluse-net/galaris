@@ -160,9 +160,11 @@ pub(crate) async fn snapshot(
         {
             return Err(DENIED);
         }
-        let identity:(i32,i32)=sqlx::query_as("SELECT id,authorization_version FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
-            .bind(selected).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
-        Some(identity)
+        let version = crate::app::agent::lock_authorization_version(tx, selected)
+            .await
+            .map_err(storage)?
+            .ok_or(DENIED)?;
+        Some((selected, version))
     };
     if level == "team" {
         for selected in [&current["agent"], target] {
@@ -181,8 +183,10 @@ pub(crate) async fn snapshot(
     {
         return Err(DENIED);
     }
-    let (service,stamp):(i32,String)=sqlx::query_as("SELECT id,encode(sha256(convert_to(to_jsonb(s)::text,'UTF8')),'hex') FROM public.services s WHERE s.code=$1 FOR SHARE")
-        .bind(code).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+    let (service, stamp) = crate::app::services::management_read::lock_stamp(tx, code)
+        .await
+        .map_err(storage)?
+        .ok_or(DENIED)?;
     let workflow = args["workflow_id"]
         .as_str()
         .or(current["workflow"].as_str())

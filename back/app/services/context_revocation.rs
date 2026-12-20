@@ -26,7 +26,10 @@ pub(crate) async fn revoke_contexts_in(
     )
     .bind(agent)
     .bind(contexts)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
+    if rows.rows_affected() != 0 {
+        super::authorization_read::notifications::changed(db).await?;
+    }
     Ok(rows.rows_affected())
 }

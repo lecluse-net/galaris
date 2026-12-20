@@ -143,34 +143,57 @@ pub(crate) async fn resource(
     actor: i32,
     id: i32,
 ) -> Result<Resource, InferenceError> {
-    sqlx::query_as(
+    sqlx::query_as(concat!(
         "SELECT a.id, a.first_name || ' ' || a.last_name AS title, a.job_title, a.job_description,
             a.personality, 'text/html' AS media_type, 'rich-text' AS content_profile, 1 AS content_profile_version,
             'galaris://agent/'||a.id AS resource_uri,
-            CASE WHEN a.avatar IS NOT NULL THEN 'galaris://agent/'||a.id||'/avatar' END AS avatar_uri
-        FROM public.agents a JOIN public.agents actor ON actor.id=$2 AND actor.deleted_at IS NULL
-        WHERE a.id=$1 AND a.deleted_at IS NULL
-        AND octet_length(coalesce(a.job_description,''))+octet_length(coalesce(a.personality,''))<=8000000
-        FOR SHARE OF a,actor",
-    )
+            CASE WHEN a.avatar IS NOT NULL THEN 'galaris://agent/'||a.id||'/avatar' END AS avatar_uri ",
+        include_str!("resource_scope.sql"),
+        " FOR SHARE OF a,actor",
+    ))
     .bind(id).bind(actor)
     .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)
 }
 
-/// The profile read locks both active agents until the avatar has been read.
+/// Pin the source of a delegated portrait without reading its professional
+/// text or transferring any of the image across the database connection.
+pub(super) async fn avatar_digest(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: i32,
+    id: i32,
+    max_bytes: i32,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT encode(sha256(a.avatar),'hex') ",
+        include_str!("resource_scope.sql"),
+        " AND octet_length(a.avatar) BETWEEN 1 AND $3 FOR SHARE OF a,actor",
+    ))
+    .bind(id)
+    .bind(actor)
+    .bind(max_bytes)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// A single read applies the same live scope and locks as a resource read.
 pub(crate) async fn avatar(
     tx: &mut Transaction<'_, Postgres>,
     actor: i32,
     id: i32,
 ) -> Result<(&'static str, &'static str, Vec<u8>), InferenceError> {
-    if resource(tx, actor, id).await?.avatar_uri.is_none() {
-        return Err(InferenceError::Forbidden);
-    }
-    let (media, bytes) = crate::app::agent::management_read::avatar_content(tx, id)
-        .await
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)?;
+    let bytes = sqlx::query_scalar::<_, Vec<u8>>(concat!(
+        "SELECT a.avatar ",
+        include_str!("resource_scope.sql"),
+        " AND a.avatar IS NOT NULL FOR SHARE OF a,actor",
+    ))
+    .bind(id)
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    let media = crate::app::agent::management_read::avatar_mime(&bytes);
     let extension = match media {
         "image/jpeg" => "jpg",
         "image/png" => "png",
@@ -205,4 +228,29 @@ pub(crate) async fn resources(
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)
+}
+
+/// The console browser runs in a read snapshot and selects just the title.
+pub(crate) async fn browse(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: i32,
+    id: Option<&str>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',a.id,'title',a.first_name||' '||a.last_name)
+         FROM public.agents a JOIN public.agents actor ON actor.id=$1 AND actor.deleted_at IS NULL
+         WHERE a.deleted_at IS NULL AND ($2::text IS NULL OR a.id=$2::text::integer)
+         AND ($3='' OR strpos(lower(a.first_name||' '||a.last_name),lower($3))>0)
+         ORDER BY a.id OFFSET $4 LIMIT $5",
+    )
+    .bind(actor)
+    .bind(id)
+    .bind(query)
+    .bind(offset as i64)
+    .bind(limit as i64)
+    .fetch_all(&mut **tx)
+    .await
 }

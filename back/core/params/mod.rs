@@ -1,15 +1,19 @@
+mod administration;
 pub mod crypto;
 mod definitions;
 pub mod models;
 pub mod privileges;
 mod routes;
+mod store;
+pub(crate) use administration::{lock as lock_for_update, save as save_locked};
+pub(crate) use store::{invalidate, stored_values};
 // The Chat Web Push transport does not yet invoke the identity port.
 #[allow(dead_code)]
 pub(crate) mod web_push;
 
 use std::{borrow::Cow, collections::BTreeMap};
 
-use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::core::dbadmin::DbAdminError;
 use crypto::Encryption;
@@ -18,7 +22,9 @@ pub(crate) use definitions::{
     WORK_ROOT_MAX_TOKENS, WORK_ROOT_RESERVE_COST, WORK_ROOT_RESERVE_TOKENS,
 };
 pub use routes::routes;
-pub(crate) use routes::read_routes;
+
+pub(crate) const RESOURCE_LIMIT_SQL: &str =
+    "SELECT value FROM public.params WHERE name='MEMORY_RESOURCE_MAX_BYTES'";
 
 pub const AUTH_SECRET_KEY: &str = "AUTH_SECRET_KEY";
 pub const ALLOW_USER_REGISTRATION: &str = "ALLOW_USER_REGISTRATION";
@@ -34,10 +40,9 @@ fn is_dev() -> bool {
     std::env::var("APP_ENV").as_deref() == Ok("dev")
 }
 
-pub async fn stored_value(pool: &PgPool, name: &str) -> Result<Option<String>, sqlx::Error> {
-    stored_value_in(pool, name).await
-}
+pub use store::stored_value;
 
+/// Bypass the runtime store for transaction-local or authoritative reads.
 pub(crate) async fn stored_value_in<'e>(
     database: impl PgExecutor<'e>,
     name: &str,
@@ -65,26 +70,57 @@ pub(crate) async fn stored_values_in<'e>(
     .collect())
 }
 
+/// Read and protect a single setting through the caller's commit.
+pub(crate) async fn lock_stored_value(
+    db: &mut PgConnection,
+    name: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, Option<String>>(
+        "SELECT value FROM public.params WHERE name=$1 FOR SHARE",
+    )
+    .bind(name)
+    .fetch_optional(db)
+    .await?
+    .flatten())
+}
+
 /// Hold shared locks when a business mutation is derived from these settings.
 pub(crate) async fn lock_stored_values(
-    transaction: &mut Transaction<'_, Postgres>,
+    transaction: &mut PgConnection,
     names: &[&str],
 ) -> Result<BTreeMap<String, Option<String>>, sqlx::Error> {
     Ok(sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT name, value FROM public.params WHERE name = ANY($1) ORDER BY name FOR SHARE",
     )
     .bind(names)
-    .fetch_all(&mut **transaction)
+    .fetch_all(transaction)
     .await?
     .into_iter()
     .collect())
 }
 
+/// Write an internal scalar that has no prompt digest. Public settings use
+/// the administration path and its transactional notification.
+pub(crate) async fn set_value_if_changed(
+    db: &mut PgConnection,
+    name: &str,
+    value: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "INSERT INTO public.params(name,value) VALUES($1,$2)
+         ON CONFLICT(name) DO UPDATE SET value=EXCLUDED.value
+         WHERE params.value IS DISTINCT FROM EXCLUDED.value",
+    )
+    .bind(name)
+    .bind(value)
+    .execute(db)
+    .await?
+    .rows_affected() > 0)
+}
+
 /// Read a persisted public runtime value with the same normalization as Params.
 pub(crate) fn normalized_runtime_value(name: &str, stored: Option<&str>) -> Option<String> {
-    let parameter = definitions::catalogue()
-        .iter()
-        .find(|parameter| parameter.name == name && !parameter.secret)?;
+    let parameter = definitions::find_parameter(name).filter(|parameter| !parameter.secret)?;
     let development = is_dev();
     parameter
         .normalize(stored.map(str::to_owned), development)
@@ -159,10 +195,7 @@ pub(crate) fn validate_stored_preference(
     encryption: &Encryption,
     development: bool,
 ) -> Result<(), &'static str> {
-    let parameter = definitions::catalogue()
-        .iter()
-        .find(|parameter| parameter.name == name)
-        .ok_or("Unknown preference")?;
+    let parameter = definitions::find_parameter(name).ok_or("Unknown preference")?;
     let value = match value {
         Some(stored) if parameter.secret => Some(reveal_managed_secret(encryption, stored)?.into_owned()),
         other => other.map(str::to_owned),

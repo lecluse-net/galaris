@@ -42,11 +42,8 @@ async fn authorized(
     actor: &Actor,
     headers: &HeaderMap,
 ) -> Result<Transaction<'static, Postgres>, ApiError> {
-    authorize::require_any(&state.pool, actor, headers, &[EDIT]).await?;
     let mut db = state.pool.begin().await?;
-    if lock_chat_grant(&mut db, actor, EDIT).await?.is_none() {
-        return Err(forbidden(headers));
-    }
+    access::require(&mut db, actor, headers, EDIT, forbidden).await?;
     Ok(db)
 }
 
@@ -110,9 +107,7 @@ async fn reassign(
         .map(|(_, raw)| raw.trim().parse::<i32>().ok().filter(|id| *id > 0).ok_or_else(invalid))
         .transpose()?;
     if let Some(viewer) = viewer {
-        let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
-            .await?;
-        room_agent(&mut db, room, &actor, &headers, Some(viewer), global).await?;
+        room_agent(&mut db, room, &actor, &headers, Some(viewer)).await?;
     } else if native_history::chat_membership(&mut db, room, actor.user.id, None).await?.is_none() {
         return Err(forbidden(&headers));
     }

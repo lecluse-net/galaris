@@ -80,11 +80,9 @@ pub(super) async fn read(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
-    if !authorize::check_any_in(&mut *db, &actor, READ).await? {
-        return Err(authorize::missing_privileges(&headers, READ));
-    }
-    let global = authorize::check_any_in(&mut *db, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *db, &actor, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::super::run_access::Grants::require(&mut db, &actor, &headers, READ)
+        .await?
+        .management();
     // Dialogue-only agents can be selected but never expand management scope.
     if let Some(id) = agent
         && !global

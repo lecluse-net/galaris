@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::lab::catalogue::REGISTRY;
 use sqlx::Connection;
 use uuid::Uuid;
 
@@ -135,7 +136,14 @@ async fn postgres_lab_dispatcher_freezes_distinct_candidate_and_judge_profile_se
 
 #[test]
 fn benchmark_descriptors_keep_independent_judge_and_candidate_versions() {
-    for entry in REGISTRY.iter() {
+    let editor = json!(catalogue::EDITOR.as_slice());
+    assert_eq!(editor.as_array().unwrap().len(), REGISTRY.len());
+    for (index, entry) in REGISTRY.iter().enumerate() {
+        let mut expected = entry.as_object().unwrap().clone();
+        for private in ["output_schema", "output_example", "rubric"] {
+            expected.remove(private);
+        }
+        assert_eq!(editor[index], Value::Object(expected));
         let mechanism = entry["key"].as_str().unwrap();
         let dataset = json!({"mechanism":mechanism,"parameters":{},"purpose":"work"});
         let value = common(mechanism, &dataset).unwrap();
@@ -167,6 +175,15 @@ async fn postgres_lab_run_freezes_catalogue_prompts_and_executor_provenance()
             .await?,
         "rust_test"
     );
+    sqlx::query(
+        "INSERT INTO params(name,value) VALUES
+            ('ai.galaris-operating-prompt',' Synthetic operating '),
+            ('ai.voice-executor-system-prompt',' Synthetic voice '),
+            ('ai.conversation-action-policy',' Synthetic action policy ')
+         ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+    )
+    .execute(&mut *tx)
+    .await?;
     for entry in REGISTRY.iter() {
         let mechanism = entry["key"].as_str().unwrap();
         let mut dataset = json!({"mechanism":mechanism,"id":Uuid::new_v4(),"name":"Synthetic",
@@ -213,6 +230,11 @@ async fn postgres_lab_run_freezes_catalogue_prompts_and_executor_provenance()
                 );
                 if mechanism == "work_executor" {
                     assert_eq!(frozen["conversation_action_policy"], "");
+                } else {
+                    assert_eq!(frozen["conversation_action_policy"], "Synthetic action policy");
+                }
+                if mechanism == "voice_executor" {
+                    assert_eq!(fallback["prompt_suffix"], "Synthetic operating\n\nSynthetic voice");
                 }
             }
             "dispatcher" => assert!(fallback["system_prompt"].is_null()),

@@ -30,6 +30,18 @@ pub(crate) async fn admitted_binding(
     sender: &str,
     recipient: &str,
 ) -> Result<[u8; 32], InferenceError> {
+    proof(db, scope, key, room, sender, recipient, None).await
+}
+
+async fn proof(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    key: &Encryption,
+    room: &str,
+    sender: &str,
+    recipient: &str,
+    transport: Option<&Account>,
+) -> Result<[u8; 32], InferenceError> {
     let denied = InferenceError::Forbidden;
     if scope.protocol != "matrix"
         || !room.starts_with('!')
@@ -57,19 +69,17 @@ pub(crate) async fn admitted_binding(
         }
     }
     let account = account_binding(&base, recipient);
-    let bound: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.messenger_listener_state
-         WHERE connection_id=$1 AND protocol_cursors->>'matrix_account'=$2 FOR SHARE)",
-    )
-    .bind(scope.connection_id)
-    .bind(&account)
-    .fetch_one(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    if !bound {
+    if !crate::app::messenger::external_ingress::matrix::bound(db, scope, &account)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    {
         return Err(denied);
     }
-    let mut proof = values.fingerprint(key).map_err(|_| denied)?.to_vec();
+    let fingerprint = values.fingerprint(key).map_err(|_| denied)?;
+    if transport.is_some_and(|client| !client.matches_binding(scope, &base, fingerprint)) {
+        return Err(denied);
+    }
+    let mut proof = fingerprint.to_vec();
     proof.extend(account.as_bytes());
     // Keep the destination pinned when the delivery worker releases the
     // input locks to verify membership on the homeserver.
@@ -87,20 +97,21 @@ async fn validated(
     expected: [u8; 32],
 ) -> Result<(Tx<'static>, Anchor), DeliveryError> {
     let mut db = state.pool.begin().await?;
-    if state.shutdown.is_cancelled() || !account.current(&mut db).await {
+    if state.shutdown.is_cancelled() {
         return Err(DeliveryError::Revoked);
     }
     let scope = account.scope();
     let anchor = external_delivery::resolve_anchor(&mut db, scope, source).await?;
     let key = state.encryption.as_deref().ok_or(DeliveryError::Revoked)?;
     if !matches!(anchor.room_kind(), RoomKind::Direct)
-        || admitted_binding(
+        || proof(
             &mut db,
             scope,
             key,
             anchor.room_id(),
             anchor.sender_id(),
             anchor.bot_id(),
+            Some(account),
         )
         .await
             != Ok(expected)

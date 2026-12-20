@@ -39,7 +39,7 @@ async fn transcribe(
     let agent = direct_room_agent(&mut db, room, actor.user.id)
         .await?
         .ok_or_else(denied)?;
-    if lock_chat_grant(&mut db, &actor, SEND).await?.is_none()
+    if authorize::lock_grant_language(&mut db, &actor, &[SEND]).await?.is_none()
         || !lock_human_dialogue_for_role(&mut db, agent, actor.user.id, actor.role_id).await?
     {
         return Err(denied());

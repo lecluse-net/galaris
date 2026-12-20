@@ -20,24 +20,6 @@ pub(crate) struct Plan {
     xml: String,
 }
 
-pub(in crate::app::lab) async fn visible(
-    db: &mut PgConnection,
-    agent: i32,
-    id: i32,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "SELECT EXISTS(SELECT FROM ({}) v WHERE v.id=$1 AND v.bpmn_xml IS NOT NULL)",
-        process::definition_read_sql()
-    ))
-    .bind(id)
-    .bind(None::<i32>)
-    .bind(false)
-    .bind(agent)
-    .bind(false)
-    .fetch_one(db)
-    .await
-}
-
 pub(in crate::app::lab) async fn prepare(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -53,33 +35,33 @@ pub(in crate::app::lab) async fn prepare(
     {
         return Err(DENY);
     }
-    if !authorize::lock_any(tx, user, None, &["PROCESS_READ", "PROCESS_ADMIN"])
-        .await
-        .map_err(|_| InferenceError::Storage)?
-    {
+    let grants = authorize::lock_granted_codes_in(
+        tx, user, None, &["PROCESS_READ", "PROCESS_ADMIN", "AGENT_MANAGE_ALL"],
+    )
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    let admin = grants.contains("PROCESS_ADMIN");
+    if !admin && !grants.contains("PROCESS_READ") {
         return Err(DENY);
     }
     let (selected, effort) = profile(tx, user, false, agent)
         .await
         .map_err(|_| InferenceError::Storage)?
         .ok_or(DENY)?;
-    let (id, revision, xml): (i32, i32, String) = sqlx::query_as(
-        "SELECT id,revision,bpmn_xml FROM public.process_definitions
-        WHERE code=$1 AND deleted_at IS NULL AND bpmn_xml IS NOT NULL AND NOT archived FOR SHARE",
-    )
-    .bind(&input.code)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .ok_or(DENY)?;
-    let source = (id, revision, agent);
-    let selected = selected.ok_or(DENY)?;
-    if !visible(tx, agent, id)
+    let (id, revision, xml) = process::lock_native_source(tx, &input.code)
         .await
         .map_err(|_| InferenceError::Storage)?
-        || !current(tx, user, None, source, selected)
-            .await
-            .map_err(|_| InferenceError::Storage)?
+        .ok_or(DENY)?;
+    let source = (id, revision, agent);
+    let selected = selected.ok_or(DENY)?;
+    if !process::agent_can_read_native(tx, agent, id)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        || !process::lock_visible_revision(
+            tx, user, grants.contains("AGENT_MANAGE_ALL"), admin, id, revision,
+        )
+        .await
+        .map_err(|_| InferenceError::Storage)?
     {
         return Err(DENY);
     }
@@ -91,7 +73,7 @@ pub(in crate::app::lab) async fn prepare(
         input,
         source,
         model,
-        effort: json!(normalized_profile_effort(effort.as_deref())),
+        effort: json!(effort),
         xml,
     })
 }
@@ -124,7 +106,7 @@ impl Plan {
             self.source,
             SYSTEM,
             &prompt,
-            &schema(),
+            schema(),
             |mut output| {
                 normalize_cases(output.get_mut("cases").map(Value::take).unwrap_or_default())
                     .map(Value::Array)

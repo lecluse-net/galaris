@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::message_router::lock_chat_grant;
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
@@ -20,7 +19,6 @@ use crate::{
         },
     },
     core::{
-        authorize,
         events::{self, Fact},
         http::{ApiError, AppState, localized},
         user::{Actor, LocalizedAccount},
@@ -169,11 +167,8 @@ async fn presentation(
 }
 
 async fn authorized(state: &AppState, actor: &Actor, headers: &HeaderMap) -> Result<Tx, ApiError> {
-    authorize::require_any(&state.pool, actor, headers, &[ACCESS]).await?;
     let mut db = state.pool.begin().await?;
-    if lock_chat_grant(&mut db, actor, ACCESS).await?.is_none() {
-        return Err(forbidden(headers));
-    }
+    super::access::require(&mut db, actor, headers, ACCESS, forbidden).await?;
     Ok(db)
 }
 

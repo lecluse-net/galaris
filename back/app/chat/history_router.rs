@@ -11,7 +11,7 @@ use serde::Deserialize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::message_router::lock_chat_grant;
+use super::access::{self, managed_room};
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
@@ -71,27 +71,12 @@ pub(super) async fn room_agent(
     actor: &Actor,
     headers: &HeaderMap,
     viewer: Option<i32>,
-    global: bool,
 ) -> Result<i32, ApiError> {
     match viewer {
-        Some(agent) => managed_room(db, room, actor, agent, global).await?,
+        Some(agent) => managed_room(db, room, actor, agent).await?.map(|(id, _)| id),
         None => native_history::membership(db, room, actor.user.id).await?.map(|member| member.agent_id),
     }
     .ok_or_else(|| forbidden(headers))
-}
-
-// Keep PostgreSQL serialization failures visible to the snapshot retry loop.
-async fn managed_room(
-    db: &mut Transaction<'_, Postgres>,
-    room: Uuid,
-    actor: &Actor,
-    agent: i32,
-    global: bool,
-) -> Result<Option<i32>, sqlx::Error> {
-    if lock_chat_grant(db, actor, "CHAT_IMPERSONATE").await?.is_none() {
-        return Ok(None);
-    }
-    native_history::managed_viewer_room(db, room, agent, actor.user.id, global).await
 }
 
 #[derive(Default, Deserialize)]
@@ -153,24 +138,15 @@ pub(super) async fn read_room_snapshot<T>(
         &'a HeaderMap,
     ) -> BoxFuture<'a, Result<T, RoomReadError>>,
 ) -> Result<T, ApiError> {
-    authorize::require_any(&state.pool, actor, headers, &[ACCESS]).await?;
     if agent_id.is_some_and(|id| id < 1) {
+        authorize::require_any(&state.pool, actor, headers, &[ACCESS]).await?;
         return Err(invalid_filters(headers));
     }
     retry_room_read(|| async {
-        let mut db = state.pool.begin().await?;
         // Count, page, and permissions describe one journal snapshot.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *db)
-            .await?;
-        if lock_chat_grant(&mut db, actor, ACCESS).await?.is_none() {
-            return Err(RoomReadError::Api(forbidden(headers)));
-        }
+        let mut db = super::recipients_router::lock_snapshot(state, actor, headers, &[ACCESS]).await?;
         if let Some(agent) = agent_id {
-            let global = authorize::lock_any(
-                &mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"],
-            ).await?;
-            managed_room(&mut db, room_id, actor, agent, global)
+            managed_room(&mut db, room_id, actor, agent)
                 .await?
                 .ok_or_else(|| RoomReadError::Api(forbidden(headers)))?;
         }

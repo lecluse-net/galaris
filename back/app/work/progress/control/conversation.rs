@@ -91,7 +91,10 @@ impl ConversationControl {
             )
             .await
             {
-                Ok(()) => action = "retried",
+                Ok(()) => {
+                    crate::app::work::control::publish(&mut tx, id).await.map_err(storage)?;
+                    action = "retried";
+                }
                 Err(LaunchError::Unsupported) => {}
                 Err(error) => return Err(launch_error(error)),
             }

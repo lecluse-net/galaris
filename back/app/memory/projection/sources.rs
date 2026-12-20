@@ -192,25 +192,49 @@ async fn sync_goal(db: &mut PgConnection, id: Uuid, recreate: bool) -> Result<()
     }
     let parent = source.persist(db, render::goal(owner, &data)?, recreate).await?;
     goals::attach(db, id, Some(parent)).await?;
-    for cycle in keep.into_iter().rev() {
-        let (pointer, report) = goals::cycle(db, id, cycle, owner).await?;
-        let child = cycle_source(cycle, pointer)
-            .persist(db, render::cycle(owner, &data, &report)?, recreate)
-            .await?;
-        goals::attach_cycle(db, id, cycle, child).await?;
+    // Reports can contain large summaries. Retain a small batch while each
+    // item is reconciled, then persist only the resulting identifiers.
+    let mut pointers = Vec::new();
+    let mut children = Vec::with_capacity(keep.len());
+    for batch in keep.rchunks(goals::CYCLE_BATCH_SIZE) {
+        let reports = goals::cycles(db, id, batch, owner).await?;
+        for (cycle, pointer, report) in reports {
+            let child = cycle_source(cycle, pointer)
+                .persist(db, render::cycle(owner, &data, &report)?, recreate)
+                .await?;
+            if pointer != Some(child) {
+                pointers.push((cycle, child));
+            }
+            children.push(child);
+        }
+    }
+    if !pointers.is_empty() {
+        goals::attach_cycles(db, id, &pointers).await?;
+    }
+    if !children.is_empty() {
+        // Remove retired relations first. A soft-deleted pair can share the
+        // new link's unique key and must be absent when the insert runs.
         sqlx::query(
-            "DELETE FROM public.memory_links WHERE source_item_id=$1 AND relation_type='cycle_of'
+            "DELETE FROM public.memory_links WHERE source_item_id=ANY($1) AND relation_type='cycle_of'
                        AND (target_item_id<>$2 OR deleted_at IS NOT NULL)",
         )
-        .bind(child)
+        .bind(&children)
         .bind(parent)
         .execute(&mut *db)
         .await?;
-        sqlx::query("INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,
+        sqlx::query(
+            "INSERT INTO public.memory_links(id,source_item_id,target_item_id,relation_type,
                 projection_key,projection_version,metadata)
-             SELECT gen_random_uuid(),$1,$2,'cycle_of','goal.cycle_membership',1,jsonb_build_object('managed_projection',true)
-             WHERE NOT EXISTS (SELECT FROM public.memory_links WHERE source_item_id=$1 AND target_item_id=$2 AND relation_type='cycle_of')")
-             .bind(child).bind(parent).execute(&mut *db).await?;
+             SELECT gen_random_uuid(),child,$2,'cycle_of','goal.cycle_membership',1,
+                    jsonb_build_object('managed_projection',true)
+             FROM unnest($1::uuid[]) AS entries(child)
+             WHERE NOT EXISTS (SELECT FROM public.memory_links
+                 WHERE source_item_id=child AND target_item_id=$2 AND relation_type='cycle_of')",
+        )
+        .bind(children)
+        .bind(parent)
+        .execute(&mut *db)
+        .await?;
     }
     Ok(())
 }
@@ -219,10 +243,10 @@ pub(in crate::app::memory) async fn tick(
     pool: &PgPool,
     target: Option<Uuid>,
 ) -> Result<Duration, sqlx::Error> {
+    let (idle, max) = super::super::indexing::automation_limits(pool).await?;
     let mut db = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
-    let (idle, max) = super::super::indexing::automation_limits(&mut db).await?;
-    let next: Option<(Uuid, Value, i32)> = sqlx::query_as(
-        "SELECT id,payload,attempts FROM public.memory_automation_jobs
+    let next: Option<(Uuid, Value, i32, bool)> = sqlx::query_as(
+        "SELECT id,payload,attempts,status='running' FROM public.memory_automation_jobs
          WHERE kind='source_projection' AND payload->>'source_kind' IN ('agent','goal')
           AND coalesce(payload->>'action','upsert') IN ('upsert','delete')
           AND ($1::uuid IS NULL OR id=$1)
@@ -234,9 +258,20 @@ pub(in crate::app::memory) async fn tick(
     .bind(max)
     .fetch_optional(&mut *db)
     .await?;
-    let Some((id, payload, attempts)) = next else {
+    let Some((id, payload, attempts, reclaimed)) = next else {
         db.rollback().await?;
         return Ok(idle);
+    };
+    let limit = if attempts > 0 {
+        let current = super::super::indexing::attempt_limit(&mut db).await?;
+        if !reclaimed && attempts >= current {
+            db.rollback().await?;
+            crate::core::params::invalidate(pool);
+            return Ok(Duration::ZERO);
+        }
+        Some(current)
+    } else {
+        None
     };
     let mut changes = db.begin().await?;
     let (status, diagnostic) = match sync(&mut changes, &payload, false).await {
@@ -246,6 +281,10 @@ pub(in crate::app::memory) async fn tick(
         }
         Err(error) => {
             changes.rollback().await?;
+            let max = match limit {
+                Some(limit) => limit,
+                None => super::super::indexing::attempt_limit(&mut db).await?,
+            };
             let reason = match error {
                 ProjectionError::Conflict => "Invalid source projection",
                 ProjectionError::Storage(e) => {

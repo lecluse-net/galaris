@@ -145,15 +145,17 @@ impl Activity {
 
 pub(crate) async fn owner(tx: &mut Tx<'_>, agent: i32) -> Result<i32, InferenceError> {
     use crate::app::services::native_capabilities as caps;
-    let requester:i32=sqlx::query_scalar("SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND user_id IS NOT NULL FOR SHARE")
- .bind(agent).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
-    for permissions in [&["WORK_EDIT"][..], &["PROCESS_LAUNCH", "PROCESS_ADMIN"][..]] {
-        if !crate::core::authorize::lock_any(tx, requester, None, permissions)
-            .await
-            .map_err(storage)?
-        {
-            return Err(DENIED);
-        }
+    let requester = crate::app::agent::lock_manager(tx, agent)
+        .await
+        .map_err(storage)?
+        .ok_or(DENIED)?;
+    let permissions = crate::core::authorize::lock_granted_codes_in(
+        tx, requester, None, &["WORK_EDIT", "PROCESS_LAUNCH", "PROCESS_ADMIN"],
+    ).await.map_err(storage)?;
+    if !permissions.contains("WORK_EDIT")
+        || !(permissions.contains("PROCESS_LAUNCH") || permissions.contains("PROCESS_ADMIN"))
+    {
+        return Err(DENIED);
     }
     caps::process_tool_access(tx, agent, &caps::PROCESS_COMPLETE).await?;
     Ok(requester)

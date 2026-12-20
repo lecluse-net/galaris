@@ -526,7 +526,28 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
         .await
         .unwrap();
     transaction.commit().await.unwrap();
+    // A heartbeat must still extend a live lease near expiry. The next
+    // projection tests that the recorded completion, not the recovery
+    // clock, decides whether the reply can be published.
+    let short: DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE conversation_rounds SET lease_expires_at=clock_timestamp()+interval '20 seconds'
+         WHERE id=$1 RETURNING lease_expires_at",
+    )
+    .bind(recoverable.round_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     room.infer(&pool, &store, id, &request).await;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT lease_expires_at>$2 FROM conversation_rounds WHERE id=$1",
+        )
+        .bind(recoverable.round_id)
+        .bind(short)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    );
     sqlx::query(
         "UPDATE conversation_rounds r SET lease_expires_at = l.completed_at + interval '1 microsecond'
          FROM llm_inference_attempts l WHERE r.id = $1 AND l.inference_id = $2",

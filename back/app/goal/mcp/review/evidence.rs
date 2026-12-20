@@ -12,14 +12,9 @@ impl Review {
         tx: &mut Tx<'_>,
         id: Option<Uuid>,
     ) -> Result<Vec<(Uuid, String)>, InferenceError> {
-        sqlx::query_as("SELECT w.id,w.status::text FROM public.work w
-        CROSS JOIN LATERAL (SELECT coalesce(max(t.finished_at),w.updated_at,w.created_at) AS finished
-        FROM public.work_attempts t WHERE t.work_id=w.id) f
-        WHERE w.agent_id=$1 AND w.deleted_at IS NULL AND w.goal_id IS DISTINCT FROM $2
-        AND w.status IN ('SUCCESS','ERROR') AND w.lease_token IS NULL AND ($5::uuid IS NULL OR w.id=$5)
-        AND f.finished>=$3 AND f.finished<$4 ORDER BY f.finished DESC,w.id LIMIT 13 FOR SHARE OF w")
-        .bind(self.agent).bind(self.goal).bind(self.start).bind(self.end).bind(id)
-        .fetch_all(&mut **tx).await.map_err(storage)
+        crate::app::work::review_sources(tx, self.agent, self.goal, self.start, self.end, id)
+            .await
+            .map_err(storage)
     }
 
     pub(super) async fn evidence(

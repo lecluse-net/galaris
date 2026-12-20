@@ -89,16 +89,10 @@ pub(super) async fn profile_id(
     db: &mut PgConnection,
     mechanism: &str,
 ) -> Result<Option<i32>, ApiError> {
-    let profile = configuration::current(db).await?;
-    Ok(sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT CASE WHEN $2='goal_tracking' THEN decision_llm_id ELSE text_high_llm_id END
-         FROM public.llm_profiles WHERE id=$1 FOR SHARE",
-    )
-    .bind(profile)
-    .bind(mechanism)
-    .fetch_optional(db)
-    .await?
-    .flatten())
+    use crate::app::llm::profile_selection::{lock_current_profile_id, lock_tier};
+    let profile = lock_current_profile_id(db).await?;
+    let tier = if mechanism == "goal_tracking" { "decision" } else { "high" };
+    Ok(lock_tier(db, profile, tier).await?.0)
 }
 
 pub(in crate::app::lab) fn expected(
@@ -161,12 +155,13 @@ async fn load_case(
 ) -> Result<(Value, Subject, Value), ApiError> {
     // Only the input is needed. Never load a source capture, an oracle or
     // an origin journal for a suggestion, including for a disabled case.
-    let (dataset, revision, saved): (Value, i32, Value) = sqlx::query_as(
-        "SELECT to_jsonb(d),c.revision,c.input_data FROM public.lab_evaluation_cases c
+    let (dataset, revision, saved): (Value, i32, Value) = sqlx::query_as(concat!(
+        "SELECT ", include_str!("../datasets/benchmark_inputs.sql"),
+        ",c.revision,c.input_data FROM public.lab_evaluation_cases c
          JOIN public.lab_evaluation_datasets d ON d.id=c.dataset_id
          WHERE c.id=$1 AND d.mechanism=$2 AND c.deleted_at IS NULL AND d.deleted_at IS NULL
-         FOR SHARE OF d,c",
-    )
+         FOR SHARE OF d,c"
+    ))
     .bind(case_id)
     .bind(mechanism)
     .fetch_optional(&mut **tx)

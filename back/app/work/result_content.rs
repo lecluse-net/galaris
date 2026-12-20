@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::app::llm::store::{files, hydrate_result};
@@ -182,38 +183,73 @@ async fn failure_detail(
     Ok(body["projection"].take())
 }
 
+/// Verify all receipt coordinates in one snapshot before opening a blob.
+/// A missing match, digest mismatch or cross-Work substitution fails the batch.
+async fn committed_sources(
+    db: &mut PgConnection,
+    references: &[(Uuid, &Value)],
+    dispatch: bool,
+) -> Result<Vec<(Uuid, Uuid, Uuid, Value)>, sqlx::Error> {
+    if references.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut unique = BTreeMap::new();
+    let mut works = Vec::with_capacity(references.len());
+    let mut inferences = Vec::<Uuid>::with_capacity(references.len());
+    let mut attempts = Vec::<Uuid>::with_capacity(references.len());
+    let mut digests = Vec::with_capacity(references.len());
+    for &(work, reference) in references {
+        if reference.get("body").is_some() || reference.get("unavailable").is_some() {
+            return Err(unavailable());
+        }
+        if let Some(previous) = unique.insert(work, reference) {
+            if previous != reference {
+                return Err(unavailable());
+            }
+            continue;
+        }
+        works.push(work);
+        inferences.push(serde_json::from_value(reference["inference"].clone()).map_err(|_| unavailable())?);
+        attempts.push(serde_json::from_value(reference["attempt"].clone()).map_err(|_| unavailable())?);
+        digests.push(reference["digest"].as_str().ok_or_else(unavailable)?);
+    }
+    let sources = sqlx::query_as(
+        "SELECT r.work_id,i.id,a.id,a.result
+         FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::text[])
+           AS r(work_id,inference,attempt,digest)
+         JOIN public.llm_inferences i ON i.id=r.inference
+         JOIN public.llm_inference_attempts a ON a.inference_id=i.id AND a.id=r.attempt
+         WHERE i.authority->>'source_kind'='work'
+           AND i.authority->'source_id'=to_jsonb(r.work_id)
+           AND i.authority#>'{origin_claim,claim,work_id}'=to_jsonb(r.work_id)
+           AND CASE WHEN $5 THEN i.request->>'purpose'='agent.dispatch'
+               ELSE i.request->>'purpose' IN ('agent.exec','agent.synthesis') END
+           AND a.status='completed' AND a.completed_at IS NOT NULL
+           AND a.result->>'run_file'=r.digest",
+    )
+    .bind(&works)
+    .bind(&inferences)
+    .bind(&attempts)
+    .bind(&digests)
+    .bind(dispatch)
+    .fetch_all(db)
+    .await?;
+    if sources.len() != works.len() {
+        return Err(unavailable());
+    }
+    Ok(sources)
+}
+
 async fn committed(
     db: &mut PgConnection,
     work: Uuid,
     reference: &Value,
     dispatch: bool,
 ) -> Result<Value, sqlx::Error> {
-    if reference.get("body").is_some() || reference.get("unavailable").is_some() {
-        return Err(unavailable());
-    }
-    let inference: Uuid =
-        serde_json::from_value(reference["inference"].clone()).map_err(|_| unavailable())?;
-    let attempt: Uuid =
-        serde_json::from_value(reference["attempt"].clone()).map_err(|_| unavailable())?;
-    let source: Value = sqlx::query_scalar(
-        "SELECT a.result FROM public.llm_inferences i
-         JOIN public.llm_inference_attempts a ON a.inference_id=i.id
-         WHERE i.id=$1 AND i.authority->>'source_kind'='work'
-           AND i.authority->'source_id'=to_jsonb($2::uuid)
-           AND i.authority#>'{origin_claim,claim,work_id}'=to_jsonb($2::uuid)
-           AND CASE WHEN $5 THEN i.request->>'purpose'='agent.dispatch'
-               ELSE i.request->>'purpose' IN ('agent.exec','agent.synthesis') END
-           AND a.id=$3 AND a.status='completed' AND a.completed_at IS NOT NULL
-           AND a.result->>'run_file'=$4",
-    )
-    .bind(inference)
-    .bind(work)
-    .bind(attempt)
-    .bind(reference["digest"].as_str().ok_or_else(unavailable)?)
-    .bind(dispatch)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(unavailable)?;
+    let (_, inference, attempt, source) = committed_sources(db, &[(work, reference)], dispatch)
+        .await?
+        .pop()
+        .ok_or_else(unavailable)?;
     hydrate_result(inference, attempt, source)
         .await
         .map_err(|_| unavailable())
@@ -238,7 +274,22 @@ pub(crate) async fn answer_and_tools(
     work: Uuid,
     reference: &Value,
 ) -> Result<(String, Value), sqlx::Error> {
-    let mut result = committed(db, work, reference, false).await?;
+    extract_answer_and_tools(committed(db, work, reference, false).await?)
+}
+
+pub(crate) async fn answers_and_tools(
+    db: &mut PgConnection,
+    references: &[(Uuid, &Value)],
+) -> Result<BTreeMap<Uuid, (String, Value)>, sqlx::Error> {
+    let mut answers = BTreeMap::new();
+    for (work, inference, attempt, source) in committed_sources(db, references, false).await? {
+        let result = hydrate_result(inference, attempt, source).await.map_err(|_| unavailable())?;
+        answers.insert(work, extract_answer_and_tools(result)?);
+    }
+    Ok(answers)
+}
+
+fn extract_answer_and_tools(mut result: Value) -> Result<(String, Value), sqlx::Error> {
     let Value::String(answer) = result["result"].take() else {
         return Err(unavailable());
     };
@@ -269,7 +320,17 @@ pub(crate) async fn hydrate(
         return Ok(());
     };
     let dispatch = projection.get("decision_inference").is_some();
-    let mut result = committed(db, work, reference, dispatch).await?;
+    let result = committed(db, work, reference, dispatch).await?;
+    expand(work, projection, result, dispatch).await
+}
+
+async fn expand(
+    work: Uuid,
+    projection: &mut Value,
+    mut result: Value,
+    dispatch: bool,
+) -> Result<(), sqlx::Error> {
+    let reference = &projection[REFERENCE];
     if let Some(marker) = reference.get("metadata") {
         let inference =
             serde_json::from_value(reference["inference"].clone()).map_err(|_| unavailable())?;
@@ -350,4 +411,46 @@ pub(crate) async fn hydrate_work(
 ) -> Result<(), sqlx::Error> {
     hydrate(db, id, &mut work["dispatch_result"]).await?;
     hydrate(db, id, &mut work["execution_result"]).await
+}
+
+/// Read a bounded set of distinct authorized Work projections. Verify the
+/// common receipts together, retaining only this operation's source markers.
+/// Parked attempts and failure evidence have their own verification rules.
+pub(crate) async fn hydrate_works(
+    db: &mut PgConnection,
+    works: &mut [(Uuid, &mut Value)],
+) -> Result<(), sqlx::Error> {
+    let mut ids = std::collections::BTreeSet::new();
+    if works.iter().any(|(id, _)| !ids.insert(*id)) {
+        return Err(unavailable());
+    }
+    for (field, dispatch) in [("dispatch_result", true), ("execution_result", false)] {
+        let mut references = Vec::new();
+        for (id, work) in works.iter() {
+            let projection = &work[field];
+            if projection.get("native_parked").is_none()
+                && projection.get(FAILURE).is_none()
+                && projection.get("decision_inference").is_some() == dispatch
+                && let Some(reference) = projection.get(REFERENCE)
+            {
+                references.push((*id, reference));
+            }
+        }
+        let mut proofs = BTreeMap::new();
+        for (work, inference, attempt, source) in committed_sources(db, &references, dispatch).await? {
+            proofs.insert(work, (inference, attempt, source));
+        }
+        for (id, work) in works.iter_mut() {
+            let projection = &mut work[field];
+            if let Some((inference, attempt, source)) = proofs.remove(id) {
+                let result = hydrate_result(inference, attempt, source)
+                    .await
+                    .map_err(|_| unavailable())?;
+                expand(*id, projection, result, dispatch).await?;
+            } else {
+                hydrate(db, *id, projection).await?;
+            }
+        }
+    }
+    Ok(())
 }

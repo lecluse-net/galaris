@@ -8,7 +8,7 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     app::{
-        connection::messenger_account::messenger_values_in,
+        connection::messenger_account::{MessengerValues, messenger_values_in, messenger_values_many_in},
         messenger::external_ingress::{self, Scope},
     },
     core::http::AppState,
@@ -50,15 +50,9 @@ async fn binding(state: &AppState, scope: Scope) -> Option<Binding> {
 }
 
 async fn load(db: &mut Tx<'_>, key: &Encryption, scope: Scope) -> Option<Binding> {
-    external_ingress::lock_scope(db, scope).await.ok()?;
-    let platform: String = sqlx::query_scalar(
-        "SELECT messenger_config #>> '{settings,platform}' FROM public.services
-         WHERE id=$1 AND coalesce(messenger_config #>> '{param_map,user_id}','')<>''",
-    )
-    .bind(scope.service_id)
-    .fetch_one(&mut **db)
-    .await
-    .ok()?;
+    let config = external_ingress::lock_configuration(db, scope).await.ok()?;
+    config["param_map"]["user_id"].as_str().filter(|value| !value.is_empty())?;
+    let platform = config["settings"]["platform"].as_str()?;
     let values = messenger_values_in(
         db,
         scope.connection_id,
@@ -69,6 +63,15 @@ async fn load(db: &mut Tx<'_>, key: &Encryption, scope: Scope) -> Option<Binding
     )
     .await
     .ok()??;
+    account_binding(scope, platform, &values, key)
+}
+
+fn account_binding(
+    scope: Scope,
+    platform: &str,
+    values: &MessengerValues,
+    key: &Encryption,
+) -> Option<Binding> {
     let user = values.value("user_id", Some(key)).ok()??;
     let token = values.value("token", Some(key)).ok()??;
     if platform.is_empty() || user.is_empty() || token.is_empty() {
@@ -76,7 +79,7 @@ async fn load(db: &mut Tx<'_>, key: &Encryption, scope: Scope) -> Option<Binding
     }
     Some(Binding {
         scope,
-        platform,
+        platform: platform.to_owned(),
         user,
         token_digest: Sha256::digest(token.as_bytes()).into(),
         fingerprint: values.fingerprint(key).ok()?,

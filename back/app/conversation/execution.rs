@@ -107,27 +107,11 @@ impl OriginClaim {
         &self,
         transaction: &mut Transaction<'_, Postgres>,
     ) -> Result<bool, InferenceError> {
-        let room_id: Option<Uuid> = match self {
-            Self::Round(claim) => {
-                sqlx::query_scalar("SELECT room_id FROM public.conversation_rounds WHERE id = $1")
-                    .bind(claim.round_id)
-                    .fetch_optional(&mut **transaction)
-                    .await
-            }
-            Self::Deep(claim) => {
-                sqlx::query_scalar(
-                    "SELECT room_id FROM public.deep_sessions WHERE id = $1 AND closed_at IS NULL",
-                )
-                .bind(claim.session_id)
-                .fetch_optional(&mut **transaction)
-                .await
-            }
-        }
-        .map_err(|_| InferenceError::Storage)?;
-        match room_id {
-            Some(room_id) => lock_text_room(transaction, room_id).await,
-            None => Ok(false),
-        }
+        let origin = match self {
+            Self::Round(claim) => claim.origin(),
+            Self::Deep(claim) => claim.origin(),
+        };
+        crate::app::messenger::native_reply::lock_origin_room(transaction, origin).await
     }
 
     async fn require_fresh_text(
@@ -518,19 +502,26 @@ pub(crate) async fn authorize_bound_call(
             LimitError::Storage => InferenceError::Storage,
         })?;
     }
+    // The origin, room and requester are already locked together. Check
+    // membership once for the authorized scope, without loading the round or
+    // decoding the Deep admission a second time.
+    let owner = if directory_candidate && !current.has_checkout()
+        && let Some(requester) = current.requester_user_id
+        && super::inference::owns_directory_room(
+            transaction, current.room_id, claim.agent_id(), requester,
+        ).await?
+    {
+        super::inference::check_lease(transaction, current.lease_until, None).await?;
+        Some(requester)
+    } else {
+        None
+    };
     Ok(match claim {
         OriginClaim::Round(claim) => CallScope {
-            directory: if directory_candidate
-                && let Some(requester) = current.requester_user_id
-                && super::inference::allows_directory(transaction, &claim, requester).await?
-            {
-                Some(crate::app::mcp::native::Context::Conversation {
-                    claim: claim.clone(),
-                    requester,
-                })
-            } else {
-                None
-            },
+            directory: owner.map(|requester| crate::app::mcp::native::Context::Conversation {
+                claim: claim.clone(),
+                requester,
+            }),
             agent_id: claim.agent_id,
             conversation_round_id: Some(claim.round_id),
             deep_session_id: None,
@@ -538,17 +529,10 @@ pub(crate) async fn authorize_bound_call(
             lease_until: current.lease_until,
         },
         OriginClaim::Deep(claim) => CallScope {
-            directory: if directory_candidate
-                && let Some(requester) = current.requester_user_id
-                && super::inference::allows_deep_directory(transaction, &claim, requester).await?
-            {
-                Some(crate::app::mcp::native::Context::Deep {
-                    claim: claim.clone(),
-                    requester,
-                })
-            } else {
-                None
-            },
+            directory: owner.map(|requester| crate::app::mcp::native::Context::Deep {
+                claim: claim.clone(),
+                requester,
+            }),
             agent_id: claim.agent_id,
             conversation_round_id: None,
             deep_session_id: Some(claim.session_id),
@@ -567,9 +551,12 @@ pub(crate) async fn renew_call(
     authority: &InferenceAuthority,
     encryption: Option<&Encryption>,
 ) -> Result<(), InferenceError> {
-    renew_origin(pool, inference_id, request, authority, encryption, false).await
+    renew_origin(pool, inference_id, request, authority, encryption, false).await.map(|_| ())
 }
 
+/// Pin the exact source before checking its lease clock. Keep at least the
+/// stream writer's 25-second window without rewriting a fresh lease. The
+/// return value only signals a possible redirect, never permission to apply it.
 async fn renew_origin(
     pool: &PgPool,
     inference_id: Uuid,
@@ -577,7 +564,7 @@ async fn renew_origin(
     authority: &InferenceAuthority,
     encryption: Option<&Encryption>,
     allow_running_checkpoint: bool,
-) -> Result<(), InferenceError> {
+) -> Result<bool, InferenceError> {
     let claim = decode_claim(inference_id, request, authority)?;
     let mut transaction = pool.begin().await.map_err(|_| InferenceError::Storage)?;
     // Match the room-before-origin order of terminal projection.
@@ -587,42 +574,56 @@ async fn renew_origin(
     } else if !claim.lock_room(&mut transaction).await? {
         return Err(InferenceError::Forbidden);
     }
-    let owned = match &claim {
+    let redirect = match &claim {
         OriginClaim::Round(claim) => {
-            sqlx::query(
-                "UPDATE public.conversation_rounds
-             SET lease_expires_at = clock_timestamp() + make_interval(secs => $3)
-             WHERE id = $1 AND lease_token = $2 AND lease_expires_at > clock_timestamp()
-               AND status IN ('CLAIMED', 'RUNNING') AND control_action IS NULL",
+            sqlx::query_scalar::<_, bool>(
+                "WITH held AS MATERIALIZED (
+                   SELECT id,lease_expires_at FROM public.conversation_rounds
+                   WHERE id=$1 AND lease_token=$2 AND status IN ('CLAIMED','RUNNING')
+                     AND control_action IS NULL FOR NO KEY UPDATE
+                 ), valid AS MATERIALIZED (
+                   SELECT * FROM held WHERE lease_expires_at>clock_timestamp()
+                 ), renewed AS (
+                   UPDATE public.conversation_rounds r
+                   SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer)
+                   FROM valid v WHERE r.id=v.id AND v.lease_expires_at<=clock_timestamp()+interval '30 seconds'
+                 ) SELECT false FROM valid",
             )
             .bind(claim.round_id)
             .bind(claim.lease_token)
             .bind(LEASE_SECONDS)
-            .execute(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await
         }
         OriginClaim::Deep(claim) => {
-            sqlx::query(
-                "UPDATE public.deep_submissions
-             SET lease_until = clock_timestamp() + make_interval(secs => $3)
-             WHERE id = $1 AND lease_token = $2 AND lease_until > clock_timestamp()
-               AND state = 'running' AND NOT stop_requested",
+            sqlx::query_scalar::<_, bool>(
+                "WITH held AS MATERIALIZED (
+                   SELECT id,lease_until FROM public.deep_submissions
+                   WHERE id=$1 AND lease_token=$2 AND state='running' AND NOT stop_requested
+                   FOR NO KEY UPDATE
+                 ), valid AS MATERIALIZED (
+                   SELECT * FROM held WHERE lease_until>clock_timestamp()
+                 ), renewed AS (
+                   UPDATE public.deep_submissions d
+                   SET lease_until=clock_timestamp()+make_interval(secs=>$3::integer)
+                   FROM valid v WHERE d.id=v.id AND v.lease_until<=clock_timestamp()+interval '30 seconds'
+                 )
+                 SELECT EXISTS(SELECT FROM public.deep_submissions queued
+                   WHERE queued.redirects_submission_id=v.id AND queued.state='queued' AND NOT queued.stop_requested)
+                 FROM valid v",
             )
             .bind(claim.submission_id)
             .bind(claim.lease_token)
             .bind(LEASE_SECONDS)
-            .execute(&mut *transaction)
+            .fetch_optional(&mut *transaction)
             .await
         }
     }
     .map_err(|_| InferenceError::Storage)?
-    .rows_affected()
-        == 1;
-    if !owned {
-        return Err(InferenceError::Forbidden);
-    }
+    .ok_or(InferenceError::Forbidden)?;
     if external_text {
-        return transaction.commit().await.map_err(|_| InferenceError::Storage);
+        transaction.commit().await.map_err(|_| InferenceError::Storage)?;
+        return Ok(false);
     }
     let current =
         check_bound_authority(&mut transaction, &claim, authority, encryption, None).await?;
@@ -637,7 +638,8 @@ async fn renew_origin(
     transaction
         .commit()
         .await
-        .map_err(|_| InferenceError::Storage)
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(redirect)
 }
 
 #[derive(Debug, PartialEq, Eq)]

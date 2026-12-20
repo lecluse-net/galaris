@@ -9,11 +9,11 @@ use axum::{
     http::{HeaderMap, StatusCode},
     routing::{get, post},
 };
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Postgres, Transaction};
+use serde::Deserialize;
+use sqlx::{Postgres, Transaction};
 
 use super::{dispatch, event_commands, event_read, execution_read, feed_commands, feeds, journal};
+use crate::app::services::calendar;
 use crate::core::{
     authorize,
     http::{ApiError, AppState},
@@ -21,7 +21,10 @@ use crate::core::{
 };
 
 const READ: &[&str] = &["CALENDAR_ACCESS", "CALENDAR_EDIT"];
-const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
+const EDIT: &[&str] = &["CALENDAR_EDIT"];
+const GLOBAL: &str = "AGENT_MANAGE_ALL";
+const PROCESS_LAUNCH: &[&str] = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
+const PROCESS_LINK: &[&str] = &["PROCESS_READ", "PROCESS_EDIT", "PROCESS_LAUNCH", "PROCESS_ADMIN"];
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -91,25 +94,7 @@ pub(super) async fn begin<'a>(
     headers: &HeaderMap,
     provision: bool,
 ) -> Result<(Transaction<'a, Postgres>, bool), ApiError> {
-    authorize::require_any(&state.pool, actor, headers, READ).await?;
-    let mut tx = state.pool.begin().await?;
-    let global = if provision {
-        // This read can provision the caller's automatic calendar, so keep
-        // authorization valid through its commit.
-        if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, READ).await? {
-            return Err(ApiError::new(StatusCode::FORBIDDEN, "Missing privilege"));
-        }
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?
-    } else {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await?;
-        let allowed = authorize::check_any_in(&mut *tx, actor, READ).await?;
-        if !allowed {
-            return Err(ApiError::new(StatusCode::FORBIDDEN, "Missing privilege"));
-        }
-        authorize::check_any_in(&mut *tx, actor, GLOBAL).await?
-    };
+    let (tx, global, _) = authorized(state, actor, headers, READ, provision, &[]).await?;
     Ok((tx, global))
 }
 
@@ -118,13 +103,49 @@ pub(super) async fn begin_edit<'a>(
     actor: &Actor,
     headers: &HeaderMap,
 ) -> Result<(Transaction<'a, Postgres>, bool), ApiError> {
-    authorize::require_any(&state.pool, actor, headers, &["CALENDAR_EDIT"]).await?;
-    let mut tx = state.pool.begin().await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["CALENDAR_EDIT"]).await? {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Missing privilege"));
-    }
-    let global = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?;
+    let (tx, global, _) = authorized(state, actor, headers, EDIT, true, &[]).await?;
     Ok((tx, global))
+}
+
+/// Process details and process launches have distinct permissions. Resolve
+/// them together with the calendar scope in the current transaction.
+pub(super) async fn begin_execution<'a>(
+    state: &'a AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    write: bool,
+) -> Result<(Transaction<'a, Postgres>, bool, bool), ApiError> {
+    let (required, process) = if write { (EDIT, PROCESS_LAUNCH) } else { (READ, PROCESS_LINK) };
+    authorized(state, actor, headers, required, write, process).await
+}
+
+async fn authorized<'a>(
+    state: &'a AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    required: &[&str],
+    writable: bool,
+    process: &[&str],
+) -> Result<(Transaction<'a, Postgres>, bool, bool), ApiError> {
+    let mut tx = if writable {
+        state.pool.begin().await?
+    } else {
+        state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?
+    };
+    let mut codes = required.to_vec();
+    codes.push(GLOBAL);
+    codes.extend_from_slice(process);
+    let grants = if writable {
+        // Provisioning, projection and edits keep the selected role's
+        // grants stable through commit.
+        authorize::lock_granted_codes_in(&mut tx, actor.user.id, actor.role_id, &codes).await?
+    } else {
+        authorize::granted_codes_in(&mut *tx, actor, &codes).await?
+    };
+    if !required.iter().any(|code| grants.contains(*code)) {
+        return Err(authorize::missing_privileges(headers, required));
+    }
+    Ok((tx, grants.contains(GLOBAL), process.iter().any(|code| grants.contains(*code))))
 }
 
 #[derive(Deserialize)]
@@ -154,16 +175,7 @@ async fn list(
         feeds::ensure(&mut tx, id, &account, state.encryption.as_deref()).await?;
     } else {
         let agent = filter.agent_id.ok_or_else(|| missing("Agent not found"))?;
-        let allowed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM public.agents
-                WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3))",
-        )
-        .bind(agent)
-        .bind(actor.user.id)
-        .bind(global)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !allowed {
+        if !crate::app::agent::managed(&mut *tx, agent, actor.user.id, global).await? {
             return Err(missing("Agent not found"));
         }
     }
@@ -199,32 +211,13 @@ async fn detail(
     Ok(Json(view))
 }
 
-#[derive(Serialize, FromRow)]
-struct ConnectionOption {
-    id: i32,
-    agent_id: i32,
-    label: String,
-}
-
 async fn connection_options(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<ConnectionOption>>, ApiError> {
+) -> Result<Json<Vec<calendar::CalendarConnectionOption>>, ApiError> {
     let (mut tx, global) = begin(&state, &actor, &headers, false).await?;
-    let options = sqlx::query_as(
-        "WITH accounts AS (
-            SELECT c.id, c.agent_id, a.first_name || ' ' || a.last_name AS agent_name,
-                   s.code, s.label, s.calendar_config
-            FROM public.connections c JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-            JOIN public.services s ON s.id=c.service_id WHERE a.user_id=$1 OR $2
-         ), options AS (
-             SELECT id, agent_id, agent_name AS label, 0 AS kind FROM accounts WHERE code='calendar'
-             UNION ALL
-             SELECT id, agent_id, agent_name || ' · ' || label, 1 FROM accounts
-                WHERE calendar_config IS NOT NULL AND calendar_config <> 'null'::jsonb
-         ) SELECT id, agent_id, label FROM options ORDER BY kind, id",
-    ).bind(actor.user.id).bind(global).fetch_all(&mut *tx).await?;
+    let options = calendar::options_for_manager(&mut tx, actor.user.id, global).await?;
     tx.commit().await?;
     Ok(Json(options))
 }
@@ -243,49 +236,19 @@ pub(super) fn page_size() -> i64 {
     50
 }
 
-#[derive(Serialize, FromRow)]
-struct Resource {
-    id: i32,
-    uri: String,
-    agent_id: i32,
-    label: String,
-    owner_label: Option<String>,
-    source_kind: String,
-    timezone: String,
-    active: bool,
-    writable: bool,
-    created_at: DateTime<Utc>,
-    updated_at: Option<DateTime<Utc>>,
-}
-
 async fn resources(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
     Query(search): Query<Search>,
-) -> Result<Json<Vec<Resource>>, ApiError> {
+) -> Result<Json<Vec<super::resources::Resource>>, ApiError> {
     if search.query.chars().count() > 200 || search.skip < 0 || !(1..=500).contains(&search.limit) {
         return Err(invalid("Invalid Calendar resource search"));
     }
     let (mut tx, global) = begin(&state, &actor, &headers, false).await?;
-    let query = search.query.trim();
-    let pattern = format!(
-        "%{}%",
-        query
-            .replace('/', "//")
-            .replace('%', "/%")
-            .replace('_', "/_")
-    );
-    let result = sqlx::query_as(
-        "SELECT f.id, 'galaris://calendar/' || f.id AS uri, c.agent_id, f.label,
-                f.owner_label, f.source_kind, f.timezone, f.active, f.writable, f.created_at, f.updated_at
-         FROM public.calendar_feeds f JOIN public.connections c ON c.id=f.connection_id AND c.active
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE f.deleted_at IS NULL AND (a.user_id=$1 OR $2)
-           AND ($3::boolean OR f.label ILIKE $4 ESCAPE '/' OR f.owner_label ILIKE $4 ESCAPE '/')
-         ORDER BY f.label,f.id OFFSET $5 LIMIT $6",
-    ).bind(actor.user.id).bind(global).bind(query.is_empty()).bind(pattern)
-    .bind(search.skip).bind(search.limit).fetch_all(&mut *tx).await?;
+    let result = super::resources::managed(
+        &mut tx, actor.user.id, global, search.query.trim(), search.skip, search.limit,
+    ).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -296,23 +259,14 @@ async fn personal(
     headers: HeaderMap,
 ) -> Result<Json<Vec<feeds::View>>, ApiError> {
     let (mut tx, _) = begin(&state, &actor, &headers, true).await?;
-    let connection: i32 = sqlx::query_scalar(
-        "INSERT INTO connections(service_id,user_id,active,singleton_key)
-         SELECT id,$1,true,0 FROM services WHERE code='calendar' AND NOT can_disable
-         ON CONFLICT(service_id,user_id,singleton_key) DO UPDATE SET active=true RETURNING id",
-    )
-    .bind(actor.user.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let account = feeds::lock_account(&mut tx, connection, actor.user.id, false)
-        .await?
-        .ok_or_else(|| missing("Calendar connection not found"))?;
-    feeds::ensure(&mut tx, connection, &account, state.encryption.as_deref()).await?;
-    let views = feeds::list(&mut tx, actor.user.id, false, Some(connection), None, None)
-        .await?
-        .into_iter()
+    let (feeds, changed) = feeds::personal(&mut tx, actor.user.id).await?;
+    let views = feeds.into_iter()
         .map(|feed| feed.project(state.encryption.as_deref(), true))
         .collect::<Result<Vec<_>, _>>()?;
-    tx.commit().await?;
+    if changed {
+        crate::core::store::commit(tx, &state.pool, &["connections"]).await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(Json(views))
 }

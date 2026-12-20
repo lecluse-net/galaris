@@ -1090,6 +1090,15 @@ async fn postgres_lab_comparison_pages_pair_frozen_outputs_only_with_mechanism_a
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE lab_evaluation_run_cases
+         SET cost=CASE WHEN run_id=$1 THEN 0.125 ELSE 0.5 END WHERE run_id IN ($1,$2)",
+    )
+    .bind(left)
+    .bind(right)
+    .execute(&pool)
+    .await
+    .unwrap();
     let (endpoint, shutdown, task) = serve(&pool).await;
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
@@ -1110,6 +1119,19 @@ async fn postgres_lab_comparison_pages_pair_frozen_outputs_only_with_mechanism_a
     assert_eq!(report["summary"]["matched"], 1);
     assert_eq!(report["summary"]["missing_right"], 1);
     assert_eq!(report["summary"]["unjudged"], 1);
+    assert_eq!(report["left"]["id"], json!(left));
+    assert_eq!(report["right"]["id"], json!(right));
+    assert_eq!(report["economics"]["left"]["observations"], 2);
+    assert_eq!(report["economics"]["right"]["observations"], 1);
+    assert_eq!(report["economics"]["left"]["candidate"]["recorded_cost"], 0.25);
+    assert_eq!(report["economics"]["right"]["candidate"]["recorded_cost"], 0.5);
+    let swapped = format!("{endpoint}/planner/runs/compare?left_run_id={right}&right_run_id={left}");
+    let reversed = get(&swapped, &viewer, StatusCode::OK).await;
+    assert_eq!(reversed["economics"]["right"], report["economics"]["left"]);
+    assert_eq!(reversed["economics"]["left"], report["economics"]["right"]);
+    let identical = get(&path.replace(&right.to_string(), &left.to_string()), &viewer, StatusCode::OK).await;
+    assert_eq!(identical["economics"]["right"], report["economics"]["left"]);
+    assert_eq!(identical["left"], identical["right"]);
     let item = &report["items"][0];
     assert_eq!(item["input"], snapshot["input_data"]);
     assert_eq!(item["reference"], snapshot["expected_output"]);

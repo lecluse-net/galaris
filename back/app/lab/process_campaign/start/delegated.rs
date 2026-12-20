@@ -55,14 +55,16 @@ async fn resolve(
     {
         return Err(INVALID);
     }
-    if !authorize::lock_any(tx, user, None, &["PROCESS_LAUNCH", "PROCESS_ADMIN"])
-        .await
-        .map_err(|_| InferenceError::Storage)?
-    {
+    let grants = authorize::lock_granted_codes_in(
+        tx, user, None, &["PROCESS_LAUNCH", "PROCESS_ADMIN", "AGENT_MANAGE_ALL"],
+    )
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    if !grants.contains("PROCESS_LAUNCH") && !grants.contains("PROCESS_ADMIN") {
         return Err(InferenceError::Forbidden);
     }
     let actor = worker::operator(tx, user, None).await.map_err(error)?;
-    managed(tx, &actor, agent).await.map_err(error)?;
+    managed(tx, &actor, agent, grants.contains("AGENT_MANAGE_ALL")).await.map_err(error)?;
     let (revision, content) = data::agent_source(tx, agent, input.dataset_id)
         .await
         .map_err(|_| InferenceError::Storage)?

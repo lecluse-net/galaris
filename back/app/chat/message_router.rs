@@ -35,7 +35,6 @@ use crate::{
 
 mod dictation;
 mod draft;
-pub(crate) use draft::snapshot_routes as draft_routes;
 
 const SEND: &str = "CHAT_SEND";
 
@@ -393,7 +392,7 @@ async fn submit(
     if checked.is_some_and(|(agent, _)| agent != target.agent_id) {
         return Err(Rejection::Denied);
     }
-    let language = lock_chat_grant(&mut db, actor, SEND)
+    let language = authorize::lock_grant_language(&mut db, actor, &[SEND])
         .await?
         .ok_or(Rejection::Denied)?;
     if !lock_human_dialogue_for_role(&mut db, target.agent_id, target.requester, actor.role_id)
@@ -413,18 +412,16 @@ async fn submit(
         )?),
         None => None,
     };
-    let default_language = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name = 'DEFAULT_LANGUAGE'",
-    )
-    .fetch_optional(&mut *db)
-    .await?
-    .flatten();
-    let language = language
-        .as_deref()
-        .and_then(language_code)
-        .or_else(|| language_code(&body.language))
-        .or_else(|| default_language.as_deref().and_then(language_code))
-        .unwrap_or("en");
+    // Most messages already carry a recognized language. Only fetch the
+    // installation fallback when neither the account nor the input supplies it.
+    let language = match language.as_deref().and_then(language_code).or_else(|| language_code(&body.language)) {
+        Some(code) => code,
+        None => crate::core::params::stored_value_in(&mut *db, "DEFAULT_LANGUAGE")
+            .await?
+            .as_deref()
+            .and_then(language_code)
+            .unwrap_or("en"),
+    };
     let existing = journal::existing(&mut db, &target, body.client_message_id).await?;
     if matches!(checked, Some((_, true))) && existing.is_none() {
         return Err(Rejection::IdConflict);
@@ -481,39 +478,16 @@ async fn submit(
     }) {
         return Err(Rejection::IdConflict);
     }
-    let mut file_ids = Vec::new();
-    let mut private = Vec::new();
-    #[cfg(target_os = "linux")]
-    let (mut incoming, mut batch, mut total) = (
-        incoming.into_iter().map(Some).collect::<Vec<_>>(),
-        Vec::new(),
-        0u64,
-    );
-    for item in selection {
-        let id = match item {
-            draft::Selection::Private(key) => {
-                let id = draft::claim_file(&mut db, actor, room_id, key).await?;
-                private.push((key, id));
-                id
-            }
-            #[cfg(target_os = "linux")]
-            draft::Selection::Upload(index) => {
-                let item = incoming
-                    .get_mut(index)
-                    .and_then(Option::take)
-                    .ok_or(Rejection::DraftFileUnavailable)?;
-                let (id, disk) = item.register(&mut db, &mut total).await?;
-                batch.push((item, id, disk));
-                id
-            }
-            #[cfg(not(target_os = "linux"))]
-            draft::Selection::Upload(_) => return Err(Rejection::Unsupported),
-        };
-        if file_ids.contains(&id) {
-            return Err(Rejection::DraftFileUnavailable);
-        }
-        file_ids.push(id);
-    }
+    let publication = draft::prepare_files(
+        &mut db,
+        actor,
+        room_id,
+        &selection,
+        #[cfg(target_os = "linux")]
+        incoming,
+    )
+    .await?;
+    let file_ids = &publication.ids;
     let mut resources = match (&existing, &attachment) {
         (Some(row), Some(_)) => row.uploaded_uris().ok_or(Rejection::IdConflict)?,
         _ => file_ids.iter().map(|id| target.file_uri(*id)).collect(),
@@ -554,7 +528,7 @@ async fn submit(
         };
     }
     if let Some(topic) = body.topic_id {
-        if lock_chat_grant(&mut db, actor, "TOPIC_EDIT")
+        if authorize::lock_grant_language(&mut db, actor, &["TOPIC_EDIT"])
             .await?
             .is_none()
         {
@@ -623,35 +597,24 @@ async fn submit(
             return Err(Rejection::Unsupported);
         }
         let role_id = actor.role_id.ok_or(Rejection::Denied)?;
-        for uri in body.resource_uris.iter().filter(|uri| native_file(uri)) {
-            let (file_id, is_image) = crate::app::file_share::resolve_chat_file(
-                &mut db,
-                room_id,
-                target.agent_id,
-                target.requester,
-                role_id,
-                uri,
-            )
-            .await
-            .map_err(Rejection::Inference)?
-            .ok_or(Rejection::Denied)?;
-            if resources.len() == 1 && is_image {
-                image = Some(journal::ImageBinding { file_id, role_id });
+        let native: Vec<_> = body.resource_uris.iter()
+            .filter(|uri| native_file(uri)).cloned().collect();
+        if !native.is_empty() {
+            let resolved = crate::app::file_share::resolve_chat_files(
+                &mut db, room_id, target.agent_id, target.requester, role_id, &native,
+            ).await.map_err(Rejection::Inference)?;
+            if resolved.len() != native.len() {
+                return Err(Rejection::Denied);
+            }
+            for file in resolved {
+                let (file_id, is_image) = file.ok_or(Rejection::Denied)?;
+                if resources.len() == 1 && is_image {
+                    image = Some(journal::ImageBinding { file_id, role_id });
+                }
             }
         }
-        if let [file_id] = file_ids.as_slice()
-            && resources.len() == 1
-            && sqlx::query_scalar::<_, bool>(
-                "SELECT media_type IN ('image/png','image/jpeg') FROM public.files WHERE id=$1",
-            )
-            .bind(file_id)
-            .fetch_one(&mut *db)
-            .await?
-        {
-            image = Some(journal::ImageBinding {
-                file_id: *file_id,
-                role_id,
-            });
+        if resources.len() == 1 && let Some(file_id) = publication.image {
+            image = Some(journal::ImageBinding { file_id, role_id });
         }
         if image.is_some() && crate::core::storage::configured_image_root().is_none() {
             return Err(Rejection::Unsupported);
@@ -669,29 +632,31 @@ async fn submit(
         message_id,
         body.topic_id,
         attachment,
-        &file_ids,
+        file_ids,
         &body.resource_uris,
     )
     .await?;
-    for (id, uri) in file_ids.iter().zip(&resources) {
-        let current = crate::app::file_share::resolve_chat_file(
+    if !file_ids.is_empty() {
+        let resolved = crate::app::file_share::resolve_chat_files(
             &mut db,
             room_id,
             target.agent_id,
             target.requester,
             actor.role_id.ok_or(Rejection::Denied)?,
-            uri,
+            &resources[..file_ids.len()],
         )
         .await
         .map_err(Rejection::Inference)?;
-        if !current.is_some_and(|(file, is_image)| file == *id && (image.is_none() || is_image)) {
+        if resolved.len() != file_ids.len()
+            || !resolved.into_iter().zip(file_ids).all(|(current, id)| {
+                current.is_some_and(|(file, is_image)| file == *id && (image.is_none() || is_image))
+            })
+        {
             return Err(Rejection::Denied);
         }
     }
     if !matches!(draft_completion, draft::Completion::Preserve) {
-        for (key, id) in private {
-            draft::release_file(&mut db, actor, room_id, key, id).await?;
-        }
+        publication.release(&mut db, actor, room_id).await?;
     }
     let image_uri = image.as_ref().map(|_| resources[0].as_str());
     let message_prompt = |text: &str| {
@@ -817,47 +782,10 @@ async fn submit(
         .await?
         .ok_or(Rejection::Inference(InferenceError::Storage))?
         .receipt(&target);
-    #[cfg(target_os = "linux")]
-    if !batch.is_empty() {
-        draft::Incoming::commit_batch(db, batch).await?;
-        return Ok(receipt);
-    }
-    db.commit().await?;
+    publication.commit(db).await?;
     Ok(receipt)
 }
 
-/// Bind the Chat privilege to live identity, assignment and grant rows.
-/// API tokens and legacy sessions follow the existing authorization behavior.
-pub(super) async fn lock_chat_grant(
-    db: &mut Tx<'_>,
-    actor: &Actor,
-    privilege: &str,
-) -> Result<Option<Option<String>>, sqlx::Error> {
-    let language = sqlx::query_scalar(
-        "SELECT human.language FROM public.users human
-         JOIN public.assignments assignment ON assignment.user_id = human.id AND assignment.deleted_at IS NULL
-         JOIN public.role_privileges role_grant ON role_grant.role_id = assignment.role_id
-         JOIN public.privileges p ON p.id = role_grant.privilege_id AND p.code = $3
-         WHERE human.id = $1 AND human.is_active AND ($2::integer IS NULL OR assignment.role_id = $2)
-           AND ($4::integer IS NULL OR human.auth_version = $4)
-         ORDER BY assignment.id LIMIT 1 FOR SHARE OF human, assignment, role_grant, p",
-    ).bind(actor.user.id).bind(actor.role_id).bind(privilege)
-     .bind(actor.web_session.then_some(actor.auth_version)).fetch_optional(&mut **db).await?;
-    if let Some(family) = &actor.session_family {
-        let session = sqlx::query_scalar::<_, bool>(
-            "SELECT true FROM public.user_refresh_sessions WHERE user_id = $1 AND family_id = $2
-             AND revoked_at IS NULL AND expires_at > clock_timestamp() LIMIT 1 FOR SHARE",
-        )
-        .bind(actor.user.id)
-        .bind(family)
-        .fetch_optional(&mut **db)
-        .await?;
-        if session.is_none() {
-            return Ok(None);
-        }
-    }
-    Ok(language)
-}
 
 pub(super) fn language_code(value: &str) -> Option<&'static str> {
     match value

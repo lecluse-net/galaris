@@ -2,7 +2,6 @@
 use crate::{
     app::{document, llm::configured_embeddings},
     core::{
-        authorize,
         http::{ApiError, AppState},
         user::Actor,
     },
@@ -13,6 +12,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use std::{
     collections::{HashMap, HashSet},
+    sync::LazyLock,
     time::Duration,
 };
 use uuid::Uuid;
@@ -80,30 +80,23 @@ struct Request<'a> {
 
 impl Request<'_> {
     async fn admit(&mut self) -> Result<Db, ApiError> {
-        let mut db = super::access::for_agent(
+        let (mut db, grants) = super::access::for_agent_with_grants(
             self.state,
             self.actor,
             self.headers,
             self.agent,
             &["MEMORY_ACCESS", "MEMORY_EDIT", "MEMORY_ADMIN"],
+            &["MAIL_ACCESS", "MAIL_EDIT"],
         )
         .await?;
-        self.criteria["mail"] = json!(
-            authorize::lock_any(
-                &mut db,
-                self.actor.user.id,
-                self.actor.role_id,
-                &["MAIL_ACCESS", "MAIL_EDIT"]
-            )
-            .await?
-        );
+        self.criteria["mail"] = json!(super::access::any(&grants, &["MAIL_ACCESS", "MAIL_EDIT"]));
         sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
         Ok(db)
     }
 
     async fn rank(&self, db: &mut Db, vector: Option<&str>) -> Result<Vec<Hit>, ApiError> {
-        let sql = sources() + &ranking();
-        Ok(sqlx::query_as(&sql)
+        static RANK: LazyLock<String> = LazyLock::new(|| sources() + &ranking());
+        Ok(sqlx::query_as(&RANK)
             .bind(self.agent)
             .bind(&self.criteria)
             .bind(vector)
@@ -139,9 +132,10 @@ pub(crate) async fn search(
         && let Some(model) = configured_embeddings::current(&mut db).await?
     {
         request.criteria["model"] = json!(model.key());
-        let sql = sources()
-            + " SELECT EXISTS(SELECT FROM eligible e,options o WHERE e.embedding_model_key=o.model)";
-        if sqlx::query_scalar::<_, bool>(&sql)
+        static EMBEDDINGS: LazyLock<String> = LazyLock::new(|| {
+            sources() + " SELECT EXISTS(SELECT FROM eligible e,options o WHERE e.embedding_model_key=o.model)"
+        });
+        if sqlx::query_scalar::<_, bool>(&EMBEDDINGS)
             .bind(agent)
             .bind(&request.criteria)
             .fetch_one(&mut *db)

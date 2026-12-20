@@ -1,5 +1,8 @@
 use super::*;
-use crate::app::console::fixture::Fixture;
+use crate::app::{
+    console::{CommandPlan, CommandRequest, accounts::shares_legacy_helper, fixture::Fixture},
+    harness::contracts::InferenceError,
+};
 
 #[test]
 fn editor_update_diagnostics_keep_failure_identity_without_remote_output() {
@@ -83,7 +86,43 @@ async fn postgres_editor_update_rechecks_every_target_and_preserves_existing_cre
         .bind(second.account)
         .execute(&pool)
         .await?;
-    assert_eq!(select().await?.len(), 1);
+    let targets = select().await?;
+    assert_eq!(targets.len(), 1);
+    let agent = targets[0].agent;
+    let mut tx = pool.begin().await?;
+    let prepare = async |db: &mut sqlx::PgConnection| {
+        CommandPlan::prepare(
+            db, &key, agent, first.account, Uuid::new_v4(), Uuid::new_v4(),
+            CommandRequest::Poll { run: Uuid::new_v4(), cursor: 0 },
+        ).await
+    };
+    // A changed target must not fall through to a plain SSH command.
+    assert!(matches!(prepare(&mut tx).await, Err(InferenceError::Forbidden)));
+    let values = connection::runtime::values_for_active_console(&mut tx, first.account, agent)
+        .await?.unwrap();
+    let ssh = transport::credentials(&values, Some(&key)).unwrap();
+    let pending = StoredKey {
+        id: Uuid::new_v4(),
+        connection_scope: native::scope(first.account, &ssh),
+        encrypted_signing_key: key.encrypt(&"2".repeat(64)),
+    };
+    pending.stage(&mut tx, first.account).await?;
+    assert!(matches!(prepare(&mut tx).await, Err(InferenceError::Forbidden)));
+    let releases = Releases::lock(&mut tx, first.account).await?;
+    assert_eq!(releases.active.unwrap().id, targets[0].active.unwrap());
+    assert_eq!(releases.staged.unwrap().id, pending.id);
+    Releases::activate(&mut tx, first.account, pending.id).await?;
+    assert!(prepare(&mut tx).await.is_ok());
+
+    // An inactive peer still depends on the legacy helper until it has an
+    // active authorization for this exact SSH scope.
+    sqlx::query("UPDATE connection_params SET param_value=$2 WHERE connection_id=$1 AND param_name='port'")
+        .bind(second.account).bind(ssh.port.to_string()).execute(&mut *tx).await?;
+    assert!(shares_legacy_helper(&mut tx, first.account, &ssh, Some(&key)).await?);
+    sqlx::query("UPDATE console_exec_credentials SET connection_scope=$2 WHERE connection_id=$1")
+        .bind(second.account).bind(native::scope(second.account, &ssh)).execute(&mut *tx).await?;
+    assert!(!shares_legacy_helper(&mut tx, first.account, &ssh, Some(&key)).await?);
+    tx.rollback().await?;
     sqlx::query("UPDATE connections SET active=true WHERE id=$1")
         .bind(second.account)
         .execute(&pool)

@@ -157,7 +157,7 @@ async fn resolve(
     let mut tx = if kind == "process" && matches!(operation, Operation::Info(MetadataAccess::Attachment)) {
         access::for_agent(state, actor, &HeaderMap::new(), agent, MetadataAccess::Attachment.grants()).await?
     } else {
-        begin(state, actor, agent, kind).await?
+        begin(state, actor, agent, kind).await?.0
     };
     let (page, read) = match operation {
         Operation::Info(_) => (None, false),
@@ -165,7 +165,8 @@ async fn resolve(
         Operation::List(page) => (Some(page), false),
     };
     let result = if kind == "skill" {
-        let catalogue = files::catalogue(&mut tx, agent, direct_owner(&parts)?).await?;
+        let (owner, package) = skill_selection(&parts)?;
+        let catalogue = files::catalogue(&mut tx, agent, owner, package).await?;
         let options = page.map(|p| (p.offset, p.limit, p.query.map(str::to_owned), p.file));
         tokio::task::spawn_blocking(move || {
             let page = options.as_ref().map(|(offset, limit, q, file)| Page {
@@ -428,10 +429,19 @@ pub(in crate::app::file_share) fn skill_file(
         "is_collection":false,"media_type":media,"capabilities":capabilities,"indexing_status":"excluded"})
 }
 
-pub(in crate::app::file_share) fn direct_owner(parts: &[String]) -> Result<Option<i32>, ApiError> {
+pub(in crate::app::file_share) fn skill_selection(
+    parts: &[String],
+) -> Result<(Option<i32>, Option<&str>), ApiError> {
     match parts {
-        [root, owner] if root == "personnal" => positive(owner).map(Some),
-        _ => Ok(None),
+        [] => Ok((None, None)),
+        [root, ..] if root == "personnal" => Ok((
+            parts.get(1).map(|id| positive(id)).transpose()?,
+            parts.get(2).map(String::as_str),
+        )),
+        [group, ..] if group.starts_with("_category-") || group == "_uncategorized" => {
+            Ok((None, None))
+        }
+        [code, ..] => Ok((None, Some(code.as_str()))),
     }
 }
 
@@ -654,6 +664,9 @@ mod tests {
         let (_, parts) =
             parse_path("galaris://skill/personnal/3/demo/docs/intro%20guide.md").unwrap();
         assert_eq!(parts, ["personnal", "3", "demo", "docs", "intro guide.md"]);
+        assert_eq!(skill_selection(&parts).unwrap(), (Some(3), Some("demo")));
+        assert_eq!(skill_selection(&parts[2..]).unwrap(), (None, Some("demo")));
+        assert_eq!(skill_selection(&["_category-9".into()]).unwrap(), (None, None));
     }
     #[test]
     fn personal_owner_must_be_in_visible_catalogue() {

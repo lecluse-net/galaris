@@ -53,8 +53,7 @@ pub(super) async fn rewire(
         "topic_scopes",
         remap_topic_scopes(db, agent, from, to).await?,
     );
-    result.insert("memory_links", remap_links(db, from, to).await?);
-    remap_associations(db, from, to).await?;
+    result.insert("memory_links", crate::app::memory::merge_contact_links(db, from, to).await?);
     Ok(result)
 }
 
@@ -64,98 +63,54 @@ async fn remap_topic_scopes(
     from: Uuid,
     to: Uuid,
 ) -> Result<u64, sqlx::Error> {
-    let scopes: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT id,topic_item_id FROM public.memory_topic_contact_scopes
-         WHERE owner_agent_id=$1 AND contact_item_id=$2 ORDER BY id FOR UPDATE",
-    )
-    .bind(agent)
-    .bind(from)
-    .fetch_all(&mut *db)
-    .await?;
-    for (source, topic) in &scopes {
-        let target: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM public.memory_topic_contact_scopes
-             WHERE owner_agent_id=$1 AND contact_item_id=$2 AND topic_item_id=$3 FOR UPDATE",
-        )
-        .bind(agent)
-        .bind(to)
-        .bind(topic)
-        .fetch_optional(&mut *db)
-        .await?;
-        if let Some(target) = target {
-            sqlx::query(
-                "DELETE FROM public.memory_topic_contact_items old
-                         USING public.memory_topic_contact_items kept
-                         WHERE old.scope_id=$1 AND kept.scope_id=$2 AND old.item_id=kept.item_id",
-            )
-            .bind(source)
-            .bind(target)
-            .execute(&mut *db)
-            .await?;
-            sqlx::query(
-                "UPDATE public.memory_topic_contact_items SET scope_id=$2 WHERE scope_id=$1",
-            )
-            .bind(source)
-            .bind(target)
-            .execute(&mut *db)
-            .await?;
-            sqlx::query("DELETE FROM public.memory_topic_contact_scopes WHERE id=$1")
-                .bind(source)
-                .execute(&mut *db)
-                .await?;
+    // Lock overlapping scopes in stable order. Membership uniqueness
+    // requires deleting duplicates before moving the remaining members.
+    let rows: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT s.id,s.contact_item_id,s.topic_item_id
+         FROM public.memory_topic_contact_scopes s
+         WHERE s.owner_agent_id=$1 AND (s.contact_item_id=$2 OR
+           (s.contact_item_id=$3 AND EXISTS (
+              SELECT FROM public.memory_topic_contact_scopes source
+              WHERE source.owner_agent_id=$1 AND source.contact_item_id=$2
+                AND source.topic_item_id=s.topic_item_id)))
+         ORDER BY s.id FOR UPDATE OF s",
+    ).bind(agent).bind(from).bind(to).fetch_all(&mut *db).await?;
+    let targets: BTreeMap<_, _> = rows.iter()
+        .filter_map(|&(id, contact, topic)| (contact == to).then_some((topic, id)))
+        .collect();
+    let mut sources = Vec::new();
+    let mut kept = Vec::new();
+    let mut moved = Vec::new();
+    for (id, contact, topic) in rows {
+        if contact != from {
+            continue;
+        }
+        if let Some(target) = targets.get(&topic) {
+            sources.push(id);
+            kept.push(*target);
         } else {
-            sqlx::query(
-                "UPDATE public.memory_topic_contact_scopes SET contact_item_id=$2 WHERE id=$1",
-            )
-            .bind(source)
-            .bind(to)
-            .execute(&mut *db)
-            .await?;
+            moved.push(id);
         }
     }
-    Ok(scopes.len() as u64)
-}
-
-async fn remap_links(db: &mut PgConnection, from: Uuid, to: Uuid) -> Result<u64, sqlx::Error> {
-    sqlx::query(
-        "DELETE FROM public.memory_links edge WHERE (edge.source_item_id=$1 OR edge.target_item_id=$1)
-         AND (edge.deleted_at IS NOT NULL OR (edge.source_item_id=$2 OR edge.target_item_id=$2) OR EXISTS (
-            SELECT FROM public.memory_links kept WHERE kept.id<>edge.id AND kept.relation_type=edge.relation_type
-              AND kept.source_item_id=(CASE WHEN edge.source_item_id=$1 THEN $2 ELSE edge.source_item_id END)
-              AND kept.target_item_id=(CASE WHEN edge.target_item_id=$1 THEN $2 ELSE edge.target_item_id END)
-         ))",
-    ).bind(from).bind(to).execute(&mut *db).await?;
-    Ok(sqlx::query(
-        "UPDATE public.memory_links SET source_item_id=CASE WHEN source_item_id=$1 THEN $2 ELSE source_item_id END,
-             target_item_id=CASE WHEN target_item_id=$1 THEN $2 ELSE target_item_id END
-         WHERE source_item_id=$1 OR target_item_id=$1",
-    ).bind(from).bind(to).execute(db).await?.rows_affected())
-}
-
-async fn remap_associations(
-    db: &mut PgConnection,
-    from: Uuid,
-    to: Uuid,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM public.memory_associations WHERE (item_a_id=$1 AND item_b_id=$2) OR (item_b_id=$1 AND item_a_id=$2)")
-        .bind(from).bind(to).execute(&mut *db).await?;
-    sqlx::query(
-        "WITH duplicates AS (
-            SELECT old.id AS drop_id, kept.id AS keep_id, old.score,old.observations,old.last_observed_at
-            FROM public.memory_associations old JOIN public.memory_associations kept ON kept.id<>old.id
-              AND kept.item_a_id=(CASE WHEN old.item_a_id=$1 THEN $2 ELSE old.item_a_id END)
-              AND kept.item_b_id=(CASE WHEN old.item_b_id=$1 THEN $2 ELSE old.item_b_id END)
-            WHERE old.item_a_id=$1 OR old.item_b_id=$1
-         ), combined AS (
-            UPDATE public.memory_associations kept SET score=greatest(kept.score,duplicates.score),
-              observations=kept.observations+duplicates.observations,
-              last_observed_at=greatest(kept.last_observed_at,duplicates.last_observed_at)
-            FROM duplicates WHERE kept.id=duplicates.keep_id RETURNING duplicates.drop_id
-         ) DELETE FROM public.memory_associations WHERE id IN (SELECT drop_id FROM combined)",
-    ).bind(from).bind(to).execute(&mut *db).await?;
-    sqlx::query(
-        "UPDATE public.memory_associations SET item_a_id=CASE WHEN item_a_id=$1 THEN $2 ELSE item_a_id END,
-            item_b_id=CASE WHEN item_b_id=$1 THEN $2 ELSE item_b_id END WHERE item_a_id=$1 OR item_b_id=$1",
-    ).bind(from).bind(to).execute(db).await?;
-    Ok(())
+    if !sources.is_empty() {
+        sqlx::query(
+            "DELETE FROM public.memory_topic_contact_items old
+             USING public.memory_topic_contact_items kept,
+                   unnest($1::uuid[],$2::uuid[]) AS scope(source,target)
+             WHERE old.scope_id=scope.source AND kept.scope_id=scope.target
+               AND old.item_id=kept.item_id",
+        ).bind(&sources).bind(&kept).execute(&mut *db).await?;
+        sqlx::query(
+            "UPDATE public.memory_topic_contact_items item SET scope_id=scope.target
+             FROM unnest($1::uuid[],$2::uuid[]) AS scope(source,target)
+             WHERE item.scope_id=scope.source",
+        ).bind(&sources).bind(kept).execute(&mut *db).await?;
+        sqlx::query("DELETE FROM public.memory_topic_contact_scopes WHERE id=ANY($1)")
+            .bind(&sources).execute(&mut *db).await?;
+    }
+    if !moved.is_empty() {
+        sqlx::query("UPDATE public.memory_topic_contact_scopes SET contact_item_id=$2 WHERE id=ANY($1)")
+            .bind(&moved).bind(to).execute(db).await?;
+    }
+    Ok((sources.len() + moved.len()) as u64)
 }

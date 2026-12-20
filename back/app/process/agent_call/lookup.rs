@@ -1,7 +1,7 @@
 //! An execution first seen through the Agent API is attached only after
 //! checking the configured engine and re-reading its owner and credentials.
 use super::*;
-use crate::core::{http::AppState, user::random_token};
+use crate::core::{http::AppState, params::lock_stored_values as settings, user::random_token};
 use futures_util::future::BoxFuture;
 use std::collections::BTreeMap;
 
@@ -25,20 +25,6 @@ pub(crate) struct Pending {
     execution: String,
     lookup: ExecutionLookup,
     parameters: Parameters,
-}
-
-async fn settings(
-    tx: &mut Transaction<'_, Postgres>,
-    keys: &[&str],
-) -> Result<Parameters, sqlx::Error> {
-    Ok(sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT name,value FROM public.params WHERE name=ANY($1) ORDER BY name FOR SHARE",
-    )
-    .bind(keys)
-    .fetch_all(&mut **tx)
-    .await?
-    .into_iter()
-    .collect())
 }
 
 async fn managed_definition(

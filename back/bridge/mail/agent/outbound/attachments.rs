@@ -48,26 +48,18 @@ pub(super) async fn export(
         return Err(DENY);
     }
     let work = work.ok_or(DENY)?;
-    let owner: i32 = sqlx::query_scalar(
-        "SELECT w.requester_user_id FROM public.work w
-        JOIN public.agents a ON a.id=w.agent_id AND w.requester_user_id=a.user_id
-        WHERE w.id=$1 AND w.agent_id=$2 AND w.deleted_at IS NULL AND a.deleted_at IS NULL
-        FOR SHARE OF w,a",
-    )
-    .bind(work)
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| STORAGE)?
-    .ok_or(DENY)?;
+    let owner = crate::app::work::lock_mail_work_owner(tx, work, agent)
+        .await
+        .map_err(|_| STORAGE)?
+        .ok_or(DENY)?;
     let per_file = limit(settings, "max_attachment_mb", 10, 25)?;
     let mut remaining = limit(settings, "max_total_attachment_mb", 20, 50)?;
-    let mut result = Vec::new();
-    for uri in uris {
-        let (name, content) = Box::pin(crate::app::document::work_files::export_data(
-            tx, agent, owner, work, uri,
-        ))
-        .await?;
+    let files = Box::pin(crate::app::document::work_files::export_data_batch(
+        tx, agent, owner, work, uris,
+    ))
+    .await?;
+    let mut result = Vec::with_capacity(files.len());
+    for (name, content) in files {
         if content.len() > per_file {
             return Err(DENY);
         }

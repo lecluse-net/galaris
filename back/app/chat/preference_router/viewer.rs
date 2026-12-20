@@ -17,9 +17,7 @@ pub(in crate::app::chat) async fn authorize_viewer_query(
     // A positive number outside the database key space must never silently
     // downgrade the assertion to a personal view.
     let agent = i32::try_from(id).map_err(|_| forbidden(headers))?;
-    let global =
-        authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    super::super::history_router::room_agent(db, room, actor, headers, Some(agent), global).await?;
+    super::super::history_router::room_agent(db, room, actor, headers, Some(agent)).await?;
     Ok(true)
 }
 

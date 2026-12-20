@@ -1,6 +1,7 @@
 //! Identity-bound, inbound-only Service deletion. Query fragments consist only
 //! of quoted, declared schema identifiers. Values are bound as typed records.
-use super::{lock_service, management, not_found};
+use super::{management, not_found};
+use crate::app::connection::capabilities::lock_service_policy_write;
 use crate::app::{conversation, messenger, work::service_deleted as work};
 use crate::core::{
     authorize,
@@ -411,14 +412,14 @@ async fn checked(
     if !authorize::lock_any(tx, actor.user.id, actor.role_id, &["SERVICE_EDIT"]).await? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Missing privilege"));
     }
-    if !lock_service(tx, id).await? {
-        return Err(not_found(headers));
-    }
-    let tool =
-        sqlx::query_scalar::<_, Value>("SELECT to_jsonb(s) FROM public.services s WHERE s.id=$1")
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?;
+    lock_service_policy_write(tx, id).await?;
+    let tool = sqlx::query_scalar::<_, Value>(
+        "SELECT to_jsonb(s) FROM public.services s WHERE s.id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| not_found(headers))?;
     if !management::can_edit_service(
         tool["code"].as_str().ok_or_else(ApiError::internal)?,
         tool["can_disable"] == true,
@@ -456,6 +457,25 @@ pub(super) async fn impact(
 pub(super) struct Confirm {
     cascade: Option<String>,
     expected_version: Option<String>,
+}
+
+impl Plan {
+    async fn remove_unreferenced(&self, tx: &mut Tx<'_>, id: i32) -> Result<(), ApiError> {
+        if self.removed.iter().any(|(name, keys)| {
+            !keys.is_empty() && !matches!(name.as_str(), "services" | "service_function_state")
+        }) || self.detached.values().any(|keys| !keys.is_empty())
+        {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "This Service still has dependencies",
+            ));
+        }
+        sqlx::query("DELETE FROM public.services WHERE id=$1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
 }
 
 pub(super) async fn remove(
@@ -497,19 +517,7 @@ pub(super) async fn remove(
         )
         .await?;
     } else {
-        if plan.removed.iter().any(|(name, keys)| {
-            !keys.is_empty() && !matches!(name.as_str(), "services" | "service_function_state")
-        }) || plan.detached.values().any(|keys| !keys.is_empty())
-        {
-            return Err(ApiError::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "This Service still has dependencies",
-            ));
-        }
-        sqlx::query("DELETE FROM public.services WHERE id=$1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        plan.remove_unreferenced(&mut tx, id).await?;
     }
     crate::core::events::Fact::ServiceDeleted.commit(tx).await?;
     Ok(StatusCode::NO_CONTENT)

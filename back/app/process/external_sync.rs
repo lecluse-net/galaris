@@ -14,7 +14,6 @@ use super::{external_callback as callback, external_refresh as refresh};
 use crate::{
     bridge::n8n,
     core::{
-        authorize,
         http::{ApiError, AppState, localized},
         params,
         user::{Actor, random_token},
@@ -75,9 +74,9 @@ async fn definition(
     headers: &HeaderMap,
     workflow: &str,
 ) -> Result<Definition, ApiError> {
-    actor.lock_grant(tx, headers, refresh::CONTROL).await?;
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, _) = super::run_access::Grants::pin(tx, actor, headers, refresh::CONTROL)
+        .await?
+        .management();
     sqlx::query_as(
         "SELECT d.id,d.agent_id,d.label FROM public.process_definitions d
          JOIN public.services s ON s.id=d.service_id AND s.code='n8n'
@@ -233,15 +232,7 @@ async fn sync(
         if definition(&mut tx, &actor, &headers, &scope.workflow).await? != scope.definition {
             return Err(missing(&headers));
         }
-        let latest: std::collections::BTreeMap<_, _> =
-            sqlx::query_as::<_, (String, Option<String>)>(
-                "SELECT name,value FROM public.params WHERE name=ANY($1) ORDER BY name FOR SHARE",
-            )
-            .bind(n8n::API_SETTINGS)
-            .fetch_all(&mut *tx)
-            .await?
-            .into_iter()
-            .collect();
+        let latest = params::lock_stored_values(&mut tx, n8n::API_SETTINGS).await?;
         if latest != settings {
             return Err(refresh::unavailable("configuration_changed"));
         }
@@ -256,10 +247,12 @@ async fn sync(
     if run.terminal() || run.waiting() {
         let result = refresh::read(&mut tx, id, &headers).await?;
         tx.commit().await?;
-        return Ok(result);
+        return Ok(Json(result));
     }
     tx.commit().await?;
-    refresh::poll(state, actor, headers, run, Some(&scope)).await
+    refresh::poll(state, actor, headers, run, Some(&scope))
+        .await
+        .map(Json)
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::external_definitions::{Definition, FIELDS, missing_agent};
+use super::external_definitions::{Definition, FIELDS, Link, missing_agent};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
@@ -30,15 +30,6 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/processes/definitions/{process_id}",
             put(update).delete(remove),
         )
-}
-
-#[derive(Deserialize, FromRow, PartialEq, Clone)]
-struct Link {
-    agent_id: Option<i32>,
-    service_id: i32,
-    engine_process_id: String,
-    label: String,
-    description: Option<String>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -85,41 +76,50 @@ fn validate(link: &Link) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn begin(state: &AppState, actor: &Actor, headers: &HeaderMap) -> Result<Tx, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    actor.lock_identity(&mut tx, headers).await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, ADMIN).await? {
-        return Err(authorize::missing_privileges(headers, ADMIN));
-    }
-    Ok(tx)
+struct Edit<'a> {
+    tx: Tx,
+    user: i32,
+    global: bool,
+    headers: &'a HeaderMap,
 }
 
-async fn agent_scope(
-    tx: &mut Tx,
-    actor: &Actor,
-    headers: &HeaderMap,
-    id: Option<i32>,
-    assigning: bool,
-) -> Result<(), ApiError> {
-    let Some(id) = id else { return Ok(()) };
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    if global && !assigning {
-        return Ok(());
+impl<'a> Edit<'a> {
+    async fn begin(
+        state: &AppState,
+        actor: &Actor,
+        headers: &'a HeaderMap,
+    ) -> Result<Self, ApiError> {
+        let mut tx = state.pool.begin().await?;
+        actor.lock_identity(&mut tx, headers).await?;
+        let user = actor.user.id;
+        let (global, admin) = super::run_access::lock_management(&mut tx, user, actor.role_id).await?;
+        if !admin {
+            return Err(authorize::missing_privileges(headers, ADMIN));
+        }
+        Ok(Self { tx, user, global, headers })
     }
-    let managed = sqlx::query_scalar::<_, bool>(
-        "SELECT coalesce(user_id=$2,false) FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE"
-    ).bind(id).bind(actor.user.id).fetch_optional(&mut **tx).await?;
-    if !global && managed != Some(true) {
-        return Err(missing_agent(headers));
+
+    async fn agent_scope(
+        &mut self,
+        id: Option<i32>,
+        assigning: bool,
+    ) -> Result<(), ApiError> {
+        let Some(id) = id else { return Ok(()) };
+        if self.global && !assigning {
+            return Ok(());
+        }
+        let managed = crate::app::agent::lock_managed(&mut self.tx, id, self.user, self.global).await?;
+        if !self.global && !managed {
+            return Err(missing_agent(self.headers));
+        }
+        if !managed {
+            return Err(invalid(localized(
+                self.headers,
+                ["Agent not found.", "Agent introuvable.", "未找到智能体。"],
+            )));
+        }
+        Ok(())
     }
-    if managed.is_none() {
-        return Err(invalid(localized(
-            headers,
-            ["Agent not found.", "Agent introuvable.", "未找到智能体。"],
-        )));
-    }
-    Ok(())
 }
 
 async fn service(
@@ -128,9 +128,7 @@ async fn service(
     headers: &HeaderMap,
     creating: bool,
 ) -> Result<(), ApiError> {
-    let code: String = sqlx::query_scalar("SELECT code FROM public.services WHERE id=$1 FOR SHARE")
-        .bind(id)
-        .fetch_optional(&mut **tx)
+    let code: String = crate::app::services::management_read::lock_code(tx, id)
         .await?
         .ok_or_else(|| {
             invalid(localized(
@@ -185,38 +183,33 @@ fn write_error(error: sqlx::Error, headers: &HeaderMap) -> ApiError {
 #[derive(FromRow)]
 struct Current {
     #[sqlx(flatten)]
-    link: Link,
+    definition: Definition,
     native: bool,
 }
 
-async fn current(
-    tx: &mut Tx,
-    actor: &Actor,
-    headers: &HeaderMap,
-    id: i32,
-) -> Result<Current, ApiError> {
-    let record: Current = sqlx::query_as(
-        "SELECT agent_id,service_id,engine_process_id,label,description,code IS NOT NULL AS native
-         FROM public.process_definitions
-         WHERE id=$1 AND deleted_at IS NULL AND (code IS NULL OR bpmn_xml IS NOT NULL) FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            localized(
-                headers,
-                ["Process not found", "Processus introuvable", "未找到流程"],
-            ),
-        )
-    })?;
-    // PROCESS_ADMIN grants native definition management, even for an orphan.
-    if !record.native {
-        agent_scope(tx, actor, headers, record.link.agent_id, false).await?;
+impl Edit<'_> {
+    async fn current(&mut self, id: i32) -> Result<Current, ApiError> {
+        let record: Current = sqlx::query_as(&format!(
+            "SELECT {FIELDS},d.code IS NOT NULL AS native
+             FROM public.process_definitions d
+             WHERE d.id=$1 AND d.deleted_at IS NULL
+               AND (d.code IS NULL OR d.bpmn_xml IS NOT NULL) FOR UPDATE"
+        ))
+        .bind(id)
+        .fetch_optional(&mut *self.tx)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                localized(self.headers, ["Process not found", "Processus introuvable", "未找到流程"]),
+            )
+        })?;
+        // PROCESS_ADMIN also manages native orphan definitions.
+        if !record.native {
+            self.agent_scope(record.definition.link.agent_id, false).await?;
+        }
+        Ok(record)
     }
-    Ok(record)
 }
 
 async fn create(
@@ -227,30 +220,36 @@ async fn create(
 ) -> Result<(StatusCode, Json<Definition>), ApiError> {
     let Json(link) = input.map_err(|_| invalid("Invalid process definition"))?;
     validate(&link)?;
-    let mut tx = begin(&state, &actor, &headers).await?;
-    agent_scope(&mut tx, &actor, &headers, link.agent_id, true).await?;
-    service(&mut tx, link.service_id, &headers, true).await?;
-    let result = sqlx::query_as(&format!(
-        "WITH config AS (
-            INSERT INTO public.share_configs(id,resource_kind,created_by,updated_by)
-            VALUES($1,'process',$2,$2) RETURNING id
-         )
-         INSERT INTO public.process_definitions AS d
-           (share_id,share_kind,created_by,updated_by,agent_id,service_id,engine_process_id,label,description)
-         SELECT id,'process',$2,$2,$3,$4,$5,$6,$7 FROM config RETURNING {FIELDS}"
-    ))
-    .bind(Uuid::new_v4())
-    .bind(actor.user.id)
-    .bind(link.agent_id)
-    .bind(link.service_id)
-    .bind(link.engine_process_id)
-    .bind(link.label)
-    .bind(link.description)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| write_error(e, &headers))?;
-    crate::core::events::Fact::ProcessDefinitionCreated.commit(tx).await?;
+    let mut edit = Edit::begin(&state, &actor, &headers).await?;
+    let result = edit.insert(link).await?;
+    crate::core::events::Fact::ProcessDefinitionCreated.commit(edit.tx).await?;
     Ok((StatusCode::CREATED, Json(result)))
+}
+
+impl Edit<'_> {
+    async fn insert(&mut self, link: Link) -> Result<Definition, ApiError> {
+        self.agent_scope(link.agent_id, true).await?;
+        service(&mut self.tx, link.service_id, self.headers, true).await?;
+        sqlx::query_as(&format!(
+            "WITH config AS (
+                INSERT INTO public.share_configs(id,resource_kind,created_by,updated_by)
+                VALUES($1,'process',$2,$2) RETURNING id
+             )
+             INSERT INTO public.process_definitions AS d
+               (share_id,share_kind,created_by,updated_by,agent_id,service_id,engine_process_id,label,description)
+             SELECT id,'process',$2,$2,$3,$4,$5,$6,$7 FROM config RETURNING {FIELDS}"
+        ))
+        .bind(Uuid::new_v4())
+        .bind(self.user)
+        .bind(link.agent_id)
+        .bind(link.service_id)
+        .bind(link.engine_process_id)
+        .bind(link.label)
+        .bind(link.description)
+        .fetch_one(&mut *self.tx)
+        .await
+        .map_err(|e| write_error(e, self.headers))
+    }
 }
 
 async fn update(
@@ -262,49 +261,52 @@ async fn update(
 ) -> Result<Json<Definition>, ApiError> {
     let Path(id) = path.map_err(|_| invalid("Invalid process_id"))?;
     let Json(changes) = input.map_err(|_| invalid("Invalid process definition"))?;
-    let mut tx = begin(&state, &actor, &headers).await?;
-    let record = current(&mut tx, &actor, &headers, id).await?;
-    if record.native {
-        return Err(invalid(
-            "Internal definitions are edited through their Process contract",
-        ));
-    }
-    let mut link = record.link.clone();
-    if let Some(agent) = changes.agent_id {
-        if agent.is_some_and(|id| id <= 0) {
-            return Err(invalid("Invalid agent_id"));
+    let mut edit = Edit::begin(&state, &actor, &headers).await?;
+    let (result, changed) = edit.update(id, changes).await?;
+    crate::core::events::Fact::ProcessDefinitionUpdated
+        .commit_if(edit.tx, changed)
+        .await?;
+    Ok(Json(result))
+}
+
+impl Edit<'_> {
+    async fn update(&mut self, id: i32, changes: Changes) -> Result<(Definition, bool), ApiError> {
+        let record = self.current(id).await?;
+        if record.native {
+            return Err(invalid(
+                "Internal definitions are edited through their Process contract",
+            ));
         }
-        agent_scope(&mut tx, &actor, &headers, agent, true).await?;
-        link.agent_id = agent;
-    }
-    if let Some(id) = changes.service_id {
-        link.service_id = id.ok_or_else(|| invalid("service_id cannot be null"))?;
-        if link.service_id <= 0 {
-            return Err(invalid("Invalid service_id"));
+        let mut link = record.definition.link.clone();
+        if let Some(agent) = changes.agent_id {
+            if agent.is_some_and(|id| id <= 0) {
+                return Err(invalid("Invalid agent_id"));
+            }
+            self.agent_scope(agent, true).await?;
+            link.agent_id = agent;
         }
-        service(&mut tx, link.service_id, &headers, false).await?;
-    }
-    if let Some(value) = changes.engine_process_id {
-        link.engine_process_id =
-            value.ok_or_else(|| invalid("engine_process_id cannot be null"))?;
-    }
-    if let Some(value) = changes.label {
-        link.label = value.ok_or_else(|| invalid("label cannot be null"))?;
-    }
-    if let Some(value) = changes.description {
-        link.description = value;
-    }
-    validate(&link)?;
-    let changed = link != record.link;
-    let result = if !changed {
-        sqlx::query_as(&format!(
-            "SELECT {FIELDS} FROM public.process_definitions d WHERE id=$1"
-        ))
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?
-    } else {
-        sqlx::query_as(&format!(
+        if let Some(id) = changes.service_id {
+            link.service_id = id.ok_or_else(|| invalid("service_id cannot be null"))?;
+            if link.service_id <= 0 {
+                return Err(invalid("Invalid service_id"));
+            }
+            service(&mut self.tx, link.service_id, self.headers, false).await?;
+        }
+        if let Some(value) = changes.engine_process_id {
+            link.engine_process_id =
+                value.ok_or_else(|| invalid("engine_process_id cannot be null"))?;
+        }
+        if let Some(value) = changes.label {
+            link.label = value.ok_or_else(|| invalid("label cannot be null"))?;
+        }
+        if let Some(value) = changes.description {
+            link.description = value;
+        }
+        validate(&link)?;
+        if link == record.definition.link {
+            return Ok((record.definition, false));
+        }
+        let result = sqlx::query_as(&format!(
             "UPDATE public.process_definitions d SET agent_id=$2,service_id=$3,engine_process_id=$4,
              label=$5,description=$6,updated_by=$7,updated_at=now() WHERE id=$1 RETURNING {FIELDS}"
         ))
@@ -314,15 +316,29 @@ async fn update(
         .bind(link.engine_process_id)
         .bind(link.label)
         .bind(link.description)
-        .bind(actor.user.id)
-        .fetch_one(&mut *tx)
+        .bind(self.user)
+        .fetch_one(&mut *self.tx)
         .await
-        .map_err(|e| write_error(e, &headers))?
-    };
-    crate::core::events::Fact::ProcessDefinitionUpdated
-        .commit_if(tx, changed)
-        .await?;
-    Ok(Json(result))
+        .map_err(|e| write_error(e, self.headers))?;
+        Ok((result, true))
+    }
+
+    async fn remove(&mut self, id: i32) -> Result<(), ApiError> {
+        let record = self.current(id).await?;
+        if record.native {
+            super::definition_store::set_archived(&mut self.tx, id, true, self.user).await?;
+        } else {
+            sqlx::query(
+                "UPDATE public.process_definitions
+                 SET deleted_by=$2,deleted_at=now(),updated_at=coalesce(updated_at,now()) WHERE id=$1",
+            )
+            .bind(id)
+            .bind(self.user)
+            .execute(&mut *self.tx)
+            .await?;
+        }
+        Ok(())
+    }
 }
 
 async fn remove(
@@ -332,19 +348,9 @@ async fn remove(
     path: Result<Path<i32>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Path(id) = path.map_err(|_| invalid("Invalid process_id"))?;
-    let mut tx = begin(&state, &actor, &headers).await?;
-    let record = current(&mut tx, &actor, &headers, id).await?;
-    let sql = if record.native {
-        "UPDATE public.process_definitions SET archived=true,updated_by=$2,updated_at=now() WHERE id=$1 AND NOT archived"
-    } else {
-        "UPDATE public.process_definitions SET deleted_by=$2,deleted_at=now(),updated_at=coalesce(updated_at,now()) WHERE id=$1"
-    };
-    sqlx::query(sql)
-        .bind(id)
-        .bind(actor.user.id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
+    let mut edit = Edit::begin(&state, &actor, &headers).await?;
+    edit.remove(id).await?;
+    edit.tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -415,6 +421,15 @@ pub(super) async fn verify(
     assert_eq!(edited["engine_process_id"], workflow);
     assert_eq!(edited["description"], Value::Null);
     assert_eq!(edited["label"], "Changed");
+    let unchanged = put(owner, json!({"description":null,"label":"Changed"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(unchanged, edited, "A no-op must preserve the update timestamp");
     let delete = |token: &str| client.delete(&item).bearer_auth(token).send();
     assert_eq!(
         delete(editor).await.unwrap().status(),

@@ -4,11 +4,134 @@ use std::sync::LazyLock;
 
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::Value;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{internal_metrics, native_launch, run_access};
 use crate::core::{authorize, http::ApiError, user::Actor};
+
+/// Scheduler hint only. The operator must still authorize each run when
+/// collecting its evidence or requesting a cancellation.
+pub(crate) const TERMINAL_RUN_IDS: &str =
+    "SELECT id FROM public.process_runs WHERE status IN ('success','error','cancelled')";
+
+pub(super) async fn lock_definition(db: &mut PgConnection, code: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT d.id FROM public.process_definitions d
+         JOIN public.share_configs c ON c.id=d.share_id
+         WHERE d.code=$1 AND d.deleted_at IS NULL FOR SHARE OF d,c",
+    )
+    .bind(code)
+    .fetch_optional(db)
+    .await?;
+    Ok(())
+}
+
+/// The Lab has already checked its own grants and the Process read privilege.
+/// Generation and linking stabilize the revision before evaluating its ACL.
+pub(crate) async fn lab_source(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    code: &str,
+    global: bool,
+    write: bool,
+    lock: bool,
+) -> Result<(i32, i32, String), ApiError> {
+    let admin = if write || lock {
+        let admin = authorize::lock_any(tx, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?;
+        lock_definition(tx, code).await?;
+        admin
+    } else {
+        authorize::check_any_in(&mut **tx, actor, &["PROCESS_ADMIN"]).await?
+    };
+    let (id, revision, xml, writable): (i32, i32, Option<String>, bool) = sqlx::query_as(&format!(
+        "SELECT d.id,d.revision,v.bpmn_xml,coalesce(v.can_write,false)
+         FROM public.process_definitions d LEFT JOIN ({}) v ON v.id=d.id
+         WHERE d.code=$1 AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL",
+        super::definition_read_sql()
+    ))
+    .bind(code)
+    .bind(actor.user.id)
+    .bind(global)
+    .bind(None::<i32>)
+    .bind(admin)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process not found"))?;
+    let xml = xml.ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied"))?;
+    let ns = "http://www.omg.org/spec/BPMN/20100524/MODEL";
+    if !roxmltree::Document::parse(&xml).is_ok_and(|doc| {
+        let root = doc.root_element();
+        root.has_tag_name((ns, "definitions"))
+            && root.children().any(|child| child.has_tag_name((ns, "process")))
+    }) {
+        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid BPMN definition"));
+    }
+    if write && !writable {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Process write access is required to link a test",
+        ));
+    }
+    Ok((id, revision, xml))
+}
+
+pub(crate) async fn agent_can_read_native(
+    db: &mut PgConnection,
+    agent: i32,
+    id: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT FROM ({}) v WHERE v.id=$1 AND v.bpmn_xml IS NOT NULL)",
+        super::definition_read_sql()
+    ))
+    .bind(id)
+    .bind(None::<i32>)
+    .bind(false)
+    .bind(agent)
+    .bind(false)
+    .fetch_one(db)
+    .await
+}
+
+/// Recheck the same authorized source before generation and publication.
+pub(crate) async fn lock_visible_revision(
+    db: &mut PgConnection,
+    user: i32,
+    global: bool,
+    admin: bool,
+    id: i32,
+    revision: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT FROM public.process_definitions d JOIN ({}) v ON v.id=d.id
+         WHERE d.id=$1 AND d.revision=$6 AND v.bpmn_xml IS NOT NULL FOR SHARE OF d)",
+        super::definition_read_sql()
+    ))
+    .bind(id)
+    .bind(user)
+    .bind(global)
+    .bind(None::<i32>)
+    .bind(admin)
+    .bind(revision)
+    .fetch_one(db)
+    .await
+}
+
+/// Delegated generation checks both the agent's and the manager's access to
+/// this locked candidate before it can be used.
+pub(crate) async fn lock_native_source(
+    db: &mut PgConnection,
+    code: &str,
+) -> Result<Option<(i32, i32, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id,revision,bpmn_xml FROM public.process_definitions
+         WHERE code=$1 AND deleted_at IS NULL AND bpmn_xml IS NOT NULL AND NOT archived FOR SHARE",
+    )
+    .bind(code)
+    .fetch_optional(db)
+    .await
+}
 
 pub(crate) async fn launch_lab_case(
     tx: &mut Transaction<'_, Postgres>,
@@ -84,9 +207,7 @@ pub(crate) async fn lab_run_evidence(
     agent: i32,
     run: Uuid,
 ) -> Result<Value, ApiError> {
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::lock_any(tx, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = run_access::lock_management(tx, actor.user.id, actor.role_id).await?;
     sqlx::query_scalar(EVIDENCE.as_str())
         .bind(run)
         .bind(actor.user.id)

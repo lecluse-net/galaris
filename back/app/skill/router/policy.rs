@@ -41,11 +41,9 @@ fn missing_category() -> ApiError {
 async fn require_category(
     db: &mut Transaction<'_, Postgres>,
     id: i32,
-) -> Result<Category, ApiError> {
-    service::categories(db, Some(id))
+) -> Result<String, ApiError> {
+    service::category_label(db, id)
         .await?
-        .into_iter()
-        .next()
         .ok_or_else(missing_category)
 }
 
@@ -55,7 +53,7 @@ async fn require_agent(
     actor: &Actor,
     global: bool,
 ) -> Result<(), ApiError> {
-    let driver = policy::agent_in_scope(db, agent, actor.user.id, global)
+    let driver = crate::app::agent::lock_managed_driver(db, agent, actor.user.id, global)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Agent introuvable"))?;
     if !service::REGISTERED_DRIVERS.contains(&driver.as_str()) {
@@ -83,8 +81,9 @@ async fn matrix(
     {
         return Err(invalid("Filtre d’autorisation invalide"));
     }
-    let mut db = catalogue_read(&state, &actor, &headers, ASSIGN).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+    let (mut db, scope) = scoped_transaction(&state, &actor, &headers, ASSIGN).await?;
+    let global = scope.global;
+    service::read_catalogue(&mut db).await?;
     if let Some(agent) = filters.agent_id {
         require_agent(&mut db, agent, &actor, global).await?;
     }
@@ -165,8 +164,8 @@ async fn set_global(
     if query.agent_id <= 0 {
         return Err(invalid("Agent invalide"));
     }
-    let mut db = transaction(&state, &actor, &headers, ASSIGN).await?;
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await? {
+    let (mut db, scope) = scoped_transaction(&state, &actor, &headers, ASSIGN).await?;
+    if !scope.global {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Le management global des agents est requis",
@@ -177,6 +176,7 @@ async fn set_global(
     record(&mut db, id).await?;
     let filters = policy::Filters {
         skill_id: Some(id),
+        agent_id: Some(query.agent_id),
         ..policy::Filters::default()
     };
     let changed = policy::change_global(&mut db, id, value).await?;
@@ -194,8 +194,8 @@ async fn set_agent(
     Path((id, agent)): Path<(i32, i32)>,
     Json(payload): Json<StateChange>,
 ) -> Result<Json<AuthorizationResult>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, ASSIGN).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+    let (mut db, scope) = scoped_transaction(&state, &actor, &headers, ASSIGN).await?;
+    let global = scope.global;
     service::lock_catalogue(&mut db).await?;
     require_agent(&mut db, agent, &actor, global).await?;
     record(&mut db, id).await?;
@@ -254,8 +254,19 @@ async fn rename_category(
     Json(payload): Json<CategoryLabel>,
 ) -> Result<Json<CategoryResult>, ApiError> {
     let mut db = global_edit(&state, &actor, &headers).await?;
-    require_category(&mut db, id).await?;
+    let current = service::categories(&mut db, Some(id))
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(missing_category)?;
     let label = label(&payload.label)?;
+    if current.label == label {
+        db.commit().await?;
+        return Ok(Json(CategoryResult {
+            category: current,
+            affected_agent_ids: vec![],
+        }));
+    }
     if policy::existing_category(&mut db, label)
         .await?
         .is_some_and(|(previous, _)| previous != id)
@@ -283,8 +294,9 @@ async fn delete_category(
     Path(id): Path<i32>,
 ) -> Result<Json<CategoryDeleted>, ApiError> {
     let mut db = global_edit(&state, &actor, &headers).await?;
-    require_category(&mut db, id).await?;
-    let affected_skill_ids = policy::remove_category(&mut db, id, actor.user.id).await?;
+    let affected_skill_ids = policy::remove_category(&mut db, id, actor.user.id)
+        .await?
+        .ok_or_else(missing_category)?;
     crate::core::events::Fact::SkillCategoryDeleted.commit(db).await?;
     Ok(Json(CategoryDeleted {
         affected_skill_ids,
@@ -307,10 +319,9 @@ async fn set_category_for_agent(
     Path((id, agent)): Path<(i32, i32)>,
     Json(payload): Json<StateChange>,
 ) -> Result<Json<CategoryAuthorization>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, ASSIGN).await?;
+    let (mut db, scope) = scoped_transaction(&state, &actor, &headers, ASSIGN).await?;
     service::lock_catalogue(&mut db).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
-    require_agent(&mut db, agent, &actor, global).await?;
+    require_agent(&mut db, agent, &actor, scope.global).await?;
     require_category(&mut db, id).await?;
     let changed = policy::assign(
         &mut db,
@@ -351,14 +362,14 @@ async fn assign_category(
         return Err(invalid("Identifiant de catégorie invalide"));
     }
     let mut db = global_edit(&state, &actor, &headers).await?;
-    let previous = record(&mut db, id).await?;
-    if let Some(category) = payload.category_id {
-        require_category(&mut db, category).await?;
-    }
-    policy::set_category(&mut db, id, payload.category_id).await?;
-    let row = record(&mut db, id).await?;
+    let mut row = record(&mut db, id).await?;
+    let category = match payload.category_id {
+        Some(id) => Some((id, require_category(&mut db, id).await?)),
+        None => None,
+    };
+    let changed = policy::set_category(&mut db, &mut row, category).await?;
     let skill = io(move || Ok(row.inspect(&library))).await?;
-    crate::core::events::Fact::SkillCategoryChanged.commit_if(db, previous.category_id != payload.category_id).await?;
+    Fact::SkillCategoryChanged.commit_if(db, changed).await?;
     Ok(Json(CategoryAssignment {
         skill,
         affected_agent_ids: Vec::new(),

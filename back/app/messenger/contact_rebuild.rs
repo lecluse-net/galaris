@@ -1,9 +1,6 @@
 //! Offline replay of journaled senders. Never consult a remote directory or
 //! treat a display name as an identity. One owner's locks end before the next.
-use crate::app::{
-    connection::{messenger_account::matches_protocol, messenger_identity_is_agent},
-    contact,
-};
+use crate::app::{connection::messenger_agent_senders, contact};
 use sqlx::{Acquire, FromRow, PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 
@@ -64,6 +61,24 @@ impl Report {
     }
 }
 
+/// Contact merges affect visible messages only. Forgetting a contact must
+/// also remove references from soft-deleted history.
+pub(crate) async fn replace_contact_reference(
+    db: &mut sqlx::PgConnection,
+    from: uuid::Uuid,
+    to: Option<uuid::Uuid>,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE public.messenger_messages SET contact_memory_item_id=$2
+         WHERE contact_memory_item_id=$1 AND ($2::uuid IS NULL OR deleted_at IS NULL)",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 pub(crate) async fn rebuild_contacts(pool: &PgPool) -> Result<(), String> {
     replay(pool)
         .await
@@ -99,16 +114,7 @@ struct Sender {
 }
 
 fn protocol(configured: &str) -> Option<&'static str> {
-    [
-        "mail",
-        "matrix",
-        "nextcloud_talk",
-        "one_bot",
-        "telegram",
-        "whatsapp",
-    ]
-    .into_iter()
-    .find(|name| matches_protocol(configured, name))
+    super::catalogue::protocol(configured).filter(|kind| *kind != "internal")
 }
 
 async fn replay_owner(tx: &mut Tx<'_>, owner: i32, report: &mut Report) -> Result<(), sqlx::Error> {
@@ -136,6 +142,7 @@ async fn replay_owner(tx: &mut Tx<'_>, owner: i32, report: &mut Report) -> Resul
             break;
         }
         report.rows_scanned += page.len();
+        let mut valid = Vec::with_capacity(page.len());
         for row in page {
             let Some(kind) = row
                 .configured
@@ -146,13 +153,27 @@ async fn replay_owner(tx: &mut Tx<'_>, owner: i32, report: &mut Report) -> Resul
                 report.invalid_senders_skipped += 1;
                 continue;
             };
-            let (mapped, role) = if kind == "nextcloud_talk" {
-                (row.login_key.as_deref(), "login")
-            } else {
-                (row.user_key.as_deref(), "user_id")
-            };
-            let key = mapped.filter(|v| !v.is_empty()).unwrap_or(role);
-            if row.ai || messenger_identity_is_agent(tx, row.service, key, &row.sender).await? {
+            if row.ai {
+                report.ai_senders_skipped += 1;
+                continue;
+            }
+            valid.push((kind, row));
+        }
+        let senders: Vec<_> = valid
+            .iter()
+            .map(|(kind, row)| {
+                let (mapped, role) = if *kind == "nextcloud_talk" {
+                    (row.login_key.as_deref(), "login")
+                } else {
+                    (row.user_key.as_deref(), "user_id")
+                };
+                let key = mapped.filter(|v| !v.is_empty()).unwrap_or(role);
+                (row.service, key, row.sender.as_str())
+            })
+            .collect();
+        let agents = messenger_agent_senders(tx, &senders).await?;
+        for ((kind, row), is_agent) in valid.into_iter().zip(agents) {
+            if is_agent {
                 report.ai_senders_skipped += 1;
                 continue;
             }

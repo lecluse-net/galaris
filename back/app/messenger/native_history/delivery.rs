@@ -69,7 +69,8 @@ impl Send {
         let [id] = rooms.as_slice() else {
             return Err(DENIED);
         };
-        let target = native_input::lock_target(tx, *id, self.requester)
+        // The locator lookup already holds FOR NO KEY UPDATE on this room.
+        let target = native_input::text_target(tx, *id, self.requester)
             .await?
             .filter(|t| {
                 t.connection_id == self.connection

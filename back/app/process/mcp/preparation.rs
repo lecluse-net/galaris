@@ -98,28 +98,11 @@ pub(crate) async fn inputs(
         return Err(DENIED);
     }
     let proposed = normalized(&fields, args.input.unwrap_or_default(), args.typed_values)?;
-    let (id, participant, message): (Uuid, String, String) = sqlx::query_as(
-        "SELECT m.id,u.external_id,m.text FROM public.conversation_round_messages l
- JOIN public.messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=$1
- JOIN public.messenger_users u ON u.id=m.sender_messenger_user_id AND u.id=m.messenger_user_id
- WHERE l.round_id=$2 AND l.role='input' AND m.direction='inbound' AND m.deleted_at IS NULL
- AND m.requester_user_id=$3 AND m.created_by=$3 AND m.platform='internal' AND m.status='admitted'
- AND u.service_id=m.service_id AND NOT u.is_ai AND u.galaris_user_id=$3 AND u.deleted_at IS NULL
- AND length(trim(m.text)) BETWEEN 1 AND 40000 AND l.consumed_at IS NULL
- AND (SELECT count(*) FROM public.conversation_round_messages WHERE round_id=$2 AND role='input')=1
- AND NOT EXISTS(SELECT FROM public.messenger_interactions i WHERE i.room_id IN ($1::uuid::text,m.room_id)
- AND i.kind='process_human_activity' AND i.status='PENDING' AND (i.expires_at IS NULL OR i.expires_at>clock_timestamp()))
- AND NOT EXISTS(SELECT FROM public.messenger_messages n WHERE n.messenger_room_id=$1
- AND n.direction='inbound' AND n.deleted_at IS NULL AND n.journal_position>m.journal_position)
- FOR SHARE OF l,m,u",
-    )
-    .bind(room)
-    .bind(round)
-    .bind(user)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(storage)?
-    .ok_or(DENIED)?;
+    let (id, participant, message) =
+        crate::app::conversation::lock_preparation_input(tx, room, round, user)
+            .await
+            .map_err(storage)?
+            .ok_or(DENIED)?;
     let scope = json!([room, agent, user, participant]);
     let fingerprint = hash(json!([
         round,

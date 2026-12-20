@@ -11,13 +11,12 @@ use uuid::Uuid;
 use super::{
     external_admission::{eligible, validate_origin},
     external_callback as callback,
-    external_worker::{PENDING, SCOPE, timeout},
+    external_worker::{PENDING, SCOPE, START_TIMEOUT, timeout},
     metrics,
 };
 use crate::{
     bridge::n8n,
     core::{
-        authorize,
         http::{ApiError, AppState},
         params,
     },
@@ -121,16 +120,12 @@ async fn authorized(
     } else {
         &["PROCESS_LAUNCH"]
     };
-    if !authorize::lock_any(tx, user, role, grants).await? {
+    let granted = super::run_access::Grants::lock_execution(tx, user, role).await?;
+    if !granted.any(grants) {
         return Ok(false);
     }
-    let global = authorize::lock_any(tx, user, role, &["AGENT_MANAGE_ALL"]).await?;
-    let owner = sqlx::query_scalar::<_, i32>(
-        "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(job.launcher_agent_id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let (global, _) = granted.management();
+    let owner = crate::app::agent::lock_manager(tx, job.launcher_agent_id).await?;
     if !owner.is_some_and(|id| global || id == user) {
         return Ok(false);
     }
@@ -249,8 +244,9 @@ pub(super) async fn dispatch(
     app_host: &str,
     job_id: i32,
 ) -> Result<bool, ApiError> {
-    let seconds = timeout(&state.pool).await?;
     let mut tx = state.pool.begin().await?;
+    // Discovery can use the cached timeout. Recheck before expiring a claim.
+    let seconds = timeout(params::stored_value_in(&mut *tx, START_TIMEOUT).await?)?;
     let Some(mut job) = sqlx::query_as::<_, Job>(&format!(
         "{JOB} WHERE j.id=$2 AND {SCOPE} AND {PENDING} FOR UPDATE OF j,r SKIP LOCKED"
     ))

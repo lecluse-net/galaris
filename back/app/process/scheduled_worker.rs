@@ -3,12 +3,16 @@
 
 mod activities;
 mod python;
+mod schedule;
 mod wait;
+
+pub(crate) use schedule::wakeup;
 use crate::core::params::crypto::Encryption;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection, PgPool};
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -44,66 +48,14 @@ struct Node {
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
     serve_with_key(pool, shutdown, None).await
 }
-pub(crate) async fn serve_with_key(
-    pool: PgPool,
-    shutdown: CancellationToken,
-    key: Option<std::sync::Arc<Encryption>>,
-) {
-    let mut clock = crate::app::signals::PROCESS.clock(Duration::from_secs(1));
-    let mut ready = std::collections::VecDeque::new();
-    loop {
-        tokio::select! {
-            _ = shutdown.cancelled() => break,
-            _ = clock.tick() => {}
-        }
-        // IDs are hints, never claims. Rotate a bounded batch of runnable
-        // instances in memory, retaining no snapshots or database locks.
-        let batch = sqlx::query_as::<_, (Uuid, f64)>(&format!(
-            "SELECT r.id,extract(epoch FROM greatest(
-                (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz,
-                (r.engine_metadata#>>'{{native,decision_poll_after}}')::timestamptz,
-                CASE WHEN r.status='queued' THEN (SELECT min(j.available_at)
-                    FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending') END,
-                now()) - now())::float8 AS delay
-             {ELIGIBLE} AND (r.status='running' OR EXISTS (SELECT FROM public.process_start_jobs j
-                 WHERE j.run_id=r.id AND j.status='pending'))
-             ORDER BY delay, r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 64"
-        )).bind(PROFILE).fetch_all(&pool).await;
-        let batch = match batch {
-            Ok(batch) => batch,
-            Err(error) => {
-                tracing::warn!(%error, "Could not load runnable Processes");
-                clock.after(Duration::from_secs(5));
-                continue;
-            }
-        };
-        ready.clear();
-        for (id, delay) in batch {
-            if delay > 0.0 {
-                clock.after(Duration::from_secs_f64(delay.clamp(0.1, 300.0)));
-                break;
-            }
-            ready.push_back(id);
-        }
-        for _ in 0..64 {
-            let Some(id) = ready.pop_front() else { break };
-            if shutdown.is_cancelled() { return; }
-            let Some(_permit) = crate::core::health::rollout::enter() else { break };
-            match step_selected(&pool, key.as_deref(), Some(id)).await {
-                Ok(true) => {
-                    ready.push_back(id);
-                    // A transition can also arm a timer without a notice.
-                    clock.after(Duration::ZERO);
-                }
-                Ok(false) => clock.retry(),
-                Err(error) => {
-                    tracing::warn!(%error, "Scheduled Process transition could not be committed");
-                    clock.after(Duration::from_secs(5));
-                }
-            }
-        }
-        if !ready.is_empty() { clock.retry(); }
-    }
+pub(crate) use schedule::serve_with_key;
+
+// Returned only after committing the transaction. A released run is either
+// terminal or waiting for a durable event (Work, model, human, debugger, REST).
+enum Next {
+    Ready,
+    After(Duration),
+    Release,
 }
 
 const ELIGIBLE: &str = "FROM public.process_runs r WHERE r.status IN ('queued','running') AND r.deleted_at IS NULL
@@ -120,9 +72,9 @@ const ELIGIBLE: &str = "FROM public.process_runs r WHERE r.status IN ('queued','
                JOIN public.process_node_attempts a ON a.node_run_id=n.id
                WHERE n.run_id=r.id AND (
                  (n.status='waiting' AND a.status='accepted' AND n.context ? 'native_work'
-                  AND n.context#>>'{activity_question,status}' IS DISTINCT FROM 'answered'
                   AND EXISTS (SELECT FROM public.work w WHERE w.id=a.work_id
-                      AND w.deleted_at IS NULL AND w.status NOT IN ('SUCCESS','ERROR')))
+                      AND w.deleted_at IS NULL AND w.status NOT IN ('SUCCESS','ERROR')
+                      AND (w.status<>'DISPATCH' OR n.context#>>'{activity_question,status}' IS DISTINCT FROM 'answered')))
                  OR (n.status='ready' AND a.status='llm_waiting' AND EXISTS (
                       SELECT FROM public.llm_inferences i
                       WHERE i.id=CASE WHEN pg_input_is_valid(n.context->>'llm_inference_id','uuid')
@@ -130,9 +82,11 @@ const ELIGIBLE: &str = "FROM public.process_runs r WHERE r.status IN ('queued','
                         AND i.status IN ('queued','running')))
                ))";
 
+#[cfg(test)]
 pub(super) async fn step(pool: &PgPool) -> Result<bool, sqlx::Error> {
     step_with_key(pool, None).await
 }
+#[cfg(test)]
 pub(super) async fn step_with_key(
     pool: &PgPool,
     key: Option<&Encryption>,
@@ -140,11 +94,20 @@ pub(super) async fn step_with_key(
     step_selected(pool, key, None).await
 }
 
+#[cfg(test)]
 pub(super) async fn step_selected(
     pool: &PgPool,
     key: Option<&Encryption>,
     selected: Option<Uuid>,
 ) -> Result<bool, sqlx::Error> {
+    Ok(transition(pool, key, selected).await?.is_some())
+}
+
+async fn transition(
+    pool: &PgPool,
+    key: Option<&Encryption>,
+    selected: Option<Uuid>,
+) -> Result<Option<Next>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let run: Option<Run> = sqlx::query_as(&format!(
         "SELECT r.id,r.process_id,r.launcher_agent_id,r.status,r.launch_snapshot,r.engine_metadata,r.input,r.data
@@ -159,19 +122,18 @@ pub(super) async fn step_selected(
     if let Some(run) = run {
         let job = &run.engine_metadata["native"]["python"];
         if job.is_object() && job["stopped"] != true {
-            python::poll(tx, pool, run).await?;
-            return Ok(true);
+            return python::poll(tx, pool, run).await.map(Some);
         }
         if job["stop"] == "cancelled" {
             super::scheduled_control::finish_python_cancel(&mut tx, run.id).await?;
             tx.commit().await?;
-            return Ok(true);
+            return Ok(Some(Next::Release));
         }
-        advance(&mut tx, pool, run, key).await?;
+        let next = advance(&mut tx, pool, run, key).await?;
         tx.commit().await?;
-        Ok(true)
+        Ok(Some(next))
     } else {
-        Ok(false)
+        Ok(None)
     }
 }
 
@@ -180,7 +142,7 @@ async fn advance(
     pool: &PgPool,
     mut run: Run,
     key: Option<&Encryption>,
-) -> Result<(), sqlx::Error> {
+) -> Result<Next, sqlx::Error> {
     let db = &mut **tx;
     let Some(plan) = run
         .launch_snapshot
@@ -252,7 +214,8 @@ async fn advance(
         native["breakpoint_hit"] = json!(node.id);
         sqlx::query("UPDATE public.process_runs SET engine_metadata=$2,updated_at=clock_timestamp() WHERE id=$1")
             .bind(run.id).bind(run.engine_metadata).execute(&mut *db).await?;
-        return realtime::updated(db, run.id, Status::Running).await;
+        realtime::updated(db, run.id, Status::Running).await?;
+        return Ok(Next::Release);
     }
     if let Some(task) = run.launch_snapshot["definition"]["graph"]["nodes"].as_array()
         .and_then(|nodes| nodes.iter().find(|task| task["id"] == node.node_key && task["kind"] == "rest"))
@@ -262,7 +225,7 @@ async fn advance(
         {
             return fail(db, run.id, "invalid_rest_transition").await;
         }
-        return Ok(());
+        return Ok(Next::Release);
     }
     let mut node_output = None;
     let mut transition = plan.transition(&node.node_key, &run.data);
@@ -275,7 +238,8 @@ async fn advance(
             && context.get("pending_waits").is_none()
             && context.get("wake_receipt").is_none()
         {
-            return wait::arm(db, run.id, node, native, pending).await;
+            wait::arm(db, run.id, node, native, pending).await?;
+            return Ok(Next::Release);
         }
         let Some(output) = wait::consume(db, run.id, node, &pending).await? else {
             return fail(db, run.id, "invalid_event_receipt").await;
@@ -318,7 +282,8 @@ async fn advance(
             return fail(db,run.id,"process_unavailable").await;
         }
         if !node.started && !node.waiting {
-            return super::human_requests::arm(db,run.id,node.id,spec).await;
+            super::human_requests::arm(db, run.id, node.id, spec).await?;
+            return Ok(Next::Release);
         }
         let Some(result)=super::human_requests::receipt(db,node.id,&spec).await? else {
             return fail(db,run.id,"invalid_human_receipt").await;
@@ -373,7 +338,8 @@ async fn advance(
         ))
         .await?
         {
-            activities::Outcome::Waiting => return Ok(()),
+            activities::Outcome::Waiting => return Ok(Next::Release),
+            activities::Outcome::Deferred => return Ok(Next::After(Duration::from_secs(2))),
             activities::Outcome::Failed => return fail(tx, run.id, "activity_work_failed").await,
             activities::Outcome::Result(value) => {
                 let Some(patch) = plan.model_outputs(&node.node_key, &value, &run.data) else {
@@ -404,7 +370,8 @@ async fn advance(
         )
         .await?;
         match answer {
-            super::decisions::Outcome::Waiting => return Ok(()),
+            super::decisions::Outcome::Waiting => return Ok(Next::Release),
+            super::decisions::Outcome::Deferred => return Ok(Next::After(Duration::from_secs(1))),
             super::decisions::Outcome::Failed => {
                 return fail(
                     tx,
@@ -529,10 +496,15 @@ async fn advance(
         sqlx::query("UPDATE public.process_runs SET engine_metadata=$2,updated_at=clock_timestamp() WHERE id=$1")
             .bind(run.id).bind(run.engine_metadata).execute(&mut *db).await?;
     }
-    realtime::updated(db, run.id, status).await
+    realtime::updated(db, run.id, status).await?;
+    Ok(if stepping || matches!(status, Status::Success) {
+        Next::Release
+    } else {
+        Next::Ready
+    })
 }
 
-async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<(), sqlx::Error> {
+async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<Next, sqlx::Error> {
     if run.launch_snapshot["event_dispatch_runtime"] == "rust" {
         if !plan.is_local() || !super::signal_starts::still_allowed(db, run.id).await? {
             return fail(db, run.id, "process_unavailable").await;
@@ -563,14 +535,13 @@ async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<(),
         return fail(db, run.id, "invalid_launch_snapshot").await;
     };
     enqueue(db, run.id, &plan.start, 1, None).await?;
-    for (name, value) in input {
+    if !input.is_empty() {
         sqlx::query(
             "INSERT INTO public.process_variable_changes (run_id,name,origin,value)
-             VALUES ($1,$2,'initial',$3)",
+             SELECT $1,key,'initial',value FROM jsonb_each($2::jsonb) ORDER BY key COLLATE \"C\"",
         )
         .bind(run.id)
-        .bind(name)
-        .bind(value)
+        .bind(&run.input)
         .execute(&mut *db)
         .await?;
     }
@@ -599,7 +570,8 @@ async fn initialize(db: &mut PgConnection, run: &Run, plan: &Plan) -> Result<(),
         json!({"from":"queued","to":"running","accepted":true,"engine_run_id":run.id}),
     )
     .await?;
-    realtime::updated(db, run.id, Status::Running).await
+    realtime::updated(db, run.id, Status::Running).await?;
+    Ok(Next::Ready)
 }
 
 async fn enqueue(
@@ -623,7 +595,7 @@ async fn enqueue(
     Ok(())
 }
 
-async fn fail(db: &mut PgConnection, run: Uuid, code: &str) -> Result<(), sqlx::Error> {
+async fn fail(db: &mut PgConnection, run: Uuid, code: &str) -> Result<Next, sqlx::Error> {
     sqlx::query("UPDATE public.process_node_attempts a SET status='error',finished_at=clock_timestamp(),error=$2
         FROM public.process_node_runs n WHERE n.run_id=$1 AND n.id=a.node_run_id AND (a.status IN ('llm_waiting','human_waiting') OR (a.status='accepted' AND n.context ? 'native_work'))")
         .bind(run).bind(code).execute(&mut *db).await?;
@@ -654,5 +626,6 @@ async fn fail(db: &mut PgConnection, run: Uuid, code: &str) -> Result<(), sqlx::
         json!({"to":"error","accepted":true,"code":code}),
     )
     .await?;
-    realtime::updated(db, run, Status::Error).await
+    realtime::updated(db, run, Status::Error).await?;
+    Ok(Next::Release)
 }

@@ -238,12 +238,7 @@ async fn reserve_locked(
         encryption,
     )
     .await?;
-    let editable = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='ai.planner-system-prompt' FOR SHARE",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten();
+    let editable = crate::core::params::lock_stored_value(tx, "ai.planner-system-prompt").await?;
     let base = editable
         .as_deref()
         .map(str::trim)

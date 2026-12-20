@@ -8,6 +8,23 @@ use sqlx::PgConnection;
 
 mod moves;
 
+#[derive(Default)]
+pub(super) struct Links(std::collections::BTreeSet<(String, String)>);
+
+impl Links {
+    pub(super) fn add(&mut self, parent: &str, child: &str) {
+        self.0.insert((key(parent), key(child)));
+    }
+
+    pub(super) async fn publish(self, db: &mut PgConnection, scope: &Scope) -> Result<(), sqlx::Error> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let (parents, children): (Vec<_>, Vec<_>) = self.0.into_iter().unzip();
+        memory::link_paths(db, scope.connection_id, &scope.stamp, &scope.runtime, &parents, &children).await
+    }
+}
+
 pub(super) fn invalid() -> sqlx::Error {
     sqlx::Error::Protocol("Invalid catalogue observation".into())
 }
@@ -81,16 +98,12 @@ fn changed(before: &Value, after: &Value, fields: &[&str]) -> bool {
 }
 
 impl Scope {
+    pub(super) async fn lock_catalogue(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
+        super::runs::lock_catalogue(db, self.connection_id, &self.stamp, &self.runtime).await
+    }
+
     pub(super) async fn lock(&self, db: &mut PgConnection) -> Result<bool, sqlx::Error> {
-        let digest = Sha256::digest(format!(
-            "file-catalogue:{}:{}:{}",
-            self.connection_id, self.stamp, self.runtime
-        ));
-        let lock = i64::from_be_bytes(digest[..8].try_into().expect("SHA256 prefix"));
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(lock)
-            .execute(&mut *db)
-            .await?;
+        self.lock_catalogue(db).await?;
         sqlx::query_scalar(concat!(
             include_str!("../live_bindings.sql"),
             "
@@ -129,31 +142,24 @@ impl Scope {
         Ok(format!("{scheme}://{path}{suffix}"))
     }
 
-    async fn stale(&self, db: &mut PgConnection, reference: &str) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM file_catalog_entries
-              WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
-                AND operation_started_at>$4 AND uri_key=$6)
-             OR EXISTS(SELECT FROM file_catalog_entries
-              WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
-                AND operation_started_at>$4 AND present IS FALSE
-                AND starts_with($5,rtrim(uri,'/')||'/'))",
-        )
-        .bind(self.connection_id)
-        .bind(&self.stamp)
-        .bind(&self.runtime)
-        .bind(self.started_at)
-        .bind(reference)
-        .bind(key(reference))
-        .fetch_one(db)
-        .await
-    }
-
     pub(super) async fn observe(
         &self,
         db: &mut PgConnection,
         input: &Value,
         facts: &mut Facts,
+    ) -> Result<Option<Uuid>, sqlx::Error> {
+        let mut links = Links::default();
+        let entry = self.project(db, input, facts, &mut links).await?;
+        links.publish(db, self).await?;
+        Ok(entry)
+    }
+
+    pub(super) async fn project(
+        &self,
+        db: &mut PgConnection,
+        input: &Value,
+        facts: &mut Facts,
+        links: &mut Links,
     ) -> Result<Option<Uuid>, sqlx::Error> {
         let descriptor: Descriptor =
             serde_json::from_value(input.clone()).map_err(|_| invalid())?;
@@ -174,15 +180,38 @@ impl Scope {
         let value = descriptor.stored(&reference, name);
         let fingerprint = version(&value);
         let hash = key(&reference);
-        if self.stale(db, &reference).await? {
-            return Ok(None);
-        }
-        let existing:Option<(Uuid,i32,bool,bool,Value)>=sqlx::query_as(
-            "SELECT id,generation,present,file_sha256 IS NOT NULL AND fingerprint_version IS DISTINCT FROM $5,descriptor
-             FROM file_catalog_entries WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
-             AND uri_key=$4 FOR UPDATE")
-            .bind(self.connection_id).bind(&self.stamp).bind(&self.runtime).bind(&hash).bind(&fingerprint)
-            .fetch_optional(&mut *db).await?;
+        // A missing occupant is a new entry. No row at all means that a
+        // newer observation of this URI or deletion of an ancestor won.
+        let root = descriptor.is_collection && path == ".";
+        let row: Option<(Option<Uuid>, i32, bool, bool, Value, Option<String>)> = sqlx::query_as(
+            "WITH occupant AS (
+                SELECT id,generation,present,file_sha256,fingerprint_version,descriptor,operation_started_at
+                FROM file_catalog_entries WHERE connection_id=$1 AND binding_stamp=$2
+                  AND runtime=$3 AND uri_key=$4 FOR UPDATE
+             )
+             SELECT e.id,coalesce(e.generation,0),coalesce(e.present,false),
+                    e.file_sha256 IS NOT NULL AND e.fingerprint_version IS DISTINCT FROM $5,
+                    coalesce(e.descriptor,'{}'::jsonb),
+                    CASE WHEN $8::text IS NOT NULL THEN (SELECT label FROM public.services WHERE code=$8) END
+             FROM (VALUES (1)) AS guard LEFT JOIN occupant e ON true
+             WHERE (e.id IS NULL OR e.operation_started_at<=$6)
+               AND NOT EXISTS(SELECT FROM file_catalog_entries
+                   WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
+                     AND operation_started_at>$6 AND present IS FALSE
+                     AND starts_with($7,rtrim(uri,'/')||'/'))",
+        )
+        .bind(self.connection_id)
+        .bind(&self.stamp)
+        .bind(&self.runtime)
+        .bind(&hash)
+        .bind(&fingerprint)
+        .bind(self.started_at)
+        .bind(&reference)
+        .bind(root.then_some(self.scheme.as_str()))
+        .fetch_optional(&mut *db)
+        .await?;
+        let Some((id, generation, present, stale, old, label)) = row else { return Ok(None) };
+        let existing = id.map(|id| (id, generation, present, stale, old));
         let previous = existing.as_ref().filter(|row| row.2);
         let (id, generation) = match existing.as_ref() {
             Some((id, generation, false, _, _)) => {
@@ -195,13 +224,6 @@ impl Scope {
             }
             Some((id, generation, true, true, _)) => {
                 memory::detach(db, *id).await?;
-                sqlx::query(
-                    "UPDATE file_catalog_entries SET file_sha256=NULL,fingerprint_version=NULL,
-                    memory_url_id=NULL WHERE id=$1",
-                )
-                .bind(id)
-                .execute(&mut *db)
-                .await?;
                 facts.add(events::INDEX_STALE, *id);
                 (*id, generation + 1)
             }
@@ -227,15 +249,15 @@ impl Scope {
              ON CONFLICT(id) DO UPDATE SET descriptor=EXCLUDED.descriptor,generation=EXCLUDED.generation,
              source_version=EXCLUDED.source_version,operation_started_at=EXCLUDED.operation_started_at,
              last_seen_at=EXCLUDED.last_seen_at,
+             file_sha256=CASE WHEN $12 THEN NULL ELSE e.file_sha256 END,
+             fingerprint_version=CASE WHEN $12 THEN NULL ELSE e.fingerprint_version END,
+             memory_url_id=CASE WHEN $12 THEN NULL ELSE e.memory_url_id END,
              enrichment_text=CASE WHEN e.enrichment_version=$10 THEN e.enrichment_text ELSE '' END")
              .bind(id).bind(self.agent_id).bind(self.connection_id).bind(&self.stamp).bind(&self.runtime)
              .bind(&reference).bind(&hash).bind(generation).bind(&value).bind(&fingerprint)
-             .bind(self.started_at).execute(&mut *db).await?;
-        let title = if descriptor.is_collection && path == "." {
-            sqlx::query_scalar::<_, String>("SELECT label FROM services WHERE code=$1")
-                .bind(&self.scheme)
-                .fetch_optional(&mut *db)
-                .await?
+             .bind(self.started_at).bind(stale).execute(&mut *db).await?;
+        let title = if root {
+            label
                 .filter(|s| !matches!(s.trim(), "" | "." | "/"))
                 .unwrap_or_else(|| reference.clone())
         } else if descriptor.is_collection && matches!(descriptor.name.trim(), "" | "." | "/") {
@@ -249,26 +271,9 @@ impl Scope {
         if !descriptor.is_collection
             && let Some((parent, _)) = reference.rsplit_once('/')
         {
-            self.link(db, &format!("{parent}/"), &reference).await?;
+            links.add(&format!("{parent}/"), &reference);
         }
         Ok(Some(id))
     }
 
-    pub(super) async fn link(
-        &self,
-        db: &mut PgConnection,
-        parent: &str,
-        child: &str,
-    ) -> Result<(), sqlx::Error> {
-        let row:Option<(Uuid,Uuid)>=sqlx::query_as("SELECT p.id,c.id FROM file_catalog_entries p
-            JOIN file_catalog_entries c USING(connection_id,binding_stamp,runtime)
-            WHERE p.connection_id=$1 AND p.binding_stamp=$2 AND p.runtime=$3 AND p.uri_key=$4 AND c.uri_key=$5
-            AND p.present AND c.present AND p.id<>c.id")
-            .bind(self.connection_id).bind(&self.stamp).bind(&self.runtime).bind(key(parent)).bind(key(child))
-            .fetch_optional(&mut *db).await?;
-        if let Some((parent, child)) = row {
-            memory::link(db, parent, child).await?;
-        }
-        Ok(())
-    }
 }

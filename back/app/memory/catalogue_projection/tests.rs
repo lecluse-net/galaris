@@ -71,9 +71,43 @@ async fn postgres_memory_catalogue_preserves_editorial_changes_and_parent_links(
     let original = node(&mut db, file).await;
     sqlx::query("UPDATE file_catalog_entries SET notes='Seeds & flowers',enrichment_text='Spring' WHERE id=$1")
         .bind(file).execute(&mut *db).await.unwrap();
+    let stamp = "a".repeat(64);
+    let garden = digest(&format!("{code}://garden/"));
+    let seed = digest(&old);
+    link_paths(
+        &mut db,
+        connection,
+        &"b".repeat(64),
+        "internal",
+        std::slice::from_ref(&garden),
+        std::slice::from_ref(&seed),
+    )
+    .await
+    .unwrap();
+    assert!(parents(&mut db, original).await.is_empty());
+    let mut stamp_after_edit = None;
     for _ in 0..2 {
         project(&mut db, file, "seed.txt").await.unwrap();
-        link(&mut db, directory, file).await.unwrap();
+        link_paths(
+            &mut db,
+            connection,
+            &stamp,
+            "internal",
+            &[garden.clone(), garden.clone()],
+            &[seed.clone(), seed.clone()],
+        )
+        .await
+        .unwrap();
+        let version = sqlx::query_as::<_, (i32, i32)>(
+            "SELECT revision,lock_version FROM memory_items WHERE id=$1",
+        )
+        .bind(original)
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+        if let Some(first) = stamp_after_edit.replace(version) {
+            assert_eq!(version, first, "A replay must preserve the editor revision");
+        }
     }
     assert_eq!(
         parents(&mut db, original).await,
@@ -90,7 +124,16 @@ async fn postgres_memory_catalogue_preserves_editorial_changes_and_parent_links(
         .unwrap();
     project(&mut db, file, "plan.txt").await.unwrap();
     assert!(parents(&mut db, original).await.is_empty());
-    link(&mut db, archive, file).await.unwrap();
+    link_paths(
+        &mut db,
+        connection,
+        &stamp,
+        "internal",
+        &[digest(&format!("{code}://archive/"))],
+        &[digest(&new)],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         parents(&mut db, original).await,
         vec![node(&mut db, archive).await]

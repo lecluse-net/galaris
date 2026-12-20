@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    coordinates::{Coordinates, clean_space, default_country},
-    directory::{self, Contact, Identity},
+    coordinates::{Coordinates, clean_space},
+    directory::{self, Card, Contact, Identity},
     mail_key,
 };
 
@@ -45,6 +45,7 @@ pub(super) struct Update {
 #[derive(FromRow)]
 pub(super) struct Projection {
     id: Uuid,
+    title: String,
     managed_source_ref: String,
     metadata: Value,
 }
@@ -94,7 +95,7 @@ async fn validate_coordinates(
     let Some(mut coordinates) = coordinates else {
         return Ok(None);
     };
-    if !coordinates.normalize(default_country(db).await?) {
+    if !coordinates.normalize_input(db).await? {
         return Err(ApiError::body_validation(
             "coordinates",
             "value_error",
@@ -113,17 +114,77 @@ pub(super) async fn lock_directory(db: &mut PgConnection, agent: i32) -> Result<
     Ok(())
 }
 
+/// Only durable SMTP acceptance is an observation. Serialize the lookup and
+/// creation with edits, isolating a rejected projection from its siblings.
+pub(crate) async fn observe_sent_recipients(
+    pool: &sqlx::PgPool,
+    agent: i32,
+    recipients: &[String],
+) -> Result<(), ApiError> {
+    use sqlx::Acquire;
+    let mut first_error = None;
+    for batch in recipients.chunks(100) {
+        let mut addresses: Vec<_> = batch.iter()
+            .filter_map(|raw| mail_key::address_book_input(raw))
+            .collect();
+        addresses.sort_unstable();
+        addresses.dedup();
+        if addresses.is_empty() {
+            continue;
+        }
+        let mut tx = pool.begin().await?;
+        lock_directory(&mut tx, agent).await?;
+        let known = directory::known_addresses(&mut tx, agent, &addresses).await?;
+        for address in addresses.into_iter().filter(|address| !known.contains(address)) {
+            let mut savepoint = tx.begin().await?;
+            let input = Create {
+                agent_id: agent,
+                display_name: address.clone(),
+                email: Some(address),
+                coordinates: Some(Coordinates::default()),
+            };
+            match insert_card(&mut savepoint, None, input).await {
+                Ok(_) => savepoint.commit().await?,
+                Err(error) => {
+                    savepoint.rollback().await?;
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        tx.commit().await?;
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+const LOCK_PROJECTIONS: &str =
+    "SELECT id,title,managed_source_ref,metadata FROM public.memory_items
+     WHERE id=ANY($1) AND owner_agent_id=$2 AND provider_code='native'
+       AND deleted_at IS NULL AND source_managed AND managed_source_kind='messenger_contact'
+     ORDER BY id FOR UPDATE";
+
+/// Keep the same lock order for either choice of survivor. The directory
+/// lock always precedes both item locks and downstream reference updates.
+pub(super) async fn lock_pair(
+    db: &mut PgConnection,
+    agent: i32,
+    from: Uuid,
+    to: Uuid,
+) -> Result<Option<(Projection, Projection)>, sqlx::Error> {
+    let mut rows: Vec<Projection> = sqlx::query_as(LOCK_PROJECTIONS)
+        .bind(&[from, to][..]).bind(agent).fetch_all(db).await?;
+    let (Some(last), Some(first)) = (rows.pop(), rows.pop()) else {
+        return Ok(None);
+    };
+    Ok(Some(if first.id == from { (first, last) } else { (last, first) }))
+}
+
 pub(super) async fn lock_contact(
     db: &mut PgConnection,
     agent: i32,
     id: Uuid,
 ) -> Result<Projection, ApiError> {
-    let projection = sqlx::query_as(
-        "SELECT id,managed_source_ref,metadata FROM public.memory_items WHERE id=$1 AND owner_agent_id=$2
-         AND provider_code='native' AND deleted_at IS NULL AND source_managed
-         AND managed_source_kind='messenger_contact' FOR UPDATE",
-    ).bind(id).bind(agent).fetch_optional(db).await?;
-    projection.ok_or_else(missing)
+    sqlx::query_as(LOCK_PROJECTIONS).bind(&[id][..]).bind(agent)
+        .fetch_optional(db).await?.ok_or_else(missing)
 }
 
 pub(super) async fn create(
@@ -131,6 +192,29 @@ pub(super) async fn create(
     user: Option<i32>,
     input: Create,
 ) -> Result<Contact, ApiError> {
+    let agent = input.agent_id;
+    lock_directory(db, agent).await?;
+    create_locked(db, user, input).await
+}
+
+/// MCP already holds the directory lock through its permission recheck.
+pub(super) async fn create_locked(
+    db: &mut PgConnection,
+    user: Option<i32>,
+    input: Create,
+) -> Result<Contact, ApiError> {
+    let agent = input.agent_id;
+    let id = insert_card(db, user, input).await?;
+    directory::get(db, agent, id).await?.ok_or_else(missing)
+}
+
+/// Caller holds the directory lock. Inbound observations need only the ID,
+/// without reloading identities or counting linked memories.
+async fn insert_card(
+    db: &mut PgConnection,
+    user: Option<i32>,
+    input: Create,
+) -> Result<Uuid, ApiError> {
     let name = validate_name(&input.display_name)?;
     let public_email = input
         .email
@@ -147,7 +231,6 @@ pub(super) async fn create(
             "At least one email, phone number or postal address is required.",
         ));
     }
-    lock_directory(db, input.agent_id).await?;
     let ids = public_email
         .into_iter()
         .map(|address| Identity {
@@ -193,14 +276,12 @@ async fn create_projected(
     name: &str,
     ids: &[Identity],
     coordinates: Option<&Coordinates>,
-) -> Result<Contact, ApiError> {
+) -> Result<Uuid, ApiError> {
     let contact = new_projection(db, user, agent, "address-book", name, ids, coordinates).await?;
     for identity in ids {
         insert_identity(db, agent, contact, identity).await?;
     }
-    directory::get(db, agent, contact)
-        .await?
-        .ok_or_else(missing)
+    Ok(contact)
 }
 
 /// Acquisition receives an owner-locked snapshot and a literal observation.
@@ -208,7 +289,7 @@ async fn create_projected(
 pub(super) async fn apply_observation(
     db: &mut PgConnection,
     agent: i32,
-    existing: Option<Contact>,
+    existing: Option<Card>,
     name: &str,
     email: Option<String>,
     channel: Option<(String, String)>,
@@ -228,11 +309,7 @@ pub(super) async fn apply_observation(
     let Some(mut contact) = existing else {
         if let Some(identity) = identity {
             let name = validate_name(name)?;
-            return Ok(
-                create_projected(db, None, agent, &name, &[identity], Some(&coordinates))
-                    .await?
-                    .memory_item_id,
-            );
+            return create_projected(db, None, agent, &name, &[identity], Some(&coordinates)).await;
         }
         let input = Create {
             agent_id: agent,
@@ -240,7 +317,7 @@ pub(super) async fn apply_observation(
             email,
             coordinates: Some(coordinates),
         };
-        return Ok(create(db, None, input).await?.memory_item_id);
+        return insert_card(db, None, input).await;
     };
     // Match historical acquisition: an enrichment appends a messaging
     // identity, phone or address. Only creation assigns an email.
@@ -304,6 +381,21 @@ pub(super) async fn update(
     id: Uuid,
     input: Update,
 ) -> Result<Contact, ApiError> {
+    lock_directory(db, agent).await?;
+    let projection = lock_contact(db, agent, id).await?;
+    update_locked(db, user, agent, projection, input).await
+}
+
+/// Reuse the projection locked for the file ETag or the MCP ownership
+/// check, so validation and mutation operate on the same live revision.
+pub(super) async fn update_locked(
+    db: &mut PgConnection,
+    user: Option<i32>,
+    agent: i32,
+    mut projection: Projection,
+    input: Update,
+) -> Result<Contact, ApiError> {
+    let id = projection.id;
     let name = validate_name(&input.display_name)?;
     if input.split_identity_ids.len() > 500
         || input
@@ -314,8 +406,6 @@ pub(super) async fn update(
         return Err(invalid("At most 500 contact identities are allowed."));
     }
     let coordinates = validate_coordinates(db, input.coordinates).await?;
-    lock_directory(db, agent).await?;
-    let mut projection = lock_contact(db, agent, id).await?;
     let identities = directory::identities(db, agent, id).await?;
     let selected = split_selection(
         &input.split_identity_ids,
@@ -330,6 +420,8 @@ pub(super) async fn update(
         None => directory::coordinates_from(&projection.metadata)?,
     };
     let mut remaining = Vec::new();
+    let mut moved = Vec::new();
+    let mut targets = Vec::new();
     for identity in identities {
         if !selected.contains(&identity.id) {
             remaining.push(identity);
@@ -345,10 +437,18 @@ pub(super) async fn update(
             None,
         )
         .await?;
-        sqlx::query("UPDATE public.memory_contact_identities SET contact_item_id=$1 WHERE id=$2 AND owner_agent_id=$3 AND contact_item_id=$4")
-            .bind(target).bind(identity.id).bind(agent).bind(id).execute(&mut *db).await?;
+        moved.push(identity.id);
+        targets.push(target);
     }
     if !selected.is_empty() {
+        let changed = sqlx::query(
+            "UPDATE public.memory_contact_identities i SET contact_item_id=m.target
+             FROM unnest($1::uuid[],$2::uuid[]) m(identity_key,target)
+             WHERE i.id=m.identity_key AND i.owner_agent_id=$3 AND i.contact_item_id=$4",
+        ).bind(moved).bind(targets).bind(agent).bind(id).execute(&mut *db).await?;
+        if changed.rows_affected() != selected.len() as u64 {
+            return Err(conflict("Contact identities have changed. Reopen the contact before saving."));
+        }
         let first = &remaining[0];
         projection.metadata["display_name"] = json!(name);
         projection.metadata["identities_managed"] = json!(true);
@@ -478,17 +578,20 @@ pub(super) async fn merge(
             "Contacts owned by different agents cannot be merged.",
         ));
     }
-    // Same lock order for either choice of survivor. The directory lock precedes
-    // both row locks and the Agenda/discovery updates.
-    let (source, mut target) = if from < to {
-        (
-            lock_contact(db, agent, from).await?,
-            lock_contact(db, agent, to).await?,
-        )
-    } else {
-        let target = lock_contact(db, agent, to).await?;
-        (lock_contact(db, agent, from).await?, target)
-    };
+    let (source, target) = lock_pair(db, agent, from, to).await?.ok_or_else(missing)?;
+    merge_locked(db, user, agent, source, target).await
+}
+
+/// Dream already locked and checked these exact projections while comparing
+/// their fingerprints. No second directory lookup can improve that witness.
+pub(super) async fn merge_locked(
+    db: &mut PgConnection,
+    user: Option<i32>,
+    agent: i32,
+    source: Projection,
+    mut target: Projection,
+) -> Result<super::merge::MergeResult, ApiError> {
+    let (from, to) = (source.id, target.id);
     let mut coordinates = directory::coordinates_from(&target.metadata)?;
     if !coordinates.merge(directory::coordinates_from(&source.metadata)?) {
         return Err(conflict("The merged contact exceeds the coordinate limit."));
@@ -522,10 +625,7 @@ pub(super) async fn merge(
         fields.remove("galaris_user_id");
     }
     let identities = directory::identities(db, agent, to).await?;
-    let name = directory::get(db, agent, to)
-        .await?
-        .ok_or_else(missing)?
-        .display_name;
+    let name = directory::display_name(&target.metadata, &target.title, &identities);
     refresh(db, user, agent, target, &name, &identities, &coordinates).await?;
     if !crate::app::memory::contact_projection::retire_merged_contact(db, agent, from, to, user)
         .await?

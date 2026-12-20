@@ -5,10 +5,15 @@ use sqlx::PgConnection;
 
 use crate::core::{http::ApiError, params};
 
+pub(super) const NAME: &str = "PROCESS_SANITIZE_MAX_BYTES";
+
 pub(in crate::app::process) async fn limit(db: &mut PgConnection) -> Result<usize, ApiError> {
-    const NAME: &str = "PROCESS_SANITIZE_MAX_BYTES";
     let stored = params::stored_value_in(db, NAME).await?;
-    params::normalized_runtime_value(NAME, stored.as_deref())
+    parse_limit(stored.as_deref())
+}
+
+pub(super) fn parse_limit(stored: Option<&str>) -> Result<usize, ApiError> {
+    params::normalized_runtime_value(NAME, stored)
         .and_then(|value| value.parse().ok())
         .ok_or_else(ApiError::internal)
 }

@@ -33,11 +33,13 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
 }
 
 async fn run(pool: &PgPool) -> Result<(), sqlx::Error> {
-    let days = params::stored_value(pool, RETENTION_PARAM)
-        .await?
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or_default();
     let mut tx = pool.begin().await?;
+    // Pin the opt-in policy for this batch of irreversible trace removals.
+    let days = params::lock_stored_values(&mut tx, &[RETENTION_PARAM])
+        .await?
+        .get(RETENTION_PARAM)
+        .and_then(|value| value.as_deref()?.parse::<u64>().ok())
+        .unwrap_or_default();
     prune(&mut tx, days, BATCH_SIZE, false).await?;
     tx.commit().await
 }

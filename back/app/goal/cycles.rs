@@ -83,9 +83,9 @@ pub(super) async fn list(
     page_size: i64,
     offset: i64,
 ) -> Result<Option<CyclePage>, sqlx::Error> {
-    let visible: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM public.goals g
+    let total: Option<i64> = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM public.goal_cycles c WHERE c.goal_id=g.id)
+            FROM public.goals g
             WHERE g.id = $1 AND g.deleted_at IS NULL
             AND ($3 OR (
                 EXISTS (SELECT 1 FROM public.agents a
@@ -94,23 +94,17 @@ pub(super) async fn list(
                     SELECT 1 FROM public.agents r
                     WHERE r.id = g.referrer_agent_id AND r.user_id = $2 AND r.deleted_at IS NULL
                 ))
-            ))
-        )",
+            ))",
     )
     .bind(goal)
     .bind(user)
     .bind(all_agents)
-    .fetch_one(&mut *db)
+    .fetch_optional(&mut *db)
     .await?;
-    if !visible {
-        return Ok(None);
+    let Some(total) = total else { return Ok(None) };
+    if offset >= total {
+        return Ok(Some(CyclePage { items: Vec::new(), total, page, page_size }));
     }
-
-    let total: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM public.goal_cycles WHERE goal_id = $1")
-            .bind(goal)
-            .fetch_one(&mut *db)
-            .await?;
     let items = sqlx::query_as(
         "SELECT c.id, c.memory_item_id, c.goal_id, c.sequence, c.trigger_kind::text,
                 c.source_cycle_id, c.work_id, c.process_run_reference, c.process_run_engine,
@@ -154,15 +148,10 @@ pub(super) async fn stop_failed_judgement(
     ).bind(goal).fetch_optional(&mut *db).await?;
     if let Some((cycle, work)) = closed {
         enqueue_children(db, goal, cycle).await?;
-        if let Some(work) = work
-            && let Some(revision) = sqlx::query_scalar::<_, i32>(
-                "SELECT revision FROM public.work WHERE id=$1 FOR NO KEY UPDATE",
-            )
-            .bind(work)
-            .fetch_optional(&mut *db)
-            .await?
-        {
-            crate::app::work::release_goal_judgement_for_terminal_work(db, work, revision).await?;
+        if let Some(work) = work {
+            // This manual stop takes the current terminal revision under
+            // the Work lock. It does not replay a previously observed result.
+            crate::app::work::release_goal_judgement_for_terminal_work(db, work, None).await?;
         }
     }
     Ok(())

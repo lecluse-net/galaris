@@ -10,9 +10,9 @@ use caseless::Caseless;
 use serde::{Deserialize, Serialize};
 
 use crate::core::{
-    authorize::check_any_in,
+    authorize::granted_codes_in,
     http::{ApiError, AppState, localized},
-    user::{Actor, PROFILE_COLUMNS, Profile},
+    user::{Actor, active_options},
 };
 
 pub(super) fn routes() -> Router<AppState> {
@@ -52,11 +52,13 @@ async fn owner_options(
     headers: HeaderMap,
     query: Result<Query<Filter>, QueryRejection>,
 ) -> Result<Json<OwnerOptions>, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
-    if !check_any_in(&mut *tx, &actor, &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"]).await? {
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
+    let grants = granted_codes_in(
+        &mut *tx,
+        &actor,
+        &["DOCUMENT_EDIT", "DOCUMENT_ADMIN", "AGENT_MANAGE_ALL", "DOCUMENT_ASSIGN_ALL_USERS"],
+    ).await?;
+    if !grants.contains("DOCUMENT_EDIT") && !grants.contains("DOCUMENT_ADMIN") {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -88,32 +90,17 @@ async fn owner_options(
     }
     let search = fold(filter.search.trim());
     let current = actor.user.id;
-    let all_agents = check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let all_users = check_any_in(&mut *tx, &actor, &["DOCUMENT_ASSIGN_ALL_USERS"]).await?;
-
-    let agents: Vec<(i32, String, String, String, bool)> = sqlx::query_as(
-        "SELECT id,first_name,last_name,code,avatar IS NOT NULL FROM public.agents
-         WHERE deleted_at IS NULL AND ($2 OR user_id=$1)",
-    )
-    .bind(current)
-    .bind(all_agents)
-    .fetch_all(&mut *tx)
-    .await?;
-    let user_sql =
-        format!("SELECT {PROFILE_COLUMNS} FROM public.users WHERE is_active AND ($2 OR id=$1)");
-    let users: Vec<Profile> = sqlx::query_as(&user_sql)
-        .bind(current)
-        .bind(all_users)
-        .fetch_all(&mut *tx)
-        .await?;
+    let all_agents = grants.contains("AGENT_MANAGE_ALL");
+    let all_users = grants.contains("DOCUMENT_ASSIGN_ALL_USERS");
+    let agents = crate::app::agent::managed_options(&mut tx, current, all_agents).await?;
+    let users = active_options(&mut tx, current, all_users).await?;
     tx.commit().await?;
 
     // The existing picker paginates locally. Filtering and sorting must not
     // silently drop selectable owners beyond the first page.
     let mut agents: Vec<_> = agents
         .into_iter()
-        .filter_map(|(id, first, last, code, has_avatar)| {
-            let name = format!("{first} {last}");
+        .filter_map(|(id, name, code, has_avatar)| {
             let name = name.trim();
             let label = if name.is_empty() { &code } else { name }.to_owned();
             fold(&format!("{label} {code}"))

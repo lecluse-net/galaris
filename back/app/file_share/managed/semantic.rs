@@ -84,18 +84,11 @@ impl Search {
         let cached = if input["refresh"] == true {
             None
         } else {
-            sqlx::query_scalar::<_, Value>(
-                "SELECT payload FROM file_derivatives WHERE file_id=$1
-                AND namespace=$2 AND fingerprint=$3 AND octet_length(payload::text)<4000000",
-            )
-            .bind(file)
-            .bind(NAMESPACE)
-            .bind(&fingerprint)
-            .fetch_optional(&mut **tx)
+            storage::derivative(tx, file, NAMESPACE, &fingerprint, 4_000_000)
             .await?
             .and_then(|v| serde_json::from_value::<Vec<Vec<f64>>>(v).ok())
             .filter(|v| {
-                v.len() == bodies.len()
+                !v.is_empty() && v.len() == bodies.len()
                     && !v[0].is_empty()
                     && v.iter().all(|row| row.len() == v[0].len())
             })
@@ -160,17 +153,11 @@ impl Search {
         };
         // Never cache the question vector or individual answers.
         if save && serde_json::to_vec(&vectors[1..]).is_ok_and(|v| v.len() <= 3_000_000) {
-            sqlx::query(
-                "INSERT INTO file_derivatives(id,file_id,namespace,fingerprint,payload)
-                VALUES(gen_random_uuid(),$1,$2,$3,$4) ON CONFLICT(file_id,namespace)
-                DO UPDATE SET fingerprint=excluded.fingerprint,payload=excluded.payload",
+            storage::store_derivative(
+                tx, self.file, NAMESPACE, &self.fingerprint, &json!(&vectors[1..]),
+                storage::DerivativeWrite::ChangedPayload,
             )
-            .bind(self.file)
-            .bind(NAMESPACE)
-            .bind(self.fingerprint)
-            .bind(json!(&vectors[1..]))
-            .execute(&mut **tx)
-            .await?;
+                .await?;
         }
         Ok(Some(passages::render(input, &manifest, quotes, true)))
     }

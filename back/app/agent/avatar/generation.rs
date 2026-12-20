@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 
-use super::{EDIT, GLOBAL, normalize, replace_avatar_in, require_target};
+use super::{EDIT, normalize, replace_avatar_in, require_target};
 use crate::{
     app::image::generation::{self, Dispatch, Error},
     core::{
@@ -48,6 +48,8 @@ struct Snapshot {
     user_id: i32,
     #[serde(skip)]
     updated_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    digest: Option<String>,
     first_name: String,
     last_name: String,
     gender: String,
@@ -160,9 +162,13 @@ async fn lock_editor(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     headers: &HeaderMap,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     actor.lock_web_session(tx, headers).await?;
-    super::super::creation::require_locked(tx, actor, headers, EDIT).await
+    let grants = authorize::lock_granted_codes_in(
+        tx, actor.user.id, actor.role_id, &["AGENT_EDIT", "AGENT_MANAGE_ALL"],
+    ).await?;
+    super::super::creation::require_grants(&grants, headers, EDIT)?;
+    Ok(grants.contains("AGENT_MANAGE_ALL"))
 }
 
 async fn target_in(
@@ -171,9 +177,8 @@ async fn target_in(
     headers: &HeaderMap,
     id: i32,
 ) -> Result<Snapshot, ApiError> {
-    lock_editor(tx, actor, headers).await?;
-    let global = authorize::lock_any(tx, actor.user.id, actor.role_id, GLOBAL).await?;
-    let target = lock_snapshot(tx, id).await?;
+    let global = lock_editor(tx, actor, headers).await?;
+    let target = lock_snapshot(tx, id, false).await?;
     require_target(
         global,
         target.as_ref().map(|row| row.user_id),
@@ -186,15 +191,18 @@ async fn target_in(
 async fn lock_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
+    include_digest: bool,
 ) -> Result<Option<Snapshot>, sqlx::Error> {
     let target: Option<Snapshot> = sqlx::query_as(
         "SELECT a.user_id,a.updated_at,a.first_name,a.last_name,t.gender,
-                a.personality,a.job_title,a.job_description
+                a.personality,a.job_title,a.job_description,
+                CASE WHEN $2 THEN encode(sha256(a.avatar),'hex') END AS digest
            FROM public.agents a JOIN public.titles t ON t.id=a.title_id
            WHERE a.id=$1 AND a.deleted_at IS NULL
            FOR NO KEY UPDATE OF a FOR SHARE OF t",
     )
     .bind(id)
+    .bind(include_digest)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(target)
@@ -204,16 +212,11 @@ pub(crate) async fn delegated_snapshot(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
 ) -> Result<Option<Value>, sqlx::Error> {
-    let Some(profile) = lock_snapshot(tx, id).await? else {
+    let Some(profile) = lock_snapshot(tx, id, true).await? else {
         return Ok(None);
     };
-    let digest: Option<String> =
-        sqlx::query_scalar("SELECT encode(sha256(avatar),'hex') FROM public.agents WHERE id=$1")
-            .bind(id)
-            .fetch_one(&mut **tx)
-            .await?;
     Ok(Some(
-        json!({"manager":profile.user_id,"revision":profile.updated_at,"digest":digest,"profile":profile}),
+        json!({"manager":profile.user_id,"revision":profile.updated_at,"digest":profile.digest,"profile":profile}),
     ))
 }
 
@@ -222,7 +225,7 @@ pub(crate) async fn delegated_prompt(
     id: i32,
     instructions: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    Ok(lock_snapshot(tx, id)
+    Ok(lock_snapshot(tx, id, false)
         .await?
         .map(|target| portrait_prompt(&target, instructions)))
 }

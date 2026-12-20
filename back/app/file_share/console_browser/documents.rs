@@ -1,10 +1,14 @@
 //! Text and Data share navigation but retain independent privileges. A
 //! management listing never promotes the selected Agent's document ACL.
 use super::{
-    Actor, ApiError, AppState, GLOBAL, HeaderMap, Json, Postgres, READ, Response, StatusCode,
-    Transaction, Value, authorize, json, native,
+    Actor, ApiError, AppState, HeaderMap, Json, Postgres, READ, Response, StatusCode,
+    Transaction, Value, json, native,
 };
-use crate::app::document::{AttachmentEntry, data_lifecycle, file_browser};
+use super::super::access::{any, for_agent_with_grants};
+use crate::app::document::{
+    AttachmentEntry, data_lifecycle,
+    file_browser::{self, Attachment, Doc, Viewer},
+};
 use uuid::Uuid;
 
 const TEXT: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
@@ -96,35 +100,6 @@ fn root(data: bool) -> Value {
         json!({"uri":"document://","name":"Documents","label_code":"scheme_document","is_collection":true,
           "media_type":"inode/directory","capabilities":["info","list"]})
     })
-}
-
-#[derive(sqlx::FromRow)]
-struct Doc {
-    human_read: bool,
-    agent_ids: Vec<i32>,
-    id: Uuid,
-    title: String,
-    format: String,
-    format_version: i32,
-    media_type: String,
-    revision: i32,
-    lock_version: i32,
-    size_bytes: i64,
-    content_hash: String,
-    updated_at: Option<chrono::DateTime<chrono::Utc>>,
-    temporal: Option<Value>,
-    deletion_protected: bool,
-    content_profile_version: Option<i32>,
-    folder: Option<String>,
-    goal: Option<String>,
-    attachments: Option<Value>,
-    can_write: bool,
-    can_manage_owner: bool,
-    file_id: Option<Uuid>,
-    content: Option<String>,
-    provider_code: String,
-    resource_id: Option<String>,
-    sources: Vec<String>,
 }
 
 impl Doc {
@@ -220,10 +195,7 @@ impl Doc {
 
 struct Access {
     db: Transaction<'static, Postgres>,
-    user: i32,
-    agent: i32,
-    global: bool,
-    management: bool,
+    viewer: Viewer,
     text: bool,
     data: bool,
     admin: bool,
@@ -239,30 +211,28 @@ impl Access {
         data: bool,
         rights: super::MetadataAccess,
     ) -> Result<Self, ApiError> {
-        let mut db = super::super::access::for_agent(
-            state,
-            actor,
-            &HeaderMap::new(),
-            agent,
-            if rights != super::MetadataAccess::Browser {
-                rights.grants()
-            } else if data { DATA } else { data_lifecycle::READ },
-        )
-        .await?;
+        let required = if rights != super::MetadataAccess::Browser {
+            rights.grants()
+        } else if data {
+            DATA
+        } else {
+            data_lifecycle::READ
+        };
+        let (db, grants) = for_agent_with_grants(
+            state, actor, &HeaderMap::new(), agent, required, &[TEXT, DATA, READ].concat(),
+        ).await?;
         Ok(Self {
-            user: actor.user.id,
-            agent,
-            management,
-            global: authorize::check_any_in(&mut *db, actor, GLOBAL).await?,
-            text: rights == super::MetadataAccess::DatasetAttachment
-                || authorize::check_any_in(&mut *db, actor, TEXT).await?,
-            data: rights != super::MetadataAccess::Browser
-                || authorize::check_any_in(&mut *db, actor, DATA).await?,
-            files: authorize::check_any_in(&mut *db, actor, READ).await?,
-            admin: management
-                && authorize::check_any_in(&mut *db, actor, &["DOCUMENT_ADMIN", "DATASET_ADMIN"])
-                    .await?,
             db,
+            viewer: Viewer {
+                user: actor.user.id,
+                agent,
+                management,
+                global: grants.contains("AGENT_MANAGE_ALL"),
+            },
+            text: rights == super::MetadataAccess::DatasetAttachment || any(&grants, TEXT),
+            data: rights != super::MetadataAccess::Browser || any(&grants, DATA),
+            files: any(&grants, READ),
+            admin: management && any(&grants, &["DOCUMENT_ADMIN", "DATASET_ADMIN"]),
         })
     }
 
@@ -281,22 +251,10 @@ impl Access {
         navigation: bool,
         page: &Page<'_>,
     ) -> Result<(Value, Value, Value), ApiError> {
-        let (mut info, items, ancestors): (Value, Value, Value) =
-            sqlx::query_as(&file_browser::navigation())
-                .bind(id)
-                .bind(self.user)
-                .bind((!self.management).then_some(self.agent))
-                .bind(false)
-                .bind(self.global)
-                .bind(false)
-                .bind(navigation)
-                .bind(page.query)
-                .bind(page.offset)
-                .bind(self.agent)
-                .bind(page.fetch())
-                .fetch_optional(&mut *self.db)
-                .await?
-                .ok_or_else(missing)?;
+        let (mut info, items, ancestors) = self.viewer
+            .folders(&mut self.db, id, navigation, page.request())
+            .await?
+            .ok_or_else(missing)?;
         if id.is_none() {
             info["label_code"] = json!("collection_document_folders");
         }
@@ -310,43 +268,11 @@ impl Access {
         body: bool,
         page: &Page<'_>,
     ) -> Result<Vec<Doc>, ApiError> {
-        let managed = data && self.management;
-        Ok(sqlx::query_as(&file_browser::resources())
-            .bind(id)
-            .bind(self.user)
-            .bind((!managed).then_some(self.agent))
-            .bind(false)
-            .bind(self.global)
-            .bind(managed)
-            .bind(body)
-            .bind(page.query)
-            .bind(data)
-            .bind(page.after)
-            .bind(page.offset)
-            .bind(page.fetch())
-            .fetch_all(&mut *self.db)
-            .await?)
+        Ok(self.viewer.documents(&mut self.db, id, data, body, page.request()).await?)
     }
 
     async fn one(&mut self, id: Uuid, data: bool, body: bool) -> Result<Doc, ApiError> {
-        let alias: Option<Uuid> = if data {
-            None
-        } else {
-            sqlx::query_scalar(
-                "SELECT dataset_id FROM public.dataset_aliases WHERE legacy_document_id=$1",
-            )
-            .bind(id)
-            .fetch_optional(&mut *self.db)
-            .await?
-        };
-        let row = self
-            .documents(Some(alias.unwrap_or(id)), data, body, &Page::default())
-            .await?
-            .pop()
-            .ok_or_else(missing)?;
-        if alias.is_some() && row.format != "data" {
-            return Err(missing());
-        }
+        let row = self.viewer.one(&mut self.db, id, data, body).await?.ok_or_else(missing)?;
         if !(if row.format == "data" {
             self.data
         } else {
@@ -389,21 +315,16 @@ impl<'a> Page<'a> {
         }
         Ok(p)
     }
-    fn fetch(&self) -> i64 {
-        self.limit as i64 + 1
+    fn request(&self) -> file_browser::Page<'a> {
+        file_browser::Page {
+            after: self.after,
+            query: self.query,
+            offset: self.offset,
+            fetch: self.limit as i64 + 1,
+        }
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct Attachment {
-    id: Uuid,
-    uri: String,
-    name: String,
-    media_type: String,
-    size_bytes: Option<i32>,
-    sha256: Option<String>,
-    file_id: Option<Uuid>,
-}
 impl Attachment {
     fn describe(&self, doc: &Doc) -> Value {
         descriptor(
@@ -421,16 +342,7 @@ impl Access {
         id: Option<Uuid>,
         page: &Page<'_>,
     ) -> Result<Vec<Attachment>, ApiError> {
-        Ok(sqlx::query_as("SELECT a.id,a.uri,coalesce(f.name,a.name) AS name,a.media_type,a.size_bytes,a.sha256,a.file_id
-            FROM public.dataset_attachments a LEFT JOIN public.files f ON f.id=a.file_id
-            AND a.uri='file://'||f.id AND f.deleted_at IS NULL AND f.purged_at IS NULL
-            WHERE a.dataset_id=$1 AND a.deleted_at IS NULL AND ($2::uuid IS NULL OR a.id=$2)
-            AND (a.file_id IS NULL OR EXISTS (SELECT FROM public.file_context_access r
-                WHERE r.file_id=a.file_id AND r.in_document AND (r.user_id=$6 OR r.agent_id=ANY($7))))
-            AND ($3::uuid IS NULL OR a.id>$3) AND strpos(lower(coalesce(f.name,a.name)),lower($4))>0
-            ORDER BY a.id LIMIT $5")
-            .bind(doc.id).bind(id).bind(page.after).bind(page.query).bind(page.fetch())
-            .bind(doc.human_read.then_some(self.user)).bind(&doc.agent_ids).fetch_all(&mut *self.db).await?)
+        Ok(self.viewer.data_attachments(&mut self.db, doc, id, page.request()).await?)
     }
     async fn attachment(&mut self, doc: &Doc, id: Uuid) -> Result<Value, ApiError> {
         if doc.format == "data" {
@@ -479,6 +391,68 @@ async fn resolve(
     original["metadata"]["rename_uri"] = item["metadata"]["rename_uri"].clone();
     original["metadata"]["can_rename"] = item["metadata"]["can_rename"].clone();
     Ok(original)
+}
+
+/// Only exact local identities can share a lookup. Missing keys belong to
+/// other providers and retain their own per-URI checks and timeout. A
+/// present key with no value is a denial, including a denied legacy alias.
+pub(crate) async fn internal_descriptors(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    agent: i32,
+    uris: &[&str],
+) -> Result<std::collections::HashMap<String, Option<Value>>, ApiError> {
+    let mut result = std::collections::HashMap::new();
+    let mut kinds = std::collections::BTreeMap::new();
+    for &uri in uris {
+        let Some((scheme, raw)) = uri.split_once("://") else { continue };
+        if !matches!(scheme, "document" | "data") && !(cfg!(target_os = "linux") && scheme == "file") {
+            continue;
+        }
+        let Ok(id) = uuid(raw) else { continue };
+        if result.insert(uri.to_owned(), None).is_none() {
+            kinds.entry(scheme).or_insert_with(Vec::new).push(id);
+        }
+    }
+    if result.is_empty() {
+        return Ok(result);
+    }
+    let resolve = async {
+        let mut access = match Access::begin(
+            state, actor, agent, true, false, super::MetadataAccess::Attachment,
+        ).await {
+            Ok(access) => access,
+            Err(error) if matches!(error.status(), StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        for (scheme, ids) in kinds {
+            #[cfg(target_os = "linux")]
+            if scheme == "file" {
+                for (id, value) in crate::app::file_share::downloads::descriptors(&mut access.db, agent, &ids).await? {
+                    if super::attachable(&value) {
+                        result.insert(format!("file://{id}"), Some(value));
+                    }
+                }
+                continue;
+            }
+            for batch in ids.chunks(500) {
+                for (requested, doc) in access.viewer.many(&mut access.db, batch, scheme == "data").await? {
+                    if (doc.format == "data" && access.data) || (doc.format != "data" && access.text) {
+                        let value = doc.describe(false, access.admin);
+                        if super::attachable(&value) {
+                            result.insert(format!("{scheme}://{requested}"), Some(value));
+                        }
+                    }
+                }
+            }
+        }
+        access.db.commit().await?;
+        Ok::<_, ApiError>(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), resolve)
+        .await.map_err(|_| super::unavailable(headers))??;
+    Ok(result)
 }
 
 pub(super) async fn info(
@@ -710,14 +684,7 @@ pub(crate) async fn agent_resource(
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     use axum::response::IntoResponse;
-    let user: i32 = sqlx::query_scalar(
-        "SELECT a.user_id FROM public.agents a JOIN public.users u ON u.id=a.user_id
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND u.is_active FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or_else(missing)?;
+    let user = crate::app::agent::lock_active_manager(&mut db, agent).await?.ok_or_else(missing)?;
     if uri.starts_with("file://") || uri.starts_with("galaris://processes/runs/") {
         return super::super::downloads::agent_file(db, agent, uri, preview, headers).await;
     }
@@ -726,7 +693,7 @@ pub(crate) async fn agent_resource(
     }
     let (data, target) = parse(uri)?;
     let mut access = Access {
-        db, user, agent, global: false, management: false, admin: false,
+        db, viewer: Viewer { user, agent, global: false, management: false }, admin: false,
         text: true, data: true, files: true,
     };
     if let Some(preview) = preview {
@@ -789,8 +756,8 @@ async fn authorized_content(
             if source.starts_with("data://") || source.starts_with("document://") {
                 return Err(missing());
             }
-            let agent = access.agent;
-            let management = access.management;
+            let agent = access.viewer.agent;
+            let management = access.viewer.management;
             #[cfg(target_os = "linux")]
             if browser.is_none() && source.starts_with("file://") {
                 return super::super::downloads::agent_file(
@@ -833,16 +800,11 @@ async fn authorized_content(
     {
         use crate::core::{
             http::file_response::{self, Disposition, Representation},
-            storage::{DiskIdentity, configured_file_root, file_key},
+            storage::{DiskIdentity, configured_file_root},
         };
-        let (size,digest):(i64,String)=sqlx::query_as(
-            "SELECT f.size_bytes,f.sha256 FROM public.files f WHERE f.id=$1 AND f.backend='disk'
-            AND f.deleted_at IS NULL AND f.purged_at IS NULL AND f.storage_key=$2 AND
-            (CASE WHEN $3 THEN EXISTS(SELECT FROM public.document_attachments a WHERE a.document_id=$4 AND a.id=f.id AND a.active)
-            ELSE EXISTS(SELECT FROM public.documents d WHERE d.id=$4 AND d.file_id=f.id AND d.deleted_at IS NULL) END)
-            FOR SHARE OF f")
-            .bind(file).bind(file_key(file)).bind(attachment.is_some()).bind(doc.id)
-            .fetch_optional(&mut *access.db).await?.ok_or_else(missing)?;
+        let (size, digest) = file_browser::lock_file(
+            &mut access.db, doc.id, file, attachment.is_some(),
+        ).await?.ok_or_else(missing)?;
         let size = size.try_into().map_err(|_| invalid())?;
         check_size(size)?;
         let root = configured_file_root().ok_or_else(missing)?;

@@ -21,10 +21,10 @@ pub(crate) fn prompt(args: &Map<String, Value>) -> Result<String, InferenceError
 pub(crate) fn options(media: &str, language: &str, prompt: &str) -> Vec<Value> {
     vec![json!(media), json!(language), json!(prompt)]
 }
-pub(crate) fn validate(bytes: &[u8], media: &str) -> Result<(), InferenceError> {
-    let image = super::native::Source::parse(bytes.to_vec()).map_err(|_| INVALID)?;
+pub(crate) fn validate(bytes: Vec<u8>, media: &str) -> Result<Vec<u8>, InferenceError> {
+    let image = super::native::Source::parse(bytes).map_err(|_| INVALID)?;
     if image.media_type() != media {
         return Err(INVALID);
     }
-    Ok(())
+    Ok(image.into_bytes())
 }

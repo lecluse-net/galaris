@@ -63,16 +63,23 @@ pub(super) async fn snapshot_revision(
     item: Uuid,
     author_agent_id: Option<i32>,
 ) -> Result<(), sqlx::Error> {
+    snapshot_revisions(db, &[item], author_agent_id).await
+}
+
+pub(super) async fn snapshot_revisions(
+    db: &mut PgConnection,
+    items: &[Uuid],
+    author_agent_id: Option<i32>,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO public.memory_revisions
            (id,item_id,revision,provider_code,resource_id,content,content_hash,content_type,
             media_type,content_profile_version,filename,title,keywords,metadata,temporal,author_agent_id)
-         SELECT $2,id,revision,provider_code,resource_id,content,content_hash,content_type,
-                media_type,content_profile_version,metadata->>'memory_filename',title,keywords,metadata,temporal,$3
-         FROM public.memory_items WHERE id=$1",
+         SELECT gen_random_uuid(),id,revision,provider_code,resource_id,content,content_hash,content_type,
+                media_type,content_profile_version,metadata->>'memory_filename',title,keywords,metadata,temporal,$2
+         FROM public.memory_items WHERE id=ANY($1)",
     )
-    .bind(item)
-    .bind(Uuid::new_v4())
+    .bind(items)
     .bind(author_agent_id)
     .execute(db)
     .await?;
@@ -85,16 +92,33 @@ pub(crate) async fn stage_index(
     item: Uuid,
     fingerprint: &str,
 ) -> Result<(), sqlx::Error> {
-    let nonce = Uuid::new_v4();
+    stage_indexes(db, &[(item, fingerprint)]).await
+}
+
+/// One durable intent per item, one committed wakeup per batch.
+pub(super) async fn stage_indexes(
+    db: &mut PgConnection,
+    entries: &[(Uuid, impl AsRef<str>)],
+) -> Result<(), sqlx::Error> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let (items, hashes): (Vec<_>, Vec<_>) = entries.iter()
+        .map(|(item, hash)| (*item, hash.as_ref()))
+        .unzip();
     sqlx::query(
-        "INSERT INTO public.memory_automation_jobs (id,kind,idempotency_key,payload)
-         VALUES($1,'semantic_index',$2,$3)",
+        "WITH jobs AS MATERIALIZED (
+             SELECT gen_random_uuid() AS id, item, fingerprint
+             FROM unnest($1::uuid[],$2::text[]) AS targets(item,fingerprint)
+         )
+         INSERT INTO public.memory_automation_jobs (id,kind,idempotency_key,payload)
+         SELECT id,'semantic_index',
+                encode(sha256(convert_to('semantic_index:'||item::text||':'||fingerprint||':'||id::text,'UTF8')), 'hex'),
+                jsonb_build_object('item_id',item,'source_fingerprint',fingerprint)
+         FROM jobs",
     )
-    .bind(nonce)
-    .bind(digest(&format!(
-        "semantic_index:{item}:{fingerprint}:{nonce}"
-    )))
-    .bind(json!({"item_id":item,"source_fingerprint":fingerprint}))
+    .bind(items)
+    .bind(hashes)
     .execute(&mut *db)
     .await?;
     crate::core::websocket::notify(db, "memory.index", None, serde_json::Value::Null).await
@@ -108,18 +132,23 @@ pub(crate) async fn enqueue_document_projections(
     documents: &[Uuid],
     goals: &[Uuid],
 ) -> Result<(), sqlx::Error> {
+    if documents.is_empty() && goals.is_empty() {
+        return Ok(());
+    }
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
+    if !documents.is_empty() {
+        sqlx::query(
+            "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
          SELECT gen_random_uuid(), 'document_projection',
                 'document_projection:' || document::text || ':' || gen_random_uuid()::text,
                 jsonb_build_object('identity',document,'folder',false)
          FROM unnest($1::uuid[]) AS docs(document)
          CROSS JOIN (VALUES ('index'), ('update')) AS events(action)",
-    )
-    .bind(documents)
-    .execute(&mut *tx)
-    .await?;
+        )
+        .bind(documents)
+        .execute(&mut *tx)
+        .await?;
+    }
     stage_goal_projections(&mut tx, goals).await?;
     tx.commit().await
 }
@@ -171,6 +200,9 @@ pub(crate) async fn stage_document_structure(
     documents: &[Uuid],
     folders: &[Uuid],
 ) -> Result<(), sqlx::Error> {
+    if documents.is_empty() && folders.is_empty() {
+        return Ok(());
+    }
     sqlx::query(
         "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
          SELECT gen_random_uuid(), 'document_projection',
@@ -206,6 +238,9 @@ async fn stage_profile_changes(
     agents: &[i32],
     action: &str,
 ) -> Result<(), sqlx::Error> {
+    if agents.is_empty() {
+        return Ok(());
+    }
     sqlx::query(
         "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
          SELECT gen_random_uuid(), 'source_projection',
@@ -218,11 +253,6 @@ async fn stage_profile_changes(
     .bind(action)
     .execute(&mut *db)
     .await?;
-    if !agents.is_empty() {
-        crate::core::websocket::notify(db, "memory.source", None, serde_json::Value::Null).await?;
-    }
-    for &agent in agents {
-        super::realtime::invalidate_agent(db, agent).await?;
-    }
-    Ok(())
+    crate::core::websocket::notify(db, "memory.source", None, serde_json::Value::Null).await?;
+    super::realtime::invalidate_agents(db, agents.iter().copied()).await
 }

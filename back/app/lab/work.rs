@@ -16,6 +16,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
 pub(super) mod analysis;
+mod references;
 
 const READ: &[&str] = &["EVALUATION_ACCESS", "EVALUATION_EDIT"];
 const EDIT: &[&str] = &["EVALUATION_EDIT"];
@@ -70,10 +71,8 @@ async fn edit_scope(
 ) -> Result<(Transaction<'static, Postgres>, Option<i32>), ApiError> {
     let mut tx = state.pool.begin().await?;
     lock_account_sharing(&mut tx).await?;
-    actor.lock_grant(&mut tx, headers, EDIT).await?;
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    Ok((tx, (!global).then_some(actor.user.id)))
+    let grants = actor.lock_grants(&mut tx, headers, EDIT, &["AGENT_MANAGE_ALL"]).await?;
+    Ok((tx, (!grants.contains("AGENT_MANAGE_ALL")).then_some(actor.user.id)))
 }
 
 pub(super) async fn read_scope(
@@ -82,15 +81,31 @@ pub(super) async fn read_scope(
     headers: &HeaderMap,
     privileges: &[&str],
 ) -> Result<(Transaction<'static, Postgres>, Option<i32>), ApiError> {
+    read_scopes(state, actor, headers, &[privileges]).await
+}
+
+/// Each group is required, with any one grant in the group. Read the
+/// management scope in the same repeatable snapshot as the projection.
+pub(super) async fn read_scopes(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    groups: &[&[&str]],
+) -> Result<(Transaction<'static, Postgres>, Option<i32>), ApiError> {
     let mut tx = state
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, actor, privileges).await? {
-        return Err(authorize::missing_privileges(headers, privileges));
+    let codes = groups.iter().flat_map(|group| group.iter().copied())
+        .chain(["AGENT_MANAGE_ALL"])
+        .collect::<Vec<_>>();
+    let grants = authorize::granted_codes_in(&mut *tx, actor, &codes).await?;
+    for group in groups {
+        if !group.iter().any(|&code| grants.contains(code)) {
+            return Err(authorize::missing_privileges(headers, group));
+        }
     }
-    let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
-    Ok((tx, (!global).then_some(actor.user.id)))
+    Ok((tx, (!grants.contains("AGENT_MANAGE_ALL")).then_some(actor.user.id)))
 }
 
 #[derive(Deserialize)]
@@ -231,21 +246,9 @@ async fn add(
     Json(data): Json<Add>,
 ) -> Result<(StatusCode, Json<Reference>), ApiError> {
     let (mut tx, owner) = edit_scope(&state, &actor, &headers).await?;
-    let work = sqlx::query_as::<_, Summary>(concat!(
-        include_str!("work.sql"),
-        " AND w.id=$2 AND ($1 IS NULL OR EXISTS(
-           SELECT 1 FROM agents owner WHERE owner.id=w.agent_id AND owner.user_id=$1
-           AND owner.deleted_at IS NULL FOR SHARE)) FOR SHARE OF w"
-    ))
-    .bind(owner)
-    .bind(data.work_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing(&headers, false))?;
-    sqlx::query("INSERT INTO lab_work_items(work_id) VALUES($1) ON CONFLICT(work_id) DO NOTHING")
-        .bind(data.work_id)
-        .execute(&mut *tx)
-        .await?;
+    let work = references::attach(&mut tx, owner, data.work_id, false)
+        .await?
+        .ok_or_else(|| missing(&headers, false))?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -263,18 +266,7 @@ async fn remove(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let (mut tx, owner) = edit_scope(&state, &actor, &headers).await?;
-    let removed = sqlx::query(concat!(
-        "DELETE FROM lab_work_items WHERE work_id IN (SELECT work_id FROM (",
-        include_str!("work.sql"),
-        " AND w.id=$2 AND ($1 IS NULL OR EXISTS(
-           SELECT 1 FROM agents owner WHERE owner.id=w.agent_id AND owner.user_id=$1
-           AND owner.deleted_at IS NULL FOR SHARE)) FOR SHARE OF w) v)"
-    ))
-    .bind(owner)
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    if removed.rows_affected() == 0 {
+    if !references::detach(&mut tx, owner, id).await? {
         return Err(missing(&headers, true));
     }
     tx.commit().await?;
@@ -379,31 +371,40 @@ async fn diagnoses(
         return Err(invalid());
     }
     let (mut tx, owner) = read_scope(&state, &actor, &headers, READ).await?;
-    let selected: bool = sqlx::query_scalar(concat!(
-        "SELECT EXISTS(SELECT FROM lab_work_items WHERE work_id=v.work_id) FROM (",
-        include_str!("work.sql"),
-        " AND w.id=$2) v"
-    ))
-    .bind(owner)
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing(&headers, false))?;
+    let (_, selected) = references::selected(&mut tx, id, owner, false)
+        .await?
+        .ok_or_else(|| missing(&headers, false))?;
     if !selected {
         return Err(missing(&headers, true));
     }
-    let rows = sqlx::query_as(
-        "SELECT id,work_id,work_revision,language,prompt_version,model,
-        content,evidence_coverage AS evidence,duration,cost,created_at,created_by
-        FROM lab_work_diagnoses WHERE work_id=$1 AND deleted_at IS NULL
-        ORDER BY created_at DESC,id DESC LIMIT $2",
-    )
-    .bind(id)
-    .bind(limit)
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows = references::diagnoses(&mut tx, id, limit, None).await?;
     tx.commit().await?;
     Ok(Json(rows))
+}
+
+pub(super) async fn change_reference(
+    tx: &mut Transaction<'_, Postgres>,
+    manager: i32,
+    id: Uuid,
+    add: bool,
+) -> Result<serde_json::Value, crate::app::harness::contracts::InferenceError> {
+    use crate::app::harness::contracts::InferenceError;
+    use serde_json::json;
+    let storage = |_: sqlx::Error| InferenceError::Storage;
+    let global = authorize::lock_any(tx, manager, None, &["AGENT_MANAGE_ALL"])
+        .await
+        .map_err(storage)?;
+    let owner = (!global).then_some(manager);
+    if add {
+        let work = references::attach(tx, owner, id, true)
+            .await
+            .map_err(storage)?
+            .ok_or(InferenceError::Forbidden)?;
+        Ok(json!({"work_id":id,"work_uri":format!("galaris://work/{id}"),"work":work}))
+    } else {
+        let removed = references::detach(tx, owner, id).await.map_err(storage)?;
+        Ok(json!({"removed":removed,"work_uri":format!("galaris://work/{id}")}))
+    }
 }
 
 /// Lab holds a reference to Work. Every proposed, executed or replayed
@@ -420,27 +421,17 @@ pub(super) async fn agent_source(
     let global = authorize::lock_any(tx, manager, None, &["AGENT_MANAGE_ALL"])
         .await
         .map_err(storage)?;
-    let work = sqlx::query_as::<_, Summary>(concat!(
-        include_str!("work.sql"),
-        " AND w.id=$2 AND ($1 IS NULL OR EXISTS(
-           SELECT 1 FROM agents owner WHERE owner.id=w.agent_id AND owner.user_id=$1
-           AND owner.deleted_at IS NULL FOR SHARE)) FOR UPDATE OF w"
-    ))
-    .bind((!global).then_some(manager))
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(storage)?
-    .ok_or(InferenceError::Forbidden)?;
+    let work = references::lock_source(tx, (!global).then_some(manager), id)
+        .await
+        .map_err(storage)?
+        .ok_or(InferenceError::Forbidden)?;
     let Some(page) = page else {
         return Ok(json!({"work_id":id,"work_uri":format!("galaris://work/{id}"),"work":work}));
     };
     let page = super::datasets::mcp::Page::parse(page)?;
-    let rows=sqlx::query_as::<_,Diagnosis>(
-        "SELECT id,work_id,work_revision,language,prompt_version,model,
-         content,evidence_coverage AS evidence,duration,cost,created_at,created_by
-         FROM lab_work_diagnoses WHERE work_id=$1 AND deleted_at IS NULL ORDER BY created_at,id LIMIT $2 OFFSET $3 FOR SHARE")
-        .bind(id).bind(page.limit+1).bind(page.offset).fetch_all(&mut **tx).await.map_err(storage)?;
+    let rows = references::diagnoses(tx, id, page.limit + 1, Some(page.offset))
+        .await
+        .map_err(storage)?;
     let next = (rows.len() > page.limit as usize).then_some(page.offset + page.limit);
     Ok(
         json!({"items":rows.into_iter().take(page.limit as usize).collect::<Vec<_>>(),"next_offset":next}),

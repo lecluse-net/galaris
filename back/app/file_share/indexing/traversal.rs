@@ -31,16 +31,19 @@ struct Page {
 }
 
 impl FileTraversal {
+    pub(crate) const DUE: &'static str = "runtime='internal' AND status IN ('queued','running','retry')
+        AND next_attempt_at<=statement_timestamp()";
+
     pub(crate) async fn next(db: &mut PgConnection) -> Result<Option<Self>, sqlx::Error> {
-        sqlx::query_as(
+        static NEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(
             "SELECT id,agent_id,coalesce(connection_id,0) AS connection_id,binding_stamp AS stamp,
                 runtime,statement_timestamp() AS started_at,split_part(root_uri,'://',1) AS scheme,
                 root_uri,CASE WHEN jsonb_typeof(frontier)='array' THEN frontier ELSE '[]' END AS frontier,
                 scanned,max_entries,max_depth,status='queued' AS queued
-             FROM file_index_runs WHERE runtime='internal' AND status IN ('queued','running','retry')
-               AND next_attempt_at<=statement_timestamp()
-             ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",
-        )
+             FROM file_index_runs WHERE {} ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",
+            FileTraversal::DUE,
+        ));
+        sqlx::query_as(&NEXT)
         .fetch_optional(db)
         .await
     }
@@ -152,10 +155,9 @@ impl FileTraversal {
     ) -> Result<(), sqlx::Error> {
         let parent = self.parent().ok_or_else(invalid)?;
         let scope = &self.scope;
-        let mut tx = pool.begin().await?;
         // Resolve credentials and the binding proof from one short snapshot.
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
+        let mut tx = pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
         if !self
             .authorized(&mut tx, std::slice::from_ref(&parent))
@@ -234,24 +236,18 @@ impl FileTraversal {
         }
         // Stabilize the active account and its parameters through the commit.
         // A new connection parameter must reference the locked connection.
-        sqlx::query(
-            "SELECT c.id FROM connections c JOIN services s ON s.id=c.service_id
-            JOIN agents a ON a.id=c.agent_id WHERE c.id=$1 AND c.agent_id=$2
-            FOR UPDATE OF c FOR SHARE OF s,a",
+        crate::app::connection::runtime::lock_index_account(
+            db, self.scope.agent_id, self.scope.connection_id,
         )
-        .bind(self.scope.connection_id)
-        .bind(self.scope.agent_id)
-        .execute(&mut *db)
         .await?;
-        sqlx::query("SELECT param_name FROM connection_params WHERE connection_id=$1 FOR SHARE")
-            .bind(self.scope.connection_id)
-            .execute(&mut *db)
-            .await?;
-        if !self.scope.lock(db).await?
-            || !self
-                .authorized(db, &[self.parent().ok_or_else(invalid)?])
-                .await?
-        {
+        self.scope.lock_catalogue(db).await?;
+        let mut members = vec![self.parent().ok_or_else(invalid)?];
+        if !deferring && let Some(page) = &self.page {
+            for entry in &page.entries {
+                members.push(entry["uri"].as_str().ok_or_else(invalid)?.to_owned());
+            }
+        }
+        if !self.authorized(db, &members).await? {
             self.exclude(db).await?;
             return Ok(false);
         }
@@ -294,15 +290,6 @@ impl FileTraversal {
             self.exclude(db).await?;
             return Ok(0);
         };
-        let members = page
-            .entries
-            .iter()
-            .map(|e| e["uri"].as_str().map(str::to_owned).ok_or_else(invalid))
-            .collect::<Result<Vec<_>, _>>()?;
-        if !self.authorized(db, &members).await? {
-            self.exclude(db).await?;
-            return Ok(0);
-        }
         let action = repair::Action::Listing {
             parent: self.parent().ok_or_else(invalid)?,
             entries: page.entries.clone(),

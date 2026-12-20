@@ -1,6 +1,7 @@
 //! Metadata-only activity for the home page across all managed agents.
 use super::*;
-use crate::core::authorize;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 #[derive(Deserialize)]
 pub(super) struct RecentQuery {
@@ -21,17 +22,15 @@ pub(super) async fn read(
     query: Result<Query<RecentQuery>, QueryRejection>,
 ) -> Result<Json<Vec<RecentMemory>>, ApiError> {
     let mut db = state.pool.begin().await?;
-    require_read(&mut db, &actor, &headers).await?;
+    let access = require_read(&mut db, &actor, &headers, &[]).await?;
     let limit = query
         .ok()
         .map(|query| query.limit.unwrap_or(8))
         .filter(|limit| (1..=50).contains(limit))
         .ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Memory limit."))?;
-    let global =
-        authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
     let items = sqlx::query_as::<_, RecentMemory>(include_str!("recent.sql"))
         .bind(actor.user.id)
-        .bind(global)
+        .bind(access.global)
         .bind(limit)
         .fetch_all(&mut *db)
         .await?;

@@ -7,14 +7,12 @@ use axum::{
     routing::delete,
 };
 
-use super::{run_access::NATIVE_WRITE_ACL, sharing_router::definition_access};
+use super::definition_store::{Definition, WRITE};
 use crate::core::{
     authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
-
-const WRITE: &[&str] = &["PROCESS_EDIT", "PROCESS_ADMIN"];
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route(
@@ -34,38 +32,8 @@ async fn delete_revision(
         ApiError::path_validation("revision", "int_parsing", "Input should be a valid integer")
     })?;
     let mut tx = state.pool.begin().await?;
-    let current: i32 = sqlx::query_scalar(
-        "SELECT revision FROM public.process_definitions
-         WHERE code=$1 AND bpmn_xml IS NOT NULL AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(&code)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process not found"))?;
-
-    // Check both the role and the definition after any wait for its owner.
-    // The conflict itself discloses information about the current revision.
-    actor.lock_grant(&mut tx, &headers, WRITE).await?;
-    let definition = definition_access(&mut tx, &code, &actor, NATIVE_WRITE_ACL).await?;
-    if revision >= i64::from(current) {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "The current Process revision cannot be deleted",
-        ));
-    }
-    let removed = sqlx::query(
-        "DELETE FROM public.process_definition_revisions WHERE process_id=$1 AND revision=$2::bigint",
-    )
-    .bind(definition.id)
-    .bind(revision)
-    .execute(&mut *tx)
-    .await?;
-    if removed.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "Process revision not found",
-        ));
-    }
+    let definition = Definition::lock(&mut tx, &code, &actor, &headers).await?;
+    definition.remove_revision(&mut tx, revision).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

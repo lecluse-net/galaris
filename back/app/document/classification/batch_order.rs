@@ -88,8 +88,8 @@ async fn move_batch(
     authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
     let Json(request) = body.map_err(|_| invalid_placement(&headers))?;
     let branch = request.branch(&headers)?;
-    let mut tx = tree_write(&state, &actor, &headers).await?;
-    move_in(&mut tx, &actor, &headers, request, branch).await?;
+    let (mut tx, global) = tree_write(&state, &actor, &headers).await?;
+    move_in(&mut tx, &actor, global, &headers, request, branch).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -97,15 +97,15 @@ async fn move_batch(
 async fn move_in(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
+    global: bool,
     headers: &HeaderMap,
     request: Request,
     branch: Branch,
 ) -> Result<(), ApiError> {
     let user = actor.user.id;
     if let Branch::Folder(tag) = branch {
-        require_folder(tx, user, tag, headers).await?;
+        folder_parent(tx, user, tag, headers).await?;
     }
-    let global = authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
     let readable = request.readable_ids();
     if visible(tx, user, global, Some(&readable), &[]).await?.len() != readable.len() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Document not found"));
@@ -120,8 +120,8 @@ async fn move_in(
     } else {
         Some(PlacementSnapshot::load(tx, user).await?)
     };
-    let (mut changed_tags, old_parents) = if request.list_only {
-        (Vec::new(), Vec::new())
+    let (mut changed_tags, old_parents, _) = if request.list_only {
+        (Vec::new(), Vec::new(), false)
     } else {
         detach_documents(
             tx,
@@ -215,8 +215,7 @@ async fn order(
         }
         match anchor.kind {
             Kind::Tag => {
-                let folder = require_folder(db, user, anchor.id, headers).await?;
-                if folder.parent_id != request.parent_id {
+                if folder_parent(db, user, anchor.id, headers).await? != request.parent_id {
                     return Err(stale_anchor());
                 }
                 // Files belong below all folders regardless of before/after.

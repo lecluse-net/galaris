@@ -39,19 +39,13 @@ impl Scope {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .await?;
-        if !authorize::check_any_in(&mut *tx, actor, WRITE).await? {
-            return Err(authorize::missing_privileges(headers, WRITE));
-        }
-        let admin = authorize::check_any_in(&mut *tx, actor, &["PROCESS_ADMIN"]).await?;
-        let agents = if authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await? {
+        let (global, admin) = crate::app::process::run_access::Grants::require(&mut tx, actor, headers, WRITE)
+            .await?
+            .management();
+        let agents = if global {
             None
         } else {
-            let ids = sqlx::query_scalar(
-                "SELECT id FROM public.agents WHERE user_id=$1 AND deleted_at IS NULL",
-            )
-            .bind(actor.user.id)
-            .fetch_all(&mut *tx)
-            .await?;
+            let ids = crate::app::agent::owned_ids(&mut tx, actor.user.id).await?;
             Some(ids.into_iter().collect())
         };
         Ok((

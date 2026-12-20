@@ -62,15 +62,9 @@ fn session_target(endpoint: &Endpoint) -> Value {
 // External Deep receives the profile instructions from the agent facade,
 // never the local Chat identity or the account language.
 async fn instructions(tx: &mut Tx<'_>, agent: i32) -> Result<String, TextRejection> {
-    let profile = sqlx::query_scalar::<_, String>(
-        "SELECT concat_ws(chr(10)||chr(10),nullif(left(personality,4096),''),
-            nullif(left(job_description,4096),'')) FROM public.agents
-         WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(TextRejection::Unsupported)?;
+    let profile = crate::app::agent::lock_external_instructions(tx, agent)
+        .await?
+        .ok_or(TextRejection::Unsupported)?;
     Ok(format!("{}{TEXT_ONLY_INSTRUCTIONS}", profile.trim()))
 }
 
@@ -266,18 +260,8 @@ async fn validate(
     if row.target != session_target(&endpoint) {
         return Ok(None);
     }
-    let Some((text, reply_to)) = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT text,reply_to FROM public.messenger_messages
-        WHERE id=$1 AND messenger_room_id=$2 AND requester_user_id=$3 AND text IS NOT NULL
-            AND platform='internal' AND direction='inbound' AND status='admitted' AND deleted_at IS NULL
-            AND topic_id IS NULL AND COALESCE(metadata->'resource_uris','[]')='[]'
-        FOR SHARE",
-    )
-    .bind(row.anchor)
-    .bind(job.room)
-    .bind(job.user_id)
-    .fetch_optional(&mut **tx)
-    .await?
+    let Some((text, reply_to)) =
+        native_input::lock_deep_message(tx, row.anchor, job.room, job.user_id).await?
     else {
         return Ok(None);
     };
@@ -413,10 +397,17 @@ async fn transition(
     };
     let sent = row.admission.get("sent").is_some();
     let mut request = validate(&mut tx, job, &row, target, key).await?;
-    if sent && row.target["metadata"]["galaris_extensions"]==true && !sqlx::query_scalar::<_,bool>(
-    "SELECT EXISTS(SELECT FROM public.runtime_run_grants g WHERE to_jsonb(g.id)=$1 AND g.agent_id=$2 AND g.run_key=$3 AND g.active AND g.expires_at>clock_timestamp() FOR SHARE)")
-    .bind(&row.admission["native_runtime_grant"]).bind(row.agent).bind(job.id).fetch_one(&mut *tx).await?{
-      request=None;
+    if sent
+        && row.target["metadata"]["galaris_extensions"] == true
+        && !runtime_grants::lock_extension(
+            &mut tx,
+            &row.admission["native_runtime_grant"],
+            row.agent,
+            job.id,
+        )
+        .await?
+    {
+        request = None;
     }
     let sending = matches!(phase, Phase::Start | Phase::Renew) && request.is_some();
     if sending && sent != matches!(phase, Phase::Renew) {
@@ -573,12 +564,13 @@ async fn run(
     key: Option<Arc<Encryption>>,
     shutdown: CancellationToken,
 ) -> Result<(), TextRejection> {
+    let mut changes = crate::app::llm::store::Changes::new(job.lease);
     if let Some(request) = transition(&pool, job, key.as_deref(), Phase::Start).await? {
         let answer = crate::app::harness::events::AgentAttempt {
             call_id: request.call_id,
             attempt_id: job.id,
         }
-        .supervised(
+        .supervised_with(
             request.endpoint.transport.stream(
                 request.system,
                 request.prompt,
@@ -587,7 +579,18 @@ async fn run(
                 Some(request.session),
             ),
             &shutdown,
-            || live(&pool, job, key.as_deref()),
+            async {
+                loop {
+                    // Subscribe before claiming. A notice accelerates the
+                    // lease check but cannot authorize a remote send.
+                    let delay = crate::app::signals::fallback(Duration::from_secs(1))
+                        .min(Duration::from_secs(5));
+                    let _ = tokio::time::timeout(delay, changes.changed()).await;
+                    if !live(&pool, job, key.as_deref()).await? {
+                        return Ok::<(), TextRejection>(());
+                    }
+                }
+            },
         )
         .await?;
         transition(&pool, job, key.as_deref(), Phase::Finish(answer)).await?;

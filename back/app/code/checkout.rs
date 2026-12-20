@@ -2,7 +2,8 @@
 //! The caller must take the scope from the canonical conversation claim.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction, postgres::PgRow};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 use crate::{
@@ -20,11 +21,13 @@ pub(crate) struct CheckoutScope {
 }
 
 /// A durable checkout fence contains no paths or credentials.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, FromRow, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckoutFence {
+    #[sqlx(rename = "connection_id")]
     connection: i32,
     generation: String,
+    #[sqlx(rename = "connection_fingerprint")]
     fingerprint: String,
 }
 
@@ -38,12 +41,11 @@ pub(crate) enum CheckoutError {
 
 #[derive(FromRow)]
 struct CheckoutRow {
-    connection_id: i32,
+    #[sqlx(flatten)]
+    fence: CheckoutFence,
     home: String,
     root: String,
     git_paths: sqlx::types::Json<Vec<String>>,
-    generation: String,
-    connection_fingerprint: String,
 }
 
 impl CheckoutRow {
@@ -52,24 +54,15 @@ impl CheckoutRow {
             home: self.home,
             root: self.root,
             git_paths: self.git_paths.0,
-            generation: self.generation,
-            connection_fingerprint: self.connection_fingerprint,
+            generation: self.fence.generation,
+            connection_fingerprint: self.fence.fingerprint,
         }
     }
 }
 
-async fn lock_checkout(
-    db: &mut Transaction<'_, Postgres>,
-    scope: CheckoutScope,
-) -> Result<CheckoutRow, CheckoutError> {
-    if !authorize::lock_any(db, scope.requester, scope.role, &["CODE_ACCESS"])
-        .await
-        .map_err(|_| CheckoutError::Storage)?
-    {
-        return Err(CheckoutError::Forbidden);
-    }
-    sqlx::query_as(
-        "SELECT w.connection_id, w.home, w.root, w.git_paths, w.generation, w.connection_fingerprint
+// Admission and forks need only the durable fence. Read paths exclusively
+// when verifying the checkout on either side of the SFTP operation.
+const ACCESS: &str = "w.connection_id,w.generation,w.connection_fingerprint
          FROM public.code_workspaces w
          JOIN public.code_conversation_links l ON l.workspace_id=w.id AND l.room_id=$2
          JOIN public.code_grants human ON human.workspace_id=w.id AND human.user_id=$4 AND human.mode='edit'
@@ -82,8 +75,27 @@ async fn lock_checkout(
          JOIN public.connections chat ON chat.id=room.connection_id AND chat.agent_id=agent.id AND chat.active
          JOIN public.services channel ON channel.id=chat.service_id AND channel.code='chat'
          WHERE w.id=$1 AND w.agent_id=agent.id
-         FOR SHARE OF w, l, human, agent_grant, agent, console, service, room, chat, channel",
-    ).bind(scope.workspace).bind(scope.room).bind(scope.agent).bind(scope.requester)
+         FOR SHARE OF w, l, human, agent_grant, agent, console, service, room, chat, channel";
+static FENCE: LazyLock<String> = LazyLock::new(|| format!("SELECT {ACCESS}"));
+static CHECKOUT: LazyLock<String> =
+    LazyLock::new(|| format!("SELECT w.home,w.root,w.git_paths,{ACCESS}"));
+
+async fn lock_checkout<T>(
+    db: &mut Transaction<'_, Postgres>,
+    scope: CheckoutScope,
+    query: &str,
+) -> Result<T, CheckoutError>
+where
+    T: for<'r> FromRow<'r, PgRow> + Unpin + Send,
+{
+    if !authorize::lock_any(db, scope.requester, scope.role, &["CODE_ACCESS"])
+        .await
+        .map_err(|_| CheckoutError::Storage)?
+    {
+        return Err(CheckoutError::Forbidden);
+    }
+    sqlx::query_as(query)
+        .bind(scope.workspace).bind(scope.room).bind(scope.agent).bind(scope.requester)
         .fetch_optional(&mut **db).await.map_err(|_| CheckoutError::Storage)?
         .ok_or(CheckoutError::Forbidden)
 }
@@ -94,13 +106,16 @@ struct Prepared {
     console: BoundConsole,
 }
 
-impl Prepared {
-    fn fence(&self) -> CheckoutFence {
-        CheckoutFence {
-            connection: self.connection,
-            generation: self.checkout.generation.clone(),
-            fingerprint: self.checkout.connection_fingerprint.clone(),
+impl CheckoutFence {
+    async fn console(
+        &self, db: &mut Transaction<'_, Postgres>, agent: i32, encryption: &Encryption,
+    ) -> Result<BoundConsole, CheckoutError> {
+        let console = BoundConsole::resolve(db, self.connection, agent, encryption)
+            .await.map_err(console_error)?;
+        if !console.matches_fingerprint(&self.fingerprint) {
+            return Err(CheckoutError::Changed);
         }
+        Ok(console)
     }
 }
 
@@ -109,7 +124,9 @@ pub(crate) async fn admit(
     scope: CheckoutScope,
     encryption: &Encryption,
 ) -> Result<CheckoutFence, CheckoutError> {
-    Ok(prepare(db, scope, encryption).await?.fence())
+    let fence: CheckoutFence = lock_checkout(db, scope, &FENCE).await?;
+    fence.console(db, scope.agent, encryption).await?;
+    Ok(fence)
 }
 
 /// Authorization held by the source transaction for a single checkout fork.
@@ -134,22 +151,7 @@ impl AuthorizedFork {
         db: &mut Transaction<'_, Postgres>,
         room: Uuid,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO public.code_conversation_links(id,workspace_id,room_id) VALUES($1,$2,$3)",
-        )
-        .bind(Uuid::new_v4())
-        .bind(self.0)
-        .bind(room)
-        .execute(&mut **db)
-        .await?;
-        sqlx::query(
-            "INSERT INTO public.code_display_requests(workspace_id,room_id,view) VALUES($1,$2,'changes')",
-        )
-        .bind(self.0)
-        .bind(room)
-        .execute(&mut **db)
-        .await?;
-        Ok(())
+        super::displays::Display::fork(db, self.0, room).await
     }
 }
 
@@ -158,15 +160,10 @@ async fn prepare(
     scope: CheckoutScope,
     encryption: &Encryption,
 ) -> Result<Prepared, CheckoutError> {
-    let row = lock_checkout(db, scope).await?;
-    let connection = row.connection_id;
-    let console = BoundConsole::resolve(db, connection, scope.agent, encryption)
-        .await
-        .map_err(console_error)?;
+    let row: CheckoutRow = lock_checkout(db, scope, &CHECKOUT).await?;
+    let connection = row.fence.connection;
+    let console = row.fence.console(db, scope.agent, encryption).await?;
     let checkout = row.observation();
-    if !console.matches(&checkout) {
-        return Err(CheckoutError::Changed);
-    }
     Ok(Prepared {
         connection,
         checkout,
@@ -185,7 +182,10 @@ pub(crate) async fn project_instructions(
 ) -> Result<Option<String>, CheckoutError> {
     let mut db = pool.begin().await.map_err(|_| CheckoutError::Storage)?;
     let prepared = prepare(&mut db, scope, encryption).await?;
-    if prepared.fence() != *fence {
+    if prepared.connection != fence.connection
+        || prepared.checkout.generation != fence.generation
+        || prepared.checkout.connection_fingerprint != fence.fingerprint
+    {
         return Err(CheckoutError::Changed);
     }
     let Prepared {

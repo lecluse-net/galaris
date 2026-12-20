@@ -109,6 +109,10 @@ pub(crate) struct WorkClaim {
 #[derive(Clone, Debug)]
 pub(crate) struct WorkAuthority {
     pub requester_user_id: Option<i32>,
+    pub(crate) agent_manager: i32,
+    pub(crate) messenger_connection_id: Option<i32>,
+    has_checkpoint: bool,
+    pub(super) recovery_requested: bool,
     pub lease_token: Uuid,
     pub lease_until: DateTime<Utc>,
     pub request_limit: Option<u32>,
@@ -119,6 +123,15 @@ pub(crate) struct WorkAuthority {
     pub(crate) leaf: Option<LeafTools>,
     pub(crate) process_activity:bool,
     pub(crate) goal_review:bool,
+}
+
+impl WorkAuthority {
+    /// Valid in the transaction that pinned the Work, agent and requester.
+    pub(crate) fn owner(&self) -> Result<i32, InferenceError> {
+        self.requester_user_id
+            .filter(|id| *id == self.agent_manager)
+            .ok_or(InferenceError::Forbidden)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -183,7 +196,7 @@ impl WorkClaim {
                         && self.request_limit == Some(2)
                         && request.parameters.temperature == Some(0.0)
                         && matches!(&request.output,Output::ToolJson{name,schema} if name=="final_result"
-                            && *schema==super::native_plan::workflow::recovery::schema())
+                            && schema == super::native_plan::workflow::recovery::schema())
                 }
                 WorkStep::Planning => {
                     request.purpose == "agent.planning"
@@ -192,7 +205,7 @@ impl WorkClaim {
                         && self.request_limit == Some(PLANNING_REQUEST_LIMIT)
                         && request.parameters.temperature == Some(0.0)
                         && matches!(&request.output, Output::ToolJson { name, schema }
-                            if name == "final_result" && *schema == plan_schema())
+                            if name == "final_result" && schema == plan_schema())
                 }
             }
     }
@@ -209,6 +222,10 @@ pub(super) fn has_output_correction(request: &InferenceRequest) -> bool {
 
 #[derive(FromRow)]
 struct ActiveAttempt {
+    agent_manager: i32,
+    messenger_connection_id: Option<i32>,
+    has_checkpoint: bool,
+    recovery_requested: bool,
     synthesis_children:Option<Value>,
     lease_token: Uuid,
     lease_until: DateTime<Utc>,
@@ -551,7 +568,7 @@ pub(crate) async fn authorize_work(
     }
     // A gateway credential can outlive the SDK startup check. The Work and
     // attempt locks above fence a concurrent checkpoint writer until commit.
-    if claim.driver == WorkDriver::ClaudeEmbedded && has_checkpoint(transaction, claim).await? {
+    if claim.driver == WorkDriver::ClaudeEmbedded && active.has_checkpoint {
         return Err(InferenceError::Forbidden);
     }
     Ok(active)
@@ -586,6 +603,20 @@ pub(crate) async fn authorize_work_step(
     authorize_step_in(transaction, claim, step, None).await
 }
 
+/// Measure against PostgreSQL after the locking reads have completed.
+/// The caller still holds the Work, attempt and agent in this transaction.
+pub(crate) async fn check_lease(
+    transaction: &mut Transaction<'_, Postgres>,
+    lease_until: DateTime<Utc>,
+) -> Result<(), InferenceError> {
+    let live = sqlx::query_scalar::<_, bool>("SELECT clock_timestamp() < $1::timestamptz")
+        .bind(lease_until)
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    live.then_some(()).ok_or(InferenceError::Forbidden)
+}
+
 /// Check both the current Work and attempt snapshots under the same locks
 /// used to reserve an inference or admit a provider call. Reading an already
 /// settled outcome does not start a new model call.
@@ -618,6 +649,7 @@ pub(super) async fn authorize_step_in(
     };
     let mut active = sqlx::query_as::<_, ActiveAttempt>(
         r#"SELECT work.agent_id, work.requester_user_id, attempt.lease_token,
+                agent.user_id AS agent_manager, work.messenger_connection_id,
                 (COALESCE(work.message_platform='openai' OR work.data ? 'native_openai',false)
                   OR (work.parent_id IS NOT NULL AND EXISTS (SELECT FROM public.work root
                         WHERE root.id=work.parent_id AND (root.message_platform='openai' OR root.data ? 'native_openai')))) AS api_source,
@@ -626,7 +658,13 @@ pub(super) async fn authorize_step_in(
                 coalesce(work.goal_id IS NOT NULL AND work.data#>'{input_request,consumed}'='true'::jsonb,false) AS referrer_reply,
                 work.lease_expires_at AS lease_until,
                 attempt.data->'agent_run' AS identity,
-                attempt.data->'agent_checkpoint' AS checkpoint,
+                (NULLIF(work.data->'_agent_run_checkpoint','null'::jsonb) IS NOT NULL
+                 OR NULLIF(attempt.data->'agent_checkpoint','null'::jsonb) IS NOT NULL) AS has_checkpoint,
+                coalesce(attempt.data#>>'{call_recovery,state}'='requested',false) AS recovery_requested,
+                CASE WHEN $6 THEN attempt.data->'agent_checkpoint'
+                     WHEN attempt.data ? 'agent_checkpoint' THEN jsonb_build_object(
+                       'request_run_id',attempt.data#>'{agent_checkpoint,request_run_id}',
+                       'status',attempt.data#>'{agent_checkpoint,status}') END AS checkpoint,
                 attempt.data->'native_synthesis_children' AS synthesis_children,
                 CASE WHEN $6 THEN work.data->'_agent_run_checkpoint' END AS live_checkpoint,
                 work.parent_id, work.lease_owner, attempt.worker_id, attempt.phase AS attempt_phase,
@@ -923,15 +961,6 @@ pub(super) async fn authorize_step_in(
     } else {
         None
     };
-    // Measure against PostgreSQL after the locking read has completed.
-    let live = sqlx::query_scalar::<_, bool>("SELECT clock_timestamp() < $1::timestamptz")
-        .bind(active.lease_until)
-        .fetch_one(&mut **transaction)
-        .await
-        .map_err(|_| InferenceError::Storage)?;
-    if !live {
-        return Err(InferenceError::Forbidden);
-    }
     let leaf = if let Some((root, proof)) = &parent {
         let expected = active
             .identity
@@ -959,8 +988,13 @@ pub(super) async fn authorize_step_in(
     {
         return Err(InferenceError::Forbidden);
     }
+    check_lease(transaction, active.lease_until).await?;
     Ok(WorkAuthority {
         requester_user_id: active.child.requester_user_id,
+        agent_manager: active.agent_manager,
+        messenger_connection_id: active.messenger_connection_id,
+        has_checkpoint: active.has_checkpoint,
+        recovery_requested: active.recovery_requested,
         process_activity:active.process_activity,
         goal_review:active.goal_review,
         lease_token: active.lease_token,

@@ -28,9 +28,8 @@ struct Candidate {
 pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Option<Uuid>) -> Result<bool, sqlx::Error> {
     // Keep an active probe out of parallel workers, but make an interrupted
     // request eligible again after the worker's 90-second deadline.
-    let live = include_str!("../live_bindings.sql").replace("c.agent_id = $1 AND ", "");
-    let sql=format!(
-        "{live}, candidate AS (
+    static NEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        super::super::catalogue_binding::indexed_accounts_sql() + ", candidate AS (
             SELECT entry.id,entry.uri,entry.binding_stamp AS original,entry.runtime,
               live.connection_id,live.agent_id,live.service_code AS scheme,live.binding_stamp AS stamp,
               coalesce(live.service_code='chat' AND s.messenger_config->>'service'='internal'
@@ -47,8 +46,8 @@ pub(super) async fn refresh(state: &AppState, engine: &events::Engine, only: Opt
           SET checked_at=statement_timestamp()-interval '6 hours'+interval '2 minutes'
           FROM candidate c WHERE e.id=c.id
           RETURNING c.*,statement_timestamp() AS started_at"
-    );
-    let Some(entry) = sqlx::query_as::<_, Candidate>(&sql)
+    });
+    let Some(entry) = sqlx::query_as::<_, Candidate>(&NEXT)
         .bind(only)
         .fetch_optional(&state.pool)
         .await?
@@ -76,7 +75,7 @@ async fn finish(
     let rebind = scope.stamp != entry.original;
     let mut tx = state.pool.begin().await?;
     let mut facts = Facts::default();
-    if !matches!(result, ResultKind::Unavailable) && active(&mut tx, scope).await? {
+    if !matches!(result, ResultKind::Unavailable) && active(&mut tx, scope).await?.is_some() {
         match result {
             ResultKind::Found(descriptor) if descriptor["uri"] == entry.uri => {
                 if !rebind || rebind_chat(&mut tx, &entry, &descriptor).await? {
@@ -137,21 +136,27 @@ async fn rebind_chat(
     Ok(changed.rows_affected() == 1)
 }
 
-async fn active(db: &mut PgConnection, scope: &Scope) -> Result<bool, sqlx::Error> {
-    if !scope.lock(db).await? {
-        return Ok(false);
-    }
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.connections c JOIN public.agents a ON c.agent_id=a.id
-         JOIN public.services s ON c.service_id=s.id
-         WHERE c.id=$1 AND c.agent_id=$2 AND a.deleted_at IS NULL AND s.code=$3 AND c.active
-         AND NOT EXISTS(SELECT FROM public.connections other WHERE other.agent_id=c.agent_id
-            AND other.service_id=c.service_id AND other.active AND other.id<>c.id))",
-    )
-    .bind(scope.connection_id)
+async fn active(
+    db: &mut PgConnection,
+    scope: &Scope,
+) -> Result<Option<(i32, Option<String>)>, sqlx::Error> {
+    scope.lock_catalogue(db).await?;
+    sqlx::query_as(concat!(
+        include_str!("../live_bindings.sql"),
+        "SELECT s.id,s.messenger_config->>'service' FROM live_bindings b
+         JOIN public.connections c ON c.id=b.connection_id
+         JOIN public.services s ON s.id=c.service_id
+         JOIN public.agents a ON c.agent_id=a.id
+         WHERE b.connection_id=$2 AND b.service_code=$3 AND b.binding_stamp=$4
+           AND a.deleted_at IS NULL
+           AND NOT EXISTS(SELECT FROM public.connections other WHERE other.agent_id=c.agent_id
+              AND other.service_id=c.service_id AND other.active AND other.id<>c.id)"
+    ))
     .bind(scope.agent_id)
+    .bind(scope.connection_id)
     .bind(&scope.scheme)
-    .fetch_one(db)
+    .bind(&scope.stamp)
+    .fetch_optional(db)
     .await
 }
 
@@ -189,9 +194,9 @@ async fn probe(
         return Ok(Unavailable);
     }
     let mut tx = state.pool.begin().await?;
-    if !active(&mut tx, scope).await? {
+    let Some((service, kind)) = active(&mut tx, scope).await? else {
         return Ok(Unavailable);
-    }
+    };
     let key = state.encryption.as_deref();
     if scheme == "console" {
         let console = ConsoleFiles::open_for_agent(&mut tx, scope.agent_id, key, false).await?;
@@ -211,38 +216,17 @@ async fn probe(
             Err(_) => Unavailable,
         });
     }
-    let (service, kind): (i32, Option<String>) = sqlx::query_as(
-        "SELECT s.id,s.messenger_config->>'service' FROM public.services s
-         JOIN public.connections c ON c.service_id=s.id WHERE c.id=$1",
-    )
-    .bind(scope.connection_id)
-    .fetch_one(&mut *tx)
-    .await?;
     if let Some(kind) = kind.as_deref()
         && let Some(file) = attachment(path)
     {
         tx.commit().await?;
         return journal(state, scope, reference, service, kind, file).await;
     }
-    let bind = include_str!("../connected_binding.sql").replace("/* metadata only */", ",'affine'");
-    let allowed: bool = sqlx::query_scalar(&format!(
-        "SELECT EXISTS(SELECT FROM (SELECT $2::text AS uri,$3::text AS scheme) source
-        CROSS JOIN LATERAL ({bind}) b WHERE b.connection_id=$4 AND b.stamp=$5)"
-    ))
-    .bind(scope.agent_id)
-    .bind(reference)
-    .bind(scheme)
-    .bind(scope.connection_id)
-    .bind(&scope.stamp)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !allowed {
-        return Ok(Unavailable);
-    }
-    let client =
-        connected::account(&mut tx, scope.agent_id, scope.connection_id, scheme, key).await?;
+    let account = connected::bound_account(
+        &mut tx, scope.agent_id, reference, Some((scope.connection_id, &scope.stamp)), key,
+    ).await?;
     tx.commit().await?;
-    let Some(client) = client else {
+    let Some((_, client)) = account else {
         return Ok(Unavailable);
     };
     #[cfg(target_os = "linux")]
@@ -278,7 +262,7 @@ async fn journal(
     let verified =
         messenger::verify_archive(state, scope.agent_id, scope.connection_id, service, kind).await;
     let mut tx = state.pool.begin().await?;
-    if !active(&mut tx, scope).await? {
+    if active(&mut tx, scope).await?.is_none() {
         return Ok(ResultKind::Unavailable);
     }
     let accounts = if scope.scheme == "chat" {

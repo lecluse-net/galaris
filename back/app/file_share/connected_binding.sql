@@ -2,11 +2,15 @@
 -- Messenger resources to file transports, even when both share one Service code.
 SELECT c.id AS connection_id, encode(sha256(convert_to(jsonb_build_array(
     s.file_share_config, s.global_params, s.connection_schema, s.mcp_config,
-    (SELECT jsonb_object_agg(p.param_name,p.param_value)
-     FROM public.connection_params p WHERE p.connection_id=c.id)
-)::text, 'UTF8')), 'hex') AS stamp
+    params.snapshot
+)::text, 'UTF8')), 'hex') AS stamp /* connection values */
 FROM public.connections c
 JOIN public.services s ON s.id=c.service_id
+/* active agent */
+CROSS JOIN LATERAL (
+    SELECT jsonb_object_agg(p.param_name,p.param_value) AS snapshot
+    FROM public.connection_params p WHERE p.connection_id=c.id
+) params
 CROSS JOIN LATERAL (
     SELECT split_part(ltrim(substring(source.uri FROM strpos(source.uri,'://') + 3), '/'), '/', 1) AS name
 ) prefix

@@ -140,7 +140,7 @@ async fn postgres_capture_recovers_owner_deduplicates_and_preserves_observations
     let mut db = pool.acquire().await?;
     let page = directory::list(&mut db, agent, "", 500, 0).await?;
     assert_eq!(page.total, 1);
-    let contact = &page.items[0];
+    let contact = &page.items[0].card;
     assert_eq!(Some(contact.memory_item_id), first.1);
     assert_eq!(contact.identities[0].external_id, "initial@example.org");
     assert_eq!(
@@ -151,12 +151,27 @@ async fn postgres_capture_recovers_owner_deduplicates_and_preserves_observations
     enqueue(&pool, source("cancel", "email", "cancel@example.org"))
         .await
         .unwrap();
+    // Subscribe after enqueue so the only wake is the early release of the
+    // running attempt. Another instance can then resume before lease expiry.
+    let mut listener = sqlx::postgres::PgListener::connect_with(&pool).await?;
+    listener.listen(crate::core::websocket::CHANNEL).await?;
     stop.cancel();
     assert_eq!(run().await, Err(Failure::Interrupted));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let notice = listener.recv().await?;
+            if serde_json::from_str::<Value>(notice.payload())?["name"] == "contact.wake" {
+                return Ok::<(), Box<dyn std::error::Error>>(());
+            }
+        }
+    }).await??;
+    drop(listener);
     let interrupted:(String,i32,String) = sqlx::query_as(
         "SELECT status,attempts,last_error FROM public.contact_discovery_jobs WHERE agent_id=$1 AND source_ref='cancel'"
     ).bind(agent).fetch_one(&pool).await?;
     assert_eq!(interrupted, ("retry".into(), 0, "Interrupted".into()));
+    assert!(crate::app::contact::acquisition::next_due(&pool).await?
+        .is_some_and(|at| at <= Utc::now()));
     sqlx::query(
         "UPDATE public.contact_discovery_jobs SET attempts=5,status='running',lease_token=gen_random_uuid(),
          lease_expires_at=now()-interval '10 seconds' WHERE agent_id=$1 AND source_ref='cancel'"

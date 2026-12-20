@@ -1,5 +1,6 @@
 use crate::modules::Module;
 
+mod credentials;
 pub(crate) mod documentation;
 mod file_directory;
 #[cfg(test)]
@@ -16,7 +17,7 @@ mod transport;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use principal::accounting_agent;
+pub(crate) use principal::{accounting_agent, lock_visible_principal, lock_visible_token};
 pub(crate) use transport::routes;
 
 pub(crate) const MODULE: Module = Module {

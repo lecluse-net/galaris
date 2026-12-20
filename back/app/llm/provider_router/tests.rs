@@ -528,14 +528,20 @@ async fn postgres_provider_model_admin_preserves_credentials_and_profile_referen
     assert!(profile["code"].as_str().unwrap().starts_with("oeuvre-"));
     let profile_code = profile["code"].as_str().unwrap();
     let profile_url = format!("{profiles}/{}", profile["id"].as_i64().unwrap());
-    json_response(
-        client
-            .put(&profile_url)
-            .bearer_auth(&editor)
-            .json(&json!({"text_standard_llm_id":model_id})),
-        StatusCode::OK,
-    )
-    .await;
+    let edit = || client.put(&profile_url).bearer_auth(&editor).json(&json!({
+        "text_standard_llm_id":model_id,
+        "text_high_llm_id":model_id,
+        "text_high_reasoning_effort":"high",
+    }));
+    let saved = json_response(edit(), StatusCode::OK).await;
+    assert_eq!(saved["text_standard_llm_id"], model_id);
+    assert_eq!(saved["text_high_llm_id"], model_id);
+    assert!(saved.get("is_default_fallback").is_none());
+    assert_eq!(json_response(edit(), StatusCode::OK).await, saved);
+    assert_eq!(
+        json_response(client.get(&profile_url).bearer_auth(&editor), StatusCode::OK).await,
+        saved,
+    );
     let selectors = json_response(
         client
             .get(format!("{root}/profile/models"))
@@ -580,6 +586,15 @@ async fn postgres_provider_model_admin_preserves_credentials_and_profile_referen
     )
     .await;
     assert_eq!(profile["text_standard_llm_id"], Value::Null);
+    assert_eq!(profile["text_high_llm_id"], Value::Null);
+    assert_eq!(profile["text_high_reasoning_effort"], "high");
+    let selectors = json_response(
+        client.get(format!("{root}/profile/models")).bearer_auth(&editor),
+        StatusCode::OK,
+    ).await;
+    assert!(!selectors["data"].as_array().unwrap().iter().any(|entry| {
+        entry["id"].as_str().is_some_and(|id| id.starts_with(&format!("{profile_code}/")))
+    }));
     let activate = format!("{profile_url}/use");
     let current = || async {
         sqlx::query_scalar::<_, String>(

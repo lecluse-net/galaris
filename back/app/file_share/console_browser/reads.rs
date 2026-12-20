@@ -34,11 +34,10 @@ pub(in crate::app::file_share) async fn source(
         "https" => Source::Https,
         "http" | "" => return Err(invalid(&HeaderMap::new())),
         code => {
-            let mail:bool=sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM public.services s JOIN public.connections c ON s.id=c.service_id
-                WHERE s.code=$1 AND c.agent_id=$2 AND c.active AND
-                (s.file_share_config->>'service'='mail' OR (jsonb_typeof(s.mail_config)='object' AND (s.file_share_config->>'service' IS NULL OR $3))))")
-                .bind(code).bind(agent).bind(locator.starts_with("mail/")).fetch_one(&state.pool).await?;
+            let mail = crate::app::connection::runtime::routes_mail(
+                &state.pool, code, agent, locator.starts_with("mail/"),
+            )
+            .await?;
             if mail {
                 Source::Mail
             } else {

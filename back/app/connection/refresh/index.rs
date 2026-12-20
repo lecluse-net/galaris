@@ -296,12 +296,33 @@ async fn embed(
         return Err(ProjectionFailure::Storage);
     }
     let mut updated = 0;
-    for (doc, vector) in pending.into_iter().zip(vectors) {
-        updated+=sqlx::query("UPDATE public.tool_search_documents SET model_key=$2,model_code=$3,dimensions=$4,
-            embedding=$5::text::public.vector,updated_at=clock_timestamp() WHERE definition_fingerprint=$1 AND
-            ($6 OR model_key IS DISTINCT FROM $2 OR dimensions IS DISTINCT FROM $4 OR embedding IS NULL)")
-            .bind(&doc.definition_fingerprint).bind(&key).bind(model.code()).bind(dimensions).bind(json!(vector).to_string())
-            .bind(force).execute(&mut *tx).await?.rows_affected();
+    // Keep the catalogue's fingerprint lock order even when overlapping
+    // refreshes run on different servers. Bound each statement to one batch.
+    for (docs, vectors) in pending.chunks(64).zip(vectors.chunks(64)) {
+        let keys = docs.iter().map(|d| d.definition_fingerprint.as_str()).collect::<Vec<_>>();
+        let embeddings = vectors.iter().map(|v| json!(v).to_string()).collect::<Vec<_>>();
+        updated += sqlx::query(
+            "WITH pending AS (
+                SELECT d.definition_fingerprint, batch.embedding
+                FROM unnest($1::text[],$5::text[]) batch(fingerprint,embedding)
+                JOIN public.tool_search_documents d ON d.definition_fingerprint=batch.fingerprint
+                WHERE $6 OR d.model_key IS DISTINCT FROM $2 OR d.dimensions IS DISTINCT FROM $4
+                   OR d.embedding IS NULL
+                ORDER BY d.definition_fingerprint FOR UPDATE OF d
+             )
+             UPDATE public.tool_search_documents d SET model_key=$2,model_code=$3,dimensions=$4,
+                embedding=p.embedding::public.vector,updated_at=clock_timestamp()
+             FROM pending p WHERE d.definition_fingerprint=p.definition_fingerprint",
+        )
+        .bind(keys)
+        .bind(&key)
+        .bind(model.code())
+        .bind(dimensions)
+        .bind(embeddings)
+        .bind(force)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
     }
     tx.commit().await?;
     Ok(Some(updated))

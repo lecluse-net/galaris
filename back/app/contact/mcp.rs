@@ -320,13 +320,9 @@ impl Permit {
         {
             return Err(denied());
         }
-        let live = sqlx::query_scalar::<_, i32>(
-            "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(owner)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|_| ReadError::Operation)?;
+        let live = crate::app::agent::lock_manager(tx, owner)
+            .await
+            .map_err(|_| ReadError::Operation)?;
         if live.is_none() {
             return Err(ReadError::NotFound);
         }
@@ -337,11 +333,14 @@ impl Permit {
         let result = if let Some(id) = contact {
             let update =
                 serde_json::from_value(arguments).map_err(|_| ReadError::InvalidArguments)?;
-            edits::update(&mut savepoint, None, owner, id, update).await
+            match edits::lock_contact(&mut savepoint, owner, id).await {
+                Ok(projection) => edits::update_locked(&mut savepoint, None, owner, projection, update).await,
+                Err(error) => Err(error),
+            }
         } else {
             let create =
                 serde_json::from_value(arguments).map_err(|_| ReadError::InvalidArguments)?;
-            edits::create(&mut savepoint, None, create).await
+            edits::create_locked(&mut savepoint, None, create).await
         };
         match result {
             Ok(contact) => {

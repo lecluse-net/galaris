@@ -29,16 +29,18 @@ pub(in crate::app::lab) async fn record(
         };
     }
     Ok(match kind{
-        "run"=>json!(read!(sqlx::query_as::<_,Run>(concat!(include_str!("runs.sql"),
+        "run"=>json!(read!(sqlx::query_as::<_,Run>(concat!("SELECT ", include_str!("run_columns.sql"), " ", include_str!("runs.sql"),
             " AND d.deleted_at IS NULL AND r.id=$2 FOR SHARE OF d,r")))),
         "case"=>json!(read!(sqlx::query_as::<_,Case>("SELECT c.* FROM lab_evaluation_cases c
             JOIN lab_evaluation_datasets d ON d.id=c.dataset_id
             WHERE d.mechanism=$1 AND c.id=$2 AND d.deleted_at IS NULL AND c.deleted_at IS NULL FOR SHARE"))),
         "dataset"=>{
-            let mut item=read!(sqlx::query_as::<_,Dataset>("SELECT d.*,
-                (SELECT count(*) FROM lab_evaluation_cases WHERE dataset_id=d.id AND deleted_at IS NULL) AS case_count,
-                (SELECT count(*) FROM lab_evaluation_cases WHERE dataset_id=d.id AND deleted_at IS NULL AND enabled AND readiness='ready') AS ready_case_count
-                FROM lab_evaluation_datasets d WHERE d.mechanism=$1 AND d.id=$2 AND d.deleted_at IS NULL FOR SHARE"));
+            let mut item=read!(sqlx::query_as::<_,Dataset>("SELECT d.*,stats.*
+                FROM lab_evaluation_datasets d CROSS JOIN LATERAL (
+                    SELECT count(*) AS case_count,
+                           count(*) FILTER(WHERE enabled AND readiness='ready') AS ready_case_count
+                    FROM lab_evaluation_cases WHERE dataset_id=d.id AND deleted_at IS NULL
+                ) stats WHERE d.mechanism=$1 AND d.id=$2 AND d.deleted_at IS NULL FOR SHARE OF d"));
             configuration::resolve(tx,key,&mut item.configuration,&mut None).await.map_err(|_|InferenceError::Storage)?;
             if key=="dispatcher"{item.prompt_suffix=None}
             json!(item)

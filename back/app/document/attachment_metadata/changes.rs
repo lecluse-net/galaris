@@ -25,6 +25,7 @@ pub(super) async fn writable(
     actor: &Actor,
     document: Uuid,
     agent: Option<i32>,
+    pasted: bool,
 ) -> Result<Value, ApiError> {
     if agent.is_some_and(|id| id < 1) {
         return Err(ApiError::new(
@@ -32,16 +33,26 @@ pub(super) async fn writable(
             "Invalid agent identity",
         ));
     }
-    let (global, _) = source::scope(tx, actor, agent, false).await?;
-    let (can_write, metadata): (bool,Value) = sqlx::query_as(concat!(
+    let global = match agent {
+        Some(id) => super::super::create::lock_managed_agent(tx, actor, id).await?,
+        None => false,
+    };
+    let (can_write, accepts_paste, metadata): (bool, bool, Value) = sqlx::query_as(concat!(
         include_str!("../access.sql"),
-        "SELECT a.can_write,d.metadata FROM access a JOIN public.documents d ON d.id=a.id FOR UPDATE OF d"
+        "SELECT a.can_write,NOT d.deletion_protected AND d.document_format NOT IN ('dataset','process'),
+                d.metadata FROM access a JOIN public.documents d ON d.id=a.id FOR UPDATE OF d"
     )).bind(document).bind(actor.user.id).bind(agent).bind(false).bind(global).bind(false)
         .fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
     if !can_write {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Document edit access denied.",
+        ));
+    }
+    if pasted && !accepts_paste {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Document edit access required",
         ));
     }
     Ok(metadata)
@@ -66,7 +77,20 @@ async fn rename(
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid file name.");
     let input = body.map_err(|_| invalid())?.0;
     let name = display_name(&input.name).ok_or_else(invalid)?;
-    let metadata = writable(&mut tx, &actor, document, scope.actor_agent_id).await?;
+    let entry = rename_in(&mut tx, &actor, document, scope.actor_agent_id, attachment, name).await?;
+    tx.commit().await?;
+    Ok(Json(entry))
+}
+
+async fn rename_in(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    document: Uuid,
+    agent: Option<i32>,
+    attachment: Uuid,
+    name: String,
+) -> Result<Entry, ApiError> {
+    let metadata = writable(tx, actor, document, agent, false).await?;
     let mut entry = entries(metadata.get("document_attachments").cloned())
         .find(|item| item.id == attachment)
         .ok_or_else(missing)?;
@@ -78,17 +102,15 @@ async fn rename(
     )
     .bind(attachment)
     .bind(document)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(missing)?;
     if original != name {
-        sqlx::query("UPDATE public.files SET name=$2,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1")
-            .bind(attachment).bind(&name).bind(actor.user.id).execute(&mut *tx).await?;
+        crate::core::storage::rename_file(tx, attachment, &name, actor.user.id).await?;
     }
     entry.name = name;
     entry.memory_item_id = pointer;
-    tx.commit().await?;
-    Ok(Json(entry))
+    Ok(entry)
 }
 
 // Standalone only. The coexistence host still owns the live preview producers.
@@ -116,7 +138,7 @@ async fn detach(
         true,
     )
     .await?;
-    let metadata = writable(&mut tx, &actor, document, scope.actor_agent_id).await?;
+    let metadata = writable(&mut tx, &actor, document, scope.actor_agent_id, false).await?;
     detach_manifest(&state, &actor, tx, document, attachment, metadata).await
 }
 

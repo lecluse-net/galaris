@@ -28,7 +28,7 @@ mod router;
 mod tests;
 mod write;
 
-pub(crate) use read::{can_edit, chat_readers};
+pub(crate) use read::{attach_work, chat_readers, lock_editable_task};
 pub(crate) use router::{EVENTS, routes};
 pub(crate) const MODULE: crate::modules::Module = crate::modules::Module {
     models: models::MODELS,
@@ -68,6 +68,7 @@ struct Caller {
     role: Option<i32>,
     agent: Option<i32>,
     approved_connection: Option<i32>,
+    access_error: Option<ApiError>,
     edit: bool,
     comment: bool,
     admin: bool,
@@ -89,45 +90,48 @@ impl Caller {
         let user = match self.user {
             Some(user) => user,
             None => {
-                mcp::authorize(
+                crate::app::services::native_capabilities::authorize_project(
                     db,
                     self.agent.ok_or_else(denied)?,
                     action,
                     self.approved_connection,
                 )
-                .await?
+                .await
+                .map_err(|_| denied())?
             }
         };
+        let grants = authorize::lock_granted_codes_in(
+            db, user, self.role,
+            &[
+                "PROJECT_ACCESS", "PROJECT_EDIT", "PROJECT_COMMENT", "PROJECT_ADMIN",
+                "PROJECT_CONFIG_EDIT", "TOPIC_ACCESS", "TOPIC_EDIT", "WORK_ACCESS",
+                "WORK_EDIT", "AGENT_MANAGE_ALL",
+            ],
+        ).await?;
+        if !ACCESS.iter().any(|code| grants.contains(*code)) {
+            return Err(self.access_error.take().unwrap_or_else(denied));
+        }
+        self.edit = grants.contains("PROJECT_EDIT");
+        self.comment = grants.contains("PROJECT_COMMENT");
+        self.admin = self.user.is_some() && grants.contains("PROJECT_ADMIN");
+        self.topics = grants.contains("TOPIC_ACCESS") || grants.contains("TOPIC_EDIT");
+        self.work_edit = grants.contains("WORK_EDIT");
+        self.work_read = self.work_edit || grants.contains("WORK_ACCESS");
+        self.global = self.user.is_some() && grants.contains("AGENT_MANAGE_ALL");
+        if matches!(action, "configure" | "reorder") {
+            if !grants.contains("PROJECT_CONFIG_EDIT") {
+                return Err(denied());
+            }
+        } else if action == "comment" {
+            if !self.comment {
+                return Err(denied());
+            }
+        } else if writing
+            && action != "select_project"
+            && !self.edit
+            && !(action == "transfer" && self.admin)
         {
-            if !authorize::lock_any(db, user, self.role, ACCESS).await? {
-                return Err(denied());
-            }
-            self.edit = authorize::lock_any(db, user, self.role, &["PROJECT_EDIT"]).await?;
-            self.comment = authorize::lock_any(db, user, self.role, &["PROJECT_COMMENT"]).await?;
-            self.admin = self.user.is_some()
-                && authorize::lock_any(db, user, self.role, &["PROJECT_ADMIN"]).await?;
-            self.topics =
-                authorize::lock_any(db, user, self.role, &["TOPIC_ACCESS", "TOPIC_EDIT"]).await?;
-            self.work_edit = authorize::lock_any(db, user, self.role, &["WORK_EDIT"]).await?;
-            self.work_read = self.work_edit
-                || authorize::lock_any(db, user, self.role, &["WORK_ACCESS"]).await?;
-            self.global = self.user.is_some()
-                && authorize::lock_any(db, user, self.role, &["AGENT_MANAGE_ALL"]).await?;
-            if matches!(action, "configure" | "reorder") {
-                if !authorize::lock_any(db, user, self.role, &["PROJECT_CONFIG_EDIT"]).await? {
-                    return Err(denied());
-                }
-            } else if action == "comment" {
-                if !self.comment {
-                    return Err(denied());
-                }
-            } else if writing
-                && action != "select_project"
-                && !self.edit
-                && !(action == "transfer" && self.admin)
-            {
-                return Err(denied());
-            }
+            return Err(denied());
         }
         Ok(())
     }
@@ -195,45 +199,43 @@ async fn run_with_files(
     if writing {
         // Cross-branch dependencies, inherited grants and replay keys must be
         // evaluated against the last committed graph, including concurrent moves.
-        sqlx::query("SELECT pg_advisory_xact_lock(185211,1)")
-            .execute(&mut **db)
-            .await?;
+        lock_graph(db).await?;
     }
     actor.authorize(db, action, writing).await?;
     let response = match action {
         "list" | "get" => read::tasks(db, &actor, &payload, action == "get").await?,
-        "catalog" => {
-            let mut catalog = read::catalog(db).await?;
-            catalog["projects"] = projects::options(db, &actor).await?;
-            catalog
-        }
+        "catalog" => read::catalog(db, &actor).await?,
         "projects" | "project" | "save_project" | "delete_project" | "select_project"
         | "share_project" => projects::handle(db, &actor, action, &payload, batch).await?,
         "preview" => write::preview(db, &actor, &payload).await?,
         "configure" | "reorder" => {
-            let result = if action == "reorder" {
-                let result = write::reorder(db, &payload).await?;
-                if payload["from"] != payload["to"] {
-                    batch.fact(Fact::ProjectConfigReordered, Uuid::new_v4());
-                }
-                result
+            let (result, changed) = if action == "reorder" {
+                write::reorder(db, &payload).await?
             } else {
                 write::configure(db, &payload, batch).await?
             };
-            websocket::notify(db, "project.invalidate", None, json!({})).await?;
+            if changed {
+                if action == "reorder" {
+                    batch.fact(Fact::ProjectConfigReordered, Uuid::new_v4());
+                }
+                websocket::notify(db, "project.invalidate", None, json!({})).await?;
+            }
             result
         }
         _ => {
             // Bind retries to the command as a whole. Never persist the request
             // or return its authentication tag in a task history.
-            let mut command = payload.clone();
-            if let Some(fields) = command.as_object_mut() {
-                fields.remove("expected_lock_version");
+            let mut command = payload;
+            let version = command.as_object_mut().ok_or_else(invalid)?.remove("expected_lock_version");
+            let bytes = if files.is_empty() {
+                serde_json::to_vec(&command)
+            } else {
+                let signatures = files.iter().map(attachments::Upload::signature).collect::<Vec<_>>();
+                serde_json::to_vec(&(&command, signatures))
+            }.map_err(|_| invalid())?;
+            if let Some(version) = version {
+                command["expected_lock_version"] = version;
             }
-            if !files.is_empty() {
-                command = json!([command, files.iter().map(attachments::Upload::signature).collect::<Vec<_>>()]);
-            }
-            let bytes = serde_json::to_vec(&command).map_err(|_| invalid())?;
             let receipt = match encryption {
                 Some(key) => hex::encode(key.authenticate(b"project-event-v1\0", &bytes)),
                 None => {
@@ -241,11 +243,19 @@ async fn run_with_files(
                     hex::encode(sha2::Sha256::digest(&bytes))
                 }
             };
-            write::mutate(db, &actor, action, &payload, &receipt, files, batch).await?
+            drop(bytes);
+            write::mutate(db, &actor, action, &command, &receipt, files, batch).await?
         }
     };
     // PostgreSQL delivers transactional NOTIFY only after successful COMMIT.
     Ok(response)
+}
+
+async fn lock_graph(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(185211,1)")
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 fn input_error(error: sqlx::Error) -> ApiError {
@@ -294,17 +304,5 @@ async fn resource_tasks(
     if let Some(id) = id {
         return Ok(vec![read::tasks(db, &caller, &json!({"id":id}), true).await?]);
     }
-    let size = limit.clamp(1, 500);
-    let mut items = Vec::new();
-    while items.len() < limit {
-        let start = offset + items.len();
-        let params = json!({"page":start/size+1,"page_size":size,"search":query});
-        let page = read::tasks(db, &caller, &params, false).await?;
-        let rows = page["items"].as_array().ok_or_else(missing)?;
-        items.extend(rows.iter().skip(start % size).take(limit - items.len()).cloned());
-        if rows.len() < size || offset + items.len() >= page["total"].as_u64().unwrap_or(0) as usize {
-            break;
-        }
-    }
-    Ok(items)
+    read::matching(db, &caller, query, offset, limit).await
 }

@@ -18,6 +18,25 @@ const MATCHING_MEMBERSHIP: &str = "SELECT FROM public.agent_teams membership
            AND ($1::bigint IS NULL OR membership.team_id = $1)
            AND ($2::text IS NULL OR lower(team.name) = $2)";
 
+/// Document Data reports use only matching live traces in the manager's scope.
+pub(crate) async fn data_usages(
+    db: &mut PgConnection,
+    uris: &[String],
+    user: i32,
+    global: bool,
+    size: i64,
+    offset: i64,
+) -> Result<(i64, Value), sqlx::Error> {
+    sqlx::query_as(include_str!("directory/data_usages.sql"))
+        .bind(uris)
+        .bind(user)
+        .bind(global)
+        .bind(size)
+        .bind(offset)
+        .fetch_one(db)
+        .await
+}
+
 pub(crate) fn schema() -> Value {
     json!({
         "type": "object",

@@ -1,7 +1,6 @@
-//! Native document format contracts. During coexistence Python owns the
-//! catalogue including executable extensions, as well as file conversion.
+//! The HTTP and MCP catalogues share the same immutable native descriptors.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::get};
 use serde::Deserialize;
@@ -80,23 +79,30 @@ async fn formats(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<Value>>, ApiError> {
+) -> Result<Json<&'static [Value]>, ApiError> {
     authorize::require_any(
         &state.pool, &actor, &headers, &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
     ).await?;
     Ok(Json(catalogue()))
 }
 
-pub(super) fn catalogue() -> Vec<Value> {
-    Format::ALL.into_iter().map(Format::descriptor).collect()
+pub(super) fn catalogue() -> &'static [Value] {
+    static FORMATS: LazyLock<[Value; Format::ALL.len()]> =
+        LazyLock::new(|| Format::ALL.map(Format::descriptor));
+    FORMATS.as_slice()
 }
 
 async fn import_formats(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<&'static Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &["DOCUMENT_EDIT"]).await?;
+    static IMPORTS: LazyLock<Value> = LazyLock::new(import_catalogue);
+    Ok(Json(&*IMPORTS))
+}
+
+fn import_catalogue() -> Value {
     let mut extensions = BTreeSet::from([
         ".doc", ".docx", ".odt", ".rtf", ".odg", ".odp", ".ppt", ".pptx", ".xls", ".xlsx",
         ".ods", ".pdf", ".epub", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tif", ".tiff",
@@ -137,5 +143,5 @@ async fn import_formats(
             media_types.insert(format.initial().1);
         }
     }
-    Ok(Json(json!({"extensions": extensions, "media_types": media_types})))
+    json!({"extensions": extensions, "media_types": media_types})
 }

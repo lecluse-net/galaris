@@ -24,6 +24,7 @@ use crate::{
 };
 
 pub(crate) mod profile;
+pub(crate) use native_input::voice_channel as channel;
 
 pub(crate) struct Session {
     pub id: Uuid,
@@ -78,31 +79,6 @@ async fn authorize_room(
         ));
     }
     Ok((agent, connection, external))
-}
-
-pub(crate) async fn channel(
-    db: &mut Transaction<'_, Postgres>,
-    room: Uuid,
-) -> Result<Option<(i32, String)>, sqlx::Error> {
-    let Some((connection, service, external)) = sqlx::query_as::<_, (i32, i32, String)>(
-        "SELECT c.id,c.service_id,r.external_id FROM public.messenger_rooms r
-         JOIN public.connections c ON c.id=r.connection_id AND c.active
-         WHERE r.id=$1 AND c.agent_id=(
-           SELECT min(u.agent_id) FROM public.messenger_room_users m
-           JOIN public.messenger_users u ON u.id=m.user_id AND u.is_ai AND u.deleted_at IS NULL
-           WHERE m.room_id=r.id HAVING count(*)=1
-         )",
-    )
-    .bind(room)
-    .fetch_optional(&mut **db)
-    .await?
-    else {
-        return Ok(None);
-    };
-    if !native_input::connection_channel_enabled(db, service, connection).await? {
-        return Ok(None);
-    }
-    Ok(Some((connection, external)))
 }
 
 fn missing() -> ApiError {

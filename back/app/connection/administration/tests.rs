@@ -160,15 +160,39 @@ async fn postgres_services_and_connections_http_permission_options_exclude_inact
         .unwrap();
     assert_eq!(reset.status(), 422);
 
-    client
-        .patch(format!("{base}/{}", accounts[0]))
-        .bearer_auth(token)
-        .json(&json!({"active":true}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    let update = |host: &str, password: &str| {
+        client
+            .patch(format!("{base}/{}", accounts[0]))
+            .bearer_auth(token)
+            .json(&json!({"active":true,"params":{"host":host,"password":password}}))
+            .send()
+    };
+    let versions = || {
+        sqlx::query_as::<_, (String, String, i32, String)>(
+            "SELECT c.xmin::text,p.param_name,p.id,p.xmin::text FROM public.connections c
+             JOIN public.connection_params p ON p.connection_id=c.id
+             WHERE c.id=$1 ORDER BY p.param_name",
+        )
+        .bind(accounts[0])
+        .fetch_all(&fixture.pool)
+    };
+    update("example.invalid", "synthetic password")
+        .await.unwrap().error_for_status().unwrap();
+    let initial = versions().await.unwrap();
+    assert_eq!(initial.len(), 2);
+    // Replaying the same patch must not rewrite either the account or a
+    // sealed password, even if the client submits the plaintext again.
+    for password in ["synthetic password", "********"] {
+        update("example.invalid", password)
+            .await.unwrap().error_for_status().unwrap();
+        assert_eq!(versions().await.unwrap(), initial);
+    }
+    update("changed.example.invalid", "********")
+        .await.unwrap().error_for_status().unwrap();
+    let changed = versions().await.unwrap();
+    assert_eq!(changed[0].2, initial[0].2);
+    assert_ne!(changed[0].3, initial[0].3);
+    assert_eq!(changed[1], initial[1]);
     let first: Value = options(0)
         .await
         .unwrap()
@@ -242,6 +266,18 @@ async fn postgres_services_and_connections_http_lookup_uses_effective_values_and
         .unwrap();
     assert_eq!(params["params"], redacted);
     assert_eq!(params["configured_params"], json!(["password", "retired"]));
+    for (name, value) in [
+        ("host", json!("local.example.invalid")),
+        ("password", Value::Null),
+        ("retired", Value::Null),
+    ] {
+        let param: Value = get(&format!("/{managed}/params/{name}"))
+            .await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(param["param_name"], name);
+        assert_eq!(param["param_value"], value);
+        assert!(param["id"].as_i64().is_some_and(|id| id > 0));
+    }
+    assert_eq!(get(&format!("/{managed}/params/absent")).await.unwrap().status(), 404);
     for id in [outsider, archived] {
         for suffix in ["", "/params", "/params/host"] {
             assert_eq!(get(&format!("/{id}{suffix}")).await.unwrap().status(), 404);
@@ -267,9 +303,33 @@ async fn postgres_services_and_connections_http_lookup_uses_effective_values_and
         none
     );
 
+    // Historical sender matching includes all archived and inactive
+    // accounts, even outside the caller's ordinary account editor.
+    let service = fixture.service_id;
+    let senders = [
+        (service, "host", "shared.example.invalid"),
+        (service, "host", "local.example.invalid"),
+        (service, "password", "synthetic-legacy-placeholder"),
+        (service, "retired", fixture.retired_fixture.as_str()),
+        (-1, "host", "shared.example.invalid"),
+        (service, "host", "shared.example.invalid"),
+    ];
+    let mut snapshot = fixture.pool.begin().await.unwrap();
+    assert_eq!(
+        read::messenger_agent_senders(&mut snapshot, &senders).await.unwrap(),
+        [true, false, false, false, false, true]
+    );
+    snapshot.rollback().await.unwrap();
+
     sqlx::query("UPDATE public.services SET global_params=jsonb_set(global_params,'{host,forced}','true') WHERE id=$1")
         .bind(fixture.service_id).execute(&fixture.pool).await.unwrap();
     assert_eq!(fixture.find("host", "local.example.invalid").await, none);
+    let mut snapshot = fixture.pool.begin().await.unwrap();
+    assert_eq!(
+        read::messenger_agent_senders(&mut snapshot, &senders).await.unwrap(),
+        [false; 6]
+    );
+    snapshot.rollback().await.unwrap();
     assert_eq!(
         fixture.find("host", "shared.example.invalid").await,
         json!({"agent_ids":[fixture.agents[0],fixture.agents[3]],"count":2})
@@ -450,6 +510,11 @@ async fn postgres_services_and_connections_http_oauth_rechecks_scope_and_consume
     let issuer = origin.clone();
     let devices = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mode = devices.clone();
+    let disconnect = f.client.clone();
+    let path = oauth.clone();
+    let session = f.token.clone();
+    let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = retired.clone();
     let provider = Router::new()
         .route("/mcp",axum::routing::get(||async{StatusCode::UNAUTHORIZED}))
         .route("/.well-known/oauth-authorization-server",axum::routing::get(move||async move{
@@ -471,9 +536,19 @@ async fn postgres_services_and_connections_http_oauth_rechecks_scope_and_consume
             Json(json!({"device_code":"synthetic-private-device","user_code":"ABCD",
                 "verification_uri":"https://example.invalid/confirm","expires_in":300,"interval":60}))
         }))
-        .route("/token",axum::routing::post(|body:String|async move{
-            assert!(body.contains("code_verifier="));
-            Json(json!({"token_type":"Bearer","access_token":"synthetic-private-grant","expires_in":900}))
+        .route("/token", axum::routing::post(move |body: String| {
+            let request = disconnect.delete(&path).bearer_auth(&session);
+            let observed = observed.clone();
+            async move {
+                assert!(body.contains("code_verifier="));
+                if body.contains("code=synthetic-late") {
+                    let result = request.timeout(std::time::Duration::from_secs(8))
+                        .send().await.unwrap();
+                    assert_eq!(result.status(), StatusCode::NO_CONTENT);
+                    observed.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                Json(json!({"token_type":"Bearer","access_token":"synthetic-private-grant","expires_in":900}))
+            }
         }));
     let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
     sqlx::query("UPDATE services SET mcp_config=$1, can_disable=true WHERE id=$2")
@@ -553,6 +628,20 @@ async fn postgres_services_and_connections_http_oauth_rechecks_scope_and_consume
         StatusCode::NO_CONTENT
     );
     assert_eq!(get().await["connected"], false);
+    // The provider completes after a real disconnect. The first transaction
+    // must release the account lock and the late token must never reconnect it.
+    let second: Value = f.client.post(format!("{oauth}/start")).bearer_auth(&f.token)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let second_url = url::Url::parse(second["authorization_url"].as_str().unwrap()).unwrap();
+    let nonce = second_url.query_pairs().find(|(k, _)| k == "state").unwrap().1;
+    let late = f.client.post(format!("{oauth}/callback")).bearer_auth(&f.token)
+        .json(&json!({"state":nonce, "code":"synthetic-late"}))
+        .send().await.unwrap();
+    assert!(retired.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(late.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(get().await["connected"], false);
+    assert_eq!(get().await["pending"], false);
+
     devices.store(true, std::sync::atomic::Ordering::SeqCst);
     let prompt: Value = f
         .client
@@ -585,6 +674,27 @@ async fn postgres_services_and_connections_http_oauth_rechecks_scope_and_consume
         .unwrap();
     assert_eq!(waiting["connected"], false);
     assert_eq!(get().await["pending"], true);
+
+    // Batch retirement consumes this MCP poll, leaves an independent
+    // Calendar redirect untouched, and clears only the MCP part of a dual grant.
+    let key = Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false).unwrap();
+    let pending = key.encrypt(r#"{"grant":{"purpose":"calendar"}}"#);
+    let mut tx = f.pool.begin().await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO public.connection_oauth(connection_id,"grant",calendar_grant,pending)
+           VALUES ($1,$2,$2,$3), ($4,$2,NULL,NULL)"#,
+    )
+    .bind(f.accounts[0]).bind(&stored).bind(&pending).bind(f.accounts[1])
+    .execute(&mut *tx).await.unwrap();
+    crate::app::connection::retire_service_auth(&mut tx, f.service_id, &[], Some(&key))
+        .await.unwrap();
+    let remaining = sqlx::query_as::<_, (i32, bool, bool, bool)>(
+        r#"SELECT connection_id,"grant" IS NULL,calendar_grant=$2,pending=$3
+           FROM public.connection_oauth WHERE connection_id=ANY($1)"#,
+    )
+    .bind(&f.accounts).bind(&stored).bind(&pending).fetch_all(&mut *tx).await.unwrap();
+    assert_eq!(remaining, [(f.accounts[0], true, true, true)]);
+    tx.rollback().await.unwrap();
     assert_eq!(
         f.client
             .delete(&oauth)
@@ -771,6 +881,33 @@ async fn postgres_services_and_connections_http_inventory_rechecks_permission_ki
     assert_eq!(find("prompt")["effective_state"], "disabled");
     assert_eq!(find("tool")["effective_state"], "enabled");
     assert!(items.iter().any(|row| row["name"] == "example://record/1"));
+    {
+        use crate::app::connection::capabilities::{self, Capability, Kind, State};
+        let mut tx = fixture.pool.begin().await.unwrap();
+        let declarations = [Kind::Tool, Kind::Prompt, Kind::Tool].map(|kind| Capability {
+            name: "lookup",
+            kind,
+            default: State::Enabled,
+            native: false,
+        });
+        let policies = capabilities::tool_policies(
+            &mut tx, fixture.service_id, Some(id), &declarations,
+        )
+        .await
+        .unwrap();
+        assert_eq!(policies.len(), declarations.len());
+        for (declaration, policy) in declarations.iter().zip(policies) {
+            let single = capabilities::resolve(&mut tx, id, fixture.service_id, *declaration)
+                .await
+                .unwrap();
+            assert_eq!(json!(policy), json!(single));
+        }
+        assert!(matches!(
+            capabilities::tool_policies(&mut tx, -1, Some(id), &declarations).await,
+            Err(capabilities::Error::Missing)
+        ));
+        tx.rollback().await.unwrap();
+    }
     sqlx::query(
         "INSERT INTO public.role_privileges (role_id,privilege_id)
         SELECT $1,id FROM public.privileges WHERE code='SERVICE_ACCESS'",

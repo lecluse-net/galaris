@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::*;
 use crate::core::params;
 
+mod indexed;
 mod personal;
 
 #[tokio::test]
@@ -400,15 +401,16 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
         0
     );
 
+    // Indexed reads have their own generation and consent boundary.
+    indexed::exercise(&pool, &encryption, agent, account, service, &format!("mail-editor-{mark}"))
+        .await
+        .unwrap();
+    check_delivery(&pool, &encryption, agent, account, &format!("mail-editor-{mark}"))
+        .await
+        .unwrap();
+
     // Historical approvals already contain the exact MIME. A lost final SMTP
     // response must never let a repeated web request submit a second copy.
-    let delivery = Uuid::new_v4();
-    let raw = b"Subject: synthetic\r\n\r\naccus\xC3\xA9\r\n";
-    let (smtp_port, server_delivery, bytes) = imap::fixture::serve_delivery(true).await;
-    let mut config = protocol(port, "tls");
-    config["settings"]["smtp_port"] = json!(smtp_port.to_string());
-    config["settings"]["smtp_security"] = json!("starttls");
-    save_protocol(&pool, service, config).await;
     sqlx::query(
         "INSERT INTO public.role_privileges (role_id,privilege_id)
         SELECT $1,id FROM public.privileges WHERE code IN ('MAIL_EDIT','PERMISSION_DECIDE')",
@@ -417,34 +419,55 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO public.mail_outbound_deliveries
-        (id,agent_id,connection_id,sender_address,to_addresses,bcc_addresses,raw_message,idempotency_key,
-         payload_fingerprint,rfc_message_id,ai_disclosure_version,status,approver_user_id,
-         approval_required,accepted_recipients,rejected_recipients)
-        VALUES($1,$2,$3,'fixture@example.test',$4,$5,$6,$7,'fixture','synthetic@example.test','1',
-               'pending_approval',$8,true,0,0)")
-        .bind(delivery).bind(agent).bind(account).bind(json!(["owner@example.test"]))
-        .bind(json!(["blind@example.test"])).bind(raw.as_slice()).bind(delivery.to_string())
-        .bind(owner).execute(&pool).await.unwrap();
-    let approve = format!(
-        "{}/outbound/{delivery}/approve",
-        endpoint.trim_end_matches("/connections")
-    );
-    let submit = || http.post(&approve).bearer_auth(&owner_jwt).send();
-    let response = submit().await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.json::<Value>().await.unwrap()["status"],
-        "uncertain"
-    );
-    assert_eq!(bytes.await.unwrap().as_slice(), raw);
-    server_delivery.await.unwrap();
-    assert_eq!(submit().await.unwrap().status(), StatusCode::CONFLICT);
-    sqlx::query("DELETE FROM public.mail_outbound_deliveries WHERE id=$1")
-        .bind(delivery)
-        .execute(&pool)
-        .await
-        .unwrap();
+    for lost in [true, false] {
+        let delivery = Uuid::new_v4();
+        let message_id = format!("<galaris-{delivery}@example.test>");
+        let raw = format!("Message-ID: {message_id}\r\nSubject: synthetic\r\n\r\naccusé\r\n");
+        let (port, archive, copy) = imap::fixture::serve_archive().await;
+        let (smtp_port, server_delivery, bytes) = imap::fixture::serve_delivery(lost).await;
+        let mut config = protocol(port, "tls");
+        config["settings"]["smtp_port"] = json!(smtp_port.to_string());
+        config["settings"]["smtp_security"] = json!("starttls");
+        // The folder restriction used by the browser excludes Sent.
+        config["param_map"].as_object_mut().unwrap().remove("allowed_mailboxes");
+        save_protocol(&pool, service, config).await;
+        sqlx::query("INSERT INTO public.mail_outbound_deliveries
+            (id,agent_id,connection_id,sender_address,to_addresses,bcc_addresses,raw_message,idempotency_key,
+             payload_fingerprint,rfc_message_id,ai_disclosure_version,status,approver_user_id,
+             approval_required,accepted_recipients,rejected_recipients)
+            VALUES($1,$2,$3,'fixture@example.test',$4,$5,$6,$7,'fixture',$9,'1',
+                   'pending_approval',$8,true,0,0)")
+            .bind(delivery).bind(agent).bind(account).bind(json!(["owner@example.test"]))
+            .bind(json!(["blind@example.test"])).bind(raw.as_bytes()).bind(delivery.to_string())
+            .bind(owner).bind(&message_id).execute(&pool).await.unwrap();
+        let approve = format!(
+            "{}/outbound/{delivery}/approve",
+            endpoint.trim_end_matches("/connections")
+        );
+        let submit = || http.post(&approve).bearer_auth(&owner_jwt).send();
+        let response = submit().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let receipt = response.json::<Value>().await.unwrap();
+        let sent = bytes.await.unwrap();
+        assert_eq!(sent, raw.as_bytes());
+        server_delivery.await.unwrap();
+        if lost {
+            assert_eq!(receipt["status"], "uncertain");
+            archive.abort();
+        } else {
+            assert_eq!(receipt["status"], "sent");
+            assert_eq!(receipt["accepted_recipients"], 1);
+            assert_eq!(receipt["rejected_recipients"], 1);
+            assert_eq!(copy.await.unwrap(), sent);
+            archive.await.unwrap();
+        }
+        assert_eq!(submit().await.unwrap().status(), StatusCode::CONFLICT);
+        sqlx::query("DELETE FROM public.mail_outbound_deliveries WHERE id=$1")
+            .bind(delivery)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     personal::exercise(
         &pool,
         &http,
@@ -526,6 +549,44 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
             .await
             .unwrap();
     }
+}
+
+async fn check_delivery(
+    pool: &PgPool,
+    key: &Encryption,
+    agent: i32,
+    account: i32,
+    code: &str,
+) -> Result<(), sqlx::Error> {
+    use crate::{
+        app::services::native_capabilities::mail::{Change, Read},
+        bridge::mail::agent::Plan,
+    };
+    let mut tx = pool.begin().await?;
+    let args = json!({"service_code":code,"account_email":"fixture@example.test",
+        "to":["receiver@example.test"],"subject":"Synthetic approval","body":"Test",
+        "idempotency_key":"synthetic.revalidation"});
+    let plan = Box::pin(Plan::prepare(&mut tx, key, agent, Read::Change(Change::Send), &args))
+        .await.unwrap();
+    let proposal = plan.proposal().unwrap();
+    assert!(Box::pin(plan.revalidate(&mut tx, key, agent, &args)).await.unwrap());
+    Box::pin(proposal.validate(&mut tx, key, agent)).await.unwrap();
+
+    // Neither a late response nor a stale approval may recreate a missing
+    // reservation, even when the caller keeps its transaction open.
+    sqlx::query("DELETE FROM public.mail_outbound_deliveries WHERE id=$1")
+        .bind(proposal.delivery.unwrap()).execute(&mut *tx).await?;
+    assert!(Box::pin(plan.revalidate(&mut tx, key, agent, &args)).await.is_err());
+    assert!(Box::pin(proposal.validate(&mut tx, key, agent)).await.is_err());
+    let reserved: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.mail_outbound_deliveries
+         WHERE connection_id=$1 AND idempotency_key='synthetic.revalidation')",
+    )
+    .bind(account)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert!(!reserved);
+    tx.rollback().await
 }
 
 fn protocol(port: u16, security: &str) -> Value {

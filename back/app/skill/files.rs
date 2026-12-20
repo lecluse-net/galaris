@@ -42,26 +42,23 @@ pub(crate) async fn catalogue(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     direct_owner: Option<i32>,
+    package: Option<&str>,
 ) -> Result<Catalogue, ApiError> {
+    if package.is_some_and(|code| !valid_code(code)) {
+        return Err(unavailable());
+    }
     if !runtime::try_read_catalogue(tx).await? {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "Skill catalogue is changing",
         ));
     }
-    let connections: Vec<i32> = sqlx::query_scalar(
-        "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
-       WHERE c.agent_id=$1 AND c.active AND s.code='skills' ORDER BY c.id LIMIT 2 FOR SHARE OF c,s",
-    )
-    .bind(agent)
-    .fetch_all(&mut **tx)
-    .await?;
-    let scope = match connections.as_slice() {
-        [id] => caps::local_management_scope(tx, *id)
+    let scope = match caps::lock_skill_account(tx, agent).await? {
+        Some(id) => caps::local_management_scope(tx, id)
             .await
             .map_err(|_| unavailable())?
             .unwrap_or_else(|| "personal".into()),
-        _ => "usage".into(),
+        None => "usage".into(),
     };
     let admin = matches!(scope.as_str(), "team" | "all");
     let owners = match scope.as_str() {
@@ -72,31 +69,49 @@ pub(crate) async fn catalogue(
             .ok_or_else(unavailable)?,
         _ => Vec::new(),
     };
-    let docs = caps::documentation_source_access(tx, agent).await.is_ok();
-    let ids = runtime::eligible_ids(tx, agent, docs).await?;
+    let visibility = if scope == "all" {
+        // All packages are already selected by the live management scope.
+        runtime::Visibility::shared(agent, false)
+    } else {
+        let docs = caps::documentation_source_access(tx, agent).await.is_ok();
+        if package.is_some() && direct_owner.is_none() {
+            runtime::Visibility::shared(agent, docs)
+        } else {
+            runtime::Visibility::current(tx, agent, docs).await?
+        }
+    };
     // Managed owners without packages are directly addressable, but must
     // never turn a listing of personal packages into an agent directory.
-    let personal_owner = match direct_owner.or_else(|| (!admin).then_some(agent)) {
+    // Pin a directly addressed owner even for a single package. A shared
+    // guide has neither a personal owner nor an empty owner folder to show.
+    let personal_owner = match direct_owner.or_else(|| (!admin && package.is_none()).then_some(agent)) {
         Some(owner) if owner == agent || scope == "all" || owners.contains(&owner) => {
-            sqlx::query_as(
-                "SELECT id,trim(concat_ws(' ',first_name,last_name)) FROM public.agents
-                 WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-            )
-            .bind(owner)
-            .fetch_optional(&mut **tx)
-            .await?
+            crate::app::agent::lock_label(tx, owner).await?.map(|name| (owner, name))
         }
         Some(_) => return Err(unavailable()),
         None => None,
     };
-    let mut packages:Vec<Package>=sqlx::query_as("SELECT s.id,s.code,s.label,s.owner_agent_id AS owner,s.revision,s.system,s.enabled,
+    let mut packages = visibility.query::<Package>(concat!(
+        include_str!("eligible.sql"),
+        " SELECT s.id,s.code,s.label,s.owner_agent_id AS owner,s.revision,s.system,s.enabled,
         coalesce(s.updated_at,s.created_at) AS modified_at,
         c.id AS category,c.label AS category_label,CASE WHEN a.id IS NOT NULL THEN trim(concat_ws(' ',a.first_name,a.last_name)) END AS owner_name
         FROM public.skills s LEFT JOIN public.skill_categories c ON c.id=s.category_id AND c.deleted_at IS NULL
         LEFT JOIN public.agents a ON a.id=s.owner_agent_id AND a.deleted_at IS NULL
         WHERE s.deleted_at IS NULL AND (s.owner_agent_id IS NULL OR a.id IS NOT NULL)
-          AND (s.id=ANY($1) OR s.owner_agent_id=ANY($2) OR ($3 AND s.owner_agent_id IS NULL) OR $4) ORDER BY s.id")
-        .bind(ids).bind(owners).bind(admin).bind(scope=="all").fetch_all(&mut **tx).await?;
+          AND (s.id IN (SELECT id FROM eligible) OR s.owner_agent_id=ANY($6)
+               OR ($7 AND s.owner_agent_id IS NULL) OR $8)
+          AND ($9::integer IS NULL OR s.owner_agent_id=$9)
+          AND ($10::text IS NULL OR (s.code=$10 AND s.owner_agent_id IS NOT DISTINCT FROM $9))
+        ORDER BY s.id",
+    ))
+    .bind(owners)
+    .bind(admin)
+    .bind(scope == "all")
+    .bind(direct_owner)
+    .bind(package.map(str::to_owned))
+    .fetch_all(&mut **tx)
+    .await?;
     // Capture the active library before leaving the task for blocking I/O.
     let library = runtime::runtime_library();
     for package in &mut packages {

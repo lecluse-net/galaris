@@ -103,17 +103,18 @@ impl Analysis {
     }
     pub(crate) async fn read(&self, tx: &mut Tx<'_>) -> Result<Option<String>, InferenceError> {
         let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
-        let file = super::open_managed_file(tx, &root, self.agent, self.id)
-            .await
-            .map_err(|_| DENY)?;
-        if file.sha256 != self.digest || file.media_type != self.media || file.name != self.name {
+        let mut ids = vec![self.id];
+        if let Some((id, _, _)) = &self.dependency {
+            ids.push(*id);
+        }
+        let files = super::verified_manifests(tx, &root, self.agent, &ids).await.map_err(|_| DENY)?;
+        let (name, media, _, digest) = files.get(&self.id).ok_or(DENY)?;
+        if digest != &self.digest || media != &self.media || name != &self.name {
             return Err(DENY);
         }
-        if let Some((id, media, sha)) = &self.dependency {
-            let file = super::open_managed_file(tx, &root, self.agent, *id)
-                .await
-                .map_err(|_| DENY)?;
-            if file.sha256 != *sha || file.media_type != *media {
+        if let Some((id, expected_media, expected_hash)) = &self.dependency {
+            let (_, media, _, digest) = files.get(id).ok_or(DENY)?;
+            if digest != expected_hash || media != expected_media {
                 return Err(DENY);
             }
         }

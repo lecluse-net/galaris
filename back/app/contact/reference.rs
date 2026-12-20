@@ -9,10 +9,7 @@ pub(crate) async fn validate(
     agent: i32,
     contact: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(38172,$1)")
-        .bind(agent)
-        .execute(&mut *db)
-        .await?;
+    super::edits::lock_directory(db, agent).await?;
     valid_projection(db, agent, contact).await
 }
 
@@ -54,10 +51,7 @@ pub(crate) async fn chat_identity(
     agent: i32,
     user: i32,
 ) -> Result<ChatIdentity, sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(38172,$1)")
-        .bind(agent)
-        .execute(&mut *db)
-        .await?;
+    super::edits::lock_directory(db, agent).await?;
     let ids = sqlx::query_scalar::<_,Uuid>(
         "SELECT contact_item_id FROM public.memory_contact_identities
          WHERE owner_agent_id=$1 AND ((identity_kind='galaris_user' AND galaris_user_id=$2)
@@ -82,40 +76,17 @@ pub(super) async fn replace_links(
     from: Uuid,
     to: Option<Uuid>,
 ) -> Result<ReferenceCounts, sqlx::Error> {
+    use crate::app::{calendar, conversation, messenger, work};
     let mut result = BTreeMap::new();
-    for (name, query) in [
-        (
-            "messages",
-            "UPDATE public.messenger_messages SET contact_memory_item_id=$2
-             WHERE contact_memory_item_id=$1 AND ($2::uuid IS NULL OR deleted_at IS NULL)",
-        ),
-        (
-            "conversation_rounds",
-            "UPDATE public.conversation_rounds SET contact_memory_item_id=$2 WHERE contact_memory_item_id=$1",
-        ),
-        (
-            "tasks",
-            "UPDATE public.work SET contact_memory_item_id=$2
-             WHERE contact_memory_item_id=$1 AND ($2::uuid IS NULL OR deleted_at IS NULL)",
-        ),
-        (
-            "calendar_events",
-            "UPDATE public.calendar_events SET contact_id=$2 WHERE contact_id=$1",
-        ),
-        (
-            "calendar_event_revisions",
-            "UPDATE public.calendar_event_revisions SET contact_id=$2 WHERE contact_id=$1",
-        ),
-    ] {
-        let count = sqlx::query(query)
-            .bind(from)
-            .bind(to)
-            .execute(&mut *db)
-            .await?
-            .rows_affected();
-        if count != 0 || !name.starts_with("calendar_") {
-            result.insert(name, count);
-        }
+    result.insert("messages", messenger::replace_contact_reference(db, from, to).await?);
+    result.insert("conversation_rounds", conversation::replace_contact_reference(db, from, to).await?);
+    result.insert("tasks", work::replace_contact_reference(db, from, to).await?);
+    let (events, revisions) = calendar::replace_contact_reference(db, from, to).await?;
+    if events != 0 {
+        result.insert("calendar_events", events);
+    }
+    if revisions != 0 {
+        result.insert("calendar_event_revisions", revisions);
     }
     Ok(result)
 }

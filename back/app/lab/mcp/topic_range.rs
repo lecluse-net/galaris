@@ -1,4 +1,5 @@
 use super::*;
+use super::super::datasets::{self, store::imports};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
@@ -40,8 +41,12 @@ pub(super) async fn preview(
     {
         return Err(invalid);
     }
-    sqlx::query("SELECT c.id FROM public.connections c JOIN public.agents a ON c.agent_id=a.id WHERE c.id=$1 AND a.id=$2 AND a.deleted_at IS NULL AND c.active FOR SHARE")
-        .bind(range.connection_id).bind(range.agent_id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+    if !crate::app::connection::lock_agent_link(tx, range.connection_id, range.agent_id, true)
+        .await
+        .map_err(storage)?
+    {
+        return Err(InferenceError::Forbidden);
+    }
     let (total, messages): (i64, Value) = sqlx::query_as(include_str!("topic_range.sql"))
         .bind(range.connection_id)
         .bind(&range.user_id)
@@ -69,8 +74,10 @@ async fn source(
     args: &Value,
 ) -> Result<(Uuid, Value, Value), InferenceError> {
     let dataset: Uuid = serde_json::from_value(args["dataset_id"].clone()).map_err(|_| INVALID)?;
-    let revision:i32=sqlx::query_scalar("SELECT revision FROM lab_evaluation_datasets WHERE id=$1 AND mechanism='topic_classification' AND deleted_at IS NULL FOR UPDATE")
-        .bind(dataset).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
+    let (revision, _) = imports::lock_topic(tx, dataset)
+        .await
+        .map_err(storage)?
+        .ok_or(INVALID)?;
     let range = preview(tx, json!({"data":args["data"]}).as_object().ok_or(INVALID)?).await?;
     if range["truncated"] != false || range["total_count"] == 0 {
         return Err(INVALID);
@@ -100,7 +107,6 @@ pub(super) async fn snapshot(
 }
 pub(super) async fn capture(
     tx: &mut Transaction<'_, Postgres>,
-    caller: i32,
     args: &Value,
     before: &Value,
 ) -> Result<Value, InferenceError> {
@@ -117,14 +123,11 @@ pub(super) async fn capture(
     {
         value.as_str().ok_or(INVALID)?.trim().to_owned()
     } else {
-        let agent = range["agent_id"].as_i64().ok_or(INVALID)?;
-        let label: String = sqlx::query_scalar(
-            "SELECT trim(concat_ws(' ',first_name,last_name)) FROM agents WHERE id=$1",
-        )
-        .bind(agent)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(storage)?;
+        let agent = serde_json::from_value(range["agent_id"].clone()).map_err(|_| INVALID)?;
+        let label = crate::app::agent::label_in(tx, agent)
+            .await
+            .map_err(storage)?
+            .ok_or(INVALID)?;
         format!(
             "{} · {} · {} → {}",
             label,
@@ -153,20 +156,12 @@ pub(super) async fn capture(
         .as_object_mut()
         .ok_or(INVALID)?
         .remove("confirmation_token");
-    let (input, expected, captured) = case_data(&range, filter)?;
-    let id=sqlx::query_scalar("INSERT INTO lab_evaluation_cases(id,dataset_id,name,enabled,readiness,input_data,expected_output,reference,source_capture)
-        VALUES(gen_random_uuid(),$1,$2,true,'draft',$3,$4,'{\"source_kind\":\"messenger_message_range\"}',$5) RETURNING id")
-        .bind(dataset).bind(name).bind(input).bind(expected).bind(captured).fetch_one(&mut **tx).await.map_err(storage)?;
-    super::super::datasets::mcp::query(
-        tx,
-        "topic_classification",
-        LabRead::CaseGet,
-        Some(id),
-        None,
-        caller,
-        None,
-    )
-    .await
+    let draft = imports::CapturedCase::message_range(name, case_data(&range, filter)?);
+    let case = draft.insert(tx, dataset, "topic_classification", None)
+        .await
+        .map_err(storage)?
+        .ok_or(INVALID)?;
+    datasets::mcp::response(case)
 }
 
 /// Keep the original ordered exchange separate from the editable Lab input.

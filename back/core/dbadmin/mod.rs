@@ -472,6 +472,7 @@ async fn synchronize_catalogue(
         issue_records: Vec::new(),
     };
     let outcome = converge(
+        pool,
         &mut connection,
         settings,
         catalogue,
@@ -545,6 +546,7 @@ async fn persist_run(
 }
 
 async fn converge(
+    pool: &PgPool,
     connection: &mut PgConnection,
     settings: &Settings,
     catalogue: &Catalogue,
@@ -625,7 +627,7 @@ async fn converge(
         // A deferred preparation may commit progress, but the live objects
         // it refers to must survive until the postcondition is satisfied.
         result.schema_changed |= public_schema(connection).await? != live;
-        transaction.commit().await?;
+        crate::core::store::commit(transaction, pool, &[]).await?;
         result.verdict = "degraded";
         return Ok(());
     }
@@ -743,7 +745,9 @@ async fn converge(
             .await
             .map_err(|error| DbAdminError::Plan(format!("Web Push startup: {error}")))?;
     }
-    transaction.commit().await?;
+    // An explicit synchronization can change several reference datasets.
+    // Invalidate only on commit, including for running development peers.
+    crate::core::store::commit(transaction, pool, &[]).await?;
     result.verdict = verdict;
     Ok(())
 }

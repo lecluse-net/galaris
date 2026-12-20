@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -71,21 +70,16 @@ async fn list(
                 ),
             )
         })?;
-    let mut db = super::access::for_agent(
+    let (mut db, grants) = super::access::for_agent_with_grants(
         &state,
         &actor,
         &headers,
         filters.agent_id,
         &["MEMORY_ACCESS", "MEMORY_EDIT", "MEMORY_ADMIN"],
-    )
-    .await?;
-    let mail = authorize::lock_any(
-        &mut db,
-        actor.user.id,
-        actor.role_id,
         &["MAIL_ACCESS", "MAIL_EDIT"],
     )
     .await?;
+    let mail = super::access::any(&grants, &["MAIL_ACCESS", "MAIL_EDIT"]);
     let mut resources = sqlx::query_as::<_, Resource>(concat!(
         include_str!("live_bindings.sql"),
         include_str!("catalogue_resources.sql")

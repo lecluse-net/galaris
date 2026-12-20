@@ -1,7 +1,7 @@
 //! Restore the recorded evidence without rereading the original source.
 use super::{
     access,
-    cases::{Case, lock_dataset, missing},
+    cases::{lock_dataset, missing},
     commands::restore::{Prepared, Purpose, prepare_case},
     create::invalid,
 };
@@ -48,17 +48,11 @@ pub(super) async fn restore(
     // The HTTP contract has no caller-supplied case revision. Serialize edits
     // and bind confirmation to the locked dataset revision and capture.
     let dataset = lock_dataset(&mut tx, &mechanism, id, &headers).await?;
-    let (version, name, parameters, config, mut capture): (i32, String, Value, Value, Value) =
-        sqlx::query_as(
-            "SELECT d.revision,d.name,d.parameters,d.configuration,c.source_capture
-             FROM lab_evaluation_cases c JOIN lab_evaluation_datasets d ON d.id=c.dataset_id
-             WHERE c.id=$1 AND c.dataset_id=$2 AND c.deleted_at IS NULL FOR UPDATE OF c",
-        )
-        .bind(id)
-        .bind(dataset)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| missing(&headers))?;
+    let (target, mut capture) = super::store::imports::lock_capture(
+        &mut tx, id, &mechanism, Some(dataset), None,
+    )
+    .await?
+    .ok_or_else(|| missing(&headers))?;
     if capture.as_object().is_none_or(|v| v.is_empty()) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -75,7 +69,7 @@ pub(super) async fn restore(
     let prepared = prepare_case(
         &mut tx,
         &mechanism,
-        (dataset, version, name, parameters, config),
+        target,
         &mut capture,
         &confirmation,
         Purpose::Restore,
@@ -93,33 +87,14 @@ pub(super) async fn restore(
             readiness,
         } => (input, output, readiness),
     };
-    let reference = capture
-        .get("llm")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or(json!({}));
-    let restored = sqlx::query_as::<_, Case>(
-        "WITH changed AS (
-             UPDATE lab_evaluation_cases SET input_data=$2,expected_output=$3,reference=$4,
-                source_capture=$5,readiness=$6,revision=revision+1,updated_by=$7,updated_at=now()
-             WHERE id=$1 AND dataset_id=$8 AND deleted_at IS NULL
-               AND (input_data,expected_output,reference,source_capture,readiness)
-                   IS DISTINCT FROM ($2,$3,$4,$5,$6)
-             RETURNING *
-         )
-         SELECT * FROM changed UNION ALL
-         SELECT * FROM lab_evaluation_cases WHERE id=$1 AND dataset_id=$8
-             AND deleted_at IS NULL AND NOT EXISTS (SELECT FROM changed)",
-    )
-    .bind(id)
-    .bind(input)
-    .bind(output)
-    .bind(reference)
-    .bind(capture)
-    .bind(readiness)
-    .bind(actor.user.id)
-    .bind(dataset)
-    .fetch_one(&mut *tx)
+    let restored = super::store::CasePatch {
+        input: Some(input),
+        output: Some(output),
+        readiness: Some(readiness),
+        capture: Some(capture),
+        ..Default::default()
+    }
+    .save(&mut tx, id, Some(actor.user.id))
     .await?;
     crate::core::events::Fact::LabDatasetRestored.commit(tx).await?;
     Ok(Json(restored).into_response())

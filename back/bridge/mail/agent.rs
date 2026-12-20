@@ -3,9 +3,9 @@
 use super::{administration, imap, indexed};
 use crate::{
     app::{
-        connection::runtime::ConnectionValues,
+        connection::runtime,
         harness::contracts::InferenceError,
-        services::{management_read, native_capabilities::mail::Read},
+        services::native_capabilities::mail::{Change, Permit, Read},
     },
     core::params::crypto::Encryption,
 };
@@ -13,12 +13,12 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 mod approval;
 mod outbound;
-use crate::app::services::native_capabilities::mail::Change;
 pub(crate) use outbound::{Archive, Direct};
 pub(super) use outbound::{Attachment, Message, attachment_limit};
 #[cfg(test)]
 pub(crate) mod fixture;
 mod read;
+pub(super) use read::Receipt as LockedReceipt;
 pub(crate) use approval::Proposal;
 
 #[derive(PartialEq, Eq)]
@@ -49,12 +49,46 @@ pub(crate) use super::imap::fixture::{
     serve_archive, serve_delivery, serve_edits, serve_flags, serve_mail, serve_outgoing, serve_smtp,
 };
 
+#[derive(Default)]
+struct DeliveryScope {
+    work: Option<uuid::Uuid>,
+    expected: Option<uuid::Uuid>,
+}
+
 impl Plan {
-    pub(super) fn verifies(&self, account: i32, receipt: uuid::Uuid) -> bool {
-        self.account == account
-            && self.body.as_ref().is_some_and(|grant| {
-                grant.receipt.id == receipt && grant.receipt.authorized && !grant.pending
-            })
+    /// Resolve the exact mailbox from the freshly admitted set. Run the usual
+    /// selector as well, so an ambiguous alias can never authorize dispatch.
+    pub(super) async fn for_admission(
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Encryption,
+        agent: i32,
+        account: i32,
+        reference: &str,
+        id: uuid::Uuid,
+    ) -> Result<(i32, LockedReceipt, Value), InferenceError> {
+        let permit = Read::Get.admit(tx, agent).await?;
+        let selected = permit.account(account)
+            .filter(|a| !a.shared && a.email.is_some())
+            .ok_or(InferenceError::Forbidden)?;
+        let selector = serde_json::json!({
+            "service_code":selected.code,"account_email":selected.email,"message_ref":reference,
+        });
+        let plan = Self::prepare_permitted(
+            tx, key, agent, Read::Get, &selector, DeliveryScope::default(), (&permit, None),
+        ).await?;
+        let grant = plan.body.filter(|grant| {
+            plan.account == account && grant.receipt.id == id && grant.receipt.authorized && !grant.pending
+        }).ok_or(InferenceError::Forbidden)?;
+        // The FOR UPDATE in Grant::admit waits for a concurrent dispatcher
+        // and returns the winning Work. Never use the earlier identity read.
+        let row = grant.receipt;
+        if !matches!(row.status.as_str(),
+            "authorized" if !row.admitted && row.work_id.is_none())
+            && !matches!(row.status.as_str(), "admitted" if row.admitted && row.dispatched)
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok((selected.owner, row, selector))
     }
 
     pub(crate) async fn prepare(
@@ -74,7 +108,53 @@ impl Plan {
         args: &Value,
         work: Option<uuid::Uuid>,
     ) -> Result<Self, InferenceError> {
-        let permit = operation.admit(tx, agent).await?;
+        Self::resolve(tx, key, agent, operation, args, DeliveryScope { work, expected: None }).await
+    }
+
+    /// Repeat admission after I/O. A missing or replaced delivery invalidates
+    /// the original request and must never create a new reservation.
+    pub(crate) async fn revalidate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Encryption,
+        agent: i32,
+        args: &Value,
+    ) -> Result<bool, InferenceError> {
+        let scope = DeliveryScope {
+            work: self.delivery.as_ref().and_then(|d| d.attachment_work),
+            expected: self.delivery.as_ref().map(|d| d.id),
+        };
+        let current = Self::resolve(tx, key, agent, self.operation, args, scope).await?;
+        Ok(current == *self)
+    }
+
+    async fn resolve(
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Encryption,
+        agent: i32,
+        operation: Read,
+        args: &Value,
+        scope: DeliveryScope,
+    ) -> Result<Self, InferenceError> {
+        let (permit, origin) = if matches!(operation, Read::Change(Change::Reply | Change::Forward)) {
+            operation.admit_with_origin(tx, agent).await?
+        } else {
+            (operation.admit(tx, agent).await?, None)
+        };
+        Self::prepare_permitted(
+            tx, key, agent, operation, args, scope, (&permit, origin.as_ref()),
+        ).await
+    }
+
+    async fn prepare_permitted(
+        tx: &mut Transaction<'_, Postgres>,
+        key: &Encryption,
+        agent: i32,
+        operation: Read,
+        args: &Value,
+        scope: DeliveryScope,
+        (permit, origin): (&Permit, Option<&Permit>),
+    ) -> Result<Self, InferenceError> {
         let mut filters = args.clone();
         let selected = if matches!(
             operation,
@@ -90,7 +170,7 @@ impl Plan {
             if args["service_code"].as_str().is_none() || args["account_email"].as_str().is_none() {
                 return Err(InferenceError::Forbidden);
             }
-            use crate::app::connection::resources::{Reader, require};
+            use crate::app::connection::resources::{Reader, mail_folder_candidates, require};
             let mut keys = Vec::new();
             match operation {
                 Read::Search => keys.push((
@@ -115,36 +195,36 @@ impl Plan {
                 }
                 let folder = keys.pop().ok_or(InferenceError::Forbidden)?.1;
                 // A prefix is only a candidate until LIST confirms the hierarchy separator.
-                let candidates=sqlx::query_scalar::<_,String>(
-                    "SELECT r.locator FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
-                     WHERE r.connection_id=$1 AND e.agent_id=$2 AND r.resource_kind='mail_folder'
-                     AND starts_with($3,r.locator) AND (NOT $4 OR e.can_write) ORDER BY r.locator FOR SHARE OF r,e")
-                     .bind(selected.id).bind(agent).bind(&folder).bind(write).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+                let candidates = mail_folder_candidates(
+                    tx,
+                    Reader::Agent(agent),
+                    selected.id,
+                    &folder,
+                    write,
+                )
+                .await
+                .map_err(|_| InferenceError::Storage)?;
                 if candidates.is_empty() {
                     return Err(InferenceError::Forbidden);
                 }
                 inherited = Some((folder, candidates));
             }
         }
-        let cfg = management_read::connection_configuration(tx, selected.service)
-            .await
-            .map_err(|_| InferenceError::Storage)?
-            .ok_or(InferenceError::Forbidden)?;
-        let mut values:ConnectionValues=sqlx::query_as("SELECT s.connection_schema AS schema,s.global_params AS globals,
-                       COALESCE((SELECT jsonb_object_agg(p.param_name,p.param_value)
-                      FROM public.connection_params p WHERE p.connection_id=c.id),'{}') AS locals
-            FROM public.connections c JOIN public.services s ON s.id=c.service_id
-            WHERE c.id=$1 AND (c.agent_id=$2 OR ($6 AND c.user_id IS NOT NULL)) AND c.active AND s.id=$3 AND s.code=$4 AND s.mail_config=$5 FOR SHARE OF c,s")
-            .bind(selected.id).bind(agent).bind(selected.service).bind(&selected.code).bind(&cfg.mail).bind(selected.shared)
-            .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
-        values.schema = cfg.schema;
+        let related = matches!(operation, Read::Change(Change::Reply | Change::Forward));
+        let with_consent = related || matches!(operation, Read::Search | Read::Get | Read::Process);
+        let (values, protocol, tool) = runtime::mail_values(
+            tx, selected.id, agent, selected.shared, selected.service, &selected.code, with_consent,
+        )
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
         let params = values
             .consent_parameters(key)
             .ok_or(InferenceError::Forbidden)?;
-        if !indexed::valid_account(&params, &cfg.mail, &values) {
+        if !indexed::valid_account(&params, &protocol, &values) {
             return Err(InferenceError::Forbidden);
         }
-        let email_key = cfg.mail["param_map"]["email_address"]
+        let email_key = protocol["param_map"]["email_address"]
             .as_str()
             .unwrap_or("email_address");
         let email = params[email_key]
@@ -157,24 +237,16 @@ impl Plan {
         {
             return Err(InferenceError::Forbidden);
         }
-        let settings = administration::configuration(&cfg.mail, &values, Some(key))
+        let settings = administration::configuration(&protocol, &values, Some(key))
             .map_err(|_| InferenceError::Forbidden)?;
         let allowed =
-            indexed::allowed_mailboxes(&params, &cfg.mail).ok_or(InferenceError::Forbidden)?;
+            indexed::allowed_mailboxes(&params, &protocol).ok_or(InferenceError::Forbidden)?;
         let configuration = key.authenticate(
             b"galaris-mail-read-v1:",
-            &serde_json::to_vec(&(&selected.code, &cfg.mail, &values.schema, &params))
+            &serde_json::to_vec(&(&selected.code, &protocol, &values.schema, &params))
                 .map_err(|_| InferenceError::Storage)?,
         );
-        let related = matches!(operation, Read::Change(Change::Reply | Change::Forward));
-        let consent = if related || matches!(operation, Read::Search | Read::Get | Read::Process) {
-            management_read::mail_consent_tool(tx, selected.service)
-                .await
-                .map_err(|_| InferenceError::Storage)?
-                .and_then(|tool| indexed::consent(key, tool, params.clone()))
-        } else {
-            None
-        };
+        let consent = tool.and_then(|tool| indexed::consent(key, tool, params.clone()));
         let shared_body = if selected.shared && operation == Read::Get {
             if !crate::app::services::native_capabilities::mail::processing(tx, selected)
                 .await?
@@ -182,10 +254,10 @@ impl Plan {
             {
                 return Err(InferenceError::Forbidden);
             }
-            let settings = cfg.mail["settings"]
+            let settings = protocol["settings"]
                 .as_object()
                 .filter(|o| !o.is_empty())
-                .map(|_| &cfg.mail["settings"])
+                .map(|_| &protocol["settings"])
                 .unwrap_or(&params);
             let request = imap::search::Body::browser(
                 filters.clone(),
@@ -204,10 +276,10 @@ impl Plan {
             if !allowed.is_empty() && !allowed.iter().any(|a| a.eq_ignore_ascii_case("INBOX")) {
                 return Err(InferenceError::Forbidden);
             }
-            let settings = cfg.mail["settings"]
+            let settings = protocol["settings"]
                 .as_object()
                 .filter(|s| !s.is_empty())
-                .map(|_| &cfg.mail["settings"])
+                .map(|_| &protocol["settings"])
                 .unwrap_or(&params);
             let request = imap::search::Body::new(
                 filters.clone(),
@@ -222,6 +294,7 @@ impl Plan {
                     selected,
                     consent.as_deref().ok_or(InferenceError::Forbidden)?,
                     request,
+                    false,
                 )
                 .await?,
             )
@@ -229,6 +302,14 @@ impl Plan {
             None
         };
         let source = if related {
+            // A send grant never implies access to the original. Include
+            // shared inbox aliases in the independent mail_get selector.
+            let readable = origin.ok_or(InferenceError::Forbidden)?.select(&serde_json::json!({
+                "service_code":selected.code,"account_email":selected.email,
+            }))?;
+            if readable.id != selected.id {
+                return Err(InferenceError::Forbidden);
+            }
             let quote =
                 operation == Read::Change(Change::Forward) && filters["include_original"] != false;
             Some(Box::new(
@@ -238,7 +319,7 @@ impl Plan {
                     selected,
                     consent.as_deref().ok_or(InferenceError::Forbidden)?,
                     &filters,
-                    &cfg.mail["settings"],
+                    &protocol["settings"],
                     &allowed,
                     quote,
                 ))
@@ -249,14 +330,14 @@ impl Plan {
         };
         let smtp = if related || matches!(operation, Read::Status | Read::Change(Change::Send)) {
             Some(
-                administration::smtp_configuration(&cfg.mail, &values, key)
+                administration::smtp_configuration(&protocol, &values, key)
                     .map_err(|_| InferenceError::Forbidden)?,
             )
         } else {
             None
         };
         let delivery = if related || operation == Read::Change(Change::Send) {
-            let approver = cfg.mail["param_map"]["approver_user_id"]
+            let approver = protocol["param_map"]["approver_user_id"]
                 .as_str()
                 .unwrap_or("approver_user_id");
             Some(Box::new(
@@ -264,7 +345,7 @@ impl Plan {
                     tx,
                     key,
                     agent,
-                    selected.id,
+                    selected,
                     args,
                     filters.clone(),
                     email,
@@ -272,8 +353,8 @@ impl Plan {
                     &params[approver],
                     operation,
                     source.as_deref(),
-                    work,
-                    &cfg.mail["settings"],
+                    scope,
+                    &protocol["settings"],
                 ))
                 .await?,
             ))
@@ -283,7 +364,7 @@ impl Plan {
         let mutation = if let Read::Change(op) = operation
             && delivery.is_none()
         {
-            let trash = cfg.mail["settings"]["trash_mailbox"]
+            let trash = protocol["settings"]["trash_mailbox"]
                 .as_str()
                 .or_else(|| params["trash_mailbox"].as_str());
             let edit = imap::search::Edit::new(filters.clone(), op, &allowed, trash)
@@ -425,49 +506,6 @@ impl Plan {
         edit.execute(self.settings, self.allowed)
             .await
             .map_err(|_| InferenceError::Unavailable("Mail operation not confirmed."))
-    }
-
-    // Called only after checking the exact same account and credentials again.
-    // A header receipt is never a grant to fetch the body or dispatch a Work.
-    pub(crate) async fn record(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        page: &Value,
-    ) -> Result<(), sqlx::Error> {
-        if let Some(body) = &self.body {
-            return body.record(tx, page).await;
-        }
-        if self.shared {
-            return Ok(());
-        }
-        if self.search.is_some()
-            && page["mailbox"]
-                .as_str()
-                .is_some_and(|s| s.eq_ignore_ascii_case("INBOX"))
-        {
-            // Legacy header-only receipts have no fingerprint until first use.
-            // Establish one only on a fresh IMAP observation of the same identity.
-            sqlx::query("INSERT INTO public.mail_inbound_receipts AS previous
-              (id,connection_id,agent_id,agent_label,message_ref,sender_address,subject,summary,
-               known_contact,dispatch_requested,status,waiting_contexts,configuration_fingerprint)
-              SELECT gen_random_uuid(),$1,a.id,btrim(concat_ws(' ',a.first_name,a.last_name)),
-                  item->>'ref',item->>'from_address',item->>'subject',item,false,false,'received','[]'::jsonb,$4
-                FROM public.agents a CROSS JOIN jsonb_array_elements($3::jsonb) item WHERE a.id=$2
-              ON CONFLICT ON CONSTRAINT uq_mail_inbound_connection_ref DO UPDATE
-                SET configuration_fingerprint=excluded.configuration_fingerprint, updated_at=now()
-                WHERE previous.agent_id=excluded.agent_id AND previous.status='received'
-                  AND previous.configuration_fingerprint IS NULL AND previous.authorized_at IS NULL
-                  AND previous.authorization_id IS NULL AND previous.read_at IS NULL AND previous.content IS NULL
-                  AND previous.sender_address=excluded.sender_address AND previous.subject=excluded.subject
-                  AND previous.summary->>'ref'=excluded.message_ref
-                  AND previous.summary->>'from_address'=excluded.sender_address
-                  AND previous.summary->>'subject'=excluded.subject
-                  AND previous.summary->'message_id'=excluded.summary->'message_id'
-                  AND previous.summary->'to_addresses'=excluded.summary->'to_addresses'
-                  AND previous.summary->'date'=excluded.summary->'date'")
-              .bind(self.account).bind(self.agent).bind(&page["messages"]).bind(&self.consent).execute(&mut **tx).await?;
-        }
-        Ok(())
     }
 
     pub(crate) async fn status(&self, folders: Value) -> Option<Value> {

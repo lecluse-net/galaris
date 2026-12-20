@@ -3,6 +3,15 @@ use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool};
 
 use crate::app::harness::contracts::InferenceRequest;
+use crate::core::params;
+
+mod locked;
+pub(crate) use super::discovery::{evaluation_models, evaluation_models_in, profile_options, speech_options};
+pub(crate) use locked::{
+    TextModel, lock_capability, lock_current_profile_id, lock_deep_provider,
+    lock_low_model_available, lock_model_binding, lock_profiles, lock_text_model, lock_tier,
+    lock_model_accepts_image, model_accepts_image, lock_external_executor,
+};
 
 pub(super) const CURRENT_PROFILE_PARAM: &str = "llm_profile_id";
 
@@ -16,17 +25,9 @@ pub(super) async fn lock_direct_agent(
 ) -> Result<bool, sqlx::Error> {
     let global =
         crate::core::authorize::lock_any(tx, requester, role, &["AGENT_MANAGE_ALL"]).await?;
-    Ok(sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM public.agents a JOIN public.users u ON u.id=$2 AND u.is_active
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND (a.user_id=u.id OR $3)
-         FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .bind(requester)
-    .bind(global)
-    .fetch_optional(&mut **tx)
-    .await?
-    .is_some())
+    Ok(crate::app::agent::lock_requester_driver(tx, agent, requester, global)
+        .await?
+        .is_some())
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -169,16 +170,16 @@ impl<'a> ProfileChatSelector<'a> {
         self,
         pool: &PgPool,
     ) -> Result<Option<ChatProxySelection>, sqlx::Error> {
-        let row: Option<(i32, Option<String>)> = sqlx::query_as(
-            "SELECT m.id, to_jsonb(p)->>($3::text) FROM public.llm_profiles p
-             JOIN public.llms m ON m.id=(to_jsonb(p)->>($2::text))::integer AND m.deleted_at IS NULL
+        // Both identifiers are constants selected by the tier parser.
+        let row: Option<(i32, Option<String>)> = sqlx::query_as(&format!(
+            "SELECT m.id, p.{} FROM public.llm_profiles p
+             JOIN public.llms m ON m.id=p.{} AND m.deleted_at IS NULL
              JOIN public.llm_providers c ON c.id=m.llm_provider_id AND c.deleted_at IS NULL
                 AND (c.is_active OR c.catalog_code='openai-codex')
              WHERE p.code=$1 AND (m.primary_capability='chat' OR m.service_capabilities ? 'chat')",
-        )
+            self.field.effort.expect("text tier"), self.field.model,
+        ))
         .bind(self.code)
-        .bind(self.field.model)
-        .bind(self.field.effort)
         .fetch_optional(pool)
         .await?;
         Ok(row.map(|(id, effort)| ChatProxySelection {
@@ -196,54 +197,57 @@ pub(super) async fn resolve_chat_proxy_model(
     selector: &str,
     exact_id: bool,
 ) -> Result<Option<ChatProxySelection>, sqlx::Error> {
+    let numeric = selector.strip_prefix("llm-").unwrap_or(selector)
+        .parse::<i32>().ok().filter(|id| *id > 0);
+    if exact_id && numeric.is_none() {
+        return Ok(None);
+    }
+    let code = (!exact_id).then_some(selector);
+    let query = sqlx::query_as::<_, (i32, Option<bool>)>(
+        "SELECT m.id, (p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-codex')
+         FROM public.llms m
+         LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
+         WHERE m.deleted_at IS NULL AND (m.code=$1 OR m.id=$2)
+         ORDER BY (m.code=$1) DESC LIMIT 1",
+    )
+    .bind(code)
+    .bind(numeric);
+    let direct = |(id, provider_active)| ChatProxySelection {
+        id,
+        provider_active,
+        reasoning_effort: None,
+    };
+    // A numeric selector cannot name a tier. Direct lookups need just the
+    // statement snapshot. An alias also depends on the current profile pointer.
+    let Some(field) = code.and_then(chat_proxy_tier) else {
+        return Ok(query.fetch_optional(pool).await?.map(direct));
+    };
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let query = "SELECT m.id, (p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-codex') FROM public.llms m
-         LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
-         WHERE m.deleted_at IS NULL AND ";
-    let mut matched: Option<(i32, Option<bool>)> = if exact_id {
-        None
+    let matched = if let Some(row) = query.fetch_optional(&mut *tx).await? {
+        Some(direct(row))
+    } else if let Some(profile) = current_profile_id(&mut tx).await? {
+        sqlx::query_as::<_, (i32, Option<bool>, Option<String>)>(&format!(
+            "SELECT m.id,(p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-codex'),f.{}
+             FROM public.llm_profiles f JOIN public.llms m ON m.id=f.{} AND m.deleted_at IS NULL
+             LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
+             WHERE f.id=$1",
+            field.effort.expect("text tier"), field.model,
+        ))
+        .bind(profile)
+        .fetch_optional(&mut *tx)
+        .await?
+        .map(|(id, provider_active, effort)| ChatProxySelection {
+            id,
+            provider_active,
+            reasoning_effort: normalized_profile_effort(effort.as_deref()),
+        })
     } else {
-        sqlx::query_as(&format!("{query}m.code=$1"))
-            .bind(selector)
-            .fetch_optional(&mut *tx)
-            .await?
+        None
     };
-    let mut reasoning_effort = None;
-    if !exact_id
-        && matched.is_none()
-        && let Some(field) = chat_proxy_tier(selector)
-        && let Some(id) = current_profile_id(&mut tx).await?
-        && let Some(profile) = read_profile(&mut tx, Some(id)).await?
-        && let Some(id) = profile.model_id(field)
-    {
-        matched = sqlx::query_as(&format!("{query}m.id=$1"))
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if matched.is_some() {
-            reasoning_effort = profile.reasoning_effort(field);
-        }
-    }
-    if matched.is_none()
-        && let Ok(id) = selector
-            .strip_prefix("llm-")
-            .unwrap_or(selector)
-            .parse::<i32>()
-        && id > 0
-    {
-        matched = sqlx::query_as(&format!("{query}m.id=$1"))
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    }
     tx.commit().await?;
-    Ok(matched.map(|(id, provider_active)| ChatProxySelection {
-        id,
-        provider_active,
-        reasoning_effort,
-    }))
+    Ok(matched)
 }
 
 /// Public agent profile projection, without provider credentials or fallback.
@@ -268,25 +272,13 @@ pub(crate) async fn executor_label(
 pub(crate) async fn current_profile_id(
     connection: &mut PgConnection,
 ) -> Result<Option<i32>, sqlx::Error> {
-    Ok(
-        sqlx::query_scalar::<_, Option<String>>("SELECT value FROM params WHERE name = $1")
-            .bind(CURRENT_PROFILE_PARAM)
-            .fetch_optional(connection)
-            .await?
-            .flatten()
-            .and_then(|value| value.trim().parse::<i32>().ok()),
-    )
-}
-
-#[derive(Default, sqlx::FromRow)]
-struct AgentProfiles {
-    profile_id: Option<i32>,
-    fallback_profile_id: Option<i32>,
+    Ok(params::stored_value_in(connection, CURRENT_PROFILE_PARAM)
+        .await?
+        .and_then(|value| value.trim().parse::<i32>().ok()))
 }
 
 #[derive(sqlx::FromRow)]
 struct Profile {
-    id: i32,
     fields: Value,
 }
 
@@ -331,19 +323,11 @@ pub(super) async fn process_tier(
             id
         }
     };
-    let Some(profile) = sqlx::query_as::<_, Profile>(
-        "SELECT p.id,to_jsonb(p) AS fields FROM public.llm_profiles p WHERE id=$1 FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await?
-    else {
-        return Ok(None);
-    };
-    Ok(profile.model_id(field).map(|llm_id| FallbackModel {
+    let (model, reasoning_effort) = locked::field(db, Some(id), field).await?;
+    Ok(model.map(|llm_id| FallbackModel {
         profile_id: id,
         llm_id,
-        reasoning_effort: profile.reasoning_effort(field),
+        reasoning_effort,
     }))
 }
 
@@ -353,37 +337,36 @@ pub(super) async fn resolve_summary_model(
     agent_id: Option<i32>,
     purpose: &str,
 ) -> Result<Option<(i32, StandaloneProfileSelection)>, sqlx::Error> {
-    let mut transaction = pool
-        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .await?;
-    let model: Option<i32> = sqlx::query_scalar(
-        "SELECT l.id FROM llm_profiles p
-         JOIN llms l ON l.id=p.text_ultra_low_llm_id AND l.deleted_at IS NULL
-         WHERE p.id = coalesce(
-             (SELECT profile_id FROM agents WHERE id=$1 AND deleted_at IS NULL),
+    let row = sqlx::query_as::<_, (i32, Option<String>, Option<i32>, Option<i32>, Option<String>)>(
+        "SELECT l.id,p.text_ultra_low_reasoning_effort,f.id,alternate.id,f.text_ultra_low_reasoning_effort
+         FROM (VALUES ($1::integer)) AS requested(agent)
+         LEFT JOIN public.agents a ON a.id=requested.agent AND a.deleted_at IS NULL
+         JOIN public.llm_profiles p ON p.id=coalesce(a.profile_id,
              (SELECT CASE WHEN pg_input_is_valid(btrim(value), 'integer')
-                         THEN btrim(value)::integer END FROM params WHERE name=$2))
-         AND ($1::integer IS NULL OR EXISTS(
-             SELECT 1 FROM agents WHERE id=$1 AND deleted_at IS NULL))",
+                          THEN btrim(value)::integer END FROM public.params WHERE name=$2))
+         JOIN public.llms l ON l.id=p.text_ultra_low_llm_id AND l.deleted_at IS NULL
+         LEFT JOIN public.llm_profiles f ON a.id IS NOT NULL AND $3 AND f.id<>p.id
+              AND (f.id=a.fallback_profile_id OR (a.fallback_profile_id IS NULL AND f.is_default_fallback))
+         LEFT JOIN public.llms alternate ON alternate.id=f.text_ultra_low_llm_id
+              AND alternate.deleted_at IS NULL AND alternate.id<>l.id
+         WHERE requested.agent IS NULL OR a.id IS NOT NULL",
     )
     .bind(agent_id)
     .bind(CURRENT_PROFILE_PARAM)
-    .fetch_optional(&mut *transaction)
+    .bind(!purpose.starts_with("lab."))
+    .fetch_optional(pool)
     .await?;
-    let Some(model) = model else {
-        return Ok(None);
-    };
-    let selection = resolve(
-        &mut transaction,
-        agent_id,
-        model,
-        Some(ULTRA_LOW.model),
-        purpose,
-        true,
-    )
-    .await?;
-    transaction.commit().await?;
-    Ok(Some((model, selection)))
+    Ok(row.map(|(model, effort, profile, alternate, alternate_effort)| {
+        let fallback = profile.zip(alternate).map(|(profile_id, llm_id)| FallbackModel {
+            profile_id,
+            llm_id,
+            reasoning_effort: normalized_profile_effort(alternate_effort.as_deref()),
+        });
+        (model, StandaloneProfileSelection {
+            reasoning_effort: normalized_profile_effort(effort.as_deref()),
+            fallback,
+        })
+    }))
 }
 
 /// Distinguish an empty Goal Decision slot from an unavailable configured model.
@@ -400,23 +383,21 @@ pub(super) async fn effective_goal_profile_id(
     agent_id: i32,
     lock: bool,
 ) -> Result<Option<i32>, sqlx::Error> {
-    let suffix = if lock { " FOR SHARE" } else { "" };
-    let profile: Option<i32> = sqlx::query_scalar(&format!(
-        "SELECT profile_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL{suffix}",
-    ))
-    .bind(agent_id)
-    .fetch_one(&mut *db)
-    .await?;
+    let profile = if lock {
+        crate::app::agent::lock_profile_in(db, agent_id, None).await?
+    } else {
+        crate::app::agent::profile_in(db, agent_id).await?
+    }
+    .ok_or(sqlx::Error::RowNotFound)?;
     let profile = match profile {
         Some(profile) => profile,
         None => {
-            let current: Option<Option<String>> = sqlx::query_scalar(&format!(
-                "SELECT value FROM public.params WHERE name=$1{suffix}"
-            ))
-            .bind(CURRENT_PROFILE_PARAM)
-            .fetch_optional(&mut *db)
-            .await?;
-            let Some(current) = current.flatten() else {
+            let current = if lock {
+                locked::current_value(db).await?
+            } else {
+                params::stored_value_in(db, CURRENT_PROFILE_PARAM).await?
+            };
+            let Some(current) = current else {
                 return Ok(None);
             };
             if current.trim().is_empty() {
@@ -555,32 +536,26 @@ async fn resolve(
         return Ok(result);
     }
 
-    let agent = match agent_id {
-        None => AgentProfiles::default(),
-        Some(agent_id) => {
-            let Some(agent) = sqlx::query_as::<_, AgentProfiles>(
-                "SELECT profile_id, fallback_profile_id FROM agents WHERE id = $1 AND deleted_at IS NULL",
-            )
-            .bind(agent_id)
-            .fetch_optional(&mut *connection)
-            .await? else {
+    let (profile_id, fallback_profile_id) = match agent_id {
+        None => (None, None),
+        Some(id) => {
+            let Some(profiles) = crate::app::agent::profiles_in(connection, id).await? else {
                 return Ok(result);
             };
-            agent
+            profiles
         }
     };
-    let primary_id = match agent.profile_id {
+    let primary_id = match profile_id {
         Some(id) => Some(id),
-        None => {
-            // Read the persisted pointer for each admission, so profile switches
-            // made by either backend apply to subsequent requests.
-            current_profile_id(connection).await?
-        }
+        None => current_profile_id(connection).await?,
     };
     let Some(primary_id) = primary_id else {
         return Ok(result);
     };
-    let Some(primary) = read_profile(connection, Some(primary_id)).await? else {
+    let Some(primary) = sqlx::query_as::<_, Profile>("SELECT to_jsonb(p) AS fields FROM public.llm_profiles p WHERE id=$1")
+        .bind(primary_id)
+        .fetch_optional(&mut *connection)
+        .await? else {
         return Ok(result);
     };
     result.reasoning_effort = explicit.and_then(|field| primary.reasoning_effort(field));
@@ -601,24 +576,11 @@ async fn resolve(
         connection,
         primary_id,
         primary_llm_id,
-        agent.fallback_profile_id,
+        fallback_profile_id,
         field,
     )
     .await?;
     Ok(result)
-}
-
-async fn read_profile(
-    connection: &mut PgConnection,
-    id: Option<i32>,
-) -> Result<Option<Profile>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT p.id, to_jsonb(p) AS fields FROM llm_profiles p
-         WHERE p.id = $1 OR ($1::integer IS NULL AND p.is_default_fallback)",
-    )
-    .bind(id)
-    .fetch_optional(connection)
-    .await
 }
 
 async fn resolve_fallback(
@@ -628,25 +590,23 @@ async fn resolve_fallback(
     fallback_profile_id: Option<i32>,
     field: ModelField,
 ) -> Result<Option<FallbackModel>, sqlx::Error> {
-    let Some(profile) = read_profile(connection, fallback_profile_id)
-        .await?
-        .filter(|profile| profile.id != primary_profile_id)
-    else {
-        return Ok(None);
-    };
-    let Some(llm_id) = profile.model_id(field).filter(|&id| id != primary_llm_id) else {
-        return Ok(None);
-    };
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM llms WHERE id = $1 AND deleted_at IS NULL)",
-    )
-    .bind(llm_id)
-    .fetch_one(connection)
+    let effort = field.effort.map(|column| format!("p.{column}")).unwrap_or_else(|| "NULL::text".into());
+    let row = sqlx::query_as::<_, (i32, i32, Option<String>)>(&format!(
+        "SELECT p.id,m.id,{effort}
+         FROM public.llm_profiles p JOIN public.llms m ON m.id=p.{} AND m.deleted_at IS NULL
+         WHERE (p.id=$1 OR ($1::integer IS NULL AND p.is_default_fallback))
+           AND p.id<>$2 AND m.id<>$3",
+        field.model,
+    ))
+    .bind(fallback_profile_id)
+    .bind(primary_profile_id)
+    .bind(primary_llm_id)
+    .fetch_optional(connection)
     .await?;
-    Ok(exists.then(|| FallbackModel {
-        profile_id: profile.id,
+    Ok(row.map(|(profile_id, llm_id, effort)| FallbackModel {
+        profile_id,
         llm_id,
-        reasoning_effort: profile.reasoning_effort(field),
+        reasoning_effort: normalized_profile_effort(effort.as_deref()),
     }))
 }
 
@@ -764,6 +724,20 @@ mod tests {
         .await
         .unwrap();
 
+        // A browser may have the old catalogue open during a profile change.
+        // Tool calls must see the transaction's own bindings and no other
+        // reader should see an uncommitted profile or model.
+        let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+            else { unreachable!() };
+        connected(&pool, true);
+        let published = evaluation_models(&pool).await.unwrap();
+        let local = evaluation_models_in(&mut transaction).await.unwrap();
+        assert_eq!(local["lab_llm_id"], primary);
+        assert_eq!(local["dispatcher_llm_id"], primary);
+        assert!(local["llms"].as_array().unwrap().iter().any(|m| m["id"] == shared));
+        assert!(!published["llms"].as_array().unwrap().iter().any(|m| m["id"] == shared));
+        assert_eq!(evaluation_models(&pool).await.unwrap(), published);
+
         for (agent, field, purpose, enabled, effort, fallback) in [
             (
                 Some(inherited),
@@ -860,6 +834,9 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
+        let unselected = evaluation_models_in(&mut transaction).await.unwrap();
+        assert!(unselected["lab_llm_id"].is_null());
+        assert!(unselected["dispatcher_llm_id"].is_null());
         assert_eq!(
             resolve(
                 &mut transaction,
@@ -909,5 +886,7 @@ mod tests {
             (explicit_profile, explicit)
         );
         transaction.rollback().await.unwrap();
+        assert_eq!(evaluation_models(&pool).await.unwrap(), published);
+        connected(&pool, false);
     }
 }

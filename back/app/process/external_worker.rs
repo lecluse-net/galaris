@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use sqlx::{PgExecutor, PgPool};
+use sqlx::PgExecutor;
 
 use super::external_dispatch;
 use crate::core::{
@@ -30,51 +31,59 @@ pub(super) const PENDING: &str = "
     AND (j.locked_at IS NULL OR
          extract(epoch FROM statement_timestamp()-j.locked_at) > greatest(30.0,2*$1::float8))";
 
-pub(super) async fn timeout(pool: &PgPool) -> Result<f64, ApiError> {
-    const NAME: &str = "PROCESS_START_TIMEOUT_SECONDS";
-    let value = params::stored_value(pool, NAME).await?;
-    params::normalized_runtime_value(NAME, value.as_deref())
+pub(super) const START_TIMEOUT: &str = "PROCESS_START_TIMEOUT_SECONDS";
+
+pub(super) fn timeout(value: Option<String>) -> Result<f64, ApiError> {
+    params::normalized_runtime_value(START_TIMEOUT, value.as_deref())
         .and_then(|seconds| seconds.parse().ok())
         .ok_or_else(ApiError::internal)
 }
 
-async fn discover(db: impl PgExecutor<'_>, timeout: f64) -> Result<Vec<i32>, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "SELECT id FROM (
-             SELECT j.id,j.available_at,
-                    row_number() OVER (PARTITION BY r.launcher_agent_id
-                                       ORDER BY j.available_at,j.id) AS position
+// Discovery and the next lease boundary use the same parameters and snapshot.
+// Only IDs leave PostgreSQL. Dispatch locks and reauthorizes each start.
+async fn discover(
+    db: impl PgExecutor<'_>,
+    timeout: f64,
+) -> Result<(Vec<i32>, Option<DateTime<Utc>>), sqlx::Error> {
+    sqlx::query_as(&format!(
+        "WITH jobs AS (
+             SELECT j.id,j.available_at,r.launcher_agent_id,({PENDING}) AS ready,
+                    greatest(j.available_at,
+                        j.locked_at + make_interval(secs=>greatest(30.0,2*$1::float8))) AS due
              FROM public.process_start_jobs j JOIN public.process_runs r ON r.id=j.run_id
-             WHERE {SCOPE} AND {PENDING}
-         ) eligible ORDER BY position,available_at,id LIMIT 4"
+             WHERE {SCOPE} AND j.status='pending'
+         )
+         SELECT ARRAY(
+             SELECT id FROM (
+                 SELECT id,available_at,row_number() OVER (
+                     PARTITION BY launcher_agent_id ORDER BY available_at,id) AS position
+                 FROM jobs WHERE ready
+             ) eligible ORDER BY position,available_at,id LIMIT 4
+         ),min(due) FROM jobs"
     ))
     .bind(timeout)
-    .fetch_all(db)
+    .fetch_one(db)
     .await
 }
 
-pub(super) async fn tick(state: &AppState, app_host: &str) -> Result<usize, ApiError> {
-    let ids = discover(&state.pool, timeout(&state.pool).await?).await?;
+async fn tick(state: &AppState, app_host: &str) -> Result<Option<DateTime<Utc>>, ApiError> {
+    let seconds = timeout(params::stored_value(&state.pool, START_TIMEOUT).await?)?;
+    let (ids, next) = discover(&state.pool, seconds).await?;
     let mut pending = FuturesUnordered::new();
     for id in ids {
         pending.push(async move {
             if state.shutdown.is_cancelled() {
-                return false;
+                return;
             }
-            match external_dispatch::dispatch(state, app_host, id).await {
-                Ok(processed) => processed,
-                Err(error) => {
-                    tracing::warn!(job_id=id, status=%error.status(), "External Process admission failed");
-                    false
-                }
+            if let Err(error) = external_dispatch::dispatch(state, app_host, id).await {
+                tracing::warn!(job_id=id, status=%error.status(), "External Process admission failed");
             }
         });
     }
-    let mut count = 0;
-    while let Some(processed) = pending.next().await {
-        count += usize::from(processed);
-    }
-    Ok(count)
+    while pending.next().await.is_some() {}
+    // A due page needs another pass for locked jobs, newly staged backoff
+    // and any remaining starts beyond the admission limit.
+    Ok(next)
 }
 
 pub(crate) async fn serve(state: AppState, app_host: String) {
@@ -84,22 +93,22 @@ pub(crate) async fn serve(state: AppState, app_host: String) {
 async fn start_jobs(state: &AppState, app_host: &str) {
     let mut ticks = crate::app::signals::START.clock(Duration::from_secs(1));
     loop {
-        tokio::select! {
+        let _permit = tokio::select! {
             biased;
             _ = state.shutdown.cancelled() => return,
-            _ = ticks.tick() => {}
-        }
-        let Some(_permit) = crate::core::health::rollout::enter() else { continue };
+            permit = async {
+                ticks.tick().await;
+                crate::core::health::rollout::admitted().await
+            } => permit,
+        };
         // Drain already claimed starts so a late webhook receipt is not lost.
-        if let Err(error) = tick(state, app_host).await {
-            ticks.retry();
-            tracing::warn!(status=%error.status(), "External Process discovery failed");
+        match tick(state, app_host).await {
+            Ok(next) => ticks.deadline(Ok(next)),
+            Err(error) => {
+                ticks.retry();
+                tracing::warn!(status=%error.status(), "External Process discovery failed");
+            }
         }
-        ticks.deadline(sqlx::query_scalar(&format!(
-            "SELECT min(greatest(j.available_at,j.locked_at + interval '30 seconds'))
-             FROM public.process_start_jobs j JOIN public.process_runs r ON r.id=j.run_id
-             WHERE {SCOPE} AND j.status='pending'"
-        )).fetch_one(&state.pool).await);
     }
 }
 
@@ -107,6 +116,7 @@ async fn start_jobs(state: &AppState, app_host: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sqlx::PgPool;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -205,10 +215,18 @@ mod tests {
             .unwrap();
             ids.push(id);
         }
-        let long = discover(&mut *tx, 120.0).await.unwrap();
+        let (long, _) = discover(&mut *tx, 120.0).await.unwrap();
         assert_eq!(long, [ids[9], ids[13], ids[10], ids[11]]);
-        let short = discover(&mut *tx, 0.1).await.unwrap();
+        let (short, _) = discover(&mut *tx, 0.1).await.unwrap();
         assert_eq!(short, [ids[8], ids[13], ids[9], ids[10]]);
+        sqlx::query("UPDATE public.process_start_jobs SET status='done' WHERE id=ANY($1) AND id<>$2")
+            .bind(&ids).bind(ids[8]).execute(&mut *tx).await.unwrap();
+        let lease: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT locked_at+interval '240 seconds' FROM public.process_start_jobs WHERE id=$1",
+        ).bind(ids[8]).fetch_one(&mut *tx).await.unwrap();
+        let (ready, deadline) = discover(&mut *tx, 120.0).await.unwrap();
+        assert!(!ready.contains(&ids[8]));
+        assert_eq!(deadline, Some(lease));
         tx.rollback().await.unwrap();
     }
 }

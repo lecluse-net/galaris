@@ -10,11 +10,11 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Postgres, Transaction, types::Json as SqlJson};
+use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
 use crate::core::{
-    authorize::check_any_in,
+    authorize::granted_codes_in,
     http::{ApiError, AppState, localized, query_flag},
     user::{Actor, LocalizedAccount},
 };
@@ -57,18 +57,6 @@ fn input<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     body.map(|Json(x)| x).map_err(|_| invalid())
 }
 
-async fn has_manager(db: &mut PgConnection, user: i32, manager: Option<i32>) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM team_users m JOIN agent_groups t ON t.id=m.team_id
-        JOIN users u ON u.id=t.manager_user_id WHERE m.user_id=$1 AND t.deleted_at IS NULL
-        AND u.is_active AND u.id<>$1 AND ($2::integer IS NULL OR u.id=$2))",
-    )
-    .bind(user)
-    .bind(manager)
-    .fetch_one(db)
-    .await?)
-}
-
 #[derive(Default, Deserialize)]
 struct Page {
     page: Option<i64>,
@@ -105,11 +93,15 @@ async fn directory(
         return Err(invalid());
     }
     let configure = query_flag(page.configure.as_deref())?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = state.pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let admin = check_any_in(&mut *tx, &actor, &["LLM_BUDGET_ADMIN"]).await?;
+    let grants = granted_codes_in(
+        &mut *tx,
+        &actor,
+        &["LLM_BUDGET_ADMIN", "LLM_BUDGET_EDIT_OWN"],
+    ).await?;
+    let admin = grants.contains("LLM_BUDGET_ADMIN");
     if configure == Some(true) && !admin {
         return Err(forbidden());
     }
@@ -124,80 +116,14 @@ async fn directory(
             .await?;
     let result = if own {
         let account = items.pop().ok_or_else(missing)?;
-        let edit = admin || check_any_in(&mut *tx, &actor, &["LLM_BUDGET_EDIT_OWN"]).await?;
-        let request = has_manager(&mut tx, actor.user.id, None).await?;
+        let edit = admin || grants.contains("LLM_BUDGET_EDIT_OWN");
+        let request = crate::core::team::has_active_manager(&mut tx, actor.user.id, None).await?;
         json!({"account":account,"can_configure_own":edit,"can_request_credit":request})
     } else {
         json!({"items":items,"total":total})
     };
     tx.commit().await?;
     Ok(Json(result))
-}
-
-enum Permission {
-    Policy,
-    Request,
-    Manage,
-}
-async fn write(
-    state: &AppState,
-    Account(actor, headers): &Account,
-    user: i32,
-    permission: Permission,
-) -> Result<Transaction<'static, Postgres>, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    // Team edits take the exclusive counterpart. Model admission and Python serialize
-    // policy changes, period starts and grants with this same per-account lock.
-    sqlx::query("SELECT pg_advisory_xact_lock_shared(1195656264,0)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(119618005,$1)")
-        .bind(user)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT id FROM users WHERE id IN ($1,$2) ORDER BY id FOR UPDATE")
-        .bind(actor.user.id)
-        .bind(user)
-        .execute(&mut *tx)
-        .await?;
-    actor.lock_web_session(&mut tx, headers).await?;
-    match permission {
-        Permission::Policy => {
-            let admin = check_any_in(&mut *tx, actor, &["LLM_BUDGET_ADMIN"]).await?;
-            if !admin {
-                let allowed = if user == actor.user.id {
-                    check_any_in(&mut *tx, actor, &["LLM_BUDGET_EDIT_OWN"]).await?
-                } else {
-                    has_manager(&mut tx, user, Some(actor.user.id)).await?
-                };
-                if !allowed {
-                    return Err(forbidden());
-                }
-            }
-        }
-        Permission::Request => {
-            if !has_manager(&mut tx, user, None).await? {
-                return Err(conflict());
-            }
-        }
-        Permission::Manage => {
-            if !has_manager(&mut tx, user, Some(actor.user.id)).await? {
-                return Err(missing());
-            }
-        }
-    }
-    if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM users WHERE id=$1 AND is_active)")
-        .bind(user)
-        .fetch_one(&mut *tx)
-        .await?
-    {
-        return Err(missing());
-    }
-    sqlx::query("INSERT INTO llm_user_budgets(user_id) VALUES($1) ON CONFLICT DO NOTHING")
-        .bind(user)
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
 }
 
 async fn set_policy(
@@ -215,11 +141,7 @@ async fn set_policy(
         }
     });
     let [session, weekly, monthly] = limits;
-    let (session, weekly, monthly) = (session?, weekly?, monthly?);
-    let mut tx = write(&state, &account, user, Permission::Policy).await?;
-    sqlx::query("UPDATE llm_user_budgets SET session_limit=$2::text::numeric, weekly_limit=$3::text::numeric, monthly_limit=$4::text::numeric WHERE user_id=$1")
-        .bind(user).bind(session).bind(weekly).bind(monthly).execute(&mut *tx).await?;
-    tx.commit().await?;
+    credit::set_policy(&state.pool, &account, user, [session?, weekly?, monthly?]).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -230,10 +152,7 @@ async fn request_credit(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let request = input(body)?;
     let amount = money(&request.amount, true)?;
-    let user = account.0.user.id;
-    let mut tx = write(&state, &account, user, Permission::Request).await?;
-    let response = credit::request(&mut tx, user, request.period.code(), amount).await?;
-    tx.commit().await?;
+    let response = credit::request(&state.pool, &account, request.period.code(), amount).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
 
@@ -245,9 +164,7 @@ async fn grant(
 ) -> Result<StatusCode, ApiError> {
     let grant = input(body)?;
     let amount = money(&grant.amount, true)?;
-    let mut tx = write(&state, &account, user, Permission::Manage).await?;
-    credit::apply(&mut tx, &account, user, grant, amount, None).await?;
-    tx.commit().await?;
+    credit::grant(&state.pool, &account, user, grant, amount).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -258,13 +175,6 @@ async fn review(
     body: Result<Json<Review>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let review = input(body)?;
-    let user: i32 = sqlx::query_scalar("SELECT user_id FROM llm_credit_requests WHERE id=$1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or_else(missing)?;
-    let mut tx = write(&state, &account, user, Permission::Manage).await?;
-    credit::review(&mut tx, &account, user, id, review).await?;
-    tx.commit().await?;
+    credit::review(&state.pool, &account, id, review).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -131,6 +131,10 @@ async fn postgres_galaris_proposal_is_atomic_and_never_recreated()
         .execute(&mut *db).await?;
     db.commit().await?;
 
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+        else { unreachable!() };
+    connected(&pool, true);
+    assert!(!already_proposed(&pool).await?);
     assert_eq!(
         reconcile(&pool, test_effects()).await?,
         Outcome::NoEligibleManager
@@ -191,6 +195,7 @@ async fn postgres_galaris_proposal_is_atomic_and_never_recreated()
     .fetch_one(&pool)
     .await?;
     assert_eq!(residue, (0, 0, 0, 0));
+    assert!(!already_proposed(&pool).await?);
 
     let (a, b) = tokio::join!(
         reconcile(&pool, test_effects()),
@@ -203,6 +208,7 @@ async fn postgres_galaris_proposal_is_atomic_and_never_recreated()
     };
     assert_eq!(read_marker().await?, Some(Some(id.to_string())));
     assert_eq!(proposals().await?, 1);
+    assert!(already_proposed(&pool).await?);
     let persisted: (String, i32, i32, String, bool) = sqlx::query_as(
         "SELECT code,user_id,title_id,agent_driver,octet_length(avatar)>0 FROM agents WHERE id=$1",
     )
@@ -254,6 +260,8 @@ async fn postgres_galaris_proposal_is_atomic_and_never_recreated()
     );
     assert_eq!(read_marker().await?, Some(Some(id.to_string())));
     assert_eq!(proposals().await?, 0);
+    assert!(already_proposed(&pool).await?);
+    connected(&pool, false);
 
     let mut db = pool.begin().await?;
     if let Some(value) = initial_marker {

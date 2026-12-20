@@ -22,16 +22,25 @@ async fn call(
     Path(action): Path<String>,
     Json(payload): Json<Value>,
 ) -> Result<Json<Value>> {
-    authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
-    if (payload.get("description").is_some() || action == "comment")
+    let stale = (payload.get("description").is_some() || action == "comment")
         && headers
             .get("x-editorial-profile-version")
             .and_then(|v| v.to_str().ok())
-            != Some("1")
-    {
-        return Err(conflict());
-    }
+            != Some("1");
+    // An ordinary read checks all grants in its single snapshot. Reject an
+    // unauthorized writer before it can contend for the graph lock, and
+    // keep the same access error ahead of any payload or profile error.
+    let access_error = if is_read(&action) && payload.is_object() && !stale {
+        Some(authorize::missing_privileges(&headers, ACCESS))
+    } else {
+        authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
+        if stale {
+            return Err(conflict());
+        }
+        None
+    };
     let caller = Caller {
+        access_error,
         user: Some(actor.user.id),
         role: actor.role_id,
         ..Default::default()

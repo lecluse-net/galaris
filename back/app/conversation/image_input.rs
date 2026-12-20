@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::app::{
     file_share::resolve_chat_image,
     harness::contracts::InferenceError,
-    messenger::{native_input::ConversationImage, native_reply::lock_text_room},
+    messenger::{native_input::{ConversationImage, lock_images}, native_reply::lock_origin_room},
 };
 use crate::core::params::{self, crypto::Encryption};
 
@@ -58,15 +58,9 @@ pub(super) async fn bound_image(
     db: &mut Transaction<'_, Postgres>,
     inputs: &[Uuid],
 ) -> Result<Option<ConversationImage>, InferenceError> {
-    let rows = sqlx::query_as::<_, (Uuid, Value, Value)>(
-        "SELECT id, metadata->'rust_native_image', coalesce(metadata->'resource_uris', '[]'::jsonb)
-         FROM public.messenger_messages WHERE id=ANY($1) AND deleted_at IS NULL
-           AND metadata ? 'rust_native_image' LIMIT 2 FOR SHARE",
-    )
-    .bind(inputs)
-    .fetch_all(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
+    let rows = lock_images(db, inputs)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
     match rows.as_slice() {
         [] => Ok(None),
         [(id, image, resources)] => {
@@ -142,13 +136,7 @@ pub(crate) async fn authorize_claude_image(
     if claim.driver != DeepDriver::ClaudeEmbedded {
         return Err(InferenceError::Forbidden);
     }
-    let room: Uuid = sqlx::query_scalar("SELECT room_id FROM public.deep_sessions WHERE id=$1")
-        .bind(claim.session_id)
-        .fetch_optional(&mut **db)
-        .await
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)?;
-    if !lock_text_room(db, room).await? {
+    if !lock_origin_room(db, claim.origin()).await? {
         return Err(InferenceError::Forbidden);
     }
     let current = authorize_deep(db, claim, Some(encryption)).await?;

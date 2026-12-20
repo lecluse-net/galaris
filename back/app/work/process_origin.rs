@@ -1,4 +1,3 @@
-use crate::core::authorize;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -18,10 +17,9 @@ pub(crate) async fn lock_process_origin(
     } else {
         &["WORK_EDIT"]
     };
-    if !authorize::lock_any(tx, user, role, rights).await? {
+    let Some(scope) = super::native_read::Scope::lock(tx, user, role, rights).await? else {
         return Ok(false);
-    }
-    let global = authorize::lock_any(tx, user, role, &["AGENT_MANAGE_ALL"]).await?;
+    };
     // A parent suspended solely for collaboration must be able to start
     // the very process it awaits. A synthetic wait cannot itself launch.
     let row = sqlx::query(
@@ -40,7 +38,7 @@ pub(crate) async fn lock_process_origin(
     )
     .bind(work)
     .bind(agent)
-    .bind(global)
+    .bind(scope.global)
     .bind(user)
     .bind(replay)
     .fetch_optional(&mut **tx)

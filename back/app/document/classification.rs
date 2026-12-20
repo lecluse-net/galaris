@@ -19,7 +19,7 @@ use crate::core::{
     websocket,
 };
 
-use super::{manager_projection::PlacementSnapshot, source};
+use super::{live_acl::{READ as ACCESS, Reader}, manager_projection::PlacementSnapshot};
 
 mod batch_order;
 mod folder_sharing;
@@ -29,8 +29,6 @@ mod nesting;
 mod order;
 mod order_placements;
 mod sort_order;
-
-const ACCESS: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
 
 pub(super) fn coexist_routes() -> Router<AppState> {
     icons::routes().route("/api/documents/tags", get(catalogue))
@@ -79,10 +77,7 @@ async fn catalogue(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Catalogue>, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     if !authorize::check_any_in(&mut *tx, &actor, ACCESS).await? {
         return Err(denied(&headers));
     }
@@ -137,10 +132,10 @@ async fn move_document(
         return Err(invalid());
     }
     let user = actor.user.id;
-    let mut tx = tree_write(&state, &actor, &headers).await?;
-    require_document(&mut tx, &actor, &headers, id).await?;
+    let (mut tx, global) = tree_write(&state, &actor, &headers).await?;
+    require_documents(&mut tx, user, global, &[id], &headers).await?;
     if let Some(tag) = placement.tag_id {
-        require_folder(&mut tx, user, tag, &headers).await?;
+        folder_parent(&mut tx, user, tag, &headers).await?;
     }
     let facts = replace_placement(&mut tx, user, id, placement, None).await?;
     crate::core::events::commit(tx, facts).await?;
@@ -151,65 +146,54 @@ async fn tree_write(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
-) -> Result<Transaction<'static, Postgres>, ApiError> {
+) -> Result<(Transaction<'static, Postgres>, bool), ApiError> {
     let user = actor.user.id;
     let mut tx = state.pool.begin().await?;
     lock_account_sharing(&mut tx).await?;
     if actor.web_session {
         actor.lock_web_session(&mut tx, headers).await?;
     }
-    if !authorize::lock_any(&mut tx, user, actor.role_id, ACCESS).await? {
-        return Err(denied(headers));
-    }
+    let reader = Reader::lock(&mut tx, actor).await?.ok_or_else(|| denied(headers))?;
     sqlx::query("SELECT pg_advisory_xact_lock(1195656263,$1)")
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    Ok(tx)
+    Ok((tx, reader.global))
 }
 
-async fn require_document(
+async fn require_documents(
     db: &mut PgConnection,
-    actor: &Actor,
+    user: i32,
+    global: bool,
+    ids: &[Uuid],
     headers: &HeaderMap,
-    id: Uuid,
 ) -> Result<(), ApiError> {
-    let (global, process_admin) = source::scope(db, actor, None, true).await?;
-    let readable: Option<bool> = sqlx::query_scalar(concat!(
-        include_str!("access.sql"),
-        "SELECT a.allowed FROM access a JOIN public.documents d ON d.id=a.id
-         WHERE a.document_format NOT IN ('dataset','process') FOR SHARE OF d",
-    ))
-    .bind(id)
-    .bind(actor.user.id)
-    .bind(None::<i32>)
-    .bind(process_admin)
-    .bind(global)
-    .bind(true)
-    .fetch_optional(db)
-    .await?;
-    if readable != Some(true) {
+    let readable = order_placements::visible(db, user, global, Some(ids), &[]).await?;
+    if readable.len() != ids.len() {
         return Err(denied(headers));
     }
     Ok(())
 }
 
-async fn require_folder(
+async fn folder_parent(
     db: &mut PgConnection,
     user: i32,
     tag: Uuid,
     headers: &HeaderMap,
-) -> Result<Tag, ApiError> {
-    sqlx::query_as(
-        "SELECT id,name,parent_id,position,icon,memory_item_id FROM public.document_tags
+) -> Result<Option<Uuid>, ApiError> {
+    sqlx::query_scalar(
+        "SELECT parent_id FROM public.document_tags
          WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL",
     )
     .bind(tag)
     .bind(user)
     .fetch_optional(db)
     .await?
-    .ok_or_else(|| {
-        ApiError::new(
+    .ok_or_else(|| missing_folder(headers))
+}
+
+fn missing_folder(headers: &HeaderMap) -> ApiError {
+    ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
                 headers,
@@ -219,8 +203,7 @@ async fn require_folder(
                     "未找到文件夹。",
                 ],
             ),
-        )
-    })
+    )
 }
 
 fn invalid_placement(headers: &HeaderMap) -> ApiError {
@@ -272,14 +255,17 @@ async fn assign_folder(
     id: Uuid,
     tag: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    let position = next_position(db, user, Some(tag)).await?;
     let inserted = sqlx::query(
         "INSERT INTO public.document_tag_assignments(id,tag_id,document_id,position)
-         VALUES(gen_random_uuid(),$1,$2,$3) ON CONFLICT(tag_id,document_id) DO NOTHING",
+         SELECT gen_random_uuid(),$1,$2,greatest(
+           COALESCE((SELECT max(position) FROM public.document_tags
+                     WHERE parent_id=$1 AND user_id=$3 AND deleted_at IS NULL),0),
+           COALESCE((SELECT max(position) FROM public.document_tag_assignments WHERE tag_id=$1),0)
+         )+1 ON CONFLICT(tag_id,document_id) DO NOTHING",
     )
     .bind(tag)
     .bind(id)
-    .bind(position)
+    .bind(user)
     .execute(db)
     .await?;
     Ok(inserted.rows_affected() > 0)
@@ -293,24 +279,10 @@ async fn replace_placement(
     parent: Option<Uuid>,
 ) -> Result<Vec<Fact>, sqlx::Error> {
     let previous = PlacementSnapshot::load(db, user).await?;
-    let previous_parent = clear_parent(db, user, id).await?;
-    let mut changed_tags: Vec<Uuid> = sqlx::query_scalar(
-        "DELETE FROM public.document_tag_assignments a USING public.document_tags t
-         WHERE a.tag_id=t.id AND t.user_id=$1 AND a.document_id=$2 RETURNING a.tag_id",
-    )
-    .bind(user)
-    .bind(id)
-    .fetch_all(&mut *db)
-    .await?;
-    let previously_classified: bool = !changed_tags.is_empty()
-        || sqlx::query_scalar(
-            "SELECT COALESCE((SELECT at_root FROM public.document_list_positions
-                         WHERE user_id=$1 AND document_id=$2),false)",
-        )
-        .bind(user)
-        .bind(id)
-        .fetch_one(&mut *db)
-        .await?;
+    let (mut changed_tags, mut parents, had_root) =
+        order_placements::detach_documents(db, user, &[id], placement.at_root).await?;
+    let previous_parent = parents.pop();
+    let previously_classified = !changed_tags.is_empty() || had_root;
 
     let mut facts = Vec::new();
     if previous_parent != parent {
@@ -332,7 +304,9 @@ async fn replace_placement(
     if let Some(parent) = parent {
         nesting::append(db, user, id, parent).await?;
     }
-    set_root(db, user, id, placement.at_root).await?;
+    if placement.at_root && !had_root {
+        set_root(db, user, id, true).await?;
+    }
     let sharing_changed = previous.reconcile(db, user, id).await?;
     stage_placements(db, user, &[id], false).await?;
     publish_change(

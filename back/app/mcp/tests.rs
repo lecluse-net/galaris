@@ -93,6 +93,7 @@ async fn listener_with_encryption(
     );
     let app = app
         .merge(crate::app::services::authorization_read_router::routes())
+        .merge(crate::app::agent::management_read::routes())
         .merge(crate::app::mcp::tokens::routes())
         .with_state(AppState {
             pool,
@@ -216,6 +217,7 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
     let other_code = format!("mcp-other-{tag}");
     let token = format!("synthetic-{}", Uuid::new_v4().simple());
     let hidden = format!("synthetic-{}", Uuid::new_v4().simple());
+    let other_token = format!("synthetic-{}", Uuid::new_v4().simple());
 
     let mut tx = pool.begin().await?;
     sqlx::query(
@@ -267,7 +269,11 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
     .fetch_one(&mut *tx)
     .await?;
     let mut token_ids = Vec::new();
-    for (secret, hidden) in [(&token, false), (&hidden, true)] {
+    for (agent, secret, hidden) in [
+        (agent, &token, false),
+        (agent, &hidden, true),
+        (agents[1], &other_token, false),
+    ] {
         token_ids.push(sqlx::query_scalar::<_, i32>(
             "INSERT INTO public.agent_mcp_tokens (agent_id, token_encrypted, token_hash, enabled, hidden)
              VALUES ($1, 'synthetic-unused-for-verification', $2, true, $3) RETURNING id")
@@ -452,13 +458,37 @@ async fn postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope()
         response(members(), StatusCode::OK).await["result"]["isError"],
         false
     );
+    // Two discoveries on the same transaction must see its own policy writes.
+    // The other agent shares the manager but has no Agent Service account.
+    let visible = |agent_id, token_id| super::principal::Principal {
+        agent_id,
+        token_id,
+        internal_driver: true,
+        managed: false,
+        task: None,
+        french: false,
+    };
+    let caller = visible(agent, token_ids[0]);
+    let peer = visible(agents[1], token_ids[2]);
+    let offers = |tools: &[Value], name: &str| tools.iter().any(|tool| tool["name"] == name);
+    let mut tx = pool.begin().await?;
+    let before = Box::pin(super::tools::list(&mut tx, &caller, None)).await.unwrap();
     sqlx::query(
         "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
         VALUES($1,'agent_get',true,'ask'),($1,'team_members',false,'disabled')",
     )
     .bind(connection)
-    .execute(&pool)
+    .execute(&mut *tx)
     .await?;
+    let after = Box::pin(super::tools::list(&mut tx, &caller, None)).await.unwrap();
+    for name in ["agent_get", "team_members"] {
+        assert!(offers(&before, name), "{name}");
+        assert!(!offers(&after, name), "{name}");
+    }
+    assert!(offers(&after, "team_list"));
+    let other = Box::pin(super::tools::list(&mut tx, &peer, None)).await.unwrap();
+    assert!(!offers(&other, "team_list"));
+    tx.commit().await?;
     assert_eq!(
         response(list(), StatusCode::OK).await["result"]["tools"]
             .as_array()

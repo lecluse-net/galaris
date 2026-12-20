@@ -114,7 +114,64 @@ pub(super) async fn exercise(
                 "---\nname: {code}\ndescription: A synthetic teaching guide\n---\n# Teaching guide\n"
             ),
         )?;
+        // A whole window of missing packages must not hide a later valid
+        // guide or consume slots in the public skills_list page.
+        let absent: Vec<i32> = sqlx::query_scalar(
+            "WITH missing AS (
+                INSERT INTO public.skills(code,label,owner_agent_id)
+                SELECT $1::text||n::text,'Missing fixture',$2 FROM generate_series(1,65) n
+                RETURNING id
+             )
+             INSERT INTO public.agent_skills(agent_id,skill_id,active)
+             SELECT $2,id,true FROM missing RETURNING skill_id",
+        )
+        .bind(format!("absent-{}-", Uuid::new_v4().simple()))
+        .bind(agent)
+        .fetch_all(pool)
+        .await?;
         let package:i32=sqlx::query_scalar("INSERT INTO public.skills(code,label,owner_agent_id) VALUES($1,'Private',$2) RETURNING id").bind(&code).bind(agent).fetch_one(pool).await?;
+        sqlx::query("INSERT INTO public.agent_skills(agent_id,skill_id,active) VALUES($1,$2,true)")
+            .bind(agent)
+            .bind(package)
+            .execute(pool)
+            .await?;
+        let by_name = json!({"skill_code":code,"owner_agent_id":agent});
+        let by_id = json!({"skill_id":package});
+        for args in [by_name.clone(), by_id.clone()] {
+            let guide = response(call("skill_read", args, json!({})), StatusCode::OK).await;
+            assert_eq!(guide["result"]["isError"], false, "{guide}");
+            assert!(guide["result"]["content"][0]["text"].as_str().unwrap().contains("Teaching guide"));
+        }
+        let no_owner = response(
+            call("skill_read", json!({"skill_code":code}), json!({})),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(no_owner["result"]["isError"], true, "{no_owner}");
+        for assigned in [true, false] {
+            if !assigned {
+                sqlx::query("DELETE FROM public.agent_skills WHERE agent_id=$1 AND skill_id=$2")
+                    .bind(agent)
+                    .bind(package)
+                    .execute(pool)
+                    .await?;
+            }
+            let view = response(call("skills_list", json!({}), json!({})), StatusCode::OK).await;
+            assert_eq!(view["result"]["isError"], false, "{view}");
+            assert_eq!(view["result"]["content"][0]["text"].as_str().unwrap().contains(&code), assigned);
+        }
+        for args in [by_name, by_id] {
+            let guide = response(call("skill_read", args, json!({})), StatusCode::OK).await;
+            assert_eq!(guide["result"]["isError"], true, "{guide}");
+        }
+        sqlx::query("DELETE FROM public.agent_skills WHERE skill_id=ANY($1)")
+            .bind(&absent)
+            .execute(pool)
+            .await?;
+        sqlx::query("DELETE FROM public.skills WHERE id=ANY($1)")
+            .bind(absent)
+            .execute(pool)
+            .await?;
         let administrative = json!({"skill_id":package,"administration":true});
         let view = response(
             call(

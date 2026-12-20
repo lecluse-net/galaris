@@ -11,7 +11,7 @@ use super::{directory, edits};
 use crate::core::http::ApiError;
 
 mod memory;
-pub(crate) use memory::{memory_checksums, memory_contains_fact, memory_json};
+pub(crate) use memory::{memories_containing_fact, memory_checksums, memory_contains_fact, memory_json};
 
 fn invalid(detail: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail)
@@ -56,22 +56,11 @@ pub(crate) async fn list(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<Value>, ApiError> {
-    let bounded = limit.clamp(1, 501);
-    let mut offset = offset.max(0);
-    let mut records = Vec::new();
-    while (records.len() as i64) < bounded {
-        let requested = (bounded - records.len() as i64).min(500);
-        let page = directory::list(db, actor_agent_id, query, requested, offset).await?;
-        offset = offset.saturating_add(page.items.len() as i64);
-        let has_more = page.has_more && !page.items.is_empty();
-        for record in page.items {
-            records.push(payload(record)?);
-        }
-        if !has_more {
-            break;
-        }
-    }
-    Ok(records)
+    directory::file_page(db, actor_agent_id, query, limit.clamp(1, 501), offset.max(0))
+        .await?
+        .into_iter()
+        .map(payload)
+        .collect()
 }
 
 pub(crate) async fn write(
@@ -92,7 +81,7 @@ pub(crate) async fn write(
         invalid("expected_etag from file_read or file_info is required for Contact updates.")
     })?;
     edits::lock_directory(db, actor_agent_id).await?;
-    edits::lock_contact(db, actor_agent_id, contact).await?;
+    let projection = edits::lock_contact(db, actor_agent_id, contact).await?;
     let current = read(db, actor_agent_id, contact)
         .await?
         .ok_or_else(edits::missing)?;
@@ -129,5 +118,5 @@ pub(crate) async fn write(
         "coordinates": coordinates,
     }))
     .map_err(|_| invalid("Invalid editable contact data."))?;
-    payload(edits::update(db, None, actor_agent_id, contact, input).await?)
+    payload(edits::update_locked(db, None, actor_agent_id, projection, input).await?)
 }

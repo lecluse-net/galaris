@@ -11,11 +11,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     params,
     user::Actor,
@@ -23,7 +21,7 @@ use crate::core::{
 
 use super::{
     browse, federated,
-    privileges::READ,
+    access::require_read,
     recall::{MemorySearchItem, owned_reference},
 };
 
@@ -104,7 +102,7 @@ async fn search(
     input: Result<Json<SearchRequest>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let mut db = state.pool.begin().await?;
-    require_read(&mut db, &actor, &headers).await?;
+    let access = require_read(&mut db, &actor, &headers, &[]).await?;
     let Json(mut request) = input.map_err(|_| invalid(&headers))?;
     if request.other.iter().any(|(key, value)| match key.as_str() {
         "target_at"
@@ -149,7 +147,7 @@ async fn search(
     let wire = json!(request);
     let search = browse::recall_input(wire.clone()).ok_or_else(|| invalid(&headers))?;
     let started = std::time::Instant::now();
-    require_agent_scope(&mut db, &actor, request.agent_id, &headers).await?;
+    access.require_agent(&mut db, request.agent_id, &headers).await?;
     if let Some(id) = request.identity()
         && let Some(hit) = owned_reference(&mut db, request.agent_id, id).await?
     {
@@ -177,57 +175,6 @@ async fn search(
         memory
     };
     Ok(Json(Value::Array(result)))
-}
-
-pub(super) async fn require_read(
-    db: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    if !authorize::lock_any(db, actor.user.id, actor.role_id, READ).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            localized(
-                headers,
-                [
-                    "Memory access denied.",
-                    "Accès à la mémoire refusé.",
-                    "无权访问记忆。",
-                ],
-            ),
-        ));
-    }
-    Ok(())
-}
-
-pub(super) async fn require_agent_scope(
-    db: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    agent_id: i32,
-    headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    let manage_all =
-        authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let agent_visible = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents
-         WHERE id = $1 AND deleted_at IS NULL AND (user_id = $2 OR $3)
-         FOR SHARE",
-    )
-    .bind(agent_id)
-    .bind(actor.user.id)
-    .bind(manage_all)
-    .fetch_optional(&mut **db)
-    .await?;
-    if agent_visible.is_none() {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            localized(
-                headers,
-                ["Agent not found.", "Agent introuvable.", "未找到智能体。"],
-            ),
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

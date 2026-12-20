@@ -543,7 +543,7 @@ async fn settle_planning_fixture_with_leaves(
         },
         output: Output::ToolJson {
             name: "final_result".into(),
-            schema: plan_schema(),
+            schema: plan_schema().clone(),
         },
         purpose: PURPOSE.into(),
         deadline_seconds: None,

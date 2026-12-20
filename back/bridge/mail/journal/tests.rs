@@ -363,6 +363,12 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
         literal_search["items"][0]["to_addresses"],
         json!(["receiver@example.test"])
     );
+    let tail = successful(list(&owner_jwt, &[("offset", "2"), ("limit", "2")])).await;
+    assert_eq!(tail["total"], 3);
+    assert_eq!(tail["items"], json!([page_items[2]]));
+    let empty = successful(list(&owner_jwt, &[("search", "no such receipt")])).await;
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["items"], json!([]));
     let beyond = successful(list(&owner_jwt, &[("offset", "5"), ("limit", "1")])).await;
     assert_eq!(beyond["total"], 3);
     assert_eq!(beyond["items"], json!([]));

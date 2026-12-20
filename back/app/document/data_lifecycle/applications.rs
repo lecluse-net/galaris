@@ -1,6 +1,7 @@
 //! A declaration is a request for access. Resolve both the viewer's consent
 //! and the Data document's live ACL on each call, under the host row lock.
 use super::*;
+use super::access::Access;
 use super::super::{source, text_edit::applications::{Declaration, declarations}};
 use crate::core::editorial::fragment::{Profile, parse_fragment};
 use crate::core::events::Fact;
@@ -23,6 +24,7 @@ pub(in crate::app::document) fn routes() -> Router<AppState> {
 struct Host {
     id: Uuid,
     revision: i32,
+    access: Access,
     declarations: Vec<Declaration>,
 }
 
@@ -42,11 +44,12 @@ impl Host {
     async fn load(
         tx: &mut Transaction<'_, Postgres>, actor: &Actor, id: Uuid, write: bool,
     ) -> Result<Self, ApiError> {
-        if write && !authorize::lock_any(tx, actor.user.id, actor.role_id,
-            &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"]).await? {
+        let privileges = authorize::lock_granted_codes_in(tx, actor.user.id, actor.role_id,
+            &["DOCUMENT_EDIT", "DOCUMENT_ADMIN", "DATASET_ADMIN", "AGENT_MANAGE_ALL"]).await?;
+        if write && !privileges.contains("DOCUMENT_EDIT") && !privileges.contains("DOCUMENT_ADMIN") {
             return Err(forbidden("Dataset edit privilege required."));
         }
-        let (all_agents, _) = access_scope(tx, actor, true).await?;
+        let all_agents = privileges.contains("AGENT_MANAGE_ALL");
         let missing = || ApiError::new(StatusCode::NOT_FOUND, "Document not found");
         sqlx::query("SELECT id FROM public.documents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE")
             .bind(id).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
@@ -71,7 +74,13 @@ impl Host {
         let html = String::from_utf8(bytes).map_err(|_| ApiError::internal())?;
         let fragment = parse_fragment(&html, Profile::Document, false)
             .map_err(|error| invalid(error.to_string()))?;
-        Ok(Self { id, revision: row.revision, declarations: declarations(&fragment, &html, false).map_err(invalid)? })
+        let admin = ADMIN.iter().any(|code| privileges.contains(*code));
+        Ok(Self {
+            id,
+            revision: row.revision,
+            access: Access::manager(actor.user.id, all_agents, admin),
+            declarations: declarations(&fragment, &html, false).map_err(invalid)?,
+        })
     }
 
     fn binding(&self, key: &str, alias: &str, revision: i32, write: bool) -> Result<&Declaration, ApiError> {
@@ -93,17 +102,60 @@ impl Host {
             .bind(target).bind(self.revision).fetch_optional(db).await?)
     }
 
+    async fn set_permission(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        actor: &Actor,
+        key: &str,
+        alias: &str,
+        revision: i32,
+        access: Option<&str>,
+    ) -> Result<(Fact, bool), ApiError> {
+        let write = access == Some("write");
+        let item = self.binding(key, alias, revision, write)?;
+        let (fact, outcome) = if let Some(mode) = access {
+            let target = resolve(tx, item, write).await?;
+            let data = self.access.permissions(tx, target).await?;
+            if write && !data.can_write {
+                return Err(unavailable());
+            }
+            let outcome = sqlx::query("INSERT INTO public.dataset_app_consents
+                (id,document_id,user_id,app_key,alias,dataset_id,document_revision,access,created_by)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$3)
+                ON CONFLICT (document_id,user_id,app_key,alias) DO UPDATE SET
+                  dataset_id=$6,document_revision=$7,access=$8,updated_by=$3,updated_at=clock_timestamp()
+                WHERE dataset_app_consents.deleted_at IS NULL AND
+                  (dataset_app_consents.dataset_id,dataset_app_consents.document_revision,dataset_app_consents.access)
+                  IS DISTINCT FROM ($6,$7,$8)")
+                .bind(Uuid::new_v4()).bind(self.id).bind(actor.user.id).bind(key).bind(alias)
+                .bind(target).bind(self.revision).bind(mode).execute(&mut **tx).await?;
+            (Fact::DocumentAppPermissionGranted, outcome)
+        } else {
+            let outcome = sqlx::query("UPDATE public.dataset_app_consents SET access=NULL,updated_by=$2,updated_at=clock_timestamp()
+                WHERE document_id=$1 AND user_id=$2 AND app_key=$3 AND alias=$4
+                  AND access IS NOT NULL AND deleted_at IS NULL")
+                .bind(self.id).bind(actor.user.id).bind(key).bind(alias).execute(&mut **tx).await?;
+            (Fact::DocumentAppPermissionRevoked, outcome)
+        };
+        Ok((fact, outcome.rows_affected() != 0))
+    }
+
     async fn grants(&self, tx: &mut Transaction<'_, Postgres>, actor: &Actor) -> Result<Json<Value>, ApiError> {
-        let mut grants = Vec::new();
-        for item in &self.declarations {
-            let id = identity(item)?;
-            let access = self.approved(tx, actor, item, id).await?;
-            let target = resolve(tx, item).await?;
-            let title = match record(tx, actor, target, false).await {
-                Ok(row) => Some(row.title),
-                Err(error) if error.status() == StatusCode::NOT_FOUND => None,
-                Err(error) => return Err(error),
-            };
+        let ids = self.declarations.iter().map(identity).collect::<Result<Vec<_>, _>>()?;
+        if ids.is_empty() {
+            return Ok(Json(json!({"document_revision":self.revision,"grants":[]})));
+        }
+        let sql = include_str!("application_grants.sql")
+            .replace("/* live document rights */", &super::super::live_acl::candidate_subquery());
+        let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(&sql)
+            .bind(self.id).bind(actor.user.id).bind(None::<i32>).bind(false)
+            .bind(self.access.global).bind(true).bind(&ids)
+            .bind(self.declarations.iter().map(|d| d.uri.starts_with("document://")).collect::<Vec<_>>())
+            .bind(self.declarations.iter().map(|d| d.key.as_str()).collect::<Vec<_>>())
+            .bind(self.declarations.iter().map(|d| d.alias.as_str()).collect::<Vec<_>>())
+            .bind(self.revision).fetch_all(&mut **tx).await?;
+        let mut grants = Vec::with_capacity(ids.len());
+        for ((item, id), (access, title)) in self.declarations.iter().zip(ids).zip(rows) {
             grants.push(json!({"app_key":item.key, "app_title":item.title, "alias":item.alias,
                 "dataset_id":id, "dataset_uri":format!("data://{id}"), "dataset_title":title,
                 "requested_access":item.access, "access":access}));
@@ -116,11 +168,14 @@ fn identity(item: &Declaration) -> Result<Uuid, ApiError> {
     item.uri.split_once("://").and_then(|(_,id)| id.parse().ok()).ok_or_else(|| invalid("Use an exact Dataset URI"))
 }
 
-async fn resolve(db: &mut PgConnection, item: &Declaration) -> Result<Uuid, ApiError> {
-    let id = identity(item)?;
+async fn resolve(db: &mut PgConnection, item: &Declaration, write: bool) -> Result<Uuid, ApiError> {
+    let mut id = identity(item)?;
     if item.uri.starts_with("document://") {
-        return Ok(sqlx::query_scalar("SELECT dataset_id FROM public.dataset_aliases WHERE legacy_document_id=$1")
-            .bind(id).fetch_optional(db).await?.unwrap_or(id));
+        id = sqlx::query_scalar("SELECT dataset_id FROM public.dataset_aliases WHERE legacy_document_id=$1")
+            .bind(id).fetch_optional(&mut *db).await?.unwrap_or(id);
+    }
+    if write {
+        Access::lock_data(db, id).await?;
     }
     Ok(id)
 }
@@ -154,33 +209,11 @@ async fn set_permission(
     }
     let write = access == Some("write");
     let host = Host::load(&mut tx, &actor, id, write).await?;
-    let item = host.binding(&key, &alias, request.document_revision, write)?;
-    let (fact, outcome) = if let Some(mode) = access {
-        let target = resolve(&mut tx, item).await?;
-        let data = record(&mut tx, &actor, target, write).await?;
-        if write && !data.can_write {
-            return Err(unavailable());
-        }
-        let outcome = sqlx::query("INSERT INTO public.dataset_app_consents
-            (id,document_id,user_id,app_key,alias,dataset_id,document_revision,access,created_by)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$3)
-            ON CONFLICT (document_id,user_id,app_key,alias) DO UPDATE SET
-              dataset_id=$6,document_revision=$7,access=$8,updated_by=$3,updated_at=clock_timestamp()
-            WHERE dataset_app_consents.deleted_at IS NULL AND
-              (dataset_app_consents.dataset_id,dataset_app_consents.document_revision,dataset_app_consents.access)
-              IS DISTINCT FROM ($6,$7,$8)")
-            .bind(Uuid::new_v4()).bind(id).bind(actor.user.id).bind(&key).bind(&alias)
-            .bind(target).bind(host.revision).bind(mode).execute(&mut *tx).await?;
-        (Fact::DocumentAppPermissionGranted, outcome)
-    } else {
-        let outcome = sqlx::query("UPDATE public.dataset_app_consents SET access=NULL,updated_by=$2,updated_at=clock_timestamp()
-            WHERE document_id=$1 AND user_id=$2 AND app_key=$3 AND alias=$4
-              AND access IS NOT NULL AND deleted_at IS NULL")
-            .bind(id).bind(actor.user.id).bind(&key).bind(&alias).execute(&mut *tx).await?;
-        (Fact::DocumentAppPermissionRevoked, outcome)
-    };
+    let (fact, changed) = host.set_permission(
+        &mut tx, &actor, &key, &alias, request.document_revision, access,
+    ).await?;
     let result = host.grants(&mut tx, &actor).await?;
-    fact.commit_if(tx, outcome.rows_affected() != 0).await?;
+    fact.commit_if(tx, changed).await?;
     Ok(result)
 }
 
@@ -228,8 +261,8 @@ async fn dataset(
     }
     let host = Host::load(&mut tx, &actor, id, write).await?;
     let item = host.binding(&key, &alias, request.document_revision, write)?;
-    let target = resolve(&mut tx, item).await?;
-    let mut data = record(&mut tx, &actor, target, write).await?;
+    let target = resolve(&mut tx, item, write).await?;
+    let mut data = host.access.record(&mut tx, target).await?.ok_or_else(unavailable)?;
     if write && !data.can_write {
         return Err(unavailable());
     }

@@ -96,7 +96,9 @@ async fn weekly_cycle(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
             .unwrap();
     sqlx::query("UPDATE public.goal_calendar_plans SET next_at=statement_timestamp()-interval '10 seconds' WHERE goal_id=$1").bind(goal).execute(&mut *tx).await?;
     tx.commit().await?;
-    calendar::advance(&pool, &key, &mut None).await?;
+    let due = crate::app::goal::schedule::Schedule::load(&pool).await?;
+    assert!(due.materialize);
+    calendar::advance(&pool, &key, &mut None, &due).await?;
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM goal_cycles WHERE goal_id=$1")
             .bind(goal)
@@ -106,8 +108,10 @@ async fn weekly_cycle(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
     );
     sqlx::query("INSERT INTO services(code,label,description,connection_schema) VALUES('goal','Goal','','{}') ON CONFLICT(code) DO NOTHING").execute(&pool).await?;
     sqlx::query("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='goal'").bind(agent).execute(&pool).await?;
-    calendar::advance(&pool, &key, &mut None).await?;
-    calendar::advance(&pool, &key, &mut None).await?;
+    let waiting = crate::app::goal::schedule::Schedule::load(&pool).await?;
+    assert!(waiting.automatic);
+    calendar::advance(&pool, &key, &mut None, &waiting).await?;
+    calendar::advance(&pool, &key, &mut None, &waiting).await?;
     let work: Vec<Uuid> = sqlx::query_scalar("SELECT work_id FROM goal_cycles WHERE goal_id=$1")
         .bind(goal)
         .fetch_all(&pool)

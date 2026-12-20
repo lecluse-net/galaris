@@ -4,15 +4,12 @@ mod geometry;
 pub(super) mod tests;
 
 use super::{
-    graph_resources, graph_state::contracts::Context, item_router::authorize_agent,
+    graph_resources, graph_state::contracts::Context, access::authorize_agent,
     privileges::READ, projection::strip,
 };
-use crate::{
-    app::document,
-    core::{
-        http::{ApiError, AppState},
-        user::Actor,
-    },
+use crate::core::{
+    http::{ApiError, AppState},
+    user::Actor,
 };
 use axum::{
     Json, Router,
@@ -24,7 +21,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 use uuid::Uuid;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -103,14 +100,7 @@ async fn roots(
     {
         return Err(invalid());
     }
-    page(
-        state,
-        actor,
-        json!(request),
-        include_str!("graph_roots/roots.sql"),
-        None,
-    )
-    .await
+    page(state, actor, json!(request), None).await
 }
 
 #[derive(Deserialize)]
@@ -125,7 +115,7 @@ struct Graph {
 }
 
 struct Query {
-    sql: String,
+    sql: &'static str,
     input: Value,
     context: Context,
     focus: Option<Uuid>,
@@ -133,9 +123,8 @@ struct Query {
 
 impl Query {
     async fn load(&self, db: &mut PgConnection, user: i32) -> Result<Graph, ApiError> {
-        sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
         let c = &self.context;
-        let row: sqlx::types::Json<Graph> = sqlx::query_scalar(&self.sql)
+        let row: sqlx::types::Json<Graph> = sqlx::query_scalar(self.sql)
             .bind(c.agent_id)
             .bind(&self.input)
             .bind(c.topic_item_id)
@@ -215,11 +204,16 @@ async fn positions(
     Ok(points)
 }
 
+fn statement(selection: &str) -> String {
+    super::graph_state::scoped_statement(include_str!("graph_roots/page.sql"))
+        .replace("/* indexed links */", graph_resources::LINKS)
+        .replace("/* page selection */", selection)
+}
+
 pub(super) async fn page(
     state: AppState,
     actor: Actor,
     input: Value,
-    selection: &str,
     focus: Option<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let context: Context = serde_json::from_value(json!({
@@ -233,18 +227,12 @@ pub(super) async fn page(
     if (saved || geometry) && context.query.chars().count() > 2000 {
         return Err(invalid());
     }
+    static ROOTS: LazyLock<String> =
+        LazyLock::new(|| statement(include_str!("graph_roots/roots.sql")));
+    static EXPAND: LazyLock<String> =
+        LazyLock::new(|| statement(include_str!("graph_expand/selection.sql")));
     let mut request = Query {
-        sql: include_str!("graph_roots/page.sql")
-            .replace("/* indexed links */", graph_resources::LINKS)
-            .replace(
-                "/* document rights */",
-                &document::agent_graph_references_sql(),
-            )
-            .replace(
-                "/* graph filters */",
-                concat!(include_str!("graph_state/filters.sql"), "\n", include_str!("process_visibility.sql")),
-            )
-            .replace("/* page selection */", selection),
+        sql: if focus.is_some() { &EXPAND } else { &ROOTS },
         input,
         context,
         focus,
@@ -256,6 +244,7 @@ pub(super) async fn page(
     let fallback = request.input["geometry_limit"].as_u64().map(|size| {
         std::mem::replace(&mut request.input["limit"], json!(size))
     });
+    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
     let mut current = request.load(&mut db, actor.user.id).await?;
     if let Some(limit) = fallback.filter(|_| current.edges_truncated) {
         request.input["limit"] = limit;

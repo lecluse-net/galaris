@@ -35,7 +35,7 @@ mod tools;
 pub(crate) mod voice;
 mod work_recovery;
 pub(crate) use content::{
-    freeze_content, hydrate_trace, hydrate_traces, physical_result, read_content, trace_references,
+    freeze_content, hydrate_trace, hydrate_traces, physical_results, read_content, trace_references,
 };
 pub(crate) use decision::{DecisionTrace, DecisionUnavailableReason};
 pub(crate) use gateway::check_gateway_attempt;
@@ -241,11 +241,14 @@ impl InferenceStore {
                 "Invalid physical inference request",
             ));
         }
-        let projection = gateway::project(
-            transaction, inference_attempt, authority, request, admission,
+        let parent = check_gateway_attempt(
+            transaction,
+            inference_attempt,
+            authority.requester_user_id,
+            admission,
+            &request["origin"],
         )
         .await?;
-        let stored = projection.as_ref().map_or(request, |(_, header)| header);
         let started_at = lock_physical_admission(
             transaction,
             admission.provider_id,
@@ -257,6 +260,10 @@ impl InferenceStore {
         )
         .await
         .map_err(StoreError::Admission)?;
+        // No file work for a queued request. Validate the attempt first and
+        // keep the same lock order across admission and settlement.
+        let projection = gateway::project(parent, inference_attempt, request, admission).await?;
+        let stored = projection.as_ref().map_or(request, |(_, header)| header);
         let id = insert_physical_call(
             transaction,
             CallOwner::Gateway(inference_attempt),
@@ -1031,18 +1038,22 @@ async fn append_event(
     payload["call_id"] = json!(call_id);
     // Reuse the frozen producer through cancellation and recovery. Historical
     // request events without a producer retain their original wire contract.
+    // Preserve the UUID notice for execution readers. A new detached call
+    // can bring the next lease deadline forward but has no inference reader.
     sqlx::query(
-        "INSERT INTO llm_call_events(id,call_id,sequence,inference_id,inference_sequence,payload,created_at)
+        "WITH added AS (
+         INSERT INTO llm_call_events(id,call_id,sequence,inference_id,inference_sequence,payload,created_at)
          VALUES($1,$2,$3,$4,$5,
            CASE WHEN $3=1 THEN $6::jsonb ELSE $6::jsonb || COALESCE((
              SELECT jsonb_build_object('producer',payload->'producer') FROM llm_call_events
              WHERE call_id=$2 AND sequence=1 AND payload ? 'producer'
-           ),'{}'::jsonb) END,clock_timestamp())",
+           ),'{}'::jsonb) END,clock_timestamp())
+         RETURNING inference_id,sequence
+         )
+         SELECT pg_notify($7,coalesce(inference_id::text,'lease')) FROM added
+         WHERE inference_id IS NOT NULL OR sequence=1",
     ).bind(Uuid::new_v4()).bind(call_id).bind(sequence).bind(inference_id).bind(inference_sequence)
-        .bind(payload).execute(&mut *connection).await?;
-    if let Some(id) = inference_id {
-        notify_changed(connection, id).await?;
-    }
+        .bind(payload).bind(super::CHANGES_CHANNEL).execute(connection).await?;
     Ok(())
 }
 
@@ -1077,18 +1088,7 @@ pub(super) async fn close_abandoned(
     Ok(())
 }
 
-pub(super) async fn recover_detached(pool: &PgPool, pilot: bool) -> Result<usize, StoreError> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT p.call_id FROM llm_provider_permits p JOIN llm_calls c ON c.id=p.call_id
-         JOIN llm_call_events e ON e.call_id=c.id AND e.sequence=1
-         WHERE c.inference_attempt_id IS NULL AND c.status='running'
-         AND p.expires_at<=clock_timestamp() AND e.payload->>'runtime'='rust'
-         AND (NOT $1 OR c.purpose IN ('audio.transcription','audio.speech','profile.embedding'))
-         ORDER BY p.expires_at,c.id LIMIT 100",
-    )
-    .bind(pilot)
-    .fetch_all(pool)
-    .await?;
+pub(super) async fn recover_detached(pool: &PgPool, ids: Vec<Uuid>) -> Result<usize, StoreError> {
     let mut recovered = 0;
     for id in ids {
         let mut transaction = pool.begin().await?;

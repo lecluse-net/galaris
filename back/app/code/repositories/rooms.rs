@@ -2,7 +2,7 @@
 //! that checkout but never enumerating the account's other directories.
 use super::*;
 use crate::app::{
-    console::RepositoryListing,
+    console::{RepositoryListing, SelectedConsole},
     messenger::{native_history, native_preferences},
 };
 
@@ -101,23 +101,15 @@ impl Room<'_> {
         let mut tx = state.pool.begin().await?;
         actor.lock_grant(&mut tx, headers, ACCESS).await?;
         let agent = self.agent(&mut tx, actor).await?;
-        let owner: i32 = sqlx::query_scalar("SELECT user_id FROM public.agents WHERE id=$1")
-            .bind(agent)
-            .fetch_one(&mut *tx)
-            .await?;
-        if owner != actor.user.id {
-            return Err(forbidden());
-        }
-        let id = connection::runtime::select_console_account(&mut tx, agent, true)
+        let selected = SelectedConsole::for_agent(&mut tx, agent, true)
             .await?
+            .filter(|account| account.owner == actor.user.id)
             .ok_or_else(forbidden)?;
         let key = state
             .encryption
             .as_deref()
             .ok_or_else(|| discovery_error(ConsoleError::Storage))?;
-        let account = BoundConsole::resolve(&mut tx, id, agent, key)
-            .await
-            .map_err(discovery_error)?;
+        let account = selected.bind(key).map_err(discovery_error)?;
         tx.commit().await?;
         Ok(account)
     }

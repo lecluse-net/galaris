@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     app::{
-        chat::message_router::lock_chat_grant,
         messenger::{
             native_history::presentations::{self, Presentation},
             native_input,
@@ -79,7 +78,7 @@ async fn admit(
     read_html: bool,
 ) -> Result<(Presentation, Account), ApiError> {
     let mut db = state.pool.begin().await?;
-    lock_chat_grant(&mut db, actor, "CHAT_SEND")
+    authorize::lock_grant_language(&mut db, actor, &["CHAT_SEND"])
         .await?
         .ok_or_else(denied)?;
     let agent = direct_room_agent(&mut db, room, actor.user.id)

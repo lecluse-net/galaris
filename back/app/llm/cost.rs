@@ -2,6 +2,22 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+pub(crate) async fn inference_summary(pool: &sqlx::PgPool, id: Uuid) -> Result<Value, sqlx::Error> {
+    let rows = sqlx::query_as::<_, CostRow>(
+        "SELECT c.id AS call_id,c.purpose,c.status,c.cost,c.inference_cost,
+         c.cost_estimated,c.is_subscription,c.usage->'_galaris_cost' AS evidence
+         FROM public.llm_inference_attempts a
+         JOIN public.llm_calls c ON c.inference_attempt_id=a.id
+         WHERE a.inference_id=$1 ORDER BY a.number,c.started_at,c.id",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    let entries = rows.into_iter().filter_map(call).collect::<Vec<_>>();
+    Ok(summary(&entries.iter().collect::<Vec<_>>()))
+}
+
 #[derive(sqlx::FromRow)]
 pub(crate) struct CostRow {
     pub(crate) call_id: Option<Uuid>,
@@ -124,13 +140,9 @@ pub(crate) fn summary(entries: &[&Call]) -> Value {
         "quality":quality,"entries":entries})
 }
 
-/// Replace captured amounts by any newer authoritative charge, including an
-/// attempt that lost its publishing lease after contacting the provider.
-pub(crate) async fn correlated(
-    db: &mut sqlx::PgConnection,
-    prefix: &str,
-    snapshots: Vec<(Uuid, f64, String, Option<Value>)>,
-) -> Result<Value, sqlx::Error> {
+type Snapshot = (Uuid, f64, String, Option<Value>);
+
+fn captured(snapshots: Vec<Snapshot>) -> std::collections::BTreeMap<Uuid, Call> {
     let mut entries = std::collections::BTreeMap::new();
     for (id, amount, status, snapshot) in snapshots {
         let mut quality = "unknown";
@@ -175,11 +187,42 @@ pub(crate) async fn correlated(
             },
         );
     }
-    let rows=sqlx::query_as::<_,CostRow>("SELECT id AS call_id,purpose,status,cost,inference_cost,cost_estimated,is_subscription,
-            usage->'_galaris_cost' AS evidence FROM public.llm_calls WHERE starts_with(correlation_ref,$1)")
-        .bind(prefix).fetch_all(db).await?;
-    for row in rows.into_iter().filter_map(call) {
-        entries.insert(row.call_id, row);
+    entries
+}
+
+/// Replace captured amounts by any newer authoritative charge, including an
+/// attempt that lost its publishing lease after contacting the provider.
+/// A prefix may repeat or overlap another group. Keep each output independent.
+pub(crate) async fn correlated_batch(
+    db: &mut sqlx::PgConnection,
+    groups: Vec<(String, Vec<Snapshot>)>,
+) -> Result<Vec<Value>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Charge {
+        ordinal: i64,
+        #[sqlx(flatten)]
+        row: CostRow,
     }
-    Ok(summary(&entries.values().collect::<Vec<_>>()))
+
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (prefixes, mut entries): (Vec<_>, Vec<_>) = groups.into_iter()
+        .map(|(prefix, snapshots)| (prefix, captured(snapshots)))
+        .unzip();
+    use futures_util::TryStreamExt;
+    let mut charges = sqlx::query_as::<_, Charge>(
+        "SELECT g.ordinal,c.id AS call_id,c.purpose,c.status,c.cost,c.inference_cost,
+                c.cost_estimated,c.is_subscription,c.usage->'_galaris_cost' AS evidence
+         FROM unnest($1::text[]) WITH ORDINALITY AS g(prefix,ordinal)
+         JOIN public.llm_calls c ON starts_with(c.correlation_ref,g.prefix)",
+    )
+    .bind(prefixes)
+    .fetch(db);
+    while let Some(Charge { ordinal, row }) = charges.try_next().await? {
+        if let Some(row) = call(row) {
+            entries[ordinal as usize - 1].insert(row.call_id, row);
+        }
+    }
+    Ok(entries.into_iter().map(|group| summary(&group.values().collect::<Vec<_>>())).collect())
 }

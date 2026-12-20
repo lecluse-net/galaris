@@ -112,10 +112,7 @@ impl Reader {
         let html = !file_response::source_code(&name, &media)
             && (media == "text/html" || name.ends_with(".html") || name.ends_with(".htm"));
         if html || url.is_some() {
-            let settings = {
-                let mut db = self.state.pool.acquire().await.ok()?;
-                dream::thumbnail_settings(&mut db).await.ok()?
-            };
+            let settings = dream::thumbnail_settings(&self.state.pool).await.ok()?;
             let owner = match self.agent {
                 Some(agent) => json!({"agent_id":agent}),
                 None => json!({"user_id":self.actor.user.id}),

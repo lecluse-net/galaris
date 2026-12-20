@@ -247,13 +247,14 @@ async fn admit<D>(
             error,
             AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy
         ) && let Some(waiting) = &pending
+            && waiting.wait_for_turn(&state.shutdown, deadline, || async {
+                let mut check = state.pool.begin().await?;
+                actor.lock_identity(&mut check, headers).await?;
+                check.rollback().await?;
+                Ok::<_, ApiError>(())
+            }).await?
         {
-            tokio::select! {
-                biased;
-                _ = state.shutdown.cancelled() => {}
-                _ = tokio::time::sleep_until(deadline) => {}
-                _ = waiting.wake() => continue,
-            }
+            continue;
         }
         return Err(admission_error(error, kind, headers));
     }

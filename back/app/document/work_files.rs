@@ -131,17 +131,7 @@ pub(crate) async fn source_info(
     .await
 }
 
-pub(crate) async fn read(
-    tx: &mut Tx<'_>,
-    requester: i32,
-    agent: i32,
-    work: impl Into<Option<Uuid>>,
-    name: &str,
-    args: Value,
-    record_access: bool,
-) -> Result<Value, InferenceError> {
-    let input: Request = serde_json::from_value(args).map_err(|_| INVALID)?;
-
+pub(super) async fn require_document_access(tx: &mut Tx<'_>, requester: i32) -> Result<(), InferenceError> {
     if !authorize::lock_any(
         tx,
         requester,
@@ -153,6 +143,20 @@ pub(crate) async fn read(
     {
         return Err(InferenceError::Forbidden);
     }
+    Ok(())
+}
+
+pub(crate) async fn read(
+    tx: &mut Tx<'_>,
+    requester: i32,
+    agent: i32,
+    work: impl Into<Option<Uuid>>,
+    name: &str,
+    args: Value,
+    record_access: bool,
+) -> Result<Value, InferenceError> {
+    let input: Request = serde_json::from_value(args).map_err(|_| INVALID)?;
+    require_document_access(tx, requester).await?;
     if let Some(path) = input.uri.strip_prefix("data://") {
         return data::read(tx, agent, requester, work.into(), name, &input, path).await;
     }
@@ -404,37 +408,48 @@ pub(crate) async fn export_data(
     work: Uuid,
     uri: &str,
 ) -> Result<(String, Vec<u8>), InferenceError> {
-    let id = uuid(uri.strip_prefix("data://").ok_or(INVALID)?)?;
-    let (name,hash):(String,String)=sqlx::query_as(
-        "SELECT title,content_hash FROM public.documents WHERE id=$1 AND owner_agent_id=$2 AND owner_user_id IS NULL
-          AND starts_with(creation_key,$3) AND deleted_at IS NULL AND document_format='data' AND provider_code='native'
-          AND storage_kind='text' AND octet_length(content)<=2000000 FOR SHARE")
-        .bind(id).bind(agent).bind(format!("work-file-create:v1:{agent}:{work}:")).fetch_optional(&mut **tx).await
-        .map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
-    let value = read(
-        tx,
-        requester,
-        agent,
-        work,
-        "file_read",
-        json!({"uri":uri,"max_chars":2000000}),
-        false,
-    )
-    .await?;
-    let content = value["content"]
-        .as_str()
-        .ok_or(INVALID)?
-        .as_bytes()
-        .to_vec();
-    if hex::encode(Sha256::digest(&content)) != hash {
+    export_data_batch(tx, agent, requester, work, &[uri.to_owned()])
+        .await?
+        .pop()
+        .ok_or(InferenceError::Forbidden)
+}
+
+/// Mail accepts up to twenty attachments. Keep their order, including repeated
+/// URIs, without refetching or rehashing the same private source.
+pub(crate) async fn export_data_batch(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    requester: i32,
+    work: Uuid,
+    uris: &[String],
+) -> Result<Vec<(String, Vec<u8>)>, InferenceError> {
+    if uris.is_empty() {
+        return Ok(Vec::new());
+    }
+    if uris.len() > 20 {
         return Err(InferenceError::Forbidden);
     }
-    let mut name = crate::core::storage::display_name(&name).ok_or(INVALID)?;
-    if !name.to_ascii_lowercase().ends_with(".json") {
-        name.push_str(".json")
+    let ids = uris.iter()
+        .map(|uri| uuid(uri.strip_prefix("data://").ok_or(INVALID)?))
+        .collect::<Result<Vec<_>, _>>()?;
+    require_document_access(tx, requester).await?;
+    let rows = data::resources(tx, agent, requester, Some(work), &ids, data::Projection::Export)
+        .await?;
+    let mut sources: std::collections::BTreeMap<_, _> =
+        rows.into_iter().map(|row| (row.id, row)).collect();
+    let mut result: Vec<(String, Vec<u8>)> = Vec::with_capacity(ids.len());
+    for (index, id) in ids.iter().enumerate() {
+        if let Some(first) = ids[..index].iter().position(|previous| previous == id) {
+            result.push(result[first].clone());
+            continue;
+        }
+        let row = sources.remove(id).ok_or(InferenceError::Forbidden)?;
+        let mut name = crate::core::storage::display_name(&row.title).ok_or(INVALID)?;
+        if !name.to_ascii_lowercase().ends_with(".json") {
+            name.push_str(".json");
+        }
+        let name = crate::core::storage::display_name(&name).ok_or(INVALID)?;
+        result.push((name, row.verified_content()?.into_bytes()));
     }
-    Ok((
-        crate::core::storage::display_name(&name).ok_or(INVALID)?,
-        content,
-    ))
+    Ok(result)
 }

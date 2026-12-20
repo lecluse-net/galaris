@@ -225,7 +225,7 @@ pub(in crate::app::memory) async fn duplicate_projection(
     {
         return Ok(None);
     }
-    let Some(model) = configured_embeddings::current(&mut *db).await? else {
+    let Some(key) = configured_embeddings::current_key(&mut *db).await? else {
         return Ok(None);
     };
     let sql = selection_statement(concat!(
@@ -251,7 +251,7 @@ pub(in crate::app::memory) async fn duplicate_projection(
             "now": Utc::now(), "kinds": if document {json!(["document"])} else {json!(["memory"])}, "personal_subject":false,
             "exclude_temporal":true, "exclude_topic":false, "exclude_agent":false, "exclude_managed":false
         }))
-        .bind(model.key())
+        .bind(key)
         .bind(i32::from(INDEX_VERSION))
         .bind(false)
         .bind(&[item][..])
@@ -346,9 +346,9 @@ impl Probe {
         if !params::normalized_runtime_value(WEIGHT, value.as_deref())
             .and_then(|v| v.parse::<f64>().ok())
             .is_some_and(|weight| weight > 0.0)
-            || configured_embeddings::current(&mut *db)
+            || configured_embeddings::current_key(&mut *db)
                 .await?
-                .is_none_or(|model| model.key() != self.key)
+                .is_none_or(|key| key != self.key)
         {
             return Ok(None);
         }
@@ -379,10 +379,10 @@ impl Probe {
         criteria: &Value,
         mail: bool,
     ) -> Result<Vec<Candidate>, &'static str> {
-        let model = configured_embeddings::current(db)
+        let current = configured_embeddings::current_key(db)
             .await
             .map_err(|_| "embedding_unavailable")?;
-        if model.is_none_or(|model| model.key() != self.key) {
+        if current.is_none_or(|key| key != self.key) {
             return Err("embedding_unavailable");
         }
         let items = self

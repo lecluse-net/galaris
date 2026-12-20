@@ -49,6 +49,24 @@ async fn postgres_incident_capture_keeps_one_durable_occurrence_and_reopens_a_re
     )
     .await;
     assert_eq!(from_native, a);
+
+    // Replays with already known fields must leave both tuple versions alone.
+    let versions = || {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT i.xmin::text,t.xmin::text FROM public.failure_incidents i
+             JOIN public.failure_incident_traces t ON t.incident_id=i.id WHERE i.id=$1",
+        )
+        .bind(a)
+        .fetch_one(&pool)
+    };
+    let before = versions().await.unwrap();
+    let replay = record_once(
+        &pool,
+        event(Some(8), json!({"request":"discarded", "followup":"discarded"})),
+    )
+    .await;
+    assert_eq!(a, replay);
+    assert_eq!(versions().await.unwrap(), before);
     let row: (Uuid, i32, Json<Value>, Json<Vec<String>>, String) = sqlx::query_as(
         "SELECT i.pattern_id, i.retry_limit, t.payload, t.redacted_fields, i.error_message
          FROM public.failure_incidents i JOIN public.failure_incident_traces t ON t.incident_id=i.id

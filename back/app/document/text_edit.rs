@@ -16,7 +16,7 @@ use crate::core::{
         safe_text,
     },
     http::{ApiError, AppState},
-    params::stored_value_in,
+    params::{stored_value, stored_value_in},
     user::Actor,
     websocket,
 };
@@ -134,16 +134,16 @@ pub(super) async fn prepare(
     let Some(snapshot) = snapshot else {
         return Ok(None);
     };
-    if selected.is_some() {
-        super::source::scope(&mut db, actor, selected, false).await?;
+    if let Some(agent) = selected {
+        super::source::require_agent(&mut db, actor, agent, global).await?;
     }
+    drop(db);
     snapshot.verify(edit)?;
     let protected = snapshot.deletion_protected;
     let goal_managed = snapshot.goal_managed;
     let profile = snapshot.profile();
     let content = if let Some(payload) = edit.payload.take() {
-        let quota = source_limit(stored_value_in(&mut *db, "MEMORY_RESOURCE_MAX_BYTES").await?);
-        drop(db);
+        let quota = source_limit(stored_value(&state.pool, "MEMORY_RESOURCE_MAX_BYTES").await?);
         let source = payload.into_source("Text")?;
         Some(
             tokio::task::spawn_blocking(move || {

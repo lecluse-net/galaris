@@ -1,5 +1,5 @@
 //! Requeue missing publications without refreezing inputs or deleting evidence.
-use super::{Run, access, lock_benchmark, publish};
+use super::{Admission, Run};
 use crate::core::{
     http::{ApiError, AppState},
     user::Actor,
@@ -19,41 +19,46 @@ pub(super) async fn resume(
 ) -> Result<Json<Run>, ApiError> {
     let Path((mechanism, id)) = path
         .map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid evaluation run"))?;
-    let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
-    let mut run = lock_benchmark(&mut tx, &mechanism, id).await?;
-    if run.status != "cancelled" {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Only a cancelled benchmark can be resumed",
-        ));
+    let admission = Admission::begin(&state, &actor, &headers, &mechanism).await?;
+    admission.resume(id).await.map(Json)
+}
+
+impl Admission<'_> {
+    async fn resume(mut self, id: Uuid) -> Result<Run, ApiError> {
+        let tx = &mut self.tx;
+        let mechanism = self.mechanism;
+        let (status, _) = super::lock_state(tx, mechanism, id)
+            .await?
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Benchmark not found"))?;
+        if status != "cancelled" {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Only a cancelled benchmark can be resumed",
+            ));
+        }
+        // The run lock serializes resume with rejudgment, claim and cancellation.
+        // Preserve scores and the original budget even if the worker has finished
+        // publishing every candidate and only judgment remains.
+        let run = sqlx::query_as::<_, Run>(concat!(
+            "WITH resumed AS (
+                 UPDATE lab_judgment_campaigns SET status='queued',finished_at=NULL,
+                    updated_at=clock_timestamp(),updated_by=$2
+                 WHERE id=(SELECT id FROM lab_judgment_campaigns WHERE run_id=$1 AND deleted_at IS NULL
+                           ORDER BY sequence DESC LIMIT 1 FOR UPDATE)
+             )
+             UPDATE lab_evaluation_runs r SET status='queued',
+               phase=CASE WHEN completed_cases<total_cases THEN 'execution' ELSE 'judgment' END,
+               cancel_requested=false,finished_at=NULL,lease_token=NULL,lease_expires_at=NULL,
+               updated_at=clock_timestamp(),updated_by=$2
+             WHERE id=$1 RETURNING ",
+            include_str!("../run_columns.sql")
+        ))
+        .bind(id)
+        .bind(self.user)
+        .fetch_one(&mut **tx)
+        .await?;
+        self.queue(run).await
     }
-    // The run lock serializes resume with rejudgment, claim and cancellation.
-    // Preserve scores and the original budget even if the worker has finished
-    // publishing every candidate and only judgment remains.
-    (run.status, run.phase, run.cancel_requested, run.finished_at) = sqlx::query_as(
-        "UPDATE lab_evaluation_runs SET status='queued',
-           phase=CASE WHEN completed_cases<total_cases THEN 'execution' ELSE 'judgment' END,
-           cancel_requested=false,finished_at=NULL,lease_token=NULL,lease_expires_at=NULL,
-           updated_at=clock_timestamp(),updated_by=$2
-         WHERE id=$1 RETURNING status,phase,cancel_requested,finished_at",
-    )
-    .bind(id)
-    .bind(actor.user.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE lab_judgment_campaigns SET status='queued',finished_at=NULL,
-           updated_at=clock_timestamp(),updated_by=$2
-         WHERE id=(SELECT id FROM lab_judgment_campaigns WHERE run_id=$1 AND deleted_at IS NULL
-                   ORDER BY sequence DESC LIMIT 1 FOR UPDATE)",
-    )
-    .bind(id)
-    .bind(actor.user.id)
-    .execute(&mut *tx)
-    .await?;
-    publish::publish(&mut tx, id).await?;
-    tx.commit().await?;
-    Ok(Json(run))
 }
 
 #[cfg(test)]

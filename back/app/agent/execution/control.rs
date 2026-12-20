@@ -1,6 +1,6 @@
 use super::*;
 use futures_util::TryStreamExt;
-use store::{approvals, profile_controls};
+use store::{approvals, observation, profile_controls};
 
 /// One physical attempt can issue several results across checkpoints.
 /// Only the first running position after a conclusion starts a new producer.
@@ -78,16 +78,10 @@ pub(super) async fn chain(
     let mut base = 0;
     let mut runs = Vec::new();
     loop {
-        let (domain, owner): (String, Option<i32>) = sqlx::query_as(
-            "SELECT coalesce(authority->>'source_kind','direct'),requester_user_id
-             FROM llm_inferences WHERE id=$1 AND request ? 'run_file'
-               AND coalesce(request#>>'{execution,origin}','') NOT IN ('api','internal')",
-        )
-        .bind(run)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage)?
-        .ok_or("not_found")?;
+        let (domain, owner) = observation::owner(tx, run)
+            .await
+            .map_err(storage)?
+            .ok_or("not_found")?;
         if domain == "direct" {
             if owner != Some(ctx.actor.user.id) {
                 return Err("not_found");
@@ -110,23 +104,7 @@ pub(super) async fn chain(
         }
         // A command may have committed while access was checked. Read the
         // matching state in a fresh statement after acquiring the owner lock.
-        let lock = if write { "FOR UPDATE" } else { "FOR SHARE" };
-        sqlx::query(&format!("SELECT id FROM llm_inferences WHERE id=$1 {lock}"))
-            .bind(run)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(storage)?;
-        let (attempt, revision, request, status, manual): (Uuid, i32, Value, String, bool) =
-            sqlx::query_as(
-                "SELECT a.id,i.revision,i.request,s.state,
-                    coalesce(i.authority->'manual_driver'='true'::jsonb,false)
-               FROM llm_inferences i
-               JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
-               JOIN llm_execution_states s ON s.inference_id=i.id AND s.revision=i.revision
-              WHERE i.id=$1",
-            )
-            .bind(run)
-            .fetch_optional(&mut **tx)
+        let (attempt, revision, request, status, manual) = observation::lock_current(tx, run, write)
             .await
             .map_err(storage)?
             .ok_or("storage")?;
@@ -217,17 +195,7 @@ async fn change(
 async fn current_producer(tx: &mut Tx<'_>, run: &Run) -> Result<Uuid, Code> {
     // The run is locked. Replay just its current attempt's control positions,
     // without loading the stream, evidence or result files.
-    let mut controls = sqlx::query_as::<_, (Uuid, String, bool, bool)>(
-        "SELECT s.id,s.state,a.started_at IS NOT NULL,
-                coalesce(s.revision=(a.result->>'control_revision')::int,false)
-           FROM llm_execution_states s JOIN llm_inference_attempts a ON a.id=s.attempt_id
-          WHERE s.inference_id=$1 AND s.attempt_id=$2 AND s.revision<=$3
-          ORDER BY s.revision",
-    )
-    .bind(run.id)
-    .bind(run.attempt)
-    .bind(run.revision)
-    .fetch(&mut **tx);
+    let mut controls = observation::positions(tx, run.id, run.attempt, run.revision);
     let mut producer = Producer::new(run.attempt);
     while let Some((id, state, started, has_result)) = controls.try_next().await.map_err(storage)? {
         producer.advance(id, &state, started, has_result);
@@ -326,20 +294,10 @@ async fn apply(
             profile_controls::command(tx, &store, ctx.key, ctx.actor, run.id, action).await?;
         }
     }
-    if !unchanged && run.domain != "direct" {
-        sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1 AND revision=$2")
-            .bind(run.id)
-            .bind(run.revision)
-            .execute(&mut **tx)
-            .await
-            .map_err(storage)?;
-        store::record_control(tx, run.id).await.map_err(error)?;
-    }
-    let revision: i32 = sqlx::query_scalar("SELECT revision FROM llm_inferences WHERE id=$1")
-        .bind(run.id)
-        .fetch_one(&mut **tx)
+    let advance = (!unchanged && run.domain != "direct").then_some(run.revision);
+    let revision = observation::revision(tx, run.id, advance)
         .await
-        .map_err(storage)?;
+        .map_err(error)?;
     let mut response = json!({"version":1,"type":"receipt","request_id":key,"action":action,
         "execution_id":root,"revision":run.base+i64::from(revision),
         "status":if unchanged {"unchanged"} else {"accepted"}});

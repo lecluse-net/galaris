@@ -14,6 +14,48 @@ pub(super) struct Inputs {
     pub prompt: String,
 }
 
+async fn account_binding(
+    tx: &mut Tx<'_>,
+    scope: Scope,
+    key: &Encryption,
+    row: &input::ExternalInput,
+) -> Result<[u8; 32], InferenceError> {
+    let room = row.room_id();
+    let sender = row.sender_id();
+    let bot = row.recipient_id();
+    use crate::{
+        app::messenger::external_delivery::DeliveryError,
+        bridge::{matrix, one_bot, whatsapp},
+    };
+    let delivery_error = |error| match error {
+        DeliveryError::Storage(_) => InferenceError::Storage,
+        _ => DENIED,
+    };
+    Ok(match scope.protocol {
+        "matrix" => matrix::admitted_binding(tx, scope, key, room, sender, bot).await?,
+        "whatsapp" => whatsapp::admitted_binding(tx, scope, key, room, sender, bot)
+            .await
+            .map_err(delivery_error)?,
+        "nextcloud_talk" => {
+            crate::bridge::nextcloud::talk::admitted_binding(tx, scope, key, row.id())
+                .await
+                .map_err(delivery_error)?
+        }
+        "one_bot" => {
+            one_bot::admitted_binding(tx, scope, key, room, sender, bot, row.is_direct())
+                .await
+                .map_err(delivery_error)?
+        }
+        "telegram" => admitted_binding(tx, scope, key, room, sender, bot)
+            .await
+            .map_err(|error| match error {
+                crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
+                _ => DENIED,
+            })?,
+        _ => return Err(DENIED),
+    })
+}
+
 pub(super) async fn capture(
     tx: &mut Tx<'_>,
     key: &Encryption,
@@ -57,83 +99,47 @@ pub(super) async fn capture(
     if ids.is_empty() || ids.len() > 100 {
         return Err(DENIED);
     }
-    let mut digest = Sha256::new();
-    digest.update(round.as_bytes());
-    let mut prompts = Vec::new();
-    let mut account = None;
-    let mut participants = None;
-    for source in &ids {
-        let row = input::lock_input(tx, scope, *source)
-            .await
-            .map_err(ingress)?;
-        if (!row.is_direct() && channel.protocol != "one_bot")
+    // The account is pinned above. Messenger locks the whole ordered batch,
+    // rejecting any missing rows or a mixture of requester identities.
+    let rows = input::lock_round_inputs(tx, scope, &ids).await.map_err(ingress)?;
+    let first = rows.first().ok_or(DENIED)?;
+    if rows.iter().any(|row| {
+        (!row.is_direct() && channel.protocol != "one_bot")
             || row.status() != InputStatus::Admitted
             || !row.belongs_to(round)
             || (channel.protocol == "telegram" && row.has_attachments())
-            || matches!(channel.protocol, "matrix" | "whatsapp" | "one_bot")
-                && external_ingress::push::has_media(tx, scope, *source)
-                    .await
-                    .map_err(storage)?
             || row.contact_key() != contact
             || row.room() != room
             || row.requester_user_id() != requester
+            || row.sender() != first.sender()
+            || row.sender_id() != first.sender_id()
+            || row.recipient_id() != first.recipient_id()
             || row.text().trim().is_empty()
             || row.text().len() > 65536
-            || !matches!(
-                input::contact_authority(tx, scope, &row)
-                    .await
-                    .map_err(ingress)?,
-                ContactAuthority::Allowed
-            )
-        {
-            return Err(DENIED);
-        }
-        if let Some((sender, recipient)) = &participants {
-            if sender != row.sender_id() || recipient != row.recipient_id() {
-                return Err(DENIED);
-            }
-        } else {
-            participants = Some((row.sender_id().to_owned(), row.recipient_id().to_owned()));
-            let room = row.room_id();
-            let sender = row.sender_id();
-            let bot = row.recipient_id();
-            use crate::{
-                app::messenger::external_delivery::DeliveryError,
-                bridge::{matrix, one_bot, whatsapp},
-            };
-            let delivery_error = |error| match error {
-                DeliveryError::Storage(_) => InferenceError::Storage,
-                _ => DENIED,
-            };
-            let binding = match channel.protocol {
-                "matrix" => matrix::admitted_binding(tx, scope, key, room, sender, bot).await?,
-                "whatsapp" => whatsapp::admitted_binding(tx, scope, key, room, sender, bot)
-                    .await
-                    .map_err(delivery_error)?,
-                "nextcloud_talk" => {
-                    crate::bridge::nextcloud::talk::admitted_binding(tx, scope, key, *source)
-                        .await
-                        .map_err(delivery_error)?
-                }
-                "one_bot" => {
-                    one_bot::admitted_binding(tx, scope, key, room, sender, bot, row.is_direct())
-                        .await
-                        .map_err(delivery_error)?
-                }
-                "telegram" => admitted_binding(tx, scope, key, room, sender, bot)
-                    .await
-                    .map_err(|error| match error {
-                        crate::bridge::telegram::polling::Error::Journal => InferenceError::Storage,
-                        _ => DENIED,
-                    })?,
-                _ => return Err(DENIED),
-            };
-            account = Some(binding);
-            digest.update(binding);
-        }
+    }) {
+        return Err(DENIED);
+    }
+    if matches!(channel.protocol, "matrix" | "whatsapp" | "one_bot")
+        && external_ingress::push::has_any_media(tx, scope, &ids).await.map_err(storage)?
+    {
+        return Err(DENIED);
+    }
+    // Every row now has the same locked sender, requester and contact.
+    if !matches!(
+        input::live_contact_authority(tx, scope, first).await.map_err(ingress)?,
+        ContactAuthority::Allowed
+    ) {
+        return Err(DENIED);
+    }
+    let account = account_binding(tx, scope, key, first).await?;
+    let mut digest = Sha256::new();
+    digest.update(round.as_bytes());
+    digest.update(account);
+    let mut prompts = Vec::with_capacity(rows.len());
+    for row in &rows {
         digest.update(
             serde_json::to_vec(&json!([
-                source,
+                row.id(),
                 room,
                 requester,
                 row.sender(),
@@ -144,16 +150,16 @@ pub(super) async fn capture(
             ]))
             .map_err(|_| InferenceError::Storage)?,
         );
-        prompts.push(row.text().to_owned());
+        prompts.push(row.text());
     }
-    let count = text_admission::recent_prompt_count(prompts.iter().map(String::as_str));
+    let count = text_admission::recent_prompt_count(prompts.iter().copied());
     let prompt = prompts[prompts.len() - count..].join("\n\n");
     if prompt.trim().is_empty() {
         return Err(DENIED);
     }
     Ok(Inputs {
         channel,
-        account: account.ok_or(DENIED)?,
+        account,
         room,
         group,
         requester,

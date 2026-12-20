@@ -17,29 +17,31 @@ pub(crate) use catalogue_resources::{
 #[cfg(target_os = "linux")]
 pub(crate) use downloads::thumbnail::resource_thumbnail;
 #[cfg(target_os = "linux")]
-pub(crate) use downloads::{managed_metadata, open as open_managed_file};
+pub(crate) use downloads::{managed_metadata, open as open_managed_file, verified_manifests};
 mod discovery;
 pub(crate) use discovery::bridge_protocols;
 mod media_release;
 mod observations;
-pub(crate) use observations::observe_received_resource;
+pub(crate) use observations::{observe_received_resource, observe_received_resources};
 mod chat_image;
 pub(crate) use chat_image::attachment_ids;
 #[cfg(target_os = "linux")]
 pub(crate) use chat_image::readable_html_file;
 pub(crate) use chat_image::{
-    Image as ChatImage, describe_chat_image, resolve_chat_file, resolve_chat_image,
+    Image as ChatImage, describe_chat_image, resolve_chat_files, resolve_chat_image,
 };
 mod catalogue_probe;
 pub(crate) use catalogue_binding::{catalogue_entries_sql, journal_entries_sql};
-pub(crate) use catalogue_probe::{CatalogueEntry, CatalogueProbeError, probe_catalogue};
+pub(crate) use catalogue_probe::{
+    CatalogueEntry, CatalogueLocation, CatalogueProbeError, catalogue_archives, catalogue_locations, probe_catalogue,
+};
 pub(crate) mod browser;
 mod console_browser;
 #[cfg(target_os = "linux")]
 pub(crate) use console_browser::dataset_attachment;
 #[cfg(target_os = "linux")]
 pub(crate) use console_browser::{agent_resource, youtube_thumbnail};
-pub(crate) use console_browser::{can_attach_in_chat, import_resource, internal_attachment};
+pub(crate) use console_browser::{can_attach_in_chat, import_resource, internal_attachment, internal_descriptors};
 /// An audit reference grants no access. Resolve it as a human browser read
 /// and check the provider's current capabilities without returning metadata.
 pub(crate) async fn can_inspect_source(
@@ -127,7 +129,7 @@ pub(crate) fn console_path(uri: &str) -> Option<String> {
     console_browser::uri::path(uri)
 }
 mod file_access;
-pub(crate) use file_access::can_reshare;
+pub(crate) use file_access::{can_reshare, can_reshare_all, has_event_access, lock_task_access};
 mod models;
 mod privileges;
 

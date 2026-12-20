@@ -112,7 +112,6 @@ fn catalogue(extensions: &[(String, String)]) -> Result<Vec<Value>, ApiError> {
                 protocols
             }
             "messenger" => messenger::bridge_protocols()
-                .into_iter()
                 .filter(|(key, _)| !matches!(*key, "internal" | "mail"))
                 .collect(),
             _ => standard.iter().map(|&name| (name, name)).collect(),

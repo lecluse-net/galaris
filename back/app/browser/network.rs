@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use super::{ApiError, AppState};
-use crate::app::{connection::runtime::ConnectionValues, messenger::requests};
+use crate::app::{agent, connection::runtime::{self, ConnectionValues}, messenger::requests};
 use destination::{Destination, words};
 
 mod destination;
@@ -166,30 +166,10 @@ async fn agent_decision(
     method: &str,
 ) -> Result<Decision, ApiError> {
     let invalid = result("invalid_network_policy");
-    let Some((manager, language)) = sqlx::query_as::<_, (i32, String)>(
-        "SELECT a.user_id, coalesce(nullif(u.language,''),(SELECT value FROM public.params
-         WHERE name='DEFAULT_LANGUAGE'),'en') FROM public.agents a
-         JOIN public.users u ON u.id=a.user_id WHERE a.id=$1 AND a.deleted_at IS NULL
-         FOR NO KEY UPDATE OF a",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **db)
-    .await?
-    else {
+    let Some((manager, language)) = agent::lock_manager_language(db, agent).await? else {
         return Ok(invalid);
     };
-    let Some(values) = sqlx::query_as::<_, ConnectionValues>(
-        "SELECT s.connection_schema AS schema,s.global_params AS globals,
-                coalesce((SELECT jsonb_object_agg(p.param_name,p.param_value)
-                  FROM public.connection_params p WHERE p.connection_id=c.id),'{}') AS locals
-         FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         WHERE c.agent_id=$1 AND c.active AND s.code='browser'
-         ORDER BY c.id LIMIT 1 FOR SHARE OF c,s",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **db)
-    .await?
-    else {
+    let Some(values) = runtime::browser_policy(db, agent).await? else {
         return Ok(result("connection_inactive"));
     };
     let public = match values
@@ -206,35 +186,40 @@ async fn agent_decision(
         Ok(actions) if actions.is_empty() => return Ok(result("allowed")),
         Ok(actions) => actions,
     };
-    let global = requests::decision(db, agent, manager, ALL).await?;
+    // Keep global, origin and method decisions in one manager-locked snapshot.
+    let site = format!("browser:v1:site:{}", target.origin);
+    let mut keys = required.iter()
+        .map(|action| format!("browser:v1:{action}:{}", target.origin))
+        .collect::<Vec<_>>();
+    keys.push(site.clone());
+    keys.push(ALL.into());
+    let decisions = requests::decisions(db, agent, manager, &keys).await?;
+    keys.truncate(required.len());
+    let global = decisions.get(ALL).copied();
     if global == Some(false) {
         return Ok(Decision {
             permission_keys: vec![ALL.into()],
             ..result("permission_denied")
         });
     }
-    let site = format!("browser:v1:site:{}", target.origin);
-    let general =
-        global == Some(true) || requests::decision(db, agent, manager, &site).await? == Some(true);
-    let mut keys = vec![];
+    let general = global == Some(true) || decisions.get(&site) == Some(&true);
     let mut denied = false;
     let mut pending = false;
-    for action in required {
-        let key = format!("browser:v1:{action}:{}", target.origin);
+    for (action, key) in required.iter().zip(&keys) {
         if key.len() > 512 {
             return Ok(invalid);
         }
-        let answer = match requests::decision(db, agent, manager, &key).await? {
+        let answer = match decisions.get(key).copied() {
             Some(allowed) => Some(allowed),
             None if (public && !target.local) || (general && action != "local") => Some(true),
             None => {
-                let (question, scope) = questions::question(&language, &action, &target.origin);
+                let (question, scope) = questions::question(&language, action, &target.origin);
                 requests::request_permission(
                     db,
                     requests::Request {
                         agent,
                         manager,
-                        key: &key,
+                        key,
                         language: &language,
                         question: &question,
                         always: scope.map(|text| (ALL, text)),
@@ -245,7 +230,6 @@ async fn agent_decision(
         };
         denied |= answer == Some(false);
         pending |= answer.is_none();
-        keys.push(key);
     }
     Ok(if denied || pending {
         Decision {
@@ -372,6 +356,25 @@ mod tests {
                 allowed
             );
         }
+        // A broad approval must never mask an explicit method denial. A
+        // global refusal also wins over an explicitly approved method.
+        sqlx::query(
+            "INSERT INTO public.permission_decisions(id,agent_id,permission_key,approver_user_id,
+                question,allowed,answered_at)
+             SELECT gen_random_uuid(),id,$2,user_id,'Synthetic global',true,now()
+             FROM public.agents WHERE id=$1",
+        )
+        .bind(agent).bind(ALL).execute(&mut *db).await?;
+        let rejected = agent_decision(&mut db, agent, target(), "POST").await.unwrap();
+        assert_eq!(rejected.code, "permission_denied");
+        assert_eq!(rejected.permission_keys, ["browser:v1:post:https://a.example.test:443"]);
+        sqlx::query("UPDATE public.permission_decisions SET allowed=(permission_key<>$2) WHERE agent_id=$1")
+            .bind(agent).bind(ALL).execute(&mut *db).await?;
+        let rejected = agent_decision(&mut db, agent, target(), "POST").await.unwrap();
+        assert_eq!(rejected.code, "permission_denied");
+        assert_eq!(rejected.permission_keys, [ALL]);
+        sqlx::query("DELETE FROM public.permission_decisions WHERE agent_id=$1 AND permission_key=$2")
+            .bind(agent).bind(ALL).execute(&mut *db).await?;
         sqlx::query(
             "UPDATE public.connections SET active=false
              WHERE agent_id=$1 AND service_id=(SELECT id FROM public.services WHERE code='chat')",

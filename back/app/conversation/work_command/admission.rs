@@ -94,12 +94,7 @@ pub(crate) async fn admit(
     {
         return Err(TextRejection::Busy);
     }
-    let driver = sqlx::query_scalar::<_, String>(
-        "SELECT agent_driver FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(target.agent_id)
-    .fetch_optional(&mut **db)
-    .await?;
+    let driver = crate::app::agent::lock_driver(db, target.agent_id).await?;
     let route = crate::app::dispatch::requested_route(command.raw);
     let plan = route == Some("PLAN");
     let external_target = match driver.as_deref() {
@@ -146,18 +141,13 @@ pub(crate) async fn admit(
         TextTier::StandardExecution,
     )
     .await?;
-    let system_prompt = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='ai.work-objective-system-prompt' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await?
-    .flatten()
-    .filter(|value| !value.trim().is_empty())
-    .unwrap_or_else(|| {
-        include_str!("work-objective-default.md")
-            .trim_end()
-            .to_owned()
-    });
+    const PROMPT: &str = "ai.work-objective-system-prompt";
+    let system_prompt = crate::core::params::lock_stored_values(db, &[PROMPT])
+        .await?
+        .remove(PROMPT)
+        .flatten()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| include_str!("work-objective-default.md").trim_end().to_owned());
     let history = native_input::history(db, target, command.message_id).await?;
     let chronology = history
         .into_iter()

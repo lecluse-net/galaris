@@ -4,23 +4,27 @@ use crate::app::services::native_capabilities::mail::{Account, processing};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-#[derive(Clone, PartialEq, Eq, FromRow)]
-pub(super) struct Receipt {
-    pub(super) id: Uuid,
-    pub(super) authorization_generation: i32,
-    pub(super) configuration_fingerprint: Option<String>,
+#[derive(PartialEq, Eq, FromRow)]
+pub(in crate::bridge::mail) struct Receipt {
+    pub id: Uuid,
+    pub authorization_generation: i32,
+    pub authorization_id: Option<Uuid>,
+    pub configuration_fingerprint: String,
+    pub dispatched: bool,
+    pub admitted: bool,
+    pub work_id: Option<Uuid>,
     pub(super) authorized: bool,
     pub(super) status: String,
     pub(super) sender_address: String,
     pub(super) subject: String,
     pub(super) message_id: Option<String>,
+    pub(super) origin: Option<Value>,
 }
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Grant {
     pub(super) pending: bool,
     pub(super) receipt: Receipt,
-    pub(super) fingerprint: String,
     pub(super) known: bool,
     pub(super) request: imap::search::Body,
 }
@@ -32,35 +36,49 @@ impl Grant {
         account: &Account,
         fingerprint: &str,
         request: imap::search::Body,
+        load_origin: bool,
     ) -> Result<Self, InferenceError> {
         let policy = processing(tx, account).await?;
-        let receipt=sqlx::query_as::<_,Receipt>("SELECT id,authorization_generation,configuration_fingerprint,
-            authorized_at IS NOT NULL AS authorized,status,sender_address,subject,summary->>'message_id' AS message_id
+        // Only a reply or forward can consume previously read content. Use
+        // the locked receipt itself to validate that content's provenance.
+        let receipt = sqlx::query_as::<_, Receipt>(
+            "SELECT id,authorization_generation,authorization_id,configuration_fingerprint,
+            dispatch_requested AS dispatched, admitted_at IS NOT NULL AS admitted,work_id,
+            authorized_at IS NOT NULL AS authorized,status,sender_address,subject,summary->>'message_id' AS message_id,
+            CASE WHEN $5 THEN content END AS origin
             FROM public.mail_inbound_receipts WHERE agent_id=$1 AND connection_id=$2 AND message_ref=$3
+            AND configuration_fingerprint=$4
             AND summary->>'ref'=message_ref AND summary->>'from_address'=sender_address
-            AND summary->>'subject'=subject AND status IN ('received','authorized','admitted') FOR UPDATE")
-            .bind(agent).bind(account.id).bind(&request.reference)
-            .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
-        if receipt.configuration_fingerprint.as_deref() != Some(fingerprint) {
-            return Err(InferenceError::Forbidden);
-        }
+            AND summary->>'subject'=subject AND status IN ('received','authorized','admitted')
+            AND (NOT $5 OR (authorized_at IS NOT NULL AND read_at IS NOT NULL
+                AND content->>'ref'=message_ref AND content->>'message_id' IS NOT DISTINCT FROM summary->>'message_id'
+                AND content->>'from_address'=sender_address AND content->>'subject'=subject
+                AND content->>'body_start'='0' AND jsonb_typeof(content->'body')='string'))
+            FOR UPDATE",
+        )
+        .bind(agent)
+        .bind(account.id)
+        .bind(&request.reference)
+        .bind(fingerprint)
+        .bind(load_origin)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
         let known = if receipt.authorized {
             false
         } else {
             if receipt.status != "received" {
                 return Err(InferenceError::Forbidden);
             }
-            let known =
-                crate::app::contact::is_known_mail_contact(tx, agent, &receipt.sender_address)
-                    .await
-                    .map_err(|_| InferenceError::Storage)?;
-            known
+            crate::app::contact::is_known_mail_contact(tx, agent, &receipt.sender_address)
+                .await
+                .map_err(|_| InferenceError::Storage)?
         };
         Ok(Self {
             pending: !receipt.authorized && !policy.allows(known),
             receipt,
             request,
-            fingerprint: fingerprint.to_owned(),
             known,
         })
     }
@@ -91,7 +109,7 @@ impl Grant {
             WHERE id=$1 AND configuration_fingerprint=$2 AND authorization_generation=$5",
         )
         .bind(self.receipt.id)
-        .bind(&self.fingerprint)
+        .bind(&self.receipt.configuration_fingerprint)
         .bind(result)
         .bind(self.known)
         .bind(self.receipt.authorization_generation)
@@ -99,6 +117,58 @@ impl Grant {
         .await?;
         if changed.rows_affected() != 1 {
             return Err(sqlx::Error::RowNotFound);
+        }
+        Ok(())
+    }
+}
+
+impl Plan {
+    // Called only after checking the exact same account and credentials again.
+    // A header receipt is never a grant to fetch the body or dispatch a Work.
+    pub(crate) async fn record(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        page: &Value,
+    ) -> Result<(), sqlx::Error> {
+        if let Some(body) = &self.body {
+            return body.record(tx, page).await;
+        }
+        if self.shared {
+            return Ok(());
+        }
+        if self.search.is_some()
+            && !page["messages"].as_array().is_some_and(Vec::is_empty)
+            && page["mailbox"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("INBOX"))
+        {
+            // Legacy header-only receipts have no fingerprint until first use.
+            // Establish one only on a fresh IMAP observation of the same identity.
+            sqlx::query("INSERT INTO public.mail_inbound_receipts AS previous
+              (id,connection_id,agent_id,agent_label,message_ref,sender_address,subject,summary,
+               known_contact,dispatch_requested,status,waiting_contexts,configuration_fingerprint)
+              SELECT gen_random_uuid(),$1,a.id,btrim(concat_ws(' ',a.first_name,a.last_name)),
+                  item->>'ref',item->>'from_address',item->>'subject',item,false,false,'received','[]'::jsonb,$4
+                FROM public.agents a CROSS JOIN jsonb_array_elements($3::jsonb) item WHERE a.id=$2
+              ON CONFLICT ON CONSTRAINT uq_mail_inbound_connection_ref DO UPDATE
+                SET configuration_fingerprint=excluded.configuration_fingerprint, updated_at=now()
+                WHERE previous.agent_id=excluded.agent_id AND previous.status='received'
+                  AND previous.configuration_fingerprint IS NULL AND excluded.configuration_fingerprint IS NOT NULL
+                  AND previous.authorized_at IS NULL
+                  AND previous.authorization_id IS NULL AND previous.read_at IS NULL AND previous.content IS NULL
+                  AND previous.sender_address=excluded.sender_address AND previous.subject=excluded.subject
+                  AND previous.summary->>'ref'=excluded.message_ref
+                  AND previous.summary->>'from_address'=excluded.sender_address
+                  AND previous.summary->>'subject'=excluded.subject
+                  AND previous.summary->'message_id'=excluded.summary->'message_id'
+                  AND previous.summary->'to_addresses'=excluded.summary->'to_addresses'
+                  AND previous.summary->'date'=excluded.summary->'date'")
+              .bind(self.account)
+              .bind(self.agent)
+              .bind(&page["messages"])
+              .bind(&self.consent)
+              .execute(&mut **tx)
+              .await?;
         }
         Ok(())
     }

@@ -57,6 +57,7 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     store.create(id, &stored, &authority, false).await.unwrap();
     let prepared = store.read(id).await.unwrap();
     assert_eq!(prepared.status, InferenceState::Prepared);
+    assert_eq!(store.status(id).await.unwrap(), prepared.status);
     assert_eq!(prepared.attempts.len(), 1);
     disconnect::verify(&pool, id, prepared.attempts[0].id).await;
     assert!(prepared.request.get("origin_claim").is_none());
@@ -107,7 +108,17 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
             .iter()
             .any(|entry| entry.id == correlated_id)
     );
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(store.status_in(&mut tx, correlated_id).await.unwrap(), InferenceState::Queued);
+    let queued = store.queued_request_in(&mut tx, correlated_id).await.unwrap().unwrap();
+    assert_eq!(queued, store.read_in(&mut tx, correlated_id).await.unwrap().request);
+    assert!(store.queued_request_in(&mut tx, id).await.unwrap().is_none());
+    tx.commit().await.unwrap();
     let manual = store.claim(correlated_id).await.unwrap().unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(store.status_in(&mut tx, correlated_id).await.unwrap(), InferenceState::Running);
+    assert!(store.queued_request_in(&mut tx, correlated_id).await.unwrap().is_none());
+    tx.commit().await.unwrap();
     let mut manual_result = AIResult::new(&request);
     manual_result.result = "Handled by the source driver".to_owned();
     assert_eq!(
@@ -262,6 +273,7 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
         "SELECT lease_expires_at FROM llm_inference_attempts WHERE id=$1"
     ).bind(lease.attempt_id).fetch_one(&pool).await.unwrap();
     let initial_expiry = expiry().await;
+    assert_eq!(store.recover_with_deadline().await.unwrap(), (0, Some(initial_expiry)));
     assert_eq!(store.heartbeat(&lease).await.unwrap(), ExecutionControl::Running);
     assert_eq!(expiry().await, initial_expiry);
     sqlx::query("UPDATE llm_inference_attempts SET lease_expires_at=clock_timestamp()+interval '5 seconds' WHERE id=$1")
@@ -437,7 +449,8 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
     );
 
     let mut detached_request = stored.clone();
-    detached_request["correlation_ref"] = json!("synthetic-claude-lease");
+    let prefix = format!("synthetic-claude-{sequence}");
+    detached_request["correlation_ref"] = json!(format!("{prefix}-lease"));
     detached_request["reasoning_effort"] = json!("low");
     let mut transaction = pool.begin().await.unwrap();
     let detached = store
@@ -457,9 +470,25 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(correlation, "synthetic-claude-lease");
+    assert_eq!(correlation, format!("{prefix}-lease"));
     assert_eq!(effort, "low");
+    let grouped = crate::app::llm::cost::correlated_batch(&mut connection, vec![
+        (correlation.clone(), vec![(detached.id(), 99.0, "completed".into(), None)]),
+        (format!("{prefix}-other"), vec![]),
+        (prefix, vec![]),
+        (correlation, vec![]),
+    ]).await.unwrap();
+    assert_eq!(grouped.len(), 4);
+    assert_eq!(grouped[0], grouped[2]);
+    assert_eq!(grouped[0], grouped[3]);
+    assert_eq!(grouped[0]["calls"], 1);
+    assert_eq!(grouped[0]["running_calls"], 1);
+    assert_eq!(grouped[1]["calls"], 0);
     store.renew_detached_call(&detached).await.unwrap();
+    let permit_deadline = sqlx::query_scalar::<_, DateTime<Utc>>(
+        "SELECT expires_at FROM llm_provider_permits WHERE call_id=$1",
+    ).bind(detached.id()).fetch_one(&pool).await.unwrap();
+    assert_eq!(store.recover_with_deadline().await.unwrap(), (0, Some(permit_deadline)));
     store
         .append_detached_message(&detached, &snapshot)
         .await
@@ -470,7 +499,7 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
         store.renew_detached_call(&detached).await,
         Err(StoreError::LostLease)
     ));
-    assert_eq!(journal::recover_detached(&pool, true).await.unwrap(), 0);
+    assert_eq!(pilot.recover_expired().await.unwrap(), 0);
     assert_eq!(store.recover_expired().await.unwrap(), 1);
     let detached_result: Value = sqlx::query_scalar(
         "SELECT payload->'result' FROM llm_call_events WHERE call_id=$1 AND payload->>'kind'='result'",
@@ -512,7 +541,7 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(journal::recover_detached(&pool, true).await.unwrap(), 0);
+    assert_eq!(pilot.recover_expired().await.unwrap(), 0);
     assert_eq!(
         store.recover_expired().await.unwrap(),
         1,

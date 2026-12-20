@@ -13,7 +13,6 @@ use sqlx::PgConnection;
 use crate::{
     app::agent::dialogue::lock_human_dialogue_for_role,
     core::{
-        authorize,
         http::{ApiError, AppState, localized},
         params,
         user::Actor,
@@ -42,14 +41,12 @@ async fn operations(
     if agent_id.is_some_and(|id| id <= 0) {
         return Err(invalid());
     }
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
+    let mut tx = state.pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, READ).await? {
-        return Err(authorize::missing_privileges(&headers, READ));
-    }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, _) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
+        .await?
+        .management();
     if let Some(agent) = agent_id
         && !global
         && !lock_human_dialogue_for_role(&mut tx, agent, actor.user.id, actor.role_id).await?

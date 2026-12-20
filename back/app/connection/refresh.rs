@@ -92,36 +92,46 @@ async fn refresh(
     headers: HeaderMap,
 ) -> Result<Json<Report>, ApiError> {
     let rights = &["CONNECTION_EDIT"];
-    authorize::require_any(&state.pool, &actor, &headers, rights).await?;
     let mut tx = state.pool.begin().await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, rights).await? {
+    let grants = authorize::lock_granted_codes_in(
+        &mut tx, actor.user.id, actor.role_id, &["CONNECTION_EDIT", "AGENT_MANAGE_ALL"],
+    )
+    .await?;
+    if !grants.contains("CONNECTION_EDIT") {
         return Err(authorize::missing_privileges(&headers, rights));
     }
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let ids=sqlx::query_scalar::<_,i32>(
-        "SELECT id FROM public.agents WHERE deleted_at IS NULL AND (user_id=$1 OR $2) ORDER BY id FOR UPDATE")
-        .bind(actor.user.id).bind(global).fetch_all(&mut *tx).await?;
-    let mut created = 0;
-    for id in &ids {
-        let count = "SELECT count(*) FROM public.connections WHERE agent_id=$1";
-        let before = sqlx::query_scalar::<_, i64>(count)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-        services::initialize_agent_connections(&mut tx, *id)
-            .await
-            .map_err(|_| ApiError::internal())?;
-        created += sqlx::query_scalar::<_, i64>(count)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?
-            - before;
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    let ids = crate::app::agent::lock_managed_ids(&mut tx, actor.user.id, global).await?;
+    let before = account_counts(&mut tx, &ids).await?;
+    services::initialize_agent_connections_many(&mut tx, &ids)
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let after = account_counts(&mut tx, &ids).await?;
+    if after != before {
+        crate::core::store::commit(tx, &state.pool, &["connections", "connection_params"]).await?;
+    } else {
+        tx.commit().await?;
     }
-    tx.commit().await?;
     let mut report = reconcile(&state, &ids, global).await?;
-    report.created = created;
+    report.created = after.0 - before.0;
     Ok(Json(report))
+}
+
+/// Count new accounts separately from reactivated mandatory ones.
+async fn account_counts(
+    db: &mut sqlx::PgConnection,
+    ids: &[i32],
+) -> Result<(i64, i64), sqlx::Error> {
+    if ids.is_empty() {
+        return Ok((0, 0));
+    }
+    sqlx::query_as(
+        "SELECT count(*),count(*) FILTER (WHERE active)
+         FROM public.connections WHERE agent_id=ANY($1)",
+    )
+    .bind(ids)
+    .fetch_one(db)
+    .await
 }
 
 /// Changes are already committed. A failing remote server must not turn a
@@ -178,12 +188,15 @@ async fn catalogue(
     state: &AppState,
     id: i32,
 ) -> Result<(Vec<Document>, usize), ApiError> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
-    let driver=sqlx::query_scalar::<_,String>("SELECT lower(trim(coalesce(nullif(agent_driver,''),'internal'))) FROM public.agents WHERE id=$1 AND deleted_at IS NULL")
-        .bind(id).fetch_one(&mut *tx).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
+    let driver = crate::app::agent::driver(&mut *tx, id)
+        .await?
+        .ok_or_else(ApiError::internal)?;
+    let driver = if driver.is_empty() {
+        "internal".to_owned()
+    } else {
+        driver.trim_matches(' ').to_ascii_lowercase()
+    };
     if !matches!(
         driver.as_str(),
         "internal" | "claude_embedded" | "openai_messages"
@@ -206,47 +219,44 @@ async fn catalogue(
         tx.commit().await?;
     }
     let found = external_mcp::discover(&state.pool, accounts.clone(), false, None).await;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     let current = external_mcp::accounts(&mut tx, id, key, Kind::Tool).await?;
     if current != accounts {
         return Err(ApiError::internal());
     }
     let failures = expected.saturating_sub(found.len());
     let mut skipped = BTreeSet::new();
-    let mut metadata = BTreeMap::new();
-    let mut names = tools
-        .iter()
-        .map(|t| t.name.clone())
-        .collect::<BTreeSet<_>>();
+    let mut requested = BTreeSet::new();
+    let mut definitions = Vec::new();
     for tool in external_mcp::definitions(&found, &current) {
         let name = tool["name"].as_str().ok_or_else(ApiError::internal)?;
         let connection =
             external_mcp::bound_account(&current, name).ok_or_else(ApiError::internal)?;
+        requested.insert(connection);
+        definitions.push((connection, tool));
+    }
+    let bindings = current
+        .iter()
+        .filter(|account| requested.contains(&account.connection()))
+        .map(|account| super::management_read::Metadata {
+            id: account.connection(),
+            agent_id: id,
+            service_id: account.service(),
+            active: true,
+            managed: true,
+        })
+        .collect::<Vec<_>>();
+    let metadata = super::diagnostics::saved_many(&mut tx, state, &bindings).await?;
+    let mut names = tools
+        .iter()
+        .map(|t| t.name.clone())
+        .collect::<BTreeSet<_>>();
+    for (connection, tool) in definitions {
+        let name = tool["name"].as_str().ok_or_else(ApiError::internal)?;
         // A provider can reflect authorization material even inside an input
         // schema. Apply the same guard as the public diagnostic before writing
         // to the shared index or sending any text to an embedding service.
-        if let std::collections::btree_map::Entry::Vacant(slot) = metadata.entry(connection) {
-            let service_id = sqlx::query_scalar(
-                "SELECT service_id FROM public.connections WHERE id=$1 AND agent_id=$2 AND active",
-            )
-            .bind(connection)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-            let account = super::management_read::Metadata {
-                id: connection,
-                agent_id: id,
-                service_id,
-                active: true,
-                managed: true,
-            };
-            slot.insert(super::diagnostics::saved(&mut tx, state, &account).await?);
-        }
-        if !metadata[&connection]
-            .as_ref()
+        if !metadata.get(&connection)
             .is_some_and(|target| public_metadata(target, &tool))
         {
             skipped.insert(connection);

@@ -47,6 +47,24 @@ impl Worker {
             |user, room| websocket::is_displayed_by_user(&io, user, &format!("ChatRoom:{room}"));
         loop {
             tokio::select! { biased; _ = shutdown.cancelled() => return, _ = tick.tick() => {} }
+            let delay = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return,
+                delay = push_delivery::next_delay(&self.pool) => delay,
+            };
+            match delay {
+                Ok(None) => continue,
+                Ok(Some(delay)) if !delay.is_zero() => {
+                    tick.after(delay.max(Duration::from_secs(1)));
+                    continue;
+                }
+                Err(error) => {
+                    log_storage(&error);
+                    tick.retry();
+                    continue;
+                }
+                Ok(Some(_)) => {}
+            }
             let batch = tokio::select! { biased; _ = shutdown.cancelled() => return, batch = self.claim_batch() => batch };
             match batch {
                 Ok(claims) => {
@@ -68,25 +86,15 @@ impl Worker {
                         })
                         .await
                 }
-                Err(error) => {
-                    log_storage(&error);
-                    tick.retry();
-                }
+                Err(error) => log_storage(&error),
             }
-            tick.deadline(sqlx::query_scalar(
-                "SELECT min(CASE WHEN status='pending' THEN available_at
-                     ELSE coalesce(locked_at+interval '5 minutes',now()) END)
-                 FROM public.chat_push_deliveries WHERE status IN ('pending','sending')"
-            ).fetch_one(&self.pool).await);
+            // Reconcile skipped locks, any remaining batch or a missing key.
+            tick.retry();
         }
     }
 
     async fn claim_batch(&self) -> Result<Vec<Claim>, sqlx::Error> {
-        if !push_delivery::has_due(&self.pool).await?
-            || push_service::identity(&self.pool, &self.encryption)
-                .await
-                .is_none()
-        {
+        if push_service::identity(&self.pool, &self.encryption).await.is_none() {
             return Ok(Vec::new());
         }
         let mut db = self.pool.begin().await?;

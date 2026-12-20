@@ -20,10 +20,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{
-    task::JoinHandle,
-    time::timeout,
-};
+use tokio::{task::{AbortHandle, JoinSet}, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 const ELIGIBLE: &str = "
@@ -113,11 +110,12 @@ async fn monitor(state: AppState, scope: Scope, stop: CancellationToken) {
 
 struct Worker {
     stop: CancellationToken,
-    task: JoinHandle<()>,
+    task: AbortHandle,
 }
 
 pub(crate) async fn serve(state: AppState) {
-    let mut calls = tokio::task::JoinSet::new();
+    let mut calls = JoinSet::new();
+    let mut monitors = JoinSet::new();
     let mut workers = HashMap::<i32, Worker>::new();
     let mut timer = crate::app::signals::LISTENERS.clock(Duration::from_secs(2));
     let mut dial = crate::app::signals::DIAL.clock(Duration::from_secs(2));
@@ -126,6 +124,11 @@ pub(crate) async fn serve(state: AppState) {
             _ = state.shutdown.cancelled() => break,
             _ = calls.join_next(), if !calls.is_empty() => {
                 dial.retry();
+                continue;
+            }
+            _ = monitors.join_next(), if !monitors.is_empty() => {
+                // Retry a stopped or failed transport even without a settings write.
+                timer.retry();
                 continue;
             }
             _ = dial.tick() => {
@@ -166,11 +169,13 @@ pub(crate) async fn serve(state: AppState) {
                     agent_id,
                     protocol,
                 };
-                let task = tokio::spawn(monitor(state.clone(), scope, stop.clone()));
+                let task = monitors.spawn(monitor(state.clone(), scope, stop.clone()));
                 Worker { stop, task }
             });
         }
-        timer.after(if workers.is_empty() { Duration::from_secs(30) } else { Duration::from_secs(2) });
+        // Each live monitor independently verifies authority every two seconds.
+        // Discovery only needs committed changes and a reconciliation scan.
+        timer.scanned(false);
         for (id, worker) in &workers {
             if !active.contains(id) {
                 worker.stop.cancel();
@@ -180,8 +185,8 @@ pub(crate) async fn serve(state: AppState) {
     while calls.join_next().await.is_some() {}
     for worker in workers.into_values() {
         worker.stop.cancel();
-        let _ = worker.task.await;
     }
+    while monitors.join_next().await.is_some() {}
 }
 
 #[cfg(test)]

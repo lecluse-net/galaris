@@ -57,6 +57,7 @@ pub(super) async fn resources(
     p: &Provider,
     key: Option<&str>,
     capability: &str,
+    refresh: bool,
 ) -> Result<Vec<Value>, ApiError> {
     match (p.legacy_profile().map(|p| p.code), capability) {
         (Some("byteplus"), "video_generation") => Ok(static_models(&[
@@ -110,8 +111,8 @@ pub(super) async fn resources(
         (Some("elevenlabs"), "speech") => elevenlabs(p, key).await,
         (Some("azure-speech"), "speech") => {
             let Some(key) = key else {
-                static PUBLIC: AzureCatalog = AzureCatalog::new();
-                return PUBLIC.voices(bridge::azure_speech::PUBLIC_VOICES).await;
+                static PUBLIC: PublicVoices = PublicVoices::new();
+                return azure_public_voices(&PUBLIC, bridge::azure_speech::PUBLIC_VOICES, refresh).await;
             };
             let endpoint = bridge::azure_speech::endpoint(
                 bridge::azure_speech::PROVIDER_PROFILE.base_url,
@@ -127,7 +128,7 @@ pub(super) async fn resources(
         }
         (Some("google-cloud-tts"), "speech") => {
             let Some(key) = key else {
-                return google_public_voices().await;
+                return google_public_voices(refresh).await;
             };
             let mut url = provider_resources::safe_endpoint(&format!(
                 "{}/voices",
@@ -280,42 +281,57 @@ async fn azure_voices(base: &str, key: &str) -> Result<Vec<Value>, ApiError> {
         .collect())
 }
 
-struct AzureCatalog(tokio::sync::Mutex<Option<(std::time::Instant, Vec<String>)>>);
+// One cache per fixed public endpoint. Region-specific and authenticated
+// responses never enter these slots. A refresh also invalidates a prior hit
+// if downloading the new catalogue fails or it exceeds the retention limit.
+struct PublicVoices(tokio::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<[String]>)>>);
 
-impl AzureCatalog {
+impl PublicVoices {
     const fn new() -> Self {
         Self(tokio::sync::Mutex::const_new(None))
     }
-    async fn voices(&self, url: &str) -> Result<Vec<Value>, ApiError> {
+
+    async fn names(
+        &self,
+        url: &str,
+        refresh: bool,
+        parse: fn(&str) -> BTreeSet<&str>,
+    ) -> Result<std::sync::Arc<[String]>, ApiError> {
+        let requested = std::time::Instant::now();
         let mut cache = self.0.lock().await;
-        if cache
-            .as_ref()
-            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(6 * 3600))
+        if let Some((at, names)) = cache.as_ref()
+            && at.elapsed() < Duration::from_secs(6 * 3600)
+            && (!refresh || *at >= requested)
         {
-            let html = public_voice_page(url).await?;
-            let names = bridge::azure_speech::public_voices(&html);
-            if names.len() > 100_000 {
-                return Err(upstream("The public voice catalog is too large"));
-            }
-            *cache = Some((
-                std::time::Instant::now(),
-                names.into_iter().map(str::to_owned).collect(),
-            ));
+            return Ok(names.clone());
         }
-        let (_, names) = cache.as_ref().expect("public catalog loaded");
-        Ok(names
-            .iter()
-            .map(|name| {
-                let locale = name.splitn(3, '-').take(2).collect::<Vec<_>>().join("-");
-                voice(
-                    name,
-                    name,
-                    format!("Catalogue public · {locale}"),
-                    "public-catalog",
-                )
-            })
-            .collect())
+        *cache = None;
+        let html = public_voice_page(url).await?;
+        let names = parse(&html);
+        if names.len() > 100_000 {
+            return Err(upstream("The public voice catalog is too large"));
+        }
+        let names: std::sync::Arc<[String]> = names.into_iter().map(str::to_owned).collect();
+        let bytes = names.iter().fold(std::mem::size_of_val(names.as_ref()), |sum, name| {
+            sum.saturating_add(name.capacity())
+        });
+        if !names.is_empty() && names.len() <= 8_192 && bytes <= 512 * 1024 {
+            *cache = Some((std::time::Instant::now(), names.clone()));
+        }
+        Ok(names)
     }
+}
+
+async fn azure_public_voices(
+    cache: &PublicVoices,
+    url: &str,
+    refresh: bool,
+) -> Result<Vec<Value>, ApiError> {
+    let names = cache.names(url, refresh, bridge::azure_speech::public_voices).await?;
+    Ok(names.iter().map(|name| {
+        let locale = name.splitn(3, '-').take(2).collect::<Vec<_>>().join("-");
+        voice(name, name, format!("Catalogue public · {locale}"), "public-catalog")
+    }).collect())
 }
 
 async fn public_voice_page(url: &str) -> Result<String, ApiError> {
@@ -343,22 +359,22 @@ async fn public_voice_page(url: &str) -> Result<String, ApiError> {
     String::from_utf8(body).map_err(|_| upstream("Invalid public voice catalog"))
 }
 
-async fn google_public_voices() -> Result<Vec<Value>, ApiError> {
-    let text = public_voice_page(
+async fn google_public_voices(refresh: bool) -> Result<Vec<Value>, ApiError> {
+    static PUBLIC: PublicVoices = PublicVoices::new();
+    let voices = PUBLIC.names(
         "https://docs.cloud.google.com/text-to-speech/docs/list-voices-and-types?hl=en",
-    )
-    .await?;
-    let voices: BTreeSet<_> = text
-        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | ':'))
-        .filter(|id| google_voice_name(id))
-        .collect();
+        refresh,
+        |text| text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | ':'))
+            .filter(|id| google_voice_name(id))
+            .collect(),
+    ).await?;
     if voices.is_empty() {
         return Err(upstream(
             "The public voice catalog contains no recognized voice",
         ));
     }
     Ok(voices
-        .into_iter()
+        .iter()
         .map(|id| voice(id, id, String::new(), "provider-catalog"))
         .collect())
 }
@@ -1035,7 +1051,7 @@ mod tests {
         assert_eq!(profile.capabilities, ["speech"]);
         let provider = provider_admin::preview(profile).unwrap();
         assert!(
-            resources(&provider, Some("fixture"), "speech")
+            resources(&provider, Some("fixture"), "speech", false)
                 .await
                 .is_err()
         );
@@ -1055,9 +1071,12 @@ mod tests {
                 Json(json!([{"ShortName":"fr-FR-AliceNeural","DisplayName":"Alice","LocaleName":"French","StyleList":["cheerful","calm"]},{"Name":"en-US-NoahNeural","Locale":"en-US"},{}]))
             }));
         let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let cache = AzureCatalog::new();
+        let cache = PublicVoices::new();
         let url = format!("{base}/public");
-        let (first, second) = tokio::join!(cache.voices(&url), cache.voices(&url));
+        let (first, second) = tokio::join!(
+            azure_public_voices(&cache, &url, false),
+            azure_public_voices(&cache, &url, false),
+        );
         let mut first = first.unwrap();
         first[0]["name"] = json!("changed");
         let second = second.unwrap();
@@ -1066,6 +1085,8 @@ mod tests {
         assert_eq!(second[1]["description"], "Catalogue public · en-US");
         assert_eq!(second[2]["metadata_source"], "public-catalog");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(azure_public_voices(&cache, &url, true).await.unwrap(), second);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         let voices = azure_voices(&base, "fixture").await.unwrap();
         assert_eq!(voices.len(), 2);
         assert_eq!(voices[0]["id"], "voice:fr-FR-AliceNeural");

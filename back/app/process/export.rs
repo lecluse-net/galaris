@@ -18,7 +18,6 @@ use uuid::Uuid;
 
 use super::run_access::visible_run_query;
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized, optional_timestamp, timestamp},
     user::Actor,
 };
@@ -106,10 +105,9 @@ async fn export(
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     let admin = &["PROCESS_ADMIN"];
-    if !authorize::check_any_in(&mut *tx, &actor, admin).await? {
-        return Err(authorize::missing_privileges(&headers, admin));
-    }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, _) = super::run_access::Grants::require(&mut tx, &actor, &headers, admin)
+        .await?
+        .management();
     let sql = visible_run_query(
         "r.id,r.process_id,r.launcher_agent_id,r.work_id,r.await_work_id,
          r.engine_code AS service_code,r.engine_run_id,r.correlation_id,r.status,

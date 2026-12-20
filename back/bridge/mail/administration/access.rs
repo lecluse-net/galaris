@@ -88,41 +88,37 @@ async fn select(
     target: Target<'_>,
 ) -> Result<Selection, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let rights = match target {
-        Target::Probe(_) => &["CONNECTION_ACCESS", "CONNECTION_EDIT"],
-        Target::Browser(_) => &["MAIL_ACCESS", "MAIL_EDIT"],
+    let [access, edit] = match target {
+        Target::Probe(_) => ["CONNECTION_ACCESS", "CONNECTION_EDIT"],
+        Target::Browser(_) => ["MAIL_ACCESS", "MAIL_EDIT"],
     };
-    actor.lock_grant(&mut tx, headers, rights).await?;
-    let global = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?;
-    let id =
-        match target {
-            Target::Probe(id) => id,
-            Target::Browser(query) => {
-                let managed: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT FROM public.agents
-                 WHERE id=$1 AND deleted_at IS NULL AND ($2 OR user_id=$3))",
-                )
-                .bind(query.agent_id)
-                .bind(global)
-                .bind(actor.user.id)
-                .fetch_one(&mut *tx)
-                .await?;
-                if !managed {
-                    return Err(missing(headers));
-                }
-                let candidates: Vec<i32> = sqlx::query_scalar(
-                "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
-                 WHERE c.agent_id=$1 AND c.active AND jsonb_typeof(s.mail_config)='object'
-                 AND ($2::int IS NULL OR c.id=$2) LIMIT 2",
-            )
-            .bind(query.agent_id).bind(query.connection_id)
-            .fetch_all(&mut *tx).await?;
-                let [id] = candidates.as_slice() else {
-                    return Err(invalid(headers));
-                };
-                *id
-            }
-        };
+    actor.lock_shared_identity(&mut tx, headers).await?;
+    let grants = authorize::lock_granted_codes_in(
+        &mut tx,
+        actor.user.id,
+        actor.role_id,
+        &[access, edit, GLOBAL],
+    )
+    .await?;
+    if !grants.contains(access) && !grants.contains(edit) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "The required privilege is no longer available",
+        ));
+    }
+    let global = grants.contains(GLOBAL);
+    let id = match target {
+        Target::Probe(id) => id,
+        Target::Browser(query) => runtime::managed_mail_candidate(
+            &mut tx,
+            query.agent_id,
+            (!global).then_some(actor.user.id),
+            query.connection_id,
+        )
+        .await?
+        .ok_or_else(|| missing(headers))?
+        .ok_or_else(|| invalid(headers))?,
+    };
     let bad_config = || match target {
         Target::Browser(_) => invalid(headers),
         Target::Probe(_) => provider_error(headers, Failure::Configuration),
@@ -145,13 +141,7 @@ async fn select(
     .filter(|s| !s.trim().is_empty())
     {
         let approver = raw.trim().parse::<i32>().map_err(|_| bad_config())?;
-        if !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.users WHERE id=$1 AND is_active)",
-        )
-        .bind(approver)
-        .fetch_one(&mut *tx)
-        .await?
-        {
+        if !crate::core::user::is_active(&mut *tx, approver).await? {
             return Err(bad_config());
         }
     }
@@ -170,14 +160,7 @@ async fn select(
         if !account.active || account.agent_id != query.agent_id {
             return Err(invalid(headers));
         }
-        let (code, multiple): (String, bool) = sqlx::query_as(
-            "SELECT code, coalesce(file_share_config->>'service' <> 'mail', false)
-             FROM public.services WHERE id=$1",
-        )
-        .bind(account.service_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let root = if multiple { "mail/" } else { "" };
+        let root = if account.multiple { "mail/" } else { "" };
         let settings = protocol["settings"]
             .as_object()
             .filter(|s| !s.is_empty())
@@ -187,7 +170,7 @@ async fn select(
             json!({"message_ref":query.message_ref,"body_offset":query.body_offset,
                    "body_limit":query.body_limit}),
             settings,
-            format!("{code}://{root}account/{id}/"),
+            format!("{}://{root}account/{id}/", account.code),
         )
         .map_err(|_| invalid(headers))?;
         if !body.allowed(&allowed) {

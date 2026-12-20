@@ -7,9 +7,9 @@ use crate::{
         messenger::choices,
         services::{authorization_read, authorization_views},
     },
-    bridge::mail::{administration, indexed, smtp},
+    bridge::mail::{administration, imap, indexed, smtp},
 };
-use axum::routing::post;
+use axum::{body::Bytes, routing::post};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -149,11 +149,16 @@ async fn decide(
     actor.require_web_session(&headers)?;
     let mut tx = state.pool.begin().await?;
     let viewer = actor.user.id;
-    actor.lock_grant(&mut tx, &headers, &["MAIL_EDIT"]).await?;
-    if !authorize::lock_any(&mut tx, viewer, actor.role_id, &["PERMISSION_DECIDE"]).await? {
+    let grants = actor.lock_grants(
+        &mut tx,
+        &headers,
+        &["MAIL_EDIT"],
+        &["PERMISSION_DECIDE", GLOBAL, "CHAT_SEND"],
+    ).await?;
+    if !grants.contains("PERMISSION_DECIDE") || (claim.is_some() && !grants.contains("CHAT_SEND")) {
         return Err(forbidden(&headers));
     }
-    let global = authorize::lock_any(&mut tx, viewer, actor.role_id, GLOBAL).await?;
+    let global = grants.contains(GLOBAL);
     let delivery: Option<Delivery> = sqlx::query_as(
         "SELECT d.agent_id,d.connection_id,d.approval_required,d.authorization_id,
             d.status,d.sender_address FROM public.mail_outbound_deliveries d
@@ -168,9 +173,6 @@ async fn decide(
     .await?;
     let approved = reason.is_none();
     if let Some(claim) = claim {
-        if !authorize::lock_any(&mut tx, viewer, actor.role_id, &["CHAT_SEND"]).await? {
-            return Err(forbidden(&headers));
-        }
         if !claim.lock(&mut tx, actor, approved).await? {
             return Err(closed(&headers));
         }
@@ -240,7 +242,8 @@ async fn decide(
             }
             reviewed = true;
             if let Some(text) = &reason {
-                sqlx::query("UPDATE public.mail_outbound_deliveries SET rejection_reason=nullif($2,''),updated_at=now() WHERE id=$1")
+                sqlx::query("UPDATE public.mail_outbound_deliveries SET rejection_reason=nullif($2,''),updated_at=now()
+                    WHERE id=$1 AND rejection_reason IS DISTINCT FROM nullif($2,'')")
                     .bind(id).bind(text).execute(&mut *tx).await?;
             }
         }
@@ -248,7 +251,7 @@ async fn decide(
         if delivery.status != "pending_approval" {
             return Err(closed(&headers));
         }
-        let status = if approved {
+        let transport = if approved {
             let connection = delivery.connection_id.ok_or_else(|| closed(&headers))?;
             let account =
                 runtime::managed_mail_account(&mut tx, connection, actor, global, &headers)
@@ -278,10 +281,31 @@ async fn decide(
                 indexed::allowed_mailboxes(&params, config).ok_or_else(|| closed(&headers))?;
             let settings = administration::smtp_configuration(config, &account.values, key)
                 .map_err(|_| closed(&headers))?;
-            let (raw,addresses):(Option<Vec<u8>>, SqlJson<Vec<String>>)=sqlx::query_as(
-                "SELECT raw_message,to_addresses || cc_addresses || bcc_addresses
-                 FROM public.mail_outbound_deliveries WHERE id=$1 AND coalesce(octet_length(raw_message),0)<=75000000")
-                .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(||closed(&headers))?;
+            Some((settings, imap, allowed))
+        } else {
+            None
+        };
+        // Only the transaction that claims the historical delivery gets its
+        // payload. A rejection must never transfer the MIME to the worker.
+        let (raw, addresses): (Option<Vec<u8>>, SqlJson<Vec<String>>) = sqlx::query_as(
+            "UPDATE public.mail_outbound_deliveries
+             SET status=CASE WHEN $3::text IS NOT NULL THEN 'rejected'
+                             WHEN raw_message IS NULL THEN 'error' ELSE 'submitting' END,
+                 reviewed_by_user_id=$2,reviewed_at=now(),rejection_reason=nullif($3,''),
+                 updated_at=now(),approval_notification_after=NULL
+             WHERE id=$1 AND status='pending_approval' AND authorization_id IS NULL
+               AND ($3 IS NOT NULL OR coalesce(octet_length(raw_message),0)<=75000000)
+             RETURNING CASE WHEN $3 IS NULL THEN raw_message END,
+                       CASE WHEN $3 IS NULL THEN to_addresses || cc_addresses || bcc_addresses
+                            ELSE '[]'::jsonb END",
+        )
+        .bind(id)
+        .bind(viewer)
+        .bind(&reason)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| closed(&headers))?;
+        if let Some((settings, imap, allowed)) = transport {
             if let Some(mime) = raw {
                 let mut seen = BTreeSet::new();
                 let recipients = addresses
@@ -289,28 +313,17 @@ async fn decide(
                     .into_iter()
                     .filter(|s| seen.insert(s.clone()))
                     .collect::<Vec<_>>();
-                submitted = Some((
+                submitted = Some(Prepared {
                     settings,
-                    delivery.sender_address,
+                    sender: delivery.sender_address,
                     recipients,
-                    mime,
+                    mime: Bytes::from(mime),
                     imap,
                     allowed,
-                ));
-                "submitting"
+                });
             } else {
                 description = "The durable Mail payload is unavailable";
-                "error"
             }
-        } else {
-            "rejected"
-        };
-        let changed=sqlx::query("UPDATE public.mail_outbound_deliveries SET status=$2,reviewed_by_user_id=$3,
-            reviewed_at=now(),rejection_reason=nullif($4,''),updated_at=now(),approval_notification_after=NULL
-            WHERE id=$1 AND status='pending_approval' AND authorization_id IS NULL")
-            .bind(id).bind(status).bind(viewer).bind(&reason).execute(&mut *tx).await?;
-        if changed.rows_affected() != 1 {
-            return Err(closed(&headers));
         }
         choices::expire_mail_approval(&mut tx, delivery.agent_id, id).await?;
         reviewed = true;
@@ -333,38 +346,86 @@ async fn decide(
     if reviewed { facts.push(Fact::MailOutboundApproved); }
     if submitted.is_some() { facts.push(Fact::MailOutboundSubmitting); }
     crate::core::events::commit(tx, facts).await?;
-    if let Some((settings, sender, recipients, mime, imap, allowed)) = submitted {
-        let pool = state.pool.clone();
+    if let Some(submission) = submitted {
         // Keep the durable outcome even if the HTTP caller disconnects during DATA.
-        description=tokio::spawn(async move {
-            use smtp::Submission::*;
-            let (status,code,accepted,rejected,message)=match smtp::submit(settings,sender,recipients.clone(),mime).await {
-                Accepted{accepted,rejected}=>("sent",Some(250i32),accepted,rejected,"Accepted by the SMTP submission server"),
-                Rejected(code)=>("error",Some(i32::from(code)),0,0,"The SMTP server definitively rejected the message"),
-                Uncertain=>("uncertain",None,0,0,"SMTP submission outcome is uncertain; it was not retried"),
-            };
-            let result=sqlx::query("UPDATE public.mail_outbound_deliveries SET status=$2,smtp_response_code=$3,
-                accepted_recipients=$4,rejected_recipients=$5,sent_at=CASE WHEN $2='sent' THEN now() END,updated_at=now()
-                WHERE id=$1 AND status='submitting' AND authorization_id IS NULL")
-                .bind(id).bind(status).bind(code).bind(accepted).bind(rejected).execute(&pool).await?;
-            if result.rows_affected()!=1 {return Err(sqlx::Error::RowNotFound);}
-            if status=="sent" {
-                let mut tx=pool.begin().await?;
-                let stored:Option<(String,Vec<u8>)>=sqlx::query_as("SELECT rfc_message_id,raw_message FROM public.mail_outbound_deliveries WHERE id=$1 AND status='sent' AND raw_message IS NOT NULL FOR UPDATE").bind(id).fetch_optional(&mut *tx).await?;
-                let archived=if let Some((message_id,body))=stored {crate::bridge::mail::imap::search::save(imap,allowed,message_id,body).await.is_ok()}else{false};
-                tx.commit().await?;
-                for recipient in recipients {
-                    if crate::app::contact::observe_sent_recipient(&pool,delivery.agent_id,&recipient).await.is_err(){tracing::warn!("Mail recipient projection deferred");}
-                }
-                if !archived {return Ok("Accepted by SMTP. Sent copy unavailable. Do not retry SMTP.");}
-            }
-            Ok(message)
-        }).await.map_err(|_|ApiError::internal())??;
+        let receipt = tokio::spawn(submission.submit(state.pool.clone(), id, delivery.agent_id))
+            .await
+            .map_err(|_| ApiError::internal())??;
+        return Ok(Json(receipt));
     }
-    let receipt: Value=sqlx::query_scalar("SELECT jsonb_build_object(
-        'delivery_id',id,'status',status,'message_id',rfc_message_id,'accepted_recipients',accepted_recipients,
-        'rejected_recipients',rejected_recipients,'disclosure_version',ai_disclosure_version,'detail',$2::text)
-        FROM public.mail_outbound_deliveries WHERE id=$1")
-        .bind(id).bind(description).fetch_one(&state.pool).await?;
+    let mut receipt: Value = sqlx::query_scalar(&format!(
+        "SELECT {RECEIPT} FROM public.mail_outbound_deliveries WHERE id=$1"
+    ))
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    receipt["detail"] = Value::from(description);
     Ok(Json(receipt))
+}
+
+const RECEIPT: &str = "jsonb_build_object(
+    'delivery_id',id,'status',status,'message_id',rfc_message_id,'accepted_recipients',accepted_recipients,
+    'rejected_recipients',rejected_recipients,'disclosure_version',ai_disclosure_version)";
+
+struct Prepared {
+    settings: imap::Settings,
+    sender: String,
+    recipients: Vec<String>,
+    mime: Bytes,
+    imap: imap::Settings,
+    allowed: Vec<String>,
+}
+
+impl Prepared {
+    async fn submit(self, pool: sqlx::PgPool, id: Uuid, agent: i32) -> Result<Value, sqlx::Error> {
+        use smtp::Submission::*;
+        let outcome = smtp::submit(
+            self.settings, self.sender, self.recipients.clone(), self.mime.clone(),
+        ).await;
+        let (status, code, accepted, rejected, mut description) = match outcome {
+            Accepted { accepted, rejected } => (
+                "sent", Some(250i32), accepted, rejected, "Accepted by the SMTP submission server",
+            ),
+            Rejected(code) => (
+                "error", Some(i32::from(code)), 0, 0, "The SMTP server definitively rejected the message",
+            ),
+            Uncertain => (
+                "uncertain", None, 0, 0, "SMTP submission outcome is uncertain; it was not retried",
+            ),
+        };
+        let (archive_id, mut receipt): (Option<String>, Value) = sqlx::query_as(&format!(
+            "UPDATE public.mail_outbound_deliveries SET status=$2,smtp_response_code=$3,
+                accepted_recipients=$4,rejected_recipients=$5,
+                sent_at=CASE WHEN $2='sent' THEN now() END,updated_at=now()
+             WHERE id=$1 AND status='submitting' AND authorization_id IS NULL
+             RETURNING CASE WHEN raw_message IS NOT NULL THEN rfc_message_id END,{RECEIPT}"
+        ))
+        .bind(id)
+        .bind(status)
+        .bind(code)
+        .bind(accepted)
+        .bind(rejected)
+        .fetch_one(&pool)
+        .await?;
+        if status == "sent" {
+            // The terminal state is durable. Archive the same bytes SMTP
+            // accepted without holding a connection across IMAP.
+            let archived = if let Some(message_id) = archive_id {
+                imap::search::save(self.imap, self.allowed, message_id, self.mime).await.is_ok()
+            } else {
+                false
+            };
+            if crate::app::contact::observe_sent_recipients(&pool, agent, &self.recipients)
+                .await
+                .is_err()
+            {
+                tracing::warn!("Mail recipient projection deferred");
+            }
+            if !archived {
+                description = "Accepted by SMTP. Sent copy unavailable. Do not retry SMTP.";
+            }
+        }
+        receipt["detail"] = Value::from(description);
+        Ok(receipt)
+    }
 }

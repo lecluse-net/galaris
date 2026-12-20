@@ -49,7 +49,7 @@ pub(crate) async fn read(
         return Err(INVALID);
     }
     if kind == AccountRead::Services {
-        let rows=sqlx::query(&format!("{} WHERE strpos(lower(code||' '||label),lower($1))>0 ORDER BY code OFFSET $2 LIMIT $3 FOR SHARE",management::COLUMNS))
+        let rows=sqlx::query(&format!("SELECT label,can_disable,{} FROM public.services WHERE strpos(lower(code||' '||label),lower($1))>0 ORDER BY code OFFSET $2 LIMIT $3 FOR SHARE",management::CONNECTION_COLUMNS))
             .bind(filter).bind(skip).bind(limit).fetch_all(&mut **tx).await.map_err(storage)?;
         let total:i64=sqlx::query_scalar("SELECT count(*) FROM public.services WHERE strpos(lower(code||' '||label),lower($1))>0")
             .bind(filter).fetch_one(&mut **tx).await.map_err(storage)?;
@@ -101,25 +101,22 @@ pub(crate) async fn read(
         return Ok(json!({"agent_id":agent,"items":page.items,"skip":skip,"limit":limit}));
     }
     let code = code.ok_or(INVALID)?;
-    let (service,executable):(i32,bool)=sqlx::query_as("SELECT id,coalesce(mcp_config->>'type'='stdio',false) FROM public.services WHERE code=$1 FOR SHARE")
-        .bind(code).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
-    let (account, active, address) =
-        accounts::selected(tx, agent, service, args["account_email"].as_str())
+    let locked = management::lock_configuration(tx, code).await.map_err(storage)?.ok_or(INVALID)?;
+    let selected =
+        accounts::selected(tx, agent, locked.id, args["account_email"].as_str())
             .await
             .map_err(storage)?
             .ok_or(INVALID)?;
-    let config = management::connection_configuration(tx, service)
-        .await
-        .map_err(storage)?
-        .ok_or(INVALID)?;
     if kind == AccountRead::Functions {
-        let tools: Vec<_> = caps::for_service(code, config.calendar.is_object()).collect();
+        let (account, active, _) = selected;
+        let tools: Vec<_> = caps::for_service(code, locked.config.calendar.is_object()).collect();
         if tools.is_empty() {
             return Err(INVALID);
         }
-        let mut functions = Vec::new();
-        for tool in tools.into_iter().skip(skip as usize).take(limit as usize) {
-            let policy = caps::policy(tx, service, account, tool.capability()).await?;
+        let page: Vec<_> = tools.into_iter().skip(skip as usize).take(limit as usize).collect();
+        let policies = caps::tool_policies(tx, locked.id, Some(account), &page).await?;
+        let mut functions = Vec::with_capacity(page.len());
+        for (tool, policy) in page.into_iter().zip(policies) {
             let mut item = serde_json::to_value(policy).map_err(|_| InferenceError::Storage)?;
             item["description"] = json!(tool.description);
             if !active {
@@ -131,6 +128,17 @@ pub(crate) async fn read(
             json!({"agent_id":agent,"success":true,"functions":functions,"skip":skip,"limit":limit}),
         );
     }
+    account_details(tx, agent, locked, selected).await
+}
+
+pub(super) async fn account_details(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    locked: management::LockedConfiguration,
+    (account, active, address): (i32, bool, Option<String>),
+) -> Result<Value, InferenceError> {
+    let management::LockedConfiguration { id: service, executable, config, .. } = locked;
+    let code = &config.code;
     let (mut local, configured) = accounts::masked_locals(tx, agent, service, account, active)
         .await
         .map_err(storage)?;

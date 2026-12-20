@@ -19,13 +19,20 @@ pub(crate) mod approvals;
 pub(crate) mod profile_controls;
 pub(crate) mod files;
 mod execution;
+pub(crate) mod observation;
+pub(crate) mod tool_journal;
+pub(super) mod supervision;
+mod conversation_calls;
+pub(crate) use conversation_calls::{
+    conversation_calls, propose_deep_tools, retire_conversation_calls, settle_deep_tools,
+};
 mod result_wait;
 pub(crate) use result_wait::{Changes, result_wakeup};
 pub(crate) mod stream;
 pub(crate) use execution::{compact_request, hydrate_input, hydrate_result, record_control};
 pub(super) use execution::proxy_media;
 mod journal;
-pub(crate) use journal::{check_gateway_attempt, hydrate_trace, hydrate_traces, physical_result, trace_references};
+pub(crate) use journal::{check_gateway_attempt, hydrate_trace, hydrate_traces, trace_references};
 mod projected_prompt;
 pub(crate) use journal::specialist;
 pub(crate) use journal::voice::cancel_voice_calls_in;
@@ -438,14 +445,55 @@ struct Attempt {
     status: InferenceState,
     lease_token: Option<Uuid>,
     lease_expires_at: Option<DateTime<Utc>>,
+    locked_at: DateTime<Utc>,
 }
 
 const OPERATION: &str = "SELECT id, replay_of_id, request, authority, requester_user_id, \
     status::text, revision, generation, deadline_at FROM llm_inferences WHERE id = $1";
 const RECEIPT: &str = "SELECT id, inference_id, attempt_id, action::text, expected_revision, \
     applied_at, replay_id FROM llm_inference_commands WHERE id = $1";
+const STATUS: &str = "SELECT status::text FROM public.llm_inferences WHERE id=$1";
 
 impl InferenceStore {
+    /// Waiting on an operation must not fetch its inputs or output.
+    pub(crate) async fn status(&self, id: Uuid) -> Result<InferenceState, sqlx::Error> {
+        sqlx::query_scalar(STATUS)
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    pub(crate) async fn status_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<InferenceState, StoreError> {
+        sqlx::query_scalar(STATUS)
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(StoreError::NotFound)
+    }
+
+    /// Scheduling a manual producer needs its frozen input only while queued.
+    pub(crate) async fn queued_request_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: Uuid,
+    ) -> Result<Option<Value>, StoreError> {
+        let request = sqlx::query_scalar::<_, Option<Value>>(
+            "SELECT CASE WHEN status='queued' THEN request END FROM public.llm_inferences WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        match request {
+            Some(request) => hydrate_input(id, request).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     pub(crate) async fn begin_admission(&self) -> Result<Transaction<'static, Postgres>, StoreError> {
         Ok(self.pool.begin().await?)
     }
@@ -1330,21 +1378,69 @@ impl InferenceStore {
         .await?)
     }
 
+    #[cfg(test)]
     pub(crate) async fn recover_expired(&self) -> Result<usize, StoreError> {
-        let ids: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT i.id FROM llm_inferences i JOIN llm_inference_attempts a ON a.inference_id=i.id
-             AND a.number=i.generation WHERE a.status='running' AND a.lease_expires_at<=clock_timestamp()
-             AND i.request->>'schema_version'=$1
-             AND NOT (i.request ? 'run_file' AND i.request->'llm_id'='null'::jsonb
-                      AND i.authority->'manual_driver'='true'::jsonb)
-             AND (NOT $2 OR (i.authority->'authenticated_direct'='true'::jsonb AND NOT (i.authority ? 'work_gateway')))
-             ORDER BY a.lease_expires_at,a.id LIMIT 100",
-        ).bind(REQUEST_VERSION).bind(self.direct_only).fetch_all(&self.pool).await?;
+        self.recover_with_deadline().await.map(|(count, _)| count)
+    }
+
+    /// Discover both inference and standalone provider leases in one snapshot.
+    /// The indexed existence checks keep historical recovery off the normal
+    /// path. Every candidate still needs a fresh check under its own lock.
+    pub(super) async fn recover_with_deadline(
+        &self,
+    ) -> Result<(usize, Option<DateTime<Utc>>), StoreError> {
+        #[derive(sqlx::FromRow)]
+        struct Recovery {
+            attempts: Vec<Uuid>,
+            detached: Vec<Uuid>,
+            next: Option<DateTime<Utc>>,
+            historical: bool,
+            legacy_direct: bool,
+        }
+        let due: Recovery = sqlx::query_as(
+            "WITH running AS MATERIALIZED (
+                SELECT i.id,a.id AS attempt,a.lease_expires_at AS expires
+                FROM llm_inferences i JOIN llm_inference_attempts a
+                  ON a.inference_id=i.id AND a.number=i.generation
+                WHERE a.status='running' AND i.request->>'schema_version'=$1
+                  AND NOT (i.request ? 'run_file' AND i.request->'llm_id'='null'::jsonb
+                           AND i.authority->'manual_driver'='true'::jsonb)
+                  AND (NOT $2 OR (i.authority->'authenticated_direct'='true'::jsonb
+                                  AND NOT (i.authority ? 'work_gateway')))
+             ), detached AS MATERIALIZED (
+                SELECT p.call_id AS id,p.expires_at AS expires
+                FROM llm_provider_permits p JOIN llm_calls c ON c.id=p.call_id
+                JOIN llm_call_events e ON e.call_id=c.id AND e.sequence=1
+                WHERE c.inference_attempt_id IS NULL AND c.status='running'
+                  AND e.payload->>'runtime'='rust'
+                  AND (NOT $2 OR c.purpose IN ('audio.transcription','audio.speech','profile.embedding'))
+             )
+             SELECT ARRAY(SELECT id FROM running WHERE expires<=clock_timestamp()
+                          ORDER BY expires,attempt LIMIT 100) AS attempts,
+                    ARRAY(SELECT id FROM detached WHERE expires<=clock_timestamp()
+                          ORDER BY expires,id LIMIT 100) AS detached,
+                    least((SELECT min(expires) FROM running),
+                          (SELECT min(expires) FROM detached)) AS next,
+                    NOT $2 AND EXISTS (
+                        SELECT FROM llm_inferences WHERE status IN ('running','pausing','stopping')
+                          AND request->>'schema_version' IS DISTINCT FROM $1
+                    ) AS historical,
+                    NOT $2 AND EXISTS (
+                        SELECT FROM llm_calls c WHERE c.status='running'
+                          AND c.inference_attempt_id IS NULL AND c.agent_run_id IS NULL
+                          AND c.requester_user_id IS NOT NULL AND c.deleted_at IS NULL
+                          AND EXISTS (SELECT FROM llm_call_events e WHERE e.call_id=c.id AND e.sequence=0)
+                    ) AS legacy_direct",
+        )
+        .bind(REQUEST_VERSION)
+        .bind(self.direct_only)
+        .fetch_one(&self.pool)
+        .await?;
         let mut recovered = 0;
-        for id in ids {
+        for id in due.attempts {
             let mut transaction = self.pool.begin().await?;
             let (mut operation, attempt) = lock_control(&mut transaction, id).await?;
-            let now = database_now(&mut transaction).await?;
+            let now = attempt.locked_at;
             if !self.owns(&operation) || attempt.status != InferenceState::Running
                 || attempt.lease_expires_at.is_none_or(|expires| expires > now)
             {
@@ -1381,12 +1477,14 @@ impl InferenceStore {
             transaction.commit().await?;
             recovered += 1;
         }
-        recovered += journal::recover_detached(&self.pool, self.direct_only).await?;
-        if !self.direct_only {
+        recovered += journal::recover_detached(&self.pool, due.detached).await?;
+        if due.historical {
             recovered += historical::recover_expired(&self.pool).await?;
+        }
+        if due.legacy_direct {
             recovered += journal::recover_legacy_direct(&self.pool).await?;
         }
-        Ok(recovered)
+        Ok((recovered, due.next))
     }
 }
 
@@ -1741,77 +1839,6 @@ async fn stop_owned_operation(db:&mut PgConnection,mut operation:Operation,attem
     Ok(running)
 }
 
-/// Stop only the physical generation selected by the supervisor. The source
-/// remains responsible for applying the terminal result.
-pub(super) async fn stop_physical_call(
-    db: &mut PgConnection,
-    call: Uuid,
-    expected: Uuid,
-    owner: Option<i32>,
-) -> Result<Option<Uuid>, StoreError> {
-    let id: Uuid =
-        sqlx::query_scalar("SELECT inference_id FROM llm_inference_attempts WHERE id=$1")
-            .bind(expected)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-    // Keep the lock order shared by both workers. The control route does not
-    // need the prompt, execution authority, upstream key or lease token.
-    let (status, generation, schema): (String, i32, Option<String>) = sqlx::query_as(
-        "SELECT status::text,generation,request->>'schema_version'
-         FROM llm_inferences WHERE id=$1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(StoreError::NotFound)?;
-    let (attempt, attempt_status): (Uuid, String) = sqlx::query_as(
-        "SELECT id,status::text FROM llm_inference_attempts
-         WHERE inference_id=$1 AND number=$2 FOR UPDATE",
-    )
-    .bind(id)
-    .bind(generation)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(StoreError::NotFound)?;
-    let running: bool = sqlx::query_scalar(concat!(
-        include_str!("call_visibility.sql"),
-        "SELECT c.status='running' FROM supervisable_calls s JOIN llm_calls c USING(id)
-         WHERE c.id=$3 AND c.inference_attempt_id=$4 FOR UPDATE OF c",
-    ))
-    .bind(owner)
-    .bind(super::document_summary::PRIVATE_REQUEST_FIELD)
-    .bind(call)
-    .bind(expected)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(StoreError::NotFound)?;
-    if attempt != expected || !running || !matches!(status.as_str(), "running" | "pausing") {
-        return Ok(None);
-    }
-    if schema.as_deref() != Some(REQUEST_VERSION) || attempt_status != "running" {
-        return Err(StoreError::Conflict(
-            "Call is not controlled by the active native worker",
-        ));
-    }
-    set_status(db, id, InferenceState::Stopping).await?;
-    sqlx::query("UPDATE llm_inferences SET revision=revision+1 WHERE id=$1")
-        .bind(id)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query(
-        "INSERT INTO llm_inference_commands (id,inference_id,attempt_id,action,created_at)
-                 VALUES($1,$2,$3,'stop',clock_timestamp())",
-    )
-    .bind(Uuid::new_v4())
-    .bind(id)
-    .bind(expected)
-    .execute(&mut *db)
-    .await?;
-    record_control(db,id).await?;
-    notify_changed(db, id).await?;
-    Ok(Some(id))
-}
 
 async fn lock_operation(
     connection: &mut PgConnection,
@@ -1831,9 +1858,12 @@ async fn lock_control(
         .fetch_optional(&mut *connection)
         .await?
         .ok_or(StoreError::NotFound)?;
+    // Evaluate the lease clock *after* waiting for the attempt row lock.
     let attempt = sqlx::query_as::<_, Attempt>(
-        "SELECT id,status::text,lease_token,lease_expires_at FROM llm_inference_attempts
-         WHERE inference_id=$1 AND number=$2 FOR UPDATE",
+        "WITH held AS MATERIALIZED (
+             SELECT id,status::text,lease_token,lease_expires_at FROM llm_inference_attempts
+             WHERE inference_id=$1 AND number=$2 FOR UPDATE
+         ) SELECT held.*,clock_timestamp() AS locked_at FROM held",
     )
     .bind(id)
     .bind(operation.generation)
@@ -1856,13 +1886,12 @@ async fn verify_control_lease(
     lease: &Lease,
 ) -> Result<(Operation, Attempt), StoreError> {
     let (operation, attempt) = lock_control(connection, lease.inference_id).await?;
-    let now = database_now(connection).await?;
     if attempt.id != lease.attempt_id
         || attempt.status != InferenceState::Running
         || attempt.lease_token != Some(lease.token)
         || attempt
             .lease_expires_at
-            .is_none_or(|expires| expires <= now)
+            .is_none_or(|expires| expires <= attempt.locked_at)
     {
         return Err(StoreError::LostLease);
     }
@@ -1894,7 +1923,7 @@ async fn next_event_sequence(connection: &mut PgConnection, id: Uuid) -> Result<
     ).bind(id).fetch_one(connection).await?)
 }
 
-async fn notify_changed(connection: &mut PgConnection, id: Uuid) -> Result<(), StoreError> {
+pub(crate) async fn notify_changed(connection: &mut PgConnection, id: Uuid) -> Result<(), StoreError> {
     sqlx::query("SELECT pg_notify($1,$2)")
         .bind(CHANGES_CHANNEL)
         .bind(id.to_string())
@@ -1990,15 +2019,62 @@ async fn finish_attempt(
 
 // Both a regular result and an unreadable journal release the owning queue.
 async fn notify_terminal(db: &mut PgConnection, operation: &Operation) -> Result<(), StoreError> {
-    let notice = match operation.authority["source_kind"].as_str() {
-        Some("process") => "process.wake",
-        Some("document_analysis") => "analysis.wake",
-        Some("conversation") => "conversation.wake",
-        Some("message") => "topic.wake",
+    let (notice, payload) = match operation.authority["source_kind"].as_str() {
+        Some("process") => {
+            // Older runs without a source UUID still need a full queue scan.
+            let hint = operation.authority["source_id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .map_or(Value::Null, |id| serde_json::json!({"id": id}));
+            ("process.wake", hint)
+        }
+        Some("goal_tracking") => ("goal.wake", Value::Null),
+        Some("document_analysis") => ("analysis.wake", Value::Null),
+        Some("conversation") => ("conversation.wake", Value::Null),
+        Some("message") => ("topic.wake", Value::Null),
         _ => return notify_changed(db, operation.id).await,
     };
-    crate::core::websocket::notify(db, notice, None, Value::Null).await?;
+    crate::core::websocket::notify(db, notice, None, payload).await?;
     notify_changed(db, operation.id).await
+}
+
+/// A lost private result file does not erase the committed decision's source
+/// identity. Require the complete standalone binding, never a legacy inline row.
+pub(crate) async fn terminal_decision_authority(
+    db: &mut PgConnection,
+    id: Uuid,
+    purpose: &str,
+) -> Result<InferenceAuthority, sqlx::Error> {
+    sqlx::query_scalar::<_, sqlx::types::Json<InferenceAuthority>>(
+        "SELECT authority FROM public.llm_inferences
+         WHERE id=$1 AND status IN ('completed','failed','interrupted','stopped')
+           AND request ? 'run_file' AND request->'run_id'=to_jsonb(id)
+           AND request->>'purpose'=$2 AND request#>>'{origin,kind}'='standalone'
+           AND request#>>'{output,kind}'='decision'
+           AND request->'agent_id'=authority#>'{origin_claim,agent}'
+           AND request->'llm_id'=authority#>'{origin_claim,model}'
+           AND authority->'requester_user_id'=to_jsonb(requester_user_id)",
+    )
+    .bind(id)
+    .bind(purpose)
+    .fetch_one(db)
+    .await
+    .map(|authority| authority.0)
+}
+
+/// Billable physical calls for an inference, including all its attempts.
+pub(crate) async fn inference_cost(
+    db: &mut PgConnection,
+    id: Uuid,
+) -> Result<(i64, f64), sqlx::Error> {
+    sqlx::query_as(
+        "SELECT count(*), coalesce(sum(c.cost),0)::double precision
+         FROM public.llm_inference_attempts a
+         JOIN public.llm_calls c ON c.inference_attempt_id=a.id WHERE a.inference_id=$1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await
 }
 
 fn partial_result(request: &Value, message: &str) -> Value {

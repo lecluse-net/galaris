@@ -90,8 +90,9 @@ fails explicitly in an isolated worker, never presenting partial data as complet
 A local mutation and its outbox operation are committed together. `sync_state=pending`
 means local intent, not remote confirmation.
 
-The external worker checks every minute and respects the connection interval, including after
-failure or interruption. Calendars are processed one at a time; a manual request has its own
+External synchronization waits for a signal or the connection's next deadline,
+including after failure or interruption. Recovery runs within five minutes, or every
+30 seconds while disconnected. Calendars run one at a time. A manual request has its own
 `calendar_sync_runs` tracking. A lease and configuration revision fence stale responses.
 
 CalDAV provides discovery, `sync-token` and `sync-collection`. Modified resources are fetched
@@ -124,8 +125,11 @@ MCP write receipts include the event's next scheduled alarm (`next_reminder_at`)
 specific action's next trigger (`next_trigger_at`) in UTC at write time. Null means no
 future schedule of that kind was projected. Message delivery has a separate receipt.
 
-The local worker checks deadlines every ten seconds independently of providers or open views.
-It checks activation, revision, occurrence and lateness; overdue actions become `skipped`.
+The server remembers the delay until the next imminent deadline or lease expiry.
+Relaunching an action or scheduling an imminent one wakes it after commit, even when
+the calendar is closed. Idle recovery runs within five minutes, or every 15 seconds
+when notifications are unavailable. Before launch it rechecks activation, revision,
+occurrence and allowed lateness. Overdue actions become `skipped`.
 An overdue internal alarm targeting a Work can run immediately if the event is still ahead.
 Other early launches past their grace period keep the event-start fallback.
 Admission uses a stable key. Work items whose admission receipts were lost are reconciled before

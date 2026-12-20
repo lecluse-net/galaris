@@ -184,6 +184,17 @@ async fn postgres_messenger_listeners_reconcile_and_resume_telegram() {
             Some((false, offset))
         );
     }
+    // A healthy long poll must not rewrite a healthy cursor or alter its
+    // last-change timestamp. A later failed poll still increments the count.
+    let scope = Scope { connection_id: connection, service_id: service, agent_id: agent, protocol: "telegram" };
+    let before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT updated_at FROM messenger_listener_state WHERE connection_id=$1",
+    ).bind(connection).fetch_one(&mut leader).await.unwrap();
+    record_poll_health(&mut leader, scope, true).await.unwrap();
+    let after: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT updated_at FROM messenger_listener_state WHERE connection_id=$1",
+    ).bind(connection).fetch_one(&mut leader).await.unwrap();
+    assert_eq!(before, after);
     let original = listeners[&connection].task.as_ref().unwrap().id();
     scan(&mut leader, &mut listeners).await;
     assert_eq!(listeners[&connection].task.as_ref().unwrap().id(), original);

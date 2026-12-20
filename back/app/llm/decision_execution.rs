@@ -41,7 +41,7 @@ use super::{
         CallAdmission, Claim, DecisionTrace, DecisionUnavailableReason, ExecutionControl,
         InferenceAuthority, InferenceStore, StoreError,
     },
-    worker::{account_physical, arbitration::Ticket},
+    worker::{account_physical, arbitration::{Controls, Ticket}},
 };
 
 pub(super) const PURPOSE: &str = "profile.decision";
@@ -462,6 +462,7 @@ impl DecisionExecution<'_> {
             provider_code,
         )
         .await?;
+        let mut controls = Controls::new(self.pool, self.claim, admission.work_id);
         loop {
             let control = self.store.heartbeat(&self.claim.lease).await?;
             if let Some(error) = stopped(control, self.shutdown.is_cancelled()) {
@@ -476,10 +477,11 @@ impl DecisionExecution<'_> {
                 return Ok(None);
             }
             if !ticket.try_turn() {
-                tokio::select! {
-                    _ = self.shutdown.cancelled() => {}
-                    _ = ticket.wake() => {}
+                if let Some(error) = self.source_error().await {
+                    finish_error(self.store, self.claim, self.original, error, false).await?;
+                    return Ok(None);
                 }
+                controls.wait(&ticket, self.shutdown).await;
                 continue;
             }
             let mut tx = self.pool.begin().await?;
@@ -505,10 +507,7 @@ impl DecisionExecution<'_> {
                 )) => {
                     tx.rollback().await?;
                     ticket.defer(matches!(failure, AdmissionError::ProviderCapacity));
-                    tokio::select! {
-                        _ = self.shutdown.cancelled() => {}
-                        _ = ticket.wake() => {}
-                    }
+                    controls.wait(&ticket, self.shutdown).await;
                 }
                 Err(StoreError::Admission(admission)) => {
                     tx.rollback().await?;

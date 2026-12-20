@@ -45,31 +45,32 @@ pub(crate) async fn serve_weekly_retrospectives(pool: PgPool, shutdown: Cancella
 }
 
 async fn reconcile(pool: &PgPool) -> Result<(), sqlx::Error> {
-    let agents = sqlx::query_scalar::<_, i32>(
-        "SELECT a.id FROM public.agents a WHERE a.deleted_at IS NULL
-          AND NOT EXISTS(SELECT FROM public.goals g WHERE g.agent_id=a.id
-            AND g.is_weekly_retrospective AND g.deleted_at IS NULL)
-         ORDER BY a.id LIMIT 20",
+    // Discovery transfers only the two bounded sets of keys. Each repair
+    // still checks the current state under its own transaction locks.
+    let (agents, pending): (Vec<i32>, Vec<Uuid>) = sqlx::query_as(
+        "SELECT ARRAY(
+             SELECT a.id FROM public.agents a WHERE a.deleted_at IS NULL
+               AND NOT EXISTS(SELECT FROM public.goals g WHERE g.agent_id=a.id
+                 AND g.is_weekly_retrospective AND g.deleted_at IS NULL)
+             ORDER BY a.id LIMIT 20
+         ), ARRAY(
+             SELECT g.id FROM public.goals g JOIN public.agents a ON a.id=g.agent_id
+             WHERE g.is_weekly_retrospective AND g.deleted_at IS NULL AND a.deleted_at IS NULL
+               AND (g.title IN ($1,$2) OR g.description IN ($3,$4))
+             ORDER BY g.id LIMIT 20
+         )",
     )
-    .fetch_all(pool)
+    .bind(OLD_TITLE_EN)
+    .bind(OLD_TITLE_FR)
+    .bind(OLD_DESCRIPTION_EN)
+    .bind(OLD_DESCRIPTION_FR)
+    .fetch_one(pool)
     .await?;
     for agent in agents {
         if repair(pool, agent).await.is_err() {
             tracing::warn!(agent, "Could not provision weekly retrospective");
         }
     }
-    let pending = sqlx::query_scalar::<_, Uuid>(
-        "SELECT g.id FROM public.goals g JOIN public.agents a ON a.id=g.agent_id
-         WHERE g.is_weekly_retrospective AND g.deleted_at IS NULL AND a.deleted_at IS NULL
-           AND (g.title IN ($1,$2) OR g.description IN ($3,$4))
-         ORDER BY g.id LIMIT 20",
-    )
-    .bind(OLD_TITLE_EN)
-    .bind(OLD_TITLE_FR)
-    .bind(OLD_DESCRIPTION_EN)
-    .bind(OLD_DESCRIPTION_FR)
-    .fetch_all(pool)
-    .await?;
     for goal in pending {
         if refresh(pool, goal).await.is_err() {
             tracing::warn!(%goal, "Could not update weekly retrospective labels");

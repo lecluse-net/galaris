@@ -12,18 +12,18 @@ use uuid::Uuid;
 
 use super::{
     history_router::{RoomReadError, retry_room_read},
-    message_router::{language_code, lock_chat_grant},
+    message_router::language_code,
 };
 use crate::{
     app::{
-        agent::dialogue::{human_dialogue_scope, lock_human_dialogue_for_role},
+        agent::dialogue::{human_dialogue_scope, human_dialogue_subset, lock_human_dialogue_for_role},
         conversation::{
             deep_text_admission, work_command::admission as work_admission,
             text_admission::TextRejection,
         },
         messenger::{
             native_history::direct_room_agent,
-            native_input::{channel_enabled, target_enabled, text_target},
+            native_input::{channel_enabled, chat_settings, target_enabled, text_target},
             native_recipients::{self, RecipientCatalog},
         },
     },
@@ -107,11 +107,13 @@ async fn recipients(
             "Chat is disabled.",
         ));
     }
-    let mut agent_ids = human_dialogue_scope(&mut db, actor.user.id, actor.role_id).await?;
-    if let Some(readers) = super::context::readers(&mut db, &actor, query.object_uri.as_deref(), query.document_id).await? {
-        let allowed: std::collections::HashSet<_> = readers.into_iter().collect();
-        agent_ids.retain(|id| allowed.contains(id));
-    }
+    let readers = super::context::readers(
+        &mut db, &actor, query.object_uri.as_deref(), query.document_id,
+    ).await?;
+    let agent_ids = match readers {
+        Some(readers) => human_dialogue_subset(&mut db, actor.user.id, actor.role_id, &readers).await?,
+        None => human_dialogue_scope(&mut db, actor.user.id, actor.role_id).await?,
+    };
     let catalog = native_recipients::list(
         &mut db,
         actor.user.id,
@@ -138,23 +140,12 @@ async fn status(
     LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<ChatStatus>, ApiError> {
     let mut db = authorize_snapshot(&state, &actor, &headers, STATUS_PRIVILEGES).await?;
-    let chat_enabled = channel_enabled(&mut db).await?;
-    let value = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name = 'MESSENGER_CONTENT_MAX_MB'",
-    )
-    .fetch_optional(&mut *db)
-    .await?
-    .flatten();
-    let megabytes = value
-        .as_deref()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| (1..=1000).contains(value))
-        .unwrap_or(1000);
+    let (chat_enabled, max_attachment_bytes) = chat_settings(&mut db).await?;
     db.commit().await?;
     Ok(Json(ChatStatus {
         enabled: true,
         chat_enabled,
-        max_attachment_bytes: megabytes * 1_000_000,
+        max_attachment_bytes,
         page_sizes: [10, 20, 50, 100, 500],
     }))
 }
@@ -165,24 +156,24 @@ pub(super) async fn authorize_snapshot<'a>(
     headers: &HeaderMap,
     privileges: &[&str],
 ) -> Result<Transaction<'a, Postgres>, ApiError> {
-    authorize::require_any(&state.pool, actor, headers, privileges).await?;
     retry_room_read(|| lock_snapshot(state, actor, headers, privileges)).await
 }
 
-async fn lock_snapshot<'a>(
-    state: &'a AppState,
+/// Acquire the role, active account and session once per repeatable read.
+/// A separate check is only needed to distinguish the two denial responses.
+pub(super) async fn lock_snapshot(
+    state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
     privileges: &[&str],
-) -> Result<Transaction<'a, Postgres>, RoomReadError> {
-    let mut db = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *db)
+) -> Result<Transaction<'static, Postgres>, RoomReadError> {
+    let mut db = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
-    for privilege in privileges {
-        if lock_chat_grant(&mut db, actor, privilege).await?.is_some() {
-            return Ok(db);
-        }
+    if authorize::lock_grant_language(&mut db, actor, privileges).await?.is_some() {
+        return Ok(db);
+    }
+    if !authorize::check_any_in(&mut *db, actor, privileges).await? {
+        return Err(RoomReadError::Api(authorize::missing_privileges(headers, privileges)));
     }
     Err(RoomReadError::Api(ApiError::new(
         StatusCode::FORBIDDEN,
@@ -243,7 +234,7 @@ async fn commands(
         let deep_enabled = deep_text_admission::mode_enabled(&mut db, room).await?;
         let encryption = state.encryption.as_deref();
         if !deep_enabled
-            && let Some(language) = lock_chat_grant(&mut db, &actor, SEND).await?
+            && let Some(language) = authorize::lock_grant_language(&mut db, &actor, &[SEND]).await?
             && language.as_deref().and_then(language_code) != Some("zh")
             && work_admission::ready(&mut db, &target, encryption)
                 .await
@@ -283,7 +274,6 @@ pub(super) async fn authorize_direct_room<'a>(
     privilege: &str,
     missing: StatusCode,
 ) -> Result<(Transaction<'a, Postgres>, i32), ApiError> {
-    authorize::require_any(&state.pool, actor, headers, &[privilege]).await?;
     retry_room_read(|| async {
         let mut db = lock_snapshot(state, actor, headers, &[privilege]).await?;
         let agent_id = direct_room_agent(&mut db, room, actor.user.id)

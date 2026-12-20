@@ -65,21 +65,16 @@ impl ImageStamp {
         transaction: &mut Transaction<'_, Postgres>,
         file_id: Uuid,
     ) -> Result<(), InferenceError> {
-        let row: Option<(String, i64, String)> = sqlx::query_as(
-            "SELECT media_type, size_bytes, sha256 FROM public.files
-             WHERE id=$1 AND backend='disk' AND deleted_at IS NULL AND purged_at IS NULL FOR SHARE",
-        )
-        .bind(file_id)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(|_| InferenceError::Storage)?;
-        let (mime, size, hash) = row.ok_or(InferenceError::Forbidden)?;
-        let mime = mime.split(';').next().unwrap_or_default().trim();
+        let file = crate::core::storage::lock_manifest(transaction, file_id)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?;
+        let mime = file.media_type.split(';').next().unwrap_or_default().trim();
         let mut digest = [0; 32];
         if !self.is_bounded()
             || !mime.eq_ignore_ascii_case(self.mime.media_type())
-            || usize::try_from(size).ok() != Some(self.size)
-            || hex::decode_to_slice(hash, &mut digest).is_err()
+            || usize::try_from(file.size_bytes).ok() != Some(self.size)
+            || hex::decode_to_slice(file.sha256, &mut digest).is_err()
             || digest != self.sha256
         {
             return Err(InferenceError::Forbidden);

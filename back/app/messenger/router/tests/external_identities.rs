@@ -66,6 +66,20 @@ async fn postgres_chat_external_identity_scope_and_history()
             direction,messenger_room_id,text,user_id)
             VALUES(gen_random_uuid(),$1,$2,'nextcloud_talk','first','inbound',$3,'Synthetic message','primary')")
             .bind(connection).bind(service).bind(room).execute(&pool).await?;
+    // An unchanged profile link must not rewrite the identity. Neither a
+    // different claimant nor an automated identity can use that fast path.
+    use crate::app::messenger::native_preferences::{Link, link_identity};
+    let mut tx = pool.begin().await?;
+    assert!(matches!(link_identity(&mut tx, viewer, service, "human").await?, Link::Linked(_)));
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT updated_at IS NULL FROM public.messenger_users
+         WHERE service_id=$1 AND external_id='human'",
+    ).bind(service).fetch_one(&mut *tx).await?);
+    assert!(matches!(link_identity(&mut tx, other, service, "human").await?, Link::Conflict));
+    sqlx::query("UPDATE public.messenger_users SET is_ai=true WHERE service_id=$1 AND external_id='human'")
+        .bind(service).execute(&mut *tx).await?;
+    assert!(matches!(link_identity(&mut tx, viewer, service, "human").await?, Link::Conflict));
+    tx.rollback().await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/api/chat/rooms", listener.local_addr()?);
     let router = room_list_router::routes()

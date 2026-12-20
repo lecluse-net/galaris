@@ -1,11 +1,13 @@
 //! Freeze the driver for the current phase, execution model and limits.
 
 use serde_json::json;
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::super::native_plan::{MAX_PLAN_LEAVES, planning_output};
 use super::{LaunchError, WorkDriver};
+pub(super) use crate::app::llm::model_admission::work::DispatchTargets;
+use crate::app::{agent::ConversationProfile, llm::model_admission::work::{self, Model}};
 use crate::{
     app::{
         dispatch::{
@@ -25,6 +27,7 @@ use crate::{
 };
 
 pub(in crate::app::work) struct Target {
+    pub profile: i32,
     pub driver: WorkDriver,
     pub model_id: i32,
     pub model_code: String,
@@ -37,41 +40,22 @@ pub(in crate::app::work) struct Target {
 }
 
 pub(in crate::app::work) struct DispatchModel {
+    pub targets: DispatchTargets,
     pub model_id: i32,
     pub model_code: String,
     pub reasoning_effort: Option<String>,
     pub decision: Option<DecisionProfileBinding>,
 }
 
-/// Freeze routing inputs, never provider credentials. This is separate from
-/// live model admission, which still checks access to the selected successor.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, FromRow)]
-pub(super) struct DispatchTargets {
-    profile: i32,
-    decision: Option<i32>,
-    low: Option<i32>,
-    standard: Option<i32>,
-    high: Option<i32>,
-    high_effort: Option<String>,
-}
-
+/// Recheck the live routing choices at publication or retry. A frozen
+/// target alone never authorizes a successor.
 pub(super) async fn dispatch_targets(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,
 ) -> Result<DispatchTargets, LaunchError> {
     let agent = embedded_agent(tx, agent_id).await?;
     let profile = effective_profile_id(tx, agent.profile_id).await?;
-    sqlx::query_as(
-        "SELECT id AS profile,decision_llm_id AS decision,text_low_llm_id AS low,
-           text_standard_llm_id AS standard,
-           (SELECT m.id FROM public.llms m WHERE m.id=p.text_high_llm_id AND m.deleted_at IS NULL
-            FOR SHARE) AS high, text_high_reasoning_effort AS high_effort
-         FROM public.llm_profiles p WHERE id=$1 FOR SHARE",
-    )
-    .bind(profile)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(LaunchError::Unsupported)
+    work::dispatch_targets(tx, profile).await?.ok_or(LaunchError::Unsupported)
 }
 
 pub(in crate::app::work) struct PlannerTarget {
@@ -89,31 +73,6 @@ pub(in crate::app::work) struct SynthesisTarget {
     pub reasoning_effort: Option<String>,
     pub parallel_work_items: Option<i64>,
     pub deadline_seconds: Option<f64>,
-}
-
-#[derive(FromRow)]
-pub(super) struct AgentProfile {
-    agent_driver: String,
-    profile_id: Option<i32>,
-    first_name: String,
-    last_name: String,
-    job_title: Option<String>,
-    personality: Option<String>,
-    job_description: Option<String>,
-}
-
-#[derive(FromRow)]
-struct Model {
-    id: i32,
-    code: String,
-    name: String,
-    reasoning_effort: Option<String>,
-    executor_high: bool,
-    provider_type: String,
-    catalog_code: Option<String>,
-    base_url: String,
-    has_key: bool,
-    encrypted_key: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -184,7 +143,8 @@ pub(in crate::app::work) async fn resolve_target(
         Effort::Standard => Tier::Standard,
         Effort::High => Tier::ExecutorHigh,
     };
-    let model = load_model(tx, agent.profile_id, requester, tier).await?;
+    let profile = effective_profile_id(tx, agent.profile_id).await?;
+    let model = load_model(tx, profile, requester, tier).await?;
     let protocol = model.check_supported(driver, encryption.is_some())?;
     let reasoning_effort = model.resolve_effort(reasoning_override)?;
     if requested == Effort::High && driver == WorkDriver::Internal {
@@ -196,16 +156,13 @@ pub(in crate::app::work) async fn resolve_target(
             0.0,
         )?;
     }
-    let request_limit = parameter(tx, "WORK_AGENT_MAX_REQUESTS")
-        .await?
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .filter(|value| (1..=500).contains(value))
-        .unwrap_or(200);
+    let request_limit = crate::app::llm::embedded_limit::limits(tx, false).await?.0;
     let parallel_work_items = match (default_parallelism, policy.max_parallel_work_items) {
         (Some(default), Some(configured)) => Some(default.min(configured)),
         (default, configured) => default.or(configured),
     };
     Ok(Target {
+        profile,
         driver,
         model_id: model.id,
         model_code: model.code,
@@ -215,7 +172,7 @@ pub(in crate::app::work) async fn resolve_target(
             Effort::Standard
         },
         reasoning_effort,
-        system_prompt: agent.system_prompt(),
+        system_prompt: system_prompt(&agent),
         parallel_work_items,
         request_limit,
         deadline_seconds: policy.execution_timeout_seconds,
@@ -230,29 +187,33 @@ pub(in crate::app::work) async fn resolve_dispatch(
 ) -> Result<Option<DispatchModel>, LaunchError> {
     let agent = embedded_agent(tx, agent_id).await?;
     let profile = effective_profile_id(tx, agent.profile_id).await?;
-    if let Some((binding, model_code)) =
-        resolve_work_dispatch_decision_in(tx, encryption, profile, requester).await?
-    {
+    resolve_dispatch_profile(tx, profile, requester, encryption).await
+}
+
+/// The executor and dispatcher share an agent/profile lock for one admission.
+/// No profile, provider or access decision is kept after the transaction.
+pub(in crate::app::work) async fn resolve_dispatch_profile(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: i32,
+    requester: i32,
+    encryption: Option<&Encryption>,
+) -> Result<Option<DispatchModel>, LaunchError> {
+    let decision = resolve_work_dispatch_decision_in(tx, encryption, profile, requester).await?;
+    let targets = work::dispatch_targets(tx, profile).await?.ok_or(LaunchError::Unsupported)?;
+    if let Some((binding, model_code)) = decision {
         return Ok(Some(DispatchModel {
+            targets,
             model_id: binding.primary_llm_id(),
             model_code,
             reasoning_effort: binding.reasoning_effort.clone(),
             decision: Some(binding),
         }));
     }
-    // Missing configuration is the only case where a text-only direct answer
-    // may replace dispatch. A configured but unavailable model is an error.
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT decision_llm_id IS NULL AND text_low_llm_id IS NULL
-         FROM public.llm_profiles WHERE id=$1 FOR SHARE",
-    )
-    .bind(profile)
-    .fetch_one(&mut **tx)
-    .await?
-    {
+    // A configured but inaccessible model must not trigger the direct fallback.
+    if targets.decision.is_none() && targets.low.is_none() {
         return Ok(None);
     }
-    let model = load_model(tx, Some(profile), requester, Tier::Dispatch).await?;
+    let model = load_model(tx, profile, requester, Tier::Dispatch).await?;
     let protocol = model.check_supported(WorkDriver::Internal, encryption.is_some())?;
     let reasoning_effort = model.resolve_effort(None)?;
     let policy =
@@ -270,6 +231,7 @@ pub(in crate::app::work) async fn resolve_dispatch(
         0.0,
     )?;
     Ok(Some(DispatchModel {
+        targets,
         model_id: model.id,
         model_code: model.code,
         reasoning_effort,
@@ -294,14 +256,17 @@ pub(in crate::app::work) async fn resolve_planner(
         "agent.planning",
         0.0,
     )?;
+    let limits = crate::core::params::lock_stored_values(
+        tx,
+        &["WORK_PLAN_MAX_DEPTH", "WORK_PLAN_MAX_LEAVES"],
+    ).await?;
     Ok(PlannerTarget {
         model_id: model.id,
         model_code: model.code,
         reasoning_effort,
         limits: PlanLimits {
-            max_depth: bounded_plan_limit(tx, "WORK_PLAN_MAX_DEPTH", 3, 10).await?,
-            max_leaves: bounded_plan_limit(tx, "WORK_PLAN_MAX_LEAVES", 200, MAX_PLAN_LEAVES)
-                .await?,
+            max_depth: bounded_plan_limit(limits.get("WORK_PLAN_MAX_DEPTH"), 3, 10)?,
+            max_leaves: bounded_plan_limit(limits.get("WORK_PLAN_MAX_LEAVES"), 200, MAX_PLAN_LEAVES)?,
             parent_depth: 0,
         },
         parallel_work_items: policy.max_parallel_work_items,
@@ -341,43 +306,19 @@ async fn load_internal_high(
     requester: i32,
 ) -> Result<(Model, ExecutionPolicy), LaunchError> {
     let agent = embedded_agent(tx, agent_id).await?;
-    let policy = load_policy(tx, &agent.agent_driver).await?;
-    let model = load_model(tx, agent.profile_id, requester, Tier::Planner).await?;
+    let policy = load_policy(tx, "internal").await?;
+    let profile = effective_profile_id(tx, agent.profile_id).await?;
+    let model = load_model(tx, profile, requester, Tier::Planner).await?;
     Ok((model, policy))
 }
 
 pub(super) async fn embedded_agent(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: i32,
-) -> Result<AgentProfile, LaunchError> {
-    let agent = load_agent_for(false, tx, agent_id).await?;
-    if agent.agent_driver != "internal" {
-        return Err(LaunchError::Unsupported);
-    }
-    Ok(agent)
-}
-
-pub(super) async fn load_agent_for(
-    external: bool,
-    tx: &mut Transaction<'_, Postgres>,
-    agent_id: i32,
-) -> Result<AgentProfile, LaunchError> {
-    // Both historical embedded codes use the same phase-based routing.
-    // External assignments retain their independent lifecycle.
-    sqlx::query_as(
-        "SELECT CASE WHEN agent_driver='claude_embedded' THEN 'internal' ELSE agent_driver END AS agent_driver,
-                profile_id, first_name, last_name, job_title,
-                left(personality, 4096) AS personality, left(job_description, 4096) AS job_description
-         FROM public.agents a
-         WHERE a.id = $1 AND a.deleted_at IS NULL AND ($2 OR (a.work_harness_id IS NULL
-           AND NOT EXISTS (SELECT FROM public.agent_harnesses h WHERE h.agent_id = a.id)))
-         FOR SHARE OF a",
-    )
-    .bind(agent_id)
-    .bind(external)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(LaunchError::Unsupported)
+) -> Result<ConversationProfile, LaunchError> {
+    crate::app::agent::lock_work_profile(tx, agent_id, false)
+        .await?
+        .ok_or(LaunchError::Unsupported)
 }
 
 async fn effective_profile_id(
@@ -386,7 +327,7 @@ async fn effective_profile_id(
 ) -> Result<i32, LaunchError> {
     match agent_profile {
         Some(profile_id) => Some(profile_id),
-        None => parameter(tx, "llm_profile_id")
+        None => crate::core::params::lock_stored_value(tx, "llm_profile_id")
             .await?
             .and_then(|value| value.trim().parse::<i32>().ok()),
     }
@@ -395,47 +336,13 @@ async fn effective_profile_id(
 
 async fn load_model(
     tx: &mut Transaction<'_, Postgres>,
-    agent_profile: Option<i32>,
+    profile: i32,
     requester: i32,
     tier: Tier,
 ) -> Result<Model, LaunchError> {
-    let profile_id = effective_profile_id(tx, agent_profile).await?;
-    // A configured high executor resolves whenever its model row is visible
-    // to Python's catalogue. Authorize and validate that choice afterwards so
-    // a denied high provider never causes a fallback to standard.
-    sqlx::query_as(
-        "SELECT m.id, m.code, m.llm_name AS name,
-                CASE WHEN $3::text='dispatch' THEN profile.text_low_reasoning_effort
-                    WHEN $3::text='planner' OR selected.executor_high THEN profile.text_high_reasoning_effort
-                    ELSE profile.text_standard_reasoning_effort END AS reasoning_effort,
-                selected.executor_high,
-                p.provider_type, p.catalog_code, p.base_url, NULLIF(p.api_key, '') IS NOT NULL AS has_key,
-                COALESCE(left(p.api_key, 5) = 'gAAAA', false) AS encrypted_key
-         FROM public.llm_profiles profile
-         CROSS JOIN LATERAL (
-             SELECT $3::text='executor_high' AND EXISTS (
-                 SELECT FROM public.llms configured
-                 WHERE configured.id=profile.text_high_llm_id AND configured.deleted_at IS NULL
-             ) AS executor_high
-         ) selected
-         JOIN public.llms m ON m.id = CASE WHEN $3::text='dispatch' THEN profile.text_low_llm_id
-            WHEN $3::text='planner' OR selected.executor_high THEN profile.text_high_llm_id
-            ELSE profile.text_standard_llm_id END
-         JOIN public.llm_providers p ON p.id = m.llm_provider_id
-         WHERE profile.id = $1 AND ($3::text <> 'dispatch' OR profile.decision_llm_id IS NULL)
-           AND m.deleted_at IS NULL AND NOT m.is_subscription
-           AND m.resource_type = 'model' AND m.input_text AND m.output_text
-           AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
-           AND p.deleted_at IS NULL AND p.is_active AND NULLIF(p.oauth_credentials, '') IS NULL
-           AND (p.user_id IS NULL OR p.user_id = $2)
-         FOR SHARE OF profile, m, p",
-    )
-    .bind(profile_id)
-    .bind(requester)
-    .bind(tier.code())
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(LaunchError::Inference(InferenceError::ModelNotFound))
+    work::load_model(tx, profile, requester, tier.code())
+        .await?
+        .ok_or(LaunchError::Inference(InferenceError::ModelNotFound))
 }
 
 async fn load_policy(
@@ -452,22 +359,20 @@ async fn load_policy(
     Ok(policy)
 }
 
-impl AgentProfile {
-    pub(super) fn system_prompt(&self) -> String {
-        let name = format!("{} {}", self.first_name, self.last_name);
-        format!(
-            "Carry out the authorized objective using the tools offered for this Work. \
-             Read the objective and profile as editorial HTML when present. Check results against the request, \
-             correct recoverable errors and check prior effects before retrying. Respect denials and delivery rules. \
-             If human input is essential, ask a focused question through an authorized interaction or state the missing decision. \
-             Report what was achieved and what remains uncertain. Never claim an external action without a confirmed result.\n\n\
-             Agent: {}\nPosition: {}\nPersonality: {}\nJob description: {}",
-            name.trim(),
-            self.job_title.as_deref().unwrap_or_default(),
-            self.personality.as_deref().unwrap_or_default(),
-            self.job_description.as_deref().unwrap_or_default(),
-        )
-    }
+pub(super) fn system_prompt(agent: &ConversationProfile) -> String {
+    let name = format!("{} {}", agent.first_name, agent.last_name);
+    format!(
+        "Carry out the authorized objective using the tools offered for this Work. \
+         Read the objective and profile as editorial HTML when present. Check results against the request, \
+         correct recoverable errors and check prior effects before retrying. Respect denials and delivery rules. \
+         If human input is essential, ask a focused question through an authorized interaction or state the missing decision. \
+         Report what was achieved and what remains uncertain. Never claim an external action without a confirmed result.\n\n\
+         Agent: {}\nPosition: {}\nPersonality: {}\nJob description: {}",
+        name.trim(),
+        agent.job_title.as_deref().unwrap_or_default(),
+        agent.personality.as_deref().unwrap_or_default(),
+        agent.job_description.as_deref().unwrap_or_default(),
+    )
 }
 
 fn check_text_policy(policy: &ExecutionPolicy) -> Result<(), LaunchError> {
@@ -563,13 +468,12 @@ impl Model {
     }
 }
 
-async fn bounded_plan_limit(
-    tx: &mut Transaction<'_, Postgres>,
-    name: &str,
+fn bounded_plan_limit(
+    value: Option<&Option<String>>,
     default: usize,
     maximum: usize,
 ) -> Result<usize, LaunchError> {
-    match parameter(tx, name).await? {
+    match value.and_then(Option::as_deref) {
         None => Ok(default),
         Some(value) => value
             .trim()
@@ -578,19 +482,6 @@ async fn bounded_plan_limit(
             .filter(|value| (1..=maximum).contains(value))
             .ok_or(LaunchError::Unsupported),
     }
-}
-
-async fn parameter(
-    tx: &mut Transaction<'_, Postgres>,
-    name: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    Ok(
-        sqlx::query_scalar("SELECT value FROM public.params WHERE name = $1 FOR SHARE")
-            .bind(name)
-            .fetch_optional(&mut **tx)
-            .await?
-            .flatten(),
-    )
 }
 
 pub(in crate::app::work) fn normalized_effort(value: &str) -> Option<&'static str> {

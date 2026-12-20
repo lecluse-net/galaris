@@ -375,10 +375,12 @@ async fn login(
         }
         account.factor.save(&mut tx, account.user.id).await?;
     }
-    sqlx::query("UPDATE users SET failed_login_attempts=0, locked_until=NULL WHERE id=$1")
-        .bind(account.user.id)
-        .execute(&mut *tx)
-        .await?;
+    if account.failed_login_attempts != 0 || account.locked_until.is_some() {
+        sqlx::query("UPDATE users SET failed_login_attempts=0, locked_until=NULL WHERE id=$1")
+            .bind(account.user.id)
+            .execute(&mut *tx)
+            .await?;
+    }
     sessions::start_session(&state, &headers, &account.user, &key, tx).await
 }
 

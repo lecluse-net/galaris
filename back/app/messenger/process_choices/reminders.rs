@@ -17,20 +17,28 @@ pub(in crate::app::messenger) fn schedule(metadata: &mut Value, first: i64, seco
     metadata["_reminder_delays"] = json!([second * 3600]);
 }
 
+const RETRY: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(300);
+
 pub(crate) async fn serve_reminders(pool: PgPool, shutdown: CancellationToken) {
-    let mut timer = tokio::time::interval(Duration::from_secs(60));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut due = tokio::time::Instant::now();
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => return,
-            _ = timer.tick() => {}
+            _ = tokio::time::sleep_until(due) => {}
         }
-        tokio::select! {
+        let started = tokio::time::Instant::now();
+        let wait = tokio::select! {
             _ = shutdown.cancelled() => return,
-            outcome = batch(&pool, None) => if outcome.is_err() {
+            outcome = batch(&pool, None) => outcome.unwrap_or_else(|_| {
                 tracing::warn!("Unable to read native choice reminders");
-            }
-        }
+                RETRY
+            }),
+        };
+        // New reminders are scheduled at least four hours out. The same
+        // bounded scan finds the next deadline, with a five-minute safety
+        // scan for older writers and the original cadence while offline.
+        due = started + if crate::app::signals::online() { wait } else { wait.min(RETRY) };
     }
 }
 
@@ -40,28 +48,40 @@ struct Candidate {
     room: Uuid,
     user_id: i32,
     due: String,
+    wait: i32,
 }
 
-async fn batch(pool: &PgPool, only: Option<Uuid>) -> Result<(), sqlx::Error> {
+async fn batch(pool: &PgPool, only: Option<Uuid>) -> Result<Duration, sqlx::Error> {
     let rows = sqlx::query_as::<_, Candidate>(
         "SELECT i.id, m.messenger_room_id AS room, u.galaris_user_id AS user_id,
-          i.metadata->>'_reminder_due' AS due
+          i.metadata->>'_reminder_due' AS due,
+          CASE WHEN slot.next_due>statement_timestamp()
+               THEN ceil(extract(epoch FROM slot.next_due-statement_timestamp()))::integer
+               ELSE 0 END AS wait
          FROM public.messenger_interactions i
          JOIN public.services s ON s.id=i.service_id AND s.code='chat'
          JOIN public.messenger_messages m ON m.id=CASE WHEN pg_input_is_valid(i.prompt_message_id,'uuid')
            THEN i.prompt_message_id::uuid END AND m.messenger_room_id::text=i.room_id
          JOIN public.messenger_users u ON u.id=m.messenger_user_id AND u.galaris_user_id IS NOT NULL
+         CROSS JOIN LATERAL (
+             SELECT CASE WHEN pg_input_is_valid(i.metadata->>'_reminder_due','timestamp with time zone')
+                         THEN (i.metadata->>'_reminder_due')::timestamptz END AS next_due
+         ) slot
          WHERE ($1::uuid IS NULL OR i.id=$1) AND i.status='PENDING' AND i.free_text
            AND i.user_id='user:'||u.galaris_user_id::text AND i.agent_id IS NOT NULL
            AND i.connection_id=m.connection_id AND i.service_id=m.service_id
            AND i.metadata ? '_reminder_due' AND (i.expires_at IS NULL OR i.expires_at>statement_timestamp())
            AND ((i.kind='process_human_activity' AND m.metadata->'native_process_question'=to_jsonb(i.id))
              OR (i.kind='planner_clarification' AND m.metadata->'native_clarification'=to_jsonb(i.id)))
-           AND CASE WHEN pg_input_is_valid(i.metadata->>'_reminder_due','timestamp with time zone')
-             THEN (i.metadata->>'_reminder_due')::timestamptz<=statement_timestamp() ELSE false END
-         ORDER BY i.metadata->>'_reminder_due',i.id LIMIT 5",
-    ).bind(only).fetch_all(pool).await?;
+           AND slot.next_due<=statement_timestamp()+make_interval(secs=>$2)
+         ORDER BY slot.next_due,i.id LIMIT 5",
+    ).bind(only).bind(IDLE.as_secs_f64()).fetch_all(pool).await?;
+    let mut next = IDLE;
     for row in rows {
+        if row.wait > 0 {
+            return Ok(next.min(Duration::from_secs(row.wait as u64)));
+        }
+        next = RETRY;
         if !matches!(
             tokio::time::timeout(Duration::from_secs(10), deliver(pool, row)).await,
             Ok(Ok(()))
@@ -69,7 +89,7 @@ async fn batch(pool: &PgPool, only: Option<Uuid>) -> Result<(), sqlx::Error> {
             tracing::warn!("Native choice reminder interrupted");
         }
     }
-    Ok(())
+    Ok(next)
 }
 
 #[derive(sqlx::FromRow)]

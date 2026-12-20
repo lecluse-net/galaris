@@ -16,6 +16,29 @@ use crate::core::params::{crypto::Encryption, reveal_managed_secret};
 
 pub(crate) const DRIVER: &str = "openai_messages";
 
+/// Management exposes selectable identities, never endpoint coordinates.
+pub(crate) async fn options(
+    db: &mut sqlx::PgConnection,
+    skip: i64,
+    limit: i64,
+) -> Result<(serde_json::Value, i64), sqlx::Error> {
+    sqlx::query_as(
+        "WITH choices AS (
+            SELECT id,name,provider_code,driver_code,enabled FROM public.harnesses
+            WHERE provider_code=$1 AND enabled AND deleted_at IS NULL
+         ), page AS (SELECT * FROM choices ORDER BY lower(name),name,id OFFSET $2 LIMIT $3)
+         SELECT coalesce(jsonb_agg(to_jsonb(page)||jsonb_build_object('agent_id',null)
+                          ORDER BY lower(name),name,id),'[]'::jsonb),
+                (SELECT count(*) FROM choices)
+         FROM page",
+    )
+    .bind(DRIVER)
+    .bind(skip)
+    .bind(limit)
+    .fetch_one(db)
+    .await
+}
+
 #[derive(Serialize, Deserialize, PartialEq)]
 pub(crate) struct Target {
     pub(crate) assignment: Uuid,
@@ -103,27 +126,16 @@ pub(crate) async fn resolve(
     if row.extensions && principal.is_none() {
         return Ok(None);
     }
-    let selected =
-        if row.passthrough {
-            let profile = match row.profile_id {
-                Some(id) => Some(id),
-                None => crate::app::llm::profile_selection::current_profile_id(tx).await?,
-            };
-            // Choose the agent's standard executor. A missing or private model
-            // cannot silently fall back to the endpoint's configured alias.
-            let Some(selected)=sqlx::query_as::<_,(i32,i32,String)>(
-            "SELECT p.id,m.id,m.code FROM llm_profiles p JOIN llms m ON m.id=p.text_standard_llm_id
-             JOIN llm_providers provider ON provider.id=m.llm_provider_id
-             WHERE p.id=$1 AND m.deleted_at IS NULL AND m.resource_type='model'
-               AND m.input_text AND m.output_text AND btrim(m.code)<>''
-               AND provider.deleted_at IS NULL AND provider.is_active
-               AND (provider.user_id IS NULL OR provider.user_id=$2)
-             FOR SHARE OF p,m,provider")
-          .bind(profile).bind(row.owner).fetch_optional(&mut **tx).await? else{return Ok(None)};
-            Some(selected)
-        } else {
-            None
+    let selected = if row.passthrough {
+        let Some(selected) = crate::app::llm::profile_selection::lock_external_executor(
+            tx, row.profile_id, row.owner,
+        ).await? else {
+            return Ok(None);
         };
+        Some(selected)
+    } else {
+        None
+    };
     let coordinates = format!(
         "{:x}",
         Sha256::digest(json!([base, model, row.token, policy]).to_string())

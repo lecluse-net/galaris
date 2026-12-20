@@ -56,6 +56,9 @@ pub(crate) async fn reference_titles(
     agent: Option<i32>,
     process_admin: bool,
 ) -> Result<HashMap<String,String>,sqlx::Error> {
+    if references.is_empty() {
+        return Ok(HashMap::new());
+    }
     let (mut codes,mut runs) = (Vec::new(),Vec::new());
     for reference in references {
         match reference {
@@ -88,4 +91,33 @@ pub(crate) async fn reference_titles(
         .bind(codes).bind(user).bind(global).bind(agent).bind(process_admin).bind(runs)
         .fetch_all(db).await?;
     Ok(rows.into_iter().collect())
+}
+
+/// Documents authorizes the source and passes its canonical URI and aliases.
+/// The definition ACL and optional run search share that same snapshot.
+pub(crate) async fn data_usages(
+    db: &mut PgConnection,
+    uris: &[String],
+    user: i32,
+    global: bool,
+    admin: bool,
+    runs: bool,
+    size: i64,
+    offset: i64,
+) -> Result<(i64, serde_json::Value), sqlx::Error> {
+    static USAGES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        include_str!("data_usages.sql")
+            .replace("/* visible definitions */", &super::definition_read_sql())
+    });
+    sqlx::query_as(&USAGES)
+        .bind(uris)
+        .bind(user)
+        .bind(global)
+        .bind(None::<i32>)
+        .bind(admin)
+        .bind(runs)
+        .bind(size)
+        .bind(offset)
+        .fetch_one(db)
+        .await
 }

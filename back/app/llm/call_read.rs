@@ -8,9 +8,32 @@ use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
 use super::document_summary::PRIVATE_REQUEST_FIELD;
+use crate::core::{authorize, user::Actor};
 pub(crate) mod inspection;
 mod queries;
 pub(super) use queries::{History, Page, Selection, history, list, preview};
+
+pub(crate) const ACCESS: &[&str] = &["LLM_CALL_ACCESS", "LLM_CALL_CONTROL"];
+
+pub(crate) async fn call_access(
+    db: &mut PgConnection,
+    actor: &Actor,
+) -> Result<(bool, bool), sqlx::Error> {
+    access(db, actor, ACCESS).await
+}
+
+pub(super) async fn access(
+    db: &mut PgConnection,
+    actor: &Actor,
+    required: &[&str],
+) -> Result<(bool, bool), sqlx::Error> {
+    let codes = [required, &["AGENT_MANAGE_ALL"]].concat();
+    let grants = authorize::granted_codes_in(db, actor, &codes).await?;
+    Ok((
+        required.iter().any(|code| grants.contains(*code)),
+        grants.contains("AGENT_MANAGE_ALL"),
+    ))
+}
 
 const RUNNING_SQL: &str = concat!(
     include_str!("call_visibility.sql"),

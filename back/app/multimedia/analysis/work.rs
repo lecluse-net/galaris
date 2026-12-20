@@ -14,25 +14,27 @@ impl Read {
         requester: i32,
         role: Option<i32>,
     ) -> Result<(i32, i32, [u8; 32])> {
-        let (service, connection, owner) = self.access(tx, agent).await?;
+        let access = self.access(tx, agent).await?;
+        let (service, connection, owner) = access.source;
         let rights: &[&str] = if self == Self::Transcribe {
             &["FILE_EDIT"]
         } else {
             &["FILE_ACCESS", "FILE_EDIT"]
         };
+        // The live media grant already pins these file rights across all
+        // assignments. A Work with a selected role additionally needs that role.
         if storage::configured_file_root().is_none()
             || owner != requester
-            || !authorize::lock_any(tx, owner, role, rights)
+            || (role.is_some() && !authorize::lock_any(tx, owner, role, rights)
                 .await
-                .map_err(|_| STORAGE)?
+                .map_err(|_| STORAGE)?)
         {
             return Err(DENIED);
         }
-        let file = caps::file_delivery_access(tx, agent).await?;
         Ok((
             service,
             connection,
-            Sha256::digest(json!([agent, requester, role, file]).to_string()).into(),
+            Sha256::digest(json!([agent, requester, role, access.files]).to_string()).into(),
         ))
     }
 }
@@ -61,7 +63,7 @@ impl Read {
         proof: &Value,
         key: Option<&Encryption>,
     ) -> Result<()> {
-        let (_, _, owner) = self.access(tx, agent).await?;
+        let (_, _, owner) = self.access(tx, agent).await?.source;
         let current = specialist::select_in(tx, key, agent, Some(owner), self.specialty(), None)
             .await
             .map_err(|_| DENIED)?;
@@ -88,10 +90,9 @@ impl Read {
         ] {
             let Some(uri) = uri else { continue };
             let source = Source::lock(tx, agent, uri, limit).await?;
-            let bytes = source.bytes(tx).await?;
-            if hex::encode(Sha256::digest(bytes)) != source.sha {
-                return Err(DENIED);
-            }
+            // The manifest is locked above. Storage enforces the current
+            // size limit and verifies the bytes against that exact digest.
+            source.bytes(tx).await?;
             sources[uri] = json!(source.sha);
         }
         let cached = media_analysis::read(

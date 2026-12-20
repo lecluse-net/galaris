@@ -4,15 +4,21 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 mod archived_accounts;
+mod catalogue;
+mod decisions;
+pub(crate) use catalogue::{bridge_definition, bridge_protocols};
 mod contact_rebuild;
-pub(crate) use contact_rebuild::rebuild_contacts;
+pub(crate) use contact_rebuild::{rebuild_contacts, replace_contact_reference};
 mod download;
 pub(crate) use download::{download_archive, resolve as resolve_archive, Attachment as ArchivedAttachment};
 pub(crate) mod service_deleted;
 pub(crate) mod clarification;
-pub(crate) use archived_accounts::{archived_accounts, remote_archives, verify_archive, VerifiedArchive, with_archive_accounts};
+pub(crate) use archived_accounts::{
+    VerifiedArchive, archived_accounts, remote_archives, verified_archives, verify_archive, with_archive_accounts,
+};
 pub(crate) mod external_delivery;
 pub(crate) mod external_ingress;
+pub(crate) mod file_browser;
 pub(crate) mod inbound_work;
 pub(crate) mod listeners;
 mod models;
@@ -22,6 +28,7 @@ pub(crate) mod interaction_answer;
 pub(crate) mod native_events;
 pub(crate) mod native_fork;
 pub(crate) mod native_history;
+pub(crate) use native_history::lock_managed_message;
 pub(crate) mod native_input;
 pub(crate) mod native_preferences;
 pub(crate) mod native_read_marker;
@@ -29,14 +36,24 @@ pub(crate) mod native_recipients;
 pub(crate) mod native_reply;
 pub(crate) mod native_resources;
 pub(crate) mod native_room;
+pub(crate) use native_room::personal_room;
 pub(crate) mod native_room_list;
 pub(crate) mod unread;
 mod privileges;
 pub(crate) mod requests;
 pub(crate) mod remote;
 mod router;
-pub(crate) use router::{bridge_protocols, bridge_definition, routes, test_saved_connection, active_messenger_route, search_agent_users, DirectoryUser};
+pub(crate) use router::routes;
+mod diagnostics;
+pub(crate) use diagnostics::test_saved_connection;
+mod directory;
+pub(crate) use directory::{
+    DirectoryUser, active_messenger_route, active_messenger_routes, human_directory_users, human_identities,
+    lock_human_binding, search_agent_users,
+};
 pub(crate) mod setup_status;
+mod topics;
+pub(crate) use topics::{apply_live_topic, apply_round_output_topic, move_topic_items, reassign_retired_topic};
 
 /// Project the live Messenger evidence for a stored part in a lateral query.
 /// The caller supplies the JSON part as part.value and the selected Agent as $1.
@@ -108,10 +125,35 @@ async fn notify_chat_message(
     message: &str,
     is_new: bool,
 ) -> Result<(), sqlx::Error> {
-    let room_name = format!("ChatRoom:{room}");
+    crate::core::websocket::notify_batch(db, chat_notices(room, message, is_new).into()).await
+}
+
+fn chat_notices(
+    room: Uuid,
+    message: &str,
+    is_new: bool,
+) -> [(&'static str, Option<String>, serde_json::Value); 2] {
     let data = json!({"room_id":room, "message_id":message, "is_new":is_new});
-    for event in ["chat.personal_message", "chat.message"] {
-        crate::core::websocket::notify(db, event, Some(&room_name), data.clone()).await?;
+    let room = Some(format!("ChatRoom:{room}"));
+    [
+        ("chat.personal_message", room.clone(), data.clone()),
+        ("chat.message", room, data),
+    ]
+}
+
+async fn notify_prompt_updates(
+    db: &mut Transaction<'_, Postgres>,
+    prompts: &[(Option<String>, Option<String>)],
+) -> Result<(), sqlx::Error> {
+    for chunk in prompts.chunks(128) {
+        let notices = chunk
+            .iter()
+            .filter_map(|(room, message)| {
+                Some((Uuid::parse_str(room.as_deref()?).ok()?, message.as_deref()?))
+            })
+            .flat_map(|(room, message)| chat_notices(room, message, false))
+            .collect();
+        crate::core::websocket::notify_batch(db, notices).await?;
     }
     Ok(())
 }

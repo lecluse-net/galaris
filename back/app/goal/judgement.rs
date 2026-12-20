@@ -440,20 +440,7 @@ async fn unavailable_proof(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> Result<Proof, sqlx::Error> {
-    let authority = sqlx::query_scalar::<_, sqlx::types::Json<InferenceAuthority>>(
-        "SELECT authority FROM public.llm_inferences
-         WHERE id=$1 AND status IN ('completed','failed','interrupted','stopped')
-           AND request ? 'run_file' AND request->'run_id'=to_jsonb(id)
-           AND request->>'purpose'=$2 AND request#>>'{origin,kind}'='standalone'
-           AND request#>>'{output,kind}'='decision'
-           AND request->'agent_id'=authority#>'{origin_claim,agent}'
-           AND request->'llm_id'=authority#>'{origin_claim,model}'
-           AND authority->'requester_user_id'=to_jsonb(requester_user_id)",
-    )
-    .bind(id)
-    .bind(PURPOSE)
-    .fetch_one(&mut **tx)
-    .await?;
+    let authority = crate::app::llm::store::terminal_decision_authority(tx, id, PURPOSE).await?;
     Proof::from_authority(id, &authority).map_err(storage)
 }
 
@@ -498,14 +485,7 @@ pub(super) async fn poll(
         return Ok(Poll::Waiting);
     }
     // Account from the physical journal without loading private content twice.
-    let (calls, cost): (i64, f64) = sqlx::query_as(
-        "SELECT count(*), coalesce(sum(c.cost),0)::double precision
-         FROM public.llm_inference_attempts a
-         JOIN public.llm_calls c ON c.inference_attempt_id=a.id WHERE a.inference_id=$1",
-    )
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let (calls, cost) = crate::app::llm::store::inference_cost(tx, id).await?;
     if !cost.is_finite() || cost < 0.0 {
         return Err(sqlx::Error::Protocol(
             "Invalid Goal Decision journal cost".into(),
@@ -570,7 +550,7 @@ pub(super) async fn poll(
     }
     let stop = precise.unwrap_or(false);
     let Some(work_cost) =
-        release_goal_judgement_for_terminal_work(tx, source.work, proof.work_revision).await?
+        release_goal_judgement_for_terminal_work(tx, source.work, Some(proof.work_revision)).await?
     else {
         return Ok(Poll::Waiting);
     };

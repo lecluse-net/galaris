@@ -253,6 +253,18 @@ pub(super) async fn exercise(
             preview(outbound, uri).send().await?.status(),
             StatusCode::NOT_FOUND
         );
+        // Discovering the same checkout again must never reinstate a grant,
+        // even for the Console owner.
+        let registered = Uuid::parse_str(opened["id"].as_str().unwrap())?;
+        sqlx::query("DELETE FROM code_grants WHERE workspace_id=$1 AND user_id=$2")
+            .bind(registered)
+            .bind(user)
+            .execute(pool)
+            .await?;
+        assert_eq!(open(uri).send().await?.status(), StatusCode::FORBIDDEN);
+        assert!(!sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM code_grants WHERE workspace_id=$1 AND user_id=$2)"
+        ).bind(registered).bind(user).fetch_one(pool).await?);
         sqlx::query("DELETE FROM code_workspaces WHERE connection_id=$1")
             .bind(fixture.account)
             .execute(pool)

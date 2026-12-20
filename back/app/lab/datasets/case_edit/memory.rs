@@ -134,9 +134,8 @@ pub(in crate::app::lab::datasets) fn resolve(
 /// Reuse the editor's conversion of historical messages for queued Lab runs.
 pub(in crate::app::lab) fn normalize_native(mut native: Value) -> Result<Value, ApiError> {
     static INPUT: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
-        let schema: Value =
-            serde_json::from_str(include_str!("../memory_input.json")).expect("Lab memory input");
-        jsonschema::validator_for(&schema).expect("Memory extraction contract")
+        jsonschema::validator_for(&crate::app::lab::catalogue::MEMORY_INPUT)
+            .expect("Memory extraction contract")
     });
     let fields = native.as_object_mut().ok_or_else(invalid)?;
     fields.retain(|name, _| {

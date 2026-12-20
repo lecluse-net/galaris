@@ -10,16 +10,21 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction, types::Json as SqlJson};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Json as SqlJson};
+use std::sync::LazyLock;
 
-use super::dialogue::{human_dialogue_scope, lock_human_dialogue_for_role};
+use super::dialogue::{self, lock_human_dialogue_for_role};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
+    team::Team,
     user::Actor,
 };
 
-const READ: &[&str] = &["AGENT_ACCESS", "AGENT_EDIT"];
+pub(super) mod options;
+
+static PROFILES: LazyLock<String> =
+    LazyLock::new(|| dialogue::with_contacts(include_str!("management_read/profiles.sql")));
 const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 const TEAM_ACCESS: &[&str] = &["TEAM_ACCESS"];
 
@@ -61,14 +66,7 @@ struct SelectionQuery {
     scope: Scope,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Team {
-    id: i32,
-    name: String,
-    order: i32,
-}
-
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 struct AgentOption {
     id: i32,
     agent_id: i32,
@@ -81,24 +79,18 @@ struct AgentOption {
 }
 
 async fn snapshot(pool: &PgPool) -> Result<Transaction<'_, Postgres>, sqlx::Error> {
-    let mut db = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *db)
-        .await?;
-    Ok(db)
+    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await
 }
 
-async fn management_is_global(
-    db: &mut Transaction<'_, Postgres>, actor: &Actor,
-) -> Result<bool, sqlx::Error> {
-    authorize::lock_any(db, actor.user.id, actor.role_id, MANAGE_ALL).await
-}
-
+/// Return the global management grant pinned with the read privilege.
 async fn require_read(
     db: &mut Transaction<'_, Postgres>, actor: &Actor, headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    if authorize::lock_any(db, actor.user.id, actor.role_id, READ).await? {
-        return Ok(());
+) -> Result<bool, ApiError> {
+    let grants = authorize::lock_granted_codes_in(
+        db, actor.user.id, actor.role_id, &["AGENT_ACCESS", "AGENT_EDIT", "AGENT_MANAGE_ALL"],
+    ).await?;
+    if grants.contains("AGENT_ACCESS") || grants.contains("AGENT_EDIT") {
+        return Ok(grants.contains("AGENT_MANAGE_ALL"));
     }
     Err(ApiError::new(StatusCode::FORBIDDEN, localized(headers, [
         "Agent access required", "Accès aux agents requis", "需要访问智能体的权限",
@@ -124,29 +116,12 @@ async fn list(
     query: Result<Query<AgentPage>, QueryRejection>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     let mut db = snapshot(&state.pool).await?;
-    require_read(&mut db, &actor, &headers).await?;
+    let global = require_read(&mut db, &actor, &headers).await?;
     let Query(page) = query.map_err(|_| invalid_query(&headers))?;
     if page.skip < 0 || !(1..=500).contains(&page.limit) {
         return Err(invalid_query(&headers));
     }
-    let global = management_is_global(&mut db, &actor).await?;
-    let owner_only = !global && page.agent_driver.is_some();
-    let visible = if global || owner_only {
-        None
-    } else {
-        Some(human_dialogue_scope(&mut db, actor.user.id, actor.role_id).await?)
-    };
-    let rows = sqlx::query_scalar(include_str!("management_read/profiles.sql"))
-        .bind(actor.user.id)
-        .bind(global)
-        .bind(visible)
-        .bind(page.agent_driver)
-        .bind(None::<i32>)
-        .bind(owner_only)
-        .bind(page.limit)
-        .bind(page.skip)
-        .fetch_all(&mut *db)
-        .await?;
+    let rows = profiles(&mut db, actor.user.id, global, Profiles::Page(page)).await?;
     db.commit().await?;
     Ok(Json(rows))
 }
@@ -158,9 +133,8 @@ async fn detail(
     Path(id): Path<i32>,
 ) -> Result<Json<Value>, ApiError> {
     let mut db = snapshot(&state.pool).await?;
-    require_read(&mut db, &actor, &headers).await?;
-    let global = management_is_global(&mut db, &actor).await?;
-    if !global && !lock_human_dialogue_for_role(&mut db, id, actor.user.id, actor.role_id).await? {
+    let global = require_read(&mut db, &actor, &headers).await?;
+    if !global && !dialogue::lock_local_contact(&mut db, id, actor.user.id).await? {
         return Err(missing_agent(&headers));
     }
     let profile = profile_in(&mut db, actor.user.id, global, id)
@@ -177,16 +151,38 @@ pub(super) async fn profile_in(
     global: bool,
     id: i32,
 ) -> Result<Option<Value>, sqlx::Error> {
-    sqlx::query_scalar(include_str!("management_read/profiles.sql"))
+    Ok(profiles(db, viewer, global, Profiles::Authorized(id)).await?.pop())
+}
+
+enum Profiles {
+    Page(AgentPage),
+    Authorized(i32),
+}
+
+/// The single-profile path follows a locked admission, including delegated
+/// administration. A list is restricted to contacts unless the viewer manages
+/// everyone. Filtering by a driver must never disclose a peer's configuration.
+async fn profiles(
+    db: &mut PgConnection,
+    viewer: i32,
+    global: bool,
+    query: Profiles,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let (page, id) = match query {
+        Profiles::Page(page) => (page, None),
+        Profiles::Authorized(id) => (AgentPage { limit: 1, ..AgentPage::default() }, Some(id)),
+    };
+    let owner_only = !global && page.agent_driver.is_some();
+    sqlx::query_scalar(&PROFILES)
         .bind(viewer)
         .bind(global)
-        .bind(None::<Vec<i32>>)
-        .bind(None::<String>)
+        .bind(id.is_none() && !global && !owner_only)
+        .bind(page.agent_driver)
         .bind(id)
-        .bind(false)
-        .bind(1_i64)
-        .bind(0_i64)
-        .fetch_optional(&mut *db)
+        .bind(owner_only)
+        .bind(page.limit)
+        .bind(page.skip)
+        .fetch_all(db)
         .await
 }
 
@@ -197,31 +193,44 @@ async fn selection(
     query: Result<Query<SelectionQuery>, QueryRejection>,
 ) -> Result<Json<Vec<AgentOption>>, ApiError> {
     let Query(query) = query.map_err(|_| invalid_query(&headers))?;
-    let mut db = snapshot(&state.pool).await?;
-    let (visible, owner) = match query.scope {
-        Scope::Catalogue | Scope::Dialogue => (
-            Some(human_dialogue_scope(&mut db, actor.user.id, actor.role_id).await?), None,
-        ),
-        Scope::Management => (
-            None, (!management_is_global(&mut db, &actor).await?).then_some(actor.user.id),
-        ),
-        Scope::Teams => {
-            if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, TEAM_ACCESS).await? {
-                return Err(ApiError::new(StatusCode::FORBIDDEN, localized(&headers, [
-                    "Team access required", "Accès aux équipes requis", "需要访问团队的权限",
-                ])));
-            }
-            (None, None)
-        }
+    let options = if query.scope == Scope::Teams {
+        let directory = options::teams(&state.pool, &actor).await?.ok_or_else(|| {
+            ApiError::new(StatusCode::FORBIDDEN, localized(&headers, [
+                "Team access required", "Accès aux équipes requis", "需要访问团队的权限",
+            ]))
+        })?;
+        directory.iter().map(|row| AgentOption {
+            id: row.id,
+            agent_id: row.id,
+            label: row.label.trim_matches(' ').to_owned(),
+            has_avatar: row.has_avatar,
+            updated_at: None,
+            driver: None,
+            teams: row.teams.clone(),
+        }).collect()
+    } else {
+        let mut db = snapshot(&state.pool).await?;
+        let management = query.scope == Scope::Management;
+        let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+        let rows = options::select(
+            &mut *db,
+            (!management).then_some(actor.user.id),
+            global,
+            (management && !global).then_some(actor.user.id),
+            query.scope != Scope::Dialogue,
+            management,
+        ).await?;
+        db.commit().await?;
+        rows.into_iter().map(|row| AgentOption {
+            id: row.id,
+            agent_id: row.id,
+            label: row.label.trim_matches(' ').to_owned(),
+            has_avatar: row.has_avatar,
+            updated_at: row.updated_at,
+            driver: row.driver,
+            teams: row.teams,
+        }).collect()
     };
-    let options = sqlx::query_as(include_str!("management_read/selection.sql"))
-        .bind(visible)
-        .bind(owner)
-        .bind(matches!(query.scope, Scope::Catalogue | Scope::Management))
-        .bind(query.scope == Scope::Management)
-        .fetch_all(&mut *db)
-        .await?;
-    db.commit().await?;
     Ok(Json(options))
 }
 
@@ -260,7 +269,11 @@ pub(crate) async fn avatar_content(
     .await?
     .flatten()
     else { return Ok(None); };
-    let mime = if bytes.starts_with(b"\x89PNG") {
+    Ok(Some((avatar_mime(&bytes), bytes)))
+}
+
+pub(super) fn avatar_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
         "image/png"
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         "image/gif"
@@ -268,8 +281,7 @@ pub(crate) async fn avatar_content(
         "image/webp"
     } else {
         "image/jpeg"
-    };
-    Ok(Some((mime,bytes)))
+    }
 }
 
 #[cfg(test)]

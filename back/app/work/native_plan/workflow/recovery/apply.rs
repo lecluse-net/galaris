@@ -194,25 +194,29 @@ pub(super) async fn publish(
         return Err(PlanPublishError::Conflict);
     }
     let count = amended.leaves.len() - plan.leaves.len();
-    for (index, child) in publication
-        .children
-        .iter()
-        .enumerate()
-        .skip(cursor + 1)
-        .rev()
-    {
-        let update=sqlx::query("UPDATE public.work SET data=data||jsonb_build_object('plan_step',$4::integer)
-            WHERE id=$1 AND parent_id=$2 AND data->'plan_step'=$3::jsonb AND status='DISPATCH' AND paused
-              AND attempt_count=0 AND lease_token IS NULL AND deleted_at IS NULL AND NOT cancel_requested")
-            .bind(child).bind(root).bind(json!(index)).bind((index+count) as i32).execute(&mut **tx).await?;
-        if update.rows_affected() != 1 {
+    let suffix = publication.children.get(cursor + 1..).ok_or(PlanPublishError::Conflict)?;
+    if !suffix.is_empty() {
+        let update = sqlx::query(
+            "UPDATE public.work w
+             SET data=w.data||jsonb_build_object('plan_step',child.ordinal+$3::integer+$4::integer)
+             FROM unnest($1::uuid[]) WITH ORDINALITY AS child(id,ordinal)
+             WHERE w.id=child.id AND w.parent_id=$2 AND w.data->'plan_step'=to_jsonb(child.ordinal+$3::integer)
+               AND w.status='DISPATCH' AND w.paused AND w.attempt_count=0 AND w.lease_token IS NULL
+               AND w.deleted_at IS NULL AND NOT w.cancel_requested",
+        )
+        .bind(suffix)
+        .bind(root)
+        .bind(cursor as i32)
+        .bind(count as i32)
+        .execute(&mut **tx)
+        .await?;
+        if update.rows_affected() != suffix.len() as u64 {
             return Err(PlanPublishError::Conflict);
         }
     }
-    let mut ids = Vec::new();
-    for index in cursor + 1..=cursor + count {
-        ids.push(materialize_leaf(tx, &source, root, index, &amended.leaves[index]).await?);
-    }
+    let additions = amended.leaves.get(cursor + 1..cursor + 1 + count)
+        .ok_or(PlanPublishError::Conflict)?;
+    let ids = materialize_leaves(tx, &source, root, cursor + 1, additions).await?;
     publication.children.splice(cursor + 1..cursor + 1, ids);
     state["status"] = json!("replan");
     state

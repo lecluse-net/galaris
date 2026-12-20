@@ -1,10 +1,9 @@
 //! Memory-owned HTTP agenda. MCP has a different Calendar event projection.
-use super::{LIMIT, Source, calendar_match, occurrence, timezone_name};
+use super::{LIMIT, Page, calendar_match, candidates, occurrence, timezone_name};
 use crate::{
     app::{
-        document,
         documentation::Snapshots,
-        memory::{browse::graph_nodes, item_router::authorize_agent, privileges::READ},
+        memory::{browse::graph_nodes, access::authorize_agent, privileges::READ},
     },
     core::{
         http::{ApiError, AppState},
@@ -66,14 +65,6 @@ fn instant(text: &str) -> Option<DateTime<Utc>> {
     (1..=9999).contains(&at.year()).then_some(at)
 }
 
-#[derive(sqlx::FromRow)]
-struct Candidate {
-    #[sqlx(flatten)]
-    source: Source,
-    lock_version: i32,
-    needs_proof: bool,
-}
-
 async fn read(
     State(state): State<AppState>,
     actor: Actor,
@@ -105,28 +96,17 @@ async fn read(
     };
     let zone = timezone_name().parse::<Tz>().unwrap_or(chrono_tz::UTC);
     let agent = window.agent_id;
-    let sql = include_str!("http.sql").replace(
-        "/* document rights */",
-        &document::agent_graph_references_sql(),
-    );
     let mut after = None::<Uuid>;
     let mut items = BTreeMap::new();
     loop {
         let mut db = state.pool.begin().await?;
         authorize_agent(&mut db, &actor, Some(agent), READ, false).await?;
-        sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-        let candidates = sqlx::query_as::<_, Candidate>(&sql)
-            .bind(agent)
-            .bind(after)
-            .bind(None::<&[Uuid]>)
-            .bind(false)
-            .fetch_all(&mut *db)
-            .await?;
-        let done = candidates.len() < 500;
-        after = candidates.last().map(|candidate| candidate.source.id);
+        let page = candidates(&mut db, agent, Page::Scan(after)).await?;
+        let done = page.len() < 500;
+        after = page.last().map(|candidate| candidate.source.id);
         let mut selected = Vec::new();
         let mut checks = HashMap::new();
-        for (index, candidate) in candidates.into_iter().enumerate() {
+        for (index, candidate) in page.into_iter().enumerate() {
             if index % 128 == 0 {
                 tokio::task::yield_now().await;
             }
@@ -147,13 +127,7 @@ async fn read(
             let allowed: HashSet<_> = admitted.into_iter().collect();
             // Source checks can involve remote I/O. Use a fresh statement
             // for current dates, scope and excerpts before expanding them.
-            let rows = sqlx::query_as::<_, Candidate>(&sql)
-                .bind(agent)
-                .bind(None::<Uuid>)
-                .bind(&selected)
-                .bind(excerpt)
-                .fetch_all(&mut *current)
-                .await?;
+            let rows = candidates(&mut current, agent, Page::Current(&selected, excerpt)).await?;
             current.commit().await?;
             for candidate in rows {
                 let mut row = candidate.source;

@@ -8,7 +8,10 @@ use sqlx::{Postgres, Transaction};
 use subtle::ConstantTimeEq;
 
 use super::*;
-use crate::core::{authorize, user::Actor};
+use crate::{
+    app::llm::codex_accounts::{self, Account},
+    core::{authorize, user::Actor},
+};
 
 #[cfg(test)]
 tokio::task_local! {
@@ -54,13 +57,6 @@ pub(crate) struct DevicePoll {
     pub on_behalf_of: Option<i32>,
 }
 
-#[derive(sqlx::FromRow, PartialEq)]
-struct Account {
-    user_id: Option<i32>,
-    updated_at: Option<DateTime<Utc>>,
-    oauth_device_challenge: Option<Value>,
-}
-
 fn digest(id: &str, code: &str) -> String {
     hex::encode(Sha256::digest(format!("{id}\0{code}")))
 }
@@ -82,25 +78,9 @@ async fn account(
         return Err(expired());
     }
     let editor = authorize::lock_any(tx, user, actor.role_id, &["LLM_PROVIDER_EDIT"]).await?;
-    sqlx::query_as(
-        "SELECT user_id, updated_at, oauth_device_challenge FROM public.llm_providers p
-        WHERE id=$1 AND catalog_code='openai-codex' AND provider_type='openai_codex'
-          AND rtrim(base_url,'/')=$2 AND deleted_at IS NULL
-          AND (user_id IS NULL OR EXISTS (SELECT FROM users WHERE id=p.user_id AND is_active))
-          AND ( ($3::integer IS NULL AND subscription_acknowledged AND
-               ((user_id=$4 AND is_active) OR (user_id IS NULL AND chatgpt_configured AND $5)))
-             OR ($5 AND user_id=$3 AND (chatgpt_configured OR is_active OR subscription_acknowledged
-                    OR NULLIF(oauth_credentials,'') IS NOT NULL)) )
-        FOR UPDATE",
-    )
-    .bind(id)
-    .bind(CODEX_BASE)
-    .bind(owner)
-    .bind(user)
-    .bind(editor)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(denied)
+    codex_accounts::lock_device(tx, id, CODEX_BASE, owner, user, editor)
+        .await?
+        .ok_or_else(denied)
 }
 
 impl DevicePoll {
@@ -173,9 +153,8 @@ pub(crate) async fn start(
         return Err(expired());
     }
     let challenge = json!({"actor":actor.user.id,"digest":digest(auth_id,user_code),"expires":Utc::now().timestamp()+expires_in,"delegation":delegation(actor.user.id,owner)});
-    sqlx::query("UPDATE public.llm_providers SET oauth_device_challenge=$2,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1")
-        .bind(id).bind(challenge).bind(actor.user.id).execute(&mut *tx).await?;
-    tx.commit().await?;
+    codex_accounts::challenge(&mut tx, id, &challenge, actor.user.id).await?;
+    crate::core::store::commit(tx, &state.pool, &["llm_providers"]).await?;
     Ok(json!({
         "verification_uri":format!("{AUTH}/codex/device"),"user_code":user_code,
         "device_auth_id":auth_id,"interval":interval,"expires_in":expires_in,
@@ -256,24 +235,7 @@ pub(crate) async fn poll(
         return Err(expired());
     }
     let encoded = encryption.encrypt(&credentials.to_string());
-    sqlx::query("UPDATE public.llm_providers SET oauth_credentials=$2, oauth_device_challenge=NULL, subscription_acknowledged=true, is_active=true, updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1")
-        .bind(id).bind(encoded).bind(actor.user.id).execute(&mut *tx).await?;
-    tx.commit().await?;
+    codex_accounts::connect(&mut tx, id, &encoded, actor.user.id).await?;
+    crate::core::store::commit(tx, &state.pool, &["llm_providers"]).await?;
     Ok(json!({"status":"connected","oauth_connected":true}))
-}
-
-pub(crate) async fn disconnect(
-    tx: &mut sqlx::PgConnection,
-    id: i32,
-    actor: i32,
-    editor: bool,
-) -> Result<(), ApiError> {
-    let result = sqlx::query(
-        "UPDATE public.llm_providers SET oauth_credentials=NULL,oauth_device_challenge=NULL,updated_at=clock_timestamp(),updated_by=$2
-        WHERE id=$1 AND catalog_code='openai-codex' AND deleted_at IS NULL AND (user_id=$2 OR (user_id IS NULL AND chatgpt_configured AND $3))",
-    ).bind(id).bind(actor).bind(editor).execute(tx).await?;
-    if result.rows_affected() != 1 {
-        return Err(denied());
-    }
-    Ok(())
 }

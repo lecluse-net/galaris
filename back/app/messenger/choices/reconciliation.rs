@@ -11,13 +11,5 @@ pub(crate) async fn sync_authorizations(
             .bind(request)
             .fetch_all(&mut **tx)
             .await?;
-    for (room, message) in prompts {
-        if let (Some(room), Some(message)) = (room, message)
-            && let Ok(room) = Uuid::parse_str(&room)
-            && !message.is_empty()
-        {
-            super::super::notify_chat_message(tx, room, &message, false).await?;
-        }
-    }
-    Ok(())
+    super::super::notify_prompt_updates(tx, &prompts).await
 }

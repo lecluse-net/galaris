@@ -4,6 +4,7 @@ use crate::app::{
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
+use std::sync::LazyLock;
 use uuid::Uuid;
 type Tx<'a> = Transaction<'a, Postgres>;
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Topic change.");
@@ -26,11 +27,11 @@ pub(super) async fn create(
     user: i32,
     args: Value,
 ) -> Result<Value, InferenceError> {
-    let schema = super::tools::Operation::Create.definition();
-    if !jsonschema::validator_for(&schema["inputSchema"])
-        .map_err(|_| InferenceError::Storage)?
-        .is_valid(&args)
-    {
+    static INPUT: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
+        let schema = super::tools::Operation::Create.definition();
+        jsonschema::validator_for(&schema["inputSchema"]).expect("valid built-in Topic creation schema")
+    });
+    if !INPUT.is_valid(&args) {
         return Err(INVALID);
     }
     Ok(json!(
@@ -113,17 +114,15 @@ pub(crate) async fn snapshot(
         }
         Op::Move | Op::Merge => vec![id(&args["source_topic_id"])?, id(&args["target_topic_id"])?],
     };
-    let rows: Vec<(Uuid,i32)>=sqlx::query_as("SELECT id,revision FROM public.topics WHERE id=ANY($1) AND deleted_at IS NULL ORDER BY id FOR UPDATE")
-        .bind(&ids).fetch_all(&mut **tx).await.map_err(storage)?;
     // The approval ledger fingerprints both sides of a committed mutation.
     // A retired source cannot justify another merge but remains identifiable.
+    let locked = super::read::lock_change(tx, &ids, op == Op::Merge).await.map_err(storage)?;
+    let rows = locked.revisions;
     if rows.len() != ids.len() {
-        if op == Op::Merge && rows.first().map(|r| r.0) == Some(ids[1]) {
-            let retired:Option<i32>=sqlx::query_scalar("SELECT revision FROM public.topics WHERE id=$1 AND deleted_at IS NOT NULL FOR SHARE")
-                .bind(ids[0]).fetch_optional(&mut **tx).await.map_err(storage)?;
-            if let Some(revision) = retired {
-                return Ok(json!({"eligible":false,"retired":revision,"target":rows}));
-            }
+        if op == Op::Merge && rows.first().map(|r| r.0) == Some(ids[1])
+            && let Some(revision) = locked.retired
+        {
+            return Ok(json!({"eligible":false,"retired":revision,"target":rows}));
         }
         return Err(InferenceError::Forbidden);
     }
@@ -137,10 +136,7 @@ pub(crate) async fn snapshot(
                     state["eligible"] = json!(false);
                     // The split appends its new Topic under the same source lock.
                     let dest = if op == Op::Split {
-                        let latest:Option<String>=sqlx::query_scalar("SELECT metadata->'split_topic_ids'->>-1 FROM public.topics WHERE id=$1")
-                            .bind(ids[0]).fetch_one(&mut **tx).await.map_err(storage)?;
-                        latest
-                            .and_then(|s| s.parse::<Uuid>().ok())
+                        locked.last_split
                             .ok_or(InferenceError::Forbidden)?
                     } else {
                         ids[1]
@@ -159,18 +155,7 @@ pub(crate) async fn snapshot(
         }
         Op::Update => state["eligible"] = json!(args["expected_revision"] == rows[0].1),
         Op::Merge => {
-            // Membership can change without advancing the Topic revision.
-            let stamp:String=sqlx::query_scalar("SELECT encode(sha256(convert_to(coalesce(string_agg(kind||':'||ref,',' ORDER BY kind,ref),''),'UTF8')),'hex') FROM (
-            SELECT 'work' AS kind,id::text ref FROM public.work WHERE topic_id=$1
-            UNION ALL SELECT 'msg',id::text FROM public.messenger_messages WHERE topic_id=$1
-            UNION ALL SELECT 'room',id::text FROM public.messenger_rooms WHERE topic_id=$1
-            UNION ALL SELECT 'round',id::text FROM public.conversation_rounds WHERE topic_id=$1
-            UNION ALL SELECT 'document',id::text FROM public.documents WHERE topic_id=$1
-            UNION ALL SELECT 'data',id::text FROM public.datasets WHERE topic_id=$1
-            UNION ALL SELECT 'edge',l.target_item_id::text FROM public.memory_links l JOIN public.topics t ON t.memory_item_id=l.source_item_id
-            WHERE t.id=$1 AND l.deleted_at IS NULL AND l.relation_type='topic_contains') members")
-                .bind(ids[0]).fetch_one(&mut **tx).await.map_err(storage)?;
-            state["members"] = json!(stamp);
+            state["members"] = json!(locked.members.ok_or(InferenceError::Storage)?);
         }
     }
     Ok(state)
@@ -229,7 +214,12 @@ async fn selection(
         ));
     }
     let ids = keys.iter().map(|(_, i)| *i).collect::<Vec<_>>();
-    let mut page = super::tools::items(tx, agent, user, source, None, 0, 500, Some(&ids)).await?;
+    // A single-kind selection needs only that section of the authorized
+    // dossier. In particular a Work move never loads the document list.
+    let kind = keys.first().zip(keys.last())
+        .filter(|(first, last)| first.0 == last.0)
+        .map(|(first, _)| first.0.to_owned());
+    let mut page = super::content::items(tx, agent, user, source, kind, 0, 500, Some(&ids)).await?;
     let rows = page["items"]
         .as_array_mut()
         .ok_or(InferenceError::Storage)?;
@@ -271,47 +261,43 @@ async fn transfer(
             .ok_or(InferenceError::Forbidden)?
     };
     let target = dest.id;
-    let mut links = vec![];
-    let mut counts = [0usize; 4];
+    let mut links = Vec::new();
+    let mut work = Vec::new();
+    let mut messages = Vec::new();
+    let mut rounds = Vec::new();
+    let mut turns = Vec::new();
     for item in selected.as_array().ok_or(INVALID)? {
         let key = id(&item["item_id"])?;
-        let (index, sql) = match item["item_type"].as_str() {
-            Some("work") => (
-                0,
-                "UPDATE public.work SET topic_id=$2,revision=revision+CASE WHEN lease_token IS NULL THEN 1 ELSE 0 END WHERE topic_id=$1 AND id=$3 AND deleted_at IS NULL AND agent_id=$4",
-            ),
-            Some("message") => (
-                1,
-                "UPDATE public.messenger_messages SET topic_id=$2 WHERE topic_id=$1 AND id=$3 AND deleted_at IS NULL AND connection_id IN (SELECT id FROM public.connections WHERE agent_id=$4 AND active)",
-            ),
-            Some("conversation_round" | "voice_turn") => {
-                let voice = item["item_type"] == "voice_turn";
-                let changed=sqlx::query("UPDATE public.conversation_rounds SET topic_id=$2 WHERE topic_id=$1 AND id=$3 AND room_id IN (SELECT r.id FROM public.messenger_rooms r JOIN public.connections c ON c.id=r.connection_id WHERE r.deleted_at IS NULL AND c.active AND c.agent_id=$4) AND (voice_session_id IS NOT NULL)=$5")
-                    .bind(source).bind(target).bind(key).bind(agent).bind(voice).execute(&mut **tx).await.map_err(storage)?;
-                if changed.rows_affected() != 1 {
-                    return Err(InferenceError::Forbidden);
-                }
-                counts[if voice { 3 } else { 2 }] += 1;
-                continue;
-            }
-            Some("memory" | "document") => {
-                links.push(key);
-                continue;
-            }
+        match item["item_type"].as_str() {
+            Some("work") => work.push(key),
+            Some("message") => messages.push(key),
+            Some("conversation_round") => rounds.push(key),
+            Some("voice_turn") => turns.push(key),
+            Some("memory" | "document") => links.push(key),
             _ => return Err(INVALID),
-        };
-        let changed = sqlx::query(sql)
-            .bind(source)
-            .bind(target)
-            .bind(key)
-            .bind(agent)
-            .execute(&mut **tx)
-            .await
-            .map_err(storage)?;
-        if changed.rows_affected() != 1 {
+        }
+    }
+    // Each owner repeats its live scope in the write. A partial batch cannot
+    // be published if even one item changed after selection.
+    if !work.is_empty()
+        && crate::app::work::move_topic_items(tx, source, target, agent, &work)
+            .await.map_err(storage)? != work.len() as u64
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    if !messages.is_empty()
+        && crate::app::messenger::move_topic_items(tx, source, target, agent, &messages)
+            .await.map_err(storage)? != messages.len() as u64
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    for (ids, voice) in [(&rounds, false), (&turns, true)] {
+        if !ids.is_empty()
+            && crate::app::conversation::move_topic_items(tx, source, target, agent, ids, voice)
+                .await.map_err(storage)? != ids.len() as u64
+        {
             return Err(InferenceError::Forbidden);
         }
-        counts[index] += 1;
     }
     if !links.is_empty() {
         let from = super::read::detail(tx, source)
@@ -339,7 +325,9 @@ async fn transfer(
             .await
             .map_err(storage)?;
         Ok(
-            json!({"topic":dest,"moved_memory_links":links.len(),"reassigned_work_items":counts[0],"reassigned_messages":counts[1],"reassigned_conversation_rounds":counts[2],"reassigned_voice_turns":counts[3],"reassigned_voice_sessions":0}),
+            json!({"topic":dest,"moved_memory_links":links.len(),"reassigned_work_items":work.len(),
+                "reassigned_messages":messages.len(),"reassigned_conversation_rounds":rounds.len(),
+                "reassigned_voice_turns":turns.len(),"reassigned_voice_sessions":0}),
         )
     } else {
         let moved = selection(tx, agent, user, target, args).await?;

@@ -7,12 +7,12 @@ use crate::{
         llm::{model_admission::specialist, store::InferenceAuthority},
         multimedia::{
             admission::{
-                self, AdmissionRuntime, Caller, FrameRef, FrozenFrame, Intent, ResultView,
+                self, AdmissionRuntime, Caller, FrameRef, FrozenFrame, Intent,
             },
             contracts::{Operation, Request},
             native_effects::specialty,
-            permit, provider,
-            store::{RunError, check_managed_store_in},
+            permit, provider, ResultView, RunError,
+            store::{check_managed_store_in, read_in},
         },
     },
     core::{params::crypto::Encryption, storage},
@@ -26,6 +26,10 @@ type Tx<'a> = Transaction<'a, Postgres>;
 struct Admission<'a> {
     encryption: &'a Encryption,
     permit: Uuid,
+    access: Access,
+}
+
+struct Access {
     origin: Origin,
     manager: i32,
     configuration: Value,
@@ -36,44 +40,45 @@ async fn context(
     tx: &mut Tx<'_>,
     agent: i32,
     token: i32,
-    operation: Operation,
-) -> Result<(Origin, i32, Value, (i32, i32)), RunError> {
-    let name = permit::function(operation)?.name;
-    let service =
-        sqlx::query_scalar::<_, i32>("SELECT id FROM public.services WHERE code='multimedia'")
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(RunError::Unauthorized)?;
-    capabilities::lock_service_policy_read(tx, service).await?;
-    let accounts: Vec<i32> = sqlx::query_scalar(
-        "SELECT id FROM public.connections
-        WHERE service_id=$1 AND agent_id=$2 AND active ORDER BY id LIMIT 2 FOR SHARE",
+    operations: &[Operation],
+) -> Result<(Access, Vec<Operation>), RunError> {
+    let mut declarations = Vec::with_capacity(operations.len());
+    for &operation in operations {
+        declarations.push(Capability {
+            name: permit::function(operation)?.name,
+            kind: Kind::Tool,
+            default: State::Ask,
+            native: true,
+        });
+    }
+    let service = capabilities::lock_service_policy_by_code(tx, "multimedia")
+        .await?
+        .ok_or(RunError::Unauthorized)?;
+    let connection = crate::app::connection::runtime::lock_active_account(
+        tx, agent, service, "multimedia",
     )
-    .bind(service)
-    .bind(agent)
-    .fetch_all(&mut **tx)
-    .await?;
-    let [connection] = accounts.as_slice() else {
-        return Err(RunError::Unauthorized);
-    };
-    let capability = Capability {
-        name,
-        kind: Kind::Tool,
-        default: State::Ask,
-        native: true,
-    };
-    match capabilities::resolve(tx, *connection, service, capability).await {
-        Ok(state) if matches!(state.effective_state, State::Ask | State::Enabled) => (),
+    .await?
+    .ok_or(RunError::Unauthorized)?;
+    let policies = match capabilities::tool_policies(tx, service, Some(connection), &declarations).await {
+        Ok(policies) => policies,
         Err(capabilities::Error::Storage(error)) => return Err(RunError::Database(error)),
-        _ => return Err(RunError::Unauthorized),
+        Err(_) => return Err(RunError::Unauthorized),
+    };
+    let granted: Vec<_> = operations.iter().zip(policies)
+        .filter_map(|(&operation, policy)| {
+            matches!(policy.effective_state, State::Ask | State::Enabled).then_some(operation)
+        })
+        .collect();
+    if granted.is_empty() {
+        return Err(RunError::Unauthorized);
     }
     let origin = Origin {
         context_key: format!("principal:{token}"),
         service_id: Some(service),
-        connection_id: Some(*connection),
+        connection_id: Some(connection),
     };
     let (manager, configuration, files) = live_in(tx, &origin, agent).await?;
-    Ok((origin, manager, configuration, files))
+    Ok((Access { origin, manager, configuration, files }, granted))
 }
 
 /// The approval ledger fingerprints only public model identity and pricing.
@@ -85,7 +90,7 @@ pub(crate) async fn managed_model_in(
     manager: i32,
     operation: Operation,
 ) -> Result<Value, RunError> {
-    let binding = specialist::select_in(
+    let model = specialist::select_in(
         tx,
         Some(encryption),
         agent,
@@ -94,17 +99,66 @@ pub(crate) async fn managed_model_in(
         None,
     )
     .await
-    .map_err(RunError::Admission)?
-    .binding;
+    .map_err(RunError::Admission)?;
     if !provider::supported_model(
         permit::function(operation)?.name,
-        &binding.provider_code,
-        &binding.model,
+        &model.binding.provider_code,
+        &model.binding.model,
     ) {
         return Err(RunError::InvalidCheckpoint);
     }
-    let pricing = admission::pricing_in(tx, binding.llm_id).await?;
-    Ok(serde_json::json!({"eligible": true,"model":binding,"pricing":pricing}))
+    Ok(serde_json::json!({
+        "eligible": true, "model": model.binding, "pricing": model.pricing_snapshot
+    }))
+}
+
+async fn available(
+    tx: &mut Tx<'_>,
+    encryption: &Encryption,
+    agent: i32,
+    token: i32,
+    operations: &[Operation],
+) -> Result<Vec<Operation>, sqlx::Error> {
+    let (access, granted) = match context(tx, agent, token, operations).await {
+        Ok(allowed) => allowed,
+        Err(RunError::Database(error)) => return Err(error),
+        Err(_) => return Ok(Vec::new()),
+    };
+    let Some(root) = storage::configured_file_root() else {
+        return Ok(Vec::new());
+    };
+    match check_managed_store_in(tx, &root).await {
+        Ok(()) => {}
+        Err(RunError::Database(error)) => return Err(error),
+        Err(_) => return Ok(Vec::new()),
+    }
+    let Ok(specialties) = granted
+        .iter()
+        .copied()
+        .map(specialty)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return Ok(Vec::new());
+    };
+    let models = specialist::eligible_models_in(tx, encryption, agent, access.manager, &specialties)
+        .await?;
+    Ok(granted.into_iter().zip(models).filter_map(|(op, model)| {
+        let binding = model?;
+        let function = permit::function(op).ok()?;
+        provider::supported_model(function.name, &binding.provider_code, &binding.model).then_some(op)
+    }).collect())
+}
+
+/// One MCP discovery shares its live account, policies and writable store
+/// checks. Each operation still needs its own configured specialist.
+pub(crate) async fn generation_offers_in(
+    tx: &mut Tx<'_>,
+    encryption: &Encryption,
+    agent: i32,
+    token: i32,
+) -> Result<Vec<Operation>, sqlx::Error> {
+    use Operation::{MusicGenerate, SoundGenerate, VideoGenerate};
+    available(tx, encryption, agent, token, &[SoundGenerate, MusicGenerate, VideoGenerate]).await
 }
 
 pub(crate) async fn generation_available_in(
@@ -114,24 +168,12 @@ pub(crate) async fn generation_available_in(
     token: i32,
     operation: Operation,
 ) -> Result<bool, sqlx::Error> {
-    let result = async {
-        let (_, manager, _, _) = context(tx, agent, token, operation).await?;
-        let root = storage::configured_file_root().ok_or(RunError::StorageUnavailable)?;
-        check_managed_store_in(tx, &root).await?;
-        managed_model_in(tx, encryption, agent, manager, operation).await?;
-        Ok::<(), RunError>(())
-    }
-    .await;
-    match result {
-        Ok(()) => Ok(true),
-        Err(RunError::Database(error)) => Err(error),
-        Err(_) => Ok(false),
-    }
+    Ok(!available(tx, encryption, agent, token, &[operation]).await?.is_empty())
 }
 
 impl AdmissionRuntime for Admission<'_> {
     fn file_account(&self) -> Option<(i32, i32)> {
-        Some(self.files)
+        Some(self.access.files)
     }
     async fn authorize_generation(
         &self,
@@ -140,7 +182,7 @@ impl AdmissionRuntime for Admission<'_> {
         _: Operation,
     ) -> Result<InferenceAuthority, RunError> {
         Ok(InferenceAuthority {
-            requester_user_id: Some(self.manager),
+            requester_user_id: Some(self.access.manager),
             ..Default::default()
         })
     }
@@ -171,7 +213,7 @@ impl AdmissionRuntime for Admission<'_> {
             tx,
             self.encryption,
             caller.agent_id,
-            &self.origin.context(&self.configuration),
+            &self.access.origin.context(&self.access.configuration),
             self.permit,
             dispatch,
         )
@@ -189,15 +231,11 @@ pub(crate) async fn admit_managed_in(
     request: Request,
     invocation_key: Option<String>,
 ) -> Result<ResultView, RunError> {
-    let (origin, manager, configuration, files) =
-        context(tx, agent, token, request.operation).await?;
+    let (access, _) = context(tx, agent, token, &[request.operation]).await?;
     let runtime = Admission {
         encryption,
         permit,
-        origin,
-        manager,
-        configuration,
-        files,
+        access,
     };
     let root = storage::configured_file_root();
     admission::admit_in(
@@ -255,16 +293,11 @@ pub(crate) async fn replay_managed_in(
     ) {
         return Err(RunError::Unauthorized);
     }
-    let (_, _, _, files) = context(
-        tx,
-        agent,
-        token,
-        serde_json::from_value(input["request"]["operation"].clone())
-            .map_err(|_| RunError::InvalidCheckpoint)?,
-    )
-    .await?;
-    if input["file_account"] != serde_json::json!(files) {
+    let operation = serde_json::from_value(input["request"]["operation"].clone())
+        .map_err(|_| RunError::InvalidCheckpoint)?;
+    let (access, _) = context(tx, agent, token, &[operation]).await?;
+    if input["file_account"] != serde_json::json!(access.files) {
         return Err(RunError::Unauthorized);
     }
-    admission::read_in(tx, agent, *id).await
+    read_in(tx, agent, *id).await
 }

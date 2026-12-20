@@ -1,6 +1,6 @@
 //! One exact Chat choice and its journal entry commit together. Non-local
 //! delivery uses a fenced lease so a lost HTTP response cannot repeat capture.
-use super::{native_input::Target, notify_message, router::decisions};
+use super::{decisions, native_input::Target, notify_message};
 use crate::core::{authorize, http::ApiError, params::crypto::Encryption, user::Actor};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -131,15 +131,20 @@ pub(crate) async fn capture(
     } else {
         None
     };
-    if decision.is_none()
-        && (!authorize::lock_any(tx, actor.user.id, actor.role_id, &["PERMISSION_DECIDE"]).await?
-            || (mail
-                && !authorize::lock_any(tx, actor.user.id, actor.role_id, &["MAIL_EDIT"]).await?))
-    {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Permission decision access is required.",
-        ));
+    if decision.is_none() {
+        let required: &[&str] = if mail {
+            &["PERMISSION_DECIDE", "MAIL_EDIT"]
+        } else {
+            &["PERMISSION_DECIDE"]
+        };
+        let grants = authorize::lock_granted_codes_in(tx, actor.user.id, actor.role_id, required)
+            .await?;
+        if !required.iter().all(|code| grants.contains(*code)) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Permission decision access is required.",
+            ));
+        }
     }
     let label = choice
         .label

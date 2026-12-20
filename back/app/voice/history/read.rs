@@ -70,6 +70,8 @@ struct Turn {
     first_audio_at: Option<DateTime<Utc>>,
     interrupted_at: Option<DateTime<Utc>>,
     completed_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    execution_result: Option<Value>,
     #[sqlx(skip)]
     llm_call_count: i64,
 }
@@ -243,13 +245,23 @@ pub(super) async fn list(
           count(*) FILTER (WHERE status='ERROR') AS errors FROM visible",
     );
     let summary: Overview = count_query.build_query_as().fetch_one(&mut *db).await?;
+    let offset = (page - 1).saturating_mul(page_size);
+    if offset >= summary.total {
+        return Ok(Page {
+            items: Vec::new(),
+            total: summary.total,
+            page,
+            page_size,
+            summary,
+        });
+    }
     let mut rows = matching(&filters);
     rows.push(", selected AS (SELECT * FROM visible WHERE TRUE");
     status_conditions(&mut rows, &filters);
     rows.push(" ORDER BY started_at DESC, id DESC LIMIT ")
         .push_bind(page_size)
         .push(" OFFSET ")
-        .push_bind((page - 1).saturating_mul(page_size))
+        .push_bind(offset)
         .push(") ")
         .push(SELECT_SESSIONS);
     let sessions: Vec<Session> = rows.build_query_as().fetch_all(&mut *db).await?;
@@ -303,14 +315,11 @@ pub(super) async fn turn(
     let Some(session) = selected_session(db, owner, id, true).await? else {
         return Ok(None);
     };
-    let Some(turn) = read_turns(db, &[session.id], Some(id)).await?.pop() else {
+    let Some(mut turn) = read_turns(db, &[session.id], Some(id)).await?.pop() else {
         return Ok(None);
     };
-    // The full driver exchange is never projected by list or session reads.
-    let execution_result = sqlx::query_scalar(
-        "SELECT execution_result FROM public.conversation_rounds WHERE id=$1 AND voice_session_id=$2",
-    ).bind(id).bind(session.id).fetch_one(db).await?;
     Ok(Some(TurnDetail {
+        execution_result: turn.execution_result.take(),
         turn,
         session_id: session.id,
         agent_id: session.agent_id,
@@ -320,7 +329,6 @@ pub(super) async fn turn(
         transport_kind: session.transport_kind,
         room_id: session.room_id,
         language: session.language,
-        execution_result,
     }))
 }
 

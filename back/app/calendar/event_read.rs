@@ -250,29 +250,16 @@ pub(super) async fn list(
     checked_range(from, to)?;
     let (mut tx, global) = begin(&state, &actor, &headers, true).await?;
     let feeds = if let Some(agent_id) = filter.agent_id {
-        let agent = sqlx::query_scalar::<_, i32>(
-            "SELECT id FROM public.agents
-        WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-        )
-        .bind(agent_id)
-        .bind(actor.user.id)
-        .bind(global)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| missing("Agent not found"))?;
-        store::feeds(&mut tx, agent, ids.as_deref()).await?
+        if !crate::app::agent::lock_managed(&mut tx, agent_id, actor.user.id, global).await? {
+            return Err(missing("Agent not found"));
+        }
+        store::feeds(&mut tx, agent_id, ids.as_deref()).await?
     } else {
-        let mut feeds = Vec::new();
         let selected = ids
             .as_deref()
             .filter(|v| v.len() <= 100)
             .ok_or_else(|| invalid("Select up to 100 calendars"))?;
-        for id in selected {
-            feeds.push(
-                store::event_feed(&mut tx, *id, actor.user.id, global, None, false, false).await?,
-            );
-        }
-        feeds
+        store::selected_feeds(&mut tx, actor.user.id, global, selected).await?
     };
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     let result = window(&mut tx, key, &feeds, from, to, ids.as_deref()).await?;

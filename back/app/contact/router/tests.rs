@@ -88,6 +88,21 @@ async fn json_body(
     Ok(serde_json::from_slice(&body)?)
 }
 
+// Indexing and storage cleanup share the PostgreSQL channel with client
+// notifications. Skip only their exact private, payload-free envelopes.
+async fn next_memory_notice(
+    notices: &mut sqlx::postgres::PgListener,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    loop {
+        let notice: Value = serde_json::from_str(notices.recv().await?.payload())?;
+        if notice != json!({"name":"memory.index","room":null,"data":null})
+            && notice != json!({"name":"memory.cleanup","room":null,"data":null})
+        {
+            return Ok(notice);
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_snapshot()
@@ -148,6 +163,19 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
             .header("content-type", "application/json")
             .body(body.to_string())
     };
+    let personal = format!("{origin}/api/address-books/personal");
+    let open = || client.get(&personal).bearer_auth(&read_token).send();
+    let (first, concurrent) = tokio::try_join!(open(), open())?;
+    let book = json_body(first, StatusCode::OK).await?;
+    assert_eq!(book, json_body(concurrent, StatusCode::OK).await?);
+    let account: i32 = serde_json::from_value(book["connection_id"].clone())?;
+    let version = || sqlx::query_scalar::<_, String>(
+        "SELECT xmin::text FROM public.connections WHERE id=$1",
+    ).bind(account).fetch_one(&pool);
+    let before = version().await?;
+    assert_eq!(book, json_body(open().await?, StatusCode::OK).await?);
+    assert_eq!(before, version().await?, "reopening must not rewrite the account");
+    assert_eq!(client.get(&personal).bearer_auth(&no_access).send().await?.status(), StatusCode::FORBIDDEN);
     let defaults = format!("{endpoint}/defaults");
     assert_eq!(
         client.get(&defaults).send().await?.status(),
@@ -503,13 +531,37 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
     sqlx::query("INSERT INTO public.memory_contact_items(id,owner_agent_id,contact_item_id,item_id,source_kind,source_ref)
                  VALUES ($1,$2,$3,$4,'synthetic','test')")
         .bind(Uuid::new_v4()).bind(editor.agent).bind(detached).bind(note).execute(&pool).await?;
+    // One topic already belongs to both contacts. Coalesce its duplicate
+    // membership, retain its other note, and move the independent topic.
+    let overlap = Uuid::new_v4();
+    let separate = Uuid::new_v4();
+    let other_note = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,content_hash)
+         SELECT item,$1,item::text,'Synthetic topic reference',repeat('0',64)
+         FROM unnest($2::uuid[]) AS entries(item)",
+    ).bind(editor.agent).bind(&[overlap, separate, other_note][..]).execute(&pool).await?;
+    let merged_scope = Uuid::new_v4();
+    let retained_scope = Uuid::new_v4();
+    let moved_scope = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.memory_topic_contact_scopes(id,owner_agent_id,topic_item_id,contact_item_id)
+         VALUES($1,$4,$5,$7),($2,$4,$5,$8),($3,$4,$6,$7)",
+    ).bind(merged_scope).bind(retained_scope).bind(moved_scope).bind(editor.agent)
+        .bind(overlap).bind(separate).bind(detached).bind(id).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO public.memory_topic_contact_items(id,scope_id,item_id,source_kind,source_ref)
+         VALUES(gen_random_uuid(),$1,$3,'synthetic','source'),
+               (gen_random_uuid(),$2,$3,'synthetic','retained'),
+               (gen_random_uuid(),$1,$4,'synthetic','other')",
+    ).bind(merged_scope).bind(retained_scope).bind(note).bind(other_note).execute(&pool).await?;
     sqlx::query("UPDATE public.contact_discovery_jobs SET contact_item_id=$1 WHERE id=$2")
         .bind(detached)
         .bind(own_job)
         .execute(&pool)
         .await?;
     let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await?;
-    notices.listen("galaris_realtime").await?;
+    notices.listen(crate::core::websocket::CHANNEL).await?;
     let merge_url = format!("{endpoint}/{detached}/merge");
     for request in [
         client
@@ -551,7 +603,14 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
     assert_eq!(merged["contact"]["memory_item_id"], json!(id));
     assert_eq!(merged["contact"]["display_name"], winner["display_name"]);
     assert_eq!(merged["contact"]["identities"].as_array().unwrap().len(), 2);
-    assert_eq!(merged["contact"]["linked_memory_count"], 1);
+    assert_eq!(merged["contact"]["linked_memory_count"], 2);
+    assert_eq!(merged["rewired"]["topic_scopes"], 2);
+    let links: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT s.id,count(i.id) FROM public.memory_topic_contact_scopes s
+         LEFT JOIN public.memory_topic_contact_items i ON s.id=i.scope_id
+         WHERE s.contact_item_id=$1 GROUP BY s.id ORDER BY count(i.id)",
+    ).bind(id).fetch_all(&pool).await?;
+    assert_eq!(links, vec![(moved_scope, 0), (retained_scope, 2)]);
     assert_eq!(merged["rewired"]["memories"], 1);
     assert_eq!(merged["rewired"]["work_items"], 0);
     assert!(merged["rewired"].get("tasks").is_none());
@@ -568,14 +627,20 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
     .await?;
     assert_eq!(retired, (2, editor.user, true));
 
-    let next = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv()).await??;
+    let wait = std::time::Duration::from_secs(3);
     assert_eq!(
-        serde_json::from_str::<Value>(next.payload())?,
+        tokio::time::timeout(wait, next_memory_notice(&mut notices)).await??,
         json!({"name":"memory.update","room":null,"data":{"id":id}})
     );
-    let next = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv()).await??;
-    let deletion: Value = serde_json::from_str(next.payload())?;
-    assert_eq!(deletion["name"], "memory.delete");
+    let deletion = tokio::time::timeout(wait, next_memory_notice(&mut notices)).await??;
+    assert_eq!(
+        deletion,
+        json!({"name":"memory.delete","room":null,"data":{"id":detached,"survivor":id}})
+    );
+    assert!(tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        next_memory_notice(&mut notices),
+    ).await.is_err());
     let policy = crate::app::realtime::POLICIES
         .events
         .iter()
@@ -730,6 +795,18 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
             .status(),
         StatusCode::OK
     );
+    let addresses = ["SENT@example.org", "sent@example.org", "invalid", "second@example.org"]
+        .map(str::to_owned);
+    for _ in 0..2 {
+        crate::app::contact::observe_sent_recipients(&pool, editor.agent, &addresses)
+            .await.expect("projecting accepted recipients");
+    }
+    let mut db = pool.acquire().await?;
+    for address in ["sent@example.org", "second@example.org"] {
+        assert!(directory::is_known_mail_contact(&mut db, editor.agent, address).await?);
+        assert!(!directory::is_known_mail_contact(&mut db, reader.agent, address).await?);
+    }
+    drop(db);
     server.abort();
     if let Some(country) = old_country {
         sqlx::query("UPDATE public.params SET value=$1 WHERE name='LOCALIZATION'")
@@ -773,15 +850,24 @@ async fn postgres_contact_reconciliation_fences_evidence_and_scopes_mail()
     assert!(!is_known_mail_contact(&mut tx, other, "first@example.org").await?);
     assert!(!is_known_mail_contact(&mut tx, owner, "Élise Test").await?);
     let empty = BTreeSet::new();
-    let before = reconciliation::count(&mut tx, &empty).await?;
-    let candidate = reconciliation::candidates(&mut tx, &empty, before)
+    fn count_all<'a>(
+        _: &'a mut PgConnection,
+        ids: &'a [String],
+    ) -> futures_util::future::BoxFuture<'a, Result<i64, sqlx::Error>> {
+        Box::pin(std::future::ready(Ok(ids.len() as i64)))
+    }
+    let before = reconciliation::count(&mut tx, count_all).await?;
+    let candidate = reconciliation::candidates(&mut tx, &empty, before as usize)
         .await?
         .into_iter()
         .find(|candidate| candidate.agent_id == owner)
         .expect("same normalized words");
     assert_eq!(candidate.similarity, 1.);
     let excluded = BTreeSet::from([candidate.fingerprint.clone()]);
-    assert_eq!(reconciliation::count(&mut tx, &excluded).await? + 1, before);
+    assert_eq!(
+        reconciliation::candidates(&mut tx, &excluded, before as usize).await?.len() + 1,
+        before as usize,
+    );
     let job = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.contact_discovery_jobs
@@ -794,7 +880,7 @@ async fn postgres_contact_reconciliation_fences_evidence_and_scopes_mail()
             .await
             .expect("stale evidence")
     );
-    let fresh = reconciliation::candidates(&mut tx, &excluded, before)
+    let fresh = reconciliation::candidates(&mut tx, &excluded, before as usize)
         .await?
         .into_iter()
         .find(|candidate| candidate.agent_id == owner)
@@ -818,7 +904,7 @@ async fn postgres_contact_reconciliation_fences_evidence_and_scopes_mail()
     );
     assert!(is_known_mail_contact(&mut tx, owner, "first@example.org").await?);
     assert!(is_known_mail_contact(&mut tx, owner, "other@example.org").await?);
-    assert_eq!(reconciliation::count(&mut tx, &empty).await? + 1, before);
+    assert_eq!(reconciliation::count(&mut tx, count_all).await? + 1, before);
     tx.rollback().await?;
     Ok(())
 }
@@ -843,7 +929,7 @@ async fn postgres_contact_reachable_humans_use_exact_routes_and_private_aliases(
         canonical = edits::create(&mut tx, None, input)
             .await
             .expect("valid contact")
-            .memory_item_id;
+            .card.memory_item_id;
         sqlx::query(
             "INSERT INTO public.memory_contact_identities
                 (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id,galaris_user_id)

@@ -30,7 +30,7 @@ async fn human(pool: &PgPool, email: &str, active: bool, invited: bool) -> i32 {
     .unwrap()
 }
 
-async fn privileges(pool: &PgPool, user: i32, name: &str, codes: &[&str]) {
+async fn privileges(pool: &PgPool, user: i32, name: &str, codes: &[&str]) -> i32 {
     let role: i32 = sqlx::query_scalar("INSERT INTO public.roles(code) VALUES($1) RETURNING id")
         .bind(name)
         .fetch_one(pool)
@@ -52,6 +52,7 @@ async fn privileges(pool: &PgPool, user: i32, name: &str, codes: &[&str]) {
         .execute(pool)
         .await
         .unwrap();
+    role
 }
 
 async fn api_token(pool: &PgPool, user: i32) -> String {
@@ -145,7 +146,7 @@ async fn assert_agent_owner_membership_projection(
                 .await
                 .unwrap();
         }
-        document::project_agent_team_access(&mut tx, team, agent)
+        document::project_agent_team_access(&mut tx)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -244,13 +245,14 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
             "TEAM_EDIT",
             "TEAM_MEMBERS_EDIT",
             "CREATE_USER",
+            "MANAGE_ASSIGNMENT",
         ],
     )
     .await;
     let read = human(&pool, &address("read"), true, false).await;
-    privileges(&pool, read, &format!("team-read-{tag}"), &["TEAM_ACCESS"]).await;
+    let read_role = privileges(&pool, read, &format!("team-read-{tag}"), &["TEAM_ACCESS"]).await;
     let edit = human(&pool, &address("edit"), true, false).await;
-    privileges(
+    let edit_role = privileges(
         &pool,
         edit,
         &format!("team-edit-{tag}"),
@@ -489,6 +491,12 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     .await;
 
     let position = format!("{path}/position");
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+        else { unreachable!() };
+    connected(&pool, true);
+    let before = super::get(&pool, primary).await.unwrap().unwrap();
+    assert_eq!(before.name, saved["name"]);
+    assert!(before.order < super::get(&pool, secondary).await.unwrap().unwrap().order);
     expect(
         json_body(
             endpoint(Method::PUT, &position, &edit_token),
@@ -515,6 +523,12 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     .await
     .unwrap();
     assert_eq!(order, [secondary, primary]);
+    let after = super::get(&pool, primary).await.unwrap().unwrap();
+    let preceding = super::get(&pool, secondary).await.unwrap().unwrap();
+    assert!(after.order > preceding.order);
+    let page = super::page(&pool, i64::from(preceding.order), 2).await.unwrap();
+    assert_eq!(page.iter().map(|team| team.id).collect::<Vec<_>>(), order);
+    connected(&pool, false);
     let audits = |action| {
         sqlx::query_scalar::<_, Value>(
             "SELECT details FROM public.team_audit WHERE created_by=$1 AND action=$2 ORDER BY id",
@@ -627,13 +641,34 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
             .unwrap(),
         2
     );
+    let additional: i32 = sqlx::query_scalar(
+        "INSERT INTO public.agent_groups(name) VALUES($1) RETURNING id",
+    )
+    .bind(format!("Synthetic membership {tag}"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let register = |body| json_body(
+        client.post(format!("{origin}/api/auth/users")).bearer_auth(web), body,
+    );
+    // Both partial role sets and a group archived since selection must roll
+    // back the entire account and the ordered audit, including prior inserts.
+    for (roles, teams) in [
+        (vec![read_role, i32::MAX], vec![secondary]),
+        (vec![read_role, edit_role], vec![secondary, primary]),
+    ] {
+        expect(register(json!({"email":address("initial"),"password":PASSWORD,
+            "role_ids":roles,"team_ids":teams})), StatusCode::NOT_FOUND).await;
+    }
+    assert_eq!(audits("team.human").await.unwrap().len(), 5);
     let account = expect(
         json_body(
             client
                 .post(format!("{origin}/api/auth/users"))
                 .bearer_auth(web),
             json!({"email":address("initial"),"password":PASSWORD,
-                "team_ids":[secondary,secondary],"managed_team_ids":[secondary]}),
+                "team_ids":[additional,secondary,secondary],"managed_team_ids":[secondary],
+                "role_ids":[edit_role,read_role,edit_role],"default_role_id":edit_role}),
         ),
         StatusCode::CREATED,
     )
@@ -644,6 +679,19 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
         .await
         .unwrap();
     assert_eq!(account["id"], manager);
+    let roles = sqlx::query_as::<_, (i32, bool)>(
+        "SELECT role_id,is_default FROM public.assignments WHERE user_id=$1 ORDER BY role_id",
+    )
+    .bind(manager)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(roles, [(read_role, false), (edit_role, true)]);
+    let joined = audits("team.human").await.unwrap();
+    assert_eq!(joined.len(), 7);
+    assert_eq!(joined[5]["team"], secondary);
+    assert_eq!(joined[6]["team"], additional);
+    assert_eq!(audits("team.manager").await.unwrap(), [json!({"team":secondary,"before":admin,"after":manager})]);
     for expected in ["document.invalidate", "memory.invalidate"] {
         let event = tokio::time::timeout(Duration::from_secs(3), notices.recv())
             .await

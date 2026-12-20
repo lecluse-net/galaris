@@ -7,15 +7,17 @@ use axum::{
     routing::get,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgPool};
 
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
-    user::Actor,
+    team,
+    user::{self, Actor, Manager},
 };
 
 pub(in crate::app::agent) mod catalogue;
+mod titles;
 
 const READ: &[&str] = &["AGENT_ACCESS", "AGENT_EDIT"];
 const EDIT: &[&str] = &["AGENT_EDIT"];
@@ -109,7 +111,7 @@ impl Page {
     }
 }
 
-#[derive(Serialize, FromRow)]
+#[derive(Clone, Serialize, FromRow)]
 struct Title {
     id: i32,
     label: String,
@@ -127,34 +129,22 @@ struct Group {
     agent_id: Option<i32>,
 }
 
-#[derive(Serialize, FromRow)]
-struct Manager {
-    id: i32,
-    email: String,
-    display_name: Option<String>,
-    is_current_user: bool,
-    #[sqlx(default)]
-    agent_id: Option<i32>,
+impl From<team::Team> for Group {
+    fn from(row: team::Team) -> Self {
+        Self { id: row.id, name: row.name, order: row.order, agent_id: None }
+    }
 }
 
-async fn require<'a>(
-    pool: &'a PgPool,
-    actor: &Actor,
-    headers: &HeaderMap,
-    privileges: &[&str],
-) -> Result<Transaction<'a, Postgres>, ApiError> {
-    let mut db = pool.begin().await?;
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, privileges).await? {
-        let detail = localized(
-            headers,
-            ["Missing privilege", "Privilège manquant", "缺少权限"],
-        );
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            format!("{detail}: {privileges:?}"),
-        ));
+fn denied(headers: &HeaderMap, privileges: &[&str]) -> ApiError {
+    let detail = localized(headers, ["Missing privilege", "Privilège manquant", "缺少权限"]);
+    ApiError::new(StatusCode::FORBIDDEN, format!("{detail}: {privileges:?}"))
+}
+
+async fn require_read(pool: &PgPool, actor: &Actor, headers: &HeaderMap) -> Result<(), ApiError> {
+    if !authorize::check_any(pool, actor, READ).await? {
+        return Err(denied(headers, READ));
     }
-    Ok(db)
+    Ok(())
 }
 
 async fn list_titles(
@@ -163,17 +153,9 @@ async fn list_titles(
     headers: HeaderMap,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<Vec<Title>>, ApiError> {
-    let mut db = require(&state.pool, &actor, &headers, READ).await?;
+    require_read(&state.pool, &actor, &headers).await?;
     let page = Page::read(query, &headers)?;
-    let titles = sqlx::query_as(
-        "SELECT id,label,gender::text AS gender FROM public.titles ORDER BY id LIMIT $1 OFFSET $2",
-    )
-    .bind(page.limit)
-    .bind(page.skip)
-    .fetch_all(&mut *db)
-    .await?;
-    db.commit().await?;
-    Ok(Json(titles))
+    Ok(Json(titles::page(&state.pool, page).await?))
 }
 
 async fn read_title(
@@ -182,22 +164,10 @@ async fn read_title(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<Json<Title>, ApiError> {
-    let mut db = require(&state.pool, &actor, &headers, READ).await?;
-    let title =
-        sqlx::query_as("SELECT id,label,gender::text AS gender FROM public.titles WHERE id=$1")
-            .bind(id)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::NOT_FOUND,
-                    localized(
-                        &headers,
-                        ["Title not found", "Fonction introuvable", "未找到称谓"],
-                    ),
-                )
-            })?;
-    db.commit().await?;
+    require_read(&state.pool, &actor, &headers).await?;
+    let title = titles::get(&state.pool, id)
+        .await?
+        .ok_or_else(|| catalogue::missing(&headers, false))?;
     Ok(Json(title))
 }
 
@@ -207,18 +177,10 @@ async fn list_groups(
     headers: HeaderMap,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<Vec<Group>>, ApiError> {
-    let mut db = require(&state.pool, &actor, &headers, READ).await?;
+    require_read(&state.pool, &actor, &headers).await?;
     let page = Page::read(query, &headers)?;
-    let groups = sqlx::query_as(
-        r#"SELECT id,name,"order" FROM public.agent_groups WHERE deleted_at IS NULL
-           ORDER BY "order",name,id LIMIT $1 OFFSET $2"#,
-    )
-    .bind(page.limit)
-    .bind(page.skip)
-    .fetch_all(&mut *db)
-    .await?;
-    db.commit().await?;
-    Ok(Json(groups))
+    let groups = team::page(&state.pool, page.skip, page.limit).await?;
+    Ok(Json(groups.into_iter().map(Group::from).collect()))
 }
 
 async fn read_group(
@@ -227,25 +189,11 @@ async fn read_group(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<Json<Group>, ApiError> {
-    let mut db = require(&state.pool, &actor, &headers, READ).await?;
-    let group = sqlx::query_as(
-        r#"SELECT id,name,"order" FROM public.agent_groups
-                                     WHERE id=$1 AND deleted_at IS NULL"#,
-    )
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            localized(
-                &headers,
-                ["Group not found", "Groupe introuvable", "未找到团队"],
-            ),
-        )
-    })?;
-    db.commit().await?;
-    Ok(Json(group))
+    require_read(&state.pool, &actor, &headers).await?;
+    let group = team::get(&state.pool, id)
+        .await?
+        .ok_or_else(|| catalogue::missing(&headers, true))?;
+    Ok(Json(group.into()))
 }
 
 async fn list_managers(
@@ -253,20 +201,16 @@ async fn list_managers(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Manager>>, ApiError> {
-    let mut db = require(&state.pool, &actor, &headers, EDIT).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, ALL).await?;
-    let managers = sqlx::query_as(
-        // The global selector has a bounded public window. The owner selector
-        // must never enumerate or disclose other accounts.
-        "SELECT id,email,display_name,id=$1 AS is_current_user FROM (
-            SELECT id,email,display_name,is_active FROM public.users
-            WHERE $2 OR id=$1 ORDER BY id LIMIT 500
-         ) candidates WHERE is_active ORDER BY id",
-    )
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_all(&mut *db)
-    .await?;
+    let mut db = state.pool.begin().await?;
+    let grants = authorize::lock_granted_codes_in(
+        &mut db, actor.user.id, actor.role_id, &["AGENT_EDIT", "AGENT_MANAGE_ALL"],
+    ).await?;
+    if !grants.contains("AGENT_EDIT") {
+        return Err(denied(&headers, EDIT));
+    }
+    let managers = user::manager_options(
+        &mut db, actor.user.id, grants.contains("AGENT_MANAGE_ALL"),
+    ).await?;
     db.commit().await?;
     Ok(Json(managers))
 }

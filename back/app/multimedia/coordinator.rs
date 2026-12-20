@@ -90,44 +90,55 @@ async fn run_leased(
     scheduled: bool,
 ) -> Result<(), RunError> {
     let outcome = tokio::time::timeout(Duration::from_secs(900), async {
-        if !settle(pool, lease, effects).await? {
-            match advance(pool, lease, effects).await {
-                Err(RunError::Unauthorized) if scheduled => {
-                    // Closing a revoked operation must not leave the original
-                    // physical call running forever. A known outcome is immutable.
-                    if let Some(call) = call_id(&lease.checkpoint) {
-                        effects
-                            .journal_observation(lease, call, &Observation::Unknown)
-                            .await?;
-                    }
-                    store::close_denied_operation(pool, lease).await?;
-                }
-                result => result?,
-            }
-            settle(pool, lease, effects).await?;
+        // A crash between the terminal transition and settlement leaves a
+        // receipt to close. Ordinary active rows have nothing to settle yet.
+        if Status::parse(&lease.status).is_some_and(|s| s.terminal() || s == Status::Unknown)
+            && settle(pool, lease, effects, scheduled).await?
+        {
+            return Ok(true);
         }
-        Ok(())
+        match advance(pool, lease, effects).await {
+            Err(RunError::Unauthorized) if scheduled => {
+                // Closing a revoked operation must not leave the original
+                // physical call running forever. A known outcome is immutable.
+                if let Some(call) = call_id(&lease.checkpoint) {
+                    effects
+                        .journal_observation(lease, call, &Observation::Unknown)
+                        .await?;
+                }
+                store::close_denied_operation(pool, lease).await?;
+            }
+            result => result?,
+        }
+        settle(pool, lease, effects, scheduled).await
     })
     .await
     .unwrap_or(Err(RunError::TimedOut));
-    let released = store::release(pool, lease, scheduled, outcome.is_err()).await;
-    if let Err(failure) = released {
-        if outcome.is_ok() {
-            return Err(failure);
+    match outcome {
+        Ok(true) => Ok(()),
+        Ok(false) => store::release(pool, lease, scheduled, false).await,
+        Err(error) => {
+            if store::release(pool, lease, scheduled, true).await.is_err() {
+                tracing::error!(run_id=%lease.id, "Failed to release multimedia run lease");
+            }
+            Err(error)
         }
-        tracing::error!(run_id=%lease.id, "Failed to release multimedia run lease");
     }
-    outcome
 }
 
-async fn settle(pool: &PgPool, lease: &Lease, effects: &impl Effects) -> Result<bool, RunError> {
+async fn settle(
+    pool: &PgPool,
+    lease: &Lease,
+    effects: &impl Effects,
+    scheduled: bool,
+) -> Result<bool, RunError> {
     let mut tx = pool.begin().await?;
     let Some(result) = store::settled_outcome(&mut tx, lease).await? else {
         tx.commit().await?;
         return Ok(false);
     };
     effects.settle(&mut tx, lease, &result).await?;
-    store::mark_settled(&mut tx, lease).await?;
+    store::mark_settled(&mut tx, lease, scheduled).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -142,8 +153,9 @@ async fn advance(pool: &PgPool, lease: &Lease, effects: &impl Effects) -> Result
             let mut authority = pool.begin().await?;
             store::lock(&mut authority, lease).await?;
             effects.authorize_delivery_in(&mut authority, lease).await?;
+            let delivery = store::begin_delivery_in(&mut authority, lease, ordinal).await?;
             authority.commit().await?;
-            let Some(delivery) = store::begin_delivery(pool, lease, ordinal).await? else {
+            let Some(delivery) = delivery else {
                 continue;
             };
             #[cfg(target_os = "linux")]
@@ -267,8 +279,9 @@ async fn advance(pool: &PgPool, lease: &Lease, effects: &impl Effects) -> Result
                 unreachable!()
             };
             let count = artifacts.len();
+            let recorded = store::receipt_ordinals(pool, lease).await?;
             for (ordinal, artifact) in artifacts.into_iter().enumerate() {
-                if store::receipt_exists(pool, lease, ordinal as i32).await? {
+                if recorded.contains(&(ordinal as i32)) {
                     continue;
                 }
                 let content = match artifact.source {

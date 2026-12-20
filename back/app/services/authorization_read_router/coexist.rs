@@ -235,44 +235,22 @@ async fn cancel(
     actor.require_web_session(&headers)?;
     let mut db = state.pool.begin().await?;
     let scope = authorize_revoker(&mut db, &actor, &headers).await?;
-    // Take locks in the same order as the human answer path (agent, user, action).
-    let (active, owner) = sqlx::query_as::<_, (bool, i32)>(
-        "SELECT a.deleted_at IS NULL, a.user_id FROM public.agents a
-         JOIN public.service_action_authorizations r ON r.agent_id=a.id
-         WHERE r.id=$1 AND ($2 OR (a.user_id=$3 AND a.deleted_at IS NULL))
-         FOR NO KEY UPDATE OF a",
-    )
-    .bind(id)
-    .bind(scope.manage_all)
-    .bind(scope.viewer)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or_else(|| not_found(&headers))?;
+    let request = authorization_read::journal::Cancellation::lock(&mut db, &scope, id)
+        .await?
+        .ok_or_else(|| not_found(&headers))?;
     actor.lock_web_session(&mut db, &headers).await?;
-    if !authorize::lock_any(&mut db, scope.viewer, actor.role_id, REVOKE).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Permission revocation denied",
-        ));
+    let grants = authorize::lock_granted_codes_in(
+        &mut db, scope.viewer, actor.role_id, &["PERMISSION_REVOKE", "AGENT_MANAGE_ALL"],
+    ).await?;
+    if !grants.contains("PERMISSION_REVOKE") {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Permission revocation denied"));
     }
-    if owner != scope.viewer
-        && !authorize::lock_any(&mut db, scope.viewer, actor.role_id, &["AGENT_MANAGE_ALL"]).await?
-    {
+    if request.owner != scope.viewer && !grants.contains("AGENT_MANAGE_ALL") {
         return Err(not_found(&headers));
     }
-    if !active {
+    if !request.apply(&mut db).await? {
         return Err(cancellation_closed(&headers));
     }
-    let changed = sqlx::query(
-        "UPDATE public.service_action_authorizations SET status='invalidated',
-           cancelled_by_user_id=$2,cancelled_at=statement_timestamp(),finished_at=statement_timestamp(),
-           wake_due_at=statement_timestamp(),encrypted_arguments=NULL,notification_due_at=NULL
-         WHERE id=$1 AND status IN ('pending','approved')"
-    ).bind(id).bind(scope.viewer).execute(&mut *db).await?;
-    if changed.rows_affected() != 1 {
-        return Err(cancellation_closed(&headers));
-    }
-    crate::app::messenger::choices::sync_authorizations(&mut db, Some(id)).await?;
     db.commit().await?;
     Ok(Json(json!({"cancelled":true})))
 }

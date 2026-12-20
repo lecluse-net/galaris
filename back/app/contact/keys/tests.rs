@@ -36,8 +36,8 @@ fn observation(kind: &str, value: &str, normalized: &str, platform: Option<&str>
     .unwrap()
 }
 
-fn contact(coordinates: Coordinates, identities: &[(&str, &str, &str)]) -> Contact {
-    Contact {
+fn contact(coordinates: Coordinates, identities: &[(&str, &str, &str)]) -> Card {
+    Card {
         memory_item_id: Uuid::nil(),
         owner_agent_id: 1,
         display_name: "Fixture".into(),
@@ -53,7 +53,6 @@ fn contact(coordinates: Coordinates, identities: &[(&str, &str, &str)]) -> Conta
                 galaris_user_id: None,
             })
             .collect(),
-        linked_memory_count: 0,
         created_at: DateTime::<Utc>::UNIX_EPOCH,
         updated_at: None,
         coordinates,

@@ -124,6 +124,10 @@ async fn postgres_code_checkout_requires_live_grants_and_the_original_console()
         requester,
         role: Some(role),
     };
+    let fence = admit(&mut db, scope, &encryption).await.unwrap();
+    assert_eq!(fence.connection, console);
+    assert_eq!(fence.generation, "2".repeat(64));
+    assert!(authorize_fork(&mut db, scope, &fence, &encryption).await.is_ok());
     assert!(
         matches!(prepare(&mut db, scope, &encryption).await, Ok(resolved) if resolved.connection == console)
     );
@@ -165,6 +169,10 @@ async fn postgres_code_checkout_requires_live_grants_and_the_original_console()
             prepare(&mut db, scope, &encryption).await,
             Err(CheckoutError::Forbidden)
         ));
+        assert!(matches!(
+            authorize_fork(&mut db, scope, &fence, &encryption).await,
+            Err(CheckoutError::Forbidden)
+        ));
         sqlx::query(&changed)
             .bind(workspace)
             .bind("edit")
@@ -187,6 +195,10 @@ async fn postgres_code_checkout_requires_live_grants_and_the_original_console()
         .bind(console).bind(encryption.encrypt("rotated synthetic key")).execute(&mut *db).await?;
     assert!(matches!(
         prepare(&mut db, scope, &encryption).await,
+        Err(CheckoutError::Changed)
+    ));
+    assert!(matches!(
+        authorize_fork(&mut db, scope, &fence, &encryption).await,
         Err(CheckoutError::Changed)
     ));
     db.rollback().await?;

@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{message_router::lock_chat_grant, preference_router::boolean};
+use super::preference_router::boolean;
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
@@ -70,7 +70,7 @@ async fn create(
 
     let mut db = state.pool.begin().await?;
     let connection = native_room::lock_connection(&mut db, body.agent_id).await?;
-    if lock_chat_grant(&mut db, &actor, MANAGE).await?.is_none() {
+    if authorize::lock_grant_language(&mut db, &actor, &[MANAGE]).await?.is_none() {
         return Err(forbidden(&headers));
     }
     if !channel_enabled(&mut db).await? {
@@ -99,7 +99,7 @@ async fn create(
         }
     }
     if let Some(topic_id) = body.topic_id {
-        if lock_chat_grant(&mut db, &actor, EDIT_TOPIC)
+        if authorize::lock_grant_language(&mut db, &actor, &[EDIT_TOPIC])
             .await?
             .is_none()
         {

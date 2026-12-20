@@ -10,15 +10,9 @@ use crate::{
 };
 
 pub(super) async fn agent_access(db: &mut PgConnection, agent: i32) -> Result<Option<String>, ApiError> {
-    let accounts = sqlx::query_as::<_, (i32, i32)>(
-        "SELECT c.id,s.id FROM public.connections c
-         JOIN public.services s ON s.id=c.service_id
-         WHERE s.code='work' AND c.agent_id=$1 AND c.active LIMIT 2 FOR SHARE OF c,s",
-    )
-    .bind(agent)
-    .fetch_all(&mut *db)
-    .await?;
-    let [(connection, service)] = accounts.as_slice() else {
+    let Some((connection, service, scope)) =
+        crate::app::connection::lock_management_account(db, agent, "work", None).await?
+    else {
         return Ok(None);
     };
     let get = Capability {
@@ -27,17 +21,8 @@ pub(super) async fn agent_access(db: &mut PgConnection, agent: i32) -> Result<Op
         default: State::Enabled,
         native: true,
     };
-    match capabilities::resolve(db, *connection, *service, get).await {
-        Ok(result) if result.effective_state == State::Enabled => {
-            let scope: Option<String> = sqlx::query_scalar(
-                "SELECT coalesce(param_value,'personal') FROM connection_params
-                 WHERE connection_id=$1 AND param_name='services.management_scope' FOR SHARE",
-            )
-            .bind(connection)
-            .fetch_optional(db)
-            .await?;
-            Ok(Some(scope.unwrap_or_else(|| "personal".into())))
-        }
+    match capabilities::resolve(db, connection, service, get).await {
+        Ok(result) if result.effective_state == State::Enabled => Ok(Some(scope)),
         Err(capabilities::Error::Storage(error)) => Err(error.into()),
         _ => Ok(None),
     }

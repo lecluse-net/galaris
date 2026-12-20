@@ -206,15 +206,35 @@ impl N8nClient {
     }
 
     async fn list_all(&self, resource: &str, query: &[(&str, &str)]) -> Result<Vec<Object>, Error> {
-        tokio::time::timeout(self.timeout, self.pages(resource, query))
+        let mut rows = Vec::new();
+        self.visit(resource, query, |row| {
+            rows.push(row);
+            Ok(())
+        })
+        .await?;
+        Ok(rows)
+    }
+
+    async fn visit(
+        &self,
+        resource: &str,
+        query: &[(&str, &str)],
+        emit: impl FnMut(Object) -> Result<(), Error>,
+    ) -> Result<usize, Error> {
+        tokio::time::timeout(self.timeout, self.pages(resource, query, emit))
             .await
             .map_err(|_| Error::new("engine_timeout", true))?
     }
 
-    async fn pages(&self, resource: &str, query: &[(&str, &str)]) -> Result<Vec<Object>, Error> {
+    async fn pages(
+        &self,
+        resource: &str,
+        query: &[(&str, &str)],
+        mut emit: impl FnMut(Object) -> Result<(), Error>,
+    ) -> Result<usize, Error> {
         let mut seen = HashSet::new();
         let mut cursor: Option<String> = None;
-        let mut rows = Vec::new();
+        let mut rows = 0;
         let mut bytes_remaining = MAX_CATALOGUE_BYTES;
         for _ in 0..MAX_PAGES {
             let mut query = query.to_vec();
@@ -238,10 +258,11 @@ impl N8nClient {
             };
             for entry in page {
                 if let Value::Object(row) = entry {
-                    if rows.len() == MAX_ROWS {
+                    if rows == MAX_ROWS {
                         return Err(Error::new("catalogue_too_large", false));
                     }
-                    rows.push(row);
+                    emit(row)?;
+                    rows += 1;
                 }
             }
             cursor = match payload.remove("nextCursor") {
@@ -254,9 +275,15 @@ impl N8nClient {
         Err(Error::new("catalogue_too_large", false))
     }
 
-    pub(super) async fn list_workflows(&self, active: Option<bool>) -> Result<Vec<Object>, Error> {
+    // The setup probe only counts workflows. Discovery projects each row
+    // immediately, so raw provider payloads never accumulate across pages.
+    pub(super) async fn visit_workflows(
+        &self,
+        active: Option<bool>,
+        emit: impl FnMut(Object) -> Result<(), Error>,
+    ) -> Result<usize, Error> {
         let query = active.map(|active| ("active", if active { "true" } else { "false" }));
-        self.list_all("workflows", query.as_slice()).await
+        self.visit("workflows", query.as_slice(), emit).await
     }
 
     pub(super) async fn get_workflow(&self, id: &str) -> Result<Object, Error> {

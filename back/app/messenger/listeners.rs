@@ -12,7 +12,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::external_ingress::Scope;
 use crate::{
-    app::connection::messenger_account::matches_protocol,
     bridge::{matrix, telegram},
     core::{http::AppState, params::crypto::Encryption},
 };
@@ -41,7 +40,7 @@ pub(crate) async fn record_poll_health(
             last_error=CASE WHEN $2 THEN NULL ELSE 'Polling failed' END,
             reconnect_count=reconnect_count+CASE WHEN $2 THEN 0 ELSE 1 END,
             updated_at=clock_timestamp()
-         WHERE connection_id=$1",
+         WHERE connection_id=$1 AND (NOT $2 OR available IS DISTINCT FROM $2 OR last_error IS NOT NULL)",
     )
     .bind(scope.connection_id)
     .bind(available)
@@ -50,42 +49,84 @@ pub(crate) async fn record_poll_health(
     Ok(())
 }
 
-async fn discover(db: &mut PgConnection) -> Result<Accounts, sqlx::Error> {
-    let channels = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='MESSENGER_ENABLED_CHANNELS'",
+/// An archive may predate the first Telegram poll. Callers must still prove
+/// the live credentials for every account, even those without a saved bot.
+pub(crate) async fn telegram_bots(
+    db: &mut PgConnection,
+    connections: &[i32],
+) -> Result<BTreeMap<i32, String>, sqlx::Error> {
+    let rows = sqlx::query_as(
+        "SELECT connection_id,protocol_cursors->>'telegram_bot'
+         FROM public.messenger_listener_state
+         WHERE connection_id=ANY($1) AND protocol_cursors->>'telegram_bot' IS NOT NULL",
     )
-    .fetch_optional(&mut *db)
-    .await?
-    .flatten()
-    .and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(&raw).ok())
-    .unwrap_or_default();
-    let enabled = ["telegram", "matrix"]
-        .into_iter()
-        .filter(|kind| channels.iter().any(|entry| entry.as_str() == Some(*kind)))
-        .collect::<Vec<_>>();
-    if enabled.is_empty() {
-        return Ok(Accounts::new());
-    }
+    .bind(connections)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Pin the first account that received an attachment. Repeated deliveries
+/// by the same account keep their evidence without rewriting the cursor.
+pub(crate) async fn pin_one_bot(
+    db: &mut PgConnection,
+    scope: Scope,
+    identity: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "WITH pinned AS MATERIALIZED (
+           SELECT protocol_cursors->>'one_bot_archive' AS identity
+           FROM public.messenger_listener_state
+           WHERE connection_id=$1 AND protocol_cursors ? 'one_bot_archive' FOR UPDATE
+         ), saved AS (
+           INSERT INTO public.messenger_listener_state AS s(connection_id,platform,protocol_cursors,available)
+           SELECT $1,'one_bot',jsonb_build_object('one_bot_archive',$2::text),true
+           WHERE NOT EXISTS(SELECT FROM pinned)
+           ON CONFLICT(connection_id) DO UPDATE SET protocol_cursors=s.protocol_cursors||excluded.protocol_cursors
+           WHERE NOT s.protocol_cursors ? 'one_bot_archive' OR s.protocol_cursors->>'one_bot_archive'=$2
+           RETURNING connection_id
+         )
+         SELECT EXISTS(SELECT FROM pinned WHERE identity=$2) OR EXISTS(SELECT FROM saved)",
+    )
+    .bind(scope.connection_id)
+    .bind(identity)
+    .fetch_one(db)
+    .await
+}
+
+async fn discover(db: &mut PgConnection) -> Result<Accounts, sqlx::Error> {
     // Hash encrypted values in PostgreSQL. Never retain credentials in the
     // supervisor or restart a receiver for cursor/last-success changes.
     let rows = sqlx::query_as::<_, (i32, i32, i32, String, Vec<u8>)>(
         "WITH config AS (
             SELECT jsonb_object_agg(name,value) AS settings FROM public.params
-            WHERE starts_with(name,'MESSENGER_')
+            WHERE name IN ('MESSENGER_ENABLED_CHANNELS','MESSENGER_MATRIX_SYNC_TIMEOUT_MS',
+                'MESSENGER_CONTENT_MAX_MB','MESSENGER_TELEGRAM_POLL_TIMEOUT_S',
+                'MESSENGER_TELEGRAM_UPDATE_MAX_AGE_SECONDS')
+         ), enabled AS MATERIALIZED (
+            SELECT kind,CASE kind
+                WHEN 'matrix' THEN settings->'MESSENGER_MATRIX_SYNC_TIMEOUT_MS'
+                ELSE jsonb_build_array(settings->'MESSENGER_CONTENT_MAX_MB',
+                    settings->'MESSENGER_TELEGRAM_POLL_TIMEOUT_S',
+                    settings->'MESSENGER_TELEGRAM_UPDATE_MAX_AGE_SECONDS')
+                END AS policy
+            FROM config CROSS JOIN (VALUES ('matrix'),('telegram')) bridge(kind)
+            WHERE CASE WHEN pg_input_is_valid(settings->>'MESSENGER_ENABLED_CHANNELS','jsonb')
+                THEN (settings->>'MESSENGER_ENABLED_CHANNELS')::jsonb @> jsonb_build_array(kind)
+                ELSE false END
          )
-         SELECT c.id,c.service_id,c.agent_id,s.messenger_config->>'service',
+         SELECT c.id,c.service_id,c.agent_id,enabled.kind,
             sha256(convert_to(jsonb_build_array(
                 c.service_id,c.agent_id,s.messenger_config,s.global_params,s.connection_schema,
-                config.settings,(SELECT jsonb_object_agg(p.param_name,p.param_value)
+                enabled.policy,(SELECT jsonb_object_agg(p.param_name,p.param_value)
                   FROM public.connection_params p WHERE p.connection_id=c.id)
             )::text,'UTF8'))
-         FROM public.connections c
+         FROM enabled
+         JOIN public.services s ON lower(trim(s.messenger_config->>'service'))
+              IN (enabled.kind,'messenger.'||enabled.kind)
+         JOIN public.connections c ON c.service_id=s.id AND c.active
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         JOIN public.services s ON s.id=c.service_id
-         CROSS JOIN config
-         WHERE c.active AND jsonb_typeof(s.messenger_config->'service')='string'
-            AND lower(trim(s.messenger_config->>'service')) IN
-                ('telegram','messenger.telegram','matrix','messenger.matrix')
+         WHERE jsonb_typeof(s.messenger_config->'service')='string'
          ORDER BY c.id",
     )
     .fetch_all(db)
@@ -93,10 +134,7 @@ async fn discover(db: &mut PgConnection) -> Result<Accounts, sqlx::Error> {
     Ok(rows
         .into_iter()
         .filter_map(|(connection_id, service_id, agent_id, kind, fingerprint)| {
-            let protocol = enabled
-                .iter()
-                .copied()
-                .find(|p| matches_protocol(&kind, p))?;
+            let protocol = super::catalogue::protocol(&kind)?;
             Some((
                 connection_id,
                 Account {
@@ -213,8 +251,26 @@ async fn supervise(
     running: &mut Running,
 ) -> Result<(), sqlx::Error> {
     let mut ticks = crate::app::signals::LISTENERS.clock(INTERVAL);
+    let mut heartbeat = tokio::time::interval(INTERVAL);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        ticks.tick().await;
+        tokio::select! {
+            biased;
+            _ = ticks.tick() => {}
+            _ = heartbeat.tick(), if !running.is_empty() => {
+                // Check the election socket and worker exits at the old
+                // cadence without hashing every account on quiet ticks.
+                if !running.values().any(|listener| match &listener.task {
+                    Some(task) => task.is_finished(),
+                    None => listener.retry <= Instant::now(),
+                }) {
+                    timeout(DATABASE_TIMEOUT, db.ping())
+                        .await
+                        .map_err(|_| sqlx::Error::PoolTimedOut)??;
+                    continue;
+                }
+            }
+        }
         let accounts = timeout(DATABASE_TIMEOUT, discover(db))
             .await
             .map_err(|_| sqlx::Error::PoolTimedOut)??;
@@ -222,9 +278,8 @@ async fn supervise(
             tokio::spawn(receive(state.clone(), scope))
         })
         .await;
-        // Keep the original revocation and failure detection delay while
-        // a receiver owns an account. Idle elections also recheck the socket.
-        ticks.after(if running.is_empty() { Duration::from_secs(30) } else { INTERVAL });
+        heartbeat.reset();
+        ticks.scanned(false);
     }
 }
 

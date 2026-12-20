@@ -1,13 +1,14 @@
 //! Authorize manual maintenance and commit receipts with their effects.
 use super::{
-    actions::{Target, inspect},
-    events::{Batch, Context},
-    findings::{detect, setting},
+    actions::{Target, inspect_authorized},
+    events::Context,
+    findings::detect,
+    receipts::{Manual, ManualState},
     structure,
 };
 use crate::core::{
-    events::Fact,
     http::{ApiError, AppState},
+    params,
     user::{Actor, lock_account_sharing},
 };
 use axum::{
@@ -17,19 +18,18 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde_json::{Value, json};
-use sqlx::{Acquire, Postgres, Transaction};
+use sqlx::{Acquire, PgConnection};
 use uuid::Uuid;
 
-/// A manual request is accepted when its own receipt commits. Thumbnail
-/// rendering finishes later and does not create another request.
-pub(super) async fn commit_request(
-    tx: Transaction<'_, Postgres>,
-    context: Context,
-    receipt: Uuid,
-) -> Result<(), ApiError> {
-    let mut batch = Batch::new(context);
-    batch.run_fact(Fact::DreamManualRequested, receipt, receipt);
-    batch.commit(tx).await
+pub(super) async fn budget_seconds(db: &mut PgConnection) -> Result<f64, ApiError> {
+    let names = ["DREAM_CLAIM_TIMEOUT_SECONDS", "DREAM_LEASE_SECONDS"];
+    let values = params::stored_values_in(db, &names).await?;
+    let read = |name: &str| {
+        params::normalized_runtime_value(name, values.get(name).and_then(|v| v.as_deref()))
+            .and_then(|v| v.parse::<f64>().ok())
+            .ok_or_else(ApiError::internal)
+    };
+    Ok(read(names[0])?.min((read(names[1])? - 60.0).max(5.0)))
 }
 
 pub(super) async fn run(
@@ -70,24 +70,11 @@ pub(super) async fn run(
         Value::Null
     };
     let mut tx = state.pool.begin().await?;
-    // Take the same per-item lock as the Python maintenance worker before
-    // acquiring session locks. A concurrent click must not queue a second scan.
-    let lock = (id.as_u128() % (i64::MAX as u128)) as i64;
-    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(lock)
-        .fetch_one(&mut *tx)
-        .await?;
+    let request = Manual::try_lock(&mut tx, id, agent, actor.user.id, &action).await?;
     // Sharing intent changes only when rebuilding a personal folder tree.
     // Keep independent document refreshes out of that critical section.
     let folder = action == "structure"
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.document_tags
-            WHERE memory_item_id=$1 AND user_id=$2 AND deleted_at IS NULL)",
-        )
-        .bind(id)
-        .bind(actor.user.id)
-        .fetch_one(&mut *tx)
-        .await?;
+        && crate::app::document::projection::owns_folder(&mut tx, id, actor.user.id).await?;
     if folder {
         lock_account_sharing(&mut tx).await?;
     }
@@ -110,20 +97,13 @@ pub(super) async fn run(
             "Action is unavailable for this node",
         ));
     }
-    if !acquired
-        || sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.dream_receipts
-        WHERE starts_with(mechanism_key,'manual.memory.') AND starts_with(subject_id,$1)
-        AND status='running' AND lease_expires_at>clock_timestamp())",
-        )
-        .bind(format!("{id}:"))
-        .fetch_one(&mut *tx)
-        .await?
-    {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "A Dream action is already running on this node",
-        ));
+    let busy = || ApiError::new(
+        StatusCode::CONFLICT,
+        "A Dream action is already running on this node",
+    );
+    let request = request.ok_or_else(busy)?;
+    if request.busy(&mut tx).await? {
+        return Err(busy());
     }
     if action == "thumbnail" {
         return super::thumbnail::run(
@@ -134,6 +114,7 @@ pub(super) async fn run(
                 agent,
                 id,
             },
+            request,
             tx,
             node,
             snapshot,
@@ -141,13 +122,7 @@ pub(super) async fn run(
         )
         .await;
     }
-    let receipt = Uuid::new_v4();
-    sqlx::query("INSERT INTO public.dream_receipts(id,mechanism_key,subject_kind,subject_id,attempts,prepared_payload)
-        VALUES($1,$4,'memory_item',$2,1,$3)")
-        .bind(receipt).bind(format!("{id}:{}",Uuid::new_v4())).bind(json!({"item_id":id,"agent_id":agent,"user_id":actor.user.id,"action":action})).bind(format!("manual.memory.{action}")).execute(&mut *tx).await?;
-    let budget = setting(&mut tx, "DREAM_CLAIM_TIMEOUT_SECONDS")
-        .await?
-        .min((setting(&mut tx, "DREAM_LEASE_SECONDS").await? - 60.0).max(5.0));
+    let budget = budget_seconds(&mut tx).await?;
     let mut effects = tx.begin().await?;
     let result = tokio::time::timeout(std::time::Duration::from_secs_f64(budget), async {
         if action == "structure" {
@@ -170,15 +145,11 @@ pub(super) async fn run(
         }
         Err(error) => {
             effects.rollback().await?;
-            sqlx::query("UPDATE public.dream_receipts SET status='error',last_error='MemoryMaintenanceError',updated_at=clock_timestamp() WHERE id=$1")
-                .bind(receipt).execute(&mut *tx).await?;
-            commit_request(tx, context, receipt).await?;
+            request.commit(tx, context, ManualState::Failed).await?;
             return Err(error);
         }
     };
-    sqlx::query("UPDATE public.dream_receipts SET status='success',result_count=$2,updated_at=clock_timestamp() WHERE id=$1")
-        .bind(receipt).bind(count).execute(&mut *tx).await?;
-    commit_request(tx, context, receipt).await?;
+    let receipt = request.commit(tx, context, ManualState::Applied(count)).await?;
     Ok(Json(json!({"receipt_id":receipt,"result_count":count})))
 }
 
@@ -190,14 +161,13 @@ pub(super) async fn authorize(
     agent: i32,
     id: Uuid,
 ) -> Result<super::actions::Item, ApiError> {
-    actor
-        .lock_grant(tx, headers, &["MEMORY_EDIT", "MEMORY_ADMIN"])
+    let grants = actor
+        .lock_grants(tx, headers, &["MEMORY_EDIT", "MEMORY_ADMIN"], &["AGENT_MANAGE_ALL"])
         .await?;
-    let global =
-        crate::core::authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
-            .await?;
-    if sqlx::query_scalar::<_,i32>("SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE").bind(agent).bind(actor.user.id).bind(global).fetch_optional(&mut **tx).await?.is_none(){
-        return Err(ApiError::new(StatusCode::NOT_FOUND,"Agent not found"));
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    if !crate::app::agent::lock_managed(tx, agent, actor.user.id, global).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Agent not found"));
     }
-    inspect(tx, state, actor, agent, id).await
+    let (item, _) = inspect_authorized(tx, state, actor, agent, id).await?;
+    Ok(item)
 }

@@ -98,14 +98,9 @@ impl Runtime {
         };
         // A Chat room may be rebound while ICE is still in flight. Its UUID
         // alone cannot authorize signaling on the former connection.
-        let matched = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.messenger_rooms WHERE id=$1
-                AND connection_id=$2 AND external_id=$3 AND deleted_at IS NULL)",
+        let matched = crate::app::messenger::native_history::room_binding(
+            db, room, call.connection, &call.external,
         )
-        .bind(room)
-        .bind(call.connection)
-        .bind(&call.external)
-        .fetch_one(db)
         .await?;
         Ok((matched && !call.stop.is_cancelled()).then_some(call))
     }

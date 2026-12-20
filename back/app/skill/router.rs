@@ -84,12 +84,35 @@ async fn transaction(
     headers: &HeaderMap,
     privileges: &[&str],
 ) -> Result<Transaction<'static, Postgres>, ApiError> {
-    authorize::require_any(&state.pool, actor, headers, privileges).await?;
     let mut db = state.pool.begin().await?;
     if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, privileges).await? {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Skill access denied"));
+        return Err(authorize::missing_privileges(headers, privileges));
     }
     Ok(db)
+}
+
+/// Pin the required Skill privilege and optional management scope together,
+/// before taking catalogue or agent locks. Global management alone grants
+/// no access to Skills.
+async fn scoped_transaction(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    required: &[&str],
+) -> Result<(Transaction<'static, Postgres>, super::personal::Scope), ApiError> {
+    let mut db = state.pool.begin().await?;
+    let requested = [required, MANAGE_ALL].concat();
+    let granted = authorize::lock_granted_codes_in(
+        &mut db, actor.user.id, actor.role_id, &requested,
+    ).await?;
+    if !required.iter().any(|code| granted.contains(*code)) {
+        return Err(authorize::missing_privileges(headers, required));
+    }
+    let scope = super::personal::Scope {
+        user: actor.user.id,
+        global: granted.contains("AGENT_MANAGE_ALL"),
+    };
+    Ok((db, scope))
 }
 
 /// Keep the catalogue identity stable while opening files. Ownership changes
@@ -122,8 +145,8 @@ async fn global_edit(
     actor: &Actor,
     headers: &HeaderMap,
 ) -> Result<Transaction<'static, Postgres>, ApiError> {
-    let mut db = transaction(state, actor, headers, EDIT).await?;
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await? {
+    let (mut db, scope) = scoped_transaction(state, actor, headers, EDIT).await?;
+    if !scope.global {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Le management global des agents est requis",
@@ -246,11 +269,13 @@ async fn categories(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<Category>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
-    let categories = service::categories(&mut db, None).await?;
-    db.commit().await?;
-    Ok(Json(categories))
+) -> Result<Response, ApiError> {
+    authorize::require_any(&state.pool, &actor, &headers, READ).await?;
+    let rows = service::category_catalogue(&state.pool).await?;
+    // Recheck the role after any wait for a shared load. No connection is
+    // held while waiting and no transaction reads from the shared catalogue.
+    transaction(&state, &actor, &headers, READ).await?.commit().await?;
+    Ok(Json(rows.as_ref()).into_response())
 }
 
 async fn files(
@@ -368,9 +393,8 @@ async fn agents(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Vec<SkillAgent>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
-    let result = service::agents(&mut db, actor.user.id, global).await?;
+    let (mut db, scope) = scoped_transaction(&state, &actor, &headers, READ).await?;
+    let result = service::agents(&mut db, scope.user, scope.global).await?;
     db.commit().await?;
     Ok(Json(result))
 }
@@ -435,10 +459,7 @@ impl Install {
             if category <= 0 {
                 return Err(invalid("Identifiant de catégorie invalide"));
             }
-            if service::categories(&mut db, Some(category))
-                .await?
-                .is_empty()
-            {
+            if service::category_label(&mut db, category).await?.is_none() {
                 return Err(ApiError::new(
                     StatusCode::NOT_FOUND,
                     "Catégorie introuvable",
@@ -515,8 +536,7 @@ async fn import(
 ) -> Result<Json<ImportResult>, ApiError> {
     // Check admission without holding a connection or the catalogue lock
     // while the request body arrives. Recheck both grants before extraction.
-    authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
-    authorize::require_any(&state.pool, &actor, &headers, MANAGE_ALL).await?;
+    authorize::require_all(&state.pool, &actor, &headers, &[EDIT, MANAGE_ALL].concat()).await?;
     let mut upload = None;
     let mut requested_code = None;
     let mut requested_label = None;

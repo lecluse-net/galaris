@@ -13,38 +13,65 @@ pub(super) struct Entry {
     input: Value,
 }
 
+const CANDIDATES: &str =
+    "FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id
+     JOIN public.process_runs r ON r.id=n.run_id
+     WHERE r.engine_code='galaris' AND r.engine_metadata#>>'{native,execution_profile}'=$1
+       AND ($2::uuid IS NULL OR r.id=$2)";
+
+// Native Work questions are delivered in their admission transaction.
+// They still need withdrawal if Work or the parent process is cancelled.
+const CLOSE: &str =
+    "n.context->>'human_request_sent' IS NOT NULL AND n.context->>'human_request_closed' IS NULL
+      AND (n.context->'native_human'=to_jsonb(a.id)
+         OR (n.context->'native_work'=to_jsonb(a.work_id) AND n.context#>>'{activity_question,id}' IS NOT NULL))
+      AND (n.status<>'waiting' OR r.status IN ('success','error','cancelled') OR r.deleted_at IS NOT NULL
+        OR r.engine_metadata#>>'{native,cancel_requested}'='true'
+        OR (a.status<>'human_waiting' AND n.context#>>'{activity_question,status}' IS DISTINCT FROM 'pending'))";
+
+const SEND: &str =
+    "a.status='human_waiting' AND n.status='waiting' AND r.status='running' AND r.deleted_at IS NULL
+      AND n.context->'native_human'=to_jsonb(a.id) AND r.launch_snapshot->>'http_dispatch_runtime'='rust'
+      AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
+      AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'
+      AND n.context->>'human_request_sent' IS NULL";
+
+const DUE: &str =
+    "CASE WHEN pg_input_is_valid(n.context->>'human_request_retry_at','timestamp with time zone')
+          THEN (n.context->>'human_request_retry_at')::timestamptz ELSE a.created_at END";
+
+/// One advisory read avoids two empty claim transactions. Effects always
+/// repeat the same predicates under SKIP LOCKED before acting.
+pub(super) async fn plan(
+    pool: &PgPool,
+    only: Option<Uuid>,
+) -> Result<(Option<f64>, Option<f64>), sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT extract(epoch FROM min({DUE}) FILTER (WHERE {CLOSE}) - now())::double precision,
+                extract(epoch FROM min({DUE}) FILTER (WHERE {SEND}) - now())::double precision
+         {CANDIDATES} AND (({CLOSE}) OR ({SEND}))"
+    ))
+    .bind(PROFILE)
+    .bind(only)
+    .fetch_one(pool)
+    .await
+}
+
 pub(super) async fn claim(
     tx: &mut Tx<'_>,
     only: Option<Uuid>,
     close: bool,
 ) -> Result<Vec<Entry>, sqlx::Error> {
-    // Native Work questions are delivered in their admission transaction.
-    // They still need withdrawal if Work or the parent process is cancelled.
-    let condition = if close {
-        "n.context->>'human_request_sent' IS NOT NULL AND n.context->>'human_request_closed' IS NULL
-          AND (n.context->'native_human'=to_jsonb(a.id)
-             OR (n.context->'native_work'=to_jsonb(a.work_id) AND n.context#>>'{activity_question,id}' IS NOT NULL))
-          AND (n.status<>'waiting' OR r.status IN ('success','error','cancelled') OR r.deleted_at IS NOT NULL
-            OR r.engine_metadata#>>'{native,cancel_requested}'='true'
-            OR (a.status<>'human_waiting' AND n.context#>>'{activity_question,status}' IS DISTINCT FROM 'pending'))"
+    let (columns, condition) = if close {
+        ("'{}'::jsonb AS input,'{}'::jsonb AS snapshot,'{}'::jsonb AS data", CLOSE)
     } else {
-        "a.status='human_waiting' AND n.status='waiting' AND r.status='running' AND r.deleted_at IS NULL
-          AND n.context->'native_human'=to_jsonb(a.id) AND r.launch_snapshot->>'http_dispatch_runtime'='rust'
-          AND coalesce(r.engine_metadata#>>'{native,cancel_requested}','false')='false'
-          AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'
-          AND n.context->>'human_request_sent' IS NULL
-          AND CASE WHEN pg_input_is_valid(n.context->>'human_request_retry_at','timestamp with time zone')
-            THEN (n.context->>'human_request_retry_at')::timestamptz<=now()
-            ELSE n.context->>'human_request_retry_at' IS NULL END"
+        ("a.input,r.launch_snapshot AS snapshot,r.data", SEND)
     };
     sqlx::query_as(&format!(
-        "SELECT n.id AS node,n.node_key AS key,n.context,a.id AS attempt,a.input,
-      r.id AS run,r.launcher_agent_id AS agent,r.launch_snapshot AS snapshot,r.data
-      FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id
-      JOIN public.process_runs r ON r.id=n.run_id
-      WHERE r.engine_code='galaris' AND r.engine_metadata#>>'{{native,execution_profile}}'=$1
-      AND ($2::uuid IS NULL OR r.id=$2) AND ({condition})
-      ORDER BY a.created_at,a.id LIMIT 20 FOR UPDATE OF r,n,a SKIP LOCKED"
+        "SELECT n.id AS node,n.node_key AS key,n.context,a.id AS attempt,
+                r.id AS run,r.launcher_agent_id AS agent,{columns}
+         {CANDIDATES} AND {condition} AND {DUE}<=now()
+         ORDER BY {DUE},a.created_at,a.id LIMIT 20 FOR UPDATE OF r,n,a SKIP LOCKED"
     ))
     .bind(PROFILE)
     .bind(only)
@@ -76,12 +103,9 @@ impl Entry {
         let Ok(recipient) = Recipient::admit(tx, self.agent, user).await else {
             return Ok(false);
         };
-        let language: String = sqlx::query_scalar(
-            "SELECT coalesce(language,'en') FROM public.users WHERE id=$1 AND is_active FOR SHARE",
-        )
-        .bind(user)
-        .fetch_one(&mut **tx)
-        .await?;
+        let language = crate::core::user::lock_active_language(tx, user)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
         let outputs = if spec.binary {
             json!([{"name":"decision","type":"bool","nullable":false}])
         } else {
@@ -147,20 +171,21 @@ impl Entry {
             return Ok(false);
         };
         // A Chat submission may hold this row and be waiting for our run.
-        // Leave the closure outstanding for the next tick in that case.
-        let status:Option<String>=sqlx::query_scalar("SELECT status FROM public.messenger_interactions
-            WHERE id=$1 AND agent_id=$2 AND kind='process_human_activity' AND metadata->'attempt_id'=to_jsonb($3::uuid)
-              AND metadata->'run_id'=to_jsonb($4::uuid) AND room_id=$5 FOR UPDATE SKIP LOCKED")
-            .bind(id).bind(self.agent).bind(self.attempt).bind(self.run)
-            .bind(self.context["human_request_delivery"]["room_id"].as_str()).fetch_optional(&mut **tx).await?;
-        let Some(status) = status else {
+        // Keep the closure outstanding for a later retry in that case.
+        if !process_choices::withdraw_human(
+            tx,
+            id,
+            self.agent,
+            self.attempt,
+            self.run,
+            self.context["human_request_delivery"]["room_id"].as_str(),
+        )
+        .await?
+        {
             return Ok(false);
-        };
-        if status == "PENDING" {
-            process_choices::close(tx, id).await?;
         }
         sqlx::query(
-            "UPDATE public.process_node_runs SET context=context||jsonb_build_object(
+            "UPDATE public.process_node_runs SET context=(context-'human_request_retry_at')||jsonb_build_object(
             'human_request_closed',clock_timestamp()) WHERE id=$1",
         )
         .bind(self.node)

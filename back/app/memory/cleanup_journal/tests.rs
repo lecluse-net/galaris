@@ -86,6 +86,7 @@ async fn postgres_cleanup_journal_merges_only_proven_intents_and_bounds_claims()
             (managed_job, valid_managed, 2, true)
         ]
     );
+    assert_eq!(next_delay(&mut *tx).await?, Some(std::time::Duration::ZERO));
     let first = claim(&mut *tx, MANAGED, Some(managed_job)).await?.unwrap();
     assert!(claim(&mut *tx, MANAGED, Some(managed_job)).await?.is_none());
     sqlx::query("UPDATE galaris_memory_runtime.storage_cleanup SET attempts=7,locked_at=now()-interval '6 minutes' WHERE id=$1")

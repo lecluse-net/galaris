@@ -33,6 +33,28 @@ pub(crate) struct Frame {
     pub message: AIMessage,
 }
 
+// The bounded tail retains exactly the public disk representation. A full
+// AIMessage (including its optional tool and accounting fields) exists only
+// at the consumer boundary. Boxed text has no spare allocation capacity.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    call: Uuid,
+    block: Uuid,
+    mode: StreamMode,
+    complete: bool,
+    text: Box<str>,
+}
+
+impl Line {
+    fn frame(self, sequence: u64) -> Frame {
+        let mut message = AIMessage::text(self.text.into_string(), self.block.to_string());
+        message.stream_mode = self.mode;
+        message.stream_complete = Some(self.complete);
+        Frame { sequence, call: self.call, message }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     run: Uuid,
@@ -45,7 +67,7 @@ struct Window {
     revoked: bool,
     sequence: Option<u64>,
     bytes: usize,
-    frames: VecDeque<Frame>,
+    frames: VecDeque<(u64, Line)>,
 }
 
 struct Live {
@@ -65,21 +87,21 @@ impl Live {
 
     fn publish(
         &self,
-        frames: impl IntoIterator<Item = Frame>,
+        frames: impl IntoIterator<Item = (u64, Line)>,
         deadline: Instant,
     ) -> Result<(), StoreError> {
         let mut state = self.window.lock().unwrap();
         if state.revoked || Instant::now() >= deadline {
             return Err(StoreError::LostLease);
         }
-        for frame in frames {
-            state.sequence = Some(frame.sequence);
-            state.bytes += frame.message.content.len();
-            state.frames.push_back(frame);
-            while state.bytes > PAGE || state.frames.len() > FRAMES {
-                let oldest = state.frames.pop_front().unwrap();
-                state.bytes -= oldest.message.content.len();
+        for (sequence, line) in frames {
+            while state.bytes + line.text.len() > PAGE || state.frames.len() >= FRAMES {
+                let (_, oldest) = state.frames.pop_front().ok_or_else(StoreError::storage)?;
+                state.bytes -= oldest.text.len();
             }
+            state.sequence = Some(sequence);
+            state.bytes += line.text.len();
+            state.frames.push_back((sequence, line));
         }
         let sequence = state.sequence.ok_or_else(StoreError::storage)?;
         drop(state);
@@ -150,9 +172,17 @@ pub(crate) async fn wait_for_change(
     controls: &mut watch::Receiver<()>,
     changes: &mut super::Changes,
 ) {
+    // A positive published cursor proves a local writer is advancing this
+    // subscription. Its flush, close or fencing wakes us. Before the first
+    // local frame a remote writer may only be observable on disk.
+    let recovery = if *data.borrow() > 0 && crate::app::signals::online() {
+        Duration::from_secs(300)
+    } else {
+        crate::app::signals::fallback(Duration::from_secs(1))
+    };
     tokio::select! {
         _ = changes.changed() => return,
-        _ = tokio::time::sleep(crate::app::signals::fallback(Duration::from_secs(1))) => return,
+        _ = tokio::time::sleep(recovery) => return,
         result = data.changed() => if result.is_ok() {
             // Publish the first text immediately. Group subsequent flushes
             // before rechecking the durable stop boundary for another page.
@@ -175,9 +205,13 @@ pub(crate) async fn wait_for_change(
     }
 }
 
-pub(super) fn invalidate(run: Uuid, attempt: Uuid) {
-    if let Some(live) = active(Key { run, attempt }) {
-        live.control.send_replace(());
+/// Include any parallel protocol stream as well as the public text. No
+/// notification may allocate a slot or move the committed cursor.
+pub(super) fn invalidate(run: Option<Uuid>) {
+    for (key, live) in ACTIVE.lock().unwrap().iter() {
+        if run.is_none_or(|id| id == key.run) {
+            live.control.send_replace(());
+        }
     }
 }
 
@@ -187,6 +221,8 @@ pub(crate) fn fence(run: Uuid, attempt: Uuid) {
         if window.writing {
             window.revoked = true;
         }
+        drop(window);
+        live.control.send_replace(());
     }
 }
 
@@ -257,14 +293,14 @@ pub(crate) async fn read(run: Uuid, attempt: Uuid, after: u64) -> Result<Vec<Fra
         if window
             .frames
             .front()
-            .is_some_and(|first| first.sequence - 1 <= after)
+            .is_some_and(|(first, _)| first - 1 <= after)
             && window.sequence.is_some_and(|latest| after < latest)
         {
             return Ok(window
                 .frames
                 .iter()
-                .filter(|f| f.sequence > after)
-                .cloned()
+                .filter(|(sequence, _)| *sequence > after)
+                .map(|(sequence, line)| line.clone().frame(*sequence))
                 .collect());
         }
     }
@@ -278,6 +314,13 @@ struct Block {
     closed: bool,
 }
 
+struct Pending {
+    block: Uuid,
+    mode: StreamMode,
+    complete: bool,
+    text: String,
+}
+
 pub(crate) struct Writer {
     key: Key,
     call: Uuid,
@@ -285,7 +328,7 @@ pub(crate) struct Writer {
     deadline: Instant,
     sequence: u64,
     blocks: HashMap<Uuid, Block>,
-    pending: Option<AIMessage>,
+    pending: Option<Pending>,
 }
 
 impl Drop for Writer {
@@ -342,16 +385,19 @@ impl Writer {
     /// The worker also flushes on its independent latency timer and before
     /// settlement. Do not put SQL checks or notifications on this path.
     pub(crate) async fn flush(&mut self) -> Result<(), StoreError> {
-        let Some(message) = self.pending.take() else {
+        let Some(part) = self.pending.take() else {
             return Ok(());
         };
         self.check()?;
         let (key, live, deadline) = (self.key, self.live.clone(), self.deadline);
-        let frame = Frame {
-            sequence: self.sequence + 1,
+        let line = Line {
             call: self.call,
-            message,
+            block: part.block,
+            mode: part.mode,
+            complete: part.complete,
+            text: part.text.into_boxed_str(),
         };
+        let frame = (self.sequence + 1, line);
         blocking(move || disk::append(key, [frame], &live, deadline)).await?;
         self.sequence += 1;
         Ok(())
@@ -372,18 +418,19 @@ impl Writer {
         {
             return Err(StoreError::InvalidRequest("Invalid public text batch"));
         }
-        let block = Uuid::new_v5(&self.call, b"public-preview").to_string();
+        let block = Uuid::new_v5(&self.call, b"public-preview");
         let frames: Vec<_> = parts
             .iter()
             .enumerate()
             .map(|(index, text)| {
-                let mut message = AIMessage::text((*text).to_owned(), block.clone());
-                message.stream_complete = Some(false);
-                Frame {
-                    sequence: self.sequence + index as u64 + 1,
+                let line = Line {
                     call: self.call,
-                    message,
-                }
+                    block,
+                    mode: StreamMode::Delta,
+                    complete: false,
+                    text: (*text).into(),
+                };
+                (self.sequence + index as u64 + 1, line)
             })
             .collect();
         let (key, live, deadline) = (self.key, self.live.clone(), self.deadline);
@@ -408,11 +455,10 @@ impl Writer {
             &self.call,
             message.stream_id.as_deref().unwrap_or("").as_bytes(),
         );
-        let block_id = id.to_string();
         if self
             .pending
             .as_ref()
-            .is_some_and(|m| m.stream_id.as_ref() != Some(&block_id))
+            .is_some_and(|part| part.block != id)
         {
             self.flush().await?;
         }
@@ -444,17 +490,18 @@ impl Writer {
             return Ok(());
         }
         loop {
-            let part = self.pending.get_or_insert_with(|| {
-                let mut part = AIMessage::text(String::new(), block_id.clone());
-                part.stream_mode = mode;
-                part
+            let part = self.pending.get_or_insert_with(|| Pending {
+                block: id,
+                text: String::new(),
+                mode,
+                complete: false,
             });
-            let count = text.floor_char_boundary((BATCH - part.content.len()).min(text.len()));
-            part.content.push_str(&text[..count]);
+            let count = text.floor_char_boundary((BATCH - part.text.len()).min(text.len()));
+            part.text.push_str(&text[..count]);
             text = &text[count..];
             let complete = text.is_empty() && message.stream_complete == Some(true);
-            part.stream_complete = Some(complete);
-            if self.sequence == 0 || !text.is_empty() || part.content.len() == BATCH || complete {
+            part.complete = complete;
+            if self.sequence == 0 || !text.is_empty() || part.text.len() == BATCH || complete {
                 self.flush().await?;
             }
             if text.is_empty() {

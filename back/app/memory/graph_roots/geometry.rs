@@ -74,15 +74,26 @@ async fn resolve(
     let view = match view {
         Some(view) => view,
         None => {
-            sqlx::query("INSERT INTO public.memory_graph_views(id,user_id,agent_id,context_key)
-                VALUES(gen_random_uuid(),$1,$2,$3) ON CONFLICT(user_id,agent_id,context_key) DO NOTHING")
-                .bind(user).bind(c.agent_id).bind(&key).execute(&mut *db).await?;
-            sqlx::query_scalar(lock)
-                .bind(user)
-                .bind(c.agent_id)
-                .bind(&key)
-                .fetch_one(&mut *db)
-                .await?
+            let inserted: Option<Uuid> = sqlx::query_scalar(
+                "INSERT INTO public.memory_graph_views(id,user_id,agent_id,context_key)
+                 VALUES(gen_random_uuid(),$1,$2,$3)
+                 ON CONFLICT(user_id,agent_id,context_key) DO NOTHING RETURNING id",
+            )
+            .bind(user)
+            .bind(c.agent_id)
+            .bind(&key)
+            .fetch_optional(&mut *db)
+            .await?;
+            match inserted {
+                Some(view) => view,
+                // Re-read in a new statement if another transaction won.
+                None => sqlx::query_scalar(lock)
+                    .bind(user)
+                    .bind(c.agent_id)
+                    .bind(&key)
+                    .fetch_one(&mut *db)
+                    .await?,
+            }
         }
     };
     let keys: Vec<_> = graph.nodes.iter().map(|n| id(&n["id"])).collect();
@@ -97,22 +108,24 @@ async fn resolve(
     .await?;
     let mut anchors = HashMap::new();
     let mut ready = Points::new();
+    let mut corrupt = Vec::new();
     for (node, x, y, z) in rows {
         if !(x.abs() <= 1e15 && y.abs() <= 1e15) {
-            // Repair only the corrupt cache row, never discard neighboring anchors.
-            sqlx::query(
-                "DELETE FROM public.memory_graph_positions WHERE view_id=$1 AND node_key=$2",
-            )
-            .bind(view)
-            .bind(node)
-            .execute(&mut *db)
-            .await?;
+            corrupt.push(node);
             continue;
         }
         anchors.insert(node, [x, y]);
         if let Some(z) = z {
             ready.insert(node, [x, y, z]);
         }
+    }
+    if !corrupt.is_empty() {
+        // Repair only corrupt rows, never discard neighboring anchors.
+        sqlx::query("DELETE FROM public.memory_graph_positions WHERE view_id=$1 AND node_key=ANY($2)")
+            .bind(view)
+            .bind(corrupt)
+            .execute(&mut *db)
+            .await?;
     }
     if ready.len() == keys.len() {
         return Ok(ready);

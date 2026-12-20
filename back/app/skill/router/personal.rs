@@ -15,17 +15,6 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
-async fn scoped(
-    db: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-) -> Result<catalogue::Scope, ApiError> {
-    let global = authorize::lock_any(db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
-    Ok(catalogue::Scope {
-        global,
-        user: actor.user.id,
-    })
-}
-
 #[derive(Deserialize)]
 #[serde(default)]
 struct ListQuery {
@@ -66,8 +55,8 @@ async fn list(
     {
         return Err(invalid("Filtre ou pagination invalide"));
     }
-    let mut db = catalogue_read(&state, &actor, &headers, READ).await?;
-    let scope = scoped(&mut db, &actor).await?;
+    let (mut db, scope) = scoped_transaction(&state, &actor, &headers, READ).await?;
+    service::read_catalogue(&mut db).await?;
     if let Some(owner) = query.owner_agent_id
         && !scope.global
         && !dialogue::lock_human_dialogue_for_role(&mut db, owner, actor.user.id, actor.role_id)
@@ -103,8 +92,7 @@ async fn detail(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<Json<catalogue::Detail>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
-    let scope = scoped(&mut db, &actor).await?;
+    let (mut db, scope) = scoped_transaction(&state, &actor, &headers, READ).await?;
     let row = catalogue::detail(&mut db, &scope, id, true)
         .await?
         .ok_or_else(missing)?;
@@ -154,8 +142,7 @@ async fn read(
     Query(query): Query<FileQuery>,
 ) -> Result<Json<PersonalContent>, ApiError> {
     let path = query.path.unwrap_or_else(|| "SKILL.md".to_string());
-    let mut db = transaction(&state, &actor, &headers, READ).await?;
-    let scope = scoped(&mut db, &actor).await?;
+    let (mut db, scope) = scoped_transaction(&state, &actor, &headers, READ).await?;
     let row = catalogue::detail(&mut db, &scope, id, true)
         .await?
         .ok_or_else(missing)?;
@@ -225,8 +212,7 @@ async fn mutation(
     id: i32,
     revision: i32,
 ) -> Result<(Transaction<'static, Postgres>, catalogue::Row), ApiError> {
-    let mut db = transaction(state, actor, headers, EDIT).await?;
-    let scope = scoped(&mut db, actor).await?;
+    let (mut db, scope) = scoped_transaction(state, actor, headers, EDIT).await?;
     service::lock_catalogue(&mut db).await?;
     let row = catalogue::detail(&mut db, &scope, id, true)
         .await?

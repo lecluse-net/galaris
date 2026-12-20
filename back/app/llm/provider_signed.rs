@@ -1,7 +1,7 @@
 //! Bind an LLM connection to a currently effective signed Chat declaration.
 //! The Plugin registry alone decides whether a declaration is effective.
 
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 

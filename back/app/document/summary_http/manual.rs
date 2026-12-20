@@ -9,13 +9,13 @@ use serde::{Deserializer, Serialize};
 
 use crate::core::{
     editorial::fragment::{Profile, normalize_fragment},
-    params::stored_value_in,
+    params::stored_value,
 };
 
 use super::*;
 use crate::app::document::data_lifecycle::{
     native_edit::{Payload, normalize_keywords},
-    refresh_pending, request_limit,
+    refresh_pending, request_limit, summary_min_chars,
 };
 
 #[derive(Deserialize)]
@@ -119,7 +119,7 @@ pub(super) async fn edit(
             "Edit document metadata and sharing through its document.",
         ));
     }
-    let input: Edit =
+    let mut input: Edit =
         serde_json::from_value(raw).map_err(|_| invalid("Invalid document summary edit"))?;
     if input.expected_revision.is_some_and(|version| version < 1)
         || input.media_type.as_ref().is_some_and(|value| value.chars().count() > 255)
@@ -144,9 +144,10 @@ pub(super) async fn edit(
             "A document synthesis must use rich text.",
         ));
     }
-    let html = if let Some(payload) = input.payload {
+    let html = if let Some(payload) = input.payload.take() {
         let source = payload.into_source("summary")?;
-        let quota = configured_limit(&state.pool, "MEMORY_RESOURCE_MAX_BYTES", 100_000_000).await?;
+        let quota = stored_value(&state.pool, "MEMORY_RESOURCE_MAX_BYTES").await?
+            .and_then(|value| value.parse().ok()).unwrap_or(100_000_000);
         Some(
             tokio::task::spawn_blocking(move || prepare(source, quota))
                 .await
@@ -155,134 +156,135 @@ pub(super) async fn edit(
     } else {
         None
     };
-    let keywords = input
-        .keywords
-        .map(normalize_keywords)
-        .transpose()?
-        .map(sqlx::types::Json);
-    let temporal = input
-        .temporal
-        .map(|value| value.map(|value| sqlx::types::Json(json!(value))));
+    input.keywords = input.keywords.take().map(normalize_keywords).transpose()?;
     let agent = query.actor_agent_id;
     let mut tx = lock_summary_write(&state, &actor, &headers, id).await?;
-    let mut current = load(&mut tx, &actor, id, agent, true).await?;
-    if !current.can_write {
-        return Err(denied());
-    }
-    if input
-        .expected_revision
-        .is_some_and(|revision| revision != current.revision)
-    {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Document summary changed; reload and retry",
-        ));
-    }
-    require_write_version(
-        &current,
-        input.expected_lock_version.unwrap_or(current.lock_version),
-    )?;
-
-    let summary = if let Some(html) = html {
-        let (baseline, mut search) = project_source(&mut tx, &mut current).await?;
-        let visible = editorial_text(&html).map_err(invalid)?;
-        let minimum = configured_limit(&mut *tx, "DREAM_RESOURCE_SUMMARY_MIN_CHARS", 1000).await?;
-        let pending = visible.is_empty() && baseline.chars().count() > minimum;
-        if !html.is_empty() {
-            search.push('\n');
-            search.push_str(&visible);
-        }
-        let digest = hex::encode(Sha256::digest(html.as_bytes()));
-        Some((html, digest, baseline, search, pending))
-    } else {
-        None
-    };
-    let changed = sqlx::query_scalar::<_, i32>(
-        "UPDATE public.documents SET
-           summary_content=COALESCE($2,summary_content),
-           summary_resource_id=CASE WHEN $2='' THEN ''
-             WHEN $2 IS NOT NULL AND summary_content_hash IS DISTINCT FROM $3 THEN $4
-             ELSE summary_resource_id END,
-           summary_content_hash=COALESCE($3,summary_content_hash),
-           summary_media_type=CASE WHEN $2 IS NULL THEN summary_media_type ELSE 'text/html' END,
-           summary_size_bytes=COALESCE(octet_length($2::text),summary_size_bytes),
-           summary_generated=CASE WHEN $2 IS NULL THEN summary_generated ELSE false END,
-           summary_source_text=COALESCE($5,summary_source_text),
-           search_text=COALESCE($6,search_text),
-           summary_pending=COALESCE($7,summary_pending),
-           keywords=COALESCE($8,keywords),
-           valid_from=CASE WHEN $9 THEN $10 ELSE valid_from END,
-           valid_until=CASE WHEN $11 THEN $12 ELSE valid_until END,
-           temporal=CASE WHEN $13 THEN $14 ELSE temporal END,
-           lock_version=lock_version+1,updated_at=clock_timestamp(),updated_by=$15
-         WHERE id=$1 AND (
-           ($2 IS NOT NULL AND (summary_content IS DISTINCT FROM $2 OR summary_generated
-             OR summary_content_hash IS DISTINCT FROM $3 OR summary_media_type<>'text/html'
-             OR summary_source_text IS DISTINCT FROM $5 OR summary_pending IS DISTINCT FROM $7))
-           OR ($8 IS NOT NULL AND keywords IS DISTINCT FROM $8)
-           OR ($9 AND valid_from IS DISTINCT FROM $10)
-           OR ($11 AND valid_until IS DISTINCT FROM $12)
-           OR ($13 AND temporal IS DISTINCT FROM $14)
-         ) RETURNING lock_version",
-    )
-    .bind(id)
-    .bind(summary.as_ref().map(|value| value.0.as_str()))
-    .bind(summary.as_ref().map(|value| value.1.as_str()))
-    .bind(Uuid::new_v4().to_string())
-    .bind(summary.as_ref().map(|value| value.2.as_str()))
-    .bind(summary.as_ref().map(|value| value.3.as_str()))
-    .bind(summary.as_ref().map(|value| value.4))
-    .bind(keywords)
-    .bind(input.valid_from.is_some())
-    .bind(input.valid_from.flatten())
-    .bind(input.valid_until.is_some())
-    .bind(input.valid_until.flatten())
-    .bind(temporal.is_some())
-    .bind(temporal.flatten())
-    .bind(actor.user.id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    // Reassess generated summaries against the current source and thresholds
-    // without replacing the baseline when only metadata changed.
-    if changed.is_some() && summary.is_none() {
-        let (baseline, mut search) = project_source(&mut tx, &mut current).await?;
-        if !current.summary_resource_id.is_empty() {
-            let content = current
-                .summary_content
-                .as_deref()
-                .ok_or_else(ApiError::internal)?;
-            let visible = editorial_text(content).map_err(invalid)?;
-            search.push('\n');
-            search.push_str(&visible);
-        }
-        let pending = refresh_pending(
-            &mut tx,
-            id,
-            current.summary_content.as_deref(),
-            &current.summary_media_type,
-            baseline,
-        ).await?;
-        sqlx::query(
-            "UPDATE public.documents SET search_text=$2,summary_pending=$3 WHERE id=$1",
-        )
-        .bind(id)
-        .bind(search)
-        .bind(pending)
-        .execute(&mut *tx)
-        .await?;
-    }
+    let changed = input.apply(&mut tx, &actor, id, agent, html).await?;
     finish_summary_write(&state, tx, &actor, id, agent, changed).await
 }
 
-async fn configured_limit<'e>(
-    db: impl sqlx::PgExecutor<'e>,
-    key: &str,
-    fallback: usize,
-) -> Result<usize, ApiError> {
-    Ok(stored_value_in(db, key)
-        .await?
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(fallback))
+impl Edit {
+    async fn apply(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        actor: &Actor,
+        id: Uuid,
+        agent: Option<i32>,
+        html: Option<String>,
+    ) -> Result<Option<i32>, ApiError> {
+        let keywords = self.keywords.map(sqlx::types::Json);
+        let temporal = self
+            .temporal
+            .map(|value| value.map(|value| sqlx::types::Json(json!(value))));
+        let mut current = load(tx, actor, id, agent, true).await?;
+        if !current.can_write {
+            return Err(denied());
+        }
+        if self
+            .expected_revision
+            .is_some_and(|revision| revision != current.revision)
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Document summary changed; reload and retry",
+            ));
+        }
+        require_write_version(
+            &current,
+            self.expected_lock_version.unwrap_or(current.lock_version),
+        )?;
+
+        let summary = if let Some(html) = html {
+            let (baseline, mut search) = project_source(tx, &mut current).await?;
+            let visible = editorial_text(&html).map_err(invalid)?;
+            let minimum = summary_min_chars(tx).await?;
+            let pending = visible.is_empty() && baseline.chars().count() > minimum;
+            if !html.is_empty() {
+                search.push('\n');
+                search.push_str(&visible);
+            }
+            let digest = hex::encode(Sha256::digest(html.as_bytes()));
+            Some((html, digest, baseline, search, pending))
+        } else {
+            None
+        };
+        let changed = sqlx::query_scalar::<_, i32>(
+            "UPDATE public.documents SET
+               summary_content=COALESCE($2,summary_content),
+               summary_resource_id=CASE WHEN $2='' THEN ''
+                 WHEN $2 IS NOT NULL AND summary_content_hash IS DISTINCT FROM $3 THEN $4
+                 ELSE summary_resource_id END,
+               summary_content_hash=COALESCE($3,summary_content_hash),
+               summary_media_type=CASE WHEN $2 IS NULL THEN summary_media_type ELSE 'text/html' END,
+               summary_size_bytes=COALESCE(octet_length($2::text),summary_size_bytes),
+               summary_generated=CASE WHEN $2 IS NULL THEN summary_generated ELSE false END,
+               summary_source_text=COALESCE($5,summary_source_text),
+               search_text=COALESCE($6,search_text),
+               summary_pending=COALESCE($7,summary_pending),
+               keywords=COALESCE($8,keywords),
+               valid_from=CASE WHEN $9 THEN $10 ELSE valid_from END,
+               valid_until=CASE WHEN $11 THEN $12 ELSE valid_until END,
+               temporal=CASE WHEN $13 THEN $14 ELSE temporal END,
+               lock_version=lock_version+1,updated_at=clock_timestamp(),updated_by=$15
+             WHERE id=$1 AND (
+               ($2 IS NOT NULL AND (summary_content IS DISTINCT FROM $2 OR summary_generated
+                 OR summary_content_hash IS DISTINCT FROM $3 OR summary_media_type<>'text/html'
+                 OR summary_source_text IS DISTINCT FROM $5 OR summary_pending IS DISTINCT FROM $7))
+               OR ($8 IS NOT NULL AND keywords IS DISTINCT FROM $8)
+               OR ($9 AND valid_from IS DISTINCT FROM $10)
+               OR ($11 AND valid_until IS DISTINCT FROM $12)
+               OR ($13 AND temporal IS DISTINCT FROM $14)
+             ) RETURNING lock_version",
+        )
+        .bind(id)
+        .bind(summary.as_ref().map(|value| value.0.as_str()))
+        .bind(summary.as_ref().map(|value| value.1.as_str()))
+        .bind(Uuid::new_v4().to_string())
+        .bind(summary.as_ref().map(|value| value.2.as_str()))
+        .bind(summary.as_ref().map(|value| value.3.as_str()))
+        .bind(summary.as_ref().map(|value| value.4))
+        .bind(keywords)
+        .bind(self.valid_from.is_some())
+        .bind(self.valid_from.flatten())
+        .bind(self.valid_until.is_some())
+        .bind(self.valid_until.flatten())
+        .bind(temporal.is_some())
+        .bind(temporal.flatten())
+        .bind(actor.user.id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        // Reassess generated summaries against the current source and thresholds
+        // without replacing the baseline when only metadata changed.
+        if changed.is_some() && summary.is_none() {
+            let (baseline, mut search) = project_source(tx, &mut current).await?;
+            if !current.summary_resource_id.is_empty() {
+                let content = current
+                    .summary_content
+                    .as_deref()
+                    .ok_or_else(ApiError::internal)?;
+                let visible = editorial_text(content).map_err(invalid)?;
+                search.push('\n');
+                search.push_str(&visible);
+            }
+            let pending = refresh_pending(
+                tx,
+                id,
+                current.summary_content.as_deref(),
+                &current.summary_media_type,
+                baseline,
+            ).await?;
+            sqlx::query(
+                "UPDATE public.documents SET search_text=$2,summary_pending=$3 WHERE id=$1
+                   AND (search_text,summary_pending) IS DISTINCT FROM ($2,$3)",
+            )
+            .bind(id)
+            .bind(search)
+            .bind(pending)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(changed)
+    }
 }
 
 fn prepare(source: String, quota: usize) -> Result<String, ApiError> {

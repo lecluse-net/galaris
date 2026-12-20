@@ -37,7 +37,7 @@ WITH candidates AS MATERIALIZED (
     FROM next_job n WHERE job.id=n.id
     RETURNING job.id, job.locked_at, job.attempts
 )
-SELECT job.*, n.item_id, n.owner_agent_id, n.owner_user_id, n.document_revision, n.summary_content, n.summary_hash, n.content_hash, n.semantic_fingerprint,
+SELECT job.*, n.status='running' AS reclaimed, n.item_id, n.owner_agent_id, n.owner_user_id, n.document_revision, n.summary_content, n.summary_hash, n.content_hash, n.semantic_fingerprint,
        n.title, n.keywords, n.content, n.search_text, n.media_type, n.managed_source_ref,
        n.payload->'force' IS DISTINCT FROM 'true'::jsonb AND EXISTS (
            /* complete projection */

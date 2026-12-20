@@ -11,7 +11,7 @@ pub(super) async fn change(
     if other == id {
         return Err(invalid());
     }
-    if !can_edit(db, a.user, a.agent, other).await? {
+    if !read::access(db, a, other).await?.is_some_and(|task| task.editable) {
         return Err(missing());
     }
     let (source, target, kind, inverse) = match p["relation_type"].as_str().ok_or_else(invalid)? {

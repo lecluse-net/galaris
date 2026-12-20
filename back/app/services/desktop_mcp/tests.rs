@@ -176,12 +176,18 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let inventory = crate::app::services::external_mcp::inventory(
+    let source = sqlx::query_scalar("SELECT mcp_config FROM services WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let inventory = crate::app::services::external_mcp::inventory_from_source(
         &mut *pool.acquire().await.unwrap(),
         &encryption,
         id,
         None,
         &values,
+        &source,
     )
     .await
     .unwrap()

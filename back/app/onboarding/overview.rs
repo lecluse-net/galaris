@@ -43,26 +43,21 @@ pub(super) struct Overview {
 }
 
 pub(super) async fn load(db: &mut PgConnection, actor: &Actor) -> Result<Overview, sqlx::Error> {
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let owner = (!global).then_some(actor.user.id);
-    let can_configure_llm =
-        authorize::check_any_in(&mut *db, actor, &["LLM_PROVIDER_EDIT"]).await?;
-    let can_access_services = authorize::check_any_in(&mut *db, actor, &["SERVICE_ACCESS"]).await?;
-    let can_configure_connections =
-        authorize::check_any_in(&mut *db, actor, &["CONNECTION_EDIT"]).await?;
-    let can_configure_agents = authorize::check_any_in(&mut *db, actor, &["AGENT_EDIT"]).await?;
-    let skills_access = authorize::check_any_in(
+    let grants = authorize::granted_codes_in(
         &mut *db,
         actor,
-        &["SKILL_ACCESS", "SKILL_EDIT", "SKILL_ASSIGN"],
+        &[
+            "AGENT_MANAGE_ALL", "AGENT_EDIT", "LLM_PROVIDER_EDIT", "SERVICE_ACCESS",
+            "CONNECTION_EDIT", "SKILL_ACCESS", "SKILL_EDIT", "SKILL_ASSIGN",
+            "PROCESS_READ", "PROCESS_LAUNCH", "PROCESS_ADMIN",
+        ],
     )
     .await?;
-    let processes_access = authorize::check_any_in(
-        &mut *db,
-        actor,
-        &["PROCESS_READ", "PROCESS_LAUNCH", "PROCESS_ADMIN"],
-    )
-    .await?;
+    let owner = (!grants.contains("AGENT_MANAGE_ALL")).then_some(actor.user.id);
+    let skills_access = ["SKILL_ACCESS", "SKILL_EDIT", "SKILL_ASSIGN"]
+        .iter().any(|code| grants.contains(*code));
+    let processes_access = ["PROCESS_READ", "PROCESS_LAUNCH", "PROCESS_ADMIN"]
+        .iter().any(|code| grants.contains(*code));
 
     // Data state is independent of permission to act on an unfinished step.
     // Agent-backed scopes are ownership scopes, not dialogue/team membership.
@@ -70,14 +65,14 @@ pub(super) async fn load(db: &mut PgConnection, actor: &Actor) -> Result<Overvie
         language_configured: params::stored_value_in(&mut *db, "DEFAULT_LANGUAGE")
             .await?
             .is_some_and(|language| !language.is_empty()),
-        llm_provider: Status::new(can_configure_llm, has_configured_chat_model(db).await?),
-        tools: Status::new(can_access_services, has_configured_services(db).await?),
+        llm_provider: Status::new(grants.contains("LLM_PROVIDER_EDIT"), has_configured_chat_model(db).await?),
+        tools: Status::new(grants.contains("SERVICE_ACCESS"), has_configured_services(db).await?),
         connections: Status::new(
-            can_configure_connections,
+            grants.contains("CONNECTION_EDIT"),
             has_configured_messaging(db, owner).await?,
         ),
         agents: Status::new(
-            can_configure_agents,
+            grants.contains("AGENT_EDIT"),
             has_configured_agents(db, owner).await?,
         ),
         skills: Status::new(skills_access, has_configured_skills(db).await?),

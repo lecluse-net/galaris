@@ -84,9 +84,9 @@ impl PendingBatch {
         {
             return Err(InferenceError::Forbidden);
         }
-        sqlx::query("UPDATE service_action_authorizations SET status='expired',notification_due_at=NULL,
-            finished_at=clock_timestamp() WHERE id=ANY($1) AND status IN ('pending','approved') AND expires_at<=clock_timestamp()")
-            .bind(&pending).execute(&mut *tx).await.map_err(|_|InferenceError::Storage)?;
+        crate::app::services::authorization_read::expire_operations(&mut tx, &pending)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
         let Self {
             turn,
             chain,

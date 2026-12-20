@@ -1,6 +1,6 @@
 //! OpenAI-compatible Agent and Janus catalogues, dialogue routing and wire format.
 //! Admission of actual requests belongs to the scheduler in Work.
-use super::dialogue::{human_dialogue_scope, lock_human_dialogue_for_role};
+use super::dialogue::{self, RoutingAgent as Agent, lock_human_dialogue_for_role};
 use crate::core::{
     http::{ApiError, AppState},
     user::Actor,
@@ -28,34 +28,12 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/janus/openai/models", get(aliases))
 }
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct Agent {
-    pub id: i32,
-    pub code: String,
-    driver: String,
-    name: String,
-    title: Option<String>,
-}
-
-async fn directory(db: &mut Tx<'_>, actor: &Actor) -> Result<Vec<Agent>, ApiError> {
-    let ids = human_dialogue_scope(db, actor.user.id, actor.role_id).await?;
-    Ok(sqlx::query_as(
-        "SELECT id,code,agent_driver AS driver,btrim(concat_ws(' ',first_name,last_name)) AS name,job_title AS title
-        FROM public.agents WHERE deleted_at IS NULL AND id=ANY($1) ORDER BY first_name,id",
-    )
-    .bind(ids)
-    .fetch_all(&mut **db)
-    .await?)
-}
-
 async fn model_aliases(db: &mut Tx<'_>) -> Result<Vec<String>, ApiError> {
-    let raw = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='janus.aliases' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await?
-    .flatten()
-    .unwrap_or_default();
+    let raw = crate::core::params::lock_stored_values(db, &["janus.aliases"])
+        .await?
+        .remove("janus.aliases")
+        .flatten()
+        .unwrap_or_default();
     Ok(std::iter::once("janus")
         .chain(raw.split(',').map(str::trim).filter(|s| !s.is_empty()))
         .map(str::to_owned)
@@ -73,10 +51,10 @@ async fn agents(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = state.pool.begin().await?;
-    actor.lock_grant(&mut tx, &headers, PRIVILEGE).await?;
-    let rows = directory(&mut tx, &actor).await?;
+    let grants = actor.lock_grants(&mut tx, &headers, PRIVILEGE, &["AGENT_MANAGE_ALL"]).await?;
+    let codes = dialogue::model_codes(&mut tx, actor.user.id, grants.contains("AGENT_MANAGE_ALL")).await?;
     tx.commit().await?;
-    Ok(models(rows.into_iter().map(|a| a.code)))
+    Ok(models(codes.into_iter()))
 }
 async fn aliases(
     State(state): State<AppState>,
@@ -201,7 +179,9 @@ impl Request {
             self.model.clone(),
             self.conversation_id.take(),
         );
-        let rows = directory(db, actor).await?;
+        let rows = dialogue::routing_candidates(
+            db, actor.user.id, actor.role_id, (!janus).then_some(self.model.as_str()),
+        ).await?;
         let french = actor.user.language.as_deref() == Some("fr");
         let selected = if janus {
             if !model_aliases(db).await?.contains(&self.model) {

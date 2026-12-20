@@ -1055,18 +1055,23 @@ the frontend and follows the `core.params.access` generator; do not edit its pol
 manually. Generating the file does not require a frontend restart; a changed backend
 mount applies when that container is next created.
 
-Permissions are cached only during one HTTP request, separately for each SQL session,
-user, and active role. A flush, SQL write, or transaction end invalidates the cache,
-including rollbacks and savepoints. WebSocket checks and autonomous jobs do not cache
-permissions. The validated account is reused within the request; its active state,
-authentication version, and session are checked again on the next request.
+The Rust services in `core.user` and `core.authorize` verify current identity and
+grants for each operation. Several checks may share a read in one transaction.
+WebSocket delivery batches these checks while preserving each token, session and
+active role. A subsequent request or delivery checks grants again.
 
-Params already have a process-local memory cache and a typed `runtime_settings` view.
-Ordinary reads do not query PostgreSQL. Loads and writes are serialized; writes publish
-after commit, while reloads publish a complete snapshot and retain the previous one on
-failure. Notifications run outside the lock. This cache does not propagate external SQL
-changes to other processes: those changes require an explicit reload in each process or
-a restart. See the [API cache decision](../../../_bmad-output/decisions/0138-request-authorization-cache.md).
+The owning service supplies small catalogues and reusable public settings.
+`core::store::Store` loads them on the first authorized read and shares immutable
+objects within the process. The `core::params` facade groups reads for the keys
+listed in `params/store.rs`. Secrets, administration and locking reads use the
+database directly.
+
+A committed change invalidates views that depend on the affected tables. A
+disconnected PostgreSQL listener suspends sharing. To reload a catalogue, call
+`core::store::invalidate(pool, &["services"])` before using its facade. An empty
+slice invalidates all local views. Transactional notifications relay application
+changes to other processes. Direct SQL maintenance requires explicit invalidation.
+See the [facade decision](../../../_bmad-output/decisions/0349-domain-entity-stores.md).
 
 ### Agentic Management MCP Packages
 

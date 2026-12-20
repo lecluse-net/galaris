@@ -8,9 +8,11 @@ WITH totals AS (
     UPDATE public.lab_evaluation_runs r
     SET completed_cases=t.completed, score_percent=t.score,
         structured_score_percent=t.structured_score,
+        stop_reason=coalesce($2,r.stop_reason),
+        cancel_requested=r.cancel_requested OR coalesce($2='authorization_revoked',false),
         status=CASE
-            WHEN r.cancel_requested THEN 'cancelled'
-            WHEN r.stop_reason='budget_exhausted' THEN 'partial'
+            WHEN r.cancel_requested OR $2='authorization_revoked' THEN 'cancelled'
+            WHEN coalesce($2,r.stop_reason)='budget_exhausted' THEN 'partial'
             WHEN t.completed>0 AND t.errors=t.completed THEN 'failed'
             WHEN t.errors>0 OR t.completed<r.total_cases OR t.scored<t.completed THEN 'partial'
             ELSE 'completed'

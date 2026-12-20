@@ -18,7 +18,7 @@ pub(super) async fn rounds(
         "SELECT {ROUND_COLUMNS}, 'pause'=ANY(actions) AS can_pause,
                 'resume'=ANY(actions) AS can_resume, 'stop'=ANY(actions) AS can_stop,
                 'respond'=ANY(actions) AS can_respond, 'restart'=ANY(actions) AS can_restart
-         FROM public.conversation_rounds r
+         FROM public.conversation_rounds r CROSS JOIN (SELECT $4::text AS pattern) redaction
          CROSS JOIN LATERAL (SELECT CASE
            WHEN r.contact_authorization_pending AND r.status='PAUSED' THEN ARRAY['stop']
            WHEN r.contact_authorization_pending AND r.status='CANCELLED' THEN ARRAY[]::text[]
@@ -31,7 +31,7 @@ pub(super) async fn rounds(
            WHEN r.status='CANCELLED' AND r.resolved_by_round_id IS NULL THEN ARRAY['restart']
            ELSE ARRAY[]::text[] END AS actions) controls
          WHERE r.room_id=$1 ORDER BY r.created_at DESC,r.id DESC OFFSET $2 LIMIT $3"
-    )).bind(room).bind(offset).bind(limit).fetch_all(&mut **db).await
+    )).bind(room).bind(offset).bind(limit).bind(INLINE_SECRET).fetch_all(&mut **db).await
 }
 
 static INLINE: LazyLock<Regex> =
@@ -102,10 +102,12 @@ pub(super) async fn detail(
     let Some(trace) = sqlx::query_as::<_, Trace>(&format!(
         "SELECT {ROUND_COLUMNS},false AS can_stop,false AS can_pause,false AS can_resume,
                 r.execution_result,r.last_error
-         FROM public.conversation_rounds r WHERE r.room_id=$1 AND r.id=$2"
+         FROM public.conversation_rounds r CROSS JOIN (SELECT $3::text AS pattern) redaction
+         WHERE r.room_id=$1 AND r.id=$2"
     ))
     .bind(room)
     .bind(id)
+    .bind(INLINE_SECRET)
     .fetch_optional(&mut **db)
     .await?
     else {
@@ -183,10 +185,7 @@ pub(super) async fn detail(
         interactions,
         execution_time: number(row.execution_time.as_ref()),
         cost: number(row.cost.as_ref()),
-        tools_used: public_tools(db, room, &[id])
-            .await?
-            .remove(&id)
-            .unwrap_or_default(),
+        tools_used: row.tools_used,
         created_at: row.created_at,
         finished_at: row.finished_at,
     }))

@@ -122,10 +122,7 @@ impl Reader<'_> {
     }
 
     async fn capture(&self, url: &Url) -> Option<Vec<u8>> {
-        let settings = {
-            let mut db = self.state.pool.acquire().await.ok()?;
-            dream::thumbnail_settings(&mut db).await.ok()?
-        };
+        let settings = dream::thumbnail_settings(&self.state.pool).await.ok()?;
         let owner = match self.agent {
             Some(id) => json!({"agent_id":id}),
             None => json!({"user_id":self.actor.user.id}),

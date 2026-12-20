@@ -195,14 +195,7 @@ async fn topic_scope(
     let codes = read_privileges(TOPIC).expect("known mechanism");
     let (mut tx, owner) = read_scope(state, actor, headers, &codes).await?;
     if let Some(owner) = owner {
-        let visible: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM agents WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL)",
-        )
-        .bind(agent_id)
-        .bind(owner)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !visible {
+        if !crate::app::agent::managed(&mut *tx, agent_id, owner, false).await? {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "Agent not found"));
         }
     }

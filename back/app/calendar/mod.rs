@@ -7,6 +7,7 @@ mod dispatch;
 mod event_commands;
 mod event_read;
 mod event_store;
+pub(crate) use event_store::replace_contact_reference;
 mod execution_read;
 mod feed_commands;
 mod feeds;
@@ -19,6 +20,7 @@ mod models;
 mod privileges;
 pub(crate) mod provider_codec;
 pub(crate) mod resources;
+pub(crate) use resources::browse_files;
 mod router;
 mod sync;
 
@@ -26,7 +28,7 @@ pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     router::routes()
 }
 pub(crate) use dispatch::serve as serve_dispatch;
-pub(crate) use sync::serve as serve_sync;
+pub(crate) use sync::{authorization_changed, serve as serve_sync};
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

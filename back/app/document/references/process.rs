@@ -40,8 +40,8 @@ async fn references(
     state: AppState, actor: Actor, headers: HeaderMap, id: Uuid, agent: Option<i32>,
     change: Option<(ProcessReference, i32, bool)>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    let mut document = Carrier::load(&mut tx, &actor, &headers, id, agent, change.is_some()).await?;
+    let (mut tx, mut document, reader) =
+        Carrier::open(&state, &actor, &headers, id, agent, None, change.is_some()).await?;
     let mut targets = Vec::new();
     for uri in document.manifest("process_attachments")? {
         let target = ProcessReference::parse(uri)
@@ -60,8 +60,10 @@ async fn references(
             targets.push(target.clone());
         }
     }
-    let (global, admin) = source::scope(&mut tx, &actor, agent, true).await?;
-    let titles = reference_titles(&mut tx, &targets, actor.user.id, global, agent, admin).await?;
+    let titles = reference_titles(
+        &mut tx, &targets, actor.user.id, reader.global, agent,
+        agent.is_none() && reader.process_admin,
+    ).await?;
     if let Some((target, _, remove)) = &mutation {
         if !remove && !titles.contains_key(&target.uri()) {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "Process reference unavailable"));

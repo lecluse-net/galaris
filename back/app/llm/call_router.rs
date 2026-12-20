@@ -18,8 +18,7 @@ use crate::core::{
 
 use super::call_read::{self, CallRead};
 
-pub(crate) use super::call_read::{archived_notice, visible_notice};
-pub(crate) const ACCESS: &[&str] = &["LLM_CALL_ACCESS", "LLM_CALL_CONTROL"];
+pub(crate) use super::call_read::{ACCESS, archived_notice, visible_notice};
 
 mod control;
 pub(crate) fn control_routes() -> Router<AppState> {
@@ -57,7 +56,8 @@ async fn scope(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, actor, privileges).await? {
+    let (access, global) = call_read::access(&mut tx, actor, privileges).await?;
+    if !access {
         if privileges != ACCESS {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
@@ -76,7 +76,6 @@ async fn scope(
             ),
         ));
     }
-    let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
     Ok((tx, (!global).then_some(actor.user.id)))
 }
 

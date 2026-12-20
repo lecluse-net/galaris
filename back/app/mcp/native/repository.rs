@@ -1,35 +1,29 @@
 use super::*;
 use crate::app::code::presentation::Scope;
 
-pub(super) async fn scope(tx: &mut Tx<'_>, context: &Context) -> Result<Scope, InferenceError> {
+pub(super) async fn scope(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    access: &Access,
+) -> Result<Scope, InferenceError> {
     match context {
         Context::Conversation { claim, requester } => {
-            let active = authorize_round(tx, claim).await?;
             Scope::admit(
                 tx,
                 claim.agent_id,
                 *requester,
-                active.room_id,
+                access.room()?,
                 claim.round_id,
                 None,
             )
             .await
         }
         Context::Work { claim, .. } => {
-            let user = authorize_work(tx, claim)
-                .await?
-                .requester_user_id
-                .ok_or(InferenceError::Forbidden)?;
-            service_reads::require_owner(tx, claim.agent_id, Some(user)).await?;
-            let row=sqlx::query_as::<_,(Uuid,Uuid,i32)>("SELECT r.room_id,r.id,w.messenger_connection_id
-              FROM public.work w JOIN public.conversation_work_links l ON l.work_id=w.id
-              JOIN public.conversation_rounds r ON r.id=l.round_id AND r.requester_user_id=w.requester_user_id
-              JOIN public.messenger_rooms m ON m.id=r.room_id AND m.connection_id=w.messenger_connection_id
-              WHERE w.id=$1 AND w.agent_id=$2 AND w.requester_user_id=$3 AND w.message_platform='internal'
-              AND w.parent_id IS NULL AND w.source_work_id IS NULL AND w.goal_id IS NULL AND w.topic_id IS NULL AND w.plan IS NULL
-              ORDER BY r.created_at DESC,r.id DESC LIMIT 1 FOR SHARE OF w,l,r")
-              .bind(claim.work_id).bind(claim.agent_id).bind(user)
-              .fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+            let user = access.work_owner()?;
+            let row = crate::app::conversation::inference::lock_repository_origin(
+                tx, claim.work_id, claim.agent_id, user,
+            )
+            .await?;
             let grant =
                 Scope::admit(tx, claim.agent_id, user, row.0, row.1, Some(claim.work_id)).await?;
             if grant.connection != row.2 {

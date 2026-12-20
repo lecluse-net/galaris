@@ -25,6 +25,38 @@ use crate::{
 
 mod active;
 mod delivery;
+mod sources;
+pub(crate) use sources::{
+    apply_live_topic, interrupt_voice_rounds, link_process, lock_preparation_input, lock_voice_rounds,
+    memory_scope, message_rounds, move_topic_items, reassign_retired_topic, replace_contact_reference,
+    round_requester, round_sources, save_preparation, voice_rounds, work_rounds,
+};
+
+/// A delayed display request belongs to its original human and room. A
+/// later input takes precedence even before it acquires a successor round.
+pub(crate) async fn current_for_display(
+    tx: &mut Transaction<'_, Postgres>,
+    round: Uuid,
+    room: Uuid,
+    user: i32,
+) -> Result<Option<bool>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT FROM public.conversation_rounds next
+            WHERE next.room_id=r.room_id AND next.created_at>r.created_at)
+            AND NOT EXISTS(SELECT FROM public.conversation_round_messages input
+              JOIN public.messenger_messages m ON m.id=input.message_id
+              JOIN public.messenger_messages n ON n.messenger_room_id=m.messenger_room_id
+                AND n.direction='inbound' AND n.deleted_at IS NULL AND n.journal_position>m.journal_position
+              WHERE input.round_id=r.id AND input.role='input'
+                AND NOT EXISTS(SELECT FROM public.conversation_round_messages same WHERE same.round_id=r.id AND same.message_id=n.id))
+         FROM public.conversation_rounds r WHERE r.id=$1 AND r.room_id=$2 AND r.requester_user_id=$3 FOR SHARE OF r",
+    )
+    .bind(round)
+    .bind(room)
+    .bind(user)
+    .fetch_optional(&mut **tx)
+    .await
+}
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -46,6 +78,19 @@ pub(crate) fn routes() -> Router<AppState> {
 
 type Tx = Transaction<'static, Postgres>;
 type RoundPath = Result<Path<Uuid>, PathRejection>;
+const READ: &[&str] = &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL"];
+
+/// Read access and the optional management extension must describe the
+/// same active role. The extension cannot grant read access on its own.
+pub(super) async fn read_scope(
+    db: &mut PgConnection,
+    actor: &Actor,
+) -> Result<Option<bool>, sqlx::Error> {
+    let grants = authorize::granted_codes_in(
+        db, actor, &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL", "AGENT_MANAGE_ALL"],
+    ).await?;
+    Ok(READ.iter().any(|code| grants.contains(*code)).then(|| grants.contains("AGENT_MANAGE_ALL")))
+}
 
 fn missing(headers: &HeaderMap) -> ApiError {
     ApiError::new(
@@ -92,15 +137,12 @@ async fn access(
     };
     let global = if write {
         actor
-            .lock_grant(&mut tx, headers, &["CONVERSATION_CONTROL"])
-            .await?;
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?
+            .lock_grants(&mut tx, headers, &["CONVERSATION_CONTROL"], &["AGENT_MANAGE_ALL"])
+            .await?
+            .contains("AGENT_MANAGE_ALL")
     } else {
-        let grants = &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL"];
-        if !authorize::check_any_in(&mut *tx, actor, grants).await? {
-            return Err(authorize::missing_privileges(headers, grants));
-        }
-        authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?
+        read_scope(&mut tx, actor).await?
+            .ok_or_else(|| authorize::missing_privileges(headers, READ))?
     };
     let Path(id) = path.map_err(|_| invalid(headers))?;
     Ok((tx, id, (!global).then_some(actor.user.id)))
@@ -112,9 +154,9 @@ async fn target(
     owner: Option<i32>,
     headers: &HeaderMap,
     lock: bool,
-) -> Result<(), ApiError> {
+) -> Result<Option<Uuid>, ApiError> {
     let mut sql = String::from(
-        "SELECT r.id FROM public.conversation_rounds r
+        "SELECT r.topic_id FROM public.conversation_rounds r
         JOIN public.messenger_rooms m ON m.id=r.room_id
         JOIN public.connections c ON c.id=m.connection_id JOIN public.agents a ON a.id=c.agent_id
         WHERE r.id=$1 AND r.voice_session_id IS NULL AND m.deleted_at IS NULL AND a.deleted_at IS NULL
@@ -123,13 +165,12 @@ async fn target(
     if lock {
         sql.push_str(" FOR SHARE OF a,c,m FOR UPDATE OF r");
     }
-    sqlx::query_scalar::<_, Uuid>(&sql)
+    sqlx::query_scalar::<_, Option<Uuid>>(&sql)
         .bind(id)
         .bind(owner)
         .fetch_optional(&mut **tx)
         .await?
-        .ok_or_else(|| missing(headers))?;
-    Ok(())
+        .ok_or_else(|| missing(headers))
 }
 
 async fn detail(
@@ -145,8 +186,7 @@ async fn detail(
         .await?
         .ok_or_else(|| missing(headers))?;
     super::execution::projection::hydrate(&mut tx, id, &mut body["execution_result"]).await?;
-    let calls:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM public.llm_calls WHERE conversation_round_id=$1 AND agent_id=$2 AND work_id IS NULL")
-        .bind(id).bind(agent).fetch_all(&mut *tx).await?;
+    let calls = crate::app::llm::store::conversation_calls(&mut tx, id, agent).await?;
     let (timing, startup) = work::round_timings(&mut tx, id, agent, &calls).await?;
     body["execution_timing"] = timing;
     body["work_startup_timings"] = Value::Array(startup);
@@ -244,24 +284,36 @@ async fn assign(
 ) -> Result<Json<Value>, ApiError> {
     let (mut tx, id, owner) = access(&state, &actor, &headers, path, true).await?;
     let Json(update) = body.map_err(|_| invalid(&headers))?;
-    if let Some(topic) = update.topic_id {
-        target(&mut tx, id, owner, &headers, false).await?;
-        if !topic::lock_existing(&mut tx, topic).await? {
+    assign_topic(&mut tx, id, owner, &headers, update.topic_id).await?;
+    detail(tx, id, owner, &headers).await
+}
+
+async fn assign_topic(
+    tx: &mut Tx,
+    id: Uuid,
+    owner: Option<i32>,
+    headers: &HeaderMap,
+    topic_id: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if let Some(topic) = topic_id {
+        // Check the caller's scope before disclosing whether a topic exists.
+        // Lock the topic before the round, as in bulk reclassification.
+        target(tx, id, owner, headers, false).await?;
+        if !topic::lock_existing(tx, topic).await? {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
-                localized(
-                    &headers,
-                    ["Topic not found.", "Sujet introuvable.", "未找到主题。"],
-                ),
+                localized(headers, ["Topic not found.", "Sujet introuvable.", "未找到主题。"]),
             ));
         }
     }
-    target(&mut tx, id, owner, &headers, true).await?;
-    if sqlx::query("UPDATE public.conversation_rounds SET topic_id=$2 WHERE id=$1 AND voice_session_id IS NULL")
-        .bind(id).bind(update.topic_id).execute(&mut *tx).await?.rows_affected()==0 {
-        return Err(missing(&headers));
+    if target(tx, id, owner, headers, true).await? != topic_id {
+        sqlx::query("UPDATE public.conversation_rounds SET topic_id=$2 WHERE id=$1")
+            .bind(id)
+            .bind(topic_id)
+            .execute(&mut **tx)
+            .await?;
     }
-    detail(tx, id, owner, &headers).await
+    Ok(())
 }
 
 async fn remove(
@@ -280,16 +332,7 @@ async fn remove(
 /// Caller holds the round lock. Deleting its durable lease stops further
 /// publication by workers, including workers in the coexisting Python service.
 pub(crate) async fn delete_round_in(db: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE public.llm_calls SET status='cancelled', completed_at=statement_timestamp(),
-        duration=greatest(0,extract(epoch FROM statement_timestamp()-started_at)),
-        error=coalesce(nullif(error,''),'LLM trace stopped because its conversation round was deleted.')
-        WHERE conversation_round_id=$1 AND status='running'").bind(id).execute(&mut *db).await?;
-    sqlx::query(
-        "UPDATE public.llm_calls SET conversation_round_id=NULL WHERE conversation_round_id=$1",
-    )
-    .bind(id)
-    .execute(&mut *db)
-    .await?;
+    crate::app::llm::store::retire_conversation_calls(db, id).await?;
     sqlx::query("DELETE FROM public.conversation_rounds WHERE id=$1")
         .bind(id)
         .execute(db)

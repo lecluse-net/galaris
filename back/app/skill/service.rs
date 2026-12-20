@@ -1,8 +1,10 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, PgPool};
+use std::sync::Arc;
 
 use super::storage::{Inspection, Library};
+use crate::core::store::Store;
 
 const CATALOGUE_LOCK: i64 = 1741533121;
 const GALARIS_AGENT_PARAMETER: &str = "galaris.agent_id";
@@ -112,6 +114,33 @@ pub(super) struct Category {
     pub skill_count: i64,
 }
 
+// Labels and counts are independent of the requesting agent. The catalogue
+// contains no package content, per-agent assignments or visibility decisions.
+static CATEGORIES: Store<(), Vec<Category>> = Store::new(
+    &["skill_categories", "skills"],
+    1,
+    256 * 1024,
+    |_, rows| {
+        if rows.len() > 1024 {
+            return usize::MAX;
+        }
+        let bytes = size_of::<Vec<Category>>()
+            .saturating_add(rows.capacity().saturating_mul(size_of::<Category>()));
+        rows.iter().fold(bytes, |sum, row| {
+            sum.saturating_add(row.label.capacity()).saturating_add(32)
+        })
+    },
+);
+
+pub(super) async fn category_catalogue(pool: &PgPool) -> Result<Arc<Vec<Category>>, sqlx::Error> {
+    CATEGORIES
+        .get_or_try_init(pool, (), || async {
+            let mut connection = pool.acquire().await?;
+            categories(&mut connection, None).await
+        })
+        .await
+}
+
 pub(super) async fn categories(
     db: &mut PgConnection,
     id: Option<i32>,
@@ -127,6 +156,18 @@ pub(super) async fn categories(
     .await
 }
 
+/// Writers and matrix filters already hold a catalogue lock. Resolve the
+/// live label without counting every package attached to the category.
+pub(super) async fn category_label(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT label FROM public.skill_categories WHERE id=$1 AND deleted_at IS NULL")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
 pub(super) async fn existing_code(
     db: &mut PgConnection,
     code: &str,
@@ -135,52 +176,48 @@ pub(super) async fn existing_code(
         .bind(code).fetch_optional(db).await
 }
 
-pub(super) enum CatalogueChange {
-    Created,
-    Restored,
-    Present,
-}
-
-pub(super) async fn ensure_catalogued_skill(
+/// The caller owns the catalogue lock. A rescan preserves the operator's
+/// labels and policy for installed packages, even when restoring them.
+async fn ensure_catalogued_skills(
     db: &mut PgConnection,
-    code: &str,
-    label: &str,
-    system: bool,
-    enabled: bool,
-) -> Result<CatalogueChange, sqlx::Error> {
-    match existing_code(db, code).await? {
-        None => {
-            sqlx::query(
-                "INSERT INTO public.skills (code,label,system,global_enabled) VALUES($1,$2,$3,$4)",
-            )
-            .bind(code)
-            .bind(label)
-            .bind(system)
-            .bind(enabled)
-            .execute(db)
-            .await?;
-            Ok(CatalogueChange::Created)
-        }
-        Some((id, exists, _)) => {
-            sqlx::query(
-                "UPDATE public.skills SET deleted_at=NULL,deleted_by=NULL,
-                         label=CASE WHEN $2 THEN $3 ELSE label END,
-                         system=CASE WHEN $2 THEN true ELSE system END
-                         WHERE id=$1 AND (deleted_at IS NOT NULL
-                         OR ($2 AND (label IS DISTINCT FROM $3 OR NOT system)))",
-            )
-            .bind(id)
-            .bind(system)
-            .bind(label)
-            .execute(db)
-            .await?;
-            Ok(if exists {
-                CatalogueChange::Present
-            } else {
-                CatalogueChange::Restored
-            })
-        }
-    }
+    installed: &[String],
+) -> Result<(usize, usize), sqlx::Error> {
+    let codes: Vec<_> = SYSTEM.iter().map(|&(code, _, _)| code).collect();
+    let labels: Vec<_> = SYSTEM.iter().map(|&(_, label, _)| label).collect();
+    let defaults: Vec<_> = SYSTEM.iter().map(|&(_, _, enabled)| enabled).collect();
+    let (created, restored): (i64, i64) = sqlx::query_as(
+        "WITH proposed AS (
+            SELECT code,label,true AS system,enabled
+            FROM unnest($1::text[], $2::text[], $3::boolean[]) p(code,label,enabled)
+            UNION ALL
+            SELECT code,code,false,false FROM unnest($4::text[]) user_package(code)
+         ), existing AS MATERIALIZED (
+            SELECT s.id,s.code,s.deleted_at FROM public.skills s
+            JOIN proposed p ON p.code=s.code
+            WHERE s.owner_agent_id IS NULL ORDER BY s.id FOR UPDATE OF s
+         ), inserted AS (
+            INSERT INTO public.skills(code,label,system,global_enabled)
+            SELECT code,label,system,enabled FROM proposed p
+            WHERE NOT EXISTS (SELECT FROM existing e WHERE e.code=p.code)
+            RETURNING id
+         ), updated AS (
+            UPDATE public.skills s SET deleted_at=NULL,deleted_by=NULL,
+                label=CASE WHEN p.system THEN p.label ELSE s.label END,
+                system=p.system OR s.system
+            FROM existing e JOIN proposed p ON p.code=e.code
+            WHERE s.id=e.id AND (e.deleted_at IS NOT NULL
+              OR (p.system AND (s.label IS DISTINCT FROM p.label OR NOT s.system)))
+            RETURNING e.deleted_at IS NOT NULL AS restored
+         )
+         SELECT (SELECT count(*) FROM inserted), (SELECT count(*) FROM updated WHERE restored)",
+    )
+    .bind(codes)
+    .bind(labels)
+    .bind(defaults)
+    .bind(installed)
+    .fetch_one(db)
+    .await?;
+    Ok((created as usize, restored as usize))
 }
 
 pub(super) async fn create_shared(
@@ -288,9 +325,7 @@ pub(crate) async fn initialize_galaris_agent_skills(
 
     // Agent may initialize during a fresh install before the Skills dataset.
     // Only the bundled catalogue is needed here, not a rescan of user data.
-    for &(code, label, enabled) in SYSTEM {
-        ensure_catalogued_skill(db, code, label, true, enabled).await?;
-    }
+    ensure_catalogued_skills(db, &[]).await?;
     ensure_assignments(db, Some(agent), None, false).await?;
     sqlx::query(
         "UPDATE public.agent_skills a SET active=true FROM public.skills s
@@ -304,7 +339,37 @@ pub(crate) async fn initialize_galaris_agent_skills(
     Ok(())
 }
 
-pub(super) async fn seed_assignments(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+/// The catalogue lock excludes other seeders and category edits. Only the
+/// full installation scan assigns the default category to bundled guides.
+pub(super) async fn seed_catalogue(
+    db: &mut PgConnection,
+    installed: &[String],
+) -> Result<(usize, usize), sqlx::Error> {
+    let counts = ensure_catalogued_skills(db, installed).await?;
+    let codes: Vec<_> = SYSTEM.iter().map(|&(code, _, _)| code).collect();
+    sqlx::query(
+        "WITH existing AS (
+            SELECT id FROM public.skill_categories WHERE label='Galaris'
+         ), inserted AS (
+            INSERT INTO public.skill_categories(label)
+            SELECT 'Galaris' WHERE NOT EXISTS (SELECT FROM existing) RETURNING id
+         ), restored AS (
+            UPDATE public.skill_categories SET deleted_at=NULL,deleted_by=NULL
+            WHERE id=(SELECT id FROM existing) AND deleted_at IS NOT NULL
+         )
+         UPDATE public.skills SET category_id=(
+            SELECT id FROM existing UNION ALL SELECT id FROM inserted
+         ) WHERE owner_agent_id IS NULL AND deleted_at IS NULL
+            AND code=ANY($1) AND category_id IS NULL",
+    )
+    .bind(codes)
+    .execute(&mut *db)
+    .await?;
+    seed_assignments(db).await?;
+    Ok(counts)
+}
+
+async fn seed_assignments(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     ensure_assignments(db, None, None, true).await
 }
 
@@ -324,6 +389,8 @@ async fn ensure_assignments(
                     AND s.owner_agent_id IS NULL AND s.deleted_at IS NULL
                     AND ($2::integer IS NULL OR a.id=$2)
                     AND ($3::integer IS NULL OR s.id=$3)
+                    AND NOT EXISTS (SELECT FROM public.agent_skills sa
+                                    WHERE sa.agent_id=a.id AND sa.skill_id=s.id)
                  ON CONFLICT(agent_id,skill_id) DO NOTHING",
     )
     .bind(REGISTERED_DRIVERS)
@@ -366,7 +433,7 @@ pub(super) async fn delete_shared(
 }
 
 /// Scoped agents only. The persisted matrix also stores inherited (NULL) decisions.
-#[derive(FromRow, Serialize)]
+#[derive(Serialize)]
 pub(super) struct SkillAgent {
     pub id: i32,
     pub code: String,
@@ -379,16 +446,11 @@ pub(super) async fn agents(
     user: i32,
     global: bool,
 ) -> Result<Vec<SkillAgent>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT id,code,btrim(first_name || ' ' || last_name) AS label,agent_driver AS driver
-                    FROM public.agents WHERE deleted_at IS NULL AND agent_driver=ANY($1)
-                    AND ($2 OR user_id=$3) ORDER BY first_name,last_name,id",
-    )
-    .bind(REGISTERED_DRIVERS)
-    .bind(global)
-    .bind(user)
-    .fetch_all(db)
-    .await
+    let agents = crate::app::agent::managed_driver_options(db, user, global, REGISTERED_DRIVERS)
+        .await?;
+    Ok(agents.into_iter().map(|(id, code, label, driver)| {
+        SkillAgent { id, code, label, driver }
+    }).collect())
 }
 
 pub(super) async fn enable_shared(

@@ -4,10 +4,7 @@ use subtle::ConstantTimeEq;
 
 use super::{administration, imap, indexed};
 use crate::{
-    app::{
-        connection::runtime::ConnectionValues, messenger::external_ingress::Scope,
-        services::management_read,
-    },
+    app::{connection::runtime, messenger::external_ingress::Scope},
     core::http::AppState,
 };
 
@@ -27,32 +24,22 @@ async fn account(state: &AppState, scope: Scope) -> Option<Account> {
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await
         .ok()?;
-    let cfg = management_read::connection_configuration(&mut tx, scope.service_id)
-        .await
-        .ok()??;
-    let mut values: ConnectionValues = sqlx::query_as(
-        "SELECT s.connection_schema AS schema,s.global_params AS globals,
-                COALESCE((SELECT jsonb_object_agg(p.param_name,p.param_value)
-                          FROM public.connection_params p WHERE p.connection_id=c.id),'{}') AS locals
-         FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
-         WHERE c.id=$1 AND c.agent_id=$2 AND c.service_id=$3 AND c.active",
+    let (values, protocol, code) = runtime::active_agent_mail_values(
+        &mut tx,
+        scope.connection_id,
+        scope.agent_id,
+        scope.service_id,
     )
-    .bind(scope.connection_id)
-    .bind(scope.agent_id)
-    .bind(scope.service_id)
-    .fetch_optional(&mut *tx)
     .await
     .ok()??;
-    values.schema = cfg.schema;
     let params = values.consent_parameters(key)?;
-    if !indexed::valid_account(&params, &cfg.mail, &values) {
+    if !indexed::valid_account(&params, &protocol, &values) {
         return None;
     }
-    let settings = administration::configuration(&cfg.mail, &values, Some(key)).ok()?;
-    administration::smtp_configuration(&cfg.mail, &values, key).ok()?;
-    indexed::allowed_mailboxes(&params, &cfg.mail)?;
-    let bindings = &cfg.mail["param_map"];
+    let settings = administration::configuration(&protocol, &values, Some(key)).ok()?;
+    administration::smtp_configuration(&protocol, &values, key).ok()?;
+    indexed::allowed_mailboxes(&params, &protocol)?;
+    let bindings = &protocol["param_map"];
     let email_key = bindings["email_address"]
         .as_str()
         .unwrap_or("email_address");
@@ -65,12 +52,9 @@ async fn account(state: &AppState, scope: Scope) -> Option<Account> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let active: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.users WHERE id=$1 AND is_active)")
-                .bind(raw.parse::<i32>().ok()?)
-                .fetch_one(&mut *tx)
-                .await
-                .ok()?;
+        let active = crate::core::user::is_active(&mut *tx, raw.parse::<i32>().ok()?)
+            .await
+            .ok()?;
         if !active {
             return None;
         }
@@ -78,7 +62,7 @@ async fn account(state: &AppState, scope: Scope) -> Option<Account> {
     tx.commit().await.ok()?;
     let fingerprint = key.authenticate(
         b"galaris-mail-diagnostic-v1:",
-        &serde_json::to_vec(&(&cfg.code, &cfg.mail, &values.schema, &params)).ok()?,
+        &serde_json::to_vec(&(&code, &protocol, &values.schema, &params)).ok()?,
     );
     Some(Account {
         email,

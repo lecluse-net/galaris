@@ -263,6 +263,7 @@ pub(crate) async fn answer(
         run,
         executor,
         DispatchStart {
+            profile: target_model.profile,
             contact_infos,
             choices,
             language: dispatch.language,

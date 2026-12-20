@@ -12,6 +12,10 @@ La revue exhaustive et la mesure du gain global de la plateforme restent ouverte
 
 ## Travaux ouverts
 
+- **Façades et mémoire du serveur.** La [matrice du backend](facades-backend.md)
+  distingue les objets à conserver en RAM des lectures transactionnelles et des
+  collections trop volumineuses. Elle suit la migration par domaine.
+
 Cet audit reprend le suivi de la campagne et conserve les preuves dans ses registres.
 
 - **Mémoire et charge.** Qualifier l’intégration d’un correctif `uncalled-for` et

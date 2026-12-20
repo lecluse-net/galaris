@@ -581,6 +581,25 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
         provider::resolve(&mut conn, &policy, &code).await.unwrap(),
         Some(resolved.clone())
     );
+    // Both releases were just read successfully. Substituting another
+    // validly signed archive for one must not disable its intact neighbour
+    // or keep the former alias in the current transaction's selection.
+    let mut altered = pool.begin().await.unwrap();
+    sqlx::query("UPDATE public.plugin_releases SET archive=$2 WHERE code=$1 AND active")
+        .bind(&other)
+        .bind(&bytes)
+        .execute(&mut *altered)
+        .await
+        .unwrap();
+    assert_eq!(
+        provider::match_endpoint(&mut altered, &policy, &supplied_alias).await.unwrap(),
+        EndpointMatch::Unique(resolved.clone()),
+    );
+    altered.rollback().await.unwrap();
+    assert_eq!(
+        provider::match_endpoint(&mut conn, &policy, &supplied_alias).await.unwrap(),
+        EndpointMatch::Ambiguous,
+    );
     change_other("deactivate").await;
     change_other("remove").await;
     assert_eq!(

@@ -1,6 +1,7 @@
 //! Human approvals for the native team directory in Work and Claude Deep.
 
 pub(crate) mod notifications;
+pub(super) mod journal;
 pub(crate) mod reconciliation;
 
 use std::collections::HashMap;
@@ -35,6 +36,29 @@ type Tx<'a> = Transaction<'a, Postgres>;
 pub(crate) struct Scope {
     pub viewer: i32,
     pub manage_all: bool,
+}
+
+/// Expire only operations held by this conversation checkpoint. Its
+/// caller owns continuation and recovery of the queued tool batch.
+pub(crate) async fn expire_operations(
+    db: &mut sqlx::PgConnection,
+    ids: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let expired = sqlx::query(
+        "UPDATE public.service_action_authorizations SET status='expired',
+             notification_due_at=NULL,finished_at=clock_timestamp()
+         WHERE id=ANY($1) AND status IN ('pending','approved') AND expires_at<=clock_timestamp()",
+    )
+    .bind(ids)
+    .execute(&mut *db)
+    .await?;
+    if expired.rows_affected() != 0 {
+        notifications::changed(db).await?;
+    }
+    Ok(())
 }
 
 pub(super) struct Filter<'a> {

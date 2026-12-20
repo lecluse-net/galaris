@@ -5,16 +5,24 @@ use crate::core::{
 };
 use axum::http::{HeaderMap, StatusCode};
 use sqlx::{Postgres, Transaction};
+use std::collections::BTreeSet;
 
-pub(super) async fn for_agent(
+pub(super) fn any(grants: &BTreeSet<String>, codes: &[&str]) -> bool {
+    codes.iter().any(|code| grants.contains(*code))
+}
+
+pub(super) async fn for_agent_with_grants(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
     agent: i32,
-    privileges: &[&str],
-) -> Result<Transaction<'static, Postgres>, ApiError> {
+    required: &[&str],
+    extra: &[&str],
+) -> Result<(Transaction<'static, Postgres>, BTreeSet<String>), ApiError> {
     let mut db = state.pool.begin().await?;
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, privileges).await? {
+    let codes = [required, extra, &["AGENT_MANAGE_ALL"]].concat();
+    let grants = authorize::lock_granted_codes_in(&mut db, actor.user.id, actor.role_id, &codes).await?;
+    if !any(&grants, required) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -27,7 +35,8 @@ pub(super) async fn for_agent(
             ),
         ));
     }
-    if !manages(&mut db, actor, agent).await? {
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    if !crate::app::agent::lock_managed(&mut db, agent, actor.user.id, global).await? {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
@@ -36,24 +45,16 @@ pub(super) async fn for_agent(
             ),
         ));
     }
-    Ok(db)
+    Ok((db, grants))
 }
 
-pub(super) async fn manages(
-    db: &mut Transaction<'_, Postgres>,
+pub(super) async fn for_agent(
+    state: &AppState,
     actor: &Actor,
+    headers: &HeaderMap,
     agent: i32,
-) -> Result<bool, sqlx::Error> {
-    let global =
-        authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    Ok(sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents
-             WHERE id=$1 AND (user_id=$2 OR $3) AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_optional(&mut **db)
-    .await?
-    .is_some())
+    privileges: &[&str],
+) -> Result<Transaction<'static, Postgres>, ApiError> {
+    let (db, _) = for_agent_with_grants(state, actor, headers, agent, privileges, &[]).await?;
+    Ok(db)
 }

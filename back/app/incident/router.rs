@@ -274,9 +274,8 @@ async fn read_transaction<'a>(
     actor: &Actor,
     headers: &HeaderMap,
 ) -> Result<Transaction<'a, Postgres>, ApiError> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
     if !authorize::check_any_in(&mut *tx, actor, READ_PRIVILEGES).await? {
         return Err(forbidden(headers));

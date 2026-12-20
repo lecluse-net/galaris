@@ -5,7 +5,6 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 
 use crate::core::{
@@ -289,20 +288,12 @@ async fn writer(
         ));
     }
     if !actor.web_session {
-        let token = headers
+        headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer ut_"))
             .ok_or_else(|| ApiError::unauthenticated(headers))?;
-        let hash = hex::encode(Sha256::digest(format!("ut_{token}")));
-        let token: Option<i32> = sqlx::query_scalar(
-            "SELECT token.id FROM public.user_tokens token JOIN public.users u ON u.id=token.user_id
-             WHERE token.user_id=$1 AND token.token_hash=$2 AND token.enabled AND NOT u.invitation_pending
-             FOR SHARE OF token",
-        ).bind(actor.user.id).bind(hash).fetch_optional(&mut *db).await?;
-        if token.is_none() {
-            return Err(ApiError::unauthenticated(headers));
-        }
+        actor.lock_identity(&mut db, headers).await?;
     }
     Ok(db)
 }

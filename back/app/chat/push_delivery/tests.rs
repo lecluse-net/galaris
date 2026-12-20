@@ -2,6 +2,7 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 
 use super::*;
 use crate::app::{
+    agent::dialogue::lock_human_dialogue_for_role,
     chat::message_router::tests::new_user,
     messenger::{
         native_input::{self, TextInput},
@@ -202,6 +203,7 @@ async fn postgres_chat_push_queue_fences_commits_authority_and_attempts() {
     sqlx::query("UPDATE public.chat_push_deliveries SET available_at=statement_timestamp()+interval '1 hour' WHERE id=$1")
         .bind(delivery).execute(&pool).await.unwrap();
 
+    assert!(next_delay(&pool).await.unwrap().is_some_and(|delay| !delay.is_zero()));
     let mut waiting = pool.begin().await.unwrap();
     assert!(
         claim(&mut waiting).await.unwrap().is_empty(),
@@ -209,6 +211,7 @@ async fn postgres_chat_push_queue_fences_commits_authority_and_attempts() {
     );
     waiting.commit().await.unwrap();
     fixture.make_due(delivery).await;
+    assert_eq!(next_delay(&pool).await.unwrap(), Some(std::time::Duration::ZERO));
     let mut replica1 = pool.begin().await.unwrap();
     let first = claim(&mut replica1)
         .await

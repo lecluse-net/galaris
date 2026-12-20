@@ -29,18 +29,19 @@ pub(super) const CHAT_CAPABILITIES: &[&str] = &[
 ];
 pub(super) const OLLAMA_CAPABILITIES: &[&str] = &["chat", "vision", "embedding", "decision"];
 
-// The stored credentials are deliberately not serializable.
+// The stored credentials are deliberately not serializable. Catalogue reads
+// project only presence flags and cannot be passed to provider transports.
 #[derive(FromRow, PartialEq)]
-pub(super) struct Provider {
+pub(super) struct Provider<T = Option<String>> {
     pub id: i32,
     pub name: String,
     pub catalog_code: Option<String>,
     pub provider_type: String,
     pub base_url: String,
     pub transcription_base_url: Option<String>,
-    pub api_key: Option<String>,
-    pub management_api_key: Option<String>,
-    pub oauth_credentials: Option<String>,
+    pub api_key: T,
+    pub management_api_key: T,
+    pub oauth_credentials: T,
     pub user_id: Option<i32>,
     pub chatgpt_configured: bool,
     pub subscription_acknowledged: bool,
@@ -56,13 +57,36 @@ const SELECT: &str = "SELECT id, name, catalog_code, provider_type, base_url,
     subscription_acknowledged, chatgpt_configured, configuration, is_active, max_concurrent_calls,
     created_at, updated_at FROM public.llm_providers WHERE deleted_at IS NULL";
 
-impl Provider {
+const DIRECTORY: &str = "SELECT id, name, catalog_code, provider_type, base_url,
+    transcription_base_url, NULLIF(api_key,'') IS NOT NULL AS api_key,
+    NULLIF(management_api_key,'') IS NOT NULL AS management_api_key,
+    NULLIF(oauth_credentials,'') IS NOT NULL AS oauth_credentials, user_id,
+    subscription_acknowledged, chatgpt_configured, configuration, is_active, max_concurrent_calls,
+    created_at, updated_at FROM public.llm_providers WHERE deleted_at IS NULL";
+
+pub(super) trait Credential {
+    fn configured(&self) -> bool;
+}
+
+impl Credential for bool {
+    fn configured(&self) -> bool {
+        *self
+    }
+}
+
+impl Credential for Option<String> {
+    fn configured(&self) -> bool {
+        present(self.as_deref())
+    }
+}
+
+impl<T: Credential> Provider<T> {
     pub fn personal_present(&self) -> bool {
         self.catalog_code.as_deref() == Some(CODEX)
             && (self.chatgpt_configured
                 || self.is_active
                 || self.subscription_acknowledged
-                || present(self.oauth_credentials.as_deref()))
+                || self.oauth_credentials.configured())
     }
     pub fn signed_code(&self) -> Option<&str> {
         self.catalog_code
@@ -123,9 +147,9 @@ impl Provider {
             "id": self.id, "name": self.name, "catalog_code": self.catalog_code,
             "provider_type": self.provider_type, "base_url": self.base_url,
             "transcription_base_url": self.transcription_base_url,
-            "api_key_configured": present(self.api_key.as_deref()),
-            "management_api_key_configured": present(self.management_api_key.as_deref()),
-            "oauth_connected": present(self.oauth_credentials.as_deref()),
+            "api_key_configured": self.api_key.configured(),
+            "management_api_key_configured": self.management_api_key.configured(),
+            "oauth_connected": self.oauth_credentials.configured(),
             "user_id": self.user_id, "subscription_acknowledged": self.subscription_acknowledged,
             "configuration": self.configuration, "is_custom": self.catalog_code.is_none(),
             "is_active": self.is_active, "created_at": self.created_at, "updated_at": self.updated_at,
@@ -154,13 +178,31 @@ pub(super) fn invalid(detail: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail)
 }
 
-pub(super) async fn list(pool: &PgPool, active_only: bool) -> Result<Vec<Provider>, ApiError> {
+pub(super) async fn list(pool: &PgPool, active_only: bool) -> Result<Vec<Provider<bool>>, ApiError> {
     Ok(sqlx::query_as(&format!(
-        "{SELECT} AND (NOT $1 OR is_active) ORDER BY name, id"
+        "{DIRECTORY} AND (NOT $1 OR is_active) ORDER BY name, id"
     ))
     .bind(active_only)
     .fetch_all(pool)
     .await?)
+}
+
+pub(super) async fn detail(pool: &PgPool, id: i32) -> Result<Option<Provider<bool>>, ApiError> {
+    Ok(sqlx::query_as(&format!("{DIRECTORY} AND id = $1"))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?)
+}
+
+pub(super) async fn active_for_discovery(
+    pool: &PgPool,
+    ids: &[i32],
+) -> Result<std::collections::BTreeMap<i32, Provider>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, Provider>(&format!("{SELECT} AND is_active AND id=ANY($1)"))
+        .bind(ids)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|provider| (provider.id, provider)).collect())
 }
 
 pub(super) async fn read(pool: &PgPool, id: i32) -> Result<Provider, ApiError> {
@@ -441,7 +483,7 @@ async fn configure_in_scope(
     if let Some(limit) = shared_limit {
         super::provider_capacity::configure(&mut tx, limit).await?;
     }
-    tx.commit().await?;
+    crate::core::store::commit(tx, &state.pool, &["llm_providers"]).await?;
     Ok(result)
 }
 
@@ -529,8 +571,15 @@ pub(super) async fn update(
             provider.transcription_base_url = url;
         }
     }
+    let previous_capacity = provider.concurrent_calls();
     apply_configuration(&mut tx, state, &mut provider, data.configuration).await?;
     let result = persist(&mut tx, &provider, actor.user.id).await?;
+    if result.concurrent_calls() != previous_capacity {
+        sqlx::query("SELECT pg_catalog.pg_notify('llm_provider_capacity', $1::integer::text)")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
     crate::core::events::Fact::LlmProviderUpdated.commit(tx).await?;
     Ok(result)
 }
@@ -723,12 +772,7 @@ async fn apply_configuration(
     if provider.catalog_code.as_deref() == Some(CODEX) {
         match provider.user_id {
             Some(owner) => {
-                let active = sqlx::query_scalar::<_, i32>(
-                    "SELECT id FROM public.users WHERE id = $1 AND is_active FOR SHARE",
-                )
-                .bind(owner)
-                .fetch_optional(&mut **tx)
-                .await?;
+                let active = crate::core::user::lock_active(tx, owner).await?;
                 if active.is_none() {
                     return Err(invalid("The subscription owner must be an active user"));
                 }

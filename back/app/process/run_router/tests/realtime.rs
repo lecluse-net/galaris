@@ -51,11 +51,12 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
         secure_cookies: false,
         shutdown: shutdown.clone(),
     };
-    let (router, io) = websocket::attach(
+    let (router, io) = websocket::attach_with_wakeups(
         crate::app::process::routes().with_state(state.clone()),
         state,
         "https://app.example.invalid",
         &crate::app::realtime::POLICIES,
+        vec![scheduled_worker::wakeup(), crate::app::signals::wakeup()],
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -166,9 +167,87 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
     scoped.silent().await;
 
     drop((allowed, scoped));
+
+    // REST notifications travel over this same listener without a room.
+    // Only the commit can announce a returned receipt to the worker.
+    let mut receipts = crate::app::signals::PROCESS_REST.clock(Duration::from_secs(30));
+    receipts.tick().await;
+    let mut tx = pool.begin().await.unwrap();
+    crate::app::process::rest_activities::wake(&mut tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert!(timeout(Duration::from_millis(250), receipts.tick()).await.is_err());
+    let mut tx = pool.begin().await.unwrap();
+    crate::app::process::rest_activities::wake(&mut tx).await.unwrap();
+    tx.commit().await.unwrap();
+    timeout(Duration::from_secs(3), receipts.tick()).await.unwrap();
+
+    // No browser owns the queue. A newly started worker recovers a previous
+    // admission then accepts another committed trigger through LISTEN.
+    let admit = || async {
+        let mut tx = pool.begin().await.unwrap();
+        let id = admit_calendar(&mut tx, agent, definition, Uuid::new_v4(), false)
+            .await.unwrap();
+        tx.commit().await.unwrap();
+        id
+    };
+    let recovered = admit().await;
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(scheduled_worker::serve(pool.clone(), stop.clone()));
+    wait_for_result(&pool, recovered).await;
+    let fresh = admit().await;
+    wait_for_result(&pool, fresh).await;
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
     io.close().await;
     shutdown.cancel();
     server.await.unwrap().unwrap();
+
+    // Commit one transition in the listener gap. A new server pool and
+    // scheduler must recover it without any of the old in-memory cursors.
+    let interrupted = admit().await;
+    assert!(scheduled_worker::step_selected(&pool, None, Some(interrupted)).await.unwrap());
+    let replacement = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
+        .await.unwrap();
+    let stop = CancellationToken::new();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let (_router, io) = websocket::attach_with_wakeups(
+        axum::Router::new(),
+        AppState { pool: replacement.clone(), encryption: None, secure_cookies: false, shutdown: stop.clone() },
+        "https://app.example.invalid",
+        &crate::app::realtime::POLICIES,
+        vec![scheduled_worker::wakeup(), crate::app::signals::wakeup(), websocket::Wakeup::Notice("test.ready", ready.clone())],
+    );
+    timeout(Duration::from_secs(5), ready.notified()).await.unwrap();
+    let worker = tokio::spawn(scheduled_worker::serve(replacement.clone(), stop.clone()));
+    wait_for_result(&replacement, interrupted).await;
+    for _ in 0..2 {
+        websocket::notify(&mut *pool.acquire().await.unwrap(), "process.wake", None, json!({"id":fresh}))
+            .await.unwrap();
+    }
+    let after_reconnect = admit().await;
+    wait_for_result(&replacement, after_reconnect).await;
+    wait_for_result(&replacement, fresh).await;
+    stop.cancel();
+    worker.await.unwrap();
+    io.close().await;
+    assert!(!scheduled_worker::step_selected(&replacement, None, Some(fresh)).await.unwrap());
+}
+
+async fn wait_for_result(pool: &PgPool, id: Uuid) {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let status: String = sqlx::query_scalar("SELECT status FROM process_runs WHERE id=$1")
+                .bind(id).fetch_one(pool).await.unwrap();
+            if status == "success" { break; }
+            assert!(matches!(status.as_str(), "queued" | "running"), "{status}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("Process did not complete without a browser session");
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM process_node_runs WHERE run_id=$1 AND status='success'),
+                (SELECT count(*) FROM process_variable_changes WHERE run_id=$1 AND origin='initial')",
+    ).bind(id).fetch_one(pool).await.unwrap();
+    assert_eq!(counts, (2, 1));
 }
 
 pub(super) async fn seed_definition(pool: &PgPool, owner: i32, marker: &str) -> (i32, i32, Uuid) {

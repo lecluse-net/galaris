@@ -15,12 +15,12 @@ pub(crate) mod provider;
 pub(crate) mod router;
 mod store;
 
-pub(crate) use admission::{inspect_generation, ResultView, visible_lookup_available_in, visible_lookup_in};
+pub(crate) use admission::inspect_generation;
 pub(crate) use durable_principal::{
-    admit_managed_in, generation_available_in, managed_model_in, principal_configuration,
+    admit_managed_in, generation_available_in, generation_offers_in, managed_model_in, principal_configuration,
     replay_managed_in, serve_generations,
 };
-pub(crate) use store::RunError;
+pub(crate) use store::{ResultView, RunError};
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,

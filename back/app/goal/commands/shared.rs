@@ -171,11 +171,10 @@ pub(in crate::app::goal) async fn activate(
     if !row.is_weekly_retrospective {
         match row.referrer_type.as_deref() {
             Some("AGENT") => {
-                let present: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT FROM public.agents a JOIN public.goals g ON a.id=g.referrer_agent_id
-                        WHERE g.id=$1 AND a.deleted_at IS NULL AND a.id<>g.agent_id)",
-                ).bind(goal).fetch_one(&mut **tx).await?;
-                if !present {
+                let Some(other) = row.referrer_agent_id.filter(|id| *id != row.agent_id) else {
+                    return Err(conflict("Referring agent unavailable."));
+                };
+                if crate::app::agent::manager(&mut **tx, other).await?.is_none() {
                     return Err(conflict("Referring agent unavailable."));
                 }
             }
@@ -199,19 +198,16 @@ pub(in crate::app::goal) async fn activate(
             _ => return Err(conflict("Select a human referrer first.")),
         }
     }
-    let previous: Option<PreviousCycle> = sqlx::query_as(
-        "SELECT status::text,verdict::text,coalesce(process_finished_at,work_finished_at) AS finished_at
-         FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC LIMIT 1 FOR UPDATE",
-    ).bind(goal).fetch_optional(&mut **tx).await?;
+    let previous = PreviousCycle::latest(tx, goal, true).await?;
     let retry = previous
         .as_ref()
-        .is_some_and(|c| c.status == "ERROR" && c.verdict.is_none());
-    if retry {
+        .filter(|c| c.status == "ERROR" && c.verdict.is_none());
+    if let Some(cycle) = retry {
         sqlx::query(
             "UPDATE public.goal_cycles SET status='RUNNING',error=NULL,lease_token=NULL,lease_owner=NULL,
                 lease_expires_at=NULL,updated_at=statement_timestamp()
-             WHERE id=(SELECT id FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC LIMIT 1)",
-        ).bind(goal).execute(&mut **tx).await?;
+             WHERE id=$1",
+        ).bind(cycle.id).execute(&mut **tx).await?;
     } else if manual && previous.as_ref().is_some_and(|c| c.verdict.is_none()) {
         return Err(conflict("The current Goal cycle is still running."));
     }
@@ -231,7 +227,7 @@ pub(in crate::app::goal) async fn activate(
               WHEN $6::timestamptz IS NOT NULL AND cycle_delay_seconds IS NOT NULL
                   THEN $6 + cycle_delay_seconds * interval '1 second' ELSE next_cycle_at END,
          revision=revision+1,updated_by=$7,updated_at=statement_timestamp() WHERE id=$1",
-    ).bind(goal).bind(requester).bind(manual).bind(retry).bind(previous.is_none()).bind(finished)
+    ).bind(goal).bind(requester).bind(manual).bind(retry.is_some()).bind(previous.is_none()).bind(finished)
         .bind(operator).execute(&mut **tx).await?;
     calendar::sync_plan(tx, goal, true).await?;
     crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
@@ -267,7 +263,7 @@ pub(in crate::app::goal) async fn update_shared(
     process: Option<ScheduledProcess>,
 ) -> Result<Vec<Fact>, ApiError> {
     let bad = || invalid("Invalid Goal update.");
-    let input: Update = serde_json::from_value(body.clone()).map_err(|_| bad())?;
+    let input = Update::deserialize(&body).map_err(|_| bad())?;
     let fields = body.as_object().ok_or_else(bad)?;
     let sent = |key: &str| fields.contains_key(key);
     if fields.iter().any(|(key, v)| {
@@ -291,9 +287,8 @@ pub(in crate::app::goal) async fn update_shared(
         return Err(bad());
     }
     let operator = actor.user;
-    if let Some(category) = input.category_id {
-        sqlx::query("SELECT id FROM public.goal_categories WHERE id=$1 AND created_by=$2 AND deleted_at IS NULL FOR SHARE")
-            .bind(category).bind(operator).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
+    if !super::super::categories::lock_assignment(tx, operator, input.category_id).await? {
+        return Err(missing());
     }
     let row = lock_target(tx, operator, global, id)
         .await?
@@ -378,14 +373,13 @@ pub(in crate::app::goal) async fn update_shared(
     }
     if transfer {
         lock_managed_agent(tx, agent, operator, global).await?;
-        if sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.goal_cycles WHERE goal_id=$1) OR EXISTS(
-             SELECT FROM public.goals WHERE id=$1 AND referrer_agent_id=$2)",
-        )
-        .bind(id)
-        .bind(agent)
-        .fetch_one(&mut **tx)
-        .await?
+        if row.referrer_agent_id == Some(agent)
+            || sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM public.goal_cycles WHERE goal_id=$1)",
+            )
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?
         {
             return Err(conflict(
                 "The selected Goal owner is incompatible with its history or referrer.",

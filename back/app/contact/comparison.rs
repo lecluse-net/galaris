@@ -3,25 +3,9 @@
 use caseless::Caseless;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::PgConnection;
 use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
 
-use super::{
-    coordinates::clean_space,
-    directory::{self, Contact},
-};
-
-pub(super) async fn all(db: &mut PgConnection, owner: i32) -> Result<Vec<Contact>, sqlx::Error> {
-    let mut contacts = Vec::new();
-    loop {
-        let page = directory::list(db, owner, "", 500, contacts.len() as i64).await?;
-        let done = page.items.len() < 500;
-        contacts.extend(page.items);
-        if done {
-            return Ok(contacts);
-        }
-    }
-}
+use super::{coordinates::clean_space, directory::Card};
 
 pub(super) fn name_key(name: &str) -> String {
     clean_space(
@@ -34,7 +18,7 @@ pub(super) fn name_key(name: &str) -> String {
     )
 }
 
-pub(super) fn snapshot(contact: &Contact) -> Value {
+pub(super) fn snapshot(contact: &Card) -> Value {
     json!({
         "id": contact.memory_item_id, "name": contact.display_name,
         "identities": contact.identities.iter().map(|item| json!({
@@ -68,14 +52,22 @@ pub(super) fn canonical(value: &Value) -> String {
     }
 }
 
-pub(super) fn fingerprint(item: &Contact) -> String {
+pub(super) fn fingerprint(item: &Card) -> String {
     digest(&canonical(&snapshot(item)))
 }
 
-pub(super) fn directory_fingerprint(contacts: &[Contact]) -> String {
-    let mut hashes = contacts.iter().map(fingerprint).collect::<Vec<_>>();
+/// Keep only fixed-size digests while scanning the directory. Stream the
+/// historical sorted, pipe-separated representation into the hash.
+pub(super) fn directory_fingerprint(mut hashes: Vec<String>) -> String {
     hashes.sort_unstable();
-    digest(&hashes.join("|"))
+    let mut state = Sha256::new();
+    for (index, hash) in hashes.into_iter().enumerate() {
+        if index != 0 {
+            state.update(b"|");
+        }
+        state.update(hash.as_bytes());
+    }
+    hex::encode(state.finalize())
 }
 
 /// difflib.SequenceMatcher ratio over Unicode scalar values. Select the first

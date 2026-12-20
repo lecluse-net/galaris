@@ -195,16 +195,7 @@ pub(crate) async fn grant_installation_assistant_connections(
     .bind(CONNECTIONS)
     .fetch_all(&mut *connection)
     .await?;
-    let channels: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name = 'MESSENGER_ENABLED_CHANNELS'",
-    )
-    .fetch_optional(&mut *connection)
-    .await?
-    .flatten();
-    let channels = channels.as_deref().map_or_else(
-        || vec![serde_json::Value::String("internal".into())],
-        |value| serde_json::from_str::<Vec<serde_json::Value>>(value).unwrap_or_default(),
-    );
+    let channels = super::management_read::configured_channels(connection).await?;
     for service in rows {
         let code = service.code.as_str();
         let management = service.managed && !OWN_SCOPE.contains(&code);
@@ -229,7 +220,7 @@ pub(crate) async fn grant_installation_assistant_connections(
         if service.messenger.as_deref().is_some_and(|kind| {
             kind == "mail"
                 || (CONFIGURED_MESSENGERS.contains(&kind)
-                    && channels.iter().any(|entry| entry.as_str() == Some(kind)))
+                    && channels.iter().any(|entry| entry == kind))
         }) {
             families.insert("messenger");
         }

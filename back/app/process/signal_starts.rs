@@ -5,7 +5,6 @@ use super::{
     run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG},
     scheduled_admission::{self, Definition, Error},
 };
-use crate::core::authorize;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, PgPool};
@@ -145,21 +144,13 @@ async fn definition(
         return Ok(None);
     };
     let mut tx = db.begin().await?;
-    if sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
-    )
-    .bind(user)
-    .fetch_optional(&mut *tx)
-    .await?
-    .is_none()
-    {
+    if crate::core::user::lock_active(&mut tx, user).await?.is_none() {
         return Ok(None);
     }
-    let global = authorize::lock_any(&mut tx, user, None, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, admin) = super::run_access::lock_management(&mut tx, user, None).await?;
     if !manages_agent(&mut tx, agent, user, global).await? {
         return Ok(None);
     }
-    let admin = authorize::lock_any(&mut tx, user, None, &["PROCESS_ADMIN"]).await?;
     let sql=format!("{PRINCIPALS} SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,s.code AS engine
          FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id {SHARE_CONFIG}
          WHERE d.id=$1 AND d.code IS NOT NULL AND d.deleted_at IS NULL AND NOT d.archived AND {NATIVE_ACL} FOR SHARE OF d,s");

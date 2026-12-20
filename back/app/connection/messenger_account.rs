@@ -1,13 +1,14 @@
 //! Effective settings of an exact Messenger account. Never serialized.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, Row};
 
 use super::runtime::ConnectionValues;
 use crate::{
-    app::services::management_read::connection_password_fields, core::params::crypto::Encryption,
+    app::services::management_read::{CONNECTION_COLUMNS, effective_parameter_schema},
+    core::params::crypto::Encryption,
 };
 
 pub(crate) fn matches_protocol(configured: &str, protocol: &str) -> bool {
@@ -24,11 +25,30 @@ pub(crate) fn matches_protocol(configured: &str, protocol: &str) -> bool {
     }
 }
 
-#[derive(FromRow)]
-struct Binding {
-    code: String,
-    platform: String,
-    param_map: Value,
+/// Legacy author matching includes inactive and archived agent accounts.
+/// The caller checks the public identity mapping in this same snapshot and
+/// rejects ambiguous matches before filtering the resulting agent IDs.
+pub(crate) async fn author_values(
+    db: &mut PgConnection,
+    services: &[i32],
+    names: &[String],
+) -> Result<Vec<(i32, i32, Option<String>)>, sqlx::Error> {
+    if services.len() != names.len() {
+        return Err(sqlx::Error::Protocol("Incomplete Messenger identity mapping".into()));
+    }
+    if services.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "SELECT c.service_id,c.agent_id,p.param_value
+         FROM unnest($1::int[],$2::text[]) pairs(service,name)
+         JOIN public.connections c ON c.service_id=pairs.service AND c.agent_id IS NOT NULL
+         LEFT JOIN public.connection_params p ON p.connection_id=c.id AND p.param_name=pairs.name",
+    )
+    .bind(services)
+    .bind(names)
+    .fetch_all(db)
+    .await
 }
 
 /// Server-side credential carrier. A bridge may reveal its requested fields
@@ -96,108 +116,124 @@ pub(crate) async fn messenger_values_in(
     protocol: &str,
     roles: &[&str],
 ) -> Result<Option<MessengerValues>, sqlx::Error> {
-    let binding: Option<Binding> = sqlx::query_as(
-        "SELECT s.code,s.messenger_config->>'service' AS platform,
-                COALESCE(s.messenger_config->'param_map','{}'::jsonb) AS param_map
-         FROM public.connections c
-         JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE c.id=$1 AND c.service_id=$2 AND c.agent_id=$3 AND c.active
-           AND jsonb_typeof(s.messenger_config->'service')='string'",
+    Ok(messenger_values_many_in(
+        db,
+        &[(connection_id, service_id, agent_id)],
+        protocol,
+        roles,
     )
-    .bind(connection_id)
-    .bind(service_id)
-    .bind(agent_id)
-    .fetch_optional(&mut *db)
+    .await?
+    .remove(&connection_id))
+}
+
+/// Take one live snapshot for a set of already authorized
+/// (connection, Service, agent) tuples. Resolve only the requested roles.
+/// Missing token mappings never fall back to a parameter called "token".
+pub(crate) async fn messenger_values_many_in(
+    db: &mut PgConnection,
+    accounts: &[(i32, i32, i32)],
+    protocol: &str,
+    roles: &[&str],
+) -> Result<BTreeMap<i32, MessengerValues>, sqlx::Error> {
+    let mut result = BTreeMap::new();
+    if accounts.is_empty() {
+        return Ok(result);
+    }
+    let mut ids = Vec::with_capacity(accounts.len());
+    let mut services = Vec::with_capacity(accounts.len());
+    let mut agents = Vec::with_capacity(accounts.len());
+    for &(id, service, agent) in accounts {
+        ids.push(id);
+        services.push(service);
+        agents.push(agent);
+    }
+    let rows = sqlx::query(&format!(
+        "SELECT c.id,c.service_id,c.agent_id,{CONNECTION_COLUMNS},
+                s.messenger_config->>'service' AS platform,picked.*
+         FROM unnest($1::int[],$2::int[],$3::int[]) r(account,service,agent)
+         JOIN public.connections c ON c.id=r.account AND c.service_id=r.service
+             AND c.agent_id=r.agent AND c.active
+         JOIN public.services s ON s.id=c.service_id
+         CROSS JOIN LATERAL (
+            SELECT coalesce(jsonb_object_agg(role,binding),'{{}}') AS bindings,
+                   jsonb_build_object('params',coalesce(
+                     jsonb_object_agg(name,s.connection_schema->'params'->name)
+                     FILTER (WHERE s.connection_schema->'params' ? name),'{{}}')) AS schema,
+                   jsonb_object_agg(name,s.global_params->name)
+                     FILTER (WHERE s.global_params ? name) AS globals,
+                   coalesce(jsonb_object_agg(name,p.param_value)
+                     FILTER (WHERE p.id IS NOT NULL),'{{}}') AS locals
+            FROM unnest($4::text[]) requested(role)
+            CROSS JOIN LATERAL (
+                SELECT coalesce(s.messenger_config->'param_map'->role,
+                    to_jsonb(CASE WHEN role IN ('token','access_token') THEN '' ELSE role END)) AS binding
+            ) mapped
+            CROSS JOIN LATERAL (SELECT nullif(binding #>> '{{}}','') AS name) parameter
+            LEFT JOIN public.connection_params p ON p.connection_id=c.id AND p.param_name=name
+         ) picked
+         WHERE EXISTS(SELECT FROM public.agents a WHERE a.id=c.agent_id AND a.deleted_at IS NULL)
+           AND jsonb_typeof(s.messenger_config->'service')='string'
+           AND jsonb_typeof(coalesce(s.messenger_config->'param_map','{{}}'::jsonb))='object'"
+    ))
+    .bind(ids)
+    .bind(services)
+    .bind(agents)
+    .bind(roles)
+    .fetch_all(db)
     .await?;
-    let Some(binding) = binding.filter(|binding| matches_protocol(&binding.platform, protocol))
-    else {
-        return Ok(None);
-    };
-    let Some(param_map) = binding.param_map.as_object() else {
-        return Ok(None);
-    };
-    let mut references = BTreeMap::new();
-    for &role in roles {
-        let reference = match param_map.get(role) {
-            Some(Value::String(reference)) if reference.is_empty() => None,
-            Some(Value::String(reference)) => Some(reference.clone()),
-            Some(_) => return Ok(None),
-            None if matches!(role, "token" | "access_token") => None,
-            // Legacy optional settings under ordinary names remain valid for
-            // modern Services. Credentials must have an explicit mapping.
-            None => Some(role.to_owned()),
+    for row in rows {
+        let platform: String = row.try_get("platform")?;
+        if !matches_protocol(&platform, protocol) {
+            continue;
+        }
+        let bindings: Value = row.try_get("bindings")?;
+        let Some(references) = references(&bindings) else {
+            continue;
         };
-        if reference
-            .as_deref()
-            .is_some_and(|name| name.chars().count() > 100 || name.contains('\0'))
+        let effective = effective_parameter_schema(&row)?;
+        let protected = |name: &str| effective["params"][name]["type"] == "password";
+        if let Some(token_ref) = references.get("token").or_else(|| references.get("access_token"))
+            && token_ref.as_deref().is_none_or(|name| !protected(name))
         {
-            return Ok(None);
+            continue;
         }
-        references.insert(role.to_owned(), reference);
-    }
-    let protected = connection_password_fields(db, &[service_id]).await?;
-    let Some(protected) = protected.get(&service_id) else {
-        return Ok(None);
-    };
-    if let Some(token_ref) = references.get("token").or_else(|| references.get("access_token"))
-        && token_ref
-            .as_ref()
-            .is_none_or(|name| !protected.contains(name))
-    {
-        return Ok(None);
-    }
-    let names = references
-        .values()
-        .filter_map(Option::as_deref)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let values: Option<ConnectionValues> = sqlx::query_as(
-        "SELECT jsonb_build_object('params', COALESCE((
-                    SELECT jsonb_object_agg(name,definition)
-                    FROM jsonb_each(COALESCE(NULLIF(s.connection_schema->'params','null'::jsonb),'{}'::jsonb)) definitions(name,definition)
-                    WHERE name=ANY($4)), '{}'::jsonb)) AS schema,
-                (SELECT jsonb_object_agg(name,entry)
-                 FROM jsonb_each(COALESCE(NULLIF(s.global_params,'null'::jsonb),'{}'::jsonb)) settings(name,entry)
-                 WHERE name=ANY($4)) AS globals,
-                COALESCE((SELECT jsonb_object_agg(p.param_name,p.param_value)
-                          FROM public.connection_params p
-                          WHERE p.connection_id=c.id AND p.param_name=ANY($4)), '{}'::jsonb) AS locals
-         FROM public.connections c
-         JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE c.id=$1 AND c.service_id=$2 AND c.agent_id=$3 AND c.active
-           AND s.code=$5 AND s.messenger_config->>'service'=$6
-           AND COALESCE(s.messenger_config->'param_map','{}'::jsonb)=$7",
-    )
-    .bind(connection_id).bind(service_id).bind(agent_id).bind(&names)
-    .bind(&binding.code).bind(&binding.platform).bind(&binding.param_map)
-    .fetch_optional(db).await.map_err(|error| {
-        // A malformed persisted credential must not be echoed by a decoder.
-        match error {
-            sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } =>
-                sqlx::Error::Protocol("invalid Messenger account parameters".into()),
-            other => other,
+        let mut values = ConnectionValues::from_row(&row).map_err(|error| {
+            // A malformed persisted credential must not be echoed by a decoder.
+            match error {
+                sqlx::Error::Decode(_) | sqlx::Error::ColumnDecode { .. } =>
+                    sqlx::Error::Protocol("invalid Messenger account parameters".into()),
+                other => other,
+            }
+        })?;
+        for name in references.values().filter_map(Option::as_deref) {
+            if protected(name) {
+                values.schema["params"][name]["type"] = json!("password");
+            }
         }
-    })?;
-    let Some(mut values) = values else {
-        return Ok(None);
-    };
-    for name in names {
-        if protected.iter().any(|entry| entry == name) {
-            values.schema["params"][name]["type"] = json!("password");
-        }
+        let connection_id = row.try_get("id")?;
+        result.insert(connection_id, MessengerValues {
+            service_code: row.try_get("code")?,
+            connection_id,
+            service_id: row.try_get("service_id")?,
+            agent_id: row.try_get("agent_id")?,
+            platform,
+            references,
+            values,
+        });
     }
-    Ok(Some(MessengerValues {
-        service_code: binding.code,
-        connection_id,
-        service_id,
-        agent_id,
-        platform: binding.platform,
-        references,
-        values,
-    }))
+    Ok(result)
+}
+
+fn references(bindings: &Value) -> Option<BTreeMap<String, Option<String>>> {
+    let mut references = BTreeMap::new();
+    for (role, binding) in bindings.as_object()? {
+        let name = binding.as_str()?;
+        if name.chars().count() > 100 || name.contains('\0') {
+            return None;
+        }
+        references.insert(role.clone(), (!name.is_empty()).then(|| name.to_owned()));
+    }
+    Some(references)
 }
 
 #[cfg(test)]

@@ -48,9 +48,9 @@ async fn archive(
     authorize::require_any(&state.pool, &actor, &headers, edit).await?;
     let mut db = state.pool.begin().await?;
     lock_account_sharing(&mut db).await?;
-    actor.lock_grant(&mut db, &headers, edit).await?;
-    let global =
-        authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let global = super::creation::lock_editor(&mut db, &actor, &headers, false)
+        .await?
+        .contains("AGENT_MANAGE_ALL");
     (project.lock_skills)(&mut db).await?;
     archive_in(&mut db, project, actor.user.id, global, &headers, id).await?;
     crate::core::events::Fact::AgentArchived.commit(db).await?;

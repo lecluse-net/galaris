@@ -23,49 +23,142 @@ use crate::{
     },
 };
 
-async fn require_calendar(
-    db: &mut PgConnection,
-    id: i32,
-    actor: &Actor,
+/// A journal borrows the caller's snapshot only. Personal appointment
+/// grants never confer access to an agent's history or provider diagnostics.
+struct Journal<'a> {
+    db: &'a mut PgConnection,
+    calendar: i32,
+    user: i32,
     global: bool,
-) -> Result<(), ApiError> {
-    let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.calendar_feeds f
-            JOIN public.connections c ON c.id=f.connection_id
-            JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-            WHERE f.id=$1 AND f.deleted_at IS NULL AND (a.user_id=$2 OR $3))",
-    )
-    .bind(id)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_one(db)
-    .await?;
-    if allowed {
-        Ok(())
-    } else {
-        Err(missing("Calendar not found"))
-    }
+    key: Option<&'a Encryption>,
 }
 
-async fn require_event(
-    db: &mut PgConnection,
-    id: i32,
-    event: Uuid,
-    historical: bool,
-) -> Result<(), ApiError> {
-    let allowed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.calendar_events
-            WHERE calendar_id=$1 AND id=$2 AND ($3 OR deleted_at IS NULL))",
-    )
-    .bind(id)
-    .bind(event)
-    .bind(historical)
-    .fetch_one(db)
-    .await?;
-    if allowed {
-        Ok(())
-    } else {
-        Err(missing("Calendar event not found"))
+impl<'a> Journal<'a> {
+    fn new(db: &'a mut PgConnection, calendar: i32, user: i32, global: bool, key: Option<&'a Encryption>) -> Self {
+        Self { db, calendar, user, global, key }
+    }
+
+    async fn require(&mut self, event: Option<Uuid>, historical: bool) -> Result<(), ApiError> {
+        let visible: Option<bool> = sqlx::query_scalar(
+            "SELECT $4::uuid IS NULL OR EXISTS(
+                SELECT FROM public.calendar_events e
+                WHERE e.calendar_id=f.id AND e.id=$4 AND ($5 OR e.deleted_at IS NULL))
+             FROM public.calendar_feeds f
+             JOIN public.connections c ON c.id=f.connection_id
+             JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+             WHERE f.id=$1 AND f.deleted_at IS NULL AND (a.user_id=$2 OR $3)",
+        )
+        .bind(self.calendar).bind(self.user).bind(self.global).bind(event).bind(historical)
+        .fetch_optional(&mut *self.db).await?;
+        match visible {
+            None => Err(missing("Calendar not found")),
+            Some(false) => Err(missing("Calendar event not found")),
+            Some(true) => Ok(()),
+        }
+    }
+
+    async fn revisions(mut self, event: Uuid, page: Page) -> Result<Vec<Revision>, ApiError> {
+        self.require(Some(event), true).await?;
+        let mut result: Vec<Revision> = sqlx::query_as(
+            "SELECT contact_id,process_definition_id,revision,deleting AS deleted,created_at,
+                    content_encrypted AS ical
+             FROM public.calendar_event_revisions WHERE event_id=$1 ORDER BY revision DESC
+             OFFSET $2 LIMIT $3",
+        )
+        .bind(event)
+        .bind(page.skip)
+        .bind(page.limit)
+        .fetch_all(&mut *self.db)
+        .await?;
+        for row in &mut result {
+            row.ical = decrypt(std::mem::take(&mut row.ical), self.key)?;
+        }
+        Ok(result)
+    }
+
+    async fn conflicts(mut self, page: Page) -> Result<Vec<Conflict>, ApiError> {
+        self.require(None, false).await?;
+        let mut result: Vec<Conflict> = sqlx::query_as(
+            "SELECT id AS event_id,uid,revision,deleted_at IS NOT NULL AS local_deleted,
+                    remote_content_encrypted IS NULL AS remote_deleted,content_encrypted AS local_ical,
+                    remote_content_encrypted AS remote_ical,recurring
+             FROM public.calendar_events WHERE calendar_id=$1 AND conflict
+             ORDER BY id OFFSET $2 LIMIT $3",
+        )
+        .bind(self.calendar)
+        .bind(page.skip)
+        .bind(page.limit)
+        .fetch_all(&mut *self.db)
+        .await?;
+        let recurring: Vec<_> = result
+            .iter()
+            .filter(|row| row.recurring)
+            .map(|row| row.event_id)
+            .collect();
+        let mut exceptions = std::collections::BTreeMap::<Uuid, Vec<String>>::new();
+        if !recurring.is_empty() {
+            for (event, content) in sqlx::query_as::<_, (Uuid, String)>(
+                "SELECT event_id,content_encrypted FROM public.calendar_event_exceptions
+                 WHERE event_id=ANY($1) ORDER BY event_id,recurrence_key",
+            )
+            .bind(&recurring)
+            .fetch_all(&mut *self.db)
+            .await?
+            {
+                exceptions
+                    .entry(event)
+                    .or_default()
+                    .push(decrypt(content, self.key)?);
+            }
+        }
+        for row in &mut result {
+            let local = decrypt(
+                std::mem::take(&mut row.local_ical),
+                self.key,
+            )?;
+            row.local_ical = if row.recurring {
+                ical_wire::join(local, exceptions.remove(&row.event_id).unwrap_or_default())
+                    .map_err(|_| invalid("Invalid stored iCalendar resource"))?
+            } else {
+                local
+            };
+            row.remote_ical = row
+                .remote_ical
+                .take()
+                .map(|value| decrypt(value, self.key))
+                .transpose()?;
+        }
+        Ok(result)
+    }
+
+    async fn actions(mut self, event: Uuid) -> Result<Vec<Action>, ApiError> {
+        self.require(Some(event), false).await?;
+        event_actions(self.db, event, self.key).await
+    }
+
+    async fn runs(mut self, run_id: Option<Uuid>, page: Page) -> Result<Vec<Run>, ApiError> {
+        self.require(None, false).await?;
+        let mut result: Vec<Run> = sqlx::query_as(
+            "SELECT id,stage,state,operation_id,error_category,http_status,error_location,started_at,
+                    finished_at,progress
+             FROM public.calendar_sync_runs WHERE calendar_id=$1 AND ($2::uuid IS NULL OR id=$2)
+             ORDER BY started_at DESC,id DESC OFFSET $3 LIMIT $4",
+        )
+        .bind(self.calendar)
+        .bind(run_id)
+        .bind(page.skip)
+        .bind(page.limit)
+        .fetch_all(&mut *self.db)
+        .await?;
+        for row in &mut result {
+            if !matches!(row.state.as_str(), "queued" | "running") {
+                row.progress.steps.clear();
+                row.progress.network_phase = None;
+                row.progress.transfer_completed = 0;
+                row.progress.transfer_total = None;
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -115,22 +208,7 @@ pub(super) async fn history(
 ) -> Result<Json<Vec<Revision>>, ApiError> {
     let page = page.checked()?;
     let (mut tx, global) = begin(&state, &actor, &headers, false).await?;
-    require_calendar(&mut tx, id, &actor, global).await?;
-    require_event(&mut tx, id, event, true).await?;
-    let mut result: Vec<Revision> = sqlx::query_as(
-        "SELECT contact_id,process_definition_id,revision,deleting AS deleted,created_at,
-                content_encrypted AS ical
-         FROM public.calendar_event_revisions WHERE event_id=$1 ORDER BY revision DESC
-         OFFSET $2 LIMIT $3",
-    )
-    .bind(event)
-    .bind(page.skip)
-    .bind(page.limit)
-    .fetch_all(&mut *tx)
-    .await?;
-    for row in &mut result {
-        row.ical = decrypt(std::mem::take(&mut row.ical), state.encryption.as_deref())?;
-    }
+    let result = Journal::new(&mut tx, id, actor.user.id, global, state.encryption.as_deref()).revisions(event, page).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -157,57 +235,7 @@ pub(super) async fn conflicts(
 ) -> Result<Json<Vec<Conflict>>, ApiError> {
     let page = page.checked()?;
     let (mut tx, global) = begin(&state, &actor, &headers, false).await?;
-    require_calendar(&mut tx, id, &actor, global).await?;
-    let mut result: Vec<Conflict> = sqlx::query_as(
-        "SELECT id AS event_id,uid,revision,deleted_at IS NOT NULL AS local_deleted,
-                remote_content_encrypted IS NULL AS remote_deleted,content_encrypted AS local_ical,
-                remote_content_encrypted AS remote_ical,recurring
-         FROM public.calendar_events WHERE calendar_id=$1 AND conflict
-         ORDER BY id OFFSET $2 LIMIT $3",
-    )
-    .bind(id)
-    .bind(page.skip)
-    .bind(page.limit)
-    .fetch_all(&mut *tx)
-    .await?;
-    let recurring: Vec<_> = result
-        .iter()
-        .filter(|row| row.recurring)
-        .map(|row| row.event_id)
-        .collect();
-    let mut exceptions = std::collections::BTreeMap::<Uuid, Vec<String>>::new();
-    if !recurring.is_empty() {
-        for (event, content) in sqlx::query_as::<_, (Uuid, String)>(
-            "SELECT event_id,content_encrypted FROM public.calendar_event_exceptions
-             WHERE event_id=ANY($1) ORDER BY event_id,recurrence_key",
-        )
-        .bind(&recurring)
-        .fetch_all(&mut *tx)
-        .await?
-        {
-            exceptions
-                .entry(event)
-                .or_default()
-                .push(decrypt(content, state.encryption.as_deref())?);
-        }
-    }
-    for row in &mut result {
-        let local = decrypt(
-            std::mem::take(&mut row.local_ical),
-            state.encryption.as_deref(),
-        )?;
-        row.local_ical = if row.recurring {
-            ical_wire::join(local, exceptions.remove(&row.event_id).unwrap_or_default())
-                .map_err(|_| invalid("Invalid stored iCalendar resource"))?
-        } else {
-            local
-        };
-        row.remote_ical = row
-            .remote_ical
-            .take()
-            .map(|value| decrypt(value, state.encryption.as_deref()))
-            .transpose()?;
-    }
+    let result = Journal::new(&mut tx, id, actor.user.id, global, state.encryption.as_deref()).conflicts(page).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -232,9 +260,7 @@ pub(super) async fn actions(
     Path((id, event)): Path<(i32, Uuid)>,
 ) -> Result<Json<Vec<Action>>, ApiError> {
     let (mut tx, global) = begin(&state, &actor, &headers, false).await?;
-    require_calendar(&mut tx, id, &actor, global).await?;
-    require_event(&mut tx, id, event, false).await?;
-    let result = event_actions(&mut tx, event, state.encryption.as_deref()).await?;
+    let result = Journal::new(&mut tx, id, actor.user.id, global, state.encryption.as_deref()).actions(event).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -325,27 +351,7 @@ pub(super) async fn sync_runs(
     }
     .checked()?;
     let (mut tx, global) = begin(&state, &actor, &headers, false).await?;
-    require_calendar(&mut tx, id, &actor, global).await?;
-    let mut result: Vec<Run> = sqlx::query_as(
-        "SELECT id,stage,state,operation_id,error_category,http_status,error_location,started_at,
-                finished_at,progress
-         FROM public.calendar_sync_runs WHERE calendar_id=$1 AND ($2::uuid IS NULL OR id=$2)
-         ORDER BY started_at DESC,id DESC OFFSET $3 LIMIT $4",
-    )
-    .bind(id)
-    .bind(filter.run_id)
-    .bind(page.skip)
-    .bind(page.limit)
-    .fetch_all(&mut *tx)
-    .await?;
-    for row in &mut result {
-        if !matches!(row.state.as_str(), "queued" | "running") {
-            row.progress.steps.clear();
-            row.progress.network_phase = None;
-            row.progress.transfer_completed = 0;
-            row.progress.transfer_total = None;
-        }
-    }
+    let result = Journal::new(&mut tx, id, actor.user.id, global, state.encryption.as_deref()).runs(filter.run_id, page).await?;
     tx.commit().await?;
     Ok(Json(result))
 }

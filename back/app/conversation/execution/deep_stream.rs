@@ -360,19 +360,14 @@ async fn write(
         .to_std()
         .map_err(|_| InferenceError::Forbidden)?;
     let deadline = std::time::Instant::now() + remaining.min(Duration::from_secs(25));
-    // A committed redirect or a parked submission can no longer publish this preview.
-    if pending_text::redirect_requested(&mut db, deep)
-        .await?
-        .is_some()
-    {
-        return Err(InferenceError::Forbidden);
-    }
     // Text produced from an effect or approval can contain data whose scope is
     // rechecked at terminal projection. Only a fixed activity receipt is public here.
-    let (plain_text, compact, open): (bool, bool, Option<String>) = sqlx::query_as(
+    let (plain_text, compact, open, redirect): (bool, bool, Option<String>, bool) = sqlx::query_as(
         "SELECT d.encrypted_checkpoint IS NULL,
                 EXISTS (SELECT FROM public.llm_inferences WHERE id=$2 AND request ? 'run_file'),
-                e.payload->>'preview_stream'
+                e.payload->>'preview_stream',
+                EXISTS (SELECT FROM public.deep_submissions queued
+                        WHERE queued.redirects_submission_id=d.id AND queued.state='queued' AND NOT queued.stop_requested)
          FROM public.deep_submissions d LEFT JOIN public.deep_events e
            ON e.submission_id=d.id AND e.sequence=d.last_sequence AND NOT e.payload ? 'count'
          WHERE d.id=$1 AND d.state='running' AND d.lease_token=$2 AND NOT d.stop_requested",
@@ -383,6 +378,11 @@ async fn write(
     .await
     .map_err(|_| InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)?;
+    // The room lock excludes new redirect admissions. Only a candidate
+    // needs the full authorization, journal and frozen input check.
+    if redirect && pending_text::redirect_requested(&mut db, deep).await?.is_some() {
+        return Err(InferenceError::Forbidden);
+    }
     if let Some((id, _)) = output.active.as_ref()
         && open != Some(id.to_string())
     {

@@ -108,6 +108,9 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
     sqlx::query("INSERT INTO public.harness_execution_configurations (id, provider_code, revision, policy) VALUES ($1,'claude_embedded',4,$2)")
         .bind(policy_id).bind(json!({"max_parallel_tasks": 3, "disabled_capabilities": ["execute"]}))
         .execute(&pool).await.unwrap();
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+        else { unreachable!() };
+    connected(&pool, true);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let settings = format!("http://{}/api/harnesses", listener.local_addr().unwrap());
@@ -167,6 +170,15 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
     assert_eq!(winner["revision"], 5);
     let limit = winner["descriptor"]["policy"]["max_parallel_work_items"].as_i64().unwrap();
     assert!([5, 6].contains(&limit));
+    // Both descriptors project the same capacity. The winning commit must
+    // invalidate the previously loaded list before its HTTP response.
+    let reopened: Vec<Value> = client.get(&list_url).bearer_auth(&limited_editor)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    for code in ["internal", "claude_embedded"] {
+        let current = reopened.iter().find(|row| row["provider_code"] == code).unwrap();
+        assert_eq!(current["revision"], 5);
+        assert_eq!(current["descriptor"]["policy"]["max_parallel_work_items"], limit);
+    }
     let mut tx = pool.begin().await.unwrap();
     let effective = configuration::load_for_execution(&mut tx, "claude_embedded").await.unwrap();
     assert_eq!(effective.max_parallel_work_items, Some(limit));
@@ -194,6 +206,7 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
     let native_external = native.iter().find(|row| row["provider_code"] == "openai_messages").unwrap();
     assert_eq!(native_external["revision"], 1);
     assert_eq!(native_external["descriptor"]["effective"], json!(["execute"]));
+    connected(&pool, false);
     sqlx::query("DELETE FROM public.harness_execution_configurations WHERE provider_code='openai_messages'")
         .execute(&pool).await.unwrap();
     server.abort();
@@ -408,11 +421,27 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
             "active_work_items":[{"id":retry,"label":"Retry"}]
         }));
     }
-    let notice = tokio::time::timeout(std::time::Duration::from_secs(2), notices.recv())
-        .await.unwrap().unwrap();
-    let event: Value = serde_json::from_str(notice.payload()).unwrap();
-    assert_eq!(event["name"], "task.update");
-    assert_eq!(event["data"]["id"], json!(paused));
+    // Interrupt the owner at the stop commit, then publish the projection
+    // after dependent goals settle. Repeating the request emits neither twice.
+    crate::core::websocket::notify(
+        &mut *pool.acquire().await.unwrap(), "test.end", None, Value::Null,
+    ).await.unwrap();
+    let events = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut events = Vec::new();
+        loop {
+            let notice = notices.recv().await.unwrap();
+            let event: Value = serde_json::from_str(notice.payload()).unwrap();
+            match event["name"].as_str() {
+                Some("test.end") => break events,
+                Some(name @ ("work_control.wake" | "task.update")) => {
+                    assert_eq!(event["data"]["id"], json!(paused));
+                    events.push(name.to_owned());
+                }
+                _ => {}
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(events, ["work_control.wake", "task.update"]);
     let stopped: bool = sqlx::query_scalar(
         "SELECT status='ERROR' AND NOT paused AND next_attempt_at IS NULL AND revision=2
          AND NOT EXISTS (SELECT FROM public.work child WHERE child.parent_id=w.id AND NOT child.paused)

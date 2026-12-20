@@ -1,7 +1,9 @@
 //! Approval seals a durable MIME. Only the transaction changing claimed to
 //! submitting can use it. A lost server reply never authorizes a second DATA.
 use super::*;
+use crate::app::services::native_capabilities::mail::Account;
 use crate::bridge::mail::smtp::{self, Submission};
+use axum::body::Bytes;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -27,7 +29,7 @@ pub(super) struct Delivery {
     pub binding: String,
     sender: String,
     recipients: Vec<String>,
-    mime: Vec<u8>,
+    mime: Bytes,
 }
 
 impl Delivery {
@@ -35,7 +37,7 @@ impl Delivery {
         tx: &mut Transaction<'_, Postgres>,
         key: &Encryption,
         agent: i32,
-        connection: i32,
+        account: &Account,
         args: &Value,
         filters: Value,
         email: &str,
@@ -43,9 +45,10 @@ impl Delivery {
         approver: &Value,
         operation: Read,
         source: Option<&Origin>,
-        work: Option<Uuid>,
+        scope: DeliveryScope,
         settings: &Value,
     ) -> Result<Self, InferenceError> {
+        let DeliveryScope { work, expected } = scope;
         let (kind, mail) = match (operation, source) {
             (Read::Change(Change::Send), None) => ("send", Message::parse(filters, email)),
             (Read::Change(Change::Reply), Some(original)) => {
@@ -74,14 +77,9 @@ impl Delivery {
                 .map(attachments::Attachment::metadata)
                 .collect::<Vec<_>>()
         );
-        let owner: i32 = sqlx::query_scalar(
-            "SELECT user_id FROM agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(agent)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|_| STORAGE)?
-        .ok_or(DENY)?;
+        // Admission locked this agent and manager in the caller's transaction.
+        let owner = account.owner;
+        let connection = account.id;
         let reviewer = match approver {
             Value::Null => owner,
             Value::String(s) if s.trim().is_empty() => owner,
@@ -91,14 +89,10 @@ impl Delivery {
         };
         let delegate = (reviewer != owner).then_some(reviewer);
         if delegate.is_some() {
-            sqlx::query_scalar::<_, i32>(
-                "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
-            )
-            .bind(reviewer)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|_| STORAGE)?
-            .ok_or(DENY)?;
+            crate::core::user::lock_active(tx, reviewer)
+                .await
+                .map_err(|_| STORAGE)?
+                .ok_or(DENY)?;
         }
         let fingerprint = mail.fingerprint().ok_or(DENY)?;
         let sign = |id: Uuid, message_id: &str, mime: &[u8]| -> Result<String, InferenceError> {
@@ -122,34 +116,53 @@ impl Delivery {
                 key.authenticate(b"galaris-smtp-submission/v1:", &encoded),
             ))
         };
-        let id = Uuid::new_v4();
-        let domain = mail.sender.rsplit_once('@').ok_or(DENY)?.1;
-        let message_id = format!("<galaris-{id}@{}>", &domain[..domain.len().min(200)]);
-        let mime = mail.build(&message_id);
-        let binding = sign(id, &message_id, &mime)?;
-        sqlx::query("INSERT INTO public.mail_outbound_deliveries(
-            id,agent_id,connection_id,agent_label,sender_address,delivery_kind,to_addresses,cc_addresses,bcc_addresses,
-            subject,body,html_body,idempotency_key,payload_fingerprint,rfc_message_id,ai_disclosure_version,
-            status,raw_message,mcp_recovery_binding,approver_user_id,accepted_recipients,rejected_recipients,attachment_metadata)
-            SELECT $1,id,$3,btrim(concat_ws(' ',first_name,last_name)),$4,$18,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
-                   'claimed',$15,$16,$17,0,0,$19 FROM public.agents WHERE id=$2 AND user_id=$20 AND deleted_at IS NULL
-            ON CONFLICT ON CONSTRAINT uq_mail_delivery_connection_idempotency DO NOTHING")
-            .bind(id).bind(agent).bind(connection).bind(&mail.sender).bind(json!(mail.to)).bind(json!(mail.cc)).bind(json!(mail.bcc))
-            .bind(&mail.subject).bind(&mail.body).bind(&mail.html).bind(&mail.key).bind(&fingerprint).bind(&message_id)
-            .bind(VERSION).bind(&mime).bind(binding).bind(reviewer).bind(kind).bind(&metadata).bind(owner).execute(&mut **tx).await.map_err(|_|STORAGE)?;
-        let (id,message_id,mime,binding):(Uuid,String,Vec<u8>,String)=sqlx::query_as(
-            "SELECT id,rfc_message_id,raw_message,mcp_recovery_binding FROM public.mail_outbound_deliveries
-             WHERE agent_id=$1 AND connection_id=$2 AND idempotency_key=$3 AND payload_fingerprint=$4
-             AND sender_address=$5 AND approver_user_id=$6 AND mcp_recovery_binding IS NOT NULL
-             AND delivery_kind=$14 AND raw_message IS NOT NULL AND octet_length(raw_message)<=66000000 AND attachment_metadata=$15
-             AND to_addresses=$7 AND cc_addresses=$8 AND bcc_addresses=$9 AND subject=$10 AND body=$11
-             AND html_body IS NOT DISTINCT FROM $12 AND ai_disclosure_version=$13 FOR UPDATE")
-            .bind(agent).bind(connection).bind(&mail.key).bind(&fingerprint).bind(&mail.sender).bind(reviewer)
-            .bind(json!(mail.to)).bind(json!(mail.cc)).bind(json!(mail.bcc)).bind(&mail.subject).bind(&mail.body).bind(&mail.html).bind(VERSION)
-            .bind(kind).bind(&metadata).fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENY)?;
-        if sign(id, &message_id, &mime)? != binding {
-            return Err(DENY);
-        }
+        // Only the first preparation can create a delivery. Revalidation
+        // still checks the current authorization, documents and fingerprint,
+        // but never constructs or uploads another copy of the signed MIME.
+        let inserted = if expected.is_some() {
+            None
+        } else {
+            let id = Uuid::new_v4();
+            let domain = mail.sender.rsplit_once('@').ok_or(DENY)?.1;
+            let message_id = format!("<galaris-{id}@{}>", &domain[..domain.len().min(200)]);
+            let mime = mail.build(&message_id);
+            if mime.len() > 66_000_000 {
+                return Err(DENY);
+            }
+            let binding = sign(id, &message_id, &mime)?;
+            let inserted = sqlx::query("INSERT INTO public.mail_outbound_deliveries(
+                id,agent_id,connection_id,agent_label,sender_address,delivery_kind,to_addresses,cc_addresses,bcc_addresses,
+                subject,body,html_body,idempotency_key,payload_fingerprint,rfc_message_id,ai_disclosure_version,
+                status,raw_message,mcp_recovery_binding,approver_user_id,accepted_recipients,rejected_recipients,attachment_metadata)
+                SELECT $1,id,$3,btrim(concat_ws(' ',first_name,last_name)),$4,$18,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
+                       'claimed',$15,$16,$17,0,0,$19 FROM public.agents WHERE id=$2 AND user_id=$20 AND deleted_at IS NULL
+                ON CONFLICT ON CONSTRAINT uq_mail_delivery_connection_idempotency DO NOTHING")
+                .bind(id).bind(agent).bind(connection).bind(&mail.sender).bind(json!(mail.to)).bind(json!(mail.cc)).bind(json!(mail.bcc))
+                .bind(&mail.subject).bind(&mail.body).bind(&mail.html).bind(&mail.key).bind(&fingerprint).bind(&message_id)
+                .bind(VERSION).bind(&mime).bind(&binding).bind(reviewer).bind(kind).bind(&metadata).bind(owner).execute(&mut **tx).await.map_err(|_|STORAGE)?;
+            (inserted.rows_affected() == 1).then_some((id, message_id, mime, binding))
+        };
+        drop(mail.attachments);
+        let (id, message_id, mime, binding) = if let Some(new) = inserted {
+            new
+        } else {
+            // A conflicting claim needs a fresh statement to see the winner.
+            let stored: (Uuid, String, Vec<u8>, String) = sqlx::query_as(
+                "SELECT id,rfc_message_id,raw_message,mcp_recovery_binding FROM public.mail_outbound_deliveries
+                 WHERE agent_id=$1 AND connection_id=$2 AND idempotency_key=$3 AND payload_fingerprint=$4
+                 AND sender_address=$5 AND approver_user_id=$6 AND mcp_recovery_binding IS NOT NULL
+                 AND delivery_kind=$14 AND raw_message IS NOT NULL AND octet_length(raw_message)<=66000000 AND attachment_metadata=$15
+                 AND to_addresses=$7 AND cc_addresses=$8 AND bcc_addresses=$9 AND subject=$10 AND body=$11
+                 AND html_body IS NOT DISTINCT FROM $12 AND ai_disclosure_version=$13
+                 AND ($16::uuid IS NULL OR id=$16) FOR UPDATE")
+                .bind(agent).bind(connection).bind(&mail.key).bind(&fingerprint).bind(&mail.sender).bind(reviewer)
+                .bind(json!(mail.to)).bind(json!(mail.cc)).bind(json!(mail.bcc)).bind(&mail.subject).bind(&mail.body).bind(&mail.html).bind(VERSION)
+                .bind(kind).bind(&metadata).bind(expected).fetch_optional(&mut **tx).await.map_err(|_|STORAGE)?.ok_or(DENY)?;
+            if sign(stored.0, &stored.1, &stored.2)? != stored.3 {
+                return Err(DENY);
+            }
+            stored
+        };
         let mut rendered = json!({"subject":mail.subject,"to":mail.to,"cc":mail.cc,"bcc":mail.bcc,"body":mail.body,"html_body":mail.html});
         if attachment_work.is_some() {
             rendered["attachments"] = metadata;
@@ -158,7 +171,7 @@ impl Delivery {
             id,
             delegate,
             message_id,
-            mime,
+            mime: Bytes::from(mime),
             binding,
             args: args.clone(),
             attachment_work,
@@ -282,7 +295,7 @@ impl Plan {
 pub(crate) struct Archive {
     settings: imap::Settings,
     allowed: Vec<String>,
-    mime: Vec<u8>,
+    mime: Bytes,
     message_id: String,
 }
 impl Plan {

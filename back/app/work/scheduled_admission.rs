@@ -128,15 +128,9 @@ async fn admit_goal_in(
             Err(LaunchError::Conflict)
         };
     }
-    let (owner, language): (i32, Option<String>) = sqlx::query_as(
-        "SELECT a.user_id,u.language FROM public.agents a
-         JOIN public.users o ON o.id=a.user_id AND o.is_active
-         JOIN public.users u ON u.id=$2 AND u.is_active
-         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a,o,u",
+    let (owner, language) = crate::app::agent::lock_scheduled_requester(
+        tx, draft.agent, Some(requester),
     )
-    .bind(draft.agent)
-    .bind(requester)
-    .fetch_optional(&mut **tx)
     .await?
     .ok_or(LaunchError::NotFound)?;
     let language = language
@@ -245,10 +239,9 @@ pub(crate) async fn admit_calendar(
         }
         return Err(LaunchError::Conflict);
     }
-    let (owner,language)=sqlx::query_as::<_,(i32,Option<String>)>(
-        "SELECT a.user_id,u.language FROM public.agents a JOIN public.users u ON u.id=a.user_id AND u.is_active
-         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a,u",
-    ).bind(draft.agent).fetch_optional(&mut **tx).await?.ok_or(LaunchError::NotFound)?;
+    let (owner, language) = crate::app::agent::lock_scheduled_requester(tx, draft.agent, None)
+        .await?
+        .ok_or(LaunchError::NotFound)?;
     let language = language
         .as_deref()
         .filter(|s| matches!(*s, "en" | "fr" | "zh"))

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     app::harness::contracts::InferenceError,
+    app::services::authorization_read::notifications,
     core::{authorize, params::crypto::Encryption},
 };
 
@@ -34,6 +35,7 @@ use crate::app::services::native_capabilities::search;
 use crate::app::work::inference::tool_effects::service_skill;
 mod history;
 mod inactive;
+pub(crate) mod native;
 mod remember;
 #[cfg(test)]
 mod tests;
@@ -298,7 +300,6 @@ pub(crate) enum ApprovalOutcome {
     CompletedMissing,
 }
 
-#[derive(FromRow)]
 struct Owner {
     user_id: i32,
     authorization_version: i32,
@@ -314,36 +315,34 @@ pub(crate) async fn lock_approval_owner(
 }
 
 async fn lock_owner(db: &mut Tx<'_>, agent_id: i32) -> Result<Owner, InferenceError> {
-    let owner = sqlx::query_as::<_, Owner>(
-        "SELECT user_id, authorization_version FROM public.agents
-         WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE",
-    )
-    .bind(agent_id)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(storage)?
-    .ok_or(InferenceError::Forbidden)?;
+    let (user_id, authorization_version) = crate::app::agent::lock_approval_owner(db, agent_id)
+        .await
+        .map_err(storage)?
+        .ok_or(InferenceError::Forbidden)?;
     // Rust writers sharing an approver serialize the per-user pending quota.
     // The row lock below still conflicts with Python's FOR UPDATE, while a
     // native Chat reader that already holds User SHARE can finish its read.
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtextextended('galaris-service-approval-owner:' || $1::integer::text, 0))",
-    )
-    .bind(owner.user_id)
-    .execute(&mut **db)
-    .await
-    .map_err(storage)?;
-    let active = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.users WHERE id = $1 AND is_active FOR SHARE",
-    )
-    .bind(owner.user_id)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(storage)?;
+    lock_quota(db, user_id).await.map_err(storage)?;
+    let active = crate::core::user::lock_active(db, user_id)
+        .await
+        .map_err(storage)?;
     if active.is_none() {
         return Err(InferenceError::Forbidden);
     }
-    Ok(owner)
+    Ok(Owner { user_id, authorization_version })
+}
+
+pub(in crate::app::services) async fn lock_quota(
+    db: &mut sqlx::PgConnection,
+    owner: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('galaris-service-approval-owner:' || $1::integer::text, 0))",
+    )
+    .bind(owner)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 struct Snapshot {
@@ -854,26 +853,42 @@ async fn locked_row(
      .fetch_optional(&mut **db).await.map_err(storage)
 }
 
-/// The Work supervisor polls both pending and newly decided requests. Retire
-/// expired authority before unblocking the attempt, without rewriting a
-/// completed decision or any other context. Same transition as notifications.
-pub(crate) async fn expire_work_action(
+#[derive(FromRow)]
+pub(crate) struct PendingWorkAction {
+    pub(crate) agent_id: i32,
+    pub(crate) service_id: i32,
+    pub(crate) connection_id: i32,
+    pub(crate) capability_name: String,
+    pub(crate) expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Inspect the request when its owner wakes. Return the deadline in this
+/// same read and retire expired authority without changing a completed decision.
+pub(crate) async fn pending_work_action(
     db: &mut Tx<'_>,
     request_id: Uuid,
-) -> Result<(), InferenceError> {
-    sqlx::query(
-        "UPDATE public.service_action_authorizations
+) -> Result<Option<PendingWorkAction>, InferenceError> {
+    sqlx::query_as(
+        "WITH expired AS (
+        UPDATE public.service_action_authorizations
         SET status='expired',encrypted_arguments=NULL,notification_due_at=NULL,
             wake_due_at=statement_timestamp(),finished_at=statement_timestamp()
         WHERE id=$1 AND context_key LIKE 'work:%' AND source='mcp' AND runtime='internal'
           AND capability_kind='tool' AND mode='ask' AND status IN ('pending','approved')
-          AND expires_at<=clock_timestamp()",
+          AND expires_at<=clock_timestamp() RETURNING id)
+         SELECT r.agent_id,r.service_id,r.connection_id,r.capability_name,r.expires_at
+         FROM public.service_action_authorizations r
+         JOIN public.agents a ON r.agent_id=a.id AND a.deleted_at IS NULL
+            AND a.authorization_version=r.policy_version AND a.user_id=r.approver_user_id
+         WHERE r.id=$1 AND r.context_key LIKE 'work:%' AND r.runtime='internal' AND r.source='mcp'
+           AND r.mode='ask' AND r.status='pending' AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
+           AND r.service_id IS NOT NULL AND r.connection_id IS NOT NULL
+           AND NOT EXISTS(SELECT FROM expired)",
     )
     .bind(request_id)
-    .execute(&mut **db)
+    .fetch_optional(&mut **db)
     .await
-    .map_err(storage)?;
-    Ok(())
+    .map_err(storage)
 }
 
 /// Insert one pending request and schedule the canonical notification outbox.
@@ -951,7 +966,7 @@ pub(crate) async fn reserve(
     if inserted != Some(id) {
         return Err(InferenceError::Forbidden);
     }
-    crate::core::websocket::notify(db, "approval.request", None, serde_json::Value::Null).await.map_err(storage)?;
+    notifications::requested(db).await.map_err(storage)?;
     if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
         mail.attach(db,id).await?;
     }
@@ -1017,6 +1032,7 @@ pub(crate) async fn invalidate(
     .execute(&mut **db)
     .await
     .map_err(storage)?;
+    notifications::changed(db).await.map_err(storage)?;
     Ok(true)
 }
 

@@ -1,7 +1,7 @@
 //! Consume only committed Work captures and interrupted acquisitions.
 //! Never schedule a capture by scanning users' historical Work.
 use super::*;
-use crate::core::params::crypto::Encryption;
+use crate::{app::memory::indexing, core::params::crypto::Encryption};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use std::{sync::Arc, time::Duration};
@@ -16,15 +16,7 @@ struct Job {
     locked_at: Option<DateTime<Utc>>,
 }
 
-pub(super) async fn owner(tx: &mut Tx<'_>, agent: i32) -> Result<Option<i32>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT u.id FROM public.agents a JOIN public.users u ON a.user_id=u.id
-        WHERE a.id=$1 AND a.deleted_at IS NULL AND u.is_active FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await
-}
+pub(super) use crate::app::agent::lock_active_manager as owner;
 
 async fn recover(pool: &PgPool) -> Result<(), sqlx::Error> {
     // One restart intent per agent, including installations that predate
@@ -47,21 +39,45 @@ async fn claim(
     max: i32,
     selected: Option<Uuid>,
 ) -> Result<Option<Job>, sqlx::Error> {
+    // The first attempt is always allowed. Empty queues and first attempts use
+    // one statement. A retry is only discovered here, never consumed until
+    // the live budget has been checked and the row selected again under lock.
+    let next = claim_in(pool, max, selected, true).await?;
+    let Some(id) = next.as_ref().filter(|job| job.locked_at.is_none()).map(|job| job.id) else {
+        return Ok(next);
+    };
+    drop(next);
+    let mut tx = pool.begin().await?;
+    let limit = indexing::attempt_limit(&mut tx).await?;
+    let job = claim_in(&mut *tx, limit, Some(id), false).await?;
+    tx.commit().await?;
+    Ok(job)
+}
+
+async fn claim_in(
+    db: impl sqlx::PgExecutor<'_>,
+    max: i32,
+    selected: Option<Uuid>,
+    first_only: bool,
+) -> Result<Option<Job>, sqlx::Error> {
     sqlx::query_as(
-        "WITH candidate AS (
-            SELECT id FROM public.memory_automation_jobs
+        "WITH candidate AS MATERIALIZED (
+            SELECT id,kind,idempotency_key,payload FROM public.memory_automation_jobs
             WHERE kind IN ('work_capture','consolidate') AND ($1::uuid IS NULL OR id=$1)
             AND ((status='pending' AND available_at<=statement_timestamp())
               OR (status='running' AND (locked_at IS NULL OR locked_at<statement_timestamp()-interval '25 minutes')))
             ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
-        ) UPDATE public.memory_automation_jobs j SET
+        ), claimed AS (
+          UPDATE public.memory_automation_jobs j SET
           status=CASE WHEN attempts>=$2 THEN 'error' ELSE 'running' END,
           last_error=CASE WHEN attempts>=$2 THEN 'Memory automation attempts exhausted' END,
           locked_at=CASE WHEN attempts<$2 THEN clock_timestamp() END,
           attempts=attempts+(attempts<$2)::integer,updated_at=clock_timestamp()
-        FROM candidate c WHERE j.id=c.id
-        RETURNING j.id,j.kind,j.idempotency_key,j.payload,j.locked_at")
-        .bind(selected).bind(max).fetch_optional(pool).await
+          FROM candidate c WHERE j.id=c.id AND (NOT $3 OR j.attempts=0)
+          RETURNING j.id,j.locked_at
+        )
+        SELECT c.*,j.locked_at FROM candidate c LEFT JOIN claimed j ON j.id=c.id")
+        .bind(selected).bind(max).bind(first_only).fetch_optional(db).await
 }
 
 fn database(_: sqlx::Error) -> InferenceError {
@@ -196,8 +212,7 @@ pub(super) async fn tick(
     shutdown: &CancellationToken,
     selected: Option<Uuid>,
 ) -> Result<Duration, sqlx::Error> {
-    let (idle, max) =
-        super::super::indexing::automation_limits(&mut *pool.acquire().await?).await?;
+    let (idle, max) = indexing::automation_limits(pool).await?;
     let Some(mut job) = claim(pool, max, selected).await? else {
         return Ok(idle);
     };
@@ -206,12 +221,15 @@ pub(super) async fn tick(
     }
     if Box::pin(job.run(pool, key, shutdown)).await.is_err() {
         let stopping = shutdown.is_cancelled();
+        let mut tx = pool.begin().await?;
+        let max = if stopping { max } else { indexing::attempt_limit(&mut tx).await? };
         sqlx::query("UPDATE public.memory_automation_jobs SET
             status=CASE WHEN attempts>=$3 AND NOT $4 THEN 'error' ELSE 'pending' END,
             attempts=attempts-$4::integer,locked_at=NULL,last_error='Memory acquisition could not be completed',
             available_at=clock_timestamp()+interval '1 second'*power(2,least(attempts,8)),updated_at=clock_timestamp()
             WHERE id=$1 AND status='running' AND locked_at=$2")
-            .bind(job.id).bind(job.locked_at).bind(max).bind(stopping).execute(pool).await?;
+            .bind(job.id).bind(job.locked_at).bind(max).bind(stopping).execute(&mut *tx).await?;
+        tx.commit().await?;
         if !stopping {
             tracing::warn!(job=%job.id,"Memory acquisition deferred or failed");
         }

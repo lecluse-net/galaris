@@ -108,6 +108,35 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
     .await?;
     tx.commit().await?;
 
+    // Count physical catalogue reads independently of HTTP authentication.
+    // The test pool is the only observer in this disposable process.
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = reads.clone();
+    let meter = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        })
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+        else { unreachable!() };
+    connected(&meter, true);
+    for result in futures_util::future::join_all((0..32).map(|_| titles::get(&meter, title))).await {
+        assert_eq!(result?.unwrap().label, "Synthetic title");
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let warm = titles::page(&meter, Page { skip: 0, limit: 500 }).await?;
+    assert!(warm.iter().any(|row| row.id == title));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    crate::core::store::invalidate(&meter, &["titles"]);
+    assert!(titles::get(&meter, title).await?.is_some());
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    connected(&meter, false);
+    meter.close().await;
+    crate::app::signals::test_catalogues(&pool).await;
+
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
@@ -266,6 +295,14 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
         expect(change(&manager), StatusCode::OK).await["gender"],
         "F"
     );
+    let current_title = get(&format!("titles/{title}"), &reader);
+    assert_eq!(expect(current_title, StatusCode::OK).await["label"], "Changed");
+    let version = || sqlx::query_scalar::<_, String>("SELECT xmin::text FROM titles WHERE id=$1")
+        .bind(title)
+        .fetch_one(&pool);
+    let saved = version().await?;
+    expect(change(&manager), StatusCode::OK).await;
+    assert_eq!(version().await?, saved);
     let remove = |path: String| {
         client
             .delete(format!("{origin}/{path}"))
@@ -285,10 +322,42 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
             .fetch_one(&pool)
             .await?;
     assert!(detached);
+    expect(get(&format!("groups/{}", groups[0]), &reader), StatusCode::NOT_FOUND).await;
     let projections:i64=sqlx::query_scalar("SELECT count(*) FROM memory_automation_jobs
         WHERE kind='source_projection' AND payload->>'source_kind'='agent' AND payload->>'source_id'=$1")
         .bind(agent.to_string()).fetch_one(&pool).await?;
     assert_eq!(projections, 2);
+
+    // Both oversize cases must preserve existing titles and arbitrary pages.
+    let large: i32 = sqlx::query_scalar(
+        "INSERT INTO titles(label,gender) VALUES(repeat('X',140000),'F') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    crate::core::store::invalidate(&pool, &["titles"]);
+    assert_eq!(
+        expect(get(&format!("titles/{large}"), &reader), StatusCode::OK).await["label"]
+            .as_str().unwrap().len(),
+        140000
+    );
+    assert_eq!(
+        remove(format!("titles/{large}")).send().await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    expect(get(&format!("titles/{large}"), &reader), StatusCode::NOT_FOUND).await;
+    sqlx::query(
+        "INSERT INTO titles(label,gender)
+         SELECT 'Synthetic title ' || i,'M' FROM generate_series(1,501) AS series(i)",
+    )
+    .execute(&pool)
+    .await?;
+    crate::core::store::invalidate(&pool, &["titles"]);
+    let skip = titles.as_array().unwrap().len() + 500;
+    let tail = expect(get(&format!("titles?skip={skip}&limit=1"), &reader), StatusCode::OK).await;
+    assert_eq!(tail[0]["label"], "Synthetic title 501");
+    let last = tail[0]["id"].as_i64().unwrap();
+    assert_eq!(expect(get(&format!("titles/{last}"), &editor), StatusCode::OK).await, tail[0]);
+
     sqlx::query("DELETE FROM role_privileges WHERE role_id=(SELECT role_id FROM assignments WHERE user_id=$1)
                  AND privilege_id=(SELECT id FROM privileges WHERE code='AGENT_MANAGE_ALL')")
         .bind(manager_id).execute(&pool).await?;
@@ -301,6 +370,13 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
         StatusCode::FORBIDDEN,
     )
     .await;
+    sqlx::query("DELETE FROM role_privileges WHERE role_id=(SELECT role_id FROM assignments WHERE user_id=$1)")
+        .bind(reader_id)
+        .execute(&pool)
+        .await?;
+    expect(get("titles", &reader), StatusCode::FORBIDDEN).await;
+    expect(get("groups", &reader), StatusCode::FORBIDDEN).await;
+    connected(&pool, false);
     server.abort();
     Ok(())
 }

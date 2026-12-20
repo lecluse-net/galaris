@@ -267,7 +267,7 @@ impl Attempt {
             driver,
             body,
             credential,
-            selected,
+            selected: _,
             used_fallback,
         } = self;
         let (request, original) = match body {

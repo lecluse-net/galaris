@@ -123,8 +123,8 @@ pub(crate) async fn snapshot(
     args: &Value,
     operation: Uuid,
 ) -> Result<Value, InferenceError> {
-    let auth:i32=sqlx::query_scalar("SELECT auth_version FROM public.users WHERE id=$1 AND is_active AND NOT invitation_pending FOR SHARE")
-        .bind(user).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+    let auth = crate::core::user::lock_auth_version(tx, user)
+        .await.map_err(storage)?.ok_or(DENIED)?;
     let global = authorize::lock_any(tx, user, None, manual_run::MANAGE_ALL)
         .await
         .map_err(storage)?;
@@ -164,9 +164,11 @@ pub(crate) async fn snapshot(
                 _ => return Err(DENIED),
             }
         }
-        commands::lock_managed_agent(tx, managed, user, global)
-            .await
-            .map_err(rejected)?;
+    }
+    if !crate::app::agent::lock_managed_active(tx, &[agent, owner], user, global)
+        .await.map_err(storage)?
+    {
+        return Err(DENIED);
     }
     if let Some(state) = deleted {
         return Ok(
@@ -298,28 +300,13 @@ pub(crate) async fn apply(
         .await
         .map_err(rejected)?;
     }
-    let mut detail = read::detail(tx, id, user, global)
+    let mut detail = read::details_at(tx, &[id], user, global, None, read::View::Agent(owner))
         .await
         .map_err(storage)?
+        .pop()
         .ok_or(DENIED)?;
     if let Some(fields) = detail.as_object_mut() {
-        // A human's private classification and scheduler internals are not agent fields.
-        fields.insert("category_id".into(), Value::Null);
         fields.remove("manual_run_requested_at");
-    }
-    if let Some(data) = detail["referrer"].as_object_mut()
-        && let Some(connection) = data.remove("connection_id").filter(|id| !id.is_null())
-    {
-        let code: Option<String> = sqlx::query_scalar(
-            "SELECT s.code FROM connections c JOIN services s ON s.id=c.service_id
-             WHERE c.id=$1 AND c.agent_id=$2",
-        )
-        .bind(integer(&connection)?)
-        .bind(owner)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage)?;
-        data.insert("service_code".into(), json!(code));
     }
     if detail.to_string().len() > 900_000 {
         return Err(DENIED);

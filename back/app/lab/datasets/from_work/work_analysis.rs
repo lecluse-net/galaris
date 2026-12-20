@@ -67,9 +67,10 @@ async fn graph(
                 .map(|i| format!("galaris://work/{i}"))
         )
     };
+    let mut work_items = items.iter_mut().map(|item| (item.id, &mut item.payload)).collect::<Vec<_>>();
+    crate::app::work::result_content::hydrate_works(db, &mut work_items).await?;
+    drop(work_items);
     for item in &mut items {
-        crate::app::work::result_content::hydrate_work(db, item.id, &mut item.payload)
-            .await?;
         item.payload["parent_uri"] = link(item.parent_id);
         item.payload["source_work_uri"] = link(item.source_work_id);
     }
@@ -90,17 +91,7 @@ pub(in crate::app::lab) async fn work_analysis(
     state: &AppState,
 ) -> Result<Value, ApiError> {
     let (selected, related, ids) = graph(tx, work, owner).await?;
-    let attempts = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_build_object(
-            'id',id,'work_uri','galaris://work/'||work_id,'attempt_number',attempt_number,
-            'phase',phase,'status',status,'started_at',started_at,'finished_at',finished_at,
-            'duration',CASE WHEN finished_at IS NOT NULL THEN greatest(0,extract(epoch FROM finished_at-started_at)) END,
-            'retryable',retryable,'error',error,'cost',cost,'data',coalesce(data,'{}'))
-         FROM public.work_attempts WHERE work_id=ANY($1) ORDER BY started_at,attempt_number,id",
-    )
-    .bind(&ids)
-    .fetch_all(&mut **tx)
-    .await?;
+    let attempts = crate::app::work::analysis_attempts(tx, &ids).await?;
     let calls = llm::inspection::work_evidence(tx, owner, &ids)
         .await?
         .into_iter()

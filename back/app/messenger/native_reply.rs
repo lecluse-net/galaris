@@ -1,10 +1,11 @@
 //! Journal a native Chat reply inside the conversation owner's transaction.
 
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::harness::contracts::InferenceError;
+use super::native_input;
+use crate::app::harness::contracts::{InferenceError, InferenceOrigin};
 
 #[derive(Clone, Copy)]
 pub(crate) enum ReplySource<'a> {
@@ -67,9 +68,6 @@ struct Context {
     recipient_user: i32,
     topic_id: Option<Uuid>,
     topic_overridden: bool,
-    channel_global: Option<String>,
-    channel_forced: Option<String>,
-    channel_default: Option<String>,
 }
 
 /// Native message admission and reply use the same room lock. This keeps the
@@ -78,14 +76,42 @@ pub(crate) async fn lock_text_room(
     transaction: &mut Transaction<'_, Postgres>,
     room_id: Uuid,
 ) -> Result<bool, InferenceError> {
-    Ok(sqlx::query_scalar::<_, bool>(
+    lock_room(transaction, "$1", room_id).await
+}
+
+/// Resolve the stream's origin and lock its direct room in one statement.
+/// A closed Deep session cannot acquire a new publication lock.
+pub(crate) async fn lock_origin_room(
+    transaction: &mut Transaction<'_, Postgres>,
+    origin: InferenceOrigin,
+) -> Result<bool, InferenceError> {
+    let (source, id) = match origin {
+        InferenceOrigin::Conversation { round_id } => (
+            "(SELECT room_id FROM public.conversation_rounds WHERE id=$1)",
+            round_id,
+        ),
+        InferenceOrigin::Deep { session_id, .. } => (
+            "(SELECT room_id FROM public.deep_sessions WHERE id=$1 AND closed_at IS NULL)",
+            session_id,
+        ),
+        _ => return Err(InferenceError::Forbidden),
+    };
+    lock_room(transaction, source, id).await
+}
+
+async fn lock_room(
+    transaction: &mut Transaction<'_, Postgres>,
+    source: &'static str,
+    id: Uuid,
+) -> Result<bool, InferenceError> {
+    Ok(sqlx::query_scalar::<_, bool>(&format!(
         "SELECT true FROM public.messenger_rooms r
          JOIN public.connections c ON c.id = r.connection_id AND c.active
          JOIN public.services s ON s.id = c.service_id AND s.code = 'chat'
-         WHERE r.id = $1 AND r.deleted_at IS NULL AND r.conversation_type = 'text' AND r.kind = 'direct'
-         FOR NO KEY UPDATE OF r",
-    )
-    .bind(room_id)
+         WHERE r.id = {source} AND r.deleted_at IS NULL AND r.conversation_type = 'text' AND r.kind = 'direct'
+         FOR NO KEY UPDATE OF r"
+    ))
+    .bind(id)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?
@@ -99,26 +125,16 @@ pub(crate) async fn publish_reply(
     transaction: &mut Transaction<'_, Postgres>,
     reply: Reply<'_>,
 ) -> Result<Uuid, InferenceError> {
-    let channels = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name = 'MESSENGER_ENABLED_CHANNELS' FOR SHARE",
-    )
-    .fetch_optional(&mut **transaction)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .flatten();
-    if !native_channel_enabled(channels.as_deref()) {
+    if !native_input::channel_enabled(transaction).await.map_err(|_| InferenceError::Storage)? {
         return Err(InferenceError::Forbidden);
     }
-    let context = sqlx::query_as::<_, Context>(
+    let context = sqlx::query_as::<_, Context>(concat!(
         "SELECT c.id AS connection_id, s.id AS service_id, r.external_id AS room_locator,
                 sender.id AS sender_id, sender.external_id AS sender_external, sender.display_name AS sender_name,
                 recipient.id AS recipient_id, recipient.external_id AS recipient_external,
                 recipient.display_name AS recipient_name, anchor.remote_message_id AS anchor_remote,
                 anchor.topic_id, anchor.topic_overridden, anchor.contact_memory_item_id AS contact_id,
-                recipient.galaris_user_id AS recipient_user,
-                s.global_params->'chat.channel_enabled'->>'value' AS channel_global,
-                s.global_params->'chat.channel_enabled'->>'forced' AS channel_forced,
-                s.connection_schema->'params'->'chat.channel_enabled'->>'default' AS channel_default
+                recipient.galaris_user_id AS recipient_user
          FROM public.messenger_rooms r
          JOIN public.connections c ON c.id = r.connection_id AND c.active AND c.agent_id = $3
          JOIN public.services s ON s.id = c.service_id AND s.code = 'chat'
@@ -135,14 +151,18 @@ pub(crate) async fn publish_reply(
               AND (anchor.messenger_user_id IS NULL OR anchor.messenger_user_id = recipient.id)
               AND (anchor.sender_messenger_user_id IS NULL OR anchor.sender_messenger_user_id = recipient.id)
          JOIN public.messenger_room_users recipient_member ON recipient_member.room_id = r.id
-              AND recipient_member.user_id = recipient.id
-         WHERE r.id = $1 AND r.deleted_at IS NULL AND r.conversation_type = 'text' AND r.kind = 'direct'
+              AND recipient_member.user_id = recipient.id ",
+        include_str!("channel_setting.sql"),
+        " WHERE r.id = $1 AND r.deleted_at IS NULL AND r.conversation_type = 'text' AND r.kind = 'direct'
+           AND ",
+        include_str!("channel_enabled.sql"),
+        "
            AND NOT EXISTS (
                SELECT 1 FROM public.messenger_room_users other_member
                WHERE other_member.room_id = r.id AND other_member.user_id NOT IN (sender.id, recipient.id)
            )
-         FOR SHARE OF c, s, anchor, sender, sender_member, recipient, recipient_member",
-    )
+         FOR SHARE OF c, s, anchor, sender, sender_member, recipient, recipient_member"
+    ))
     .bind(reply.room_id)
     .bind(reply.anchor_id)
     .bind(reply.agent_id)
@@ -150,36 +170,6 @@ pub(crate) async fn publish_reply(
     .await
     .map_err(|_| InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)?;
-
-    let local = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT param_value FROM public.connection_params
-         WHERE connection_id = $1 AND param_name = 'chat.channel_enabled' FOR SHARE",
-    )
-    .bind(context.connection_id)
-    .fetch_optional(&mut **transaction)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .flatten();
-    let global = context
-        .channel_global
-        .as_deref()
-        .filter(|value| !value.is_empty());
-    let enabled = if context.channel_forced.as_deref() == Some("true") && global.is_some() {
-        global
-    } else {
-        local
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .or(global)
-            .or(context
-                .channel_default
-                .as_deref()
-                .filter(|value| !value.is_empty()))
-    }
-    .unwrap_or("true");
-    if !(enabled.eq_ignore_ascii_case("true") || enabled == "1") {
-        return Err(InferenceError::Forbidden);
-    }
 
     commit_reply(transaction, reply, context, false).await
 }
@@ -219,9 +209,6 @@ pub(crate) async fn publish_tool(
         .await?,
         topic_id: target.topic_id,
         topic_overridden: false,
-        channel_global: None,
-        channel_forced: None,
-        channel_default: None,
     };
     commit_reply(transaction, reply, context, verify_only).await
 }
@@ -400,14 +387,4 @@ async fn commit_reply(
     .await
     .map_err(|_| InferenceError::Storage)?
     .ok_or(InferenceError::Forbidden)
-}
-
-pub(crate) fn native_channel_enabled(value: Option<&str>) -> bool {
-    value.is_none_or(|value| {
-        serde_json::from_str::<Vec<Value>>(value).is_ok_and(|channels| {
-            channels
-                .iter()
-                .any(|channel| channel.as_str() == Some("internal"))
-        })
-    })
 }

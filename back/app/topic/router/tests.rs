@@ -105,6 +105,14 @@ async fn write(
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonical_projection() {
+    async fn next_notice(notices: &mut sqlx::postgres::PgListener) -> Value {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(event.payload()).unwrap()
+    }
+
     let pool = PgPoolOptions::new()
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
@@ -182,6 +190,9 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
 
     let uri = format!("{prefix}/{id}");
     let timeout = std::time::Duration::from_millis(150);
+    // Creation wakes the indexer without publishing a client update.
+    let index = json!({"name":"memory.index","room":null,"data":null});
+    assert_eq!(next_notice(&mut notices).await, index);
     assert!(tokio::time::timeout(timeout, notices.recv()).await.is_err());
     let updated_draft = json!({"title":"Nouvelle version", "revision":created["revision"]});
     let (status, updated) = write(&client, Method::PUT, &uri, &editor, &updated_draft).await;
@@ -191,6 +202,15 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
         updated["revision"].as_i64().unwrap(),
         created["revision"].as_i64().unwrap() + 1
     );
+    let first = next_notice(&mut notices).await;
+    let second = next_notice(&mut notices).await;
+    let (wake, notice) = if first == index {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(wake, index);
+    assert_eq!(notice, json!({"name":"memory.update","room":null,"data":{"id":item}}));
     assert_eq!(
         write(&client, Method::PUT, &uri, &editor, &updated_draft)
             .await
@@ -204,10 +224,7 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
             .1["revision"],
         updated["revision"]
     );
-    let event = tokio::time::timeout(std::time::Duration::from_secs(3), notices.recv())
-        .await.unwrap().unwrap();
-    let notice: Value = serde_json::from_str(event.payload()).unwrap();
-    assert_eq!(notice, json!({"name":"memory.update","room":null,"data":{"id":item}}));
+    // Neither the stale revision nor the unchanged write may publish again.
     assert!(tokio::time::timeout(timeout, notices.recv()).await.is_err());
     drop(notices);
     let (_, reader) = user(&pool, &["MEMORY_ACCESS"]).await;

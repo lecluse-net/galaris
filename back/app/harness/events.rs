@@ -64,14 +64,25 @@ impl AgentAttempt {
     where
         F: Future<Output = Result<bool, E>>,
     {
-        let watch = async {
+        self.supervised_with(events, shutdown, async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if !live().await? {
-                    return Ok(None);
+                    return Ok(());
                 }
             }
-        };
+        })
+        .await
+    }
+
+    /// The owner monitors liveness until it can no longer run. Keep this
+    /// future running across stream events until shutdown or closure.
+    pub(crate) async fn supervised_with<E>(
+        self,
+        events: AgentStream,
+        shutdown: &tokio_util::sync::CancellationToken,
+        stopped: impl Future<Output = Result<(), E>>,
+    ) -> Result<Option<AIResult>, E> {
         let drain = async {
             let mut observed = self.envelopes(None, events);
             while let Some(envelope) = observed.next().await {
@@ -84,7 +95,7 @@ impl AgentAttempt {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => Ok(None),
-            result = watch => result,
+            result = stopped => result.map(|()| None),
             result = drain => Ok(result),
         }
     }

@@ -107,6 +107,7 @@ async fn run_queue(
             _ = clock.tick() => {
                 if !active.is_empty() { clock.after(Duration::from_secs(10)); }
                 if let Err(error) = extend_queued_leases(pool).await {
+                    clock.retry();
                     tracing::warn!(%error, "Could not renew queued Deep Claude leases");
                 }
                 if active.len() == MAX_ACTIVE {
@@ -135,7 +136,10 @@ async fn run_queue(
                         });
                         scheduled.insert(work.id(), id);
                     },
-                    Err(error) => tracing::warn!(%error, "Could not read the Deep Claude inference queue"),
+                    Err(error) => {
+                        clock.retry();
+                        tracing::warn!(%error, "Could not read the Deep Claude inference queue");
+                    }
                 }
             }
         }

@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use axum::{
     Json, Router,
     extract::{Path, State, rejection::JsonRejection},
@@ -9,11 +7,12 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    definitions::{Parameter, catalogue, find_parameter},
+    administration,
+    definitions::{Parameter, find_parameter},
     reveal_managed_secret,
 };
 use crate::core::{
-    authorize::{check_any_in, lock_any, require_any},
+    authorize::{lock_any, require_any},
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -64,30 +63,10 @@ enum PromptAction {
     KeepCustom,
 }
 
-pub(crate) fn read_routes() -> Router<AppState> {
-    Router::new().route("/api/params", get(list))
-}
-
 pub fn routes() -> Router<AppState> {
-    read_routes()
+    Router::new()
+        .route("/api/params", get(list))
         .route("/api/params/{name}", axum::routing::put(update))
-}
-
-fn codes(write: bool) -> Vec<&'static str> {
-    catalogue()
-        .iter()
-        .filter_map(Parameter::privileges)
-        .flat_map(|[read, edit]| {
-            if write {
-                [None, Some(edit)]
-            } else {
-                [Some(read), Some(edit)]
-            }
-        })
-        .flatten()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
 }
 
 fn item(
@@ -130,48 +109,13 @@ async fn list(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<List>, ApiError> {
-    require_any(&state.pool, &actor, &headers, &codes(false)).await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    let mut authorized = Vec::new();
-    let mut policies = std::collections::BTreeMap::new();
-    for parameter in catalogue() {
-        let Some(policy) = parameter.privileges() else {
-            continue;
-        };
-        let allowed = match policies.get(&policy) {
-            Some(allowed) => *allowed,
-            None => {
-                let allowed = check_any_in(&mut *tx, &actor, &policy).await?;
-                policies.insert(policy, allowed);
-                allowed
-            }
-        };
-        if allowed {
-            authorized.push(parameter.name.as_str());
-        }
-    }
-    if authorized.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Missing parameter domain privilege",
-        ));
-    }
-    let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT name, value, default_digest FROM public.params WHERE name = ANY($1) ORDER BY name",
-    )
-    .bind(&authorized)
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows = administration::visible(&state.pool, &actor, &headers).await?;
     let params = rows
         .into_iter()
         .filter_map(|(name, value, digest)| {
             find_parameter(&name).map(|parameter| item(&state, parameter, value, digest.as_deref()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    tx.commit().await?;
     Ok(Json(List { params }))
 }
 
@@ -182,7 +126,7 @@ async fn update(
     headers: HeaderMap,
     body: Result<Json<Update>, JsonRejection>,
 ) -> Result<Json<Updated>, ApiError> {
-    require_any(&state.pool, &actor, &headers, &codes(true)).await?;
+    require_any(&state.pool, &actor, &headers, administration::codes(true)).await?;
     let not_found = || {
         ApiError::new(
             StatusCode::NOT_FOUND,
@@ -224,13 +168,9 @@ async fn update(
             "prompt_action is only valid for prompt parameters",
         ));
     }
-    let (previous, previous_digest): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT value, default_digest FROM public.params WHERE name = $1 FOR UPDATE",
-    )
-    .bind(&name)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(not_found)?;
+    let (previous, previous_digest) = administration::lock(&mut tx, &name)
+        .await?
+        .ok_or_else(not_found)?;
     let mut facts = Vec::new();
     let result = if parameter.secret && update.value.is_none() && !update.clear_secret {
         item(&state, parameter, previous, previous_digest.as_deref())?
@@ -269,12 +209,16 @@ async fn update(
                 });
             }
         }
-        sqlx::query(
-            "UPDATE public.params SET value = $2, default_digest = COALESCE($3, default_digest) WHERE name = $1",
-        ).bind(&name).bind(&stored).bind(&current_digest).execute(&mut *tx).await?;
+        if stored != previous || (current_digest.is_some() && current_digest != previous_digest) {
+            administration::save(&mut tx, &name, stored.as_deref(), current_digest.as_deref()).await?;
+        }
         item(&state, parameter, stored, current_digest.as_deref())?
     };
+    let changed = !facts.is_empty();
     crate::core::events::commit(tx, facts).await?;
+    if changed {
+        super::invalidate(&state.pool);
+    }
     Ok(Json(Updated {
         status: "success",
         item: result,

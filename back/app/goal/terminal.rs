@@ -53,23 +53,20 @@ enum Transition {
 }
 
 async fn candidates(pool: &PgPool, cursor: Cursor) -> Result<Vec<Candidate>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT g.id AS goal,c.id AS cycle,w.id AS work,w.revision AS work_revision,
-                w.updated_at AS work_updated_at
-         FROM public.goal_cycles c JOIN public.goals g ON g.id=c.goal_id
-         JOIN public.work w ON w.id=c.work_id AND w.goal_id=g.id
-         WHERE g.deleted_at IS NULL AND c.verdict IS NULL AND c.status IN ('RUNNING','JUDGING')
-           AND (c.lease_token IS NULL OR c.lease_expires_at<=statement_timestamp() OR c.lease_owner IN ($4,$5))
-           AND w.deleted_at IS NULL AND w.status IN ('SUCCESS','ERROR')
-           AND w.lease_token IS NULL AND NOT w.cancel_requested
-           AND ($1::timestamptz IS NULL OR (w.updated_at,c.id)>($1,$2))
-         ORDER BY w.updated_at,c.id LIMIT $3",
-    )
+    // A changed source can invalidate a no-call receipt before its retry
+    // deadline. Running inferences wake us when their receipt is committed.
+    sqlx::query_as(concat!(
+        "WITH pending AS (", include_str!("terminal/pending.sql"), ")
+         SELECT goal,cycle,work,work_revision,work_updated_at FROM pending
+         WHERE (due_at<=statement_timestamp() OR reconsider)
+           AND ($3::timestamptz IS NULL OR (work_updated_at,cycle)>($3,$4))
+         ORDER BY work_updated_at,cycle LIMIT $5",
+    ))
+    .bind(judgement::ACTIVE_OWNER)
+    .bind(judgement::NO_CALL_OWNER)
     .bind(cursor.map(|(at, _)| at))
     .bind(cursor.map(|(_, cycle)| cycle))
     .bind(LIMIT)
-    .bind(judgement::ACTIVE_OWNER)
-    .bind(judgement::NO_CALL_OWNER)
     .fetch_all(pool)
     .await
 }
@@ -235,7 +232,7 @@ async fn reconcile(
     }
 
     let Some(cost) =
-        release_goal_judgement_for_terminal_work(tx, candidate.work, work.revision).await?
+        release_goal_judgement_for_terminal_work(tx, candidate.work, Some(work.revision)).await?
     else {
         return Ok(Transition::Unchanged);
     };
@@ -289,7 +286,8 @@ pub(super) async fn advance(
     pool: &PgPool,
     encryption: Option<&Encryption>,
     cursor: &mut Cursor,
-) -> Result<(), sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
+    let mut changed = false;
     let ready = candidates(pool, *cursor).await?;
     let wrap = ready.len() < LIMIT as usize;
     for candidate in ready {
@@ -298,13 +296,16 @@ pub(super) async fn advance(
         let runtime = encryption.map(|encryption| judgement::Runtime { pool, encryption });
         match reconcile(&mut tx, &candidate, runtime.as_ref()).await? {
             Transition::Unchanged => tx.rollback().await?,
-            Transition::Changed(facts) => events::commit(tx, facts).await?,
+            Transition::Changed(facts) => {
+                events::commit(tx, facts).await?;
+                changed = true;
+            }
         }
     }
     if wrap {
         *cursor = None;
     }
-    Ok(())
+    Ok(changed)
 }
 
 #[cfg(test)]

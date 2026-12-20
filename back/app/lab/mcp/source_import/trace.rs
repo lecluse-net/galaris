@@ -135,8 +135,10 @@ pub(super) async fn from_work(
             .as_str()
             .is_some_and(|s| !s.trim().is_empty())
     {
-        let plan:Value=sqlx::query_scalar("SELECT plan FROM work WHERE id=$1 AND deleted_at IS NULL AND plan IS NOT NULL FOR SHARE")
-            .bind(work).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
+        let plan = crate::app::work::lock_plan(tx, work)
+            .await
+            .map_err(storage)?
+            .ok_or(INVALID)?;
         trace["response"] = json!(plan.to_string());
         trace["system"] = Value::Null;
     }
@@ -181,14 +183,11 @@ pub(super) async fn model_snapshot(
     managed: bool,
 ) -> Result<(), InferenceError> {
     if let Some(model) = trace["model"].as_i64() {
-        let row:Option<(Value,Value)>=sqlx::query_as("SELECT
-           jsonb_build_object('id',m.id,'code',m.code,'label',m.label,'model',m.llm_name),
-           jsonb_build_object('model',m.llm_name,'provider',p.id,'endpoint',p.base_url,
-              'catalog_code',p.catalog_code,'configuration',p.configuration,'capabilities',m.service_capabilities)
-           FROM llms m JOIN llm_providers p ON p.id=m.llm_provider_id
-           WHERE m.id=$1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL FOR SHARE OF m,p")
-           .bind(model).fetch_optional(&mut **tx).await.map_err(storage)?;
-        let Some((fields, mut binding)) = row else {
+        let model = i32::try_from(model).map_err(|_| INVALID)?;
+        let row = crate::app::llm::profile_selection::lock_model_binding(tx, model)
+            .await
+            .map_err(storage)?;
+        let Some((mut fields, mut binding, _, _)) = row else {
             return if managed { Ok(()) } else { Err(INVALID) };
         };
         if managed {
@@ -199,6 +198,8 @@ pub(super) async fn model_snapshot(
                 .ok_or(INVALID)?
                 .remove("catalog_code");
         }
+        // Keep the provider name recorded at the time of the call.
+        fields.as_object_mut().ok_or(INVALID)?.remove("provider");
         let reference = trace["reference"].as_object_mut().ok_or(INVALID)?;
         reference.extend(fields.as_object().ok_or(INVALID)?.clone());
         reference.insert("binding".into(), json!(restore::fingerprint(&binding)));
@@ -229,8 +230,7 @@ pub(in crate::app::lab) fn capture_data(key: &str, call: &Value) -> Result<Value
 
 pub(super) async fn capture(
     tx: &mut Tx<'_>,
-    agent: i32,
-    dataset: Uuid,
+    info: imports::Target,
     args: &Value,
     call: Value,
     proof: Value,
@@ -239,8 +239,7 @@ pub(super) async fn capture(
     let mut captured = capture_data(key, &call)?;
     captured["captured_at"] = json!(chrono::Utc::now());
     captured["source_digest"] = proof["source"].clone();
-    let info=sqlx::query_as("SELECT id,revision,name,parameters,configuration FROM lab_evaluation_datasets WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR UPDATE")
-        .bind(dataset).bind(key).fetch_one(&mut **tx).await.map_err(storage)?;
+    let dataset = info.0;
     let (input, expected, ready) = match restore::prepare(
         tx,
         key,
@@ -278,10 +277,20 @@ pub(super) async fn capture(
         return Err(INVALID);
     }
     let work: Option<Uuid> = serde_json::from_value(call["work"].clone()).map_err(|_| INVALID)?;
-    let id=sqlx::query_scalar("INSERT INTO lab_evaluation_cases(id,dataset_id,source_work_id,source_work_revision,name,enabled,readiness,input_data,expected_output,reference,source_capture)
-        VALUES(gen_random_uuid(),$1,$2,$3,$4,true,$5,$6,$7,$8,$9) RETURNING id")
-        .bind(dataset).bind(work).bind(call["revision"].as_i64()).bind(name).bind(ready).bind(input).bind(expected)
-        .bind(&call["reference"]).bind(captured).fetch_one(&mut **tx).await.map_err(storage)?;
-    crate::app::lab::datasets::mcp::query(tx, key, LabRead::CaseGet, Some(id), None, agent, None)
-        .await
+    let revision = call["revision"].as_i64().map(i32::try_from).transpose().map_err(|_| INVALID)?;
+    let row = CapturedCase {
+        name,
+        input,
+        output: expected,
+        reference: call["reference"].clone(),
+        captured,
+        readiness: ready,
+        work,
+        revision,
+    }
+    .insert(tx, dataset, key, None)
+    .await
+    .map_err(storage)?
+    .ok_or(INVALID)?;
+    datasets::mcp::response(row)
 }

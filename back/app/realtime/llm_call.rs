@@ -7,9 +7,8 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{
-    app::llm::call_router::{ACCESS, archived_notice, visible_notice},
+    app::llm::{call_access, call_router::{ACCESS, archived_notice, visible_notice}},
     core::{
-        authorize,
         user::Actor,
         websocket::{self, EventPolicy},
     },
@@ -55,10 +54,10 @@ fn event<'a>(
             .await?;
         // Check the privilege and the current resource scope in the same
         // snapshot, independently of the transport's earlier eligibility check.
-        if !authorize::check_any_in(&mut *tx, actor, ACCESS).await? {
+        let (authorized, global) = call_access(&mut tx, actor).await?;
+        if !authorized {
             return Ok(None);
         }
-        let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
         let owner = (!global).then_some(actor.user.id);
         if action == "delete" {
             let removed = archived_notice(&mut tx, owner, id).await?;

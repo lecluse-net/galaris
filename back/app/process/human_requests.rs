@@ -24,22 +24,23 @@ pub(super) async fn arm(
 ) -> Result<(), sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO public.process_node_attempts(id,node_run_id,number,status,prompt,input)
-        VALUES($1,$2,1,'human_waiting',$3,$4)",
+        r#"WITH admitted AS (
+             INSERT INTO public.process_node_attempts(id,node_run_id,number,status,prompt,input)
+             VALUES($1,$2,1,'human_waiting',$3,$4) RETURNING node_run_id
+           ), waiting AS (
+             UPDATE public.process_node_runs n SET status='waiting',started_at=clock_timestamp(),
+                 context=n.context||$5 FROM admitted WHERE n.id=admitted.node_run_id RETURNING n.run_id
+           )
+           UPDATE public.process_runs r SET engine_metadata=jsonb_set(r.engine_metadata,
+              '{native,wait_refresh_at}','"infinity"'::jsonb),updated_at=clock_timestamp()
+           FROM waiting WHERE r.id=$6 AND r.id=waiting.run_id"#,
     )
     .bind(id)
     .bind(node)
     .bind(spec.prompt)
     .bind(Value::Object(spec.inputs))
-    .execute(&mut *db)
-    .await?;
-    sqlx::query("UPDATE public.process_node_runs SET status='waiting',started_at=clock_timestamp(),context=context||$2
-        WHERE id=$1").bind(node).bind(json!({"native_human":id,"human_user_id":spec.assigned_user_id,
-            "human_title":spec.title,"human_question_text":spec.prompt})).execute(&mut *db).await?;
-    sqlx::query(
-        r#"UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
-        '{native,wait_refresh_at}','"infinity"'::jsonb),updated_at=clock_timestamp() WHERE id=$1"#,
-    )
+    .bind(json!({"native_human":id,"human_user_id":spec.assigned_user_id,
+        "human_title":spec.title,"human_question_text":spec.prompt}))
     .bind(run)
     .execute(&mut *db)
     .await?;
@@ -137,30 +138,44 @@ pub(super) async fn receipt(
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
     let mut timer = crate::app::signals::HUMAN.clock(Duration::from_secs(1));
     loop {
-        tokio::select! {biased; _=shutdown.cancelled()=>return,_=timer.tick()=>{}}
-        tokio::select! {biased; _=shutdown.cancelled()=>return,
-          result=tokio::time::timeout(Duration::from_secs(60),batch(&pool,None))=>if !matches!(result,Ok(Ok(()))){
-            timer.retry();
-            tracing::warn!("Process human request batch interrupted");
-          }
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return,
+            _ = timer.tick() => {}
         }
-        timer.deadline(sqlx::query_scalar(
-            "SELECT min(CASE WHEN pg_input_is_valid(context->>'human_request_retry_at','timestamp with time zone')
-                THEN (context->>'human_request_retry_at')::timestamptz ELSE now() END)
-             FROM public.process_node_runs n JOIN public.process_runs r ON r.id=n.run_id
-             WHERE n.status='waiting' AND n.context ? 'native_human' AND NOT n.context ? 'human_request_sent'
-               AND r.status='running' AND r.deleted_at IS NULL
-               AND r.engine_metadata#>>'{native,wait_refresh_at}'='infinity'"
-        ).fetch_one(&pool).await);
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return,
+            result = tokio::time::timeout(Duration::from_secs(60), batch(&pool, None)) => match result {
+                Ok(Ok(Some(delay))) => timer.after(delay),
+                Ok(Ok(None)) => {}
+                _ => {
+                    timer.retry();
+                    tracing::warn!("Process human request batch interrupted");
+                }
+            }
+        }
     }
 }
 
-pub(super) async fn batch(pool: &PgPool, only: Option<Uuid>) -> Result<(), sqlx::Error> {
-    for close in [true, false] {
+pub(super) async fn batch(
+    pool: &PgPool,
+    only: Option<Uuid>,
+) -> Result<Option<Duration>, sqlx::Error> {
+    let (withdraw, send) = delivery::plan(pool, only).await?;
+    let mut next = None;
+    for (close, due) in [(true, withdraw), (false, send)] {
+        let Some(seconds) = due else { continue };
+        let delay = Duration::from_secs_f64(seconds.clamp(1.0, 300.0));
+        next = Some(delay.min(next.unwrap_or(delay)));
+        if seconds > 0.0 {
+            continue;
+        }
         let mut tx = pool.begin().await?;
         sqlx::query("SET LOCAL statement_timeout='5s'")
             .execute(&mut *tx)
             .await?;
+        let mut deferred = Vec::new();
         for entry in delivery::claim(&mut tx, only, close).await? {
             let mut effect = tx.begin().await?;
             match entry.apply(&mut effect, close).await {
@@ -170,15 +185,21 @@ pub(super) async fn batch(pool: &PgPool, only: Option<Uuid>) -> Result<(), sqlx:
                     if outcome.is_err() {
                         tracing::warn!("Process human request deferred");
                     }
-                    if !close {
-                        sqlx::query("UPDATE public.process_node_runs SET context=context||jsonb_build_object(
-                            'human_request_retry_at',clock_timestamp()+interval '1 minute') WHERE id=$1")
-                            .bind(entry.node).execute(&mut *tx).await?;
-                    }
+                    deferred.push(entry.node);
                 }
             }
         }
+        // A missing or busy interaction must not occupy a withdrawal slot
+        // on every pass and starve other cancellations. Keep the retry
+        // durable so another owner also respects the same deadline.
+        if !deferred.is_empty() {
+            sqlx::query("UPDATE public.process_node_runs SET context=context||jsonb_build_object(
+                'human_request_retry_at',clock_timestamp()+interval '1 minute') WHERE id=ANY($1)")
+                .bind(&deferred).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
     }
-    Ok(())
+    // A sibling may have held a matching row. Check partial pages, deferred
+    // writes and skipped rows without waiting for another notification.
+    Ok(next)
 }

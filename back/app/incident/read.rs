@@ -1,7 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, types::Json};
+use sqlx::{FromRow, PgConnection, Row, postgres::PgRow, types::Json};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 #[derive(Deserialize, Serialize, FromRow)]
@@ -30,8 +31,10 @@ pub(super) struct Pattern {
 pub(super) struct Incident {
     id: Uuid,
     pattern_id: Uuid,
-    pattern_status: String,
-    pattern_occurrence_count: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pattern_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pattern_occurrence_count: Option<i32>,
     causal_incident_id: Option<Uuid>,
     idempotency_key: String,
     kind: String,
@@ -75,8 +78,8 @@ pub(super) struct Detail {
     #[sqlx(flatten)]
     #[serde(flatten)]
     incident: Incident,
-    #[sqlx(json)]
-    pattern: Pattern,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pattern: Option<Json<Pattern>>,
     trace_schema_version: String,
     trace: Json<Value>,
     redacted_fields: Json<Vec<String>>,
@@ -91,6 +94,29 @@ pub(super) struct Page<T> {
     total: i64,
     page: i64,
     page_size: i64,
+}
+
+// The totals row survives a page beyond the last result. Decode only real
+// records, without aggregating error messages or trace data into JSON.
+fn page_item<T: for<'r> FromRow<'r, PgRow>>(
+    row: PgRow,
+) -> Result<(i64, Option<T>), sqlx::Error> {
+    let item = row
+        .try_get::<Option<Uuid>, _>("id")?
+        .map(|_| T::from_row(&row))
+        .transpose()?;
+    Ok((row.try_get("total")?, item))
+}
+
+impl<T> Page<T> {
+    fn from_rows(rows: Vec<(i64, Option<T>)>, page: i64, page_size: i64) -> Self {
+        Self {
+            total: rows.first().map_or(0, |row| row.0),
+            items: rows.into_iter().filter_map(|row| row.1).collect(),
+            page,
+            page_size,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -197,63 +223,47 @@ pub(super) async fn incidents(
     page_size: i64,
     filters: Filters<'_>,
 ) -> Result<Page<Incident>, sqlx::Error> {
-    let search = needle(filters.search);
-    let count = format!("SELECT count(*) FROM public.failure_incidents i WHERE {INCIDENT_FILTERS}");
-    let total = sqlx::query_scalar(&count)
+    // A personal/team inspection must never read cross-agent pattern data.
+    static QUERY: LazyLock<String> = LazyLock::new(|| format!(
+        "SELECT t.total,page.* FROM (
+            SELECT count(*) AS total FROM public.failure_incidents i WHERE {INCIDENT_FILTERS}
+         ) t LEFT JOIN (
+            SELECT {INCIDENT_FIELDS} FROM public.failure_incidents i
+            LEFT JOIN public.failure_patterns p ON p.id=i.pattern_id AND $5::int[] IS NULL
+            WHERE {INCIDENT_FILTERS}
+            ORDER BY i.occurred_at DESC,i.id DESC LIMIT $8 OFFSET $9
+         ) page ON true ORDER BY page.occurred_at DESC,page.id DESC"
+    ));
+    let rows = sqlx::query(&QUERY)
         .bind(filters.kind)
         .bind(filters.category)
         .bind(filters.recovered)
-        .bind(&search)
-        .bind(filters.agent_ids)
-        .bind(filters.occurred_from)
-        .bind(filters.occurred_until)
-        .fetch_one(&mut *db)
-        .await?;
-    let query = format!(
-        "SELECT {INCIDENT_FIELDS} FROM public.failure_incidents i
-        JOIN public.failure_patterns p ON p.id = i.pattern_id WHERE {INCIDENT_FILTERS}
-        ORDER BY i.occurred_at DESC, i.id DESC LIMIT $8 OFFSET $9"
-    );
-    let items = sqlx::query_as(&query)
-        .bind(filters.kind)
-        .bind(filters.category)
-        .bind(filters.recovered)
-        .bind(search)
+        .bind(needle(filters.search))
         .bind(filters.agent_ids)
         .bind(filters.occurred_from)
         .bind(filters.occurred_until)
         .bind(page_size)
         .bind(offset(page, page_size))
+        .try_map(page_item::<Incident>)
         .fetch_all(db)
         .await?;
-    Ok(Page {
-        items,
-        total,
-        page,
-        page_size,
-    })
+    Ok(Page::from_rows(rows, page, page_size))
 }
 
 pub(super) async fn recent(
     db: &mut PgConnection,
     page_size: i64,
 ) -> Result<Page<Summary>, sqlx::Error> {
-    let total = sqlx::query_scalar("SELECT count(*) FROM public.failure_incidents")
-        .fetch_one(&mut *db)
-        .await?;
-    let items = sqlx::query_as(
-        "SELECT id, kind, recovered_at, occurred_at FROM public.failure_incidents
-         ORDER BY occurred_at DESC, id DESC LIMIT $1",
+    let rows = sqlx::query(
+        "SELECT id,kind,recovered_at,occurred_at,
+                (SELECT count(*) FROM public.failure_incidents) AS total
+         FROM public.failure_incidents ORDER BY occurred_at DESC,id DESC LIMIT $1",
     )
     .bind(page_size)
+    .try_map(page_item::<Summary>)
     .fetch_all(db)
     .await?;
-    Ok(Page {
-        items,
-        total,
-        page: 1,
-        page_size,
-    })
+    Ok(Page::from_rows(rows, 1, page_size))
 }
 
 pub(super) async fn detail(
@@ -261,16 +271,16 @@ pub(super) async fn detail(
     id: Uuid,
     agent_ids: Option<&[i32]>,
 ) -> Result<Option<Detail>, sqlx::Error> {
-    let query = format!(
-        "SELECT {INCIDENT_FIELDS}, to_jsonb(p) AS pattern, t.schema_version AS trace_schema_version,
+    static QUERY: LazyLock<String> = LazyLock::new(|| format!(
+        "SELECT {INCIDENT_FIELDS}, CASE WHEN p.id IS NOT NULL THEN to_jsonb(p) END AS pattern, t.schema_version AS trace_schema_version,
            t.payload AS trace, t.redacted_fields, t.truncated_fields, t.content_hash AS trace_content_hash,
            t.byte_size AS trace_byte_size
          FROM public.failure_incidents i
-         JOIN public.failure_patterns p ON p.id = i.pattern_id
+         LEFT JOIN public.failure_patterns p ON p.id=i.pattern_id AND $2::int[] IS NULL
          JOIN public.failure_incident_traces t ON t.incident_id = i.id
          WHERE i.id = $1 AND ($2::int[] IS NULL OR i.agent_id = ANY($2))"
-    );
-    sqlx::query_as(&query)
+    ));
+    sqlx::query_as(&QUERY)
         .bind(id)
         .bind(agent_ids)
         .fetch_optional(db)
@@ -285,32 +295,24 @@ pub(super) async fn patterns(
     status: Option<&str>,
     search: Option<&str>,
 ) -> Result<Page<Pattern>, sqlx::Error> {
-    let search = needle(search);
-    let count = format!("SELECT count(*) FROM public.failure_patterns WHERE {PATTERN_FILTERS}");
-    let total = sqlx::query_scalar(&count)
+    static QUERY: LazyLock<String> = LazyLock::new(|| format!(
+        "SELECT t.total,page.* FROM (
+            SELECT count(*) AS total FROM public.failure_patterns WHERE {PATTERN_FILTERS}
+         ) t LEFT JOIN (
+            SELECT {PATTERN_FIELDS} FROM public.failure_patterns WHERE {PATTERN_FILTERS}
+            ORDER BY last_seen_at DESC,id DESC LIMIT $4 OFFSET $5
+         ) page ON true ORDER BY page.last_seen_at DESC,page.id DESC"
+    ));
+    let rows = sqlx::query(&QUERY)
         .bind(kind)
         .bind(status)
-        .bind(&search)
-        .fetch_one(&mut *db)
-        .await?;
-    let query = format!(
-        "SELECT {PATTERN_FIELDS} FROM public.failure_patterns WHERE {PATTERN_FILTERS}
-        ORDER BY last_seen_at DESC, id DESC LIMIT $4 OFFSET $5"
-    );
-    let items = sqlx::query_as(&query)
-        .bind(kind)
-        .bind(status)
-        .bind(search)
+        .bind(needle(search))
         .bind(page_size)
         .bind(offset(page, page_size))
+        .try_map(page_item::<Pattern>)
         .fetch_all(db)
         .await?;
-    Ok(Page {
-        items,
-        total,
-        page,
-        page_size,
-    })
+    Ok(Page::from_rows(rows, page, page_size))
 }
 
 pub(super) async fn review(
@@ -319,25 +321,37 @@ pub(super) async fn review(
     review: Review,
 ) -> Result<Option<Pattern>, sqlx::Error> {
     if review.is_empty() {
-        let query = format!("SELECT {PATTERN_FIELDS} FROM public.failure_patterns WHERE id = $1");
-        return sqlx::query_as(&query).bind(id).fetch_optional(db).await;
+        static GET: LazyLock<String> = LazyLock::new(|| format!(
+            "SELECT {PATTERN_FIELDS} FROM public.failure_patterns WHERE id = $1"
+        ));
+        return sqlx::query_as(&GET).bind(id).fetch_optional(db).await;
     }
-    let query = format!("UPDATE public.failure_patterns SET
-           status = COALESCE($2::text, status),
-           diagnosis = COALESCE($3, diagnosis), root_cause = COALESCE($4, root_cause),
-           remediation = COALESCE($5, remediation), fixed_by_commit = COALESCE($6, fixed_by_commit),
-           regression_test = COALESCE($7, regression_test),
-           resolved_at = CASE WHEN $2 = 'resolved' THEN now()
-                              WHEN $2 IS NOT NULL THEN NULL ELSE resolved_at END,
-           updated_at = CASE WHEN ($2 IS NOT NULL AND ($2 IS DISTINCT FROM status OR $2 = 'resolved'))
-                OR ($3 IS NOT NULL AND $3 IS DISTINCT FROM diagnosis)
-                OR ($4 IS NOT NULL AND $4 IS DISTINCT FROM root_cause)
-                OR ($5 IS NOT NULL AND $5 IS DISTINCT FROM remediation)
-                OR ($6 IS NOT NULL AND $6 IS DISTINCT FROM fixed_by_commit)
-                OR ($7 IS NOT NULL AND $7 IS DISTINCT FROM regression_test)
-             THEN now() ELSE updated_at END
-         WHERE id = $1 RETURNING {PATTERN_FIELDS}");
-    sqlx::query_as(&query)
+    // Serialize the decision with a simultaneous capture reopening a pattern.
+    // Repeating a resolution renews its date. Other unchanged edits just read.
+    static UPDATE: LazyLock<String> = LazyLock::new(|| format!(
+        "WITH existing AS MATERIALIZED (
+           SELECT {PATTERN_FIELDS} FROM public.failure_patterns WHERE id=$1 FOR UPDATE
+         ), changed AS (
+           UPDATE public.failure_patterns SET
+             status = COALESCE($2::text, status),
+             diagnosis = COALESCE($3, diagnosis), root_cause = COALESCE($4, root_cause),
+             remediation = COALESCE($5, remediation), fixed_by_commit = COALESCE($6, fixed_by_commit),
+             regression_test = COALESCE($7, regression_test),
+             resolved_at = CASE WHEN $2 = 'resolved' THEN now()
+                                WHEN $2 IS NOT NULL THEN NULL ELSE resolved_at END,
+             updated_at = now()
+           WHERE id IN (SELECT id FROM existing WHERE
+                  ($2 IS NOT NULL AND ($2 IS DISTINCT FROM status OR $2 = 'resolved' OR resolved_at IS NOT NULL))
+               OR ($3 IS NOT NULL AND $3 IS DISTINCT FROM diagnosis)
+               OR ($4 IS NOT NULL AND $4 IS DISTINCT FROM root_cause)
+               OR ($5 IS NOT NULL AND $5 IS DISTINCT FROM remediation)
+               OR ($6 IS NOT NULL AND $6 IS DISTINCT FROM fixed_by_commit)
+               OR ($7 IS NOT NULL AND $7 IS DISTINCT FROM regression_test))
+           RETURNING {PATTERN_FIELDS}
+         )
+         SELECT * FROM changed UNION ALL SELECT * FROM existing WHERE NOT EXISTS (SELECT FROM changed)"
+    ));
+    sqlx::query_as(&UPDATE)
         .bind(id)
         .bind(review.status.map(ReviewStatus::as_str))
         .bind(review.diagnosis)

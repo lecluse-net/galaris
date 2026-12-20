@@ -223,15 +223,9 @@ async fn require_managed_agent(
     writer: &managed_write::Writer,
     agent: i32,
 ) -> Result<(), ApiError> {
-    sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND ($2 OR user_id=$3) FOR SHARE",
-    )
-    .bind(agent)
-    .bind(writer.global)
-    .bind(writer.user)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Agent not found"))?;
+    if !crate::app::agent::lock_managed(tx, agent, writer.user, writer.global).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Agent not found"));
+    }
     Ok(())
 }
 
@@ -255,7 +249,10 @@ async fn finish_public_response(
 ) -> Result<Json<Value>, ApiError> {
     let response = writer.public_if_visible(&mut tx, id).await?;
     if notify {
-        super::realtime::publish_update(&mut tx, id).await?;
+        match response.as_ref() {
+            Some(row) => super::realtime::publish_public(&mut tx, row).await?,
+            None => super::realtime::publish_update(&mut tx, id).await?,
+        }
         websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
     }
     // An authorized revocation can remove the writer's only read path.

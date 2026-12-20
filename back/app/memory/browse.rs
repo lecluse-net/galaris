@@ -14,7 +14,7 @@ mod request;
 pub(super) mod semantic;
 pub(crate) mod upcoming;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use axum::{
     Json, Router,
@@ -43,10 +43,11 @@ use crate::{
 };
 
 use super::{
+    access::{Access, MAIL, require_read},
     projection::strip,
-    router::{require_agent_scope, require_read},
 };
 use request::{BrowseRequest, TemporalWindow};
+pub(super) use request::timezone_name;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/api/memory/browse", post(browse))
@@ -125,12 +126,14 @@ fn selection_statement(template: &str) -> String {
     selection_with_catalogue(template, file_share::catalogue_entries_sql())
 }
 
-pub(super) fn selection_with_catalogue(template: &str, catalogue: &str) -> String {
+/// Expand only the immutable SQL. Actor, rights, accounts, catalogue
+/// bindings and candidate evidence are still evaluated on every read.
+fn selection(scope: &str) -> String {
     let evidence = dream::evidence_source_sql();
     let memory =
         concat!(include_str!("browse/memory_candidates.sql"), "\n", include_str!("process_visibility.sql"))
             .replace("/* requires evidence */", include_str!("browse/requires_evidence.sql"))
-            .replace("/* source admission */", &evidence);
+            .replace("/* source admission */", evidence);
     // Apply Memory's exact Unicode folding and field weights to live Document
     // fields. Its graph companion can lag behind the current revision.
     let folded_vector = include_str!("search_vector_folded.sql")
@@ -138,28 +141,39 @@ pub(super) fn selection_with_catalogue(template: &str, catalogue: &str) -> Strin
         .strip_prefix("GENERATED ALWAYS AS (")
         .and_then(|sql| sql.strip_suffix(") STORED"))
         .expect("generated Memory search vector expression");
-    let statement = template
-        .replace(
-            "/* browse selection */",
-            include_str!("browse/selection.sql"),
-        )
+    let (before, after) = include_str!("browse/selection.sql")
+        .split_once("/* Memory candidates */")
+        .expect("Memory selection must contain its candidate scope");
+    format!("{before}{memory}\n{scope}{after}")
         .replace(
             "/* live Document graph references */",
-            &document::agent_browse_graph_references_sql(&evidence),
+            &document::agent_browse_graph_references_sql(evidence),
         )
         .replace(
             "/* Document candidates */",
             &document::agent_browse_documents_sql(folded_vector),
         )
-        .replace("/* Memory candidates */", &memory)
+}
+
+pub(super) fn selection_with_catalogue(template: &str, catalogue: &str) -> String {
+    static BROWSE: LazyLock<String> = LazyLock::new(|| selection(""));
+    static MEDIA: LazyLock<String> = LazyLock::new(|| {
+        file_share::media_analysis_admission_sql(
+            include_str!("browse/media_source.sql"),
+            include_str!("browse/media_dependencies.sql"),
+        )
+    });
+    let expanded;
+    let template = if template.contains("/* browse selection */") {
+        expanded = template.replace("/* browse selection */", BROWSE.as_str());
+        &expanded
+    } else {
+        // Private file queries already embed their stricter candidate scope.
+        template
+    };
+    let statement = template
         .replace("/* current file catalogue */", catalogue)
-        .replace(
-            "/* media analysis admission */",
-            &file_share::media_analysis_admission_sql(
-                include_str!("browse/media_source.sql"),
-                include_str!("browse/media_dependencies.sql"),
-            ),
-        );
+        .replace("/* media analysis admission */", MEDIA.as_str());
     crate::app::messenger::with_archive_accounts(&statement, "$2::jsonb->'archive_accounts'")
 }
 
@@ -369,21 +383,19 @@ impl RecallKind {
         actor: &Actor,
         headers: &HeaderMap,
         recheck_identity: bool,
-    ) -> Result<(), ApiError> {
-        match self {
-            Self::Internal => {
-                if recheck_identity {
-                    actor.lock_identity(db, headers).await?;
-                }
-                require_read(db, actor, headers).await?;
-            }
-            Self::Lab => {
-                actor
-                    .lock_grant(db, headers, &["MEMORY_EXTRACTION_EVALUATION_EDIT"])
-                    .await?;
-            }
+    ) -> Result<Access, ApiError> {
+        if recheck_identity || self == Self::Lab {
+            actor.lock_identity(db, headers).await?;
         }
-        Ok(())
+        match self {
+            Self::Internal => require_read(db, actor, headers, MAIL).await,
+            Self::Lab => Access::lock(db, actor, &["MEMORY_EXTRACTION_EVALUATION_EDIT"], MAIL)
+                .await?
+                .ok_or_else(|| ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "The required privilege is no longer available",
+                )),
+        }
     }
 }
 
@@ -473,15 +485,8 @@ impl Reader<'_> {
             .await?;
         // The transaction was released for provider I/O. Recheck both the
         // signed-in identity and its current grants before returning a page.
-        self.kind.authorize(&mut db, self.actor, self.headers, true).await?;
-        require_agent_scope(&mut db, self.actor, agent, self.headers).await?;
-        let mail = authorize::lock_any(
-            &mut db,
-            self.actor.user.id,
-            self.actor.role_id,
-            &["MAIL_ACCESS", "MAIL_EDIT"],
-        )
-        .await?;
+        let access = self.kind.authorize(&mut db, self.actor, self.headers, true).await?;
+        access.require_agent(&mut db, agent, self.headers).await?;
         sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
         criteria["archive_accounts"] = json!(
             crate::app::messenger::archived_accounts(
@@ -492,7 +497,7 @@ impl Reader<'_> {
             )
             .await?
         );
-        Ok((db, mail))
+        Ok((db, access.mail))
     }
 
     /// Both recall candidates and final page slots require the same live probes.
@@ -729,7 +734,7 @@ impl Reader<'_> {
             &mut db,
             self.actor.user.id,
             self.actor.role_id,
-            &["MAIL_ACCESS", "MAIL_EDIT"],
+            MAIL,
         )
         .await?;
         let mut criteria = json!({
@@ -836,17 +841,21 @@ async fn execute(
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
     let kind = options.as_ref().map_or(RecallKind::Internal, |o| o.kind);
-    kind.authorize(&mut db, actor, headers, options.is_some()).await?;
+    let access = kind.authorize(&mut db, actor, headers, options.is_some()).await?;
     let Json(input) = input.map_err(|_| invalid(headers))?;
     if !input.validate() {
         return Err(invalid(headers));
     }
-    require_agent_scope(&mut db, actor, input.agent_id, headers).await?;
-    let defaults = params::stored_value_in(&mut *db, "MEMORY_TEMPORAL_LOOKAHEAD_HOURS").await?;
-    let hours =
-        params::normalized_runtime_value("MEMORY_TEMPORAL_LOOKAHEAD_HOURS", defaults.as_deref())
+    access.require_agent(&mut db, input.agent_id, headers).await?;
+    let hours = if input.temporal.as_ref().is_some_and(|filter| filter.lookahead_hours.is_none()) {
+        let name = "MEMORY_TEMPORAL_LOOKAHEAD_HOURS";
+        let defaults = params::stored_value_in(&mut *db, name).await?;
+        params::normalized_runtime_value(name, defaults.as_deref())
             .and_then(|value| value.parse::<i64>().ok())
-            .ok_or_else(ApiError::internal)?;
+            .ok_or_else(ApiError::internal)?
+    } else {
+        0
+    };
     let now = Utc::now();
     let window = input
         .temporal_window(now, hours)
@@ -914,13 +923,7 @@ async fn execute(
         headers,
         documentation: snapshots.as_ref().map(|extension| &extension.0),
     };
-    let mut mail = authorize::lock_any(
-        &mut db,
-        actor.user.id,
-        actor.role_id,
-        &["MAIL_ACCESS", "MAIL_EDIT"],
-    )
-    .await?;
+    let mut mail = access.mail;
     if direct_contact.is_none() && (!missing_subject || window.is_some()) {
         (db, mail) = reader
             .verify_archives(db, &input, exact_id, mail, &mut criteria)
@@ -1108,7 +1111,7 @@ pub(super) async fn visible_neighbors(
         db,
         actor.user.id,
         actor.role_id,
-        &["MAIL_ACCESS", "MAIL_EDIT"],
+        MAIL,
     )
     .await?;
     sqlx::query("SET LOCAL jit = off")

@@ -325,6 +325,11 @@ pub(crate) async fn serve(
             _ = stop.cancelled() => break,
             _ = timer.tick() => {}
         }
+        let _permit = tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            permit = crate::core::health::rollout::admitted() => permit,
+        };
         match acquisition::process(&runtime.pool, &runtime, &stop).await {
             Ok(0) => timer.deadline(acquisition::next_due(&runtime.pool).await),
             Ok(_) => timer.retry(),

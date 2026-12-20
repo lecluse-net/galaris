@@ -131,9 +131,10 @@ pub(super) async fn launch(
     if decision.choice.route != Route::Exec || decision.choice.effort != Effort::Standard {
         return Err(LaunchError::Unsupported);
     }
-    let system = catalog::load_agent_for(true, tx, context.agent)
+    let profile = crate::app::agent::lock_work_profile(tx, context.agent, true)
         .await?
-        .system_prompt();
+        .ok_or(LaunchError::Unsupported)?;
+    let system = catalog::system_prompt(&profile);
     let language = super::runtime::language_code(decision.language);
     let system =
         format!("{system}\nRespond in the work language ({language}) unless asked otherwise.");
@@ -282,10 +283,7 @@ async fn target_for(
         if !crate::app::work::inference::valid_chat_work_source_in(tx, work, attempt.id).await? {
             return Ok(None);
         }
-    } else if !authorize::lock_any(tx, c.actor, c.role, &["WORK_EDIT"]).await?
-        || (c.actor != c.owner
-            && !authorize::lock_any(tx, c.actor, c.role, &["AGENT_MANAGE_ALL"]).await?)
-    {
+    } else if !crate::app::work::native_read::Scope::may_edit(tx, c.actor, c.role, c.owner).await? {
         return Ok(None);
     }
     let scope = sqlx::query_scalar::<_, i32>(
@@ -430,12 +428,32 @@ async fn live(
     Ok(updated.rows_affected() == 1)
 }
 
+/// A stopped or expired unsent reservation does not require a transport.
+/// Check the exact lease again before closing it. An expired sent actor
+/// must instead follow the sealed recovery path when a slot is available.
+pub(super) async fn retire(
+    pool: &PgPool,
+    work: Uuid,
+    lease: Uuid,
+) -> Result<(), LaunchError> {
+    let mut tx = pool.begin().await?;
+    if let Some(attempt) = lock(&mut tx, work).await?
+        && attempt.lease == lease
+        && (!attempt.active || (!attempt.live && !attempt.sent))
+    {
+        finish(&mut tx, work, &attempt, None).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn run(
     pool: &PgPool,
     work: Uuid,
     key: Option<&Encryption>,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<(), LaunchError> {
+    let mut control = crate::app::work::Control::subscribe(pool, work);
     let mut tx = pool.begin().await?;
     let Some(attempt) = lock(&mut tx, work).await? else {
         return Ok(());
@@ -543,8 +561,13 @@ pub(super) async fn run(
         call_id: attempt.call_id,
         attempt_id: attempt.id,
     }
-    .supervised(events, &shutdown, || {
-        live(pool, work, attempt.id, attempt.lease, key)
+    .supervised_with(events, &shutdown, async {
+        loop {
+            control.wait().await;
+            if !live(pool, work, attempt.id, attempt.lease, key).await? {
+                return Ok::<(), LaunchError>(());
+            }
+        }
     })
     .await?;
     let mut tx = pool.begin().await?;

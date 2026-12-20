@@ -91,18 +91,16 @@ pub(crate) async fn answer(
     if updated != Some(request_id) {
         return Ok(false);
     }
-    if !approved && let super::DirectoryApprovalInput::Mail(mail)=&proposal.arguments && mail.receipt.is_some(){
-        mail.apply(db,Some(request_id),false).await?;
-    }
-    if !approved && let super::DirectoryApprovalInput::Mail(mail)=&proposal.arguments && let Some(delivery)=mail.delivery{
-        sqlx::query("UPDATE public.mail_outbound_deliveries SET status='rejected',reviewed_at=now(),updated_at=now(),reviewed_by_user_id=approver_user_id WHERE id=$1 AND authorization_id=$2 AND status='claimed'")
-        .bind(delivery).bind(request_id).execute(&mut **db).await.map_err(storage)?;
+    if !approved && let super::DirectoryApprovalInput::Mail(mail) = &proposal.arguments {
+        mail.reject(db, request_id).await?;
     }
     if let Some(mode) = mode {
         sqlx::query(
             "INSERT INTO public.connection_function_state (connection_id, capability_kind, function_name, enabled, state)
              VALUES ($1,'tool',$2,$3,$4)
-             ON CONFLICT ON CONSTRAINT uq_connection_function DO UPDATE SET enabled=EXCLUDED.enabled,state=EXCLUDED.state",
+             ON CONFLICT ON CONSTRAINT uq_connection_function DO UPDATE SET enabled=EXCLUDED.enabled,state=EXCLUDED.state
+             WHERE (connection_function_state.enabled,connection_function_state.state)
+                IS DISTINCT FROM (EXCLUDED.enabled,EXCLUDED.state)",
         )
         .bind(proposal.scope.connection_id)
         .bind(proposal.read().name())
@@ -112,6 +110,7 @@ pub(crate) async fn answer(
         .await
         .map_err(storage)?;
     }
+    super::notifications::changed(db).await.map_err(storage)?;
     Ok(true)
 }
 
@@ -121,34 +120,13 @@ pub(crate) async fn lock_human_privilege(
     role: i32,
     permission: &str,
 ) -> Result<bool, InferenceError> {
-    // Recheck the identity and authentication version before taking the grant
-    // or refresh-session lock. A global manager need not own this Agent.
-    let version = sqlx::query_scalar::<_, i32>(
-        "SELECT auth_version FROM public.users WHERE id = $1 AND is_active FOR SHARE",
-    )
-    .bind(actor.user.id)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(storage)?;
-    if version != Some(actor.auth_version)
-        || !authorize::lock_any(db, actor.user.id, Some(role), &[permission])
-            .await
-            .map_err(storage)?
-    {
+    // The core check binds the selected role and current authentication
+    // version, then rechecks the browser session after any account-lock wait.
+    if !actor.web_session || actor.role_id != Some(role) {
         return Ok(false);
     }
-    if let Some(family) = &actor.session_family {
-        let current = sqlx::query_scalar::<_, bool>(
-            "SELECT true FROM public.user_refresh_sessions
-             WHERE user_id = $1 AND family_id = $2 AND revoked_at IS NULL
-               AND expires_at > clock_timestamp() LIMIT 1 FOR SHARE",
-        )
-        .bind(actor.user.id)
-        .bind(family)
-        .fetch_optional(&mut **db)
+    Ok(authorize::lock_grant_language(db, actor, &[permission])
         .await
-        .map_err(storage)?;
-        return Ok(current.is_some());
-    }
-    Ok(true)
+        .map_err(storage)?
+        .is_some())
 }

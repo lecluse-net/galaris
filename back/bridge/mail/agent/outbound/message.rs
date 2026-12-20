@@ -177,8 +177,12 @@ impl Message {
         self.render(id, true)
     }
 
-    pub(in crate::bridge::mail) fn human_copy(&self, id: &str) -> Vec<u8> {
-        self.render(id, false)
+    /// Release decoded attachments before the SMTP and archive round trips.
+    pub(in crate::bridge::mail) fn into_human_submission(
+        self, id: &str,
+    ) -> (String, Vec<String>, axum::body::Bytes) {
+        let mime = axum::body::Bytes::from(self.render(id, false));
+        (self.sender, self.recipients, mime)
     }
 
     fn render(&self, id: &str, agent: bool) -> Vec<u8> {

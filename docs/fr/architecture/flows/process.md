@@ -236,18 +236,24 @@ le consentement humain porte sur l’appel corrigé. Voir
 
 ## Progression et fin
 
-Un processus de travail supervisé distinct de l'API exécute les jobs et les
-rafraîchissements périodiques. Le canal Unix privé remonte les notifications
-à l'API qui applique les règles de visibilité WebSocket. La lecture HTTP ou
-MCP utilise l'état déjà persisté.
+Le serveur Rust héberge l’API et les tâches de fond. Le planificateur natif
+conserve jusqu’à 64 identifiants de runs avec leur prochaine échéance. Un
+changement validé réveille le run concerné ou celui qui attend le Work modifié.
+Les tentatives en attente d’un événement durable libèrent leur place. Au
+redémarrage, à la reconnexion ou en cas de débordement, le planificateur
+relit les prochaines échéances en base. Chaque transition vérifie sous verrou
+que l’action reste possible.
+
+PostgreSQL relaie les notifications validées. L’API vérifie les droits de
+chaque destinataire WebSocket. HTTP et MCP lisent l’état persistant.
 
 Un engine renvoie un snapshot par callback ou par `refresh_run`. Chaque événement est ajouté
 à `process_run_events`, puis la transition est validée par la matrice commune. Les payloads,
 sorties et erreurs passent par le sanitizer et sa limite de taille.
 
 Les états `success`, `error` et `cancelled` sont terminaux. Un callback tardif est journalisé
-mais ne rouvre pas le run. Un `event_id` externe rend la redelivery idempotente. Lorsqu’une
-travail attend le process, seule l’entrée dans un état terminal résout cette attente.
+mais ne rouvre pas le run. Un `event_id` externe rend la nouvelle livraison idempotente.
+Lorsqu’un travail attend le processus, seule l’entrée dans un état terminal résout cette attente.
 La garde précède toute mutation du résultat, y compris pour un nouveau callback portant
 le même statut terminal. Un rafraîchissement recharge l'état sous verrou après l'appel réseau.
 

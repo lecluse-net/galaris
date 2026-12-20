@@ -3,7 +3,7 @@
 //! package validation, publication and the assignment matrix.
 use crate::app::{
     harness::contracts::InferenceError,
-    services::native_capabilities::local_management_scope,
+    services::native_capabilities::{local_management_scope, lock_skill_account},
     skill::{archives::Files, change::files::Pending, metadata, runtime, service, storage},
 };
 use serde_json::{Value, json};
@@ -34,24 +34,11 @@ pub(crate) async fn authorize_service_skill(
     tx: &mut Tx<'_>,
     agent: i32,
 ) -> Result<i32, InferenceError> {
-    let connections: Vec<i32> = sqlx::query_scalar(
-        "SELECT c.id FROM public.agents a
-         JOIN public.connections c ON c.agent_id=a.id AND c.active
-         JOIN public.services s ON s.id=c.service_id AND s.code='skills'
-         WHERE a.id=$1 AND a.deleted_at IS NULL
-         ORDER BY c.id LIMIT 2 FOR SHARE OF a,c,s",
-    )
-    .bind(agent)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let [connection] = connections.as_slice() else {
-        return Err(DENIED);
-    };
-    if local_management_scope(tx, *connection).await?.as_deref() != Some("all") {
+    let connection = lock_skill_account(tx, agent).await.map_err(db)?.ok_or(DENIED)?;
+    if local_management_scope(tx, connection).await?.as_deref() != Some("all") {
         return Err(DENIED);
     }
-    Ok(*connection)
+    Ok(connection)
 }
 
 pub(crate) fn validate_service_skill(path: &str, content: &[u8]) -> Result<(), InferenceError> {

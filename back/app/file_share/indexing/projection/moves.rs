@@ -47,6 +47,7 @@ impl Scope {
         .bind(&prefix)
         .fetch_all(&mut *db)
         .await?;
+        let mut deleted = Vec::with_capacity(ids.len());
         for (id, present, linked, directory) in ids {
             if present {
                 facts.add(if directory { events::FOLDER_DELETED } else { events::DELETED }, id);
@@ -54,10 +55,14 @@ impl Scope {
             if present && linked {
                 memory::detach(db, id).await?;
             }
+            deleted.push(id);
+        }
+        if !deleted.is_empty() {
             sqlx::query(
-                "UPDATE file_catalog_entries SET present=false,operation_started_at=$2 WHERE id=$1",
+                "UPDATE file_catalog_entries SET present=false,operation_started_at=$2 WHERE id=ANY($1)
+                 AND (present OR operation_started_at IS DISTINCT FROM $2)",
             )
-            .bind(id)
+            .bind(deleted)
             .bind(self.started_at)
             .execute(&mut *db)
             .await?;
@@ -105,15 +110,21 @@ impl Scope {
             // Overwrites must preserve the target's own identity and notes.
             let occupied: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT FROM file_catalog_entries
-              WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3 AND uri_key=$4)",
+              WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3 AND uri_key=$4)
+                 OR EXISTS(SELECT FROM file_catalog_entries
+              WHERE connection_id=$1 AND binding_stamp=$2 AND runtime=$3
+                AND operation_started_at>$5 AND present IS FALSE
+                AND starts_with($6,rtrim(uri,'/')||'/'))",
             )
             .bind(self.connection_id)
             .bind(&self.stamp)
             .bind(&self.runtime)
             .bind(key(&new))
+            .bind(self.started_at)
+            .bind(&new)
             .fetch_one(&mut *db)
             .await?;
-            if occupied || self.stale(db, &new).await? {
+            if occupied {
                 if root {
                     return self.delete(db, &source, &mut Facts::default()).await;
                 }

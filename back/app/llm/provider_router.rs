@@ -193,7 +193,7 @@ async fn providers(
     Ok(Json(result))
 }
 
-fn provider_response(row: provider_admin::Provider) -> Result<Value, ApiError> {
+fn provider_response(row: provider_admin::Provider<impl provider_admin::Credential>) -> Result<Value, ApiError> {
     let mut data = row.public();
     configured_models::normalize_dates(&mut data)?;
     Ok(data)
@@ -206,7 +206,7 @@ async fn provider(
     Path(id): Path<i32>,
 ) -> Result<Json<Value>, ApiError> {
     require(&state, &actor, &headers, PROVIDER_READ).await?;
-    let row = provider_admin::find(&state.pool, id)
+    let row = provider_admin::detail(&state.pool, id)
         .await?
         .ok_or_else(|| provider_admin::missing(&headers, id))?;
     let mut data = provider_response(row)?;
@@ -798,7 +798,7 @@ async fn test_connection(
                 Err(error) => Err(error),
             }
         } else {
-            provider_specialized::resources(&p, key.as_deref(), profile.capabilities[0])
+            provider_specialized::resources(&p, key.as_deref(), profile.capabilities[0], true)
                 .await
                 .map(|data| data.len())
         }
@@ -1112,48 +1112,26 @@ async fn disconnect(
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;
     let editor = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, PROVIDER_EDIT).await?;
-    let account: Option<(Option<String>, Option<i32>, bool)> = sqlx::query_as(
-        "SELECT catalog_code,user_id,chatgpt_configured FROM public.llm_providers
-         WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let missing = || {
-        provider_failure(
+    use super::codex_accounts::{self, Disconnection};
+    match codex_accounts::disconnect(&mut tx, id, actor.user.id, editor).await? {
+        Disconnection::Hidden => Ok(provider_failure(
             StatusCode::NOT_FOUND,
             "provider_not_found",
             &provider_admin::missing_message(&headers, id),
             false,
-        )
-        .into_response()
-    };
-    let Some((code, owner, configured)) = account else {
-        return Ok(missing());
-    };
-    if code.as_deref() != Some(CODEX) {
-        return Ok(if editor {
-            provider_failure(
-                StatusCode::BAD_REQUEST,
-                "provider_authentication_unsupported",
-                "This provider does not expose device authentication.",
-                false,
-            )
-            .into_response()
-        } else {
-            missing()
-        });
-    }
-    if owner.is_none() && configured {
-        if !editor {
-            return Ok(missing());
+        ).into_response()),
+        Disconnection::Unsupported => Ok(provider_failure(
+            StatusCode::BAD_REQUEST,
+            "provider_authentication_unsupported",
+            "This provider does not expose device authentication.",
+            false,
+        ).into_response()),
+        Disconnection::WrongOwner => Ok(wrong_owner(&headers).into_response()),
+        Disconnection::Revoked => {
+            crate::core::store::commit(tx, &state.pool, &["llm_providers"]).await?;
+            Ok(StatusCode::NO_CONTENT.into_response())
         }
-    } else if owner != Some(actor.user.id) {
-        return Ok(wrong_owner(&headers).into_response());
     }
-    bridge::openai::codex::catalog::disconnect(&mut tx, id, actor.user.id, editor).await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[cfg(test)]

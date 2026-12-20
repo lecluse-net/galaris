@@ -2,12 +2,11 @@
 //! No model call or inferred answer is part of this operation.
 
 use super::{
-    datasets::{self, cases::Case},
+    datasets::{self, cases::Case, store::imports::CapturedCase},
     mcp::topic_range,
     sources::{self, MessageRange},
 };
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -19,7 +18,7 @@ use axum::{
 };
 use chrono::{DateTime, FixedOffset};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -75,38 +74,34 @@ async fn import(
         date_to: input.date_to,
     };
     range.validate()?;
-    let mut tx = datasets::access(&state, &actor, &headers, "topic_classification", true).await?;
-    let parameters: Value = sqlx::query_scalar(
-        "SELECT parameters FROM lab_evaluation_datasets WHERE id=$1
-           AND mechanism='topic_classification' AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(dataset)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| datasets::missing_dataset(&headers))?;
+    let (mut tx, owner) =
+        super::from_source::scope(&state, &actor, &headers, "topic_classification").await?;
+    let (_, empty) = datasets::store::imports::lock_topic(&mut tx, dataset)
+        .await?
+        .ok_or_else(|| datasets::missing_dataset(&headers))?;
     // TopicParameters has no fields and the journal contains no model prompt,
     // so there are no parameter differences to confirm for this source.
-    if parameters != json!({}) {
+    if !empty {
         return Err(invalid());
     }
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let label: String = sqlx::query_scalar(
-        "SELECT trim(concat_ws(' ', first_name, last_name)) FROM agents
-         WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
+    let label = crate::app::agent::lock_managed_label(
+        &mut tx,
+        range.agent_id,
+        actor.user.id,
+        owner.is_none(),
     )
-    .bind(range.agent_id)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Agent not found"))?;
-    sqlx::query("SELECT id FROM connections WHERE id=$1 AND agent_id=$2 FOR SHARE")
-        .bind(range.connection_id)
-        .bind(range.agent_id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| datasets::cases::missing(&headers))?;
+    if !crate::app::connection::lock_agent_link(
+        &mut tx,
+        range.connection_id,
+        range.agent_id,
+        false,
+    )
+    .await?
+    {
+        return Err(datasets::cases::missing(&headers));
+    }
     let preview = sources::topic_messages(&mut tx, &range, &headers).await?;
     let messages = preview["messages"]
         .as_array()
@@ -152,22 +147,11 @@ async fn import(
     };
     let mut filter = json!(range);
     filter["confirmation_token"] = json!(input.confirmation_token);
-    let (data, expected, capture) =
-        topic_range::case_data(&preview, filter).map_err(|_| invalid())?;
-    let case = sqlx::query_as::<_, Case>(
-        "INSERT INTO lab_evaluation_cases(id,dataset_id,name,enabled,readiness,input_data,
-             expected_output,reference,source_capture,created_by,updated_by)
-         VALUES(gen_random_uuid(),$1,$2,true,'draft',$3,$4,
-             '{\"source_kind\":\"messenger_message_range\"}',$5,$6,$6) RETURNING *",
-    )
-    .bind(dataset)
-    .bind(name)
-    .bind(data)
-    .bind(expected)
-    .bind(capture)
-    .bind(actor.user.id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let content = topic_range::case_data(&preview, filter).map_err(|_| invalid())?;
+    let case = CapturedCase::message_range(name, content)
+        .insert(&mut tx, dataset, "topic_classification", Some(actor.user.id))
+        .await?
+        .ok_or_else(|| datasets::missing_dataset(&headers))?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(case)))
 }

@@ -344,6 +344,22 @@ async fn run(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::error:
     assert!(crate::app::work::result_content::answer(
         &mut db, Uuid::new_v4(), &projection["native_result"],
     ).await.is_err());
+    let reference = &projection["native_result"];
+    let answers = crate::app::work::result_content::answers_and_tools(
+        &mut db, &[(id, reference), (id, reference)],
+    ).await?;
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[&id].0, original_summary);
+    assert!(crate::app::work::result_content::answers_and_tools(
+        &mut db, &[(id, reference), (Uuid::new_v4(), reference)],
+    ).await.is_err());
+    let mut dossier = json!({"execution_result":projection});
+    let mut historical = json!({"execution_result":{"result":"Earlier inline answer"}});
+    crate::app::work::result_content::hydrate_works(
+        &mut db, &mut [(id, &mut dossier), (Uuid::new_v4(), &mut historical)],
+    ).await?;
+    assert_eq!(dossier["execution_result"]["result"], original_summary);
+    assert_eq!(historical["execution_result"]["result"], "Earlier inline answer");
     let source = serde_json::from_value(projection["native_result"]["inference"].clone())?;
     crate::app::work::result_content::hydrate(&mut db, id, &mut projection).await?;
     assert_eq!(projection["result"], original_summary);
@@ -354,7 +370,10 @@ async fn run(pool: PgPool, mode: DispatchMode) -> Result<(), Box<dyn std::error:
         .bind(id)
         .execute(&mut *report)
         .await?;
-    let (_, body) = crate::app::goal::memory_source::cycle(&mut report, goal, cycle, agent).await?;
+    let (_, _, body) = crate::app::goal::memory_source::cycles(&mut report, goal, &[cycle], agent)
+        .await?
+        .pop()
+        .expect("one verified Goal report");
     assert_eq!(body["result"], original_summary);
     assert_eq!(body["tools"], projection["tools_used"]);
     report.rollback().await?;

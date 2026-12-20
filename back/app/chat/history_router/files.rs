@@ -37,18 +37,12 @@ async fn download(
     Path((room, file)): Path<(Uuid, Uuid)>,
     Query(viewer): Query<Viewer>,
 ) -> Result<Response, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
+    let mut db = state.pool.begin().await?;
+    access::require(&mut db, &actor, &headers, ACCESS, forbidden).await?;
     if viewer.agent_id.is_some_and(|id| id < 1) {
         return Err(invalid_filters(&headers));
     }
-    let mut db = state.pool.begin().await?;
-    if lock_chat_grant(&mut db, &actor, ACCESS).await?.is_none() {
-        return Err(forbidden(&headers));
-    }
-    let global = viewer.agent_id.is_some()
-        && authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
-            .await?;
-    room_agent(&mut db, room, &actor, &headers, viewer.agent_id, global).await?;
+    room_agent(&mut db, room, &actor, &headers, viewer.agent_id).await?;
     let item = files::attachment(&mut db, room, file, actor.user.id, viewer.agent_id, None)
         .await?
         .ok_or_else(missing)?;
@@ -98,7 +92,7 @@ async fn rename(
     let agent = native_history::direct_room_agent(&mut db, room, actor.user.id)
         .await?
         .ok_or_else(|| forbidden(&headers))?;
-    if lock_chat_grant(&mut db, &actor, "CHAT_SEND")
+    if authorize::lock_grant_language(&mut db, &actor, &["CHAT_SEND"])
         .await?
         .is_none()
         || !lock_human_dialogue_for_role(&mut db, agent, actor.user.id, actor.role_id)

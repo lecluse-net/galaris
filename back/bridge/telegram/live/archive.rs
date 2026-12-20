@@ -1,6 +1,6 @@
 //! Read-only identity probe. It does not initialize polling or advance cursors.
 use super::{
-    AccountJournal, AppState, BotApi, Encryption, Error, ROLES, Scope, messenger_values_in, setup,
+    AccountJournal, AppState, BotApi, Encryption, Error, ROLES, Scope, setup,
 };
 use sqlx::PgConnection;
 use subtle::ConstantTimeEq;
@@ -20,34 +20,35 @@ impl VerifiedArchive {
         agent: i32,
         key: &Encryption,
     ) -> Result<Option<i32>, sqlx::Error> {
-        let scope = self.scope;
-        if scope.agent_id != agent {
-            return Ok(None);
+        Ok(Self::current_many(db, agent, key, &[self]).await?.pop())
+    }
+
+    pub(crate) async fn current_many(
+        db: &mut PgConnection,
+        agent: i32,
+        key: &Encryption,
+        proofs: &[&Self],
+    ) -> Result<Vec<i32>, sqlx::Error> {
+        let accounts = proofs.iter().map(|proof| proof.scope)
+            .filter(|scope| scope.agent_id == agent)
+            .map(|scope| (scope.connection_id, scope.service_id, agent))
+            .collect::<Vec<_>>();
+        if accounts.is_empty() {
+            return Ok(Vec::new());
         }
-        let Some(values) = messenger_values_in(
-            db,
-            scope.connection_id,
-            scope.service_id,
-            agent,
-            "telegram",
-            ROLES,
-        )
-        .await?
-        else {
-            return Ok(None);
-        };
-        let Ok(current) = values.fingerprint(key) else {
-            return Ok(None);
-        };
-        if !bool::from(current.ct_eq(&self.fingerprint)) {
-            return Ok(None);
-        }
-        let bound=sqlx::query_scalar::<_,Option<String>>(
-            "SELECT protocol_cursors->>'telegram_bot' FROM public.messenger_listener_state WHERE connection_id=$1"
-        ).bind(scope.connection_id).fetch_optional(db).await?.flatten();
-        Ok(bound
-            .is_none_or(|value| value == self.bot)
-            .then_some(scope.connection_id))
+        let values = crate::app::connection::messenger_account::messenger_values_many_in(
+            db, &accounts, "telegram", ROLES,
+        ).await?;
+        let ids = values.keys().copied().collect::<Vec<_>>();
+        let bots = crate::app::messenger::listeners::telegram_bots(db, &ids).await?;
+        Ok(proofs.iter().filter_map(|proof| {
+            let id = proof.scope.connection_id;
+            let current = values.get(&id)?.fingerprint(key).ok()?;
+            (proof.scope.agent_id == agent
+                && bool::from(current.ct_eq(&proof.fingerprint))
+                && bots.get(&id).is_none_or(|bot| bot == &proof.bot))
+                .then_some(id)
+        }).collect())
     }
 }
 
@@ -89,12 +90,11 @@ pub(crate) async fn download(
     let api = client(&token)?;
     let proof = checked(&journal, &api).await.ok()?;
     let mut tx = journal.fenced().await.ok()?;
-    if proof
-        .current(&mut tx, scope.agent_id, state.encryption.as_deref()?)
-        .await
-        .ok()??
-        != scope.connection_id
-    {
+    // The journal just checked the exact credentials used by getMe. Only
+    // the independent polling identity still needs verification here.
+    let bots = crate::app::messenger::listeners::telegram_bots(&mut tx, &[scope.connection_id])
+        .await.ok()?;
+    if bots.get(&scope.connection_id).is_some_and(|bot| bot != &proof.bot) {
         return None;
     }
     tx.commit().await.ok()?;

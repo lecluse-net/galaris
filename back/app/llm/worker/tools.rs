@@ -287,13 +287,7 @@ impl Turn {
         if text.len() > MAX_TRANSCRIPT_BYTES {
             return Err(InferenceError::BudgetExhausted);
         }
-        let changed=sqlx::query("UPDATE public.work_attempts SET data=data||jsonb_build_object('native_context',$3::text)
-            WHERE id=$1 AND lease_token=$2 AND status='CLAIMED' AND finished_at IS NULL")
-            .bind(claim.attempt_id).bind(lease_token).bind(key.encrypt(&text)).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-        if changed.rows_affected() != 1 {
-            return Err(InferenceError::Forbidden);
-        }
-        Ok(())
+        checkpoint::save_context(tx, claim, *lease_token, key.encrypt(&text)).await
     }
 
     pub(super) async fn invoke(
@@ -596,7 +590,7 @@ impl Turn {
             if question{
                 let Context::Work{claim,..}=&self.context else{return Err(InferenceError::Forbidden)};
                 if !batch.queued.is_empty() || chain.reads.len()!=batch.first+1{return Err(InferenceError::Forbidden)}
-                let id:Uuid=sqlx::query_scalar("SELECT (data#>>'{input_request,key}')::uuid FROM public.work WHERE id=$1 AND data#>>'{input_request,status}'='pending' FOR SHARE").bind(claim.work_id).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+                let id = checkpoint::pending_input(tx, claim.work_id).await?;
                 self.trace_tools(tx,&chain.reads[batch.first..]).await?;
                 self.advance(tx,chain,batch.first,key).await?;
                 return Ok(Progress::Input(id))
@@ -813,16 +807,7 @@ pub(super) async fn resume(
         return Ok(Resume::Fresh);
     }
     let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
-    let Some((waiting,restore)) = sqlx::query_as::<_, (Option<Uuid>,Option<Uuid>)>(
-        "SELECT (data#>>'{native_wait,request_id}')::uuid,(data->>'native_restore_from')::uuid FROM public.work_attempts
-         WHERE id=$1 AND work_id=$2 AND data ?| ARRAY['native_wait','native_restore_from']",
-    )
-    .bind(attempt_id)
-    .bind(work_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    else {
+    let Some((waiting, restore)) = checkpoint::resume_markers(&mut tx, work_id, attempt_id).await? else {
         return Ok(Resume::Fresh);
     };
     let key = key.ok_or(InferenceError::Forbidden)?;
@@ -973,18 +958,7 @@ pub(super) async fn resume(
             queued: Default::default(),
         },
     };
-    let cleared = sqlx::query(
-        "UPDATE public.work_attempts SET data=data-'native_wait'
-        WHERE id=$1 AND data#>'{native_wait,request_id}'=to_jsonb($2::uuid)",
-    )
-    .bind(attempt_id)
-    .bind(request_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    if cleared.rows_affected() != 1 {
-        return Err(InferenceError::Forbidden);
-    }
+    checkpoint::clear_wait(&mut tx, attempt_id, request_id).await?;
     let first = batch.first;
     let progress = turn
         .dispatch(&mut tx, claim.lease.inference_id, key, next, batch)

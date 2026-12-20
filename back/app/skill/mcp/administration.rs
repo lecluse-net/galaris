@@ -1,8 +1,11 @@
 //! Administrative reads never change assignment, eligibility or runtime guidance.
 use super::*;
 use crate::{
-    app::agent::directory::{active_team_agent_ids, management::lock_shared_team},
-    core::authorize::lock_any,
+    app::agent::directory::{
+        active_team_agent_ids,
+        management::{lock_shared_team, lock_shared_teams},
+    },
+    core::authorize::lock_granted_codes_in,
 };
 use sha2::{Digest, Sha256};
 const DENIED: InferenceError = InferenceError::Forbidden;
@@ -20,26 +23,22 @@ impl Scope {
     pub(super) async fn load(
         tx: &mut Tx<'_>,
         caller: i32,
+        manager: i32,
         connection: i32,
         requester: Option<i32>,
     ) -> Result<Option<Self>, InferenceError> {
-        let manager: i32 = sqlx::query_scalar(
-            "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(caller)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
-        if requester.is_some_and(|id| id != manager)
-            || !lock_any(tx, manager, None, &["SKILL_ACCESS", "SKILL_EDIT"])
-                .await
-                .map_err(db)?
-        {
+        if requester.is_some_and(|id| id != manager) {
             return Ok(None);
         }
-        let global = lock_any(tx, manager, None, &["AGENT_MANAGE_ALL"])
-            .await
-            .map_err(db)?;
+        let privileges = lock_granted_codes_in(
+            tx, manager, None, &["SKILL_ACCESS", "SKILL_EDIT", "AGENT_MANAGE_ALL"],
+        )
+        .await
+        .map_err(db)?;
+        if !privileges.contains("SKILL_ACCESS") && !privileges.contains("SKILL_EDIT") {
+            return Ok(None);
+        }
+        let global = privileges.contains("AGENT_MANAGE_ALL");
         let level = caps::local_management_scope(tx, connection)
             .await?
             .unwrap_or_else(|| "personal".into());
@@ -68,9 +67,11 @@ impl Scope {
                 _ => return Err(DENIED),
             }
         }
-        sqlx::query("SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE")
-          .bind(target).bind(self.manager).bind(self.global).fetch_optional(&mut **tx).await.map_err(db)?.ok_or(DENIED)?;
-        Ok(())
+        crate::app::agent::lock_managed(tx, target, self.manager, self.global)
+            .await
+            .map_err(db)?
+            .then_some(())
+            .ok_or(DENIED)
     }
     pub(super) async fn guide(
         &self,
@@ -80,6 +81,7 @@ impl Scope {
         if !args.administration
             || !self.administrative()
             || args.skill_id.is_some() == args.skill_code.is_some()
+            || args.skill_code.as_deref().is_some_and(|code| !crate::app::skill::storage::valid_code(code))
         {
             return Err(DENIED);
         }
@@ -126,7 +128,7 @@ impl Scope {
         } else {
             Some(self.caller)
         };
-        let visible = if let Some(id) = target {
+        let visibility = if let Some(id) = target {
             self.lock(tx, id).await?;
             let docs = match caps::documentation_access(tx, id, caps::DocumentationTool::Catalogue)
                 .await
@@ -135,30 +137,44 @@ impl Scope {
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => false,
                 Err(e) => return Err(e),
             };
-            runtime::eligible_ids(tx, id, docs).await.map_err(db)?
+            runtime::Visibility::current(tx, id, docs).await.map_err(db)?
         } else {
-            Vec::new()
+            runtime::Visibility::shared(self.caller, false)
         };
         let allowed = if self.level == "team" && target.is_none() {
             Some(active_team_agent_ids(tx, self.caller).await.map_err(db)?)
         } else {
             None
         };
-        let rows:Vec<Summary>=sqlx::query_as("SELECT s.id,s.code,s.label,s.owner_agent_id,s.revision,s.system,s.enabled,coalesce(s.updated_at,s.created_at) AS modified
+        let rows = visibility.query::<Summary>(concat!(
+          include_str!("../eligible.sql"),
+          " SELECT s.id,s.code,s.label,s.owner_agent_id,s.revision,s.system,s.enabled,coalesce(s.updated_at,s.created_at) AS modified
           FROM public.skills s LEFT JOIN public.agents a ON a.id=s.owner_agent_id AND a.deleted_at IS NULL
-          WHERE s.deleted_at IS NULL AND (s.owner_agent_id IS NULL OR (a.id IS NOT NULL AND ($1 OR a.user_id=$2) AND ($3::integer[] IS NULL OR a.id=ANY($3))))
-            AND ($4::integer IS NULL OR s.id=ANY($5) OR ($6 AND s.owner_agent_id=$4) OR ($7 AND s.owner_agent_id IS NULL))
-          ORDER BY s.id OFFSET $8 LIMIT $9 FOR SHARE OF s")
-          .bind(self.global).bind(self.manager).bind(allowed).bind(target).bind(visible)
+          WHERE s.deleted_at IS NULL AND (s.owner_agent_id IS NULL OR (a.id IS NOT NULL AND ($6 OR a.user_id=$7) AND ($8::integer[] IS NULL OR a.id=ANY($8))))
+            AND ($9::integer IS NULL OR s.id IN (SELECT id FROM eligible)
+                 OR ($10 AND s.owner_agent_id=$9) OR ($11 AND s.owner_agent_id IS NULL))
+          ORDER BY s.id OFFSET $12 LIMIT $13 FOR SHARE OF s",
+        ))
+          .bind(self.global).bind(self.manager).bind(allowed).bind(target)
           .bind(args.include_unavailable).bind(args.administration&&args.include_unavailable)
           .bind(i64::try_from(args.offset).map_err(|_|INVALID)?).bind(limit as i64)
           .fetch_all(&mut **tx).await.map_err(db)?;
-        for owner in rows
-            .iter()
-            .filter_map(|row| row.owner_agent_id)
-            .collect::<std::collections::BTreeSet<_>>()
-        {
-            self.lock(tx, owner).await?
+        if target.is_none() {
+            let mut owners: Vec<_> = rows.iter().filter_map(|row| row.owner_agent_id).collect();
+            owners.sort_unstable();
+            owners.dedup();
+            if self.level == "team" {
+                let peers: Vec<_> = owners.iter().copied().filter(|&id| id != self.caller).collect();
+                lock_shared_teams(tx, self.caller, &peers).await?;
+            }
+            let managed = crate::app::agent::lock_managed_managers(
+                tx, &owners, self.manager, self.global,
+            )
+            .await
+            .map_err(db)?;
+            if managed.len() != owners.len() {
+                return Err(DENIED);
+            }
         }
         let library = runtime::runtime_library();
         tokio::task::spawn_blocking(move || {

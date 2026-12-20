@@ -9,7 +9,7 @@ use crate::{
     core::dbadmin::DbAdminError,
 };
 
-use super::{configuration_fields::integrated_codes, native_capabilities as native};
+use super::{configuration_fields::integrated_list, native_capabilities as native};
 
 pub(super) const CODE: &str = "service";
 pub(super) const SCOPES: [&str; 4] = ["usage", "personal", "team", "all"];
@@ -166,18 +166,17 @@ impl Permit {
             return Err(ReadError::InvalidArguments);
         }
 
-        let integrated: Vec<_> = integrated_codes().iter().map(String::as_str).collect();
-        let with_native_mcp: Vec<_> = integrated
-            .iter()
-            .copied()
-            .filter(|code| native::for_service(code, false).next().is_some())
-            .collect();
+        static NATIVE_MCP: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+            integrated_list().iter().copied()
+                .filter(|code| native::for_service(code, false).next().is_some())
+                .collect()
+        });
         let (total, items): (i64, Value) = sqlx::query_as(include_str!("service_catalogue.sql"))
             .bind(request.search)
             .bind(request.kind)
             .bind(request.capability)
-            .bind(&integrated)
-            .bind(&with_native_mcp)
+            .bind(integrated_list())
+            .bind(NATIVE_MCP.as_slice())
             .bind(request.offset)
             .bind(request.limit)
             .fetch_one(&mut **tx)

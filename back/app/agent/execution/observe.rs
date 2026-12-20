@@ -8,27 +8,16 @@ use std::{
     collections::{HashMap, VecDeque},
     time::Duration,
 };
-use store::{files, stream};
+use store::{
+    files,
+    observation::{self, State},
+    stream,
+};
 use tokio::{sync::watch, time::Instant};
 
 const ACCESS_INTERVAL: Duration = Duration::from_secs(1);
 
 type Events<'a> = BoxStream<'a, Result<wire::Event, wire::Error>>;
-
-#[derive(sqlx::FromRow)]
-struct State {
-    id: Uuid,
-    run: Uuid,
-    attempt: Uuid,
-    revision: i64,
-    state: String,
-    boundary: i64,
-    evidence: Option<Value>,
-    result: Option<Value>,
-    started: bool,
-    calls: Vec<Uuid>,
-    expired: bool,
-}
 
 fn terminal(state: &str) -> bool {
     matches!(state, "cancelled" | "completed" | "failed")
@@ -125,19 +114,16 @@ impl<'a> Reader<'a> {
                     .await
                     .map_err(error)?;
             }
-            let rows=sqlx::query_as::<_,State>(
-                "SELECT s.id,s.inference_id AS run,s.attempt_id AS attempt,s.revision::bigint+$2 AS revision,
-                        s.state,s.boundary,s.evidence,
-                        CASE WHEN s.revision=(a.result->>'control_revision')::int THEN a.result END AS result,
-                        a.started_at IS NOT NULL AS started,coalesce(a.result->'stream_expired'='true'::jsonb,false) AS expired,
-                        CASE WHEN $4 AND s.revision=(a.result->>'control_revision')::int THEN
-                          ARRAY(SELECT c.id FROM llm_calls c WHERE c.inference_attempt_id=a.id ORDER BY c.started_at,c.id)
-                          ELSE ARRAY[]::uuid[] END AS calls
-                 FROM llm_execution_states s JOIN llm_inference_attempts a ON a.id=s.attempt_id
-                 WHERE s.inference_id=$1 AND s.revision::bigint+$2>$3 AND s.revision::bigint+$2<=$5
-                 ORDER BY s.revision"
-            ).bind(run.id).bind(run.base).bind(self.revision).bind(self.level == "llm_call")
-             .bind(visible).fetch_all(&mut *tx).await.map_err(storage)?;
+            let rows = observation::states(
+                &mut tx,
+                run.id,
+                run.base,
+                self.revision,
+                self.level == "llm_call",
+                visible,
+            )
+            .await
+            .map_err(storage)?;
             self.expired |= rows.iter().any(|s| s.expired);
             self.states.extend(rows);
         }
@@ -145,31 +131,17 @@ impl<'a> Reader<'a> {
         if snapshot {
             // The gateway bills Claude calls independently. Its first event
             // proves which attempt owns the invoice, including late updates.
-            let calls: Vec<Uuid> = sqlx::query_scalar(
-                "SELECT c.id FROM llm_calls c
-                 JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
-                 WHERE a.inference_id=ANY($1)
-                 UNION ALL
-                 SELECT c.id FROM llm_inferences i
-                 JOIN llm_inference_attempts a ON a.inference_id=i.id
-                 JOIN llm_calls c ON c.agent_run_id=(i.request->>'run_id')::uuid
-                 JOIN llm_call_events e ON e.call_id=c.id AND e.sequence=1
-                 WHERE i.id=ANY($2) AND c.inference_attempt_id IS NULL
-                   AND c.llm_id::text=i.request->>'llm_id' AND c.agent_id::text=i.request->>'agent_id'
-                   AND c.purpose=i.request->>'purpose'
-                   AND c.requester_user_id IS NOT DISTINCT FROM i.requester_user_id
-                   AND e.payload#>'{request,gateway_attempt}'=to_jsonb(a.id)
-                   AND e.payload#>'{producer,parent,attempt_id}'=to_jsonb(a.id)
-                   AND e.payload#>'{producer,parent,call_id}'=to_jsonb(c.agent_run_id)",
-            )
-            .bind(runs.iter().map(|r| r.id).collect::<Vec<_>>())
-            .bind(runs.iter().filter(|r| r.manual && r.request["llm_id"].is_number())
-                .map(|r| r.id).collect::<Vec<_>>())
-            .fetch_all(&mut *tx).await.map_err(storage)?;
-            let (_, usage) = store::usage_for_calls(&mut tx, &calls)
-                .await
-                .map_err(error)?;
-            self.totals = usage_projection(usage);
+            let ids = runs.iter().map(|r| r.id).collect::<Vec<_>>();
+            let manual = runs
+                .iter()
+                .filter(|r| r.manual && r.request["llm_id"].is_number())
+                .map(|r| r.id)
+                .collect::<Vec<_>>();
+            self.totals = usage_projection(
+                observation::usage(&mut tx, &ids, &manual)
+                    .await
+                    .map_err(error)?,
+            );
         } else {
             self.live = Some((
                 stream::subscribe(current.id, current.attempt),
@@ -200,6 +172,21 @@ impl<'a> Reader<'a> {
             return Err("forbidden");
         }
         Ok(())
+    }
+
+    /// Local text and committed controls both have wakeups. A different
+    /// instance's active writer may advance the durable text cursor silently.
+    /// Keep the short retry there, when offline, and for evicted subscriptions.
+    fn refresh_deadline(&self) -> Instant {
+        let local = self.status["state"] != "running"
+            || i32::try_from(self.after).is_ok_and(|after| {
+                stream::caught_up(self.run, self.physical, after)
+            });
+        self.checked + if local {
+            crate::app::signals::fallback(ACCESS_INTERVAL)
+        } else {
+            ACCESS_INTERVAL
+        }
     }
 
     async fn reauthorize(&mut self) -> Result<(), Code> {
@@ -397,18 +384,13 @@ impl<'a> Reader<'a> {
         if concludes {
             if self.level == "llm_call" {
                 let mut tx = self.ctx.pool.begin().await.map_err(storage)?;
-                for call in &row.calls {
-                    let model: Option<i32> =
-                        sqlx::query_scalar("SELECT llm_id FROM llm_calls WHERE id=$1")
-                            .bind(call)
-                            .fetch_one(&mut *tx)
-                            .await
-                            .map_err(storage)?;
-                    let physical = store::physical_result(&mut tx, row.run, *call)
-                        .await
-                        .map_err(error)?
-                        .ok_or("storage")?;
-                    let selected = Some(call) == row.calls.last();
+                let receipts = observation::physical_results(&mut tx, row.run, &row.calls)
+                    .await
+                    .map_err(error)?;
+                tx.commit().await.map_err(storage)?;
+                for receipt in receipts {
+                    let (call, model, physical) = receipt.read().await.map_err(error)?;
+                    let selected = Some(&call) == row.calls.last();
                     let payload = if selected {
                         final_value.as_ref().unwrap_or(&physical)
                     } else {
@@ -430,9 +412,8 @@ impl<'a> Reader<'a> {
                     result["usage"] = usage_projection(
                         serde_json::from_value(physical["usage"].clone()).map_err(|_| "storage")?,
                     );
-                    self.produce(*call, "result", result);
+                    self.produce(call, "result", result);
                 }
-                tx.commit().await.map_err(storage)?;
             } else {
                 let mut payload = final_value.unwrap_or(Value::Null);
                 if state == "waiting" && payload.is_null() {
@@ -710,12 +691,13 @@ pub(crate) async fn observe<'a>(
                 continue;
             }
             if terminal(reader.status["state"].as_str().unwrap_or("")){break;}
-            let deadline=reader.checked+ACCESS_INTERVAL;
+            let deadline=reader.refresh_deadline();
+            let retry=reader.checked+ACCESS_INTERVAL;
             tokio::select!{
                 biased;
                 _=tokio::time::sleep_until(deadline)=>{}
                 update=controls.changed()=>{
-                    if update.is_err(){tokio::time::sleep_until(deadline).await;}
+                    if update.is_err(){tokio::time::sleep_until(retry).await;}
                 }
                 update=live.changed()=>{
                     let boundary=*live.borrow_and_update();
@@ -723,7 +705,7 @@ pub(crate) async fn observe<'a>(
                         reader.high=reader.high.max(boundary);
                         continue;
                     }else if update.is_err(){
-                        tokio::time::sleep_until(deadline).await;
+                        tokio::time::sleep_until(retry).await;
                     }
                 }
             }

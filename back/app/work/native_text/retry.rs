@@ -361,9 +361,7 @@ async fn authorize_restart(
     let user = ticket.requested_by;
     let role = ticket.role_id;
     if (manual || work.claude || role.is_some())
-        && (!authorize::lock_any(tx, user, role, &["WORK_EDIT"]).await?
-            || (user != work.owner
-                && !authorize::lock_any(tx, user, role, &["AGENT_MANAGE_ALL"]).await?))
+        && !Scope::may_edit(tx, user, role, work.owner).await?
     {
         return Err(LaunchError::Forbidden);
     }
@@ -490,14 +488,7 @@ async fn reserve(
         None
     };
     let requester = work.requester.ok_or(LaunchError::Unsupported)?;
-    let active: Vec<i32> = sqlx::query_scalar(
-        "SELECT id FROM public.users WHERE id IN ($1,$2) AND (id<>$1 OR is_active) ORDER BY id FOR SHARE",
-    )
-    .bind(requester)
-    .bind(ticket.requested_by)
-    .fetch_all(&mut **tx)
-    .await?;
-    if !active.contains(&requester) || !active.contains(&ticket.requested_by) {
+    if !crate::core::user::lock_requester_and_editor(tx, requester, ticket.requested_by).await? {
         return Err(LaunchError::Unsupported);
     }
     // Reconstruct the frozen request with its original driver. A completed

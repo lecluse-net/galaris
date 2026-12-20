@@ -2,8 +2,8 @@
 
 use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgPool};
-use std::collections::{BTreeMap, BTreeSet};
+use sqlx::{FromRow, PgConnection, PgPool};
+use std::{collections::{BTreeMap, BTreeSet}, sync::LazyLock};
 use uuid::Uuid;
 
 use super::{catalogue_entries_sql, console_browser::uri};
@@ -26,6 +26,74 @@ pub(crate) struct CatalogueEntry {
     journal: bool,
     connected: bool,
     mail_proof: String,
+}
+
+#[derive(FromRow)]
+pub(crate) struct CatalogueLocation {
+    pub location_id: Uuid,
+    pub binding_stamp: String,
+    pub source_version: Option<String>,
+    pub file_sha256: Option<String>,
+    #[sqlx(flatten)]
+    pub entry: CatalogueEntry,
+    pub descriptor: serde_json::Value,
+}
+
+/// Select the live locations of one authorized item in the caller's
+/// snapshot. Remote accounts have been verified outside this transaction.
+pub(crate) async fn catalogue_locations(
+    db: &mut PgConnection,
+    agent: i32,
+    id: Uuid,
+    mail: bool,
+    archives: serde_json::Value,
+) -> Result<Vec<CatalogueLocation>, sqlx::Error> {
+    static FILES: LazyLock<String> = LazyLock::new(|| format!(
+        "WITH args AS (SELECT $2::uuid AS item,$3::integer,$4::integer,$7::jsonb)
+         SELECT current_entry.*,e.descriptor,e.id AS location_id,e.source_version,e.file_sha256
+         FROM ({}) current_entry JOIN public.file_catalog_entries e ON e.id=current_entry.id
+         CROSS JOIN args WHERE current_entry.node_id=args.item ORDER BY current_entry.id LIMIT 500",
+        crate::app::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb")
+    ));
+    sqlx::query_as(&FILES)
+        .bind(agent)
+        .bind(id)
+        .bind(0_i32)
+        .bind(0_i32)
+        .bind(mail)
+        .bind(vec![id])
+        .bind(archives)
+        .fetch_all(db)
+        .await
+}
+
+pub(crate) async fn catalogue_archives(
+    db: &mut PgConnection,
+    agent: i32,
+    id: Uuid,
+    mail: bool,
+    remote: &[i32],
+) -> Result<Vec<(i32, i32, String)>, sqlx::Error> {
+    if remote.is_empty() {
+        return Ok(Vec::new());
+    }
+    static TARGETS: LazyLock<String> = LazyLock::new(|| format!(
+        "WITH args AS (SELECT $4::integer)
+         SELECT DISTINCT c.id,c.service_id,s.messenger_config->>'service'
+         FROM ({}) e JOIN public.connections c ON c.id=e.connection_id
+         JOIN public.services s ON s.id=c.service_id
+         WHERE e.node_id=$2 AND e.journal AND c.id=ANY($3::integer[])",
+        catalogue_entries_sql()
+    ));
+    sqlx::query_as(&TARGETS)
+        .bind(agent)
+        .bind(id)
+        .bind(remote)
+        .bind(0_i32)
+        .bind(mail)
+        .bind(None::<Vec<Uuid>>)
+        .fetch_all(db)
+        .await
 }
 
 #[derive(Debug)]
@@ -59,14 +127,14 @@ pub(crate) async fn probe_catalogue(
     let archives = crate::app::messenger::archived_accounts(&mut db, agent, encryption, verified).await?;
     // The shared catalogue relation uses $5 because Browse also binds its
     // criteria, offset and limit. Keep the same relation for rebinding here.
-    let query = format!(
+    static PROOFS: LazyLock<String> = LazyLock::new(|| format!(
         "WITH inputs AS (SELECT $2::uuid[] AS ids, $3::integer, $4::integer)
          SELECT observed.* FROM ({}) observed CROSS JOIN inputs
          WHERE observed.id = ANY(inputs.ids)",
         crate::app::messenger::with_archive_accounts(catalogue_entries_sql(), "$7::jsonb"),
-    );
+    ));
     let ids: Vec<_> = candidates.iter().map(|candidate| candidate.id).collect();
-    let live: BTreeMap<_, _> = sqlx::query_as::<_, CatalogueEntry>(&query)
+    let live: BTreeMap<_, _> = sqlx::query_as::<_, CatalogueEntry>(&PROOFS)
         .bind(agent)
         .bind(ids)
         .bind(0_i32)
@@ -96,37 +164,26 @@ pub(crate) async fn probe_catalogue(
     } else {
         None
     };
-    let mut providers = BTreeMap::new();
-    for entry in current.iter().filter(|e| e.connected) {
-        if let std::collections::btree_map::Entry::Vacant(slot) = providers.entry(entry.connection_id) {
-            slot.insert(
-                super::connected::account(
-                    &mut db,
-                    agent,
-                    entry.connection_id,
-                    &entry.service_code,
-                    encryption,
-                )
-                .await?
-                .map(std::sync::Arc::new),
-            );
-        }
-    }
+    let requested = current.iter().filter(|entry| entry.connected)
+        .map(|entry| (entry.connection_id, entry.service_code.as_str())).collect();
+    let providers = super::connected::accounts(&mut db, agent, requested, encryption).await?;
     let mut inbox = BTreeMap::new();
     if mail && let Some(key) = encryption {
+        let mut parts = BTreeMap::new();
         for entry in current.iter().copied().filter(|e| !e.mail_proof.is_empty()) {
-            if let Some(check) =
-                crate::bridge::mail::indexed::prepare(&mut db, agent, entry.connection_id, &entry.uri, key)
-                    .await?
-            {
-                // Every MIME part passed its own retained-content check.
-                // One IMAP lookup proves message existence for all of them.
-                inbox
-                    .entry((entry.connection_id, entry.mail_proof.clone()))
-                    .or_insert_with(|| (check, Vec::new()))
-                    .1
-                    .push(entry.clone());
-            }
+            parts.entry((entry.connection_id, entry.uri.clone()))
+                .or_insert_with(Vec::new).push(entry);
+        }
+        let messages: Vec<_> = parts.keys().map(|(id, uri)| (*id, uri.as_str())).collect();
+        let probes = crate::bridge::mail::indexed::prepare_many(&mut db, agent, &messages, key).await?;
+        for ((id, uri), check) in probes {
+            let Some(entries) = parts.remove(&(id, uri)) else { continue };
+            // Every MIME part passed its own retained-content check. Fan out
+            // the one live message proof to all references to that part.
+            inbox.entry((id, entries[0].mail_proof.clone()))
+                .or_insert_with(|| (check, Vec::new()))
+                .1
+                .extend(entries.into_iter().cloned());
         }
     }
     db.commit().await?;
@@ -141,7 +198,7 @@ pub(crate) async fn probe_catalogue(
             continue;
         }
         if entry.connected {
-            if let Some(Some(client)) = providers.get(&entry.connection_id)
+            if let Some(client) = providers.get(&entry.connection_id)
                 && let Some((_, path)) = entry.uri.split_once("://")
             {
                 remote.push((entry.clone(), client.clone(), path.to_owned()));

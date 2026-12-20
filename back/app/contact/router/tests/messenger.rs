@@ -54,7 +54,7 @@ async fn postgres_contact_messenger_observations_preserve_private_directory_edit
             .await.unwrap(),
         first
     );
-    let renamed = directory::get(&mut tx, agent, first).await?.unwrap();
+    let renamed = directory::get(&mut tx, agent, first).await?.unwrap().card;
     assert_eq!(renamed.display_name, "Manual name");
     assert!(renamed.identities.iter().any(|i| i.namespace == "mail" && i.display_name == "New evidence"));
 

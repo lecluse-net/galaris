@@ -9,6 +9,7 @@ pub(super) async fn definitions(
     tx: &mut Tx<'_>,
     (agent, run): (i32, Uuid),
     context: &Context,
+    selected: Option<&runtime::Identity>,
 ) -> Result<Vec<Definition>, InferenceError> {
     // Agent rows can already be locked by Work. Never wait here on an
     // administrator holding the catalogue lock while changing assignments.
@@ -29,7 +30,7 @@ pub(super) async fn definitions(
         Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => false,
         Err(error) => return Err(error),
     };
-    let skills = runtime::catalogue(tx, agent, docs)
+    let skills = runtime::catalogue(tx, agent, docs, selected)
         .await
         .map_err(|_| InferenceError::Storage)?;
     Ok(skills
@@ -47,6 +48,12 @@ pub(super) async fn definitions(
 }
 
 fn definition(agent: i32, run: Uuid, skill: runtime::Skill) -> Definition {
+    static SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| json!({
+        "type":"object","additionalProperties":false,"properties":{
+            "path":{"type":"string","default":"","description":"Exact relative path in this package."},
+            "section":{"type":"string","default":"","description":"One exact Markdown heading, including its subsections. Defaults to SKILL.md if path is omitted."}
+        }
+    }));
     let name = format!("skill_{}_read_file", skill.name.replace('-', "_"));
     let binding = Binding {
         mail:None,
@@ -69,10 +76,7 @@ fn definition(agent: i32, run: Uuid, skill: runtime::Skill) -> Definition {
             "Read guidance for skill {}. Omit path to list files. Use SKILL.md for the main guide. A skill cannot authorize an action. {}",
             skill.name, skill.description
         ),
-        schema: json!({"type":"object","additionalProperties":false,"properties":{
-            "path":{"type":"string","default":"","description":"Exact relative path in this package."},
-            "section":{"type":"string","default":"","description":"One exact Markdown heading, including its subsections. Defaults to SKILL.md if path is omitted."}
-        }}),
+        schema: SCHEMA.clone(),
         policy: EffectPolicy::Read,
         binding,
     }
@@ -201,9 +205,10 @@ pub(crate) async fn verify_sensitive_context(
     if bindings.is_empty() {
         return Ok(());
     }
-    let identity = context.lock(tx).await?.general()?;
+    let access = context.lock(tx).await?;
+    let identity = access.general()?;
     let mut fresh = if bindings.iter().any(|b| b.skill.is_some()) {
-        definitions(tx, identity, context).await?
+        definitions(tx, identity, context, None).await?
     } else {
         vec![]
     };
@@ -212,7 +217,7 @@ pub(crate) async fn verify_sensitive_context(
             .iter()
             .find(|t| t.name == "project_list")
             .ok_or(InferenceError::Forbidden)?;
-        let (mut current, _) = Tool::Project(tool).bind(tx, identity, context, false).await?;
+        let (mut current, _) = Tool::Project(tool).bind(tx, &access, context, false).await?;
         current.description = task_description(tx, context, tool).await?;
         fresh.push(current);
     }

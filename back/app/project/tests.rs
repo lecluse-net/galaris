@@ -184,10 +184,10 @@ async fn postgres_project_tasks() {
     let owner = Session::new(&pool, &base, &privileges).await;
     let colleague = Session::new(&pool, &base, &privileges).await;
     let outsider = Session::new(&pool, &base, &[]).await;
-    assert_eq!(
-        outsider.post("list", &json!({})).await.0,
-        StatusCode::FORBIDDEN
-    );
+    let denial = outsider.post("list", &json!({})).await;
+    assert_eq!(denial.0, StatusCode::FORBIDDEN);
+    assert_eq!(outsider.post("list", &Value::Null).await, denial);
+    assert_eq!(outsider.post_profile("comment", &json!({}), "obsolete").await, denial);
     // The concurrent create scenario checks the owner's first open task.
     let root = concurrent_edits(&owner).await;
     project_selection(&owner, &colleague).await;
@@ -249,7 +249,21 @@ async fn postgres_project_tasks() {
     let topic = manager.get(task).await["topics"][0]["id"].clone();
     manager.apply(task, "untopic", json!({"topic_id":topic})).await;
     assert_eq!(manager.get(task).await["topics"], json!([]));
-    let child = manager.create("Review notes", None).await;
+    let project = manager.ok("save_project", json!({"label":"Review notes"})).await;
+    let mut draft = json!({
+        "title":" Review notes ", "event_id":Uuid::new_v4(), "project_id":project["id"],
+        "priority":"HIGH", "description":"<p>Confidential checklist</p>",
+        "start_date":"2030-01-15", "due_date":"2030-01-14",
+    });
+    assert_eq!(manager.post("create", &draft).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    draft["due_date"] = json!("2030-01-17");
+    let child = manager.ok("create", draft).await["id"].as_i64().unwrap();
+    let created = manager.get(child).await;
+    assert_eq!(created["description"], "<p>Confidential checklist</p>");
+    assert_eq!(created["priority"], "HIGH");
+    assert_eq!(created["events"][0]["snapshot"]["due_date"], "2030-01-17");
+    assert_eq!(created["events"][0]["version"], created["lock_version"]);
+    assert!(!created["events"].to_string().contains("Confidential checklist"));
     let inaccessible = json!({"id":child,"parent_id":private});
     assert_eq!(manager.post("preview", &inaccessible).await.0, StatusCode::FORBIDDEN);
     let preview = manager.ok("preview", json!({"id":child,"parent_id":parent})).await;
@@ -294,7 +308,12 @@ async fn postgres_project_tasks() {
         owner.post("configure", &state).await.0,
         StatusCode::FORBIDDEN
     );
-    manager.ok("configure", state).await;
+    let config = manager.ok("configure", state.clone()).await;
+    let version = "SELECT ctid::text FROM project_task_status WHERE code='REVIEW'";
+    let before: String = sqlx::query_scalar(version).fetch_one(&pool).await.unwrap();
+    assert_eq!(manager.ok("configure", state).await, config);
+    let after: String = sqlx::query_scalar(version).fetch_one(&pool).await.unwrap();
+    assert_eq!(before, after);
     owner
         .apply(
             private,
@@ -438,7 +457,10 @@ async fn rollup(owner: &Session, root: i64) {
                 .unwrap()
                 .iter()
                 .any(|event| event["cause_event_id"] == cause
-                    && event["actor_user_id"] == owner.user_id)
+                    && event["actor_user_id"] == owner.user_id
+                    && event["version"] == task["lock_version"]
+                    && event["snapshot"]["status"] == task["status"]
+                    && event["snapshot"]["progress"] == task["progress"])
         );
     }
     owner.apply(a, "archive", json!({"archived":true})).await;
@@ -678,6 +700,8 @@ async fn relations(owner: &Session, colleague: &Session) {
 async fn project_selection(owner: &Session, other: &Session) {
     let a = owner.ok("save_project", json!({"label":"Alpha"})).await["id"].clone();
     let b = owner.ok("save_project", json!({"label":"Beta"})).await["id"].clone();
+    owner.ok("save_project", json!({"id":b,"label":" Beta ","expected_lock_version":1})).await;
+    assert_eq!(owner.ok("project", json!({"id":b})).await["lock_version"], 1);
     assert_eq!(
         other.post("select_project", &json!({"id":a})).await.0,
         StatusCode::NOT_FOUND
@@ -761,7 +785,8 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     let command = owner.command(id, json!({})).await;
     let form = || reqwest::multipart::Form::new()
         .text("command", command.to_string())
-        .part("file", reqwest::multipart::Part::bytes(b"example".to_vec()).file_name("sample.txt"));
+        .part("file", reqwest::multipart::Part::bytes(b"example".to_vec()).file_name("sample.txt"))
+        .part("file", reqwest::multipart::Part::bytes(b"second".to_vec()).file_name("second.txt"));
     let denied = colleague.client.post(&url).bearer_auth(&colleague.token).multipart(form()).send().await.unwrap();
     assert!(denied.status().is_client_error());
     for _ in 0..2 {
@@ -770,9 +795,16 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     }
     let detail = owner.get(id).await;
     let files = detail["attachments"].as_array().unwrap();
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[0]["name"], "sample.txt");
-    let file = files[0]["id"].as_str().unwrap();
+    assert_eq!(files.len(), 2);
+    let primary = files.iter().find(|row| row["name"] == "sample.txt").unwrap();
+    let secondary = files.iter().find(|row| row["name"] == "second.txt").unwrap();
+    let file = primary["id"].as_str().unwrap();
+    let other = secondary["id"].as_str().unwrap();
+    let url = format!("{}/{id}/attachments/{other}", owner.base);
+    let bytes = owner.client.get(url).bearer_auth(&owner.token)
+        .send().await.unwrap().bytes().await.unwrap();
+    assert_eq!(bytes.as_ref(), b"second");
+    owner.apply(id, "detach", json!({"attachment_id":other})).await;
     let download = format!("{}/{id}/attachments/{file}", owner.base);
     let read = |s: &Session| s.client.get(&download).bearer_auth(&s.token);
     let insights = |task: i64| colleague.client
@@ -788,12 +820,25 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
     assert!(resolve(colleague).send().await.unwrap().json::<Value>().await.unwrap().is_null());
     let uri = format!("file://{file}");
     let target = owner.create("Reference destination", None).await;
-    owner.apply(target, "comment", json!({"content":"See file","resource_uris":[uri]})).await;
-    let link = &owner.get(target).await["attachments"][0];
-    assert_eq!(link["source_task_id"], id);
-    assert_eq!(link["source_file_id"], file);
-    assert_ne!(link["id"], file);
-    owner.apply(target, "detach", json!({"attachment_id":link["id"]})).await;
+    // A denied reference rolls back the complete comment, including earlier
+    // valid aliases. Repeating a file still creates distinct links.
+    let unavailable = format!("file://{}", Uuid::new_v4());
+    owner.reject(target, "comment", json!({"content":"Mixed access","resource_uris":[uri,unavailable]})).await;
+    let empty = owner.get(target).await;
+    assert_eq!(empty["comments"], json!([]));
+    assert_eq!(empty["attachments"], json!([]));
+    owner.apply(target, "comment", json!({"content":"See file","resource_uris":[uri,uri]})).await;
+    let comment = owner.get(target).await;
+    let links = comment["attachments"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    assert_ne!(links[0]["id"], links[1]["id"]);
+    for link in links {
+        assert_eq!(link["source_task_id"], id);
+        assert_eq!(link["source_file_id"], file);
+        assert_ne!(link["id"], file);
+        assert_eq!(link["comment_id"], comment["comments"][0]["id"]);
+        owner.apply(target, "detach", json!({"attachment_id":link["id"]})).await;
+    }
     assert!(owner.get(target).await["attachments"].as_array().unwrap().is_empty());
     assert_eq!(read(owner).send().await.unwrap().status(), StatusCode::OK);
     let private = colleague.create("Unrelated task", None).await;

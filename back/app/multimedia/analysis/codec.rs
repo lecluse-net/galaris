@@ -1,10 +1,11 @@
 use super::*;
+use axum::body::Bytes;
 use crate::app::audio::normalization::codec_command;
 use std::{process::Stdio, time::Duration};
 use tokio::io::AsyncReadExt;
 
 pub(super) async fn decode(
-    bytes: Vec<u8>,
+    bytes: Bytes,
     probe: bool,
     args: &[&str],
     limit: usize,
@@ -72,14 +73,16 @@ impl Plan {
             let bytes = std::mem::take(&mut self.bytes);
             let media = self.source.media.clone();
             self.bytes = tokio::task::spawn_blocking(move || {
-                crate::app::image::analysis::validate(&bytes, &media)?;
-                Ok::<_, InferenceError>(bytes)
+                crate::app::image::analysis::validate(bytes, &media)
             })
             .await
             .map_err(|_| STORAGE)??;
             return Ok(());
         }
-        let probe=tokio::time::timeout(Duration::from_secs(15),decode(self.bytes.clone(),true,&[
+        // Share the bounded input only within this decode. Each child
+        // still gets a fresh sealed descriptor with its own seek position.
+        let input = Bytes::from(std::mem::take(&mut self.bytes));
+        let probe=tokio::time::timeout(Duration::from_secs(15),decode(input.clone(),true,&[
             "-show_entries","format=duration:stream=index,codec_type,codec_name:stream_tags=language:stream_disposition=default",
             "-of","json","-i","fd:"],256000)).await.map_err(|_|InferenceError::Deadline)??;
         let metadata: Value = serde_json::from_slice(&probe).map_err(|_| INVALID)?;
@@ -101,7 +104,7 @@ impl Plan {
         }
         if self.op == Read::Audio {
             self.bytes = decode(
-                std::mem::take(&mut self.bytes),
+                input,
                 false,
                 &[
                     "-nostdin",
@@ -134,6 +137,7 @@ impl Plan {
             return Ok(());
         }
         if self.transcript.is_some() {
+            self.bytes = input.into();
             return Ok(());
         }
         let mut warnings = Vec::new();
@@ -152,7 +156,7 @@ impl Plan {
                 _ => return Err(INVALID),
             };
             if let Some(text) =
-                captions(self.captions.take().ok_or(INVALID)?, Some(format), "0:s:0").await
+                captions(self.captions.take().ok_or(INVALID)?.into(), Some(format), "0:s:0").await
             {
                 chosen = Some((
                     text,
@@ -185,7 +189,7 @@ impl Plan {
                 let Some(index) = track["index"].as_u64() else {
                     continue;
                 };
-                if let Some(text) = captions(self.bytes.clone(), None, &format!("0:{index}")).await
+                if let Some(text) = captions(input.clone(), None, &format!("0:{index}")).await
                 {
                     chosen = Some((
                         text,
@@ -226,10 +230,11 @@ impl Plan {
         self.transcript = Some(transcript);
         if status == "unavailable"
             && self.speech_model.is_some()
-            && let Ok(parts) = super::speech::segments(self.bytes.clone()).await
+            && let Ok(parts) = super::speech::segments(input.clone()).await
         {
             self.speech_parts = parts;
         }
+        self.bytes = input.into();
         Ok(())
     }
     pub(super) fn specialist_prompt(&self) -> String {
@@ -265,7 +270,7 @@ pub(super) fn enrich(prompt: &str, transcript: &Value) -> (String, bool) {
     )
 }
 
-async fn captions(bytes: Vec<u8>, format: Option<&str>, track: &str) -> Option<String> {
+async fn captions(bytes: Bytes, format: Option<&str>, track: &str) -> Option<String> {
     let mut args = vec!["-nostdin"];
     if let Some(value) = format {
         args.extend(["-f", value]);

@@ -66,7 +66,7 @@ impl Table<'_> {
             settings.restore(&mut transaction).await?;
             transaction.commit().await?;
         }
-        destination.commit().await?;
+        destination.commit(self.schema == "public" && inserted > 0).await?;
         Ok(inserted)
     }
 
@@ -90,7 +90,7 @@ impl Table<'_> {
             Ok(())
         })
         .await?;
-        destination.commit().await?;
+        destination.commit(self.schema == "public" && inserted > 0).await?;
         Ok(inserted)
     }
 }
@@ -155,8 +155,11 @@ impl<'a> Destination<'a> {
         .await
     }
 
-    async fn commit(mut self) -> Result<(), DbAdminError> {
+    async fn commit(mut self, invalidate: bool) -> Result<(), DbAdminError> {
         self.settings.restore(&mut self.transaction).await?;
+        if invalidate {
+            crate::core::store::stage(&mut self.transaction, &[]).await?;
+        }
         self.transaction.commit().await?;
         Ok(())
     }

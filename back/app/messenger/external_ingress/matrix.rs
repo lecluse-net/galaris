@@ -2,6 +2,19 @@
 //! The caller locks the exact account before inspecting or writing this state.
 use super::{IngressError, Scope, Tx};
 
+/// Sending requires a positively matched sync identity. A first sync may
+/// independently establish one with the compare-and-set below.
+pub(crate) async fn bound(db: &mut Tx<'_>, scope: Scope, binding: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.messenger_listener_state
+         WHERE connection_id=$1 AND protocol_cursors->>'matrix_account'=$2 FOR SHARE)",
+    )
+    .bind(scope.connection_id)
+    .bind(binding)
+    .fetch_one(&mut **db)
+    .await
+}
+
 pub(crate) async fn cursor(
     db: &mut Tx<'_>,
     scope: Scope,

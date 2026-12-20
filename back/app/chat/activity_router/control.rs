@@ -8,7 +8,6 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::super::message_router::lock_chat_grant;
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
@@ -75,7 +74,7 @@ pub(super) async fn apply(
         .await
         .map_err(control_error)?
         .ok_or_else(&denied)?;
-    if lock_chat_grant(&mut db, &actor, SEND).await?.is_none()
+    if authorize::lock_grant_language(&mut db, &actor, &[SEND]).await?.is_none()
         || !lock_human_dialogue_for_role(&mut db, target.agent_id, actor.user.id, actor.role_id)
             .await?
     {

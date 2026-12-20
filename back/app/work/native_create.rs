@@ -18,7 +18,7 @@ use super::{
     native_plan::reserve::has_text_result_contract,
     native_text::{
         LaunchError, WORKER, catalog, explicit_exec_effort, is_explicit_plan, plain_objective,
-        scheduler_limits,
+        SCHEDULER_PARAMS, scheduler_limits,
     },
 };
 
@@ -121,18 +121,10 @@ pub(super) async fn create_in(
         .agent_id
         .filter(|id| *id > 0)
         .ok_or(LaunchError::NotFound)?;
-    let (user_language, driver) = sqlx::query_as::<_, (Option<String>, String)>(
-        "SELECT u.language,a.agent_driver FROM public.agents a
-         JOIN public.users u ON u.id=$2 AND u.is_active
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND (a.user_id=$2 OR $3)
-         FOR SHARE OF a,u",
-    )
-    .bind(agent_id)
-    .bind(user_id)
-    .bind(manage_all)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(LaunchError::NotFound)?;
+    let (user_language, driver) =
+        crate::app::agent::lock_requester_driver(tx, agent_id, user_id, manage_all)
+            .await?
+            .ok_or(LaunchError::NotFound)?;
     let policy = DriverPolicy::for_driver(Some(&driver)).map_err(|_| LaunchError::Unsupported)?;
     let (route, effort) = human_work_controls(policy, &text, route, effort);
     let automatic = super::native_text::needs_dispatch(route, effort);
@@ -182,7 +174,7 @@ pub(super) async fn create_in(
                 },
             ) {
                 Ok(DispatchSelection::Infer(_)) if automatic => {
-                    if catalog::resolve_dispatch(tx, agent_id, user_id, encryption)
+                    if catalog::resolve_dispatch_profile(tx, target.profile, user_id, encryption)
                         .await?
                         .is_none()
                         && effort == Some("high")
@@ -208,19 +200,16 @@ pub(super) async fn create_in(
             }
         }
     }
-    scheduler_limits(tx).await?;
-    let language = match supported_language(user_language.as_deref()) {
-        Some(language) => language,
-        None => {
-            let default = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT value FROM public.params WHERE name='DEFAULT_LANGUAGE' FOR SHARE",
-            )
-            .fetch_optional(&mut **tx)
-            .await?
-            .flatten();
-            supported_language(default.as_deref()).unwrap_or("en")
-        }
-    };
+    let language = supported_language(user_language.as_deref());
+    let mut keys = SCHEDULER_PARAMS.to_vec();
+    if language.is_none() {
+        keys.push("DEFAULT_LANGUAGE");
+    }
+    let settings = crate::core::params::lock_stored_values(tx, &keys).await?;
+    scheduler_limits(&settings)?;
+    let language = language
+        .or_else(|| supported_language(settings.get("DEFAULT_LANGUAGE").and_then(Option::as_deref)))
+        .unwrap_or("en");
     let task = admit_project(tx, user_id, body.project_task_uri).await?;
     let id = Uuid::new_v4();
     let mut data = json!({"language": language, "_original_demand": objective,
@@ -362,25 +351,9 @@ async fn admit_project(
             .or_else(|| uri.strip_prefix("galaris://project_task/"))
             .and_then(|value| value.parse::<i32>().ok().filter(|id| *id > 0 && id.to_string() == value))
             .ok_or(LaunchError::InvalidInput)?;
-        sqlx::query("SELECT pg_advisory_xact_lock(185211,1)")
-            .execute(&mut **tx)
-            .await?;
-        if !crate::app::project::can_edit(tx, Some(user_id), None, task).await? {
+        if !crate::app::project::attach_work(tx, user_id, task).await? {
             return Err(LaunchError::NotFound);
         }
-        let result = sqlx::query(
-            "INSERT INTO public.project_task_events(task_id,event_type,actor_user_id)
-             SELECT id,'work',$2 FROM public.project_tasks
-             WHERE id=$1 AND archived_at IS NULL AND deleted_at IS NULL",
-        )
-        .bind(task)
-        .bind(user_id)
-        .execute(&mut **tx)
-        .await?;
-        if result.rows_affected() != 1 {
-            return Err(LaunchError::NotFound);
-        }
-        crate::core::websocket::notify(tx, "project.invalidate", None, json!({})).await?;
         Some(task)
     } else {
         None

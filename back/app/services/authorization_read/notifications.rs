@@ -12,9 +12,19 @@ use crate::{
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use tokio::time::{Duration, MissedTickBehavior};
 use uuid::Uuid;
+
+/// Postgres releases these hints only when the action transaction commits.
+/// Recipients reread the durable journal, including after listener recovery.
+pub(in crate::app::services) async fn requested(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    crate::core::websocket::notify(db, "approval.request", None, serde_json::Value::Null).await
+}
+
+pub(in crate::app::services) async fn changed(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    crate::core::websocket::notify(db, "approval.wake", None, serde_json::Value::Null).await
+}
 
 pub(crate) async fn serve(state: AppState) {
     let mut notifications = crate::app::signals::APPROVAL.clock(Duration::from_secs(2));
@@ -30,18 +40,8 @@ pub(crate) async fn serve(state: AppState) {
                 }
             }
             _=notifications.tick()=>{
-                if let Some(key)=state.encryption.as_deref()
-                    && tick(&state.pool,key).await.is_err(){
-                    notifications.retry();
-                    tracing::warn!("Authorization notification discovery failed");
-                }
-                if state.encryption.is_some() {
-                    notifications.deadline(sqlx::query_scalar(
-                        "SELECT min(notification_due_at) FROM public.service_action_authorizations
-                         WHERE status='pending' AND interaction_id IS NULL
-                           AND (expires_at IS NULL OR expires_at>statement_timestamp())
-                           AND ((source='mcp' AND runtime='internal') OR (source='runtime' AND runtime='openai_messages'))"
-                    ).fetch_one(&state.pool).await);
+                if let Some(key) = state.encryption.as_deref() {
+                    notifications.deadline(tick(&state.pool, key).await);
                 }
             }
         }
@@ -58,20 +58,24 @@ struct Lease {
     version: String,
 }
 
-async fn tick(pool: &PgPool, key: &Encryption) -> Result<(), sqlx::Error> {
-    let ids:Vec<Uuid>=sqlx::query_scalar(
-        "SELECT id FROM public.service_action_authorizations
-         WHERE notification_due_at<=statement_timestamp() AND status='pending' AND interaction_id IS NULL
+async fn tick(pool: &PgPool, key: &Encryption) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    // Keep the short retry interval while any due item could be locked or
+    // beyond the first page. Quiet queues need one round trip per deadline.
+    let (ids, next): (Vec<Uuid>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "WITH pending AS NOT MATERIALIZED (
+         SELECT id,created_at,notification_due_at FROM public.service_action_authorizations
+         WHERE notification_due_at IS NOT NULL AND status='pending' AND interaction_id IS NULL
            AND (expires_at IS NULL OR expires_at>statement_timestamp())
-           AND ((source='mcp' AND runtime='internal') OR (source='runtime' AND runtime='openai_messages'))
-         ORDER BY created_at,id LIMIT 20"
-    ).fetch_all(pool).await?;
+           AND ((source='mcp' AND runtime='internal') OR (source='runtime' AND runtime='openai_messages')))
+         SELECT ARRAY(SELECT id FROM pending WHERE notification_due_at<=statement_timestamp()
+                      ORDER BY created_at,id LIMIT 20), (SELECT min(notification_due_at) FROM pending)",
+    ).fetch_one(pool).await?;
     for id in ids {
         if attempt(pool, key, id).await.is_err() {
             tracing::warn!(%id,"Authorization notification deferred");
         }
     }
-    Ok(())
+    Ok(next)
 }
 
 async fn claim(db: &mut Tx<'_>, id: Uuid) -> Result<Option<Lease>, sqlx::Error> {

@@ -57,7 +57,8 @@ async fn scoped(
     headers: &HeaderMap,
     query: Result<Query<Agent>, QueryRejection>,
 ) -> Result<(Transaction<'static, Postgres>, bool, Agent), ApiError> {
-    let (mut tx, global) = read_scope(state, actor, headers).await?;
+    let (mut tx, reader) = read_scope(state, actor, headers).await?;
+    let global = reader.global;
     let invalid = || {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -75,15 +76,7 @@ async fn scoped(
     if query.agent_id < 1 {
         return Err(invalid());
     }
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.agents
-         WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3))",
-    )
-    .bind(query.agent_id)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_one(&mut *tx)
-    .await?;
+    let exists = crate::app::agent::managed(&mut *tx, query.agent_id, actor.user.id, global).await?;
     if !exists {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,

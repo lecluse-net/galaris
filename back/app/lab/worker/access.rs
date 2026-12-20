@@ -25,40 +25,18 @@ pub(super) async fn authorized(
         "lab_run_start" | "lab_run_resume" | "lab_run_rejudge" => action,
         _ => return Ok(false),
     };
-    let service = sqlx::query_scalar::<_, i32>("SELECT id FROM public.services WHERE code='lab'")
-        .fetch_optional(&mut *db)
-        .await?;
-    let Some(service) = service else {
-        return Ok(false);
-    };
-    capabilities::lock_service_policy_read(db, service).await?;
-    let accounts = sqlx::query_scalar::<_, i32>(
-        "SELECT c.id FROM public.connections c
-         JOIN public.services s ON s.id=c.service_id AND s.code='lab'
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE c.agent_id=$1 AND c.service_id=$2 AND c.active
-         ORDER BY c.id FOR SHARE OF s,c,a",
-    )
-    .bind(agent)
-    .bind(service)
-    .fetch_all(&mut *db)
-    .await?;
     let capability = Capability {
         name,
         kind: Kind::Tool,
         native: true,
         default: State::Ask,
     };
-    for account in accounts {
-        // Use the same resolver as native_capabilities::policy. Storage errors
-        // must abort the claim rather than permanently revoke the benchmark.
-        match capabilities::resolve(db, account, service, capability).await {
-            Ok(policy) if policy.effective_state == State::Enabled => return Ok(true),
-            Err(capabilities::Error::Storage(error)) => return Err(error),
-            _ => {}
-        }
+    // Storage failures must abort the claim rather than revoke the benchmark.
+    match capabilities::lock_agent_enabled(db, agent, "lab", capability).await {
+        Ok(enabled) => Ok(enabled),
+        Err(capabilities::Error::Storage(error)) => Err(error),
+        Err(_) => Ok(false),
     }
-    Ok(false)
 }
 
 /// Live lab_run attribution from llm.user_attribution. Include historical

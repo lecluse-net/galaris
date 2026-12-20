@@ -8,7 +8,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{definition_result, definitions, lock_service, management, not_found};
+use super::{definition_result, definitions, management, not_found};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, query_flag},
@@ -113,6 +113,33 @@ pub(super) struct ImportQuery {
     overwrite: Option<String>,
 }
 
+/// Service codes select the advisory lock. Recheck the code on the
+/// locked definition before importing any replacement into that row.
+async fn import_target(
+    db: &mut sqlx::PgConnection,
+    code: &str,
+    overwrite: bool,
+    headers: &HeaderMap,
+) -> Result<Option<(definitions::LockedDefinition, String)>, ApiError> {
+    let existing: Option<(i32, bool)> =
+        sqlx::query_as("SELECT id,can_disable FROM public.services WHERE code=$1")
+            .bind(code)
+            .fetch_optional(&mut *db)
+            .await?;
+    let Some((id, editable)) = existing else {
+        return Ok(None);
+    };
+    if !editable {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "System Service is read-only"));
+    }
+    if !overwrite {
+        return Err(ApiError::new(StatusCode::CONFLICT, "Service code already exists"));
+    }
+    let current = definitions::lock_for_update(db, id).await?.ok_or_else(|| not_found(headers))?;
+    let mode = current.import_mode(code)?.ok_or_else(|| not_found(headers))?;
+    Ok(Some((current, mode)))
+}
+
 pub(super) async fn import(
     State(state): State<AppState>,
     actor: Actor,
@@ -144,31 +171,10 @@ pub(super) async fn import(
     if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["SERVICE_EDIT"]).await? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Missing privilege"));
     }
-    let existing: Option<(i32, bool)> =
-        sqlx::query_as("SELECT id,can_disable FROM public.services WHERE code=$1")
-            .bind(code)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let outcome = if let Some((id, editable)) = existing {
-        if !editable {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "System Service is read-only",
-            ));
-        }
-        if !overwrite {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "Service code already exists",
-            ));
-        }
+    let existing = import_target(&mut tx, code, overwrite, &headers).await?;
+    let created = existing.is_none();
+    let outcome = if let Some((current, mode)) = existing {
         super::super::catalog_validation::validate(&definition).map_err(|_| invalid())?;
-        if !lock_service(&mut tx, id).await? {
-            return Err(not_found(&headers));
-        }
-        let mode: String = sqlx::query_scalar(
-            "SELECT COALESCE(mcp_config #>> '{auth,type}', 'none') FROM public.services WHERE id=$1 AND code=$2")
-            .bind(id).bind(code).fetch_optional(&mut *tx).await?.ok_or_else(|| not_found(&headers))?;
         let fields = definition.as_object_mut().ok_or_else(invalid)?;
         fields.entry("description").or_insert(json!(""));
         fields
@@ -191,12 +197,12 @@ pub(super) async fn import(
             fields.entry(key).or_insert(Value::Null);
         }
         fields.insert("expected_mcp_auth_type".into(), json!(mode));
-        definitions::write_locked(&mut tx, id, definition, state.encryption.as_deref()).await?
+        current.write(&mut tx, definition, state.encryption.as_deref()).await?
     } else {
         definitions::create_locked(&mut tx, definition, state.encryption.as_deref()).await?
     };
     let mut result = definition_result(outcome, &headers)?;
-    result["created"] = json!(existing.is_none());
+    result["created"] = json!(created);
     crate::core::events::Fact::ServiceImported.commit(tx).await?;
     Ok(Json(result))
 }

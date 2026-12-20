@@ -28,13 +28,12 @@ pub(crate) fn rejected() -> Outcome {
 
 pub(super) async fn definitions(
     tx: &mut Tx<'_>,
-    agent: i32,
-    run: Uuid,
-    requester: Option<i32>,
+    access: &Access,
     key: &Encryption,
 ) -> Result<Vec<Definition>, InferenceError> {
+    let (agent, run) = access.identity;
     let (service, connection, hash) = caps::console::binding(tx, agent).await?;
-    service_reads::require_owner(tx, agent, requester).await?;
+    access.work_owner()?;
     // A configured but incomplete account may still be diagnosed via status.
     BoundConsole::resolve(tx, connection, agent, key)
         .await
@@ -46,14 +45,14 @@ pub(super) async fn definitions(
             }
         })?;
     let mut list = Vec::new();
-    for op in Operation::ALL {
-        let tool = op.tool();
-        let mode = caps::policy(tx, service, connection, tool.capability())
-            .await?
-            .effective_state;
+    let tools = Operation::ALL.map(Operation::tool);
+    let policies = caps::tool_policies(tx, service, Some(connection), &tools).await?;
+    for (op, policy) in Operation::ALL.into_iter().zip(policies) {
+        let mode = policy.effective_state;
         if !matches!(mode, State::Ask | State::Enabled) {
             continue;
         }
+        let tool = op.tool();
         list.push(Definition {
             name: tool.name.into(),
             description: tool.description.into(),
@@ -141,8 +140,7 @@ async fn authority(tx: &mut Tx<'_>, context: &Context) -> Result<i32, InferenceE
     if claim.driver == WorkDriver::ClaudeEmbedded {
         caps::console::require_execution(tx, claim.driver.code()).await?;
     }
-    service_reads::require_owner(tx, claim.agent_id, active.requester_user_id).await?;
-    active.requester_user_id.ok_or(DENIED)
+    active.owner()
 }
 
 pub(super) async fn check(

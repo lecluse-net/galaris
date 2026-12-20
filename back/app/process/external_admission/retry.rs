@@ -96,9 +96,23 @@ pub(super) async fn retry(
     Path(id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut tx = state.pool.begin().await?;
-    actor.lock_grant(&mut tx, &headers, CONTROL).await?;
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, _) = super::super::run_access::Grants::pin(&mut tx, &actor, &headers, CONTROL)
+        .await?
+        .management();
+    let (req, receipt) = restart(&mut tx, &actor, &headers, id, global).await?;
+    tx.commit().await?;
+    metrics::run_started(&req.workflow_id, n8n::SERVICE_CODE);
+    metrics::retry_request(n8n::SERVICE_CODE);
+    Ok(accepted(&headers, &req, receipt))
+}
+
+async fn restart(
+    tx: &mut Tx<'_>,
+    actor: &Actor,
+    headers: &HeaderMap,
+    id: Uuid,
+    global: bool,
+) -> Result<(Request, Receipt), ApiError> {
     let source = sqlx::query_as::<_, Source>(
         "SELECT r.id,r.process_id,r.launcher_agent_id,d.engine_process_id,r.status,
                 r.input,r.work_id,r.parent_run_id,r.root_run_id,r.caller_node_attempt_id,r.launch_snapshot
@@ -111,19 +125,19 @@ pub(super) async fn retry(
     .bind(id)
     .bind(global)
     .bind(actor.user.id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| {
         ApiError::new(
             StatusCode::NOT_FOUND,
-            localized(&headers, ["Run not found.", "Exécution introuvable.", "未找到运行。"]),
+            localized(headers, ["Run not found.", "Exécution introuvable.", "未找到运行。"]),
         )
     })?;
     if !matches!(source.status.as_str(), "error" | "cancelled") {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             localized(
-                &headers,
+                headers,
                 [
                     "Only failed or cancelled runs can be retried.",
                     "Seules les exécutions en échec ou annulées peuvent être relancées.",
@@ -133,11 +147,11 @@ pub(super) async fn retry(
         ));
     }
     let req = source.request()?;
-    let (definition, label) = eligible(&mut tx, req.agent_id, &req.workflow_id)
+    let (definition, label) = eligible(tx, req.agent_id, &req.workflow_id)
         .await?
         .filter(|(id, _)| *id == source.process_id)
         .ok_or_else(unavailable)?;
-    let receipt = admit(&mut tx, &actor, &req, definition, &label, Some(&source))
+    let receipt = admit(tx, actor, &req, definition, &label, Some(&source))
         .await
         .map_err(|e| {
             if e.status() == StatusCode::FORBIDDEN {
@@ -153,7 +167,7 @@ pub(super) async fn retry(
         ));
     }
     external_callback::append(
-        &mut tx,
+        tx,
         id,
         "run.retried",
         "galaris",
@@ -161,8 +175,5 @@ pub(super) async fn retry(
         json!({"new_run_id":receipt.id}),
     )
     .await?;
-    tx.commit().await?;
-    metrics::run_started(&req.workflow_id, n8n::SERVICE_CODE);
-    metrics::retry_request(n8n::SERVICE_CODE);
-    Ok(accepted(&headers, &req, receipt))
+    Ok((req, receipt))
 }

@@ -9,13 +9,12 @@ pub(crate) async fn read_memory_resource(
     id: Uuid,
     expected_hash: &str,
 ) -> Result<Vec<u8>, DiskError> {
-    // Older payloads remain readable when the operator lowers the write limit.
-    let limit = resource_limit(db).await?.max(DEFAULT_RESOURCE_LIMIT);
-    if let Some(path) = std::env::var_os("GALARIS_MEMORY_ROOT").map(PathBuf::from) {
-        let marker: Option<Uuid> =
-            sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='memory-legacy'")
-                .fetch_optional(&mut *db)
-                .await?;
+    let limit = if let Some(path) = std::env::var_os("GALARIS_MEMORY_ROOT").map(PathBuf::from) {
+        static SQL: LazyLock<String> = LazyLock::new(|| format!(
+            "SELECT (SELECT id FROM public.file_stores WHERE code='memory-legacy'), ({RESOURCE_LIMIT_SQL})"
+        ));
+        let (marker, raw) = sqlx::query_as(&SQL).fetch_one(&mut *db).await?;
+        let limit = parse_resource_limit(raw).max(DEFAULT_RESOURCE_LIMIT);
         let hash = expected_hash.to_owned();
         let data = tokio::task::spawn_blocking(move || {
             legacy_bytes(&path, marker, id, &hash, limit as u64)
@@ -25,7 +24,10 @@ pub(crate) async fn read_memory_resource(
         if let Some(bytes) = data {
             return Ok(bytes);
         }
-    }
+        Some(limit)
+    } else {
+        None
+    };
     let path = super::super::configured_file_root().ok_or(DiskError::Unavailable)?;
     read_managed(db, &path, id, limit, Some(expected_hash)).await
 }

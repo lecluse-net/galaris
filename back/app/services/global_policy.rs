@@ -45,9 +45,12 @@ pub(super) async fn apply(
     let code = args["service_code"].as_str().ok_or(DENIED)?;
     if args.get("params").is_some() {
         let (schema, updates) = defaults(tx, id, args, key).await?;
-        let result = super::administration::persist_globals(tx, id, &schema, updates)
+        let (result, written) = super::administration::persist_globals(tx, id, &schema, updates)
             .await
             .map_err(|_| InferenceError::Storage)?;
+        if written {
+            crate::core::store::stage(tx, &["services"]).await.map_err(storage)?;
+        }
         return Ok(
             json!({"success":true,"persisted":true,"service_code":code,"version":version(tx,code,key).await?,"global_params":result["params"],
             "refresh":{"complete":false,"message":"Native connections are read at invocation."}}),

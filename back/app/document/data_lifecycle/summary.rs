@@ -25,7 +25,11 @@ pub(in crate::app::document) async fn refresh_pending(
     media_type: &str,
     normalized: String,
 ) -> Result<bool, ApiError> {
-    if normalized.chars().count() <= summary_min_chars(db).await? {
+    let mut settings = crate::core::params::stored_values_in(&mut *db, &[
+        "DREAM_RESOURCE_SUMMARY_MIN_CHARS", "DREAM_RESOURCE_SUMMARY_MIN_CHANGED_CHARS",
+    ]).await?;
+    let threshold = summary_threshold(settings.remove("DREAM_RESOURCE_SUMMARY_MIN_CHARS").flatten());
+    if normalized.chars().count() <= threshold {
         return Ok(false);
     }
     let (generated, baseline, size): (bool, Option<String>, i64) = sqlx::query_as(
@@ -49,8 +53,8 @@ pub(in crate::app::document) async fn refresh_pending(
     let Some(previous) = baseline else {
         return Ok(true);
     };
-    let minimum = stored_value_in(db, "DREAM_RESOURCE_SUMMARY_MIN_CHANGED_CHARS")
-        .await?
+    let minimum = settings.remove("DREAM_RESOURCE_SUMMARY_MIN_CHANGED_CHARS")
+        .flatten()
         .and_then(|value| value.parse().ok())
         .unwrap_or(100);
     tokio::task::spawn_blocking(move || changed(&previous, &normalized, minimum))

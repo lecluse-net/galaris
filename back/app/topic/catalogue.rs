@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 use chrono::{DateTime, Months, NaiveDate, Utc};
 use chrono_tz::Tz;
@@ -167,16 +167,10 @@ pub(super) async fn page(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| format!("%{value}%"));
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.topics WHERE deleted_at IS NULL
-         AND ($1::text IS NULL OR title ILIKE $1 OR description ILIKE $1)",
-    )
-    .bind(pattern.as_deref())
-    .fetch_one(&mut *db)
-    .await?;
-
-    let sql = include_str!("catalogue.sql").replace("/* topic attribution */", ATTRIBUTION);
-    let items = sqlx::query_as(&sql)
+    static PAGE: LazyLock<String> = LazyLock::new(|| {
+        include_str!("catalogue.sql").replace("/* topic attribution */", ATTRIBUTION)
+    });
+    let items = sqlx::query_as(&PAGE)
         .bind(pattern.as_deref())
         .bind(skip)
         .bind(limit)
@@ -188,22 +182,27 @@ pub(super) async fn page(
         .bind(agent)
         .fetch_all(&mut *db)
         .await?;
-    let months_sql = format!(
-        "SELECT DISTINCT to_char(timezone($1, a.started_at), 'YYYY-MM')
-         FROM ({ATTRIBUTION}) a
-         WHERE a.topic_id IS NOT NULL AND ($3 OR EXISTS (
-           SELECT FROM public.agents g WHERE g.id = a.agent_id AND g.user_id = $2 AND g.deleted_at IS NULL AND ($4::int IS NULL OR g.id=$4)
-         ))"
-    );
-    let mut available_months: BTreeSet<String> = sqlx::query_scalar(&months_sql)
+    // The total must survive an empty page. Months use all accessible
+    // activity independently of the title search.
+    static SUMMARY: LazyLock<String> = LazyLock::new(|| format!(
+        "SELECT (SELECT count(*) FROM public.topics WHERE deleted_at IS NULL
+          AND ($5::text IS NULL OR title ILIKE $5 OR description ILIKE $5)),
+         ARRAY(SELECT DISTINCT to_char(timezone($1, a.started_at), 'YYYY-MM')
+           FROM ({ATTRIBUTION}) a
+           WHERE a.topic_id IS NOT NULL AND ($3 OR EXISTS (
+             SELECT FROM public.agents g WHERE g.id = a.agent_id AND g.user_id = $2
+               AND g.deleted_at IS NULL AND ($4::int IS NULL OR g.id=$4)
+           )))"
+    ));
+    let (total, months): (i64, Vec<String>) = sqlx::query_as(&SUMMARY)
         .bind(month.zone.name())
         .bind(scope.user)
         .bind(scope.global)
         .bind(agent)
-        .fetch_all(db)
-        .await?
-        .into_iter()
-        .collect();
+        .bind(pattern.as_deref())
+        .fetch_one(db)
+        .await?;
+    let mut available_months: BTreeSet<String> = months.into_iter().collect();
     available_months.insert(month.current);
     available_months.insert(month.selected.clone());
     Ok(Page {

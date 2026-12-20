@@ -1,6 +1,6 @@
 //! Single-action approvals for the agent's built-in calendar. Freeze the
 //! calendar, event and action versions before consent and after application.
-use super::super::event_commands;
+use super::super::{event_commands, execution_read};
 use super::*;
 use grants::Change;
 use uuid::Uuid;
@@ -92,32 +92,6 @@ pub(super) async fn resolve_schedule(
     Ok(false)
 }
 
-// Snapshot the actual projection in the write transaction. An implicit start,
-// another action and a manual relaunch are never proof of a requested alarm.
-async fn next_trigger(
-    tx: &mut Tx<'_>,
-    event: Uuid,
-    action: Option<Uuid>,
-) -> Result<Option<DateTime<Utc>>, InferenceError> {
-    sqlx::query_scalar(
-        "SELECT min(t.occurrence_at) FROM public.calendar_triggers t
-         JOIN public.calendar_events e ON e.id=t.event_id AND e.revision=t.event_revision
-         JOIN public.calendar_feeds f ON f.id=e.calendar_id AND f.id=t.calendar_id
-         JOIN public.connections c ON c.id=f.connection_id
-         WHERE e.id=$1 AND e.deleted_at IS NULL AND NOT e.conflict
-           AND c.active AND f.active AND f.actions_enabled AND f.deleted_at IS NULL
-           AND t.status='scheduled' AND t.completed_at IS NULL AND t.launch_number=0
-           AND t.work_id IS NULL AND t.process_run_id IS NULL AND t.occurrence_at>clock_timestamp()
-           AND CASE WHEN $2::uuid IS NULL THEN t.action_key LIKE 'ical:%'
-                    ELSE t.action_key=$2::uuid::text END",
-    )
-    .bind(event)
-    .bind(action)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(storage)
-}
-
 pub(super) async fn present(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -138,7 +112,7 @@ pub(super) async fn present(
         .remove("process_definition_id");
     result["process_code"] = json!(process.as_ref().and_then(|v| v.code.as_ref()));
     result["process_label"] = json!(process.as_ref().map(|v| &v.label));
-    result["next_reminder_at"] = json!(next_trigger(tx, receipt.event_id, None).await?);
+    result["next_reminder_at"] = json!(execution_read::next_trigger(tx, receipt.event_id, None).await.map_err(storage)?);
     Ok(result)
 }
 
@@ -222,8 +196,7 @@ pub(crate) async fn snapshot(
             Some(value) => value.parse::<Uuid>().map_err(|_| INVALID)?,
             None => Uuid::new_v5(&event.id, operation.to_string().as_bytes()),
         };
-        let row:Option<i32>=sqlx::query_scalar("SELECT revision FROM public.calendar_actions WHERE id=$1 AND event_id=$2 AND deleted_at IS NULL FOR SHARE")
-            .bind(id).bind(event.id).fetch_optional(&mut **tx).await.map_err(storage)?;
+        let row = execution_read::lock_action_revision(tx, event.id, id).await.map_err(storage)?;
         if !args["action_id"].is_null() && (row.is_none() || args["expected_revision"].is_null()) {
             return Err(INVALID);
         }
@@ -242,7 +215,7 @@ pub(crate) async fn snapshot(
         Change::Action => action[1] == args["expected_revision"],
     };
     Ok(
-        json!({"eligible":eligible,"calendar":id,"timezone":feed.timezone,"owner":agent,"connection":connection,"action":action,
+        json!({"eligible":eligible,"calendar":id,"timezone":feed.timezone,"owner":agent,"connection":feed.connection_id,"action":action,
         "schedule":schedule,"following":following,"event":event.map(|e|json!([e.id,e.revision,e.deleted,e.content_hash,e.contact_id,e.process_definition_id,e.process_scheduled_by_agent]))}),
     )
 }
@@ -252,15 +225,31 @@ pub(crate) async fn apply(
     key: &Encryption,
     connection: i32,
     op: Change,
-    mut args: Value,
+    args: Value,
     operation: Uuid,
 ) -> Result<Value, InferenceError> {
-    let (id, uid) = target(&args)?;
-    let uid = uid.to_string();
+    let (id, _) = target(&args)?;
     let feed = event_store::delegated_feed(tx, &[connection], id, true)
         .await
         .map_err(storage)?
         .ok_or(InferenceError::Forbidden)?;
+    apply_locked(tx, key, feed, op, args, operation).await
+}
+
+/// A concrete-account write already holds this exact feed for update.
+pub(super) async fn apply_locked(
+    tx: &mut Tx<'_>,
+    key: &Encryption,
+    feed: event_store::Feed,
+    op: Change,
+    mut args: Value,
+    operation: Uuid,
+) -> Result<Value, InferenceError> {
+    let (id, uid) = target(&args)?;
+    if feed.id != id {
+        return Err(InferenceError::Forbidden);
+    }
+    let uid = uid.to_string();
     if matches!(op, Change::Create | Change::Update) {
         resolve_schedule(
             tx,
@@ -278,15 +267,12 @@ pub(crate) async fn apply(
             fields.insert("timezone".into(), zone);
         }
         let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-        let receipt = event_commands::create_for_agent(tx, &[connection], id, key, data)
+        let receipt = event_commands::create_locked_for_agent(tx, &feed, key, data)
             .await
             .map_err(domain)?;
         return present(tx, feed.agent_id.ok_or(InferenceError::Forbidden)?, receipt).await;
     }
-    let event = event_store::by_uid(tx, id, &uid)
-        .await
-        .map_err(domain)?
-        .ok_or(INVALID)?;
+    let event = event_store::EventKey::Uid(&uid);
     fields.remove("uid");
     if matches!(op, Change::Update | Change::Delete) {
         if fields.get("contact_id").is_some_and(Value::is_null) {
@@ -294,10 +280,10 @@ pub(crate) async fn apply(
         }
         let receipt = if op == Change::Update {
             let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-            event_commands::update_in(tx, &feed, event.id, data, key, None).await.map(|(receipt, _)| receipt)
+            event_commands::update_in(tx, &feed, event, data, key, None).await.map(|(receipt, _)| receipt)
         } else {
             let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-            event_commands::delete_in(tx, &feed, event.id, data, key, None).await
+            event_commands::delete_in(tx, &feed, event, data, key, None).await
         }
         .map_err(domain)?;
         return present(tx, feed.agent_id.ok_or(InferenceError::Forbidden)?, receipt).await;
@@ -312,10 +298,10 @@ pub(crate) async fn apply(
         args["request_key"] = json!(operation);
     }
     let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-    let (result, _) = event_commands::write_action_in(tx, &feed, event.id, action, data, key, None)
+    let (result, _) = event_commands::write_action_in(tx, &feed, event, action, data, key, None)
         .await
         .map_err(domain)?;
     let mut receipt = json!(result);
-    receipt["next_trigger_at"] = json!(next_trigger(tx, event.id, Some(result.id)).await?);
+    receipt["next_trigger_at"] = json!(execution_read::next_trigger(tx, result.event_id, Some(result.id)).await.map_err(storage)?);
     Ok(receipt)
 }

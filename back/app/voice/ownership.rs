@@ -189,8 +189,13 @@ async fn live_calls(
         .build_query_as::<(Uuid, Uuid, String, String, bool)>()
         .fetch_all(&mut **tx)
         .await?;
-    if !calls.is_empty() {
-        let keys: Vec<i64> = calls.iter().map(|(id, ..)| lock_key(*id)).collect();
+    // A pending dial is actionable before a transport owns its lock.
+    let keys: Vec<i64> = calls
+        .iter()
+        .filter(|(_, .., pending)| !*pending)
+        .map(|(id, ..)| lock_key(*id))
+        .collect();
+    if !keys.is_empty() {
         // PostgreSQL exposes the single bigint advisory key as two unsigned
         // halves. objsubid=1 distinguishes it from the two-integer overload.
         let live = sqlx::query_scalar::<_, i64>(
@@ -259,11 +264,24 @@ pub(crate) async fn stop_calls(
 ) -> Result<String, crate::app::llm::store::StoreError> {
     let calls = live_calls(tx, agent, requester, Some(&target)).await?;
     let count = calls.len();
+    let pending: Vec<_> = calls
+        .iter()
+        .filter_map(|(id, .., pending)| pending.then_some(*id))
+        .collect();
+    if !pending.is_empty() {
+        sqlx::query(
+            "UPDATE public.voice_sessions
+             SET status='CANCELLED',finished_at=clock_timestamp(),updated_by=$2
+             WHERE id=ANY($1) AND status='DIALING'",
+        )
+        .bind(&pending)
+        .bind(requester)
+        .execute(&mut **tx)
+        .await?;
+        super::history_notice::notify_updates(tx, &pending).await?;
+    }
     for (id, room, _, transport, pending) in calls {
         if pending {
-            sqlx::query("UPDATE voice_sessions SET status='CANCELLED',finished_at=clock_timestamp(),updated_by=$2 WHERE id=$1 AND status='DIALING'")
-                .bind(id).bind(requester).execute(&mut **tx).await?;
-            super::history_notice::notify_update(tx, id).await?;
             continue;
         }
         if transport == "internal" {

@@ -235,11 +235,9 @@ pub(in crate::app::services::authorization_read_router::coexist) async fn answer
         ))
         .await;
     }
-    let (agent,mail):(i32,bool)=sqlx::query_as("SELECT a.id,EXISTS(SELECT FROM mail_outbound_deliveries d
-          WHERE d.authorization_id=r.id AND d.approval_required)
-        FROM agents a JOIN service_action_authorizations r ON r.agent_id=a.id
-        WHERE r.id=$1 AND a.deleted_at IS NULL AND r.approver_user_id=$2 AND (r.source='domain' OR a.user_id=$2)
-        FOR NO KEY UPDATE OF a").bind(id).bind(scope.viewer).fetch_optional(&mut *db).await?.ok_or_else(||closed(&headers))?;
+    let (agent, mail) = authorization_read::journal::lock_reviewer(&mut db, id, scope.viewer)
+        .await?
+        .ok_or_else(|| closed(&headers))?;
     actor.lock_grant(&mut db, &headers, DECIDE).await?;
     if mail {
         if choice.remember
@@ -248,23 +246,18 @@ pub(in crate::app::services::authorization_read_router::coexist) async fn answer
             return Err(closed(&headers));
         }
     } else {
-        let (runtime,name,expired):(bool,String,bool)=sqlx::query_as(
-            "SELECT source='runtime' AND runtime='openai_messages' AND connection_id IS NULL,capability_name,
-             expires_at IS NOT NULL AND expires_at<=clock_timestamp()
-             FROM service_action_authorizations WHERE id=$1 AND agent_id=$2 AND status='pending'
-             AND approver_user_id=$3 AND NOT dispatch_expected FOR UPDATE")
-            .bind(id).bind(agent).bind(scope.viewer).fetch_optional(&mut *db).await?.ok_or_else(||closed(&headers))?;
-        if expired {
-            sqlx::query("UPDATE service_action_authorizations SET status='expired',wake_due_at=now(),finished_at=now(),
-                notification_due_at=NULL,encrypted_arguments=NULL WHERE id=$1").bind(id).execute(&mut *db).await?;
-            crate::app::messenger::choices::sync_authorizations(&mut db, Some(id)).await?;
+        let request = authorization_read::journal::Pending::lock(&mut db, id, agent, scope.viewer)
+            .await?
+            .ok_or_else(|| closed(&headers))?;
+        if request.expired {
+            request.expire(&mut db).await?;
             db.commit().await?;
             return Err(closed(&headers));
         }
-        if runtime {
+        if request.runtime {
             let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
             if matches!(
-                runtime_permissions::matching(&mut db, key, agent, &name).await?,
+                runtime_permissions::matching(&mut db, key, agent, &request.name).await?,
                 Some((_, false))
             ) {
                 return Err(closed(&headers));
@@ -277,39 +270,21 @@ pub(in crate::app::services::authorization_read_router::coexist) async fn answer
                         scope.viewer,
                         agent,
                         "openai_messages",
-                        &name,
+                        &request.name,
                         Some(choice.approved),
                     )
                     .await?
                 {
                     return Err(closed(&headers));
                 }
-                let bound=sqlx::query("UPDATE service_action_authorizations r SET runtime_permission_id=p.id
-                     FROM runtime_action_permissions p WHERE r.id=$1 AND p.agent_id=r.agent_id AND p.runtime=r.runtime
-                     AND p.capability_name=r.capability_name AND p.approver_user_id=r.approver_user_id
-                     AND p.configuration_fingerprint=r.remember_configuration_fingerprint
-                     AND p.policy_version=r.policy_version AND p.revoked_at IS NULL AND p.allowed=$2")
-                    .bind(id).bind(choice.approved).execute(&mut *db).await?;
-                if bound.rows_affected() != 1 {
-                    return Err(closed(&headers));
-                }
             }
         } else if choice.remember {
             return Err(closed(&headers));
         }
-        let changed=sqlx::query("UPDATE service_action_authorizations SET
-            status=CASE WHEN $2 THEN 'approved' ELSE 'denied' END,
-            decision_source='human',decided_at=statement_timestamp(),wake_due_at=statement_timestamp(),
-            notification_due_at=NULL,encrypted_arguments=CASE WHEN $2 THEN encrypted_arguments END,
-            finished_at=CASE WHEN NOT $2 THEN statement_timestamp() END
-            WHERE id=$1 AND status='pending' AND (expires_at IS NULL OR expires_at>statement_timestamp())")
-            .bind(id).bind(choice.approved).execute(&mut *db).await?;
-        if changed.rows_affected() != 1 {
+        if !request.decide(&mut db, choice.approved, choice.remember).await? {
             return Err(closed(&headers));
         }
-        crate::app::messenger::choices::sync_authorizations(&mut db, Some(id)).await?;
     }
-    crate::core::websocket::notify(&mut db, "approval.wake", None, Value::Null).await?;
     db.commit().await?;
     Ok(Json(Accepted { accepted: true }))
 }

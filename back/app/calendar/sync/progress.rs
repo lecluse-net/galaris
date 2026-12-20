@@ -51,7 +51,7 @@ impl Progress {
 
     async fn save(&mut self, pool: &PgPool, job: &Job) -> Result<(), SyncError> {
         let mut tx = pool.begin().await?;
-        fence(&mut tx, job).await?;
+        renew(&mut tx, job).await?;
         let stage = self.live.steps.last().map_or("connecting", |s| s.stage);
         let write=sqlx::query("UPDATE public.calendar_sync_runs SET stage=$2,progress=$3 WHERE id=$1 AND state='running'")
             .bind(job.run).bind(stage).bind(sqlx::types::Json(Snapshot{counters:self,live:&self.live}))

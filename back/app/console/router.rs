@@ -220,18 +220,7 @@ async fn availability(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, CONSOLE_READ).await?;
-    // Both currently registered Console-enabled harnesses use the internal
-    // executor when its explicit local host parameter selects it.
-    let in_use = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM public.connection_params p
-          JOIN public.connections c ON c.id=p.connection_id AND c.active
-          JOIN public.services s ON s.id=c.service_id AND s.code='console'
-          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-          WHERE p.param_name='host' AND p.param_value='ssh-executor'
-            AND a.agent_driver IN ('internal','claude_embedded'))",
-    )
-    .fetch_one(&state.pool)
-    .await?;
+    let in_use = super::accounts::embedded_in_use(&state.pool).await?;
     Ok(Json(json!({"in_use":in_use})))
 }
 

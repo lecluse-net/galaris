@@ -82,11 +82,16 @@ async fn session(state: &AppState, ws: &mut Socket) -> Result<(), ApiError> {
     };
     if let Some(seen) = seen {
         // A delayed disconnect must never take a newer grant offline.
-        sqlx::query("WITH stopped AS (UPDATE desktop_mcp_relays SET last_seen_at=NULL
+        let mut tx = state.pool.begin().await?;
+        let removed = sqlx::query("WITH stopped AS (UPDATE desktop_mcp_relays SET last_seen_at=NULL
             WHERE id=$1 AND desktop_digest=$2 AND last_seen_at=$3 RETURNING id)
             DELETE FROM desktop_mcp_requests WHERE relay_id IN (SELECT id FROM stopped)
             AND response_ciphertext IS NULL")
-            .bind(hello.relay).bind(digest).bind(seen).execute(&state.pool).await?;
+            .bind(hello.relay).bind(digest).bind(seen).execute(&mut *tx).await?;
+        if removed.rows_affected() != 0 {
+            queue::changed(&mut tx).await?;
+        }
+        tx.commit().await?;
     }
     result.and(released)
 }
@@ -97,8 +102,7 @@ async fn serve(
 ) -> Result<(), ApiError> {
     let mut heartbeat = tokio::time::interval(IO);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut delivery = tokio::time::interval(Duration::from_millis(250));
-    delivery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut delivery = crate::app::signals::DESKTOP_MCP.clock(Duration::from_millis(250));
     let mut alive = Instant::now();
     let mut ready = false;
     let mut pending: Option<(Uuid, Instant)> = None;
@@ -126,8 +130,11 @@ async fn serve(
                         .ok_or_else(forbidden)?);
                     if first {
                         // Never deliver commands queued for an earlier local grant.
-                        sqlx::query("DELETE FROM desktop_mcp_requests WHERE relay_id=$1 AND response_ciphertext IS NULL")
+                        let removed = sqlx::query("DELETE FROM desktop_mcp_requests WHERE relay_id=$1 AND response_ciphertext IS NULL")
                             .bind(hello.relay).execute(&mut *tx).await?;
+                        if removed.rows_affected() != 0 {
+                            queue::changed(&mut tx).await?;
+                        }
                     }
                 }
                 tx.commit().await?;
@@ -143,6 +150,9 @@ async fn serve(
                 tx.commit().await?;
                 if let Some(capture) = observation.next(state, actor).await? {
                     send(ws, capture).await?;
+                    delivery.retry();
+                } else {
+                    delivery.after(queue::RECONCILE);
                 }
                 if !job.is_null() {
                     pending = Some((serde_json::from_value(job["request"].clone()).map_err(|_| forbidden())?, Instant::now()));
@@ -161,10 +171,12 @@ async fn serve(
                     if let Some(result) = observation.receive(state, actor, data).await? {
                         send(ws, result).await?;
                     }
+                    delivery.retry();
                 } else {
                     let reply: Completion = serde_json::from_value(data).map_err(|_| forbidden())?;
                     if pending.take().map(|(id, _)| id) != Some(reply.request) { return Err(forbidden()); }
                     queue::complete(state, hello.relay, digest, reply).await?;
+                    delivery.retry();
                 }
             }
         }

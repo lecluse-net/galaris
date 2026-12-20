@@ -114,7 +114,8 @@ impl Question {
             return Err(DENIED);
         }
         let room:Uuid=sqlx::query_scalar("SELECT m.messenger_room_id FROM public.messenger_interactions i
-            JOIN public.messenger_messages m ON m.id::text=i.resolution->>'message_id'
+            JOIN public.messenger_messages m ON m.id=CASE WHEN pg_input_is_valid(i.resolution->>'message_id','uuid')
+                THEN (i.resolution->>'message_id')::uuid END AND m.id::text=i.resolution->>'message_id'
             JOIN public.work w ON w.id=$1 AND w.data#>'{input_request,key}'=to_jsonb(i.id)
             WHERE i.status='RESOLVED' AND i.kind='goal_referrer_question' AND i.metadata->'native_referrer'=$2
               AND m.messenger_room_id::text=i.room_id AND m.deleted_at IS NULL AND m.user_id=i.user_id

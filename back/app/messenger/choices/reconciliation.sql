@@ -51,4 +51,4 @@ UPDATE public.messenger_interactions i SET
             'metadata',i.metadata-'_body_html'-'_authorization_process_diagram'-'_reminder_delays'-'_reminder_due',
             'text',s.label)
         END
-FROM selected s WHERE i.id=s.id RETURNING i.room_id,i.prompt_message_id
+FROM selected s WHERE i.id=s.id RETURNING i.room_id,nullif(i.prompt_message_id,'')

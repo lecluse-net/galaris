@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::{
+    app::services::management_read::{self, ServiceReference},
     bridge::n8n,
     core::{
         authorize,
@@ -20,7 +21,7 @@ use crate::{
 };
 
 const READ: &[&str] = &["PROCESS_READ", "PROCESS_EDIT", "PROCESS_ADMIN"];
-const ENGINES: &[&str] = &["galaris", "fake", n8n::SERVICE_CODE];
+pub(super) const ENGINES: &[&str] = &["galaris", "fake", n8n::SERVICE_CODE];
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -28,27 +29,13 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/processes/services/{service_code}/health", get(health))
 }
 
-#[derive(sqlx::FromRow, Serialize)]
-struct Service {
-    id: i32,
-    code: String,
-    label: String,
-}
-
 async fn services(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<Service>>, ApiError> {
+) -> Result<Json<Vec<ServiceReference>>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
-    Ok(Json(
-        sqlx::query_as(
-            "SELECT id, code, label FROM public.services WHERE code=ANY($1) ORDER BY label, id",
-        )
-        .bind(ENGINES)
-        .fetch_all(&state.pool)
-        .await?,
-    ))
+    Ok(Json(management_read::references(&state.pool, ENGINES).await?))
 }
 
 #[derive(Serialize)]

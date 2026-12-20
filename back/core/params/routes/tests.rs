@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::core::params::{AUTH_SECRET_KEY, crypto::Encryption, seed_defaults, stored_value};
+use crate::core::params::{AUTH_SECRET_KEY, crypto::Encryption, definitions::catalogue, seed_defaults, stored_value};
 
 const MASTER_KEY: &str = "synthetic legacy master passphrase 01";
 const ENGLISH_PROMPT: &str = "ai.topic-continuity-system-prompt";
@@ -117,12 +117,25 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/api/params", listener.local_addr().unwrap());
-    let app = routes().with_state(AppState {
+    let state = AppState {
         pool: pool.clone(),
         encryption: Some(encryption.clone()),
         secure_cookies: false,
         shutdown: CancellationToken::new(),
-    });
+    };
+    use crate::core::websocket::{self, Wakeup};
+    use std::time::Duration;
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let (app, _io) = websocket::attach_with_wakeups(
+        routes().with_state(state.clone()),
+        state.clone(),
+        "https://example.invalid",
+        &websocket::Registry {
+            rooms: &[], events: &[], other_subjects: &[], notification_subjects: &[],
+        },
+        vec![crate::core::store::wakeup(), Wakeup::Notice("test.ready", ready.clone())],
+    );
+    tokio::time::timeout(Duration::from_secs(5), ready.notified()).await.unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = Client::builder().no_proxy().build().unwrap();
@@ -198,6 +211,38 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
         ok(get(&reader).send().await.unwrap()).await["params"][0]["value"],
         "zh"
     );
+    let language = || stored_value(&pool, "DEFAULT_LANGUAGE");
+    assert_eq!(language().await.unwrap().as_deref(), Some("zh"));
+    // Saving an unchanged scalar must not create another PostgreSQL row version.
+    let version = || sqlx::query_scalar::<_, String>(
+        "SELECT xmin::text FROM public.params WHERE name='DEFAULT_LANGUAGE'",
+    ).fetch_one(&pool);
+    let saved = version().await.unwrap();
+    ok(put(&editor, "DEFAULT_LANGUAGE", json!({"value":"zh"})).send().await.unwrap()).await;
+    assert_eq!(version().await.unwrap(), saved);
+
+    // A second writer is invisible until commit. A rolled-back notice must
+    // not publish its transaction-local value to the shared reader.
+    for (value, commit) in [("en", false), ("fr", true), ("zh", true)] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE public.params SET value=$1 WHERE name='DEFAULT_LANGUAGE'")
+            .bind(value).execute(&mut *tx).await.unwrap();
+        websocket::notify(&mut tx, "settings.wake", None, Value::Null).await.unwrap();
+        let own = super::super::stored_value_in(&mut *tx, "DEFAULT_LANGUAGE").await.unwrap();
+        assert_eq!(own.as_deref(), Some(value));
+        assert_ne!(language().await.unwrap().as_deref(), Some(value));
+        if commit {
+            tx.commit().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while language().await.unwrap().as_deref() != Some(value) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+            assert_eq!(language().await.unwrap().as_deref(), Some("zh"));
+        }
+    }
     assert_eq!(
         put(&goal, "goal.runtime.settings", json!({"value":"{}"}))
             .send()
@@ -331,6 +376,10 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
         .await
         .unwrap();
     assert_eq!(
+        get(&editor).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
         put(&editor, "DEFAULT_LANGUAGE", json!({"value":"en"}))
             .send()
             .await
@@ -345,6 +394,7 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
             .as_deref(),
         Some("zh")
     );
+    state.shutdown.cancel();
     server.abort();
     for (name, value, digest) in snapshot {
         sqlx::query("UPDATE public.params SET value = $2, default_digest = $3 WHERE name = $1")

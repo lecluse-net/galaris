@@ -1,18 +1,93 @@
 //! Order local contenders. Only the PostgreSQL transaction may grant
 //! capacity, revalidate credentials, reserve cost and start a physical call.
 use super::{Claim, InferenceOrigin, InferenceRequest, WORKER_INTERVAL};
-use crate::app::{llm::store::InferenceAuthority, services::runtime_grants::GatewaySource};
+use crate::{
+    app::{
+        llm::store::{Changes, InferenceAuthority},
+        services::runtime_grants::GatewaySource,
+        signals, work,
+    },
+    core::websocket::Wakeup,
+};
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 type Provider = Option<i32>; // Subscription accounts share the Codex pool.
 static QUEUES: LazyLock<Mutex<HashMap<Provider, Queue>>> = LazyLock::new(Default::default);
+
+/// Each release, including a recovered permit on another server, only
+/// authorizes a fresh admission attempt. No notice creates a queue.
+pub(crate) fn capacity_wakeup() -> Wakeup {
+    Wakeup::Channel("llm_provider_capacity", Arc::new(|payload| {
+        let mut queues = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(payload) = payload else {
+            // A release may have committed between LISTEN intervals.
+            for queue in queues.values_mut() {
+                queue.capacity_changed();
+            }
+            return;
+        };
+        let provider = match payload {
+            "0" => None,
+            _ => match payload.parse::<i32>() {
+                Ok(id) if id > 0 => Some(id),
+                _ => return,
+            },
+        };
+        if let Some(queue) = queues.get_mut(&provider) {
+            queue.capacity_changed();
+        }
+    }))
+}
+
+/// Waiting does not own a call yet, but it does own an inference lease.
+/// Subscribe before checking the lease and the current source for the first time.
+pub(in crate::app::llm) struct Controls {
+    changes: Changes,
+    work: Option<work::Control>,
+    deadline: Option<DateTime<Utc>>,
+}
+
+impl Controls {
+    pub(in crate::app::llm) fn new(pool: &PgPool, claim: &Claim, work: Option<Uuid>) -> Self {
+        let work = work.or_else(|| match &claim.authority.work_gateway.as_ref()?.source {
+            GatewaySource::Work { work, .. } => Some(*work),
+            GatewaySource::Deep { .. } => None,
+        });
+        Self {
+            changes: Changes::new(claim.lease.inference_id),
+            work: work.map(|id| work::Control::subscribe(pool, id)),
+            deadline: claim.deadline_at,
+        }
+    }
+
+    pub(in crate::app::llm) async fn wait(&mut self, ticket: &Ticket, stop: &CancellationToken) {
+        // The inference lease is 30s. Renew it and recheck source grants even
+        // if the provider stays full. PostgreSQL decides actual expiry.
+        let mut delay = signals::fallback(WORKER_INTERVAL).min(Duration::from_secs(5));
+        if let Some(deadline) = self.deadline {
+            let remaining = (deadline - Utc::now()).to_std().unwrap_or(WORKER_INTERVAL);
+            delay = delay.min(remaining);
+        }
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => {}
+            _ = self.changes.changed() => {}
+            _ = async { self.work.as_mut().expect("guarded").changed().await },
+                if self.work.is_some() => {}
+            _ = tokio::time::sleep(delay) => {}
+            _ = ticket.wake() => {}
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Context {
@@ -142,6 +217,7 @@ struct Entry {
 struct Queue {
     entries: HashMap<u64, Entry>,
     checking: Option<u64>,
+    released_while_checking: bool,
     blocked: HashMap<u8, Instant>,
     users: HashMap<Requester, u64>,
     missions: HashMap<Uuid, u64>,
@@ -150,20 +226,21 @@ struct Queue {
 }
 
 impl Queue {
+    fn eligible_at(&self, entry: &Entry) -> Instant {
+        self.blocked
+            .get(&entry.context.priority)
+            .copied()
+            .unwrap_or(entry.eligible)
+            .max(entry.eligible)
+    }
+
     fn next(&self, now: Instant) -> Option<u64> {
         if self.checking.is_some() {
             return None;
         }
         self.entries
             .iter()
-            .filter(|(_, e)| {
-                !e.active
-                    && e.eligible <= now
-                    && self
-                        .blocked
-                        .get(&e.context.priority)
-                        .is_none_or(|until| *until <= now)
-            })
+            .filter(|(_, e)| !e.active && self.eligible_at(e) <= now)
             .min_by_key(|(id, e)| {
                 let context = e.context;
                 let age = now.saturating_duration_since(e.created).as_secs() / 30;
@@ -189,9 +266,27 @@ impl Queue {
     }
 
     fn signal(&self) {
-        if let Some(id) = self.next(Instant::now()) {
-            self.entries[&id].notify.notify_one();
+        if self.checking.is_some() {
+            return;
         }
+        let next = self.next(Instant::now()).map(|id| &self.entries[&id]);
+        // The previous waiter may have been cancelled or the fallback
+        // shortened on listener loss. Ensure somebody owns the earliest
+        // retry timer even if no ticket is eligible yet.
+        if let Some(entry) = next.or_else(|| {
+            self.entries.values().filter(|e| !e.active)
+                .min_by_key(|e| self.eligible_at(e))
+        }) {
+            entry.notify.notify_one();
+        }
+    }
+
+    fn capacity_changed(&mut self) {
+        self.blocked.clear();
+        // A release can commit after the SQL count but before defer(true).
+        // In that interval next() cannot select anyone until checking ends.
+        self.released_while_checking = self.checking.is_some();
+        self.signal();
     }
 }
 
@@ -232,6 +327,10 @@ impl Ticket {
         )
     }
 
+    pub(in crate::app::llm) fn embedded(user: Option<i32>, owner: Uuid, provider: i32) -> Self {
+        Self::join(Context { user, priority: 2, mission: owner, owner }, provider, None)
+    }
+
     fn join(context: Context, id: i32, code: Option<&str>) -> Self {
         let provider = (code != Some("openai-codex")).then_some(id);
         let notify = Arc::new(Notify::new());
@@ -266,6 +365,7 @@ impl Ticket {
             return false;
         }
         queue.checking = Some(self.id);
+        queue.released_while_checking = false;
         true
     }
 
@@ -275,13 +375,15 @@ impl Ticket {
             return;
         };
         queue.checking = None;
-        let until = Instant::now() + WORKER_INTERVAL;
         if capacity {
-            queue
-                .blocked
-                .insert(queue.entries[&self.id].context.priority, until);
+            if !queue.released_while_checking {
+                // One recovery probe per class, including for older writers.
+                let until = Instant::now() + signals::fallback(WORKER_INTERVAL);
+                queue.blocked.insert(queue.entries[&self.id].context.priority, until);
+            }
         } else if let Some(entry) = queue.entries.get_mut(&self.id) {
-            entry.eligible = until;
+            // Budget contention is local to this request and has no notice.
+            entry.eligible = Instant::now() + WORKER_INTERVAL;
         }
         queue.signal();
     }
@@ -302,7 +404,33 @@ impl Ticket {
     }
 
     pub(in crate::app::llm) async fn wake(&self) {
-        tokio::select! {_=self.notify.notified()=>(),_=tokio::time::sleep(WORKER_INTERVAL)=>()}
+        loop {
+            let until = {
+                let all = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
+                let queue = &all[&self.provider];
+                let eligible = queue.eligible_at(&queue.entries[&self.id]);
+                let now = Instant::now();
+                if eligible > now {
+                    Some(eligible)
+                } else {
+                    if let Some(id) = queue.next(now) {
+                        if id == self.id {
+                            return;
+                        }
+                        // Age or cancellations may have changed the winner.
+                        queue.entries[&id].notify.notify_one();
+                    }
+                    None
+                }
+            };
+            // notify_one retains a release between the locked check and this
+            // wait. A stale notice cannot bypass class or budget eligibility.
+            if let Some(until) = until {
+                let _ = tokio::time::timeout_at(until.into(), self.notify.notified()).await;
+            } else {
+                self.notify.notified().await;
+            }
+        }
     }
 }
 
@@ -322,9 +450,6 @@ impl Drop for Ticket {
         if queue.checking == Some(self.id) {
             queue.checking = None
         }
-        if entry.active {
-            queue.blocked.clear();
-        }
         let owner = entry.context;
         if !queue
             .entries
@@ -340,8 +465,87 @@ impl Drop for Ticket {
         {
             queue.missions.remove(&owner.mission);
         }
-        queue.signal();
+        if entry.active {
+            queue.capacity_changed();
+        } else {
+            queue.signal();
+        }
     }
+}
+
+#[tokio::test]
+async fn committed_capacity_rotates_contenders_and_survives_a_listener_gap() {
+    use futures_util::FutureExt;
+    use tokio::time::timeout;
+
+    let Wakeup::Channel(_, release) = capacity_wakeup() else { unreachable!() };
+    let provider = i32::MAX - 1;
+    let notice = provider.to_string();
+    let first = Ticket::embedded(Some(1), Uuid::new_v4(), provider);
+    let second = Ticket::embedded(Some(2), Uuid::new_v4(), provider);
+    let other = Ticket::embedded(None, Uuid::new_v4(), provider - 1);
+    let shared = Ticket::personal(3, 2, provider - 2, Some("openai-codex"));
+
+    assert!(first.try_turn());
+    assert!(!second.try_turn());
+    // The failed SQL admission overlaps a release on another server.
+    release(Some(&notice));
+    first.defer(true);
+    assert!(first.wake().now_or_never().is_some());
+    for ticket in [&first, &other, &shared] {
+        assert!(ticket.try_turn());
+        ticket.defer(true);
+    }
+
+    let short = Duration::from_millis(500);
+    {
+        let waiting = first.wake();
+        tokio::pin!(waiting);
+        assert!(waiting.as_mut().now_or_never().is_none());
+        release(Some("invalid"));
+        release(Some("0"));
+        assert!(shared.try_turn());
+        shared.defer(true);
+        assert!(waiting.as_mut().now_or_never().is_none());
+        release(Some(&notice));
+        release(Some(&notice));
+        timeout(short, waiting).await.unwrap();
+        assert!(first.try_turn());
+        assert!(!second.try_turn());
+        assert!(!other.try_turn());
+        assert!(!shared.try_turn());
+        first.admitted();
+    }
+    // A local release during the next check has the same race as a remote one.
+    assert!(second.try_turn());
+    drop(first);
+    second.defer(true);
+    assert!(second.try_turn());
+    second.defer(true);
+    release(None);
+    for ticket in [&second, &other, &shared] {
+        timeout(short, ticket.wake()).await.unwrap();
+        assert!(ticket.try_turn());
+    }
+    second.defer(false);
+    release(Some(&notice));
+    assert!(!second.try_turn(), "capacity cannot bypass a busy budget");
+    drop(second);
+    assert!(!QUEUES.lock().unwrap().contains_key(&Some(provider)));
+}
+
+#[tokio::test]
+async fn cancelling_the_selected_contender_hands_off_without_waiting_for_a_release() {
+    use futures_util::FutureExt;
+    let first = Ticket::embedded(None, Uuid::new_v4(), i32::MAX);
+    let second = Ticket::embedded(None, Uuid::new_v4(), i32::MAX);
+    assert!(first.try_turn());
+    let waiting = second.wake();
+    tokio::pin!(waiting);
+    assert!(waiting.as_mut().now_or_never().is_none());
+    drop(first);
+    tokio::time::timeout(Duration::from_millis(500), waiting).await.unwrap();
+    assert!(second.try_turn());
 }
 
 #[test]

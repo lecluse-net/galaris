@@ -259,7 +259,9 @@ async fn recurrence(
         .bind(connection)
         .execute(&pool)
         .await?;
-    advance(&pool, &encryption, &mut None).await?;
+    let due = Schedule::load(&pool).await?;
+    assert!(due.materialize);
+    advance(&pool, &encryption, &mut None, &due).await?;
     assert_eq!(counts(&pool, goal).await, (1, 0, 0));
     assert_eq!(signals().await?, json!({}));
     let (_, waiting) = call(&client, Method::GET, &url, Some(&editor), None).await;
@@ -273,13 +275,15 @@ async fn recurrence(
         .execute(&pool)
         .await?;
     let (mut first, mut second) = (None, None);
+    let waiting = Schedule::load(&pool).await?;
+    assert!(waiting.automatic);
     let (left, right) = tokio::join!(
-        advance(&pool, &encryption, &mut first),
-        advance(&pool, &encryption, &mut second),
+        advance(&pool, &encryption, &mut first, &waiting),
+        advance(&pool, &encryption, &mut second, &waiting),
     );
     left?;
     right?;
-    advance(&pool, &encryption, &mut None).await?;
+    advance(&pool, &encryption, &mut None, &waiting).await?;
     assert_eq!(counts(&pool, goal).await, (1, 1, 1));
     assert_eq!(signals().await?, json!({
         "goal.cycle.started":1,"goal.occurrence_linked":1,"goal.cycle.work_admitted":1
@@ -417,6 +421,26 @@ async fn recurrence(
         }
         current = updated;
     }
+    // Catch up a single five-day outage in two bounded pages. Two workers
+    // starting with the same plan must not emit the same passage twice.
+    let plan: Uuid = sqlx::query_scalar(
+        "SELECT id FROM goal_calendar_plans WHERE goal_id=$1 AND valid_until IS NULL",
+    ).bind(goal).fetch_one(&pool).await?;
+    let after_outage = at + TimeDelta::days(5);
+    assert_eq!(materialize_plan(&pool, after_outage, plan, goal, 2).await?, 2);
+    let (left, right) = tokio::join!(
+        materialize_plan(&pool, after_outage, plan, goal, MATERIALIZE_LIMIT),
+        materialize_plan(&pool, after_outage, plan, goal, MATERIALIZE_LIMIT),
+    );
+    assert_eq!(left? + right?, 3);
+    let passages: Vec<(Uuid,String)> = sqlx::query_as(
+        "SELECT id,state FROM goal_occurrences WHERE plan_id=$1 ORDER BY scheduled_at",
+    ).bind(plan).fetch_all(&pool).await?;
+    let expected: Vec<_> = ["linked", "skipped", "skipped", "skipped", "skipped", "waiting"]
+        .into_iter().enumerate()
+        .map(|(index,state)| (passage_id(plan, at + TimeDelta::days(index as i64)),state.to_owned()))
+        .collect();
+    assert_eq!(passages, expected);
     server.abort();
     Ok(())
 }

@@ -44,7 +44,7 @@ async fn approvers(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<Value>>, ApiError> {
+) -> Result<Json<Vec<crate::core::user::EmailOption>>, ApiError> {
     let mut tx = state.pool.begin().await?;
     if !authorize::lock_any(
         &mut tx,
@@ -59,12 +59,7 @@ async fn approvers(
             localized(&headers, ["Access denied", "Accès refusé", "访问被拒绝"]),
         ));
     }
-    let rows = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'email',email,'label',coalesce(nullif(display_name,''),email))
-         FROM public.users WHERE is_active ORDER BY display_name,email LIMIT 500",
-    )
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows = crate::core::user::active_email_options(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(rows))
 }

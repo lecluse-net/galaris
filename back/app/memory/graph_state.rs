@@ -11,10 +11,10 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, HashSet};
+use std::{collections::{BTreeMap, HashSet}, sync::LazyLock};
 use uuid::Uuid;
 
-use super::{item_router::authorize_agent, privileges::READ, projection::strip};
+use super::{access::authorize_agent, privileges::READ, projection::strip};
 use crate::{
     app::document,
     core::{
@@ -69,6 +69,17 @@ async fn write(
     Request { state, actor }.execute(&change.context, Some(&change)).await
 }
 
+/// Layout and page reads share the same live graph filters. Only the
+/// statement text is reused across agents and views.
+pub(super) fn scoped_statement(template: &str) -> String {
+    template
+        .replace(
+            "/* graph filters */",
+            concat!(include_str!("graph_state/filters.sql"), "\n", include_str!("process_visibility.sql")),
+        )
+        .replace("/* document rights */", &document::agent_graph_references_sql())
+}
+
 async fn admitted_nodes(
     db: &mut PgConnection,
     context: &Context,
@@ -78,16 +89,9 @@ async fn admitted_nodes(
         return Ok(keys);
     }
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let sql = include_str!("graph_state/candidates.sql")
-        .replace(
-            "/* graph filters */",
-            concat!(include_str!("graph_state/filters.sql"), "\n", include_str!("process_visibility.sql")),
-        )
-        .replace(
-            "/* document rights */",
-            &document::agent_graph_references_sql(),
-        );
-    Ok(sqlx::query_scalar(&sql)
+    static CANDIDATES: LazyLock<String> =
+        LazyLock::new(|| scoped_statement(include_str!("graph_state/candidates.sql")));
+    Ok(sqlx::query_scalar(&CANDIDATES)
         .bind(context.agent_id)
         .bind(keys.into_iter().collect::<Vec<_>>())
         .bind(context.topic_item_id)

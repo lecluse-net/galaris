@@ -134,11 +134,10 @@ async fn reserve(
     {
         return Ok(false);
     }
-    if !authorize::lock_any(tx, user, Some(role), &["WORK_EDIT"]).await? {
-        return Err(LaunchError::Forbidden);
-    }
-    let global = authorize::lock_any(tx, user, Some(role), &["AGENT_MANAGE_ALL"]).await?;
-    let draft = read_draft(tx, id, user, global, None).await?;
+    let scope = crate::app::work::native_read::Scope::lock(tx, user, Some(role), &["WORK_EDIT"])
+        .await?
+        .ok_or(LaunchError::Forbidden)?;
+    let draft = read_draft(tx, id, user, scope.global, None).await?;
     if !draft.text_only || draft.agent_driver != "internal" {
         return Ok(false);
     }
@@ -231,6 +230,7 @@ async fn reserve(
             run,
             request,
             DispatchStart {
+                profile: target.profile,
                 contact_infos: contacts,
                 choices,
                 language,

@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::core::{
@@ -23,7 +23,7 @@ use crate::core::{
 
 pub(super) mod diff;
 
-const ACCESS: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
+use super::live_acl::{READ as ACCESS, Reader};
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -93,30 +93,102 @@ struct RevisionSnapshot {
     media_type: Option<String>,
 }
 
+#[derive(sqlx::FromRow)]
+struct Current {
+    revision: i32,
+    content_hash: String,
+    #[sqlx(rename = "current_media")]
+    media_type: String,
+    #[sqlx(rename = "current_type")]
+    content_type: String,
+    #[sqlx(rename = "current_content")]
+    content: Option<String>,
+    #[sqlx(rename = "current_file")]
+    file_id: Option<Uuid>,
+    #[sqlx(rename = "current_provider")]
+    provider_code: String,
+    #[sqlx(rename = "current_resource")]
+    resource_id: String,
+}
+
+struct History<'a> {
+    db: &'a mut PgConnection,
+    user: i32,
+    reader: Reader,
+}
+
+impl<'a> History<'a> {
+    async fn open(db: &'a mut PgConnection, actor: &Actor, headers: &HeaderMap) -> Result<Self, ApiError> {
+        let reader = Reader::load(db, actor).await?
+            .ok_or_else(|| authorize::missing_privileges(headers, ACCESS))?;
+        Ok(Self { db, user: actor.user.id, reader })
+    }
+
+    async fn revision(
+        self,
+        id: Uuid,
+        revision: i32,
+        compare: bool,
+    ) -> Result<(RevisionSnapshot, Option<Current>), ApiError> {
+        // Read a diff from one live snapshot. A plain revision read never
+        // selects the current payload, and a binary diff needs only hashes.
+        let query = if compare {
+            concat!(
+                include_str!("access.sql"), ", previous AS (", include_str!("history-detail.sql"),
+                ") SELECT p.*,d.revision,d.content_hash,d.media_type AS current_media,
+                     d.content_type AS current_type,d.file_id AS current_file,
+                     d.provider_code AS current_provider,d.resource_id AS current_resource,
+                     CASE WHEN p.metadata IS NOT NULL AND p.content_type IS DISTINCT FROM 'binary'
+                           AND d.content_type<>'binary' THEN d.content END AS current_content
+                   FROM previous p JOIN public.documents d ON d.id=$1 WHERE p.allowed"
+            )
+        } else {
+            concat!(include_str!("access.sql"), include_str!("history-detail.sql"))
+        };
+        let row = sqlx::query(query)
+            .bind(id).bind(self.user).bind(None::<i32>)
+            .bind(self.reader.process_admin).bind(self.reader.global).bind(true)
+            .bind(revision).fetch_optional(self.db).await?.ok_or_else(denied)?;
+        let previous = RevisionSnapshot::from_row(&row)?;
+        if !previous.allowed {
+            return Err(denied());
+        }
+        let current = compare.then(|| Current::from_row(&row)).transpose()?;
+        Ok((previous, current))
+    }
+
+    async fn page(self, id: Uuid, limit: i64, offset: i64) -> Result<HistoryPage, ApiError> {
+        let mut page = sqlx::query_as::<_, HistoryPage>(concat!(
+            include_str!("access.sql"),
+            include_str!("history.sql")
+        ))
+        .bind(id)
+        .bind(self.user)
+        .bind(Option::<i32>::None)
+        .bind(self.reader.process_admin)
+        .bind(self.reader.global)
+        .bind(true)
+        .bind(limit)
+        .bind(offset)
+        .fetch_optional(self.db)
+        .await?
+        .filter(|page| page.allowed)
+        .ok_or_else(denied)?;
+        for item in page.items.as_array_mut().ok_or_else(ApiError::internal)? {
+            normalize_dates(item)?;
+        }
+        Ok(page)
+    }
+}
+
 async fn revision_detail(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
     Path((id, revision)): Path<(Uuid, i32)>,
 ) -> Result<Json<Value>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
     let mut db = state.pool.acquire().await?;
-    let (global, process_admin) = scope(&mut db, &actor, None, true).await?;
-    let row = sqlx::query_as::<_, RevisionSnapshot>(concat!(
-        include_str!("access.sql"),
-        include_str!("history-detail.sql")
-    ))
-    .bind(id)
-    .bind(actor.user.id)
-    .bind(Option::<i32>::None)
-    .bind(process_admin)
-    .bind(global)
-    .bind(true)
-    .bind(revision)
-    .fetch_optional(&mut *db)
-    .await?
-    .filter(|row| row.allowed)
-    .ok_or_else(denied)?;
+    let (row, _) = History::open(&mut db, &actor, &headers).await?.revision(id, revision, false).await?;
     let mut metadata = row.metadata.ok_or_else(|| {
         ApiError::new(
             StatusCode::NOT_FOUND,
@@ -150,7 +222,8 @@ async fn history(
     Path(id): Path<Uuid>,
     Query(input): Query<HistoryQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
+    let mut db = state.pool.acquire().await?;
+    let history = History::open(&mut db, &actor, &headers).await?;
     let limit = input.limit.unwrap_or(50);
     let offset = input.offset.unwrap_or_default();
     if !(1..=500).contains(&limit) || offset < 0 {
@@ -159,27 +232,7 @@ async fn history(
             "Invalid revision pagination",
         ));
     }
-    let mut db = state.pool.acquire().await?;
-    let (global, process_admin) = scope(&mut db, &actor, None, true).await?;
-    let mut page = sqlx::query_as::<_, HistoryPage>(concat!(
-        include_str!("access.sql"),
-        include_str!("history.sql")
-    ))
-    .bind(id)
-    .bind(actor.user.id)
-    .bind(Option::<i32>::None)
-    .bind(process_admin)
-    .bind(global)
-    .bind(true)
-    .bind(limit)
-    .bind(offset)
-    .fetch_optional(&mut *db)
-    .await?
-    .filter(|page| page.allowed)
-    .ok_or_else(denied)?;
-    for item in page.items.as_array_mut().ok_or_else(ApiError::internal)? {
-        normalize_dates(item)?;
-    }
+    let page = history.page(id, limit, offset).await?;
     Ok(Json(
         json!({"items":page.items,"total":page.total,"limit":limit,"offset":offset,
         "has_more":offset.saturating_add(limit) < page.total}),
@@ -322,7 +375,7 @@ async fn load(
     // Managed detail admission precedes validation of an explicitly selected
     // Agent. An inaccessible document must not reveal whether that Agent exists.
     if detail && agent.is_some() {
-        let (all_agents, _) = scope(&mut db, actor, None, true).await?;
+        let all_agents = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
         let admitted = sqlx::query_scalar::<_,bool>(concat!(include_str!("access.sql"),
             "SELECT allowed FROM access"))
             .bind(id).bind(actor.user.id).bind(None::<i32>).bind(false).bind(all_agents)
@@ -377,19 +430,25 @@ pub(super) async fn scope(
     agent: Option<i32>,
     managed_fallback: bool,
 ) -> Result<(bool, bool), ApiError> {
-    let global = (agent.is_some() || managed_fallback)
-        && authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
+    let grants = authorize::granted_codes_in(&mut *db, actor, &["AGENT_MANAGE_ALL", "PROCESS_ADMIN"]).await?;
+    let global = (agent.is_some() || managed_fallback) && grants.contains("AGENT_MANAGE_ALL");
     if let Some(agent) = agent {
-        let managed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM public.agents WHERE id = $1 AND deleted_at IS NULL AND ($3 OR user_id = $2))",
-        ).bind(agent).bind(actor.user.id).bind(global).fetch_one(&mut *db).await?;
-        if !managed {
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "Agent not found"));
-        }
+        require_agent(db, actor, agent, global).await?;
     }
-    let process_admin =
-        agent.is_none() && authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
+    let process_admin = agent.is_none() && grants.contains("PROCESS_ADMIN");
     Ok((global, process_admin))
+}
+
+pub(super) async fn require_agent(
+    db: &mut PgConnection,
+    actor: &Actor,
+    agent: i32,
+    global: bool,
+) -> Result<(), ApiError> {
+    if !crate::app::agent::managed(db, agent, actor.user.id, global).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Agent not found"));
+    }
+    Ok(())
 }
 
 impl Snapshot {

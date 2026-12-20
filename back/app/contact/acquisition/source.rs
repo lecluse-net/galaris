@@ -13,17 +13,12 @@ pub(crate) async fn requester(
 ) -> Result<Option<i32>, Failure> {
     let source = reference.split(':').next().and_then(|id| Uuid::parse_str(id).ok())
         .ok_or(Failure::Invalid)?;
-    let query = match kind {
-        "work" => include_str!("work_requester.sql"),
-        "conversation_round" =>
-            "SELECT r.requester_user_id FROM public.conversation_rounds r
-             JOIN public.messenger_rooms room ON room.id=r.room_id AND room.deleted_at IS NULL
-             JOIN public.connections c ON c.id=room.connection_id
-             WHERE r.id=$1 AND c.agent_id=$2 AND NOT r.contact_authorization_pending",
+    match kind {
+        "work" => crate::app::work::source_requester(db, source, agent).await?,
+        "conversation_round" => crate::app::conversation::round_requester(db, source, agent).await?,
         _ => return Err(Failure::Invalid),
-    };
-    sqlx::query_scalar(query).bind(source).bind(agent).fetch_optional(db).await?
-        .ok_or(Failure::Invalid)
+    }
+    .ok_or(Failure::Invalid)
 }
 
 impl Job {
@@ -69,7 +64,7 @@ pub(crate) async fn authorize(
     let snapshots = prompt["contacts"].as_array().filter(|v| v.len() <= 40).ok_or(Failure::Invalid)?;
     let ids = snapshots.iter().map(|s| serde_json::from_value::<Uuid>(s["id"].clone()))
         .collect::<Result<Vec<_>,_>>()?;
-    let contacts = directory::selected(db, agent, &ids).await?;
+    let contacts = directory::selected_cards(db, agent, &ids).await?;
     if contacts.len() != snapshots.len() || contacts.iter().any(|c| !snapshots.contains(&comparison::snapshot(c))) {
         return Err(Failure::LostLease);
     }

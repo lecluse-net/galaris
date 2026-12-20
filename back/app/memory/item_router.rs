@@ -17,7 +17,6 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     editorial::{
         fragment::{Profile, normalize_fragment, parse_fragment},
         safe_text,
@@ -27,6 +26,7 @@ use crate::core::{
 };
 
 use super::{
+    access::{authorize_agent, require_read},
     items::{self, Draft},
     privileges::READ,
     projection::{digest, strip},
@@ -256,45 +256,6 @@ fn prepare(
     })
 }
 
-/// Check a role with live locks, then lock the requested agent. An explicit
-/// agent always narrows access even for a global manager.
-pub(super) async fn authorize_agent(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    agent: Option<i32>,
-    privileges: &[&str],
-    serialize_creates: bool,
-) -> Result<(), ApiError> {
-    if !authorize::lock_any(tx, actor.user.id, actor.role_id, privileges).await? {
-        return Err(forbidden());
-    }
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let Some(agent) = agent else {
-        return if global { Ok(()) } else { Err(forbidden()) };
-    };
-    if agent <= 0 {
-        return Err(invalid("Invalid Memory agent."));
-    }
-    let lock = if serialize_creates {
-        "NO KEY UPDATE"
-    } else {
-        "SHARE"
-    };
-    let visible = sqlx::query_scalar::<_, i32>(&format!(
-        "SELECT id FROM public.agents
-         WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR {lock}"
-    ))
-    .bind(agent)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_optional(&mut **tx)
-    .await?;
-    visible
-        .map(|_| ())
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Agent not found."))
-}
-
 async fn create(
     State(state): State<AppState>,
     actor: Actor,
@@ -302,7 +263,7 @@ async fn create(
     Json(input): Json<Create>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut tx = state.pool.begin().await?;
-    authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
+    let access = authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
     editorial_client(&headers)?;
     if !create_options(&input)
         || input
@@ -321,13 +282,6 @@ async fn create(
         input.keywords,
     )
     .await?;
-    let mail = authorize::lock_any(
-        &mut tx,
-        actor.user.id,
-        actor.role_id,
-        &["MAIL_ACCESS", "MAIL_EDIT"],
-    )
-    .await?;
     draft.temporal = temporal(input.other.get("temporal"), None)?;
     let mut decision = None;
     let mut semantic_target = None;
@@ -336,7 +290,7 @@ async fn create(
         && !super::browse::semantic::duplicate_candidates(
             &mut tx,
             input.owner_agent_id,
-            mail,
+            access.mail,
             &model.key(),
             None,
         )
@@ -354,14 +308,7 @@ async fn create(
             )
             .await;
         tx = state.pool.begin().await?;
-        authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
-        let mail = authorize::lock_any(
-            &mut tx,
-            actor.user.id,
-            actor.role_id,
-            &["MAIL_ACCESS", "MAIL_EDIT"],
-        )
-        .await?;
+        let access = authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
         if let Some(active) = items::duplicate_probe(&mut tx, input.owner_agent_id).await? {
             if active.key() != model.key() {
                 return Err(ApiError::new(
@@ -375,7 +322,7 @@ async fn create(
                 let (candidates, threshold) = items::similar_notes(
                     &mut tx,
                     input.owner_agent_id,
-                    mail,
+                    access.mail,
                     &active.key(),
                     vector,
                 )
@@ -543,16 +490,14 @@ async fn read_scope(
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
     let human = if allow_human && agent.is_none() {
-        super::router::require_read(&mut tx, actor, headers).await?;
-        !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?
+        let access = require_read(&mut tx, actor, headers, &["PROCESS_ADMIN"]).await?;
+        (!access.global).then_some(access.process_admin)
     } else {
         authorize_agent(&mut tx, actor, agent, READ, false).await?;
-        false
+        None
     };
-    let scope = items::item_scope(&mut tx, item).await?.ok_or_else(absent)?;
-    if human {
-        let admin =
-            authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?;
+    let [scope] = items::item_scopes(&mut tx, [item]).await?.ok_or_else(absent)?;
+    if let Some(admin) = human {
         let write = crate::app::document::human_memory_access(&mut tx, actor.user.id, admin, item)
             .await?
             .ok_or_else(forbidden)?;
@@ -570,13 +515,17 @@ async fn read_scope(
                 .await?;
             // A provider probe can reopen the transaction. A document newly
             // mapped to this UUID must never expose old private revisions.
-            if items::item_scope(&mut tx, item).await?.as_ref() != Some(&scope) {
+            if items::item_scopes(&mut tx, [item])
+                .await?
+                .is_none_or(|[fresh]| fresh != scope)
+            {
                 return Err(forbidden());
             }
         }
         if scope.document {
-            items::document_access(&mut tx, agent, item)
+            items::document_access(&mut tx, agent, &[item])
                 .await?
+                .remove(&item)
                 .ok_or_else(forbidden)?
         } else if scope.owner_agent_id == Some(agent) {
             !scope.read_only

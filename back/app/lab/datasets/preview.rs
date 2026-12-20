@@ -419,10 +419,7 @@ pub(in crate::app::lab) fn prompts(
 }
 
 fn item_context(key: &str, item: &Value) -> Result<Value, InferenceError> {
-    let definition = edit::MECHANISMS
-        .iter()
-        .find(|m| m["key"] == key)
-        .ok_or(INVALID)?;
+    let definition = crate::app::lab::catalogue::mechanism(key).ok_or(INVALID)?;
     let mut context = definition["contract"]["context_defaults"].clone();
     if let Some(extra) = item.get("context") {
         context
@@ -443,8 +440,10 @@ pub(in crate::app::lab) async fn read(
         .ok_or(INVALID)?;
     let id: Uuid = serde_json::from_value(args.get("dataset_id").ok_or(INVALID)?.clone())
         .map_err(|_| INVALID)?;
-    let (config,raw)=sqlx::query_as("SELECT configuration,parameters FROM lab_evaluation_datasets WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR SHARE")
-        .bind(id).bind(key).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(INVALID)?;
+    let (config, raw, _) = super::store::preview(tx, key, id, true)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(INVALID)?;
     resolve(key, config, raw, args.get("data").ok_or(INVALID)?)
 }
 

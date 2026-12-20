@@ -1,4 +1,7 @@
-use crate::app::memory::{graph_roots::tests::fixture, indexing};
+use crate::app::memory::{
+    graph_roots::tests::fixture,
+    indexing::documents::{Scope, refresh},
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -25,7 +28,6 @@ async fn postgres_memory_graph_same_order_rechecks_both_sources()
         .bind(title)
         .execute(&mut *tx)
         .await?;
-        indexing::documents::refresh(&mut tx, Some(id), None).await?;
         sqlx::query("WITH analysis AS (
             INSERT INTO public.resource_index_contents(id,analysis_key,content_hash,generated_summary,generated_keywords)
             SELECT gen_random_uuid(),id::text,content_hash,'','[]' FROM public.documents WHERE id=$1 RETURNING *
@@ -33,6 +35,7 @@ async fn postgres_memory_graph_same_order_rechecks_both_sources()
             SELECT gen_random_uuid(),'document',$1,concat('document://',$1::uuid),content_hash,id FROM analysis")
             .bind(id).execute(&mut *tx).await?;
     }
+    refresh(&mut tx, Scope::Targets(&[invoice, delivery])).await?;
     let share_delivery = || {
         sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO public.share_grants(id,share_id,agent_id,can_write)

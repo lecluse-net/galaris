@@ -274,7 +274,7 @@ async fn postgres_lab_call_candidates_filter_history_and_refresh_manager_scope()
         assert_eq!(page["items"][0]["source_id"], json!(compact_id));
         let import = json!({"mechanism":key,"dataset_id":dataset,
             "data":{"source_kind":"work","source_id":work}});
-        let saved = mcp::source_import::capture_fixture(&mut tx, agent, &import).await.unwrap();
+        let saved = mcp::source_import::capture_fixture(&mut tx, &import).await.unwrap();
         assert_eq!(saved["reference"]["llm_call_id"], json!(compact_id));
         assert_eq!(saved["expected_output"], case["expected_output"]);
         tx.rollback().await?;

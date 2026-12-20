@@ -193,20 +193,20 @@ impl Inventory {
     }
 }
 
-pub(crate) async fn inventory(
+/// The caller reads the protocol from the same Service row as the schema
+/// and globals. Never permit a non-HTTP source to become a network probe.
+pub(crate) async fn inventory_from_source(
     db: &mut sqlx::PgConnection,
     key: &Encryption,
     service: i32,
     saved: Option<(i32, i32)>,
     params: &runtime::ConnectionValues,
+    source: &Value,
 ) -> Result<Option<Inventory>, sqlx::Error> {
-    let Some(source) = sqlx::query_scalar::<_, Value>(
-        "SELECT mcp_config FROM public.services WHERE id=$1 AND mcp_config->>'type' IN ('http','sse')",
-    )
-    .bind(service)
-    .fetch_optional(&mut *db)
-    .await? else { return Ok(None) };
-    let Some((url, mut headers, oauth)) = credential(&source, params, key) else {
+    if !matches!(source["type"].as_str(), Some("http" | "sse")) {
+        return Ok(None);
+    }
+    let Some((url, mut headers, oauth)) = credential(source, params, key) else {
         return Ok(None);
     };
     let grant = if let Some(address) = oauth {
@@ -289,7 +289,7 @@ async fn load_accounts(
         return Ok(vec![]);
     }
     for check in [
-        native::lock_active_manager(tx, agent).await,
+        native::lock_active_manager(tx, agent).await.map(|_| ()),
         native::lock_internal_execute(tx).await,
     ] {
         match check {
@@ -298,32 +298,33 @@ async fn load_accounts(
             Err(_) => return Err(sqlx::Error::Protocol("MCP authority unavailable".into())),
         }
     }
+    let mut rows = rows;
+    rows.retain(|(_, _, code, ..)| !config::integrated(code) && valid(code));
+    let pairs = rows
+        .iter()
+        .map(|(_, _, _, service, connection, ..)| (*connection, *service))
+        .collect::<Vec<_>>();
+    let mut policies = capabilities::external_policies_many(tx, &pairs, kind).await?;
+    // An oversized rule set cannot become an unconfigured account by truncation.
+    rows.retain(|(_, _, _, _, connection, ..)| {
+        policies.get(connection).is_none_or(|rules| rules.len() <= 1024)
+    });
+    let requested = rows
+        .iter()
+        .map(|(_, _, code, _, id, _, calendar)| (*id, code.as_str(), calendar.as_ref()))
+        .collect::<Vec<_>>();
+    let mut values = runtime::values_for_external_accounts(tx, agent, &requested).await?;
     let mut accounts = vec![];
-    for (manager, version, code, service, connection, source, calendar) in rows {
-        if config::integrated(&code) || !valid(&code) {
-            continue;
-        }
-        let permissions: BTreeMap<_, _> =
-            capabilities::external_policies(tx, connection, service, kind)
-                .await?
-                .into_iter()
-                .map(|(name, source, state)| (name, (source, state)))
-                .collect();
-        if permissions.len() > 1024 {
-            continue;
-        }
-        let Some(params) = runtime::values_for_active_account(
-            tx,
-            connection,
-            agent,
-            &code,
-            false,
-            calendar.as_ref(),
-        )
-        .await?
-        else {
+    for (manager, version, code, service, connection, source, _) in rows {
+        let Some(params) = values.remove(&connection) else {
             continue;
         };
+        let permissions = policies
+            .remove(&connection)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, source, state)| (name, (source, state)))
+            .collect();
         let Some((url, mut headers, oauth)) = credential(&source, &params, key) else {
             continue;
         };
@@ -436,6 +437,14 @@ pub(crate) async fn refresh(
 }
 
 impl Account {
+    pub(crate) fn connection(&self) -> i32 {
+        self.connection
+    }
+
+    pub(crate) fn service(&self) -> i32 {
+        self.service
+    }
+
     fn private_input(&self, name: &str) -> bool {
         self.kind == Kind::Tool && self.code == "vnc"
             && self.headers.contains_key("x-desktop-mcp-service")

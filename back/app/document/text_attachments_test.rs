@@ -101,7 +101,7 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
     }
     let (owner, owner_token) = user(&mut tx, &["DOCUMENT_ACCESS", "DOCUMENT_EDIT"]).await;
     let (reader, reader_token) = user(&mut tx, &["DOCUMENT_ACCESS", "DOCUMENT_EDIT"]).await;
-    let (_, no_document_privilege) = user(&mut tx, &["FILE_ACCESS"]).await;
+    let (unlicensed, no_document_privilege) = user(&mut tx, &["FILE_ACCESS"]).await;
     let reader_agent = agent(&mut tx, reader, "Synthetic Attachment Reader", false).await;
     let (id, share) = document(&mut tx, Some(owner), None, "text", &[]).await;
     let (other, _) = document(&mut tx, Some(reader), None, "text", &[]).await;
@@ -135,6 +135,25 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         .unwrap();
     sqlx::query("INSERT INTO public.share_grants(id,share_id,agent_id,can_write) VALUES(gen_random_uuid(),$1,$2,false)")
         .bind(share).bind(reader_agent).execute(&mut *tx).await.unwrap();
+
+    // Chat admission must preserve every input slot. Pairing an authorized
+    // file with a different parent cannot borrow the real parent's rights.
+    let (owned, _) = document(&mut tx, None, Some(reader_agent), "text", &[]).await;
+    let evidence = store.publish_fixture(&mut tx, owned, "notes.txt", "text/plain", b"Notes").await;
+    let file = Uuid::parse_str(evidence["id"].as_str().unwrap()).unwrap();
+    sqlx::query("UPDATE public.documents SET metadata=$2 WHERE id=$1")
+        .bind(owned).bind(json!({"document_attachments":[evidence]}))
+        .execute(&mut *tx).await.unwrap();
+    let requested = [(owned, file), (other, file), (owned, file)];
+    let admitted = super::lock_owned_attachments(&mut tx, &requested, reader_agent, reader, None)
+        .await.unwrap();
+    assert_eq!(
+        admitted.iter().map(|item| item.as_ref().map(|entry| entry.id)).collect::<Vec<_>>(),
+        [Some(file), None, Some(file)],
+    );
+    let denied = super::lock_owned_attachments(&mut tx, &requested, reader_agent, unlicensed, None)
+        .await.unwrap();
+    assert!(denied.iter().all(Option::is_none));
     tx.commit().await.unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

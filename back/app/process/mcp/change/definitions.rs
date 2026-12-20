@@ -1,7 +1,10 @@
 //! Owner-issued, version-checked saves. The definition and revision share
 //! one transaction with the one-action authorization and Work receipt.
 use super::*;
-use crate::app::process::bpmn_linear_compiler::validation::authoring;
+use crate::app::process::{
+    bpmn_linear_compiler::validation::authoring,
+    definition_store::{New, Save, set_archived},
+};
 use sha2::{Digest, Sha256};
 
 fn title(args: &Value) -> Result<Option<&str>, InferenceError> {
@@ -68,13 +71,15 @@ pub(super) async fn snapshot(
         return Err(DENIED);
     }
     let service: i32 =
-        sqlx::query_scalar("SELECT id FROM public.services WHERE code='galaris' FOR SHARE")
-            .fetch_optional(&mut **tx)
+        crate::app::services::management_read::lock_by_code(tx, "galaris")
             .await
             .map_err(storage)?
             .ok_or(DENIED)?;
-    let owner:Value=sqlx::query_scalar("SELECT jsonb_build_object('kind','agent','id',id,'label',coalesce(nullif(trim(first_name||' '||last_name),''),code),'has_avatar',avatar IS NOT NULL)
-        FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE").bind(caller).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
+    let (label, has_avatar) = crate::app::agent::lock_presentation(tx, caller)
+        .await
+        .map_err(storage)?
+        .ok_or(DENIED)?;
+    let owner = json!({"kind":"agent","id":caller,"label":label,"has_avatar":has_avatar});
     let row:Option<(i32,i32,String,String)>=sqlx::query_as("SELECT id,revision,bpmn_xml,encode(sha256(convert_to(to_jsonb(d)::text,'UTF8')),'hex')
         FROM public.process_definitions d WHERE code=$1 AND agent_id=$2 AND service_id=$3 AND deleted_at IS NULL
           AND octet_length(bpmn_xml)<=524288 FOR UPDATE NOWAIT").bind(code).bind(caller).bind(service).fetch_optional(&mut **tx).await.map_err(database)?;
@@ -113,44 +118,49 @@ pub(super) async fn apply(
 ) -> Result<Value, InferenceError> {
     let owner = integer(&before["owner"]["id"])?;
     let code = code(op, args)?;
-    let mut save = false;
-    let mut discard = false;
-    let id: i32 = if op == Change::New {
+    let id = if op == Change::New {
         let xml = content(tx, op, args, None).await?;
-        save = true;
-        sqlx::query_scalar("WITH cfg AS(INSERT INTO public.share_configs(id,resource_kind) VALUES(gen_random_uuid(),'process') RETURNING id)
-          INSERT INTO public.process_definitions(agent_id,service_id,engine_process_id,code,label,bpmn_xml,share_id,share_kind,created_by)
-          SELECT $1,$2,$3,$3,$4,$5,cfg.id,'process',$6 FROM cfg RETURNING id")
-          .bind(owner).bind(integer(&before["service"])?).bind(code).bind(title(args)?.ok_or(INVALID)?).bind(xml).bind(manager)
-          .fetch_one(&mut **tx).await.map_err(database)?
+        New {
+            agent: Some(owner),
+            owner: None,
+            service: integer(&before["service"])?,
+            code,
+            title: title(args)?.ok_or(INVALID)?,
+            description: None,
+            xml: &xml,
+            sources: None,
+        }
+        .insert(tx, manager)
+        .await
+        .map_err(database)?
+        .ok_or(DENIED)?
     } else {
         let id = integer(&before["id"])?;
         if op == Change::Archive {
-            discard = args["archived"] != false;
-            sqlx::query("UPDATE public.process_definitions SET archived=$2,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1 AND archived<>$2")
-                .bind(id).bind(discard).bind(manager).execute(&mut **tx).await.map_err(database)?;
+            set_archived(tx, id, args["archived"] != false, manager)
+                .await
+                .map_err(database)?;
         } else {
             let expected = integer(&args["expected_revision"])?;
             let xml = content(tx, op, args, Some(id)).await?;
-            let next:i32=sqlx::query_scalar("UPDATE public.process_definitions SET bpmn_xml=$2,revision=revision+(bpmn_xml<>$2)::int,
-                lock_version=lock_version+1,label=coalesce($3,label),updated_at=clock_timestamp(),updated_by=$4 WHERE id=$1 AND revision=$5 RETURNING revision")
-                .bind(id).bind(xml).bind(title(args)?).bind(manager).bind(expected).fetch_optional(&mut **tx).await.map_err(database)?.ok_or(DENIED)?;
-            save = next != expected;
-            discard = save;
+            Save {
+                id,
+                expected,
+                xml: &xml,
+                sources: None,
+                title: title(args)?,
+                description: None,
+                author: Some(owner),
+            }
+            .apply(tx, manager)
+            .await
+            .map_err(|error| match error {
+                sqlx::Error::RowNotFound => DENIED,
+                other => database(other),
+            })?;
         }
         id
     };
-    if discard {
-        sqlx::query("DELETE FROM public.process_parallel_start_groups WHERE process_id=$1")
-            .bind(id)
-            .execute(&mut **tx)
-            .await
-            .map_err(database)?;
-    }
-    if save {
-        sqlx::query("INSERT INTO public.process_definition_revisions(id,process_id,revision,bpmn_xml,author_agent_id)
-            SELECT gen_random_uuid(),id,revision,bpmn_xml,$2 FROM public.process_definitions WHERE id=$1").bind(id).bind(owner).execute(&mut **tx).await.map_err(database)?;
-    }
     let (meta,xml):(Value,String)=sqlx::query_as("SELECT jsonb_build_object('id',id,'code',code,'title',label,'description',description,'archived',archived,
         'revision',revision,'lock_version',lock_version,'can_manage',true,'can_write',true),bpmn_xml FROM public.process_definitions WHERE id=$1")
         .bind(id).fetch_one(&mut **tx).await.map_err(storage)?;

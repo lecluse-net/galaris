@@ -6,9 +6,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use sqlx::{Postgres, Transaction};
-use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::store::{self, ReceiptInfo, RepairError};
@@ -20,9 +17,6 @@ use crate::core::{
 
 const READ: &[&str] = &["SERVICE_ACCESS", "SERVICE_EDIT"];
 const EDIT: &[&str] = &["SERVICE_EDIT"];
-const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
-
-pub(crate) use routes as coexist_routes;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -42,41 +36,11 @@ async fn callback(
     State(state): State<AppState>,
     Path((run, token)): Path<(Uuid, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    let saved: Option<String> =
-        sqlx::query_scalar("SELECT callback_token FROM multimedia_generations WHERE id=$1")
-            .bind(run)
-            .fetch_optional(&state.pool)
-            .await?;
-    let actual = Sha256::digest(token.as_bytes());
-    let expected = Sha256::digest(saved.as_deref().unwrap_or("").as_bytes());
-    if !bool::from(actual.ct_eq(&expected)) || saved.as_deref().is_none_or(str::is_empty) {
+    if !store::callback_matches(&state.pool, run, &token).await? {
         return Err(missing());
     }
     // A vendor body is neither authenticated state nor an instruction to fetch URLs.
     Ok(Json(json!({"received":true})))
-}
-
-async fn scoped(
-    tx: &mut Transaction<'_, Postgres>,
-    run: Uuid,
-    actor: &Actor,
-) -> Result<(), ApiError> {
-    let owner: Option<(Option<i32>,)> = sqlx::query_as(
-        "SELECT a.user_id FROM multimedia_generations g JOIN agents a ON a.id=g.agent_id
-         WHERE g.id=$1 FOR SHARE OF a",
-    )
-    .bind(run)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((owner,)) = owner else {
-        return Err(missing());
-    };
-    if owner == Some(actor.user.id)
-        || authorize::lock_any(tx, actor.user.id, actor.role_id, MANAGE_ALL).await?
-    {
-        return Ok(());
-    }
-    Err(missing())
 }
 
 async fn deliveries(
@@ -90,7 +54,9 @@ async fn deliveries(
     if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, READ).await? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Forbidden"));
     }
-    scoped(&mut tx, run, &actor).await?;
+    if !store::managed_by(&mut tx, run, &actor).await? {
+        return Err(missing());
+    }
     let receipts = store::list_receipts(&mut *tx, run).await?;
     tx.commit().await?;
     Ok(Json(receipts))
@@ -158,7 +124,9 @@ async fn resolve(
     if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, EDIT).await? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Forbidden"));
     }
-    scoped(&mut tx, run, &actor).await?;
+    if !store::managed_by(&mut tx, run, &actor).await? {
+        return Err(missing());
+    }
     let decision = match (repair.decision, repair.uri.as_deref()) {
         (Decision::Attach, Some(uri)) => store::Repair::Attach(uri),
         (Decision::RetryAbsent, None) => store::Repair::RetryAbsent,

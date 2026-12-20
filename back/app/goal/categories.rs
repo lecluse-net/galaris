@@ -12,6 +12,26 @@ pub(super) struct Category {
     updated_by: Option<i32>,
 }
 
+/// Lock a new assignment before its Goal, in the same order as deletion.
+/// An empty assignment is valid and needs no category lock.
+pub(super) async fn lock_assignment(
+    db: &mut PgConnection,
+    user: i32,
+    category: Option<i32>,
+) -> Result<bool, sqlx::Error> {
+    let Some(id) = category else {
+        return Ok(true);
+    };
+    Ok(sqlx::query_scalar::<_, i32>(
+        "SELECT id FROM public.goal_categories WHERE id=$1 AND created_by=$2 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_optional(db)
+    .await?
+    .is_some())
+}
+
 pub(super) async fn list(db: &mut PgConnection, user: i32) -> Result<Vec<Category>, sqlx::Error> {
     sqlx::query_as(
         "SELECT id, label, created_at, created_by, updated_at, updated_by
@@ -46,12 +66,16 @@ pub(super) async fn rename(
     label: &str,
 ) -> Result<Option<Category>, sqlx::Error> {
     sqlx::query_as(
-        "UPDATE public.goal_categories
-         SET label = $3,
-             updated_at = CASE WHEN label <> $3 THEN now() ELSE updated_at END,
-             updated_by = CASE WHEN label <> $3 THEN $1 ELSE updated_by END
-         WHERE created_by = $1 AND id = $2 AND deleted_at IS NULL
-         RETURNING id, label, created_at, created_by, updated_at, updated_by",
+        "WITH locked AS (
+            SELECT id,label,created_at,created_by,updated_at,updated_by
+            FROM public.goal_categories
+            WHERE created_by=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE
+         ), changed AS (
+            UPDATE public.goal_categories c SET label=$3,updated_at=now(),updated_by=$1
+            FROM locked l WHERE c.id=l.id AND l.label IS DISTINCT FROM $3
+            RETURNING c.id,c.label,c.created_at,c.created_by,c.updated_at,c.updated_by
+         )
+         SELECT * FROM changed UNION ALL SELECT * FROM locked WHERE label=$3",
     )
     .bind(user)
     .bind(id)
@@ -88,8 +112,6 @@ pub(super) async fn delete(
     .fetch_all(&mut *db)
     .await?;
     crate::app::memory::stage_goal_projections(db, &goals).await?;
-    for goal in goals {
-        crate::core::websocket::notify(db, "goal.update", None, serde_json::json!({"id":goal})).await?;
-    }
+    super::commands::notify_updates(db, &goals).await?;
     Ok(true)
 }

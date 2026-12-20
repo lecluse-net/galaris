@@ -9,7 +9,7 @@ WITH live_bindings AS MATERIALIZED (
                s.file_share_config, s.global_params, s.connection_schema, s.mcp_config,
                params.snapshot
            )::text, 'UTF8')), 'hex') AS binding_stamp,
-           indexing.mode AS indexing_mode
+           indexing.mode AS indexing_mode /* admission locals */
     FROM public.connections c
     JOIN public.services s ON s.id = c.service_id
     CROSS JOIN LATERAL (

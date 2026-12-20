@@ -38,11 +38,10 @@ pub(in crate::app::memory) async fn repair_page(
     background: bool,
     counts: &mut Counts,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    let sql = statement(include_str!("repair.sql")).replace(
-        "/* skip busy */",
-        if background { "SKIP LOCKED" } else { "" },
-    );
-    let items = sqlx::query_as::<_, Projection>(&sql)
+    static REPAIR: LazyLock<String> = LazyLock::new(|| statement(include_str!("repair.sql")));
+    static BACKGROUND: LazyLock<String> = LazyLock::new(|| REPAIR.replace("/* skip busy */", "SKIP LOCKED"));
+    let sql = if background { &BACKGROUND } else { &REPAIR };
+    let items = sqlx::query_as::<_, Projection>(sql)
         .bind(after)
         .bind(i32::from(INDEX_VERSION))
         .bind(key)
@@ -102,9 +101,9 @@ pub(in crate::app::memory) async fn rebuild(
     let mut after = None;
     loop {
         let mut tx = pool.begin().await?;
-        if configured_embeddings::current(&mut tx)
+        if configured_embeddings::current_key(&mut tx)
             .await?
-            .is_none_or(|m| m.key() != key)
+            .is_none_or(|current| current != key)
         {
             return Err(sqlx::Error::Protocol(
                 "Vector model changed during memory rebuild".into(),
@@ -126,7 +125,7 @@ async fn scan(pool: &PgPool) -> Result<(), sqlx::Error> {
     let mut cursor = None;
     loop {
         let mut tx = pool.begin().await?;
-        cursor = documents::refresh(&mut tx, None, cursor).await?;
+        cursor = documents::refresh(&mut tx, documents::Scope::Page(cursor)).await?;
         tx.commit().await?;
         if cursor.is_none() {
             break;
@@ -136,10 +135,10 @@ async fn scan(pool: &PgPool) -> Result<(), sqlx::Error> {
     let mut after = None;
     loop {
         let mut tx = pool.begin().await?;
-        let Some(model) = configured_embeddings::current(&mut tx).await? else {
+        let Some(key) = configured_embeddings::current_key(&mut tx).await? else {
             return tx.rollback().await;
         };
-        after = page(&mut tx, after, &model.key()).await?;
+        after = page(&mut tx, after, &key).await?;
         tx.commit().await?;
         if after.is_none() {
             return Ok(());

@@ -13,8 +13,9 @@ pub(crate) async fn room_runs(
     page: i64,
     size: i64,
 ) -> Result<Value, sqlx::Error> {
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::super::run_access::Grants::read(&mut *db, actor).await?.management();
+    // Keep the room tree and Process ACL on the caller's transaction snapshot.
+    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
     // The Process access expression binds its principals in positions 2..5.
     let tree = crate::app::work::room_tree_sql().replace("$2", "$6");
     let runs = visible_run_projection(

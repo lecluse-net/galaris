@@ -86,7 +86,8 @@ async fn postgres_process_http_human_requests_wait_retry_answer_and_cancel() {
     batch(&pool, Some(run)).await.unwrap();
     sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code IN ('CHAT_SEND','CHAT_ACCESS')")
         .bind(owner.role).execute(&pool).await.unwrap();
-    batch(&pool, Some(run)).await.unwrap();
+    let delay = batch(&pool, Some(run)).await.unwrap().unwrap();
+    assert!(delay > std::time::Duration::from_secs(1), "retry must remain deferred");
     let pending = sqlx::query(
         "UPDATE public.process_node_runs SET context=context-'human_request_retry_at'
         WHERE run_id=$1 AND status='waiting' AND NOT context ? 'human_request_sent'
@@ -131,9 +132,39 @@ async fn postgres_process_http_human_requests_wait_retry_answer_and_cancel() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    for _ in 0..2 {
-        batch(&pool, Some(cancelled)).await.unwrap();
-    }
+    // One older page of archived questions has lost its Messenger rows.
+    // The following live question must still be withdrawn on the next pass.
+    sqlx::query(
+        "WITH missing AS (
+            SELECT gen_random_uuid() AS question,n FROM generate_series(1,20) n
+         ), nodes AS (
+            INSERT INTO public.process_node_runs(id,run_id,node_key,occurrence,status,context)
+            SELECT gen_random_uuid(),$1,'Check','archived-'||n,'cancelled',
+              jsonb_build_object('native_human',question,'human_request_sent',question,
+                  'human_request_delivery',jsonb_build_object('room_id',gen_random_uuid()))
+            FROM missing RETURNING id,context
+         )
+         INSERT INTO public.process_node_attempts(id,node_run_id,number,status,created_at)
+         SELECT (context->>'native_human')::uuid,id,1,'cancelled',now()-interval '1 hour' FROM nodes",
+    )
+    .bind(cancelled)
+    .execute(&pool)
+    .await
+    .unwrap();
+    batch(&pool, Some(cancelled)).await.unwrap();
+    let deferred: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.process_node_runs WHERE run_id=$1
+           AND (context->>'human_request_retry_at')::timestamptz>now()
+           AND context->>'human_request_closed' IS NULL",
+    )
+    .bind(cancelled)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(deferred, 20);
+    batch(&pool, Some(cancelled)).await.unwrap();
+    let delay = batch(&pool, Some(cancelled)).await.unwrap().unwrap();
+    assert!(delay > std::time::Duration::from_secs(1));
     let closed:bool=sqlx::query_scalar("SELECT i.status='CANCELLED' AND a.status='cancelled' AND n.status='cancelled'
         AND n.context->>'human_request_closed' IS NOT NULL FROM public.messenger_interactions i
         JOIN public.process_node_attempts a ON i.id=a.id JOIN public.process_node_runs n ON n.id=a.node_run_id WHERE i.id=$1")

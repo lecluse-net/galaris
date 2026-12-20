@@ -64,8 +64,27 @@ struct NewDocument<'a> {
     title: &'a str,
     folder: &'a str,
     format: Format,
-    initial_source: Option<&'a str>,
+    initial_source: Option<InitialSource<'a>>,
     purpose: Purpose,
+}
+
+/// Persist the admitted source, search projection and creation receipt in
+/// the same INSERT. Only the public create endpoint needs a full HTTP row.
+#[derive(Clone, Copy)]
+pub(super) struct InitialSource<'a> {
+    pub content: &'a str,
+    pub search: &'a str,
+    pub pending: bool,
+    pub key: Option<&'a str>,
+    pub fingerprint: Option<&'a str>,
+    pub work: Option<Uuid>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Created {
+    id: Uuid,
+    revision: i32,
+    updated_at: Option<Value>,
 }
 
 async fn create(
@@ -143,7 +162,9 @@ pub(super) async fn managed(
         ));
     }
 
-    if let Some(editor) = input.actor_agent_id {
+    if let Some(editor) = input.actor_agent_id
+        && input.import_from.as_ref().is_none_or(|reference| reference.agent_id != editor)
+    {
         lock_managed_agent(&mut tx, &actor, editor).await?;
     }
     let owner = match input.owner_kind {
@@ -159,7 +180,15 @@ pub(super) async fn managed(
             agent: Some(input.owner_id),
         },
     };
-    let mut projection = persist_with_id(
+    let (initial_source, limit) = if let Some(prepared) = &imported {
+        let (source, limit) = prepared.admit(&mut tx).await?;
+        (Some(source), limit)
+    } else {
+        (None, 0)
+    };
+    // At creation the private document has precisely one owner and no grants.
+    let mine = owner.agent.is_some() || owner.user == Some(actor.user.id);
+    let created = persist(
         &mut tx,
         Some(actor.user.id),
         new_id,
@@ -168,17 +197,20 @@ pub(super) async fn managed(
             title,
             folder: &folder,
             format: input.document_format,
-            initial_source: imported.as_ref().map(|p| p.source.as_str()),
+            initial_source,
             purpose: Purpose::Ordinary,
         },
     )
     .await?;
-    let id = projected_id(&projection)?;
+    let id = created.id;
+    let mut projection: Value = sqlx::query_scalar(concat!("SELECT ", include_str!("public-fields.sql"),
+        " FROM public.documents d CROSS JOIN (SELECT $2::boolean AS allowed, $2::boolean AS can_write, 0 AS global_access) a WHERE d.id = $1"
+    )).bind(id).bind(mine).fetch_one(&mut *tx).await?;
     super::source::normalize_dates(&mut projection)?;
     let mut facts = vec![crate::core::events::Fact::DocumentCreated];
     if let Some(prepared) = imported {
         facts.push(crate::core::events::Fact::DocumentImported);
-        prepared.finish(tx, id, &mut projection, facts).await?;
+        prepared.finish(tx, id, limit, &mut projection, facts).await?;
     } else {
         crate::core::events::commit(tx, facts).await?;
     }
@@ -197,12 +229,7 @@ pub(super) async fn lock_managed_agent(
     actor: &Actor,
     id: i32,
 ) -> Result<bool, ApiError> {
-    let user: Option<i32> = sqlx::query_scalar(
-        "SELECT user_id FROM public.agents WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let user = crate::app::agent::lock_manager(tx, id).await?;
     if user == Some(actor.user.id) {
         return Ok(false);
     }
@@ -219,12 +246,7 @@ async fn lock_owner_user(
     actor: &Actor,
     id: i32,
 ) -> Result<(), ApiError> {
-    let active = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.users WHERE id = $1 AND is_active FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await?;
+    let active = crate::core::user::lock_active(tx, id).await?;
     if active.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "User not found"));
     }
@@ -242,24 +264,17 @@ async fn lock_owner_user(
     Ok(())
 }
 
-async fn persist(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    input: NewDocument<'_>,
-) -> Result<Value, ApiError> {
-    persist_as(tx, Some(actor.user.id), input).await
-}
-
 pub(super) async fn agent_document(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
     title: &str,
-    source: &str,
+    source: InitialSource<'_>,
     format: Format,
 ) -> Result<Uuid, ApiError> {
-    let value = persist_as(
+    let created = persist(
         tx,
         None,
+        Uuid::new_v4(),
         NewDocument {
             owner: Owner {
                 user: None,
@@ -273,27 +288,20 @@ pub(super) async fn agent_document(
         },
     )
     .await?;
-    projected_id(&value)
+    Ok(created.id)
 }
 
-async fn persist_as(
-    tx: &mut Transaction<'_, Postgres>,
-    creator: Option<i32>,
-    input: NewDocument<'_>,
-) -> Result<Value, ApiError> {
-    persist_with_id(tx, creator, Uuid::new_v4(), input).await
-}
-
-async fn persist_with_id(
+async fn persist(
     tx: &mut Transaction<'_, Postgres>,
     creator: Option<i32>,
     id: Uuid,
     input: NewDocument<'_>,
-) -> Result<Value, ApiError> {
+) -> Result<Created, ApiError> {
     let share = Uuid::new_v4();
     let pointer = Uuid::new_v4().to_string();
     let (format, media, initial, profile) = input.format.initial();
-    let content = input.initial_source.unwrap_or(initial);
+    let source = input.initial_source;
+    let content = source.map_or(initial, |value| value.content);
     let digest = hex::encode(Sha256::digest(content));
     let data = matches!(input.format, Format::Data);
     let protected = matches!(input.purpose, Purpose::GoalTracking(_));
@@ -334,23 +342,28 @@ async fn persist_with_id(
     .bind(creator)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
+    let created = sqlx::query_as(
         "INSERT INTO public.documents(id,share_id,share_kind,title,owner_user_id,owner_agent_id,
            document_format,provider_code,resource_id,content,media_type,content_profile_version,content_hash,
-           size_bytes,metadata,created_by,summary_resource_id,summary_media_type,search_text,keywords,deletion_protected)
-         VALUES($1,$2,'document',$3,$4,$5,$6,'native',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+           size_bytes,metadata,created_by,summary_resource_id,summary_media_type,search_text,keywords,deletion_protected,
+           summary_pending,creation_key,creation_fingerprint)
+         VALUES($1,$2,'document',$3,$4,$5,$6,'native',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+         RETURNING id,revision,to_jsonb(updated_at) AS updated_at",
     ).bind(id).bind(share).bind(input.title).bind(input.owner.user).bind(input.owner.agent)
         .bind(format).bind(&pointer).bind(content).bind(media).bind(profile).bind(&digest)
         .bind(content.len() as i64).bind(&metadata).bind(creator)
-        .bind(summary_pointer).bind(summary_media).bind(search).bind(keywords).bind(protected).execute(&mut **tx).await?;
+        .bind(summary_pointer).bind(summary_media).bind(source.map_or(search, |value| value.search))
+        .bind(keywords).bind(protected).bind(source.is_some_and(|value| value.pending))
+        .bind(source.and_then(|value| value.key)).bind(source.and_then(|value| value.fingerprint))
+        .fetch_one(&mut **tx).await?;
     sqlx::query(
         "INSERT INTO public.document_revisions(id,document_id,revision,provider_code,resource_id,content,
            content_hash,document_content_version,content_type,media_type,content_profile_version,title,
-           metadata,author_agent_id,author_user_id)
-         VALUES($1,$2,1,'native',$3,$4,$5,true,'text',$6,$7,$8,$9,$10,$11)",
+           metadata,author_agent_id,author_user_id,work_id)
+         VALUES($1,$2,1,'native',$3,$4,$5,true,'text',$6,$7,$8,$9,$10,$11,$12)",
     ).bind(Uuid::new_v4()).bind(id).bind(&pointer).bind(content).bind(&digest).bind(media).bind(profile)
         .bind(input.title).bind(if data {json!({})} else {metadata}).bind(author_agent).bind(author_user)
-        .execute(&mut **tx).await?;
+        .bind(source.and_then(|value| value.work)).execute(&mut **tx).await?;
 
     let mut notice = json!({"id":id,"node_kind":"document","owner_agent_id":input.owner.agent,
         "owner_user_id":input.owner.user,"revision":1,"lock_version":1,"media_type":media,
@@ -367,11 +380,7 @@ async fn persist_with_id(
         websocket::notify(tx, "document.create", None, notice).await?;
     }
 
-    // At creation this private document has precisely one owner and no grants.
-    let mine = input.owner.agent.is_some() || input.owner.user == creator;
-    Ok(sqlx::query_scalar(concat!("SELECT ", include_str!("public-fields.sql"),
-        " FROM public.documents d CROSS JOIN (SELECT $2::boolean AS allowed, $2::boolean AS can_write, 0 AS global_access) a WHERE d.id = $1"
-    )).bind(id).bind(mine).fetch_one(&mut **tx).await?)
+    Ok(created)
 }
 
 pub(super) async fn persist_data(
@@ -379,11 +388,12 @@ pub(super) async fn persist_data(
     actor: &Actor,
     owner_agent_id: Option<i32>,
     title: &str,
-    source: &str,
+    source: InitialSource<'_>,
 ) -> Result<Uuid, ApiError> {
     let document = persist(
         tx,
-        actor,
+        Some(actor.user.id),
+        Uuid::new_v4(),
         NewDocument {
             owner: Owner {
                 user: owner_agent_id.is_none().then_some(actor.user.id),
@@ -397,7 +407,7 @@ pub(super) async fn persist_data(
         },
     )
     .await?;
-    projected_id(&document)
+    Ok(document.id)
 }
 
 /// Create the native protected tracking resource inside an authorized Goal
@@ -429,9 +439,10 @@ pub(crate) async fn create_goal_tracking_as(
     {
         return Err(invalid("Invalid Goal tracking document title."));
     }
-    let document = persist_as(
+    let document = persist(
         tx,
         operator.into(),
+        Uuid::new_v4(),
         NewDocument {
             owner: Owner {
                 user: None,
@@ -445,15 +456,7 @@ pub(crate) async fn create_goal_tracking_as(
         },
     )
     .await?;
-    projected_id(&document)
-}
-
-fn projected_id(document: &Value) -> Result<Uuid, ApiError> {
-    document
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .ok_or_else(ApiError::internal)
+    Ok(document.id)
 }
 
 fn invalid(message: &str) -> ApiError {
@@ -481,7 +484,8 @@ pub(crate) async fn create_room_document(
     // The caller cannot choose an owner and receives no implicit read grant.
     let document = persist(
         tx,
-        actor,
+        Some(actor.user.id),
+        Uuid::new_v4(),
         NewDocument {
             owner: Owner {
                 user: None,
@@ -495,10 +499,10 @@ pub(crate) async fn create_room_document(
         },
     )
     .await?;
-    let id = projected_id(&document)?;
+    let id = document.id;
     crate::app::memory::stage_document_structure(tx, &[id], &[]).await?;
     Ok(json!({
         "id":id,"uri":format!("document://{id}"),"label":title,
-        "revision":document["revision"],"updated_at":document["updated_at"],"source_work_id":null,
+        "revision":document.revision,"updated_at":document.updated_at,"source_work_id":null,
     }))
 }

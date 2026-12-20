@@ -19,14 +19,7 @@ struct Source {
 }
 
 pub(crate) async fn test_saved_connection(state: &AppState, id: i32) -> Option<bool> {
-    let (agent,user) = match sqlx::query_as::<_, (Option<i32>,Option<i32>)>(
-        "SELECT c.agent_id,c.user_id FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         WHERE c.id=$1 AND jsonb_typeof(s.calendar_config)='object'",
-    )
-    .bind(id)
-    .fetch_optional(&state.pool)
-    .await
-    {
+    let (agent, user) = match calendar::probe_owner(&state.pool, id).await {
         Ok(agent) => agent?,
         Err(_) => return Some(false),
     };
@@ -40,12 +33,7 @@ async fn probe(state: &AppState, id: i32, agent: Option<i32>, user: Option<i32>)
         .await
         .ok()?;
     let kind = binding.setting("source_kind").unwrap_or("caldav");
-    let fixed = match kind {
-        "google" => Some("https://www.googleapis.com/calendar/v3/users/me/calendarList"),
-        "microsoft" => Some("https://graph.microsoft.com/v1.0/me/calendars"),
-        "icloud" => Some("https://caldav.icloud.com/"),
-        _ => None,
-    };
+    let fixed = super::feeds::provider_root(kind);
     let sources = if fixed.is_some() || binding.maps("url") {
         let mut params = binding
             .parameters(&mut db, &["url", "username", "password"], Some(key))

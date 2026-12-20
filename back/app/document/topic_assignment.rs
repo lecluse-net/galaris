@@ -39,51 +39,47 @@ impl From<sqlx::Error> for TopicAssignmentError {
 
 #[derive(sqlx::FromRow)]
 struct LockedCandidate {
+    id: Uuid,
     topic_id: Option<Uuid>,
     lock_version: i32,
     keywords: Json<Vec<String>>,
     can_write: bool,
 }
 
-async fn lock_candidate(
+async fn lock_candidates(
     db: &mut PgConnection,
-    id: Uuid,
+    ids: &[Uuid],
     user: i32,
     global_agents: bool,
     kind: TopicResourceKind,
-) -> Result<LockedCandidate, TopicAssignmentError> {
+) -> Result<Vec<LockedCandidate>, TopicAssignmentError> {
     // Both resource kinds target canonical Documents. A legacy-only row
     // is not a writable Data document.
     let prelude = "SELECT d.id,d.topic_id,d.lock_version,d.keywords,d.document_format,
                 d.owner_user_id,d.owner_agent_id,d.share_id,d.read_only,s.global_access,s.group_access,
                 false AS orphan_process
          FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
-         WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL
+         WHERE d.id=ANY($1) AND d.deleted_at IS NULL AND s.deleted_at IS NULL
            AND s.resource_kind='document'
            AND CASE WHEN $7 THEN d.document_format='data'
                ELSE d.document_format NOT IN ('dataset','process') END
-         FOR UPDATE OF d,s";
+         ORDER BY d.id FOR UPDATE OF d,s";
     let acl = live_acl::candidate_subquery();
     let sql = format!(
         "WITH candidate AS MATERIALIZED ({prelude})
-         SELECT candidate.topic_id,candidate.lock_version,candidate.keywords,acl.can_write
-         FROM candidate CROSS JOIN LATERAL ({acl}) acl"
+         SELECT candidate.id,candidate.topic_id,candidate.lock_version,candidate.keywords,acl.can_write
+         FROM candidate CROSS JOIN LATERAL ({acl}) acl ORDER BY candidate.id"
     );
-    let locked: LockedCandidate = sqlx::query_as(&sql)
-        .bind(id)
+    Ok(sqlx::query_as(&sql)
+        .bind(ids)
         .bind(user)
         .bind(None::<i32>)
         .bind(false) // Processes are not assignable here.
         .bind(global_agents)
         .bind(true)
         .bind(kind == TopicResourceKind::Dataset)
-        .fetch_optional(db)
-        .await?
-        .ok_or(TopicAssignmentError::Missing)?;
-    if !locked.can_write {
-        return Err(TopicAssignmentError::Missing);
-    }
-    Ok(locked)
+        .fetch_all(db)
+        .await?)
 }
 
 fn move_keywords(
@@ -127,39 +123,77 @@ pub(crate) async fn change_topic_assignment(
     kind: TopicResourceKind,
     change: TopicAssignment<'_>,
 ) -> Result<i32, TopicAssignmentError> {
-    let locked = lock_candidate(db, id, user, global_agents, kind).await?;
-    if locked.topic_id != change.expected_topic_id
-        || locked.lock_version != change.expected_lock_version
-    {
+    write_assignments(db, user, global_agents, kind, vec![(id, change)])
+        .await?
+        .ok_or(TopicAssignmentError::Missing)
+}
+
+/// Topic validates the move and locks destination topics before entering here.
+/// Check the entire ordered selection before any write or notification.
+pub(crate) async fn change_topic_assignments(
+    db: &mut PgConnection,
+    user: i32,
+    global_agents: bool,
+    kind: TopicResourceKind,
+    changes: Vec<(Uuid, TopicAssignment<'_>)>,
+) -> Result<(), TopicAssignmentError> {
+    write_assignments(db, user, global_agents, kind, changes).await?;
+    Ok(())
+}
+
+async fn write_assignments(
+    db: &mut PgConnection,
+    user: i32,
+    global_agents: bool,
+    kind: TopicResourceKind,
+    changes: Vec<(Uuid, TopicAssignment<'_>)>,
+) -> Result<Option<i32>, TopicAssignmentError> {
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    let ids: Vec<_> = changes.iter().map(|(id, _)| *id).collect();
+    let mut locked = lock_candidates(db, &ids, user, global_agents, kind).await?.into_iter();
+    let mut topics = Vec::with_capacity(ids.len());
+    let mut keywords = Vec::with_capacity(ids.len());
+    let mut notices = Vec::new();
+    for (id, change) in changes {
+        let row = locked.next().filter(|row| row.id == id && row.can_write)
+            .ok_or(TopicAssignmentError::Missing)?;
+        if row.topic_id != change.expected_topic_id || row.lock_version != change.expected_lock_version {
+            return Err(TopicAssignmentError::Conflict);
+        }
+        topics.push(change.topic_id);
+        keywords.push(if let Some(update) = change.keywords {
+            notices.push(json!({"id":id,"node_kind":"document"}));
+            Some(move_keywords(row.keywords.0, update)?)
+        } else {
+            None
+        });
+    }
+    // Only the single-resource endpoint needs a new version. Never pair
+    // unordered RETURNING rows with the batch's input order.
+    let (count, version): (i64, Option<i32>) = sqlx::query_as(
+        "WITH updated AS (
+         UPDATE public.documents d SET topic_id=c.topic,
+             metadata=jsonb_set(d.metadata,'{topic_assignment}',
+                 jsonb_build_object('origin','manual','topic_id',c.topic)),
+             lock_version=d.lock_version+1, keywords=COALESCE(c.words,d.keywords),
+             updated_at=now(), updated_by=$4
+         FROM unnest($1::uuid[],$2::uuid[],$3::jsonb[]) AS c(id,topic,words)
+         WHERE d.id=c.id RETURNING d.lock_version)
+         SELECT count(*), CASE WHEN count(*)=1 THEN max(lock_version) END FROM updated",
+    )
+    .bind(&ids)
+    .bind(&topics)
+    .bind(&keywords)
+    .bind(user)
+    .fetch_one(&mut *db)
+    .await?;
+    if count != ids.len() as i64 {
         return Err(TopicAssignmentError::Conflict);
     }
-    let library_move = change.keywords.is_some();
-    let words = change
-        .keywords
-        .map(|keyword_move| move_keywords(locked.keywords.0, keyword_move))
-        .transpose()?;
-    let assignment = json!({"origin":"manual","topic_id":change.topic_id});
-    let version = sqlx::query_scalar(
-            "UPDATE public.documents SET topic_id=$2, metadata=jsonb_set(metadata,'{topic_assignment}',$3),
-               lock_version=lock_version+1, keywords=COALESCE($4,keywords),
-               updated_at=now(), updated_by=$5
-             WHERE id=$1 RETURNING lock_version",
-        )
-        .bind(id)
-        .bind(change.topic_id)
-        .bind(assignment)
-        .bind(words)
-        .bind(user)
-        .fetch_one(&mut *db)
-        .await?;
-    if library_move {
-        websocket::notify(
-            db,
-            "document.update",
-            None,
-            json!({"id":id,"node_kind":"document"}),
-        )
-        .await?;
+    if !notices.is_empty() {
+        websocket::notify_many(db, "document.update", None, notices).await?;
     }
     Ok(version)
 }

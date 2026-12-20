@@ -1,13 +1,20 @@
 //! Live decisions for native calls. The authenticated journal, domain effect
 //! and receipt are finalized in the same transaction.
 use super::*;
-use crate::app::services::team_directory::approval::lock_approval_owner;
+use crate::app::services::team_directory::approval::native as approvals;
 use serde_json::json;
 
 pub(crate) const REFUSED: &str = "Action declined or approval expired. Do not retry this request.";
 const DENIED: InferenceError = InferenceError::Forbidden;
-fn storage(_: sqlx::Error) -> InferenceError {
-    InferenceError::Storage
+
+fn target<'a>(binding: &'a Binding, call: &EffectCall) -> approvals::Target<'a> {
+    approvals::Target {
+        operation: call.operation_id,
+        agent: binding.agent,
+        service: binding.service,
+        connection: binding.connection,
+        name: &binding.name,
+    }
 }
 
 pub(crate) fn required(context: &Context, binding: &Binding) -> bool {
@@ -84,7 +91,7 @@ pub(crate) async fn request(
     if !required(context, binding) {
         return Err(DENIED);
     }
-    lock_approval_owner(tx, binding.agent).await?;
+    let (owner, version) = approvals::lock_owner(tx, binding.agent).await?;
     let (definition, _) = Box::pin(admit(tx, context, binding, call)).await?;
     let args = Value::Object(call.arguments.clone());
     if !jsonschema::validator_for(&definition.schema)
@@ -95,9 +102,10 @@ pub(crate) async fn request(
     }
     let service = binding.service.ok_or(DENIED)?;
     let connection = binding.connection.ok_or(DENIED)?;
-    let (code,owner,version):(String,i32,i32) = sqlx::query_as(
-        "SELECT s.code,a.user_id,a.authorization_version FROM agents a JOIN services s ON s.id=$2 WHERE a.id=$1")
-        .bind(binding.agent).bind(service).fetch_one(&mut **tx).await.map_err(storage)?;
+    let code = crate::app::services::management_read::lock_code(tx, service)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(DENIED)?;
     let tool = caps::for_configuration(&code, false)
         .find(|t| t.name == binding.name)
         .ok_or(DENIED)?;
@@ -135,23 +143,17 @@ pub(crate) async fn request(
             .as_bytes(),
         ),
     );
-    let inserted = sqlx::query(
-        "INSERT INTO service_action_authorizations(id,operation_key,agent_id,approver_user_id,
-            service_id,connection_id,source,capability_kind,capability_name,runtime,context_key,
-            fingerprint,configuration_fingerprint,policy_source,mode,status,policy_version,
-            preview,notification_due_at,expires_at)
-         SELECT $1,$2,$3,$4,$5,$6,'mcp','tool',$7,'internal',$8,$9,$10,$11,'ask','pending',$12,
-            $13,clock_timestamp(),clock_timestamp()+interval '5 minutes'
-         WHERE (SELECT count(*) FROM service_action_authorizations WHERE agent_id=$3 AND status=ANY($14))<50
-           AND (SELECT count(*) FROM service_action_authorizations WHERE approver_user_id=$4 AND status=ANY($14))<200")
-        .bind(call.operation_id).bind(operation).bind(binding.agent).bind(owner).bind(service).bind(connection)
-        .bind(&binding.name).bind(scope).bind(fingerprint).bind(config).bind(policy.policy_source())
-        .bind(version).bind(preview).bind(&["pending","approved","executing","outcome_unknown"][..])
-        .execute(&mut **tx).await.map_err(storage)?;
-    if inserted.rows_affected() != 1 {
-        return Err(InferenceError::BudgetExhausted);
-    }
-    Ok(())
+    let proposal = approvals::Proposal {
+        operation_key: operation,
+        owner,
+        version,
+        context: scope,
+        fingerprint,
+        configuration: config,
+        source: policy.policy_source(),
+        preview,
+    };
+    target(binding, call).request(tx, proposal).await
 }
 
 pub(crate) async fn authorized(
@@ -169,26 +171,7 @@ pub(crate) async fn authorized(
     }
     Box::pin(verify(tx, context, binding, call)).await?;
     let fingerprint = signature(key, binding, call)?;
-    let approved = sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM service_action_authorizations r JOIN agents a ON a.id=r.agent_id
-         WHERE r.id=$1 AND r.fingerprint=$2 AND r.status='approved'
-           AND r.decision_source='human' AND r.decided_at IS NOT NULL AND r.claimed_at IS NULL
-           AND r.expires_at>clock_timestamp() AND r.agent_id=a.id AND r.agent_id=$3
-           AND a.authorization_version=r.policy_version AND a.user_id=r.approver_user_id
-           AND r.connection_id=$4 AND r.service_id=$5 AND r.capability_name=$6 AND r.context_key=$7
-           FOR UPDATE OF r",
-    )
-    .bind(call.operation_id)
-    .bind(&fingerprint)
-    .bind(binding.agent)
-    .bind(binding.connection)
-    .bind(binding.service)
-    .bind(&binding.name)
-    .bind(scope(context)?)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(storage)?;
-    if approved.is_some() {
+    if target(binding, call).lock_approved(tx, scope(context)?, fingerprint).await? {
         return Ok(true);
     }
     if verify_result(tx, key, binding, call, &json!(REFUSED)).await? {
@@ -232,16 +215,12 @@ pub(crate) async fn finish(
     call: &EffectCall,
     outcome: &Outcome,
 ) -> Result<(), InferenceError> {
-    let (status, result) = match outcome {
-        Outcome::Completed(value) => ("completed", value),
-        Outcome::Rejected(value) => ("failed", value),
+    let (completed, result) = match outcome {
+        Outcome::Completed(value) => (true, value),
+        Outcome::Rejected(value) => (false, value),
         Outcome::ApprovalRequired(_) => return Err(DENIED),
     };
-    sqlx::query("UPDATE service_action_authorizations SET status=$2,claimed_at=clock_timestamp(),finished_at=clock_timestamp(),
-        encrypted_receipt=$3 WHERE id=$1 AND status='approved' AND claimed_at IS NULL RETURNING id")
-        .bind(call.operation_id).bind(status).bind(key.encrypt(&result.to_string()))
-        .fetch_one(&mut **tx).await.map_err(storage)?;
-    Ok(())
+    approvals::finish(tx, call.operation_id, completed, key.encrypt(&result.to_string())).await
 }
 
 fn scope(context: &Context) -> Result<String, InferenceError> {
@@ -257,11 +236,10 @@ fn scope(context: &Context) -> Result<String, InferenceError> {
 pub(super) async fn remembered_refusal(
     tx: &mut Tx<'_>, context: &Context, key: &Encryption, binding: &Binding, call: &EffectCall,
 ) -> Result<bool, InferenceError> {
-    let denied = sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM service_action_authorizations WHERE id=$1 AND context_key=$2
-         AND fingerprint=$3 AND mode='disabled' AND status='denied' AND decision_source='human'")
-        .bind(call.operation_id).bind(scope(context)?).bind(signature(key, binding, call)?)
-        .fetch_optional(&mut **tx).await.map_err(storage)?.is_some();
+    let denied = approvals::remembered_refusal(
+        tx, call.operation_id, scope(context)?, signature(key, binding, call)?,
+    )
+    .await?;
     if denied && context.lock(tx).await?.identity != (binding.agent, binding.run) {
         return Err(DENIED);
     }
@@ -271,14 +249,7 @@ pub(super) async fn remembered_refusal(
 pub(super) async fn remembered_grant(
     tx: &mut Tx<'_>, context: &Context, binding: &Binding, call: &EffectCall,
 ) -> Result<bool, InferenceError> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM service_action_authorizations WHERE id=$1 AND context_key=$2
-         AND connection_id=$3 AND service_id=$4 AND agent_id=$5 AND capability_name=$6
-         AND policy_source='connection' AND mode='enabled' AND decision_source='human'
-         AND status IN ('approved','completed','failed')")
-        .bind(call.operation_id).bind(scope(context)?).bind(binding.connection)
-        .bind(binding.service).bind(binding.agent).bind(&binding.name)
-        .fetch_optional(&mut **tx).await.map_err(storage).map(|row| row.is_some())
+    target(binding, call).remembered_grant(tx, scope(context)?).await
 }
 
 pub(super) async fn verify_result(
@@ -288,21 +259,9 @@ pub(super) async fn verify_result(
     call: &EffectCall,
     result: &Value,
 ) -> Result<bool, InferenceError> {
-    let (status, receipt): (String, Option<String>) = sqlx::query_as(
-        "SELECT status,encrypted_receipt FROM service_action_authorizations
-         WHERE id=$1 AND fingerprint=$2 AND agent_id=$3 AND capability_name=$4 AND connection_id=$5
-           AND service_id=$6 AND context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%']) FOR SHARE",
-    )
-    .bind(call.operation_id)
-    .bind(signature(key, binding, call)?)
-    .bind(binding.agent)
-    .bind(&binding.name)
-    .bind(binding.connection)
-    .bind(binding.service)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(storage)?
-    .ok_or(DENIED)?;
+    let (status, receipt) = target(binding, call)
+        .lock_receipt(tx, signature(key, binding, call)?)
+        .await?;
     match status.as_str() {
         "denied" | "expired" | "invalidated" if result.as_str() == Some(REFUSED) => Ok(true),
         "completed" | "failed" => {

@@ -3,6 +3,8 @@
 use super::*;
 use crate::app::harness::contracts::{InferenceOrigin, InferenceRequest, ModelParameters, Output};
 use crate::app::llm::store::{InferenceAuthority, InferenceState, InferenceStore};
+use chrono::{DateTime, Utc};
+use sqlx::{FromRow, Row};
 const KIND: &str = "document_analysis";
 const PURPOSE: &str = "document.analysis";
 const BATCH: usize = 79000;
@@ -306,24 +308,42 @@ pub(crate) async fn tick_cached(
     pool: &sqlx::PgPool,
     store: &InferenceStore,
     cache: &Cache,
-) -> Result<bool, InferenceError> {
+) -> Result<(bool, Option<DateTime<Utc>>), InferenceError> {
     cache.expire();
     let mut tx = pool.begin().await.map_err(storage)?;
-    let Some(mut run)=sqlx::query_as::<_,Run>("SELECT id,agent_id,input,authority,checkpoint
-        FROM llm_document_analyses a WHERE status IN ('queued','running') AND dispatch->>'owner'='rust'
-        AND (lease_token IS NULL OR lease_expires_at<=clock_timestamp())
-        AND NOT EXISTS (
-            SELECT FROM llm_inferences i
-            WHERE i.id=CASE WHEN pg_input_is_valid(a.checkpoint->>'pending_inference','uuid')
-                THEN (a.checkpoint->>'pending_inference')::uuid END
-            AND i.status IN ('queued','running','pausing','stopping','prepared')
-        )
-        ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED")
-        .fetch_optional(&mut *tx).await.map_err(storage)? else {return Ok(false);};
+    // A restart may find a leased conversion with no surviving owner. Report
+    // the lease in the discovery snapshot. A skipped lock can also roll back
+    // without publishing anything, so retry unresolved rows within 30s.
+    let row = sqlx::query(
+        "SELECT run.*, CASE WHEN run.id IS NULL THEN (
+           SELECT min(CASE WHEN lease_token IS NOT NULL THEN lease_expires_at
+                           ELSE statement_timestamp()+interval '30 seconds' END)
+           FROM llm_document_analyses WHERE status IN ('queued','running') AND dispatch->>'owner'='rust'
+         ) END AS next_due
+         FROM (VALUES (1)) AS scan LEFT JOIN (
+            SELECT id,agent_id,input,authority,checkpoint FROM llm_document_analyses a
+            WHERE status IN ('queued','running') AND dispatch->>'owner'='rust'
+              AND (lease_token IS NULL OR lease_expires_at<=clock_timestamp())
+              AND NOT EXISTS (
+                  SELECT FROM llm_inferences i
+                  WHERE i.id=CASE WHEN pg_input_is_valid(a.checkpoint->>'pending_inference','uuid')
+                      THEN (a.checkpoint->>'pending_inference')::uuid END
+                  AND i.status IN ('queued','running','pausing','stopping','prepared')
+              )
+            ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+         ) AS run ON true",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(storage)?;
+    if row.try_get::<Option<Uuid>, _>("id").map_err(storage)?.is_none() {
+        return Ok((false, row.try_get("next_due").map_err(storage)?));
+    }
+    let mut run = Run::from_row(&row).map_err(storage)?;
     let mut pages = None;
     if run.needs_pages() {
         let Some((next, prepared)) = run.prepare(tx, pool, cache).await? else {
-            return Ok(true);
+            return Ok((true, None));
         };
         tx = next;
         pages = prepared;
@@ -366,7 +386,7 @@ pub(crate) async fn tick_cached(
     if state != "running" {
         cache.remove(run.id);
     }
-    Ok(true)
+    Ok((true, None))
 }
 
 impl Run {

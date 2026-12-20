@@ -117,7 +117,8 @@ pub(super) async fn send(
         "<galaris-{delivery}@{}>",
         mail.sender.split_once('@').ok_or_else(invalid)?.1
     );
-    let mime = mail.human_copy(&message_id);
+    let key = mail.key.clone();
+    let (sender, recipients, mime) = mail.into_human_submission(&message_id);
     let mut result = json!({"delivery_id":delivery,"message_id":message_id,"status":"uncertain"});
     let inserted = sqlx::query(
         "INSERT INTO mail_personal_submissions(id,connection_id,idempotency_key,fingerprint,result)
@@ -125,7 +126,7 @@ pub(super) async fn send(
     )
     .bind(delivery)
     .bind(id)
-    .bind(&mail.key)
+    .bind(&key)
     .bind(&fingerprint)
     .bind(&result)
     .execute(&mut *tx)
@@ -134,7 +135,7 @@ pub(super) async fn send(
         return Err(conflict());
     }
     tx.commit().await?;
-    let outcome = smtp::submit(account.smtp, mail.sender, mail.recipients, mime.clone()).await;
+    let outcome = smtp::submit(account.smtp, sender, recipients, mime.clone()).await;
     match outcome {
         Submission::Accepted { accepted, rejected } => {
             result["status"] = json!("sent");

@@ -1,4 +1,5 @@
 use super::*;
+use indexing::documents::{Scope, fact_target, refresh};
 
 pub(super) async fn exercise(
     pool: &PgPool,
@@ -30,7 +31,7 @@ pub(super) async fn exercise(
     .await
     .unwrap();
     for _ in 0..2 {
-        indexing::documents::refresh(&mut tx, Some(id), None)
+        refresh(&mut tx, Scope::Targets(&[id]))
             .await
             .unwrap();
     }
@@ -116,10 +117,22 @@ pub(super) async fn exercise(
         .await
         .unwrap();
     assert_eq!(stale["total"], 0);
+    // Missing a notice (for example during overflow) leaves this document
+    // stale until its repair page. An unrelated hint must not repair it.
+    let mut repair = pool.begin().await.unwrap();
+    refresh(&mut repair, Scope::Targets(&[Uuid::new_v4()]))
+        .await
+        .unwrap();
+    assert!(!fact_target(&mut repair, id, false).await.unwrap());
+    let previous = id.as_u128().checked_sub(1).map(Uuid::from_u128);
+    refresh(&mut repair, Scope::Page(previous)).await.unwrap();
+    assert!(fact_target(&mut repair, id, false).await.unwrap());
+    repair.rollback().await.unwrap();
+
     // The same HTML and summary at a newer revision can reuse the index
     // only after the canonical source has been observed again.
     let mut tx = pool.begin().await.unwrap();
-    indexing::documents::refresh(&mut tx, Some(id), None)
+    refresh(&mut tx, Scope::Targets(&[id]))
         .await
         .unwrap();
     assert_eq!(
@@ -144,7 +157,7 @@ pub(super) async fn exercise(
     ] {
         sqlx::query(sql).bind(id).execute(&mut *tx).await.unwrap();
     }
-    indexing::documents::refresh(&mut tx, Some(id), None)
+    refresh(&mut tx, Scope::Targets(&[id]))
         .await
         .unwrap();
     assert!(
@@ -171,7 +184,7 @@ pub(super) async fn exercise(
             .execute(&mut *tx)
             .await
             .unwrap();
-        indexing::documents::refresh(&mut tx, Some(id), None)
+        refresh(&mut tx, Scope::Targets(&[id]))
             .await
             .unwrap();
         assert!(
@@ -190,7 +203,7 @@ pub(super) async fn exercise(
         .await
         .unwrap();
     for _ in 0..2 {
-        indexing::documents::refresh(&mut tx, Some(id), None)
+        refresh(&mut tx, Scope::Targets(&[id]))
             .await
             .unwrap();
     }

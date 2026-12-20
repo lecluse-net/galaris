@@ -3,7 +3,7 @@
 //! the Lab service inventory and Goal referrer instructions. Field pairs stay
 //! ordered until Markdown is rendered, since JSONB sorts object keys.
 use super::{INVALID, InferenceError, create, edit};
-use crate::core::{http::ApiError, params};
+use crate::core::http::ApiError;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
@@ -16,29 +16,7 @@ pub(in crate::app::lab::datasets) async fn settings(
     key: &str,
     suffix: Option<String>,
 ) -> Result<(String, String), ApiError> {
-    let kind = key.strip_suffix("_executor").ok_or_else(create::invalid)?;
-    let suffix = match suffix {
-        Some(value) => value.trim().to_owned(),
-        None => create::suffixes(db)
-            .await?
-            .remove(kind)
-            .ok_or_else(create::invalid)?,
-    };
-    let policy = if kind == "work" {
-        String::new()
-    } else {
-        let name = "ai.conversation-action-policy";
-        let stored = params::stored_value_in(&mut *db, name).await?;
-        stored
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| params::prompt_default(name))
-            .ok_or_else(ApiError::internal)?
-            .trim()
-            .to_owned()
-    };
-    Ok((suffix, policy))
+    create::executor_settings(db, key, suffix, true).await
 }
 
 pub(in crate::app::lab::datasets) fn resolve(

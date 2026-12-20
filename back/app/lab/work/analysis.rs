@@ -4,7 +4,7 @@ use super::{Diagnosis, Evidence, edit_scope, missing};
 use crate::{
     app::lab::{
         datasets::{case_edit, from_work::work_analysis::work_analysis, preview, runs},
-        mcp::REGISTRY,
+        catalogue,
         operations::Execution,
         worker,
         worker::interactive::{Subject, structured_operation},
@@ -42,25 +42,11 @@ fn french() -> String {
     "fr".to_owned()
 }
 
-async fn selected(
-    db: &mut PgConnection,
-    id: Uuid,
-    owner: Option<i32>,
-) -> Result<Option<(i32, bool)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT w.revision,EXISTS(SELECT FROM public.lab_work_items l WHERE l.work_id=w.id FOR SHARE)
-         FROM public.work w WHERE w.id=$1 AND w.deleted_at IS NULL
-           AND ($2::integer IS NULL OR EXISTS(
-             SELECT FROM public.agents a WHERE a.id=w.agent_id AND a.user_id=$2 AND a.deleted_at IS NULL FOR SHARE))
-         FOR SHARE OF w"
-    ).bind(id).bind(owner).fetch_optional(db).await
-}
-
 pub(in crate::app::lab) async fn current(
     db: &mut PgConnection,
     (work, revision, owner): (Uuid, i32, Option<i32>),
 ) -> Result<bool, sqlx::Error> {
-    Ok(selected(db, work, owner).await? == Some((revision, true)))
+    Ok(super::references::selected(db, work, owner, true).await? == Some((revision, true)))
 }
 
 fn coverage(payload: &Value, truncated: bool) -> Evidence {
@@ -204,7 +190,7 @@ async fn prepare(
     {
         return Err(invalid());
     }
-    let (revision, registered) = selected(tx, id, owner)
+    let (revision, registered) = super::references::selected(tx, id, owner, true)
         .await?
         .ok_or_else(|| missing(headers, false))?;
     if !registered {
@@ -220,10 +206,7 @@ async fn prepare(
     let (prompt, truncated) = preview::analysis(&payload).map_err(|_| ApiError::internal())?;
     let evidence = coverage(&payload, truncated);
     let system = preview::system(MECHANISM, &Value::Null).ok_or_else(ApiError::internal)?;
-    let schema = &REGISTRY
-        .iter()
-        .find(|item| item["key"] == MECHANISM)
-        .ok_or_else(ApiError::internal)?["output_schema"];
+    let schema = &catalogue::mechanism(MECHANISM).ok_or_else(ApiError::internal)?["output_schema"];
 
     Ok(Plan {
         id,
@@ -260,7 +243,7 @@ async fn save(
     if owner.is_some() && owner != initial_owner {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Work access changed"));
     }
-    let (latest, registered) = selected(tx, id, owner)
+    let (latest, registered) = super::references::selected(tx, id, owner, true)
         .await?
         .ok_or_else(|| missing(headers, false))?;
     if !registered {

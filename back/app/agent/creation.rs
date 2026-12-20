@@ -10,6 +10,7 @@ use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Acquire, PgConnection, Postgres, Transaction};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::{DEFAULT_CREATION_DRIVER, management_read::profile_in, team_membership};
@@ -25,7 +26,6 @@ pub(super) mod editorial;
 pub(super) mod preferences;
 
 const EDIT: &[&str] = &["AGENT_EDIT"];
-const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
 const TEAM_PRIVILEGES: [&str; 2] = ["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"];
 
 pub(crate) type Initializer = fn(&mut PgConnection, i32) -> BoxFuture<'_, Result<(), DbAdminError>>;
@@ -145,8 +145,8 @@ async fn create(
     let driver = data.driver(&headers)?;
     let mut db = state.pool.begin().await?;
     lock_account_sharing(&mut db).await?;
-    actor.lock_grant(&mut db, &headers, EDIT).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+    let grants = lock_editor(&mut db, &actor, &headers, !data.team_ids.is_empty()).await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
     let manager = data.user_id.unwrap_or(actor.user.id);
     if manager != actor.user.id && !global {
         return Err(ApiError::new(
@@ -162,9 +162,7 @@ async fn create(
         ));
     }
     if !data.team_ids.is_empty() {
-        for privilege in TEAM_PRIVILEGES {
-            require_locked(&mut db, &actor, &headers, &[privilege]).await?;
-        }
+        require_grants(&grants, &headers, &TEAM_PRIVILEGES)?;
     }
     // The decoded list is unique and the new agent has no previous memberships.
     let endpoint = data.work_harness_id;
@@ -250,9 +248,8 @@ async fn insert_agent(
             error.into()
         }
     })?;
-    for team in data.team_ids {
-        team_membership::set_membership(db, project, operator, team, id, true).await?;
-    }
+    // validate_teams locked every group and this transaction owns the new row.
+    team_membership::apply_locked(db, project, operator, id, &data.team_ids, &[]).await?;
     Ok(id)
 }
 
@@ -301,22 +298,37 @@ pub(super) async fn delegated_create(
         .ok_or_else(ApiError::internal)
 }
 
-pub(super) async fn require_locked(
+/// Pin the editor and every optional extension needed by this operation.
+/// Validate optional grants only once the corresponding input is accepted.
+pub(super) async fn lock_editor(
     db: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     headers: &HeaderMap,
+    teams: bool,
+) -> Result<BTreeSet<String>, ApiError> {
+    let optional: &[&str] = if teams {
+        &["AGENT_MANAGE_ALL", "TEAM_ACCESS", "TEAM_MEMBERS_EDIT"]
+    } else {
+        &["AGENT_MANAGE_ALL"]
+    };
+    actor.lock_grants(db, headers, EDIT, optional).await
+}
+
+pub(super) fn require_grants(
+    granted: &BTreeSet<String>,
+    headers: &HeaderMap,
     privileges: &[&str],
 ) -> Result<(), ApiError> {
-    if authorize::lock_any(db, actor.user.id, actor.role_id, privileges).await? {
+    let Some(&missing) = privileges.iter().find(|&&code| !granted.contains(code)) else {
         return Ok(());
-    }
+    };
     let detail = localized(
         headers,
         ["Missing privilege", "Privilège manquant", "缺少权限"],
     );
     Err(ApiError::new(
         StatusCode::FORBIDDEN,
-        format!("{detail}: {privileges:?}"),
+        format!("{detail}: {:?}", [missing]),
     ))
 }
 

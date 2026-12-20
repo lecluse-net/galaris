@@ -17,6 +17,8 @@ use crate::core::{
     user::Actor,
 };
 
+mod manual;
+pub(super) use manual::{Manual, ManualState};
 #[cfg(test)]
 mod tests;
 
@@ -108,13 +110,15 @@ pub(super) async fn monitoring(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, actor, &["DREAM_ACCESS"]).await? {
+    let grants =
+        authorize::granted_codes_in(&mut *tx, actor, &["DREAM_ACCESS", "AGENT_MANAGE_ALL"]).await?;
+    if !grants.contains("DREAM_ACCESS") {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Missing privilege: DREAM_ACCESS",
         ));
     }
-    if !authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await? {
+    if !grants.contains("AGENT_MANAGE_ALL") {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Global Agent management is required",
@@ -132,12 +136,15 @@ struct Context {
     prepared_payload: Option<serde_json::Value>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, FromRow)]
 struct Detail {
     #[serde(flatten)]
+    #[sqlx(flatten)]
     summary: Summary,
     #[serde(flatten)]
+    #[sqlx(flatten)]
     context: Context,
+    #[sqlx(skip)]
     llm_calls: Vec<crate::app::llm::CallRead>,
 }
 
@@ -148,19 +155,32 @@ async fn detail(
 ) -> Result<Json<Detail>, ApiError> {
     let mut tx = monitoring(&state, &actor).await?;
     let id = Uuid::parse_str(&id).map_err(|_| invalid())?;
-    let summary: Summary = sqlx::query_as(include_str!("receipts/summaries.sql"))
-        .bind(vec![id])
-        .fetch_optional(&mut *tx)
+    let detail = read_detail(&mut tx, id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Dream receipt not found."))?;
-    let context = sqlx::query_as("SELECT lease_owner, lease_expires_at, last_error, prepared_payload FROM public.dream_receipts WHERE id=$1")
-        .bind(id).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(detail))
+}
+
+async fn read_detail(db: &mut PgConnection, id: Uuid) -> Result<Option<Detail>, sqlx::Error> {
+    // Keep the payload and lease columns out of the list projection.
+    let Some(mut detail) = sqlx::query_as::<_, Detail>(concat!(
+        "SELECT s.*, r.lease_owner, r.lease_expires_at, r.last_error, r.prepared_payload FROM (",
+        include_str!("receipts/summaries.sql"),
+        ") s JOIN public.dream_receipts r ON r.id=s.id"
+    ))
+    .bind([id].as_slice())
+    .fetch_optional(&mut *db)
+    .await? else {
+        return Ok(None);
+    };
+    let summary = &detail.summary;
     let is_work = matches!(summary.subject_kind.as_str(), "work" | "work_outcome");
     let work = is_work
         .then(|| summary.subject_id.split(':').next()?.parse::<Uuid>().ok())
         .flatten();
-    let llm_calls = crate::app::llm::dream_receipt_calls(
-        &mut tx,
+    detail.llm_calls = crate::app::llm::dream_receipt_calls(
+        db,
         &format!("dream-receipt:{id}"),
         summary.created_at,
         summary.updated_at,
@@ -168,12 +188,7 @@ async fn detail(
         !is_work || work.is_some(),
     )
     .await?;
-    tx.commit().await?;
-    Ok(Json(Detail {
-        summary,
-        context,
-        llm_calls,
-    }))
+    Ok(Some(detail))
 }
 
 async fn read_page(db: &mut PgConnection, filters: Filters) -> Result<Page, ApiError> {

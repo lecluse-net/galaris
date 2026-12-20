@@ -102,12 +102,7 @@ async fn authorize(
     if mode != expected {
         return Err(InferenceError::Forbidden);
     }
-    native::lock_active_manager(db, agent).await?;
-    let manager: i32 = sqlx::query_scalar("SELECT user_id FROM public.agents WHERE id=$1")
-        .bind(agent)
-        .fetch_one(&mut **db)
-        .await
-        .map_err(storage)?;
+    let manager = native::lock_active_manager(db, agent).await?;
     if inspection == Inspection::Media {
         return Ok(Grant {
             scope,
@@ -117,44 +112,26 @@ async fn authorize(
             management: None,
         });
     }
-    if inspection == Inspection::Voice
-        && !authorize::lock_any(
-            db,
-            manager,
-            None,
-            &["VOICE_HISTORY_ACCESS", "VOICE_HISTORY_CONTROL"],
-        )
-        .await
-        .map_err(storage)?
-    {
-        return Err(InferenceError::Forbidden);
-    }
-    if inspection == Inspection::Round
-        && !authorize::lock_any(
-            db,
-            manager,
-            None,
-            &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL"],
-        )
-        .await
-        .map_err(storage)?
-    {
-        return Err(InferenceError::Forbidden);
-    }
-    let roles = if inspection.incident() {
+    let additional: &[&str] = match inspection {
+        Inspection::Voice => &["VOICE_HISTORY_ACCESS", "VOICE_HISTORY_CONTROL"],
+        Inspection::Round => &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL"],
+        _ => &[],
+    };
+    let roles: &[&str] = if inspection.incident() {
         &["INCIDENT_ACCESS", "INCIDENT_EDIT"]
     } else {
         &["LLM_CALL_ACCESS", "LLM_CALL_CONTROL"]
     };
-    if !authorize::lock_any(db, manager, None, roles)
+    let codes = [roles, additional, &["AGENT_MANAGE_ALL"]].concat();
+    let granted = native::manager_grants(db, manager, &codes)
         .await
-        .map_err(storage)?
+        .map_err(storage)?;
+    if !roles.iter().any(|code| granted.contains(*code))
+        || !additional.is_empty() && !additional.iter().any(|code| granted.contains(*code))
     {
         return Err(InferenceError::Forbidden);
     }
-    let global = authorize::lock_any(db, manager, None, &["AGENT_MANAGE_ALL"])
-        .await
-        .map_err(storage)?;
+    let global = granted.contains("AGENT_MANAGE_ALL");
     let management = native::lock_native_account(db, agent, "service").await?;
     let members = match native::local_management_scope(db, management.1)
         .await?

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection};
 
-use super::{service::Category, storage::Inspection};
+use super::{service::{Category, Shared}, storage::Inspection};
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -161,19 +161,20 @@ pub(super) async fn assign(
     };
     // Missing rows and an explicit default both inherit the parent policy.
     // Writers already hold the catalogue lock.
-    sqlx::query_scalar(&format!(
-        "WITH changed AS (
-            INSERT INTO public.{table} (agent_id,{column},active) VALUES($1,$2,$3)
-            ON CONFLICT(agent_id,{column}) DO UPDATE SET active=EXCLUDED.active
-        )
-        SELECT (SELECT active FROM public.{table} WHERE agent_id=$1 AND {column}=$2)
-            IS DISTINCT FROM $3"
+    let changed = sqlx::query(&format!(
+        "INSERT INTO public.{table} (agent_id,{column},active)
+         SELECT $1,$2,$3 WHERE
+            (SELECT active FROM public.{table} WHERE agent_id=$1 AND {column}=$2)
+            IS DISTINCT FROM $3
+         ON CONFLICT(agent_id,{column}) DO UPDATE SET active=EXCLUDED.active
+         WHERE {table}.active IS DISTINCT FROM EXCLUDED.active"
     ))
-        .bind(agent)
-        .bind(target_id)
-        .bind(state.value())
-        .fetch_one(db)
-        .await
+    .bind(agent)
+    .bind(target_id)
+    .bind(state.value())
+    .execute(db)
+    .await?;
+    Ok(changed.rows_affected() != 0)
 }
 
 pub(super) async fn change_global(
@@ -189,34 +190,23 @@ pub(super) async fn change_global(
     Ok(changed.rows_affected() != 0)
 }
 
-pub(super) async fn agent_in_scope(
-    db: &mut PgConnection,
-    agent: i32,
-    user: i32,
-    global: bool,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT agent_driver FROM public.agents WHERE id=$1 AND ($2 OR user_id=$3)
-                        AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .bind(global)
-    .bind(user)
-    .fetch_optional(db)
-    .await
-}
-
 pub(super) async fn set_category(
     db: &mut PgConnection,
-    skill: i32,
-    category: Option<i32>,
-) -> Result<(), sqlx::Error> {
+    skill: &mut Shared,
+    category: Option<(i32, String)>,
+) -> Result<bool, sqlx::Error> {
+    let (id, label) = category.unzip();
+    if skill.category_id == id {
+        return Ok(false);
+    }
     sqlx::query("UPDATE public.skills SET category_id=$2 WHERE id=$1")
-        .bind(skill)
-        .bind(category)
+        .bind(skill.id)
+        .bind(id)
         .execute(db)
         .await?;
-    Ok(())
+    skill.category_id = id;
+    skill.category_label = label;
+    Ok(true)
 }
 
 pub(super) async fn existing_category(
@@ -234,52 +224,50 @@ pub(super) async fn change_category(
     label: &str,
     actor: i32,
 ) -> Result<Category, sqlx::Error> {
-    let category: i32 =
-        match id {
-            Some(id) => {
-                sqlx::query_scalar(
-                    "UPDATE public.skill_categories SET label=$2,updated_at=now(),
-                        updated_by=$3,deleted_at=NULL,deleted_by=NULL WHERE id=$1 RETURNING id",
-                )
-                .bind(id)
-                .bind(label)
-                .bind(actor)
-                .fetch_one(&mut *db)
-                .await?
-            }
-            None => sqlx::query_scalar(
-                "INSERT INTO public.skill_categories (label,created_by) VALUES($1,$2) RETURNING id",
-            )
-            .bind(label)
-            .bind(actor)
-            .fetch_one(&mut *db)
-            .await?,
-        };
-    super::service::categories(db, Some(category))
-        .await?
-        .into_iter()
-        .next()
-        .ok_or(sqlx::Error::RowNotFound)
+    match id {
+        Some(id) => sqlx::query_as(
+            "UPDATE public.skill_categories SET label=$2,updated_at=now(),
+                updated_by=$3,deleted_at=NULL,deleted_by=NULL WHERE id=$1
+             RETURNING id,label,(SELECT count(*) FROM public.skills
+                WHERE category_id=$1 AND deleted_at IS NULL) AS skill_count",
+        )
+        .bind(id)
+        .bind(label)
+        .bind(actor)
+        .fetch_one(db)
+        .await,
+        None => sqlx::query_as(
+            "INSERT INTO public.skill_categories (label,created_by) VALUES($1,$2)
+             RETURNING id,label,0::bigint AS skill_count",
+        )
+        .bind(label)
+        .bind(actor)
+        .fetch_one(db)
+        .await,
+    }
 }
 
 pub(super) async fn remove_category(
     db: &mut PgConnection,
     id: i32,
     actor: i32,
-) -> Result<Vec<i32>, sqlx::Error> {
-    let mut affected: Vec<i32> = sqlx::query_scalar("UPDATE public.skills SET category_id=NULL WHERE category_id=$1 AND deleted_at IS NULL RETURNING id")
-        .bind(id).fetch_all(&mut *db).await?;
-    affected.sort_unstable();
-    sqlx::query("DELETE FROM public.agent_skill_categories WHERE category_id=$1")
-        .bind(id)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query("UPDATE public.skill_categories SET deleted_at=now(),deleted_by=$2 WHERE id=$1")
-        .bind(id)
-        .bind(actor)
-        .execute(db)
-        .await?;
-    Ok(affected)
+) -> Result<Option<Vec<i32>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "WITH archived AS (
+            UPDATE public.skill_categories SET deleted_at=now(),deleted_by=$2
+            WHERE id=$1 AND deleted_at IS NULL RETURNING id
+         ), affected AS (
+            UPDATE public.skills s SET category_id=NULL FROM archived c
+            WHERE s.category_id=c.id AND s.deleted_at IS NULL RETURNING s.id
+         ), removed_grants AS (
+            DELETE FROM public.agent_skill_categories a USING archived c WHERE a.category_id=c.id
+         )
+         SELECT ARRAY(SELECT id FROM affected ORDER BY id) FROM archived",
+    )
+    .bind(id)
+    .bind(actor)
+    .fetch_optional(db)
+    .await
 }
 
 #[cfg(test)]

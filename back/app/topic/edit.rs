@@ -199,16 +199,17 @@ pub(super) async fn create_record(
     .execute(&mut *db)
     .await?;
     let item = project(db, author, id, None, &draft, locale).await?;
-    sqlx::query(
+    sqlx::query_as(
         "UPDATE public.topics SET memory_item_id=$2, revision=revision+1,
-                 updated_at=now(), updated_by=$3 WHERE id=$1",
+                 updated_at=now(), updated_by=$3 WHERE id=$1
+         RETURNING id,revision,title,description,keywords,memory_item_id,created_at,updated_at",
     )
     .bind(id)
     .bind(item)
     .bind(author)
-    .execute(&mut *db)
-    .await?;
-    detail(db, id).await?.ok_or(EditError::Missing)
+    .fetch_one(db)
+    .await
+    .map_err(EditError::Storage)
 }
 
 #[derive(sqlx::FromRow)]
@@ -375,27 +376,10 @@ async fn reassign_relations(
     replacement: Option<Uuid>,
 ) -> Result<Reassigned, sqlx::Error> {
     reassign_retired_topic(db, source, replacement).await?;
-    let change = |query| sqlx::query(query).bind(source).bind(replacement);
-    let work_items = change("UPDATE public.work SET topic_id=$2 WHERE topic_id=$1")
-        .execute(&mut *db)
-        .await?
-        .rows_affected();
-    let messages = change(
-        "UPDATE public.messenger_messages
-         SET topic_id=$2,topic_overridden=topic_overridden AND $2::uuid IS NOT NULL
-         WHERE topic_id=$1",
-    )
-    .execute(&mut *db)
-    .await?
-    .rows_affected();
-    change("UPDATE public.messenger_rooms SET topic_id=$2 WHERE topic_id=$1")
-        .execute(&mut *db)
-        .await?;
+    let work_items = crate::app::work::reassign_retired_topic(db, source, replacement).await?;
+    let messages = crate::app::messenger::reassign_retired_topic(db, source, replacement).await?;
     let conversation_rounds =
-        change("UPDATE public.conversation_rounds SET topic_id=$2 WHERE topic_id=$1")
-            .execute(db)
-            .await?
-            .rows_affected();
+        crate::app::conversation::reassign_retired_topic(db, source, replacement).await?;
     Ok(Reassigned {
         work_items,
         messages,
@@ -505,14 +489,18 @@ pub(super) async fn update(
         language(persisted_language.as_deref()),
     )
     .await?;
-    sqlx::query(
+    let updated = sqlx::query_as(
         "UPDATE public.topics SET title=$2, description=$3, keywords=$4, memory_item_id=$5,
            revision=revision+1, updated_at=now(), updated_by=$6
-         WHERE id=$1 AND (title,description,keywords,memory_item_id) IS DISTINCT FROM ($2,$3,$4,$5)",
+         WHERE id=$1 AND (title,description,keywords,memory_item_id) IS DISTINCT FROM ($2,$3,$4,$5)
+         RETURNING id,revision,title,description,keywords,memory_item_id,created_at,updated_at",
     )
     .bind(id).bind(&draft.title).bind(&draft.description).bind(Json(&draft.keywords))
-    .bind(item).bind(author).execute(&mut *db).await?;
-    detail(db, id).await?.ok_or(EditError::Missing)
+    .bind(item).bind(author).fetch_optional(&mut *db).await?;
+    match updated {
+        Some(topic) => Ok(topic),
+        None => detail(db, id).await?.ok_or(EditError::Missing),
+    }
 }
 
 #[cfg(test)]

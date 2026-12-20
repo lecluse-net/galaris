@@ -51,24 +51,27 @@ pub(crate) async fn snapshot(
     }
     dimensions(args)?;
     let binding = delegated_binding(tx, key, agent).await.map_err(|_| DENY)?;
-    let mut total = 0;
-    let mut entries = vec![];
-    for id in sources(args)? {
-        let file = crate::app::file_share::open_managed_file(tx, &root, agent, id)
-            .await
-            .map_err(|_| DENY)?;
+    let ids = sources(args)?;
+    let records = crate::app::file_share::verified_manifests(tx, &root, agent, &ids)
+        .await
+        .map_err(|_| DENY)?;
+    let mut total = 0u64;
+    let mut entries = Vec::with_capacity(ids.len());
+    // Keep input order and charge repeated attachments against the same limit.
+    for id in ids {
+        let (_, media, size, hash) = records.get(&id).ok_or(DENY)?;
         if !matches!(
-            file.media_type.as_str(),
+            media.as_str(),
             "image/png" | "image/jpeg" | "image/webp"
-        ) || !(1..=32_000_000).contains(&file.size)
+        ) || !(1..=32_000_000).contains(size)
         {
             return Err(DENY);
         }
-        total += file.size;
+        total += *size;
         if total > 64_000_000 {
             return Err(BAD);
         }
-        entries.push(json!([id, file.size, file.sha256, file.media_type]));
+        entries.push(json!([id, size, hash, media]));
     }
     Ok(json!({"eligible":true,"model":binding,"inputs":entries}))
 }
@@ -150,10 +153,10 @@ pub(crate) async fn publish(
     )
     .await
     .map_err(|_| InferenceError::Storage)?;
-    let french:bool=sqlx::query_scalar("SELECT lower(coalesce(nullif(btrim(w.data->>'language'),''),u.language,'en'))='fr'
-        FROM public.agents a JOIN public.users u ON u.id=a.user_id LEFT JOIN public.work w ON w.id=$2 WHERE a.id=$1")
-        .bind(agent).bind(work).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    Ok(Value::String(if french {
+    let language = crate::app::work::agent_result_language(tx, agent, work)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(Value::String(if language == "fr" {
         format!("Image générée ({width} × {height} pixels, {size} octets) : {uri}")
     } else {
         format!("Image generated ({width} × {height} pixels, {size} bytes): {uri}")
@@ -167,30 +170,8 @@ pub(crate) async fn after(
 ) -> Result<Value, InferenceError> {
     let root = crate::core::storage::configured_file_root().ok_or(DENY)?;
     let id = output_id(approval);
-    let file = managed::open_owned(tx, &root, agent, id)
+    let (size, digest, media_type) = managed::verified_owned(tx, &root, agent, id)
         .await
         .map_err(|_| DENY)?;
-    let mut digest = [0; 32];
-    hex::decode_to_slice(&file.sha256, &mut digest).map_err(|_| DENY)?;
-    if !managed::prove_owned(
-        tx,
-        &root,
-        agent,
-        id,
-        file.size as usize,
-        digest,
-        &file.media_type,
-    )
-    .await
-    .map_err(|_| DENY)?
-    {
-        return Err(DENY);
-    }
-    Ok(json!([
-        current,
-        id,
-        file.size,
-        file.sha256,
-        file.media_type
-    ]))
+    Ok(json!([current, id, size, digest, media_type]))
 }

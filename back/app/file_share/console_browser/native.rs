@@ -14,7 +14,6 @@ use super::{content, uri};
 use crate::{
     app::file_share::access,
     core::{
-        authorize,
         http::{ApiError, AppState},
         user::Actor,
     },
@@ -117,7 +116,12 @@ fn parse(uri: &str) -> Result<Reference<'_>, ApiError> {
     Ok(Reference { kind, id, avatar })
 }
 
-async fn begin(state: &AppState, actor: &Actor, agent: i32, kind: &str) -> Result<Tx, ApiError> {
+async fn begin(
+    state: &AppState,
+    actor: &Actor,
+    agent: i32,
+    kind: &str,
+) -> Result<(Tx, std::collections::BTreeSet<String>), ApiError> {
     let kind = if kind == "goal_cycle" { "goal" } else { kind };
     let codes: Vec<_> = if kind == "memory" {
         MEMORY.to_vec()
@@ -128,7 +132,7 @@ async fn begin(state: &AppState, actor: &Actor, agent: i32, kind: &str) -> Resul
             .flat_map(|d| d.2.iter().copied())
             .collect()
     };
-    access::for_agent(state, actor, &HeaderMap::new(), agent, &codes).await
+    access::for_agent_with_grants(state, actor, &HeaderMap::new(), agent, &codes, &[]).await
 }
 
 fn extra_kind(kind: &str) -> bool {
@@ -155,7 +159,7 @@ async fn goal_folder(
     agent: i32,
     id: &str,
 ) -> Result<(Value, Value), ApiError> {
-    let mut tx = begin(state, actor, agent, "goal").await?;
+    let (mut tx, _) = begin(state, actor, agent, "goal").await?;
     let row = data::fetch(&mut tx, "goal", agent, Some(id), "", 0, 1)
         .await?
         .pop()
@@ -299,7 +303,7 @@ async fn page(
         .ok()
         .filter(|v| *v >= 0)
         .ok_or_else(invalid)? as usize;
-    let mut tx = begin(state, actor, agent, reference.kind).await?;
+    let (mut tx, grants) = begin(state, actor, agent, reference.kind).await?;
     let mut rows = Vec::new();
     let mut remaining = offset;
     let mut next = None;
@@ -310,9 +314,7 @@ async fn page(
             .chain(std::iter::once(&("memory", "Galaris memory", MEMORY)))
     {
         if reference.kind.is_empty() {
-            if kind == "memory"
-                || !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, rights).await?
-            {
+            if kind == "memory" || !access::any(&grants, rights) {
                 continue;
             }
             if query.is_none() {
@@ -430,7 +432,7 @@ async fn open(
 ) -> Result<(Value, Option<Bytes>), ApiError> {
     let reference = parse(uri)?;
     let kind = reference.kind;
-    let mut tx = begin(state, actor, agent, kind).await?;
+    let (mut tx, _) = begin(state, actor, agent, kind).await?;
     let Some(id) = reference.id else {
         tx.commit().await?;
         return Ok((folder(kind), None));

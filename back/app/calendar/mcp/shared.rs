@@ -81,19 +81,16 @@ impl Permit {
                 .0
         } else {
             let uid = fields.remove("uid").ok_or(INVALID)?;
-            let event = event_store::by_uid(&mut sp, feed.id, uid.as_str().ok_or(INVALID)?)
-                .await
-                .map_err(domain)?
-                .ok_or(INVALID)?;
+            let event = event_store::EventKey::Uid(uid.as_str().ok_or(INVALID)?);
             if self.op == Operation::Update {
                 let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-                event_commands::update_in(&mut sp, feed, event.id, data, key, None)
+                event_commands::update_in(&mut sp, feed, event, data, key, None)
                     .await
                     .map_err(domain)?
                     .0
             } else {
                 let data = serde_json::from_value(args).map_err(|_| INVALID)?;
-                event_commands::delete_in(&mut sp, feed, event.id, data, key, None)
+                event_commands::delete_in(&mut sp, feed, event, data, key, None)
                     .await
                     .map_err(domain)?
             }

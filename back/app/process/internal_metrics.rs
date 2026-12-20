@@ -15,7 +15,6 @@ use uuid::Uuid;
 
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -53,10 +52,10 @@ async fn metrics(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    super::variable_history::read_graph(&mut tx, &actor, &headers, id, agent_id).await?;
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin =
-        agent_id.is_none() && authorize::check_any_in(&mut *tx, &actor, &["PROCESS_ADMIN"]).await?;
+    let super::run_access::AuthorizedRun { global, admin, .. } = super::run_access::require_run(
+        &mut tx, &actor, &headers, id, agent_id, super::run_access::Access::Read,
+    )
+    .await?;
     let result: Value = sqlx::query_scalar(&accounting_query())
         .bind(id)
         .bind(actor.user.id)

@@ -1,6 +1,7 @@
 use super::*;
 use chrono::{DateTime, Utc};
-use sqlx::FromRow;
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
+use crate::core::team::has_active_manager;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +85,83 @@ pub(super) fn money(value: &Value, positive: bool) -> Result<String, ApiError> {
     Ok(format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000))
 }
 
+enum Permission {
+    Policy,
+    Request,
+    Manage,
+}
+async fn write(
+    pool: &PgPool,
+    Account(actor, headers): &Account,
+    user: i32,
+    permission: Permission,
+) -> Result<Transaction<'static, Postgres>, ApiError> {
+    let mut tx = pool.begin().await?;
+    // Membership writers take the exclusive counterpart. Model admissions
+    // and policy, window or grant changes serialize on the same user lock.
+    crate::core::user::lock_sharing_read(&mut tx).await?;
+    crate::app::llm::model_admission::budget::lock_user(&mut tx, user).await?;
+    let accounts = crate::core::user::lock_for_update(&mut tx, &[actor.user.id, user]).await?;
+    actor.lock_web_session(&mut tx, headers).await?;
+    match permission {
+        Permission::Policy => {
+            let grants = crate::core::authorize::lock_granted_codes_in(
+                &mut tx,
+                actor.user.id,
+                actor.role_id,
+                &["LLM_BUDGET_ADMIN", "LLM_BUDGET_EDIT_OWN"],
+            ).await?;
+            if !grants.contains("LLM_BUDGET_ADMIN") {
+                let allowed = if user == actor.user.id {
+                    grants.contains("LLM_BUDGET_EDIT_OWN")
+                } else {
+                    has_active_manager(&mut tx, user, Some(actor.user.id)).await?
+                };
+                if !allowed {
+                    return Err(forbidden());
+                }
+            }
+        }
+        Permission::Request => {
+            if !has_active_manager(&mut tx, user, None).await? {
+                return Err(conflict());
+            }
+        }
+        Permission::Manage => {
+            if !has_active_manager(&mut tx, user, Some(actor.user.id)).await? {
+                return Err(missing());
+            }
+        }
+    }
+    if !accounts.contains(&(user, true)) {
+        return Err(missing());
+    }
+    Ok(tx)
+}
+
+pub(super) async fn set_policy(
+    pool: &PgPool,
+    account: &Account,
+    user: i32,
+    [session, weekly, monthly]: [Option<String>; 3],
+) -> Result<(), ApiError> {
+    let mut tx = write(pool, account, user, Permission::Policy).await?;
+    sqlx::query(
+        "INSERT INTO public.llm_user_budgets AS b(user_id,session_limit,weekly_limit,monthly_limit)
+         VALUES ($1,$2::text::numeric,$3::text::numeric,$4::text::numeric)
+         ON CONFLICT (user_id) DO UPDATE SET
+             session_limit=excluded.session_limit, weekly_limit=excluded.weekly_limit,
+             monthly_limit=excluded.monthly_limit
+         WHERE (b.session_limit,b.weekly_limit,b.monthly_limit) IS DISTINCT FROM
+               (excluded.session_limit,excluded.weekly_limit,excluded.monthly_limit)",
+    )
+    .bind(user).bind(session).bind(weekly).bind(monthly)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[derive(FromRow)]
 struct Window {
     ceiling: bool,
@@ -98,39 +176,54 @@ async fn window(db: &mut PgConnection, user: i32, period: &str) -> Result<Window
             +make_interval(hours=>weekly_reset_hour))
         WHEN 'monthly' THEN date_trunc('month',at_time,'UTC') END AS starts
         FROM llm_user_budgets CROSS JOIN (SELECT clock_timestamp() AS at_time) ts WHERE user_id=$1")
-        .bind(user).bind(period).fetch_one(db).await?)
+        .bind(user).bind(period).fetch_optional(db).await?.ok_or_else(conflict)?)
 }
 
 pub(super) async fn request(
-    db: &mut PgConnection,
-    user: i32,
+    pool: &PgPool,
+    account: &Account,
     period: &str,
     amount: String,
 ) -> Result<Value, ApiError> {
-    if !window(db, user, period).await?.ceiling {
+    let user = account.0.user.id;
+    let mut tx = write(pool, account, user, Permission::Request).await?;
+    if !window(&mut tx, user, period).await?.ceiling {
         return Err(conflict());
     }
-    let pending: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id,amount::text FROM llm_credit_requests
-        WHERE user_id=$1 AND period=$2 AND status='pending'",
+    // The per-user lock makes a repeated request return the original amount,
+    // without writing a new version of that pending row.
+    let (id, amount): (Uuid, String) = sqlx::query_as(
+        "WITH pending AS MATERIALIZED (
+           SELECT id,amount FROM public.llm_credit_requests
+           WHERE user_id=$1 AND period=$2 AND status='pending'
+         ), created AS (
+           INSERT INTO public.llm_credit_requests(id,user_id,period,amount)
+           SELECT $3,$1,$2,$4::text::numeric WHERE NOT EXISTS (SELECT FROM pending)
+           RETURNING id,amount
+         )
+         SELECT id,amount::text FROM pending UNION ALL SELECT id,amount::text FROM created",
     )
-    .bind(user)
-    .bind(period)
-    .fetch_optional(&mut *db)
+    .bind(user).bind(period).bind(Uuid::new_v4()).bind(amount)
+    .fetch_one(&mut *tx)
     .await?;
-    let (id, amount) = match pending {
-        Some(row) => row,
-        None => {
-            let id = Uuid::new_v4();
-            sqlx::query("INSERT INTO llm_credit_requests(id,user_id,period,amount) VALUES($1,$2,$3,$4::text::numeric)")
-                .bind(id).bind(user).bind(period).bind(&amount).execute(db).await?;
-            (id, amount)
-        }
-    };
+    tx.commit().await?;
     Ok(json!({"id":id,"period":period,"amount":amount,"status":"pending"}))
 }
 
-pub(super) async fn apply(
+pub(super) async fn grant(
+    pool: &PgPool,
+    account: &Account,
+    user: i32,
+    grant: Grant,
+    amount: String,
+) -> Result<(), ApiError> {
+    let mut tx = write(pool, account, user, Permission::Manage).await?;
+    apply(&mut tx, account, user, grant, amount, None).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn apply(
     db: &mut PgConnection,
     account: &Account,
     user: i32,
@@ -194,18 +287,24 @@ pub(super) async fn apply(
 }
 
 pub(super) async fn review(
-    db: &mut PgConnection,
+    pool: &PgPool,
     account: &Account,
-    user: i32,
     id: Uuid,
     input: Review,
 ) -> Result<(), ApiError> {
+    // Identify the policy to lock, then check the binding on the locked row.
+    let user: i32 = sqlx::query_scalar("SELECT user_id FROM public.llm_credit_requests WHERE id=$1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(missing)?;
+    let mut tx = write(pool, account, user, Permission::Manage).await?;
     let (status, period, amount): (String, String, String) = sqlx::query_as(
         "SELECT status,period,amount::text FROM llm_credit_requests WHERE id=$1 AND user_id=$2 FOR UPDATE",
     )
     .bind(id)
     .bind(user)
-    .fetch_optional(&mut *db)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(missing)?;
     let next = match input.decision {
@@ -213,6 +312,7 @@ pub(super) async fn review(
         Decision::Rejected => "rejected",
     };
     if status == next {
+        tx.commit().await?;
         return Ok(());
     }
     if status != "pending" {
@@ -225,10 +325,11 @@ pub(super) async fn review(
             operation_id: Uuid::new_v4(),
             amount: Value::String(amount.clone()),
         };
-        apply(db, account, user, grant, amount, Some(id)).await?;
+        apply(&mut tx, account, user, grant, amount, Some(id)).await?;
     }
     sqlx::query("UPDATE llm_credit_requests SET status=$2,reviewed_at=clock_timestamp(),reviewer_user_id=$3 WHERE id=$1")
-        .bind(id).bind(next).bind(account.0.user.id).execute(db).await?;
+        .bind(id).bind(next).bind(account.0.user.id).execute(&mut *tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 

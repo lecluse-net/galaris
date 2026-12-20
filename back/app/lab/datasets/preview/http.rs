@@ -1,5 +1,5 @@
 //! Dataset preview uses read rights and the same snapshot for prompt settings.
-use super::super::{access, missing_dataset};
+use super::super::{access, missing_dataset, store};
 use super::{create, executor, resolve};
 use crate::core::{
     http::{ApiError, AppState},
@@ -32,15 +32,9 @@ pub(in crate::app::lab::datasets) async fn handle(
     {
         return Err(create::invalid());
     }
-    let (config, raw, suffix): (Value, Value, Option<String>) = sqlx::query_as(
-        "SELECT configuration,parameters,prompt_suffix FROM lab_evaluation_datasets
-         WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL",
-    )
-    .bind(id)
-    .bind(&key)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing_dataset(&headers))?;
+    let (config, raw, suffix) = store::preview(&mut tx, &key, id, false)
+        .await?
+        .ok_or_else(|| missing_dataset(&headers))?;
     let settings = if key.ends_with("_executor") {
         Some(executor::settings(&mut tx, &key, suffix).await?)
     } else {

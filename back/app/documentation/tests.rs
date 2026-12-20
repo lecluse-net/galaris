@@ -310,6 +310,11 @@ async fn mounted_snapshots_refresh_without_restarting_and_packaged_views_stay_im
     assert_ne!(first.revision, after.revision);
     assert!(first.page_at(current).unwrap().content().contains("rouge"));
     assert!(after.page_at(current).unwrap().content().contains("mauve"));
+    let unchanged = "docs/fr/user/observatory.md";
+    assert!(std::ptr::eq(
+        first.page_at(unchanged).unwrap().content(),
+        after.page_at(unchanged).unwrap().content(),
+    ), "Unchanged documentation bytes should be shared between live snapshots");
     assert!(page_list(&first, "docs/fr/user", 1, Some(cursor)).is_ok());
     assert!(page_list(&after, "docs/fr/user", 1, Some(cursor)).is_err());
     assert!(Arc::ptr_eq(&frozen, &packaged.current().await.unwrap()));
@@ -602,6 +607,16 @@ async fn postgres_documentation_refresh_does_not_wait_for_in_flight_embeddings_o
     )
     .await??;
     assert!(report.removed_passages > 0);
+    let survivor = active.passages.iter().find(|passage|
+        original.passages.iter().any(|old| old.fingerprint == passage.fingerprint)
+    ).expect("there must be an unchanged guide");
+    sqlx::query(
+        "UPDATE public.documentation_passages SET model_key='synthetic-newer-model',
+             dimensions=2,embedding='[0,1]'::public.vector WHERE fingerprint=$1",
+    )
+    .bind(&survivor.fingerprint)
+    .execute(&mut *refresh)
+    .await?;
     refresh.commit().await?;
     release
         .send(())
@@ -609,7 +624,7 @@ async fn postgres_documentation_refresh_does_not_wait_for_in_flight_embeddings_o
     let updated = timeout(Duration::from_secs(5), indexing).await???;
     assert_eq!(
         updated as usize,
-        original.passage_count() - report.removed_passages as usize
+        original.passage_count() - report.removed_passages as usize - 1
     );
     let mut verification = pool.acquire().await?;
     let keys: Vec<String> = sqlx::query_scalar(
@@ -629,5 +644,7 @@ async fn postgres_documentation_refresh_does_not_wait_for_in_flight_embeddings_o
     );
     let status = index_status(&active, Some("synthetic-racing-model"), &mut verification).await?;
     assert_eq!(status.embedded_passages as u64, updated);
+    let newer = index_status(&active, Some("synthetic-newer-model"), &mut verification).await?;
+    assert_eq!(newer.embedded_passages, 1, "Late results must preserve a replacement vector");
     Ok(())
 }

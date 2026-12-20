@@ -8,7 +8,7 @@ use super::{
 use crate::{
     app::lab::{
         datasets::{case_edit, preview},
-        mcp::REGISTRY,
+        catalogue,
     },
     core::http::AppState,
 };
@@ -36,10 +36,7 @@ pub(super) fn supports(mechanism: &str, decision: bool) -> bool {
 }
 
 fn descriptor(key: &str) -> Result<&'static Value, String> {
-    REGISTRY
-        .iter()
-        .find(|m| m["key"] == key)
-        .ok_or_else(|| "Unknown Lab mechanism".to_owned())
+    catalogue::mechanism(key).ok_or_else(|| "Unknown Lab mechanism".to_owned())
 }
 
 fn prompts(run: &RunClaim) -> Result<(String, String), String> {

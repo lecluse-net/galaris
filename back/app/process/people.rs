@@ -1,6 +1,5 @@
 //! Human participants must be reachable by the chosen agent. The execution
 //! agent picker has a wider Process privilege set, but the same management scope.
-use std::collections::{BTreeSet, HashSet};
 
 use axum::{
     Json, Router,
@@ -10,7 +9,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
-use uuid::Uuid;
 
 use crate::{
     app::{
@@ -18,7 +16,6 @@ use crate::{
         messenger,
     },
     core::{
-        authorize,
         http::{ApiError, AppState},
         user::Actor,
     },
@@ -56,10 +53,9 @@ async fn scope(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
-    if !authorize::check_any_in(&mut *tx, actor, privileges).await? {
-        return Err(authorize::missing_privileges(headers, privileges));
-    }
-    let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, _) = super::run_access::Grants::require(&mut tx, actor, headers, privileges)
+        .await?
+        .management();
     Ok((tx, global))
 }
 
@@ -69,15 +65,7 @@ async fn agents(
     headers: HeaderMap,
 ) -> Result<Json<Vec<Choice>>, ApiError> {
     let (mut tx, global) = scope(&state, &actor, &headers, EXECUTE).await?;
-    let rows = sqlx::query_as::<_, (i32, String, String, bool)>(
-        "SELECT id, first_name || ' ' || last_name, code, avatar IS NOT NULL
-         FROM public.agents WHERE deleted_at IS NULL AND (user_id=$1 OR $2)
-         ORDER BY first_name, last_name, id",
-    )
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows = crate::app::agent::managed_options(&mut tx, actor.user.id, global).await?;
     tx.commit().await?;
     Ok(Json(
         rows.into_iter()
@@ -117,13 +105,7 @@ async fn humans(
     let users = messenger::search_agent_users(&state, &actor, &headers, agent, "", EDIT).await?;
     let (mut tx, global) = scope(&state, &actor, &headers, EDIT).await?;
     actor.lock_identity(&mut tx, &headers).await?;
-    if !global && !sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM public.agents WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL)",
-    )
-    .bind(agent)
-    .bind(actor.user.id)
-    .fetch_one(&mut *tx)
-    .await? {
+    if !global && !crate::app::agent::managed(&mut *tx, agent, actor.user.id, false).await? {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Agent outside management scope"));
     }
     let choices = human_choices(&mut tx, agent, users).await?;
@@ -134,39 +116,9 @@ async fn humans(
 async fn human_choices(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
-    mut users: Vec<messenger::DirectoryUser>,
+    users: Vec<messenger::DirectoryUser>,
 ) -> Result<Vec<Choice>, sqlx::Error> {
-    // Drop connections disabled during discovery. Require direct membership
-    // only for Chat, where the general directory includes every local account.
-    let connections = users
-        .iter()
-        .map(|u| u.messaging_id)
-        .collect::<BTreeSet<_>>();
-    let mut live = HashSet::new();
-    for connection in connections {
-        if let Some((service, platform)) =
-            messenger::active_messenger_route(tx, agent, connection).await?
-        {
-            live.insert((connection, service, platform));
-        }
-    }
-    users.retain(|u| {
-        u.agent_id.is_none() && live.contains(&(u.messaging_id, u.service_id, u.platform.clone()))
-    });
-    let rows = sqlx::query_as::<_, (i32, i32, String, Uuid, String, String, Option<i32>)>(
-        "SELECT d.messaging_id,d.service_id,d.platform,m.id,m.external_id,d.display_name,m.galaris_user_id
-         FROM jsonb_to_recordset($1) AS d(messaging_id integer,service_id integer,platform text,
-                                         id uuid,external_id text,display_name text)
-         JOIN public.messenger_users m ON m.id=d.id AND m.service_id=d.service_id AND m.external_id=d.external_id
-         WHERE m.deleted_at IS NULL AND NOT m.is_ai AND m.agent_id IS NULL
-           AND (d.platform <> 'internal' OR EXISTS (
-             SELECT FROM public.messenger_rooms r
-             JOIN public.messenger_room_users member ON member.room_id=r.id AND member.user_id=m.id
-             WHERE r.connection_id=d.messaging_id AND r.kind='direct' AND r.deleted_at IS NULL))",
-    )
-    .bind(sqlx::types::Json(users))
-    .fetch_all(&mut **tx)
-    .await?;
+    let rows = messenger::human_directory_users(tx, agent, users).await?;
     let routes = rows
         .into_iter()
         .map(
@@ -198,13 +150,7 @@ async fn human_choices(
         .iter()
         .filter_map(|h| h.galaris_user_id)
         .collect::<Vec<_>>();
-    let mut active =
-        sqlx::query_scalar::<_, i32>("SELECT id FROM public.users WHERE id=ANY($1) AND is_active")
-            .bind(ids)
-            .fetch_all(&mut **tx)
-            .await?
-            .into_iter()
-            .collect::<HashSet<_>>();
+    let mut active = crate::core::user::active_ids(tx, &ids).await?;
     Ok(humans
         .into_iter()
         .filter_map(|human| {
@@ -222,6 +168,7 @@ async fn human_choices(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+    use uuid::Uuid;
     use sha2::{Digest, Sha256};
     use sqlx::PgPool;
     use tokio_util::sync::CancellationToken;

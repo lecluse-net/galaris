@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -51,11 +50,9 @@ async fn list(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, READ).await? {
-        return Err(authorize::missing_privileges(&headers, READ));
-    }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *tx, &actor, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
+        .await?
+        .management();
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     // Count separately from the page so an out-of-range request retains the total.
     let (total, items): (i64, Value) = sqlx::query_as(&format!(

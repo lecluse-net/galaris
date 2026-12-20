@@ -20,6 +20,48 @@ use uuid::Uuid;
 
 const PURPOSE: &str = "process.exec";
 const BINARY: &str = "galaris.process.binary-answer/v1";
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub(crate) struct ProcessCall {
+    #[serde(skip)]
+    pub(crate) process_run_id: Uuid,
+    id: Uuid,
+    pub(crate) work_id: Option<Uuid>,
+    purpose: Option<String>,
+    provider_name: String,
+    requested_model: String,
+    effective_model: String,
+    status: String,
+    duration: f64,
+    input_tokens: i32,
+    cache_read_tokens: i32,
+    output_tokens: i32,
+    total_tokens: i32,
+    cost: f64,
+    error: Option<String>,
+    started_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Evidence for the page of runs already authorized by Process.
+pub(crate) async fn calls(
+    db: &mut PgConnection,
+    runs: &[Uuid],
+) -> Result<Vec<ProcessCall>, sqlx::Error> {
+    if runs.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "SELECT process_run_id, id, work_id, purpose, provider_name, requested_model,
+                effective_model, status, duration, input_tokens, cache_read_tokens,
+                output_tokens, total_tokens, cost, error, started_at
+         FROM public.llm_calls WHERE process_run_id=ANY($1) AND deleted_at IS NULL
+         ORDER BY process_run_id, started_at, id",
+    )
+    .bind(runs)
+    .fetch_all(db)
+    .await
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tier {

@@ -198,12 +198,21 @@ async fn postgres_agent_work_inference_stays_with_its_lease()
         outcome.result
     );
     readback.rollback().await?;
-    for _ in 0..2 {
+    let mut first_activity = None;
+    for pass in 0..2 {
         let accepted = record_outcome(&store, &mut tx, inference, lease_token)
             .await?
             .expect("terminal result");
         assert_eq!(accepted.result, outcome.result);
         assert_eq!(accepted.messages, outcome.messages);
+        if pass == 0 {
+            first_activity = sqlx::query_scalar::<_, Option<Value>>(
+                "SELECT data->'runtime_activity' FROM public.work_attempts WHERE id=$1",
+            )
+            .bind(work.attempt_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        }
     }
     let (status, result, cost, data): (String, Option<Value>, f64, Value) = sqlx::query_as(
         "SELECT t.status::text, t.execution_result, t.cost, a.data
@@ -223,6 +232,22 @@ async fn postgres_agent_work_inference_stays_with_its_lease()
         json!({ (inference.to_string()): { "status": "completed", "run_id": work.run_id } })
     );
     assert_eq!(data["runtime_activity"]["run_id"], json!(work.run_id));
+    assert_eq!(first_activity.as_ref(), data.get("runtime_activity"));
+
+    let mut conflict = sqlx::Acquire::begin(&mut tx).await?;
+    sqlx::query("UPDATE public.work_attempts
+        SET data=jsonb_set(data,ARRAY[$2::text,$3::text,'run_id'],to_jsonb($4::uuid)) WHERE id=$1")
+        .bind(work.attempt_id)
+        .bind(RECEIPT_KEY)
+        .bind(inference.to_string())
+        .bind(Uuid::new_v4())
+        .execute(&mut *conflict)
+        .await?;
+    assert!(matches!(
+        record_outcome(&store, &mut conflict, inference, lease_token).await,
+        Err(InferenceError::Protocol(_))
+    ));
+    conflict.rollback().await?;
 
     sqlx::query("UPDATE public.work SET lease_expires_at=clock_timestamp() WHERE id=$1")
         .bind(work.work_id)

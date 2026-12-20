@@ -177,7 +177,7 @@ impl TemporalFilter {
     }
 }
 
-pub(super) fn timezone_name() -> String {
+pub(in crate::app::memory) fn timezone_name() -> String {
     let configured = std::env::var("TZ").unwrap_or_default();
     let timezone = configured.trim();
     if timezone.parse::<Tz>().is_ok() {

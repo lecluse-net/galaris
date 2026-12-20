@@ -13,12 +13,12 @@ use axum::{
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 
 use super::invitations;
 use super::{
     Actor, LocalizedAccount, PROFILE_COLUMNS, Profile, UserAccessObserver, account_language,
-    login::normalized_email, notify_access_changed, password, sessions,
+    directory, login::normalized_email, notify_access_changed, password, profile, sessions,
 };
 use crate::core::{
     authorize::{
@@ -90,18 +90,30 @@ pub(crate) fn routes(project: AccountHooks) -> Router<AppState> {
         .layer(Extension(project))
 }
 
-pub(super) async fn public_signup(database: impl PgExecutor<'_>) -> Result<bool, sqlx::Error> {
-    let value = sqlx::query_scalar::<_, Option<String>>("SELECT value FROM params WHERE name=$1")
-        .bind(ALLOW_USER_REGISTRATION)
-        .fetch_optional(database)
-        .await?
-        .flatten();
-    Ok(value.is_some_and(|value| {
-        matches!(
-            value.to_ascii_lowercase().as_str(),
-            "true" | "1" | "yes" | "on" | "y" | "t"
-        )
-    }))
+/// The status endpoint and both registration checks use the same live policy.
+/// After the bootstrap lock the caller must read a new statement snapshot.
+pub(super) async fn registration_policy(
+    db: impl PgExecutor<'_>,
+) -> Result<super::RegistrationStatus, sqlx::Error> {
+    let (initial_admin_required, signup): (bool, Option<String>) = sqlx::query_as(
+        "SELECT NOT EXISTS(SELECT FROM public.users),
+                (SELECT value FROM public.params WHERE name=$1)",
+    )
+    .bind(ALLOW_USER_REGISTRATION)
+    .fetch_one(db)
+    .await?;
+    let registration_open = initial_admin_required || signup.is_some_and(|value| {
+        matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on" | "y" | "t")
+    });
+    Ok(super::RegistrationStatus { initial_admin_required, registration_open })
+}
+
+async fn lock_registration(db: &mut PgConnection) -> Result<super::RegistrationStatus, sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(20042655670611::bigint)")
+        .execute(&mut *db)
+        .await?;
+    lock_sharing(db).await?;
+    registration_policy(db).await
 }
 
 /// Runtime tools can already hold Agent locks. Do not invert the normal
@@ -114,6 +126,14 @@ pub(crate) async fn try_lock_sharing(db: &mut PgConnection) -> Result<bool, sqlx
 
 pub(crate) async fn lock_sharing(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(1195656264, 0)")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Protect the current sharing projection without serializing readers.
+pub(crate) async fn lock_sharing_read(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(1195656264, 0)")
         .execute(db)
         .await?;
     Ok(())
@@ -185,7 +205,7 @@ fn invalid(message: impl Into<String>) -> ApiError {
 fn bad_request(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, message)
 }
-fn missing() -> ApiError {
+pub(super) fn missing() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "User not found")
 }
 
@@ -259,7 +279,6 @@ async fn register(
     password::validate(&body.password)?;
     // Reject closed registration before doing expensive work, then recheck
     // under the shared bootstrap lock before granting the first role.
-    let check_empty = "SELECT NOT EXISTS(SELECT FROM users)";
     let ensure_open = || {
         ApiError::new(
             StatusCode::FORBIDDEN,
@@ -273,23 +292,13 @@ async fn register(
             ),
         )
     };
-    if !sqlx::query_scalar::<_, bool>(check_empty)
-        .fetch_one(&state.pool)
-        .await?
-        && !public_signup(&state.pool).await?
-    {
+    if !registration_policy(&state.pool).await?.registration_open {
         return Err(ensure_open());
     }
     let hash = password::hash(body.password).await?;
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(20042655670611::bigint)")
-        .execute(&mut *tx)
-        .await?;
-    lock_sharing(&mut tx).await?;
-    let bootstrap = sqlx::query_scalar::<_, bool>(check_empty)
-        .fetch_one(&mut *tx)
-        .await?;
-    if !bootstrap && !public_signup(&mut *tx).await? {
+    let policy = lock_registration(&mut tx).await?;
+    if !policy.registration_open {
         return Err(ensure_open());
     }
     let account = insert(
@@ -302,17 +311,8 @@ async fn register(
         false,
     )
     .await?;
-    if bootstrap {
-        let role =
-            sqlx::query_scalar::<_, i32>("SELECT id FROM roles WHERE code='admin' FOR KEY SHARE")
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or_else(ApiError::internal)?;
-        sqlx::query("INSERT INTO assignments (user_id, role_id, is_default) VALUES ($1,$2,true)")
-            .bind(account.id)
-            .bind(role)
-            .execute(&mut *tx)
-            .await?;
+    if policy.initial_admin_required {
+        authorize::grant_bootstrap_role(&mut tx, account.id).await?;
     }
     (project.project_access)(&mut tx, account.id, true).await?;
     crate::core::events::Fact::UserCreated.commit(tx).await?;
@@ -357,16 +357,7 @@ pub(super) async fn require_write(
     privilege: &'static str,
 ) -> Result<(), ApiError> {
     if !authorize::lock_any(tx, actor.user.id, actor.role_id, &[privilege]).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            format!(
-                "{}['{privilege}']",
-                localized(
-                    headers,
-                    ["Missing privilege: ", "Privilège manquant : ", "缺少权限："]
-                )
-            ),
-        ));
+        return Err(authorize::missing_privileges(headers, &[privilege]));
     }
     Ok(())
 }
@@ -378,7 +369,13 @@ async fn create(
     super::WebAccount(actor, headers): super::WebAccount,
     body: Result<Json<AdminCreate>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[CREATE]).await?;
+    let grants = authorize::granted_codes_in(
+        &state.pool,
+        &actor,
+        &[CREATE, UPDATE, MANAGE_ASSIGNMENT, TEAM, TEAM_MEMBERS, TEAM_EDIT],
+    )
+    .await?;
+    authorize::require_all_codes(&grants, &headers, &[CREATE])?;
     let body = input(body)?;
     let email = email(&body.email)?;
     validate_name(body.display_name.as_deref())?;
@@ -399,9 +396,7 @@ async fn create(
     if !body.managed_team_ids.is_empty() {
         required.push(TEAM_EDIT);
     }
-    for privilege in &required[1..] {
-        authorize::require_any(&state.pool, &actor, &headers, &[*privilege]).await?;
-    }
+    authorize::require_all_codes(&grants, &headers, &required[1..])?;
     let delivery = if body.invite {
         let transport = invitations::Delivery::load(&state).await?.ok_or_else(||
             ApiError::new(StatusCode::SERVICE_UNAVAILABLE, localized(&headers, [
@@ -439,9 +434,7 @@ async fn create(
     let mut tx = state.pool.begin().await?;
     lock_sharing(&mut tx).await?;
     actor.lock_web_session(&mut tx, &headers).await?;
-    for privilege in required {
-        require_write(&mut tx, &actor, &headers, privilege).await?;
-    }
+    authorize::lock_all(&mut tx, &actor, &headers, &required).await?;
     let account = insert(
         &mut tx,
         &email,
@@ -453,38 +446,22 @@ async fn create(
     )
     .await?;
     let mut facts = vec![Fact::UserCreated];
-    for role in role_ids {
-        let found = sqlx::query_scalar::<_, i32>("SELECT id FROM roles WHERE id=$1 FOR KEY SHARE")
-            .bind(role)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if found.is_none() {
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "Role not found"));
-        }
-        sqlx::query(
-            "INSERT INTO assignments (user_id,role_id,is_default,created_by) VALUES ($1,$2,$3,$4)",
-        )
-        .bind(account.id)
-        .bind(role)
-        .bind(Some(role) == body.default_role_id)
-        .bind(actor.user.id)
-        .execute(&mut *tx)
-        .await?;
-        facts.push(Fact::RoleAssigned);
-        if Some(role) == body.default_role_id {
-            facts.push(Fact::RoleDefaultChanged);
-        }
-    }
-    for &team in &team_ids {
-        if crate::core::team::set_membership(&mut tx, actor.user.id, team, account.id, true).await?.is_some() {
-            facts.push(Fact::TeamUserJoined);
-        }
-        if managed.contains(&team)
-            && crate::core::team::assign_manager(&mut tx, actor.user.id, team, account.id).await?
-        {
-            facts.push(Fact::TeamUpdated);
-        }
-    }
+    authorize::assign_initial_roles(
+        &mut tx,
+        account.id,
+        actor.user.id,
+        &role_ids,
+        body.default_role_id,
+        &mut facts,
+    ).await?;
+    crate::core::team::assign_initial_teams(
+        &mut tx,
+        actor.user.id,
+        &account,
+        &team_ids,
+        &managed,
+        &mut facts,
+    ).await?;
     if active {
         (project.project_access)(&mut tx, account.id, true).await?;
     }
@@ -530,15 +507,6 @@ struct AdminCreated {
     invitation_sent: Option<bool>,
 }
 
-pub(crate) async fn profile(database: impl PgExecutor<'_>, id: i32) -> Result<Profile, ApiError> {
-    let query = format!("SELECT {PROFILE_COLUMNS} FROM users WHERE id=$1");
-    sqlx::query_as(&query)
-        .bind(id)
-        .fetch_optional(database)
-        .await?
-        .ok_or_else(missing)
-}
-
 async fn read(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,
@@ -560,70 +528,21 @@ async fn read(
     })
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Sort {
-    #[default]
-    Id,
-    Email,
-    DisplayName,
-    IsActive,
-    CreatedAt,
-}
-
-#[derive(Deserialize)]
-struct List {
-    #[serde(default)]
-    skip: i64,
-    #[serde(default = "page_size")]
-    limit: i64,
-    search: Option<String>,
-    #[serde(default)]
-    sort_by: Sort,
-    descending: Option<String>,
-    include_access: Option<String>,
-    role_id: Option<i32>,
-    team_id: Option<i32>,
-    is_active: Option<String>,
-}
-
-fn page_size() -> i64 {
-    50
-}
-
-#[derive(Serialize, FromRow)]
-struct UserRole {
-    #[serde(skip)]
-    user_id: i32,
-    id: i32,
-    code: String,
-    display_name: Option<String>,
-}
-
-#[derive(Serialize, FromRow)]
-struct UserTeam {
-    #[serde(skip)]
-    user_id: i32,
-    id: i32,
-    name: String,
-}
-
-#[derive(Serialize)]
-struct ListEntry {
-    #[serde(flatten)]
-    user: Profile,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    assignments: Option<Vec<UserRole>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    teams: Option<Vec<UserTeam>>,
-}
-
 async fn list(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,
-    query: Result<Query<List>, QueryRejection>,
+    query: Result<Query<directory::List>, QueryRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, USERS).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    let grants = authorize::granted_codes_in(
+        &mut *tx,
+        &actor,
+        &[READ, CREATE, UPDATE, DELETE, READ_ASSIGNMENT, MANAGE_ASSIGNMENT, TEAM],
+    )
+    .await?;
+    if !USERS.iter().any(|code| grants.contains(*code)) {
+        return Err(authorize::missing_privileges(&headers, USERS));
+    }
     let Query(query) = query.map_err(|_| invalid("Invalid user search parameters"))?;
     let descending = query_flag(query.descending.as_deref())?.unwrap_or_default();
     let include_access = query_flag(query.include_access.as_deref())?.unwrap_or_default();
@@ -640,70 +559,23 @@ async fn list(
         return Err(invalid("Invalid user search parameters"));
     }
     let role_privileges = [READ_ASSIGNMENT, MANAGE_ASSIGNMENT];
-    if query.role_id.is_some() {
-        authorize::require_any(&state.pool, &actor, &headers, &role_privileges).await?;
+    let can_read_roles = role_privileges.iter().any(|code| grants.contains(*code));
+    let can_read_teams = grants.contains(TEAM);
+    if query.role_id.is_some() && !can_read_roles {
+        return Err(authorize::missing_privileges(&headers, &role_privileges));
     }
-    if query.team_id.is_some() {
-        authorize::require_any(&state.pool, &actor, &headers, &[TEAM]).await?;
+    if query.team_id.is_some() && !can_read_teams {
+        return Err(authorize::missing_privileges(&headers, &[TEAM]));
     }
-    let show_roles =
-        include_access && authorize::check_any(&state.pool, &actor, &role_privileges).await?;
-    let show_teams = include_access && authorize::check_any(&state.pool, &actor, &[TEAM]).await?;
-    let search = query
-        .search
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("%{s}%"));
-    let filter = "FROM users WHERE ($1::text IS NULL OR email ILIKE $1 OR display_name ILIKE $1)
-        AND ($2::integer IS NULL OR EXISTS (SELECT FROM assignments a WHERE a.user_id=users.id AND a.role_id=$2 AND a.deleted_at IS NULL))
-        AND ($3::integer IS NULL OR EXISTS (SELECT FROM team_users m JOIN agent_groups t ON t.id=m.team_id WHERE m.user_id=users.id AND t.id=$3 AND t.deleted_at IS NULL))
-        AND ($4::boolean IS NULL OR is_active=$4)";
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
-        .bind(&search)
-        .bind(query.role_id)
-        .bind(query.team_id)
-        .bind(is_active)
-        .fetch_one(&mut *tx)
-        .await?;
-    let sort = match query.sort_by {
-        Sort::Id => "id",
-        Sort::Email => "email",
-        Sort::DisplayName => "display_name",
-        Sort::IsActive => "is_active",
-        Sort::CreatedAt => "created_at",
-    };
-    let order = if descending { "DESC" } else { "ASC" };
-    let users: Vec<Profile> = sqlx::query_as(&format!("SELECT {PROFILE_COLUMNS} {filter} ORDER BY users.{sort} {order},users.id LIMIT $5 OFFSET $6"))
-        .bind(&search).bind(query.role_id).bind(query.team_id).bind(is_active).bind(query.limit).bind(query.skip).fetch_all(&mut *tx).await?;
-    let ids: Vec<_> = users.iter().map(|user| user.id).collect();
-    let mut roles = BTreeMap::<i32, Vec<UserRole>>::new();
-    let mut teams = BTreeMap::<i32, Vec<UserTeam>>::new();
-    if show_roles {
-        let rows: Vec<UserRole> = sqlx::query_as("SELECT a.user_id,r.id,r.code,r.display_name FROM assignments a JOIN roles r ON r.id=a.role_id WHERE a.user_id=ANY($1) AND a.deleted_at IS NULL ORDER BY r.code,r.id")
-            .bind(&ids).fetch_all(&mut *tx).await?;
-        for role in rows {
-            roles.entry(role.user_id).or_default().push(role);
-        }
-    }
-    if show_teams {
-        let rows: Vec<UserTeam> = sqlx::query_as("SELECT m.user_id,t.id,t.name FROM team_users m JOIN agent_groups t ON t.id=m.team_id WHERE m.user_id=ANY($1) AND t.deleted_at IS NULL ORDER BY t.\"order\",t.name,t.id")
-            .bind(&ids).fetch_all(&mut *tx).await?;
-        for team in rows {
-            teams.entry(team.user_id).or_default().push(team);
-        }
-    }
+    let (total, result) = directory::page(
+        &mut tx,
+        query,
+        descending,
+        is_active,
+        include_access && can_read_roles,
+        include_access && can_read_teams,
+    ).await?;
     tx.commit().await?;
-    let result: Vec<_> = users
-        .into_iter()
-        .map(|user| ListEntry {
-            assignments: show_roles.then(|| roles.remove(&user.id).unwrap_or_default()),
-            teams: show_teams.then(|| teams.remove(&user.id).unwrap_or_default()),
-            user,
-        })
-        .collect();
     Ok(([("x-total-count", total.to_string())], Json(result)))
 }
 
@@ -800,49 +672,66 @@ async fn change(
     if admin || body.is_active.is_some() {
         lock_sharing(&mut tx).await?;
     }
-    actor.lock_web_session(&mut tx, &headers).await?;
-    if admin {
+    let previous: Profile = if id == actor.user.id {
+        let locked = actor.pin_web_row(&mut tx, &headers, PROFILE_COLUMNS, true).await?;
+        if admin {
+            require_write(&mut tx, &actor, &headers, UPDATE).await?;
+        }
+        locked
+    } else {
+        actor.lock_web_session(&mut tx, &headers).await?;
         require_write(&mut tx, &actor, &headers, UPDATE).await?;
-    }
-    let previous: Profile =
         sqlx::query_as(&format!("SELECT {PROFILE_COLUMNS} FROM users WHERE id=$1 FOR UPDATE"))
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?
-            .ok_or_else(missing)?;
+            .ok_or_else(missing)?
+    };
     if previous.invitation_pending && (body.is_active == Some(true) || hash.is_some()) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "The account is awaiting invitation acceptance",
         ));
     }
-    let sql = format!("UPDATE users SET email=COALESCE($2,email),display_name=COALESCE($3,display_name),hashed_password=COALESCE($4,hashed_password),
-        is_active=COALESCE($5,is_active),language=COALESCE($6,language),document_open_mode=COALESCE($7,document_open_mode),
-        document_library_mode=COALESCE($8,document_library_mode),auth_version=auth_version+($9::boolean)::integer,
-        invitation_digest=CASE WHEN $2 IS NOT NULL AND $2<>email THEN NULL ELSE invitation_digest END,
-        invitation_expires_at=CASE WHEN $2 IS NOT NULL AND $2<>email THEN NULL ELSE invitation_expires_at END WHERE id=$1 RETURNING {PROFILE_COLUMNS}");
-    let account: Profile = sqlx::query_as(&sql)
-        .bind(id)
-        .bind(email)
-        .bind(body.display_name)
-        .bind(hash)
-        .bind(body.is_active)
-        .bind(body.language.as_ref().map(Language::code))
-        .bind(body.document_open_mode)
-        .bind(body.document_library_mode)
-        .bind(revoke)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(write_error)?;
-    let mut facts = vec![Fact::UserUpdated];
-    if previous.is_active != account.is_active {
+    let language = body.language.as_ref().map(Language::code);
+    let preferences_changed = language.is_some_and(|value| Some(value) != previous.language.as_deref())
+        || body.document_open_mode.as_ref().is_some_and(|value| value != &previous.document_open_mode)
+        || body.document_library_mode.as_ref().is_some_and(|value| value != &previous.document_library_mode);
+    let active_changed = body.is_active.is_some_and(|value| value != previous.is_active);
+    let changed = revoke || preferences_changed || active_changed
+        || email.as_ref().is_some_and(|value| value != &previous.email)
+        || body.display_name.as_ref().is_some_and(|value| Some(value) != previous.display_name.as_ref());
+    let account: Profile = if changed {
+        let sql = format!("UPDATE users SET email=COALESCE($2,email),display_name=COALESCE($3,display_name),hashed_password=COALESCE($4,hashed_password),
+            is_active=COALESCE($5,is_active),language=COALESCE($6,language),document_open_mode=COALESCE($7,document_open_mode),
+            document_library_mode=COALESCE($8,document_library_mode),auth_version=auth_version+($9::boolean)::integer,
+            invitation_digest=CASE WHEN $2 IS NOT NULL AND $2<>email THEN NULL ELSE invitation_digest END,
+            invitation_expires_at=CASE WHEN $2 IS NOT NULL AND $2<>email THEN NULL ELSE invitation_expires_at END WHERE id=$1 RETURNING {PROFILE_COLUMNS}");
+        sqlx::query_as(&sql)
+            .bind(id)
+            .bind(email)
+            .bind(body.display_name)
+            .bind(hash)
+            .bind(body.is_active)
+            .bind(language)
+            .bind(body.document_open_mode)
+            .bind(body.document_library_mode)
+            .bind(revoke)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(write_error)?
+    } else {
+        previous
+    };
+    let mut facts = Vec::new();
+    if changed || (admin && !body.settings.is_empty()) {
+        facts.push(Fact::UserUpdated);
+    }
+    if active_changed {
         (project.project_access)(&mut tx, id, account.is_active).await?;
         facts.push(if account.is_active { Fact::UserActivated } else { Fact::UserDeactivated });
     }
-    if previous.language != account.language
-        || previous.document_open_mode != account.document_open_mode
-        || previous.document_library_mode != account.document_library_mode
-    {
+    if preferences_changed {
         facts.push(Fact::UserPreferencesChanged);
     }
     if admin {
@@ -934,32 +823,50 @@ fn delete_error(error: sqlx::Error, language: Language) -> ApiError {
 
 pub(super) async fn dismiss_help(
     State(state): State<AppState>,
-    super::WebAccount(actor, headers): super::WebAccount,
+    account: super::WebAccount,
     Path(key): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    if key.chars().count() > 100 {
-        return Err(ApiError::path_validation(
-            "help_key",
-            "string_too_long",
-            "String should have at most 100 characters",
-        ));
-    }
-    if !key.bytes().next().is_some_and(alnum)
-        || !key
-            .bytes()
-            .all(|byte| alnum(byte) || b"._-".contains(&byte))
-    {
-        return Err(ApiError::path_validation(
-            "help_key",
-            "string_pattern_mismatch",
-            "String should match pattern '^[a-z0-9][a-z0-9._-]*$'",
-        ));
-    }
-    let mut tx = state.pool.begin().await?;
-    actor.lock_web_session(&mut tx, &headers).await?;
-    sqlx::query("INSERT INTO user_help_dismissals(user_id,help_key) VALUES($1,$2) ON CONFLICT(user_id,help_key) DO NOTHING")
-        .bind(actor.user.id).bind(key).execute(&mut *tx).await?;
-    tx.commit().await?;
+    account.dismiss_help_key(&state.pool, &key).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// Dismissals are private preferences. Pin writes to the authenticated
+// browser owner, and always read back the current ordered set.
+impl super::WebAccount {
+    pub(super) async fn help_keys(&self, pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT help_key FROM public.user_help_dismissals WHERE user_id=$1 ORDER BY help_key",
+        )
+        .bind(self.0.user.id)
+        .fetch_all(pool)
+        .await
+    }
+
+    async fn dismiss_help_key(&self, pool: &PgPool, key: &str) -> Result<(), ApiError> {
+        let alnum = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        if key.chars().count() > 100 {
+            return Err(ApiError::path_validation(
+                "help_key",
+                "string_too_long",
+                "String should have at most 100 characters",
+            ));
+        }
+        if !key.bytes().next().is_some_and(alnum)
+            || !key
+                .bytes()
+                .all(|byte| alnum(byte) || b"._-".contains(&byte))
+        {
+            return Err(ApiError::path_validation(
+                "help_key",
+                "string_pattern_mismatch",
+                "String should match pattern '^[a-z0-9][a-z0-9._-]*$'",
+            ));
+        }
+        let mut tx = pool.begin().await?;
+        self.0.lock_web_session(&mut tx, &self.1).await?;
+        sqlx::query("INSERT INTO public.user_help_dismissals(user_id,help_key) VALUES($1,$2) ON CONFLICT(user_id,help_key) DO NOTHING")
+            .bind(self.0.user.id).bind(key).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }

@@ -3,6 +3,7 @@ use super::{
     create::{invalid, valid_name},
     missing_dataset,
 };
+use crate::app::lab::catalogue::{EDITOR, EditorMechanism, REGISTRY};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
@@ -23,11 +24,6 @@ use std::{
 };
 use uuid::Uuid;
 
-// The schemas served to the editor are also the schemas we enforce on writes.
-pub(super) static MECHANISMS: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("mechanisms.json")).expect("packaged Lab descriptors")
-});
-
 struct Validator {
     parameters: jsonschema::Validator,
     configuration: jsonschema::Validator,
@@ -35,7 +31,7 @@ struct Validator {
 }
 
 static VALIDATORS: LazyLock<BTreeMap<&'static str, Validator>> = LazyLock::new(|| {
-    MECHANISMS
+    REGISTRY
         .iter()
         .map(|definition| {
             let key = definition["key"].as_str().expect("Lab key");
@@ -67,14 +63,16 @@ async fn mechanisms(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<&'static [Value]>, ApiError> {
-    let codes = MECHANISMS
-        .iter()
-        .filter_map(|m| super::read_privileges(m["key"].as_str()?))
-        .flatten()
-        .collect::<Vec<_>>();
-    authorize::require_any(&state.pool, &actor, &headers, &codes).await?;
-    Ok(Json(&MECHANISMS))
+) -> Result<Json<&'static [EditorMechanism]>, ApiError> {
+    static CODES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+        REGISTRY
+            .iter()
+            .filter_map(|m| super::read_privileges(m["key"].as_str()?))
+            .flatten()
+            .collect()
+    });
+    authorize::require_any(&state.pool, &actor, &headers, &CODES).await?;
+    Ok(Json(&EDITOR))
 }
 
 pub(super) fn defaults(mechanism: &str) -> Result<&'static Value, ApiError> {
@@ -284,58 +282,25 @@ async fn save(
         return Err(invalid());
     }
     let mut tx = access(state, actor, headers, mechanism, true).await?;
-    let mut row=sqlx::query_as::<_,Dataset>(
-        "SELECT d.*,0::bigint AS case_count,0::bigint AS ready_case_count
-         FROM lab_evaluation_datasets d WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR UPDATE")
-        .bind(id).bind(mechanism).fetch_optional(&mut *tx).await?.ok_or_else(||missing_dataset(headers))?;
-    if row.revision != revision {
+    let (_, current) = super::store::lock_dataset(&mut tx, mechanism, id, false)
+        .await?
+        .ok_or_else(|| missing_dataset(headers))?;
+    if current != revision {
         return Err(revision_conflict(headers));
     }
-    if let Some(data) = changes {
-        row.name = data.name.trim().to_owned();
-        row.description = data.description.trim().to_owned();
-        if let Some(purpose) = data.purpose {
-            row.purpose = purpose;
-        }
-        if data.suffix_present {
-            row.prompt_suffix = data.prompt_suffix.map(|s| s.trim().to_owned());
-        }
-        row.parameters = data.parameters;
+    let mut patch = super::store::DatasetPatch {
+        configuration: config.as_ref(),
+        ..Default::default()
+    };
+    if let Some(data) = &changes {
+        patch.name = Some(data.name.trim());
+        patch.description = Some(data.description.trim());
+        patch.purpose = data.purpose.as_deref();
+        patch.suffix = data.suffix_present.then(|| data.prompt_suffix.as_deref().map(str::trim));
+        patch.parameters = Some(&data.parameters);
     }
-    if let Some(config) = config {
-        row.configuration = config;
-    }
-    let changed = sqlx::query_as(
-        "UPDATE lab_evaluation_datasets SET name=$2,description=$3,purpose=$4,prompt_suffix=$5,
-             parameters=$6,configuration=$7,revision=revision+1,updated_at=now(),updated_by=$8
-         WHERE id=$1 AND (name,description,purpose,prompt_suffix,parameters,configuration)
-             IS DISTINCT FROM ($2,$3,$4,$5,$6,$7)
-         RETURNING revision,updated_at",
-    )
-    .bind(id)
-    .bind(&row.name)
-    .bind(&row.description)
-    .bind(&row.purpose)
-    .bind(&row.prompt_suffix)
-    .bind(&row.parameters)
-    .bind(&row.configuration)
-    .bind(actor.user.id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some(values) = changed {
-        (row.revision, row.updated_at) = values;
-    }
-    (row.case_count, row.ready_case_count) = sqlx::query_as(
-        "SELECT count(*),count(*) FILTER(WHERE enabled AND readiness='ready')
-         FROM lab_evaluation_cases WHERE dataset_id=$1 AND deleted_at IS NULL",
-    )
-    .bind(id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let mut row = patch.save(&mut tx, id, Some(actor.user.id)).await?;
     configuration::resolve(&mut tx, mechanism, &mut row.configuration, &mut None).await?;
-    if mechanism == "dispatcher" {
-        row.prompt_suffix = None;
-    }
     crate::core::events::Fact::LabDatasetUpdated
         .commit_if(tx, row.revision != revision)
         .await?;

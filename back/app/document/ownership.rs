@@ -214,7 +214,7 @@ async fn change_owner(
     let refresh = change.is_some() || update_keywords;
     let transfer = change.as_ref().is_some_and(|change| change.transfer.is_some());
     if refresh {
-        super::realtime::publish_update(&mut tx, id).await?;
+        super::realtime::publish_public(&mut tx, &output).await?;
     }
     if transfer {
         websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
@@ -283,16 +283,9 @@ async fn recipient(
 ) -> Result<DocumentOwner, ApiError> {
     match kind {
         OwnerKind::Agent => {
-            let manager = sqlx::query_scalar(
-                "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL
-                 AND ($2 OR user_id=$3) FOR SHARE",
-            )
-            .bind(id)
-            .bind(writer.global)
-            .bind(actor.user.id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Agent not found"))?;
+            let manager = crate::app::agent::lock_managed_manager(tx, id, actor.user.id, writer.global)
+                .await?
+                .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Agent not found"))?;
             Ok(DocumentOwner::Agent { id, manager })
         }
         OwnerKind::User => {
@@ -307,9 +300,7 @@ async fn recipient(
             {
                 return Err(ApiError::new(StatusCode::FORBIDDEN, "User owner denied"));
             }
-            sqlx::query_scalar("SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE")
-                .bind(id)
-                .fetch_optional(&mut **tx)
+            crate::core::user::lock_active(tx, id)
                 .await?
                 .map(DocumentOwner::User)
                 .ok_or_else(|| invalid("User owner not found."))

@@ -1,6 +1,6 @@
 //! Bounded public fields only. Definition and run visibility is rechecked on every read.
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG, visible_run_projection};
-use crate::core::{authorize, http::ApiError, user::Actor};
+use crate::core::{http::ApiError, user::Actor};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
@@ -20,10 +20,11 @@ pub(crate) async fn resources(
     limit: usize,
 ) -> Result<Vec<Value>, ApiError> {
     let user = actor.user.id;
-    let global =
-        management && authorize::lock_any(db, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let admin =
-        management && authorize::lock_any(db, user, actor.role_id, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = if management {
+        super::run_access::lock_management(db, user, actor.role_id).await?
+    } else {
+        (false, false)
+    };
     let acting = (!management).then_some(agent);
     match target {
         Target::Runs(id) => {

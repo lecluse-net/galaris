@@ -24,7 +24,10 @@ async fn postgres_memory_cleanup_grace_starts_at_enqueue_not_transaction_start()
     prepare_cleanup_fixture(&pool).await?;
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_sleep(2.2)").execute(&mut *tx).await?;
-    let jobs = enqueue(&mut tx, LEGACY, &[Uuid::new_v4()]).await?;
+    let resource = Uuid::new_v4();
+    let jobs = enqueue(&mut tx, LEGACY, &[resource, resource]).await?;
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0], jobs[1]);
     let id = jobs[0];
     sqlx::query(
         "UPDATE galaris_memory_runtime.storage_cleanup SET available_at='2000-01-01' WHERE id=$1",
@@ -36,6 +39,13 @@ async fn postgres_memory_cleanup_grace_starts_at_enqueue_not_transaction_start()
     assert!(background.is_none_or(|job| job.id != id));
     probe.rollback().await?;
     let request = claim(&pool, LEGACY, Some(id)).await?.expect("request-specific claim");
+    let mut concurrent = pool.begin().await?;
+    let other = Uuid::new_v4();
+    let batch = enqueue(&mut concurrent, LEGACY, &[other, resource, other]).await?;
+    assert_eq!(batch[0], batch[2]);
+    assert_eq!(batch[1], id);
+    assert!(claim(&mut *concurrent, LEGACY, Some(id)).await?.is_none());
+    concurrent.rollback().await?;
     acknowledge(&pool, request, "retained", None).await?;
     Ok(())
 }
@@ -438,8 +448,10 @@ async fn postgres_memory_data_retention_respects_url_boundaries_and_rollback()
         Uuid::new_v4(),
         Uuid::new_v4(),
     );
+    let second = Uuid::new_v4();
     for (node, url) in [
         (only, &child),
+        (second, &child),
         (alternate, &data),
         (neighbor, &sibling),
         (document, &data),
@@ -469,6 +481,15 @@ async fn postgres_memory_data_retention_respects_url_boundaries_and_rollback()
         .await?;
     }
     super::super::projection::snapshot_revision(&mut tx, only, None).await?;
+    super::super::projection::snapshot_revision(&mut tx, second, None).await?;
+    let mut stale = tx.begin().await?;
+    let before = PersonalTarget::inspect(&mut stale, only).await?.unwrap();
+    sqlx::query("UPDATE memory_items SET lock_version=lock_version+1 WHERE id=$1")
+        .bind(only)
+        .execute(&mut *stale)
+        .await?;
+    assert!(before.forget(&mut stale, user, false).await?.is_none());
+    stale.rollback().await?;
     sqlx::query(
         "INSERT INTO memory_urls(id,memory_node_id,url)
         VALUES(gen_random_uuid(),$1,'console://z'),(gen_random_uuid(),$1,'console://a')",
@@ -494,6 +515,16 @@ async fn postgres_memory_data_retention_respects_url_boundaries_and_rollback()
         .await?
     );
     forget_resource_memories(&mut tx, targets, true, user).await?;
+    let cleared: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM memory_items m WHERE m.id=ANY($1) AND deleted_by=$2
+         AND content='' AND deleted_at IS NOT NULL AND primary_url IS NULL
+         AND NOT EXISTS(SELECT FROM memory_revisions r WHERE r.item_id=m.id)",
+    )
+    .bind(&[only, second][..])
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(cleared, 2);
     assert_eq!(
         sqlx::query_scalar::<_, String>(
             "SELECT primary_url FROM memory_items

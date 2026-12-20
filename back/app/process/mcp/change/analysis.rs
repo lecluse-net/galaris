@@ -10,11 +10,15 @@ async fn detail(
     level: &str,
     op: Change,
     id: Uuid,
-) -> Result<(Value, Value), InferenceError> {
+) -> Result<(Value, Value, Option<f64>), InferenceError> {
     // Active remote runs need the engine protocol. Do not silently substitute
     // stale database contents. The native worker owns its paused/queued states.
-    let (launcher,engine,previous):(i32,String,Option<Value>)=sqlx::query_as(
-        "SELECT launcher_agent_id,engine_code,analysis FROM public.process_runs
+    let (launcher,engine,previous,duration):(i32,String,Option<Value>,Option<f64>)=sqlx::query_as(
+        "SELECT launcher_agent_id,engine_code,analysis,
+             CASE WHEN started_at IS NOT NULL THEN
+               greatest(0,extract(epoch FROM coalesce(finished_at,statement_timestamp())-started_at))::float8
+             END
+         FROM public.process_runs
          WHERE id=$1 AND deleted_at IS NULL AND await_work_id IS NULL
            AND engine_code IN ('galaris','n8n','fake') AND
            (status IN ('success','error','cancelled') OR (engine_code='galaris' AND $2
@@ -58,6 +62,7 @@ async fn detail(
     Ok((
         report,
         json!({"eligible":true,"id":id,"launcher":launcher,"agent":agent,"level":level,"signature":signature}),
+        duration,
     ))
 }
 
@@ -80,7 +85,7 @@ pub(super) async fn apply(
     before: &Value,
 ) -> Result<Value, InferenceError> {
     let id = run_id(&args["run_id"])?;
-    let (mut data, current) = detail(
+    let (mut data, current, duration) = detail(
         tx,
         integer(&before["agent"])?,
         before["level"].as_str().ok_or(DENIED)?,
@@ -98,10 +103,8 @@ pub(super) async fn apply(
         return Ok(data);
     }
     let report = crate::app::process::run_router::analysis::report(
-        tx, id, &data, &axum::http::HeaderMap::new(),
+        id, &data, duration, &axum::http::HeaderMap::new(),
     )
-    .await
-    .map_err(database)?
     .ok_or(DENIED)?;
     sqlx::query(
         "UPDATE public.process_runs SET analysis=$2,updated_at=clock_timestamp() WHERE id=$1",

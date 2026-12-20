@@ -133,9 +133,12 @@ pub(crate) async fn snapshot(
         if target != caller && level == "team" {
             lock_shared_team(tx, caller, target).await?;
         }
-        agent=sqlx::query_scalar("SELECT jsonb_build_array(id,user_id,authorization_version,agent_driver) FROM public.agents
-            WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) AND agent_driver=ANY($4) FOR SHARE")
-            .bind(target).bind(manager).bind(global).bind(service::REGISTERED_DRIVERS).fetch_optional(&mut **tx).await.map_err(db)?.ok_or(DENIED)?;
+        let identity = crate::app::agent::lock_managed_identity(tx, target, manager, global)
+            .await
+            .map_err(db)?
+            .filter(|row| service::REGISTERED_DRIVERS.contains(&row.agent_driver.as_str()))
+            .ok_or(DENIED)?;
+        agent = json!([target, identity.user_id, identity.authorization_version, identity.agent_driver]);
         assignment=sqlx::query_scalar::<_,Option<bool>>(if op==Change::Category{
             "SELECT active FROM public.agent_skill_categories WHERE agent_id=$1 AND category_id=$2 FOR SHARE"
         }else{"SELECT active FROM public.agent_skills WHERE agent_id=$1 AND skill_id=$2 FOR SHARE"})

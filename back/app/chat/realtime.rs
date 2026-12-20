@@ -6,7 +6,11 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
-    app::agent::dialogue::lock_human_dialogue_for_role,
+    app::{
+        agent::dialogue::lock_human_dialogue_for_role,
+        conversation::activity,
+        messenger::native_history,
+    },
     core::{
         authorize,
         user::Actor,
@@ -58,58 +62,26 @@ async fn audience(
 ) -> Result<Option<bool>, sqlx::Error> {
     let mut db = pool.begin().await?;
     let user = actor.user.id;
-    if voice && authorize::check_any_in(&mut *db, actor, &["CHAT_CALL"]).await?
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.messenger_rooms r
-              JOIN public.connections c ON c.id=r.connection_id
-              JOIN public.services s ON s.id=c.service_id AND s.code='chat'
-              JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-              JOIN public.messenger_room_users m ON m.room_id=r.id AND m.role='owner'
-              JOIN public.messenger_users i ON i.id=m.user_id AND i.service_id=s.id AND i.deleted_at IS NULL
-              WHERE r.id=$1 AND r.kind='direct' AND r.deleted_at IS NULL AND NOT i.is_ai
-              AND i.external_id='user:' || $2::integer::text
-              AND (i.galaris_user_id IS NULL OR i.galaris_user_id=$2))",
-        ).bind(room).bind(user).fetch_one(&mut *db).await?
+    let voice = voice && authorize::check_any_in(&mut *db, actor, &["CHAT_CALL"]).await?;
+    if let Some((agent, direct_call)) =
+        native_history::personal_room_agent(&mut db, room, user, voice).await?
     {
-        return Ok(Some(true));
+        let allowed = direct_call
+            || lock_human_dialogue_for_role(&mut db, agent, user, actor.role_id).await?;
+        return Ok(allowed.then_some(true));
     }
-
-    let agent = sqlx::query_scalar::<_, i32>(
-        "SELECT c.agent_id FROM public.messenger_rooms r
-         JOIN public.connections c ON c.id=r.connection_id
-         JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         JOIN public.messenger_room_users m ON m.room_id=r.id
-         JOIN public.messenger_users i ON i.id=m.user_id AND i.service_id=s.id AND i.deleted_at IS NULL
-         WHERE r.id=$1 AND r.conversation_type='text' AND r.deleted_at IS NULL AND NOT i.is_ai
-           AND (i.galaris_user_id=$2 OR (s.code='chat' AND i.galaris_user_id IS NULL
-                AND i.external_id='user:' || $2::integer::text)) LIMIT 1",
-    ).bind(room).bind(user).fetch_optional(&mut *db).await?;
-    if let Some(agent) = agent {
-        return Ok(
-            lock_human_dialogue_for_role(&mut db, agent, user, actor.role_id)
-                .await?
-                .then_some(true),
-        );
-    }
-    if personal_only || !authorize::check_any_in(&mut *db, actor, &["CHAT_IMPERSONATE"]).await? {
+    if personal_only {
         return Ok(None);
     }
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let scoped = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM public.messenger_rooms r
-         JOIN public.messenger_room_users m ON m.room_id=r.id
-         JOIN public.messenger_users i ON i.id=m.user_id AND i.is_ai AND i.deleted_at IS NULL
-         JOIN public.agents a ON a.id=i.agent_id AND a.deleted_at IS NULL
-         WHERE r.id=$1 AND r.conversation_type='text' AND r.deleted_at IS NULL
-           AND ($3 OR a.user_id=$2))",
+    let grants = authorize::granted_codes_in(
+        &mut *db, actor, &["CHAT_IMPERSONATE", "AGENT_MANAGE_ALL"],
     )
-    .bind(room)
-    .bind(user)
-    .bind(global)
-    .fetch_one(&mut *db)
     .await?;
-    Ok(scoped.then_some(false))
+    if !grants.contains("CHAT_IMPERSONATE") {
+        return Ok(None);
+    }
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    Ok(native_history::managed_room(&mut db, room, user, global).await?.then_some(false))
 }
 
 fn event_access<'a>(
@@ -159,15 +131,7 @@ fn event_access<'a>(
                     .get("is_new")
                     .and_then(Value::as_bool)
                     .unwrap_or_default();
-                let belongs = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT FROM public.messenger_messages WHERE id=$1
-                     AND messenger_room_id=$2 AND (NOT $3 OR deleted_at IS NULL))",
-                )
-                .bind(message)
-                .bind(room)
-                .bind(is_new)
-                .fetch_one(pool)
-                .await?;
+                let belongs = native_history::message_in_room(pool, message, room, is_new).await?;
                 Ok(belongs.then(|| json!({"room_id":room, "message_id":message, "is_new":is_new, "personal_room":personal})))
             }
             "repository_show" if personal => Box::pin(crate::app::code::presentation::event(
@@ -226,9 +190,7 @@ fn event_access<'a>(
                 else {
                     return Ok(None);
                 };
-                let belongs = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT FROM public.conversation_rounds WHERE id=$1 AND room_id=$2)",
-                ).bind(round).bind(room).fetch_one(pool).await?;
+                let belongs = activity::round_in_room(pool, round, room).await?;
                 Ok(belongs.then(|| json!({"room_id":room, "round_id":round})))
             }
             _ => Ok(None),

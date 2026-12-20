@@ -7,7 +7,7 @@ use super::{
 use crate::core::{
     authorize,
     http::{ApiError, AppState},
-    params::stored_value_in,
+    params::{stored_value, stored_value_in, stored_values_in},
     user::Actor,
 };
 use axum::{
@@ -52,41 +52,48 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    pub(super) async fn admit(&self, tx: &mut Tx<'_>) -> Result<(create::InitialSource<'_>, usize), ApiError> {
+        let mut settings = stored_values_in(&mut **tx, &[
+            "MEMORY_RESOURCE_MAX_BYTES", "DREAM_RESOURCE_SUMMARY_MIN_CHARS"
+        ]).await?;
+        let limit = data_lifecycle::source_limit(settings.remove("MEMORY_RESOURCE_MAX_BYTES").flatten());
+        if self.size.max(self.source.len()) > limit {
+            return Err(too_large(limit));
+        }
+        let minimum = data_lifecycle::summary_threshold(settings.remove("DREAM_RESOURCE_SUMMARY_MIN_CHARS").flatten());
+        Ok((create::InitialSource {
+            content: &self.source,
+            search: &self.search,
+            pending: self.search.chars().count() > minimum,
+            key: None,
+            fingerprint: None,
+            work: None,
+        }, limit))
+    }
+
     pub(super) async fn finish(
         self,
         mut tx: Tx<'_>,
         id: Uuid,
+        limit: usize,
         projection: &mut Value,
         facts: Vec<crate::core::events::Fact>,
     ) -> Result<(), ApiError> {
-        let limit = data_lifecycle::source_limit(
-            stored_value_in(&mut *tx, "MEMORY_RESOURCE_MAX_BYTES").await?,
-        );
-        if self.size.max(self.source.len()) > limit {
-            return Err(too_large(limit));
-        }
-        let pending =
-            self.search.chars().count() > data_lifecycle::summary_min_chars(&mut tx).await?;
-        sqlx::query("UPDATE public.documents SET search_text=$2,summary_pending=$3 WHERE id=$1")
-            .bind(id)
-            .bind(self.search)
-            .bind(pending)
-            .execute(&mut *tx)
-            .await?;
         if self.attachments.is_empty() {
             crate::core::events::commit(tx, facts).await?;
             return Ok(());
         }
         #[cfg(target_os = "linux")]
         {
-            use super::attachment_metadata::upload::{attach_original, storage_error};
-            use crate::core::storage::StagedFile;
+            use super::attachment_metadata::upload::{register, stage_original, storage_error};
+            use crate::core::storage::{DiskError, DiskIdentity, StagedFile, configured_file_root};
+            let root = configured_file_root().ok_or_else(|| storage_error(DiskError::Unavailable))?;
+            let disk = DiskIdentity::select(&mut tx, &root).await.map_err(storage_error)?;
             let mut uploads = Vec::new();
             let mut entries = Vec::new();
             for (file_id, file) in self.attachments {
-                let (entry, staged, disk) = attach_original(
-                    &mut tx,
-                    id,
+                let (entry, staged) = stage_original(
+                    &disk,
                     file_id,
                     file.name,
                     file.mime,
@@ -95,16 +102,21 @@ impl Prepared {
                 )
                 .await?;
                 entries.push(entry);
-                uploads.push((staged, disk, file_id));
+                uploads.push((staged, disk.clone(), file_id));
             }
+            register(&mut tx, id, entries.iter().zip(uploads.iter().map(|(file, _, _)| file))).await?;
             projection["metadata"]["document_attachments"] = serde_json::json!(entries);
-            sqlx::query("UPDATE public.documents SET metadata=$2 WHERE id=$1")
-                .bind(id)
-                .bind(&projection["metadata"])
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("UPDATE public.document_revisions SET metadata=$2 WHERE document_id=$1 AND revision=1")
-                .bind(id).bind(&projection["metadata"]).execute(&mut *tx).await?;
+            sqlx::query(
+                "WITH current AS (
+                   UPDATE public.documents SET metadata=$2 WHERE id=$1 RETURNING id,metadata
+                 )
+                 UPDATE public.document_revisions r SET metadata=c.metadata
+                 FROM current c WHERE r.document_id=c.id AND r.revision=1",
+            )
+            .bind(id)
+            .bind(&projection["metadata"])
+            .execute(&mut *tx)
+            .await?;
             crate::core::events::commit_with(tx, facts, move |tx| {
                 StagedFile::commit_uploads(tx, uploads, storage_error)
             })
@@ -112,7 +124,7 @@ impl Prepared {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = projection;
+            let _ = (id, projection, limit);
             Err(invalid("Attachment storage is unavailable."))
         }
     }
@@ -142,7 +154,7 @@ async fn parts(
         ));
     }
     let limit = data_lifecycle::source_limit(
-        stored_value_in(&state.pool, "MEMORY_RESOURCE_MAX_BYTES").await?,
+        stored_value(&state.pool, "MEMORY_RESOURCE_MAX_BYTES").await?,
     );
     let malformed = || invalid("Expected import data and one source file.");
     let (mut data, mut file) = (None, None);
@@ -229,7 +241,7 @@ impl Reference {
         actor: &Actor,
     ) -> Result<(Format, Prepared), ApiError> {
         let limit = data_lifecycle::source_limit(
-            stored_value_in(&state.pool, "MEMORY_RESOURCE_MAX_BYTES").await?,
+            stored_value(&state.pool, "MEMORY_RESOURCE_MAX_BYTES").await?,
         );
         let (name, mime, bytes) =
             crate::app::file_share::import_resource(state, actor, self.agent_id, &self.uri, limit)
@@ -248,26 +260,32 @@ impl Reference {
         let limit = data_lifecycle::source_limit(
             stored_value_in(&mut **tx, "MEMORY_RESOURCE_MAX_BYTES").await?,
         );
-        // Only the selected managed agent and the signed-in user may supply the read grant.
-        let mut snapshot = None;
-        let mut selected_agent = None;
-        for principal in [None, Some(self.agent_id)] {
-            snapshot = sqlx::query_as::<_, (String, String, String, Option<Value>, Option<Value>, String)>(
-                concat!(include_str!("access.sql"),
+        // Creation already locked the selected managed agent. Preserve the
+        // human grant's precedence for attachment access, without loading
+        // another managed agent's rights or reading the payload twice.
+        let (kind, mut source, search, active, retained, hash, selected_agent) =
+            sqlx::query_as::<_, (String, String, String, Option<Value>, Option<Value>, String, Option<i32>)>(
                 "SELECT d.document_format,d.content,coalesce(d.search_text,''),d.metadata->'document_attachments',
-                        d.metadata->'retained_document_attachments',d.content_hash
-                 FROM access a JOIN public.documents d ON d.id=a.id
-                 WHERE a.allowed AND d.provider_code='native' AND d.content IS NOT NULL
-                   AND octet_length(d.content)<=$7 AND d.document_format IN ('text','data','mindmap')
-                 FOR SHARE OF d")
-            ).bind(source_id).bind(actor.user.id).bind(principal).bind(false)
-                .bind(true).bind(false).bind(limit as i64).fetch_optional(&mut **tx).await?;
-            if snapshot.is_some() {
-                selected_agent = principal;
-                break;
-            }
-        }
-        let (kind, mut source, search, active, retained, hash) = snapshot.ok_or_else(missing)?;
+                        d.metadata->'retained_document_attachments',d.content_hash,reader.agent_id
+                 FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+                    AND s.resource_kind='document' AND s.deleted_at IS NULL
+                 JOIN LATERAL (
+                    SELECT e.agent_id FROM public.share_effective_access e
+                    WHERE e.share_id=d.share_id AND (e.user_id=$2 OR e.agent_id=$3)
+                    ORDER BY e.agent_id NULLS FIRST LIMIT 1
+                 ) reader ON true
+                 WHERE d.id=$1 AND d.deleted_at IS NULL AND d.provider_code='native'
+                   AND d.content IS NOT NULL AND octet_length(d.content)<=$4
+                   AND d.document_format IN ('text','data','mindmap')
+                 FOR SHARE OF d",
+            )
+            .bind(source_id)
+            .bind(actor.user.id)
+            .bind(self.agent_id)
+            .bind(limit as i64)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or_else(missing)?;
         use sha2::{Digest, Sha256};
         if hex::encode(Sha256::digest(source.as_bytes())) != hash {
             return Err(invalid("Document content does not match its resource."));
@@ -310,39 +328,33 @@ impl Reference {
             if files.len() > 50 {
                 return Err(invalid("A document accepts at most 50 attachments."));
             }
-            for item in files {
-                #[cfg(target_os = "linux")]
-                {
-                    use crate::core::storage::{configured_file_root, read_immutable_file};
-                    let (name, mime, len): (String, String, i64) = sqlx::query_as(
-                        "SELECT f.name,f.media_type,f.size_bytes FROM public.document_attachments a
-                         JOIN public.files f ON f.id=a.id AND f.deleted_at IS NULL AND f.purged_at IS NULL
-                         WHERE a.document_id=$1 AND a.id=$2 AND EXISTS (
-                            SELECT FROM public.file_context_access r WHERE r.file_id=a.id
-                              AND r.in_document AND (r.user_id=$3 OR r.agent_id=$4))
-                         FOR SHARE OF a,f"
-                    ).bind(source_id).bind(item.id).bind(selected_agent.is_none().then_some(actor.user.id)).bind(selected_agent)
-                        .fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
-                    let len = usize::try_from(len).map_err(|_| missing())?;
+            #[cfg(target_os = "linux")]
+            if !files.is_empty() {
+                use super::attachment_metadata::stored;
+                let rows = stored::lock(tx, source_id, actor.user.id, selected_agent, &files).await?;
+                let volume = stored::Volume::select(tx).await.map_err(|_| missing())?;
+                for item in files {
+                    let file = rows.get(&item.id).ok_or_else(missing)?;
+                    let len = usize::try_from(file.size_bytes).map_err(|_| missing())?;
                     size = size
                         .checked_add(len)
                         .filter(|n| *n <= limit)
                         .ok_or_else(|| too_large(limit))?;
-                    let bytes = read_immutable_file(
-                        tx,
-                        &configured_file_root().ok_or_else(missing)?,
-                        item.id,
-                    )
-                    .await
-                    .map_err(|_| missing())?;
+                    let bytes = volume.read(file).await.map_err(|_| missing())?;
                     let id = Uuid::new_v4();
                     source = source.replace(
                         &format!("{prefix}{}", item.id),
                         &format!("document://{destination}/attachments/{id}"),
                     );
-                    attachments.push((id, Upload { name, mime, bytes }));
+                    attachments.push((id, Upload {
+                        name: file.name.clone(),
+                        mime: file.media_type.clone(),
+                        bytes,
+                    }));
                 }
-                #[cfg(not(target_os = "linux"))]
+            }
+            #[cfg(not(target_os = "linux"))]
+            if !files.is_empty() {
                 return Err(missing());
             }
         }

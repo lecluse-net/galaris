@@ -21,26 +21,12 @@ async fn move_under(
     authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
     let Json(input) = body.map_err(|_| invalid_placement(&headers))?;
     let user = actor.user.id;
-    let mut tx = tree_write(&state, &actor, &headers).await?;
-    require_document(&mut tx, &actor, &headers, id).await?;
+    let (mut tx, global) = tree_write(&state, &actor, &headers).await?;
+    let mut ids = vec![id];
+    ids.extend(input.parent_document_id.filter(|parent| *parent != id));
+    require_documents(&mut tx, user, global, &ids, &headers).await?;
     if let Some(parent) = input.parent_document_id {
-        require_document(&mut tx, &actor, &headers, parent).await?;
-        let cycle: bool = sqlx::query_scalar(
-            "WITH RECURSIVE ancestors(id) AS (
-               SELECT $1::uuid
-               UNION ALL SELECT n.parent_document_id FROM public.document_nesting n
-               JOIN ancestors a ON a.id=n.document_id WHERE n.user_id=$2
-             ) CYCLE id SET cyclic USING path
-             SELECT EXISTS (SELECT FROM ancestors WHERE id=$3 OR cyclic)",
-        )
-        .bind(parent)
-        .bind(user)
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if cycle {
-            return Err(invalid_placement(&headers));
-        }
+        order_placements::validate_ancestry(&mut tx, user, parent, &[id], &headers).await?;
     }
     let facts = replace_placement(
         &mut tx,

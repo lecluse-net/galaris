@@ -14,7 +14,7 @@ use sqlx::{Postgres, Transaction};
 use super::verification::{credential, reject};
 use crate::{
     app::{
-        connection::{messenger_account::{matches_protocol, messenger_values_in}, parameters},
+        connection::messenger_account::{MessengerValues, messenger_values_many_in},
         conversation::external_text_admission::{Admission, admit_observed_text},
         messenger::external_ingress::{self, Scope, push},
     },
@@ -116,9 +116,8 @@ async fn receive(
     let limit = setting(LIMIT).and_then(|v| v.parse().ok()).ok_or_else(ApiError::internal)?;
     let raw = bounded(&headers, body, limit).await?;
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-    let mut db = state.pool.begin().await?;
     // Keep credentials and effective account settings consistent across one batch.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *db).await?;
+    let mut db = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     let secret = credential(&mut *db, Some(key), service, true).await?;
     let payload = signed(&secret, &headers, &raw)?;
     if payload.object != "whatsapp_business_account" {
@@ -149,18 +148,7 @@ struct Account {
     scope: Scope,
     number: String,
     allowed: String,
-}
-
-#[derive(sqlx::FromRow)]
-struct Candidate {
-    connection_id: i32,
-    service_id: i32,
-    agent_id: i32,
-    kind: String,
-    number: Option<String>,
-    global_number: Option<sqlx::types::Json<parameters::GlobalParam>>,
-    allowed: Option<String>,
-    global_allowed: Option<sqlx::types::Json<parameters::GlobalParam>>,
+    values: MessengerValues,
 }
 
 async fn accounts(
@@ -169,68 +157,44 @@ async fn accounts(
     service: Option<i64>,
     changes: &std::collections::BTreeMap<String, Vec<Value>>,
 ) -> Result<Vec<Account>, ApiError> {
-    let rows: Vec<Candidate> = sqlx::query_as(
-        "SELECT c.id AS connection_id,c.service_id,c.agent_id,s.messenger_config->>'service' AS kind,
-                phone.param_value AS number,
-                NULLIF(s.global_params->(s.messenger_config #>> '{param_map,phone_number_id}'),'null') AS global_number,
-                allowed.param_value AS allowed,
-                NULLIF(s.global_params->'allowed_phone_numbers','null') AS global_allowed
-         FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         LEFT JOIN public.connection_params phone ON phone.connection_id=c.id
-           AND phone.param_name=s.messenger_config #>> '{param_map,phone_number_id}'
-         LEFT JOIN public.connection_params allowed ON allowed.connection_id=c.id
-           AND allowed.param_name='allowed_phone_numbers'
-         WHERE c.active AND ($1::bigint IS NULL OR c.service_id=$1)
-           AND coalesce(s.messenger_config #>> '{param_map,phone_number_id}', '') <> ''
-           AND s.messenger_config->>'service' IS NOT NULL ORDER BY c.id",
-    )
-    .bind(service)
-    .fetch_all(&mut **db)
-    .await?;
-    let mut matched = std::collections::BTreeMap::new();
-    for candidate in rows {
-        if !matches_protocol(&candidate.kind, "whatsapp") {
-            continue;
-        }
-        let Some(number) = parameters::effective(
-            candidate.number.as_deref(), candidate.global_number.as_deref(),
-        ).filter(|number| changes.contains_key(*number)) else { continue };
-        let allowed = parameters::effective(
-            candidate.allowed.as_deref(), candidate.global_allowed.as_deref(),
-        ).unwrap_or_default().to_owned();
-        let Candidate { connection_id, service_id, agent_id, .. } = candidate;
-        let scope = Scope { connection_id, service_id, agent_id, protocol: "whatsapp" };
-        matched.entry(number.to_owned()).and_modify(|account| *account = None)
-            .or_insert(Some(Account { scope, number: number.to_owned(), allowed }));
-    }
-    let mut unique: Vec<_> = matched.into_values().flatten().collect();
-    unique.sort_by_key(|account| account.scope.connection_id);
-    for account in &unique {
-        let scope = account.scope;
-        external_ingress::lock_scope(db, scope).await.map_err(|_| ApiError::internal())?;
-        let params = messenger_values_in(db, scope.connection_id, scope.service_id, scope.agent_id,
-            "whatsapp", &["phone_number_id","access_token"]).await?.ok_or_else(ApiError::internal)?;
-        let get = |field| params.value(field, Some(key)).map_err(|_| ApiError::internal());
-        if get("phone_number_id")?.as_deref() != Some(account.number.as_str())
+    let numbers = changes.keys().map(String::as_str).collect();
+    let routes = external_ingress::whatsapp::lock_routes(db, service, &numbers)
+        .await
+        .map_err(|_| ApiError::internal())?;
+    let ids = routes.iter().map(|route| {
+        let scope = route.scope;
+        (scope.connection_id, scope.service_id, scope.agent_id)
+    }).collect::<Vec<_>>();
+    let mut settings = messenger_values_many_in(
+        db, &ids, "whatsapp", &["phone_number_id", "access_token"],
+    ).await?;
+    let mut accounts = Vec::with_capacity(routes.len());
+    for route in routes {
+        let scope = route.scope;
+        let values = settings.remove(&scope.connection_id).ok_or_else(ApiError::internal)?;
+        let get = |field| values.value(field, Some(key)).map_err(|_| ApiError::internal());
+        if get("phone_number_id")?.as_deref() != Some(route.number.as_str())
             || get("access_token")?.is_none_or(|value| value.is_empty())
         {
             return Err(ApiError::internal());
         }
+        accounts.push(Account { scope, number: route.number, allowed: route.allowed, values });
     }
-    Ok(unique)
+    Ok(accounts)
 }
 
-pub(super) async fn allows(
+pub(super) async fn allowed_values(
     db: &mut Tx<'_>,
     key: &Encryption,
     scope: Scope,
     number: &str,
     peer: &str,
-) -> Result<bool, ApiError> {
+) -> Result<Option<MessengerValues>, ApiError> {
     let changes = std::collections::BTreeMap::from([(number.to_owned(), Vec::new())]);
     let matched = accounts(db, key, Some(i64::from(scope.service_id)), &changes).await?;
-    Ok(matched.iter().any(|account| account.scope.connection_id == scope.connection_id
-        && account.scope.agent_id == scope.agent_id && message::allowed(peer, &account.allowed)))
+    Ok(matched.into_iter()
+        .find(|account| account.scope == scope && message::allowed(peer, &account.allowed))
+        .map(|account| account.values))
 }
 
 async fn process(db: &mut Tx<'_>, account: &Account, value: &Value) -> Result<(), ApiError> {
@@ -249,7 +213,7 @@ async fn process(db: &mut Tx<'_>, account: &Account, value: &Value) -> Result<()
     for raw in value["messages"].as_array().into_iter().flatten() {
         let Some(mut observation) = message::parse(raw, &account.allowed) else { continue };
         let (message, media) = observation.observed(&account.number, &contacts);
-        let source = push::record(db, scope, message, media).await.map_err(|_| ApiError::internal())?;
+        let source = push::record_locked_media(db, scope, message, media, None).await.map_err(|_| ApiError::internal())?;
         let admission = admit_observed_text(db, scope, source).await.map_err(|_| ApiError::internal())?;
         if matches!(admission, Admission::Unavailable) {
             // Only archive-only or already admitted inputs may be acknowledged without a round.

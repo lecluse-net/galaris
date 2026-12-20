@@ -163,6 +163,47 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
     assert_eq!(overview["completed_operations"], 2);
     assert_eq!(overview["total_operations"], 8);
     assert_eq!(overview["mechanisms"][1]["mechanism_key"], marker);
+    // A grant can be removed while counts are running. Publish and revoke
+    // atomically, after the reader has passed its first authorization check.
+    sqlx::query("UPDATE public.dream_monitoring SET pending_at=NULL WHERE publisher=$1")
+        .bind(publisher)
+        .execute(&pool)
+        .await?;
+    let revoke = async {
+        for _ in 0..60 {
+            let removed = sqlx::query(
+                "WITH waiting AS (
+                    UPDATE public.dream_monitoring
+                    SET pending_requested=false,pending_at=clock_timestamp()
+                    WHERE publisher=$1 AND pending_requested RETURNING id
+                 )
+                 DELETE FROM public.role_privileges
+                 WHERE role_id=$2 AND privilege_id=(
+                    SELECT id FROM public.privileges WHERE code='AGENT_MANAGE_ALL'
+                 ) AND EXISTS(SELECT FROM waiting)",
+            )
+            .bind(publisher)
+            .bind(role)
+            .execute(&pool)
+            .await?;
+            if removed.rows_affected() == 1 {
+                crate::app::signals::DREAM_COUNTS_READY.wake();
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no pending counts requested before revocation");
+    };
+    let (revoked, response) = tokio::join!(revoke, monitor("overview").send());
+    revoked?;
+    assert_eq!(response?.status(), StatusCode::FORBIDDEN);
+    sqlx::query(
+        "INSERT INTO public.role_privileges(role_id,privilege_id)
+         SELECT $1,id FROM public.privileges WHERE code='AGENT_MANAGE_ALL'",
+    )
+    .bind(role)
+    .execute(&pool)
+    .await?;
     sqlx::query("DELETE FROM public.dream_monitoring WHERE publisher=$1")
         .bind(publisher)
         .execute(&pool)
@@ -339,17 +380,22 @@ async fn check_topic(
     .fetch_one(&mut *db)
     .await?;
     let parent = Uuid::new_v4();
+    let source = Uuid::new_v4();
     let child = Uuid::new_v4();
     let topic = Uuid::new_v4();
     let receipt = Uuid::new_v4();
+    // A source branch can point back into the tree. Resolve both parents
+    // in the same breadth and prefer the direct parent for equal evidence.
     sqlx::query(
-        "INSERT INTO public.work(id,label,agent_id,objective,status,ai,cost,parent_id)
-        VALUES ($1,'Parent',$3,'<p>First objective</p>','EXEC',true,0,NULL),
-               ($2,'Child',$3,'<p>Second objective</p>','EXEC',true,0,$1)",
+        "INSERT INTO public.work(id,label,agent_id,objective,status,ai,cost,parent_id,source_work_id)
+        VALUES ($1,'Parent',$3,'<p>First objective</p>','EXEC',true,0,NULL,NULL),
+               ($2,'Child',$3,'<p>Second objective</p>','EXEC',true,0,$1,$4),
+               ($4,'Source',$3,'<p>Source objective</p>','EXEC',true,0,NULL,$2)",
     )
     .bind(parent)
     .bind(child)
     .bind(agent)
+    .bind(source)
     .execute(&mut *db)
     .await?;
     sqlx::query("INSERT INTO public.dream_receipts(id,mechanism_key,subject_kind,subject_id,status,prepared_payload)
@@ -357,6 +403,16 @@ async fn check_topic(
         .bind(receipt).bind(parent.to_string()).bind(json!({"decision":{
             "topic_id":topic,"action":"reuse","confidence":0.86,"reason":"existing project"
         }})).execute(&mut *db).await?;
+    let alternative = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.dream_receipts(id,mechanism_key,subject_kind,subject_id,status,prepared_payload)
+         VALUES ($1,'topic.classify_work','work',$2,'success',$3)",
+    )
+    .bind(alternative)
+    .bind(source.to_string())
+    .bind(json!({"decision":{"topic_id":topic,"action":"reuse","confidence":0.97}}))
+    .execute(&mut *db)
+    .await?;
     let memory = Uuid::new_v4();
     sqlx::query("INSERT INTO public.memory_items(id,owner_agent_id,resource_id,content_hash,content) VALUES ($1,$2,$3,repeat('a',64),'synthetic')")
         .bind(memory).bind(agent).bind(memory.to_string()).execute(&mut *db).await?;
@@ -450,13 +506,15 @@ async fn check_topic(
         .bind(memory)
         .execute(&mut *db)
         .await?;
-    sqlx::query("DELETE FROM public.dream_receipts WHERE id=$1")
+    sqlx::query("DELETE FROM public.dream_receipts WHERE id IN ($1,$2)")
         .bind(receipt)
+        .bind(alternative)
         .execute(&mut *db)
         .await?;
-    sqlx::query("DELETE FROM public.work WHERE id IN ($1,$2)")
+    sqlx::query("DELETE FROM public.work WHERE id IN ($1,$2,$3)")
         .bind(child)
         .bind(parent)
+        .bind(source)
         .execute(&mut *db)
         .await?;
     sqlx::query("DELETE FROM public.agents WHERE id=$1")
@@ -543,6 +601,63 @@ async fn structure_journey(
             ))
             .bearer_auth(token)
     };
+    // Admission must honor a visible renderer lease across action types,
+    // and a late success must not overwrite a terminal failure.
+    let active = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.dream_receipts
+         (id,mechanism_key,subject_kind,subject_id,status,lease_expires_at)
+         VALUES($1,'manual.memory.thumbnail','memory_item',$2,'running',now()+interval '10 minutes')",
+    )
+    .bind(active)
+    .bind(format!("{id}:{active}"))
+    .execute(pool)
+    .await?;
+    assert_eq!(run().send().await?.status(), StatusCode::CONFLICT);
+    assert!(Manual::finish_thumbnail(pool, active, false).await?);
+    assert!(!Manual::finish_thumbnail(pool, active, true).await?);
+    let terminal: (String, i32, bool) = sqlx::query_as(
+        "DELETE FROM public.dream_receipts WHERE id=$1
+         RETURNING status,result_count,lease_expires_at IS NULL",
+    )
+    .bind(active)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(terminal, ("error".into(), 0, true));
+
+    // Missing storage is detected after creating a companion. The savepoint
+    // must discard that change and preserve just one failed receipt.
+    let missing = Uuid::new_v4();
+    sqlx::query("UPDATE public.documents SET metadata=$2 WHERE id=$1")
+        .bind(id)
+        .bind(json!({"document_attachments": [{
+            "id": missing, "name": "Missing.txt", "media_type": "text/plain",
+            "size_bytes": 1, "created_at": "2026-01-01T00:00:00Z"
+        }]}))
+        .execute(pool)
+        .await?;
+    assert_eq!(run().send().await?.status(), StatusCode::CONFLICT);
+    let failed: Vec<(String, String, Value, bool)> = sqlx::query_as(
+        "SELECT status,last_error,prepared_payload,
+                NOT EXISTS(SELECT FROM public.document_attachments WHERE id=$2)
+                AND NOT EXISTS(SELECT FROM public.memory_items
+                    WHERE managed_source_kind='attachment' AND managed_source_ref=$2::text)
+         FROM public.dream_receipts
+         WHERE mechanism_key='manual.memory.structure' AND starts_with(subject_id,$1)",
+    )
+    .bind(format!("{id}:"))
+    .bind(missing)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].0, "error");
+    assert_eq!(failed[0].1, "MemoryMaintenanceError");
+    assert_eq!(failed[0].2["item_id"], id.to_string());
+    assert!(failed[0].3);
+    sqlx::query("UPDATE public.documents SET metadata='{}' WHERE id=$1")
+        .bind(id)
+        .execute(pool)
+        .await?;
     for links in [2_i64, 2, 1] {
         if links == 1 {
             sqlx::query(

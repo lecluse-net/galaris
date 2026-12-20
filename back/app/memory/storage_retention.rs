@@ -1,5 +1,7 @@
 //! Preservation references outside live Memory's ownership.
 
+use std::collections::BTreeSet;
+
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -92,7 +94,7 @@ async fn retained(
     .bind(document_cleanup)
     .fetch_one(&mut *db)
     .await?;
-    Ok(live || archive_retains(db, id, true).await?)
+    Ok(live || !archive_references(db, &[id], true).await?.is_empty())
 }
 
 const ARCHIVES: &[&str] = &[
@@ -105,44 +107,52 @@ const ARCHIVES: &[&str] = &[
 
 /// A separate archive can retain the original UUID even after the owning
 /// Memory row is erased. Hold its existing tables stable during unlink.
-pub(super) async fn archive_retains(
+pub(super) async fn archive_references(
     db: &mut PgConnection,
-    id: Uuid,
+    ids: &[Uuid],
     fence: bool,
-) -> Result<bool, sqlx::Error> {
-    let pointer = id.to_string();
-    for &archive in ARCHIVES {
-        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(archive)
-            .fetch_one(&mut *db)
-            .await?;
-        if !exists {
-            continue;
-        }
-        if fence {
-            sqlx::query(&format!("LOCK TABLE {archive} IN SHARE MODE NOWAIT"))
-                .execute(&mut *db)
-                .await?;
-        }
-        let references = if archive.ends_with(".memory_text_contents") {
-            "resource_ref=$1"
-        } else {
-            "(snapshot->>'provider_code'='native' AND snapshot->>'resource_id'=$1)
-               OR (snapshot->>'memory_provider_code'='native' AND snapshot->>'memory_resource_id'=$1)
-               OR (snapshot->>'summary_provider_code'='native' AND snapshot->>'summary_resource_id'=$1)
-               OR snapshot->>'file_id'=$1
-               OR snapshot->'metadata'->'document_attachments' @> jsonb_build_array(jsonb_build_object('id',$1::text))
-               OR snapshot->'metadata'->'retained_document_attachments' @> jsonb_build_array(jsonb_build_object('id',$1::text))"
-        };
-        if sqlx::query_scalar::<_, bool>(&format!(
-            "SELECT EXISTS(SELECT FROM {archive} WHERE {references})"
-        ))
-        .bind(&pointer)
-        .fetch_one(&mut *db)
-        .await?
-        {
-            return Ok(true);
-        }
+) -> Result<BTreeSet<Uuid>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(BTreeSet::new());
     }
-    Ok(false)
+    // Archives may appear during an upgrade. Discover them once per operation,
+    // and interpolate table names only from the fixed, schema-qualified list.
+    let present: Vec<bool> = sqlx::query_scalar(
+        "SELECT to_regclass(name) IS NOT NULL
+         FROM unnest($1::text[]) WITH ORDINALITY AS a(name,ordinal) ORDER BY ordinal",
+    )
+    .bind(ARCHIVES)
+    .fetch_all(&mut *db)
+    .await?;
+    let archives: Vec<_> = ARCHIVES.iter().copied().zip(present)
+        .filter_map(|(name, exists)| exists.then_some(name))
+        .collect();
+    if archives.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    if fence {
+        sqlx::query(&format!("LOCK TABLE {} IN SHARE MODE NOWAIT", archives.join(",")))
+            .execute(&mut *db)
+            .await?;
+    }
+    let checks = archives.into_iter().map(|archive| {
+        let references = if archive.ends_with(".memory_text_contents") {
+            "resource_ref=p.id::text"
+        } else {
+            "(snapshot->>'provider_code'='native' AND snapshot->>'resource_id'=p.id::text)
+               OR (snapshot->>'memory_provider_code'='native' AND snapshot->>'memory_resource_id'=p.id::text)
+               OR (snapshot->>'summary_provider_code'='native' AND snapshot->>'summary_resource_id'=p.id::text)
+               OR snapshot->>'file_id'=p.id::text
+               OR snapshot->'metadata'->'document_attachments' @> jsonb_build_array(jsonb_build_object('id',p.id::text))
+               OR snapshot->'metadata'->'retained_document_attachments' @> jsonb_build_array(jsonb_build_object('id',p.id::text))"
+        };
+        format!("EXISTS(SELECT FROM {archive} WHERE {references})")
+    }).collect::<Vec<_>>().join(" OR ");
+    let retained = sqlx::query_scalar::<_, Uuid>(&format!(
+        "SELECT p.id FROM unnest($1::uuid[]) AS p(id) WHERE {checks}"
+    ))
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    Ok(retained.into_iter().collect())
 }

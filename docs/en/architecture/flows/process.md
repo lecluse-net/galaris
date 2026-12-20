@@ -228,9 +228,15 @@ covers the corrected call. See
 
 ## Progress and Completion
 
-A supervised worker process separate from the API runs jobs and periodic refreshes.
-A private Unix connection relays notifications to the API, which applies WebSocket
-visibility rules. HTTP and MCP reads use the persisted state.
+The Rust server hosts both the API and the background tasks. The native
+scheduler keeps up to 64 run identifiers and their next deadlines in memory.
+A committed change wakes the affected run or a run waiting for the updated
+Work. A durable event wait releases its slot. On restart, reconnection or
+overflow, the scheduler reads the next deadlines from the database.
+Each transition verifies that the action is still possible under lock.
+
+PostgreSQL relays committed notifications. The API verifies access for
+each WebSocket recipient. HTTP and MCP read the persisted state.
 
 An engine returns a snapshot through a callback or through `refresh_run`. Each event is added
 to `process_run_events`, then the transition is validated by the common matrix. Payloads,

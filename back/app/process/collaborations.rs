@@ -56,14 +56,10 @@ async fn read(
     headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, id) = super::definition_history::snapshot(&state, &actor, &headers, &code).await?;
-    let (xml, revision): (String, i32) =
-        sqlx::query_as("SELECT bpmn_xml, revision FROM public.process_definitions WHERE id=$1")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (mut tx, scope) = super::definition_store::snapshot(&state, &actor, &headers).await?;
+    let current = super::definition_store::Current::read(&mut tx, &code, &actor, scope, false).await?;
     tx.commit().await?;
-    catalogue(&xml, revision).map(Json)
+    catalogue(&current.bpmn_xml, current.revision).map(Json)
 }
 
 fn invalid(message: &'static str) -> ApiError {

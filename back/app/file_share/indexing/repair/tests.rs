@@ -1,7 +1,7 @@
 use super::*;
 use super::super::tests::{clear_rules, index_rules, recorded};
 use crate::app::file_share::{
-    observe_received_resource,
+    observe_received_resource, observe_received_resources,
     test_support::{agent, user},
 };
 use sqlx::PgPool;
@@ -33,6 +33,33 @@ async fn postgres_file_index_repair_preserves_identity_and_fences_old_observatio
          INSERT INTO connections(service_id,agent_id,active) SELECT id,$2,true FROM service RETURNING id"
     ).bind(&scheme).bind(agent).fetch_one(&pool).await?;
     let file = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    let personal: i32 = sqlx::query_scalar(
+        "INSERT INTO connections(service_id,user_id,active)
+         SELECT service_id,$2,true FROM connections WHERE id=$1 RETURNING id",
+    )
+    .bind(connection)
+    .bind(owner)
+    .fetch_one(&mut *tx)
+    .await?;
+    let batch = [(file, "File.txt", "text/plain"), (Uuid::new_v4(), "Other", "")];
+    for id in [personal, connection] {
+        observe_received_resources(&mut tx, id, "room/fixture", &batch).await?;
+    }
+    let pending: Vec<(i32, String, String)> = sqlx::query_as(
+        "SELECT connection_id,payload#>>'{result,name}',payload#>>'{result,media_type}'
+         FROM file_observation_repairs WHERE connection_id IN ($1,$2) ORDER BY 2",
+    )
+    .bind(connection)
+    .bind(personal)
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(pending, [
+        (connection, "File.txt".into(), "text/plain".into()),
+        (connection, "Other".into(), "application/octet-stream".into()),
+    ]);
+    tx.rollback().await?;
+
     let mut tx = pool.begin().await?;
     observe_received_resource(
         &mut tx,
@@ -175,6 +202,23 @@ async fn postgres_file_index_repair_preserves_identity_and_fences_old_observatio
         WHERE connection_id=$1 AND uri=$2 AND generation=2")
         .bind(connection).bind(&target).fetch_one(&pool).await?);
     run(enqueue(listing(false)).await?).await?;
+    // The duplicate entry and repeated complete listing share exactly
+    // one live edge to the correct parent in this catalogue.
+    let links: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM file_catalog_entries child
+         JOIN memory_urls cu ON cu.id=child.memory_url_id
+         JOIN memory_links l ON l.target_item_id=cu.memory_node_id
+         JOIN memory_urls pu ON pu.memory_node_id=l.source_item_id
+         JOIN file_catalog_entries parent ON parent.memory_url_id=pu.id
+         WHERE child.connection_id=$1 AND parent.connection_id=$1 AND child.uri=$2 AND parent.uri=$3
+           AND l.relation_type='parent_of' AND l.deleted_at IS NULL",
+    )
+    .bind(connection)
+    .bind(format!("{scheme}://other.txt"))
+    .bind(format!("{scheme}://"))
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(links, 1);
     expected.push(events::FOLDER_LISTED.to_owned());
     expected.sort();
     assert_eq!(recorded(&pool, connection).await, expected);

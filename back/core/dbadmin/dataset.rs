@@ -1329,6 +1329,13 @@ impl Dataset {
             .bind(original_path)
             .execute(&mut *transaction)
             .await?;
+        if apply && self.schema == "public"
+            && [summary.insert, summary.update, summary.delete, summary.archive, summary.restore]
+                .into_iter().any(|count| count > 0)
+        {
+            // PostgreSQL folds identical notifications within an outer merge.
+            crate::core::store::stage(transaction, &[]).await?;
+        }
         Ok(summary)
     }
 }

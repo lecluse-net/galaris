@@ -4,8 +4,38 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::app::harness::contracts::InferenceOrigin;
+use crate::core::params;
 
 const DEFAULT_REQUEST_LIMIT: u32 = 200;
+const REQUESTS: &str = "WORK_AGENT_MAX_REQUESTS";
+const TOOLS: &str = "WORK_AGENT_MAX_TOOL_CALLS";
+
+fn request_limit(stored: Option<&str>) -> u32 {
+    stored
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| (1..=500).contains(value))
+        .unwrap_or(DEFAULT_REQUEST_LIMIT)
+}
+
+fn tool_limit(stored: Option<&str>) -> u32 {
+    stored
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|value| (1..=5_000).contains(value))
+        .unwrap_or(5_000)
+}
+
+/// Read only allowances used by this run, under the admission locks.
+pub(crate) async fn limits(
+    db: &mut Transaction<'_, Postgres>,
+    tools: bool,
+) -> Result<(u32, Option<u32>), sqlx::Error> {
+    let names: &[&str] = if tools { &[REQUESTS, TOOLS] } else { &[REQUESTS] };
+    let values = params::lock_stored_values(db, names).await?;
+    Ok((
+        request_limit(values.get(REQUESTS).and_then(Option::as_deref)),
+        tools.then(|| tool_limit(values.get(TOOLS).and_then(Option::as_deref))),
+    ))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LimitError {
@@ -66,18 +96,10 @@ pub(crate) async fn enforce(
     let limit = match request_limit {
         Some(limit) => limit,
         None => {
-            let configured = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT value FROM public.params WHERE name = 'WORK_AGENT_MAX_REQUESTS'",
-            )
-            .fetch_optional(&mut **transaction)
-            .await
-            .map_err(|_| LimitError::Storage)?
-            .flatten();
-            configured
-                .as_deref()
-                .and_then(|value| value.trim().parse::<u32>().ok())
-                .filter(|value| (1..=500).contains(value))
-                .unwrap_or(DEFAULT_REQUEST_LIMIT)
+            let configured = params::stored_value_in(&mut **transaction, REQUESTS)
+                .await
+                .map_err(|_| LimitError::Storage)?;
+            self::request_limit(configured.as_deref())
         }
     };
     let count = sqlx::query_scalar::<_, i64>(
@@ -113,15 +135,6 @@ pub(crate) async fn enforce(
 pub(crate) async fn tool_call_limit(
     db: &mut Transaction<'_, Postgres>,
 ) -> Result<u32, sqlx::Error> {
-    let configured = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='WORK_AGENT_MAX_TOOL_CALLS' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await?
-    .flatten();
-    Ok(configured
-        .as_deref()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .filter(|value| (1..=5_000).contains(value))
-        .unwrap_or(5_000))
+    let stored = params::lock_stored_values(db, &[TOOLS]).await?;
+    Ok(tool_limit(stored.get(TOOLS).and_then(Option::as_deref)))
 }

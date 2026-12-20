@@ -1,6 +1,7 @@
 //! Push observations use the journal identity directly, without a polling cursor.
 use super::{IngressError, ObservedText, Scope, Tx, append, lock_scope, valid_key};
 use sqlx::Acquire;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 pub(crate) struct Media {
@@ -15,12 +16,20 @@ pub(crate) async fn has_media(
     scope: Scope,
     source: Uuid,
 ) -> Result<bool, sqlx::Error> {
+    has_any_media(db, scope, &[source]).await
+}
+
+pub(crate) async fn has_any_media(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    sources: &[Uuid],
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM public.messenger_message_files link
           JOIN public.messenger_files f ON f.id=link.file_id
-          WHERE link.message_id=$1 AND f.connection_id=$2 AND f.deleted_at IS NULL)",
+          WHERE link.message_id=ANY($1) AND f.connection_id=$2 AND f.deleted_at IS NULL)",
     )
-    .bind(source)
+    .bind(sources)
     .bind(scope.connection_id)
     .fetch_one(&mut **db)
     .await
@@ -32,7 +41,8 @@ pub(crate) async fn record(
     message: ObservedText<'_>,
     media: Option<Media>,
 ) -> Result<Uuid, IngressError> {
-    record_with_size(db, scope, message, media, None).await
+    lock_scope(db, scope).await?;
+    record_locked_media(db, scope, message, media, None).await
 }
 
 pub(crate) const MAX_RECEIVED_FILES: usize = 20;
@@ -47,59 +57,117 @@ pub(crate) struct ReceivedFile {
     pub kind: &'static str,
 }
 
-pub(in crate::app::messenger) async fn attachment(
+#[derive(serde::Serialize)]
+struct Attachment<'a> {
+    message: Uuid,
+    position: usize,
+    #[serde(flatten)]
+    file: &'a ReceivedFile,
+}
+
+/// A provider ID may recur across a page or album. Finish the preceding
+/// batch first so the final descriptor still follows journal order, and so
+/// one PostgreSQL upsert never needs to modify the same row twice.
+pub(in crate::app::messenger) async fn attachments(
     tx: &mut Tx<'_>,
     connection: i32,
     token: &str,
-    id: Uuid,
-    position: i32,
-    file: &ReceivedFile,
+    messages: &[(Uuid, &[ReceivedFile])],
 ) -> Result<(), sqlx::Error> {
-    let stored: Uuid = sqlx::query_scalar(include_str!("attachment.sql"))
-        .bind(connection)
-        .bind(id)
-        .bind(position)
-        .bind(&file.id)
-        .bind(&file.name)
-        .bind(&file.mime)
-        .bind(file.size)
-        .bind(file.kind)
-        .bind(&file.url)
-        .fetch_one(&mut **tx)
-        .await?;
-    let mut projection = tx.begin().await?;
-    if crate::app::file_share::observe_received_resource(
-        &mut projection,
-        connection,
-        token,
-        stored,
-        &file.name,
-        &file.mime,
-    )
-    .await
-    .is_ok()
-    {
-        projection.commit().await?;
-    } else {
-        projection.rollback().await?;
-        tracing::warn!("Messenger attachment catalogue observation failed");
+    let mut batch = Vec::new();
+    let mut identifiers = HashSet::new();
+    let mut positions = HashSet::new();
+    for &(message, files) in messages {
+        for (position, file) in files.iter().enumerate() {
+            if batch.len() == 128 || identifiers.contains(file.id.as_str())
+                || positions.contains(&(message, position))
+            {
+                register(tx, connection, token, &batch).await?;
+                batch.clear();
+                identifiers.clear();
+                positions.clear();
+            }
+            identifiers.insert(file.id.as_str());
+            positions.insert((message, position));
+            batch.push(Attachment { message, position, file });
+        }
+    }
+    if !batch.is_empty() {
+        register(tx, connection, token, &batch).await?;
     }
     Ok(())
 }
 
+async fn register(
+    tx: &mut Tx<'_>,
+    connection: i32,
+    token: &str,
+    batch: &[Attachment<'_>],
+) -> Result<(), sqlx::Error> {
+    let stored = sqlx::query_scalar::<_, Uuid>(include_str!("attachment.sql"))
+        .bind(connection)
+        .bind(sqlx::types::Json(batch))
+        .fetch_all(&mut **tx)
+        .await?;
+    if stored.len() != batch.len() {
+        // A retired provider identity cannot be reused.
+        return Err(sqlx::Error::RowNotFound);
+    }
+    let files: Vec<_> = stored.into_iter().zip(batch)
+        .map(|(id, item)| (id, item.file.name.as_str(), item.file.mime.as_str()))
+        .collect();
+    if !observe(tx, connection, token, &files).await? && files.len() > 1 {
+        // Isolate a failing descriptor without losing the valid observations.
+        for file in &files {
+            observe(tx, connection, token, std::slice::from_ref(file)).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Catalogue repair is secondary. Its failure must not discard the canonical
+/// attachment or prevent the cursor and journal from committing together.
+async fn observe(
+    tx: &mut Tx<'_>,
+    connection: i32,
+    token: &str,
+    files: &[(Uuid, &str, &str)],
+) -> Result<bool, sqlx::Error> {
+    let mut projection = tx.begin().await?;
+    let result = if let [(id, name, mime)] = files {
+        crate::app::file_share::observe_received_resource(
+            &mut projection, connection, token, *id, name, mime,
+        ).await
+    } else {
+        crate::app::file_share::observe_received_resources(
+            &mut projection, connection, token, files,
+        ).await
+    };
+    if result.is_ok() {
+        projection.commit().await?;
+        Ok(true)
+    } else {
+        projection.rollback().await?;
+        if files.len() == 1 {
+            tracing::warn!("Messenger attachment catalogue observation failed");
+        }
+        Ok(false)
+    }
+}
+
 /// Preserve all attachment positions in the same transaction as the event.
 /// Replays reuse the original links and never requeue catalogue observations.
-pub(crate) async fn record_files(
+/// The receiver holds the exact account lock from its post-network check.
+pub(crate) async fn record_locked_files(
     db: &mut Tx<'_>,
     scope: Scope,
     message: ObservedText<'_>,
     files: &[ReceivedFile],
-) -> Result<Uuid, IngressError> {
+) -> Result<(Uuid, bool), IngressError> {
     if !matches!(scope.protocol, "nextcloud_talk" | "one_bot") {
         return Err(IngressError::Invalid);
     }
-    lock_scope(db, scope).await?;
-    Ok(append_files(db, scope, message, files).await?.0)
+    append_files(db, scope, message, files).await
 }
 
 /// Caller holds the account lock. A poller also needs the insertion flag
@@ -124,24 +192,19 @@ pub(super) async fn append_files(
             .bind(sqlx::types::Json(files))
             .execute(&mut **db)
             .await?;
-        for (index, file) in files.iter().enumerate() {
-            attachment(
-                db, scope.connection_id, token, source, index as i32, file,
-            )
-            .await?;
-        }
+        attachments(db, scope.connection_id, token, &[(source, files)]).await?;
     }
     Ok((source, inserted))
 }
 
-pub(crate) async fn record_with_size(
+/// The receiver holds the exact account lock from its post-network check.
+pub(crate) async fn record_locked_media(
     db: &mut Tx<'_>,
     scope: Scope,
     message: ObservedText<'_>,
     media: Option<Media>,
     size: Option<i64>,
 ) -> Result<Uuid, IngressError> {
-    lock_scope(db, scope).await?;
     let room = message.room_id;
     let (source, inserted) = append(db, scope, message, media.is_some()).await?;
     if let Some(media) = media.filter(|_| inserted) {
@@ -174,18 +237,22 @@ pub(crate) async fn record_with_size(
             "size":size,"url":(scope.protocol=="matrix").then_some(&media.id)}]))
         .fetch_one(&mut **db)
         .await?;
-        // A secondary catalogue failure must not discard the canonical attachment.
-        let mut projection = db.begin().await?;
-        if crate::app::file_share::observe_received_resource(
-            &mut projection, scope.connection_id, room, file, &name, &mime,
-        ).await.is_ok() {
-            projection.commit().await?;
-        } else {
-            projection.rollback().await?;
-            tracing::warn!("Messenger attachment catalogue observation failed");
-        }
+        observe(db, scope.connection_id, room, &[(file, &name, &mime)]).await?;
     }
     Ok(source)
+}
+
+pub(crate) async fn defer_group_reply(db: &mut Tx<'_>, scope: Scope, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE public.messenger_messages SET metadata=metadata||jsonb_build_object('one_bot_deferred',true)
+         WHERE id=$1 AND connection_id=$2 AND platform='one_bot' AND status='received'
+           AND metadata->'one_bot_deferred' IS DISTINCT FROM 'true'::jsonb",
+    )
+    .bind(id)
+    .bind(scope.connection_id)
+    .execute(&mut **db)
+    .await?;
+    Ok(())
 }
 
 fn advance(current: &str, next: &str) -> bool {
@@ -220,7 +287,9 @@ pub(crate) async fn delivery(
     .fetch_optional(&mut **db)
     .await?;
     if let Some((id, current)) = row && advance(&current, status) {
-        sqlx::query("UPDATE public.messenger_messages SET status=left($2,50),last_error=nullif(left($3,2000),'') WHERE id=$1")
+        sqlx::query("UPDATE public.messenger_messages SET status=left($2,50),last_error=nullif(left($3,2000),'')
+            WHERE id=$1 AND (status IS DISTINCT FROM left($2,50)
+                OR last_error IS DISTINCT FROM nullif(left($3,2000),''))")
             .bind(id)
             .bind(status)
             .bind(error)

@@ -346,7 +346,13 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     // awaits. Keep that task on the server thread while Tokio drives HTTP.
     let local = tokio::task::LocalSet::new();
     use app::lab::scheduler::{self, Schedule};
-    let mut wakeups = vec![events.rules_wakeup(), app::llm::store::result_wakeup(), app::signals::wakeup()];
+    let mut wakeups = vec![
+        core::store::wakeup(),
+        events.rules_wakeup(), app::llm::worker::capacity_wakeup(), app::llm::store::result_wakeup(),
+        app::work::control_wakeup(), app::process::scheduled_worker::wakeup(),
+        app::memory::document_wakeup(),
+        app::signals::wakeup(),
+    ];
     let lab_operations = state.encryption.as_ref().map(|_| {
         let operations = Schedule::register(&mut wakeups, scheduler::OPERATIONS);
         let task = local.spawn_local(health::rollout::worker(shutdown.clone(), app::lab::operations::serve(state.clone(), shutdown.clone(), operations)));

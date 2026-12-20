@@ -51,6 +51,30 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
     tx.commit().await.unwrap();
     assert_eq!(uri, format!("file://{id}"));
 
+    // A transactional quota change must affect both staging and immutable
+    // reads immediately, without escaping the transaction on rollback.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO public.params(name,value) VALUES('MEMORY_RESOURCE_MAX_BYTES','1024')
+         ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let (_, limit) = DiskIdentity::select_with_limit(&mut tx, &fixture.0).await.unwrap();
+    assert_eq!(crate::core::storage::parse_resource_limit(limit), 1024);
+    assert!(matches!(
+        crate::core::storage::read_immutable_file(&mut tx, &fixture.0, id).await,
+        Err(DiskError::Mismatch)
+    ));
+    tx.rollback().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        crate::core::storage::read_immutable_file(&mut tx, &fixture.0, id).await.unwrap(),
+        bytes
+    );
+    tx.commit().await.unwrap();
+
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = routes_with_root(Some(fixture.0.clone()))
@@ -93,6 +117,17 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
     let uploaded: serde_json::Value =
         serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
     let upload_id = managed::file_id(uploaded["uri"].as_str().unwrap()).unwrap();
+    let batch = [upload_id, id, upload_id];
+    let mut tx = pool.begin().await.unwrap();
+    let verified = verified_manifests(&mut tx, &fixture.0, agent_id, &batch).await.unwrap();
+    assert_eq!(verified.len(), 2);
+    assert_eq!(verified[&upload_id].2, bytes.len() as u64);
+    assert!(verified_manifests(&mut tx, &fixture.0, outsider_agent, &batch).await.is_err());
+    assert!(crate::app::file_share::can_reshare_all(&mut tx, &batch, None, None, Some(agent_id))
+        .await.unwrap());
+    assert!(!crate::app::file_share::can_reshare_all(&mut tx, &batch, None, None, Some(outsider_agent))
+        .await.unwrap());
+    tx.commit().await.unwrap();
     let rename = |token: &str, name: &str| {
         client
             .patch(format!("{prefix}/{upload_id}?agent_id={agent_id}"))
@@ -122,6 +157,14 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
     assert_eq!(item["uri"], uploaded["uri"]);
     assert_eq!(item["checksum"], uploaded["checksum"]);
     assert_eq!(item["name"], "Renamed.txt");
+    let revision = || sqlx::query_as::<_, (String, i32)>(
+        "SELECT xmin::text,updated_by FROM public.files WHERE id=$1",
+    ).bind(upload_id).fetch_one(&pool);
+    let prior = revision().await.unwrap();
+    assert_eq!(prior.1, admin);
+    let unchanged = rename(&admin_token, " Renamed.txt ").send().await.unwrap();
+    assert_eq!(unchanged.status(), StatusCode::OK);
+    assert_eq!(revision().await.unwrap(), prior);
     let search = format!(
         "http://{address}/api/file-share/browser/search?agent_id={agent_id}&uri=file%3A%2F%2F&query=renamed"
     );
@@ -314,6 +357,11 @@ async fn postgres_managed_file_download_keeps_owner_scope_and_streams_existing_b
         status(client, &content(upload_id, agent_id), &owner_token).await,
         StatusCode::NOT_FOUND
     );
+    // One retired identity must invalidate the entire previously valid set.
+    let mut tx = pool.begin().await.unwrap();
+    assert!(!crate::app::file_share::can_reshare_all(&mut tx, &batch, None, None, Some(agent_id))
+        .await.unwrap());
+    tx.commit().await.unwrap();
     assert!(
         !fixture
             .0

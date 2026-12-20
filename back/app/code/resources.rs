@@ -11,26 +11,53 @@ type Tx<'a> = Transaction<'a, Postgres>;
 #[derive(sqlx::FromRow)]
 struct Checkout {
     id: Uuid,
-    home: String,
-    root: String,
+    label: String,
     branch: Option<String>,
     head: Option<String>,
 }
 
 impl Checkout {
-    fn metadata(self) -> Result<Value, InferenceError> {
-        let label = repositories::label(&self.home, &self.root)
-            .filter(|path| !path.split('/').any(|part| part == ".."))
-            .ok_or(InferenceError::Forbidden)?;
-        Ok(json!({
+    fn metadata(self) -> Value {
+        json!({
             "id": self.id,
-            "label": label,
+            "label": self.label,
             "branch": self.branch,
             "head": self.head,
             "uri": format!("galaris://code/{}", self.id),
             "description": "Current shared Git checkout; this reference is not a historical snapshot."
-        }))
+        })
     }
+}
+
+// Both projections search the stored name, with literal wildcards and stable
+// pagination. Only the MCP projection needs the path and execution locks.
+const GRANTED: &str = "FROM public.code_workspaces w
+    JOIN public.code_grants g ON g.workspace_id=w.id AND g.agent_id=$1";
+const PAGE: &str = "WHERE ($2::uuid IS NULL OR w.id=$2) AND g.mode IN ('read','edit')
+    AND ($3='' OR strpos(lower(w.label),lower($3))>0)
+    ORDER BY w.created_at DESC,w.id OFFSET $4 LIMIT $5";
+
+/// The human File Sharing browser displays the stored name. Never fetch
+/// checkout paths, credentials or state from the remote Console for it.
+pub(crate) async fn directory(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    id: Option<Uuid>,
+    query: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, Checkout>(&format!(
+        "SELECT w.id,w.label,w.branch,w.head {GRANTED} {PAGE}"
+    ))
+    .bind(agent)
+    .bind(id)
+    .bind(query)
+    .bind(offset)
+    .bind(limit)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.into_iter().map(Checkout::metadata).collect())
 }
 
 async fn visible(
@@ -41,20 +68,20 @@ async fn visible(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Value>, InferenceError> {
-    // The stored label is the searchable repository name. Only the path
-    // relative to the registered home is displayed. Neither a human grant
-    // nor ownership of the Console substitutes for an agent grant.
-    sqlx::query_as::<_, Checkout>(
-        "SELECT w.id,w.home,w.root,w.branch,w.head
-         FROM public.code_workspaces w
-         JOIN public.code_grants g ON g.workspace_id=w.id AND g.agent_id=$1
+    #[derive(sqlx::FromRow)]
+    struct AgentCheckout {
+        id: Uuid,
+        root: String,
+        home: String,
+        branch: Option<String>,
+        head: Option<String>,
+    }
+    sqlx::query_as::<_, AgentCheckout>(&format!(
+        "SELECT w.id,w.home,w.root,w.branch,w.head {GRANTED}
          JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
          JOIN public.users u ON u.id=a.user_id AND u.is_active AND NOT u.invitation_pending
-         WHERE ($2::uuid IS NULL OR w.id=$2) AND g.mode IN ('read','edit')
-           AND ($3='' OR strpos(lower(w.label), lower($3))>0)
-         ORDER BY w.created_at DESC,w.id OFFSET $4 LIMIT $5
-         FOR SHARE OF g,w,a,u",
-    )
+         {PAGE} FOR SHARE OF g,w,a,u"
+    ))
     .bind(agent)
     .bind(id)
     .bind(query)
@@ -64,7 +91,12 @@ async fn visible(
     .await
     .map_err(|_| InferenceError::Storage)?
     .into_iter()
-    .map(Checkout::metadata)
+    .map(|row| {
+        let label = repositories::label(&row.home, &row.root)
+            .filter(|path| !path.split('/').any(|part| part == ".."))
+            .ok_or(InferenceError::Forbidden)?;
+        Ok(Checkout { id: row.id, label, branch: row.branch, head: row.head }.metadata())
+    })
     .collect()
 }
 
@@ -162,6 +194,12 @@ mod tests {
         let id = ids[1];
         assert!(matches!(fetch(&mut tx, agent, id).await, Err(InferenceError::Forbidden)));
         assert!(matching(&mut tx, agent, "", 0, 10).await?.is_empty());
+        assert!(directory(&mut tx, agent, Some(id), "", 0, 1).await?.is_empty());
+        let human = directory(&mut tx, peer, None, "repo%_", 0, 1).await?;
+        assert_eq!(human.len(), 1);
+        assert_eq!(human[0]["label"], "Repo%_A");
+        assert_eq!(human[0]["id"], json!(id));
+        assert!(!human[0].to_string().contains("/home/synthetic"));
         let metadata = fetch(&mut tx, peer, id).await?;
         assert_eq!(metadata["label"], "team/Repo%_A");
         assert_eq!(metadata["uri"], format!("galaris://code/{id}"));
@@ -179,6 +217,7 @@ mod tests {
             .await?;
         assert!(matches!(fetch(&mut tx, peer, id).await, Err(InferenceError::Forbidden)));
         assert_eq!(matching(&mut tx, peer, "repo%_", 0, 10).await?, next);
+        assert!(directory(&mut tx, peer, Some(id), "", 0, 1).await?.is_empty());
         assert!(!sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM public.code_sessions WHERE workspace_id=ANY($1))"
         )

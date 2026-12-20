@@ -280,8 +280,20 @@ async fn postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_mem
     assert_eq!(transferred["user_id"], next);
     assert_eq!(transferred["team_ids"], json!([]));
     assert_eq!(revision().await?, (next, 10));
-    expect(edit(&admin_token, json!({"user_id":next})), StatusCode::OK).await;
+    let projections = || sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM memory_automation_jobs
+         WHERE kind='source_projection' AND payload->>'source_kind'='agent' AND payload->>'source_id'=$1",
+    )
+    .bind(id.to_string())
+    .fetch_one(&pool);
+    let staged = projections().await?;
+    assert!(staged > 0);
+    assert_eq!(
+        expect(edit(&admin_token, json!({"user_id":next})), StatusCode::OK).await,
+        transferred
+    );
     assert_eq!(revision().await?, (next, 10));
+    assert_eq!(projections().await?, staged);
     expect(
         edit(&owner_token, json!({"first_name":"Stale owner"})),
         StatusCode::FORBIDDEN,

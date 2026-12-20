@@ -101,15 +101,9 @@ pub(crate) async fn select_delegated_in(
     key: &Encryption,
     agent: i32,
 ) -> Result<AvatarModel, AdmissionError> {
-    let (owner, profile): (i32, Option<i32>) = sqlx::query_as(
-        "SELECT a.user_id,a.profile_id FROM public.agents a
-         JOIN public.users u ON u.id=a.user_id AND u.is_active
-         WHERE a.id=$1 AND a.deleted_at IS NULL FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(AdmissionError::Inference(
+    let (owner, profile) = crate::app::agent::lock_active_profile(tx, agent)
+        .await?
+        .ok_or(AdmissionError::Inference(
         crate::app::harness::contracts::InferenceError::Forbidden,
     ))?;
     select_in(tx, Some(key), owner, Some(agent), profile).await
@@ -124,15 +118,10 @@ async fn select_in(
 ) -> Result<AvatarModel, AdmissionError> {
     let profile = match profile {
         Some(id) => id,
-        None => sqlx::query_scalar::<_, Option<String>>(
-            "SELECT value FROM public.params WHERE name='llm_profile_id' FOR SHARE",
-        )
-        .fetch_optional(&mut **tx)
-        .await?
-        .flatten()
-        .and_then(|value| value.trim().parse::<i32>().ok())
-        .filter(|id| *id > 0)
-        .ok_or(MISSING)?,
+        None => crate::app::llm::profile_selection::lock_current_profile_id(tx)
+            .await?
+            .filter(|id| *id > 0)
+            .ok_or(MISSING)?,
     };
     let llm_id = sqlx::query_scalar::<_, Option<i32>>(
         "SELECT image_llm_id FROM public.llm_profiles WHERE id=$1 FOR SHARE",
@@ -148,6 +137,7 @@ async fn select_in(
          p.user_id AS owner_id,p.subscription_acknowledged,m.is_subscription AS subscription,
          m.cost_per_input_token AS input_rate,m.cost_per_cached_input_token AS cached_input_rate,
          m.cost_per_output_token AS output_rate,
+         jsonb_build_array(m.cost_per_input_token,m.cost_per_cached_input_token,m.cost_per_output_token) AS pricing_snapshot,
          COALESCE(p.max_concurrent_calls,CASE WHEN p.catalog_code IS NULL THEN 1 ELSE 10 END) AS provider_limit
          FROM public.llms m JOIN public.llm_providers p ON p.id=m.llm_provider_id
          WHERE m.id=$1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
@@ -183,6 +173,7 @@ async fn select_in(
     Ok(AvatarModel {
         model: Model {
             specialty: super::Specialty::ImageGenerate,
+            pricing_snapshot: selected.pricing_snapshot,
             pricing,
             binding,
             provider_name: model.provider_name,

@@ -79,10 +79,32 @@ async fn postgres_process_rest_recovery_fences_expired_claims_without_replaying_
             .bind(run)
             .execute(&mut *savepoint)
             .await?;
-        assert_eq!(recover(&mut savepoint, Some(run)).await?, 0);
+        assert_eq!(recover(&mut savepoint, Some(run)).await?.0, 0);
         savepoint.rollback().await?;
     }
     let inspect = "SELECT status,receipt FROM process_node_attempts WHERE id=$1";
+    let mut leased = tx.begin().await?;
+    let until: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE process_runs SET engine_metadata=jsonb_set(engine_metadata,
+           '{native,lease_until}',to_jsonb(now()+interval '1 minute'))
+         WHERE id=$1 RETURNING (engine_metadata#>>'{native,lease_until}')::timestamptz",
+    )
+    .bind(run)
+    .fetch_one(&mut *leased)
+    .await?;
+    sqlx::query("UPDATE process_node_attempts SET status='returned',receipt=$2 WHERE id=$1")
+        .bind(attempt)
+        .bind(json!({"output":{"status_code":200}}))
+        .execute(&mut *leased)
+        .await?;
+    assert_eq!(recover(&mut leased, Some(run)).await?, (0, Some(until)));
+    assert!(page(&mut leased, None, 4, Some(run), &[]).await?.is_empty());
+    sqlx::query("UPDATE process_runs SET engine_metadata=jsonb_set(engine_metadata,
+        '{native,lease_until}',to_jsonb(now()-interval '1 minute')) WHERE id=$1")
+        .bind(run).execute(&mut *leased).await?;
+    assert_eq!(recover(&mut leased, Some(run)).await?, (0, None));
+    assert_eq!(page(&mut leased, None, 4, Some(run), &[]).await?[0].id, attempt);
+    leased.rollback().await?;
     for (status, receipt) in [
         ("started", &claim),
         ("returned", &json!({"output":{"status_code":403}})),
@@ -103,7 +125,7 @@ async fn postgres_process_rest_recovery_fences_expired_claims_without_replaying_
             .bind(run)
             .execute(&mut *savepoint)
             .await?;
-        assert_eq!(recover(&mut savepoint, Some(run)).await?, 0);
+        assert_eq!(recover(&mut savepoint, Some(run)).await?.0, 0);
         assert_eq!(
             sqlx::query_as::<_, (String, Value)>(inspect)
                 .bind(attempt)
@@ -113,8 +135,8 @@ async fn postgres_process_rest_recovery_fences_expired_claims_without_replaying_
         );
         savepoint.rollback().await?;
     }
-    assert_eq!(recover(&mut tx, Some(run)).await?, 1);
-    assert_eq!(recover(&mut tx, Some(run)).await?, 0);
+    assert_eq!(recover(&mut tx, Some(run)).await?.0, 1);
+    assert_eq!(recover(&mut tx, Some(run)).await?.0, 0);
     assert_eq!(
         sqlx::query_as::<_, (String, Value)>(inspect)
             .bind(attempt)
@@ -126,7 +148,7 @@ async fn postgres_process_rest_recovery_fences_expired_claims_without_replaying_
         .bind(attempt).bind(token).execute(&mut *tx).await?.rows_affected(),0);
     sqlx::query("UPDATE process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native,cancel_requested}','true') WHERE id=$1")
         .bind(run).execute(&mut *tx).await?;
-    assert_eq!(recover(&mut tx, Some(run)).await?, 1);
+    assert_eq!(recover(&mut tx, Some(run)).await?.0, 1);
     assert_eq!(
         sqlx::query_as::<_, (String, Value)>(inspect)
             .bind(attempt)
@@ -205,14 +227,34 @@ async fn postgres_process_rest_applies_returned_once_and_dispatches_only_live_in
         INSERT INTO process_node_attempts(id,node_run_id,number,status,receipt,created_at)
         SELECT gen_random_uuid(),id,1,'rest_ready','{}',now()-interval '1 minute' FROM extra")
         .bind(run).execute(&mut *rotation).await?;
-    let first = page(&mut rotation, None, 4, Some(run)).await?;
+    let first = page(&mut rotation, None, 4, Some(run), &[]).await?;
     assert_eq!(first.len(), 4);
-    for (_, id) in &first {
-        assert!(advance(&mut rotation, *id, None).await?.is_none());
+    for entry in &first {
+        assert!(advance(&mut rotation, entry.id, None).await?.is_none());
     }
-    let next = page(&mut rotation, first.last().copied(), 4, Some(run)).await?;
+    let next = page(&mut rotation, first.last().copied(), 1, Some(run), &[]).await?;
     assert_eq!(next.len(), 1);
-    assert_eq!(next[0].1, attempt);
+    assert_eq!(next[0].id, attempt);
+    let wrapped = page(&mut rotation, next.last().copied(), 4, Some(run), &[]).await?;
+    assert!(wrapped.iter().map(|p| p.id).eq(first.iter().map(|p| p.id)));
+
+    // The last transport has returned. A full newer page would keep
+    // pushing the cursor forward even though this result is already due.
+    sqlx::query("UPDATE process_node_runs SET status='completed' WHERE run_id=$1 AND id<>$2")
+        .bind(run).bind(node).execute(&mut *rotation).await?;
+    sqlx::query("UPDATE process_node_attempts SET status='returned',receipt=$2 WHERE id=$1")
+        .bind(attempt)
+        .bind(json!({"output":{"body":{"method":"POST"},"headers":{},"status_code":200}}))
+        .execute(&mut *rotation).await?;
+    sqlx::query("WITH extra AS(
+        INSERT INTO process_node_runs(id,run_id,node_key,occurrence,status)
+        SELECT gen_random_uuid(),$1,'api','new-'||i,'waiting' FROM generate_series(1,4) i RETURNING id)
+        INSERT INTO process_node_attempts(id,node_run_id,number,status,receipt,created_at)
+        SELECT gen_random_uuid(),id,1,'rest_ready','{}',clock_timestamp() FROM extra")
+        .bind(run).execute(&mut *rotation).await?;
+    let eligible = page(&mut rotation, next.last().copied(), 4, Some(run), &[]).await?;
+    assert_eq!(eligible.len(), 4);
+    assert_eq!(eligible[0].id, attempt);
     rotation.rollback().await?;
     let mut disabled = tx.begin().await?;
     sqlx::query("UPDATE connections SET active=false WHERE id=$1")
@@ -290,11 +332,12 @@ async fn postgres_process_rest_applies_returned_once_and_dispatches_only_live_in
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     sqlx::query("UPDATE process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native,paused}','true') WHERE id=$1")
         .bind(run).execute(&mut *tx).await?;
-    assert!(page(&mut tx, None, 4, Some(run)).await?.is_empty());
+    assert!(page(&mut tx, None, 4, Some(run), &[]).await?.is_empty());
     assert!(advance(&mut tx, attempt, None).await?.is_none());
     sqlx::query("UPDATE process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native,paused}','false') WHERE id=$1")
         .bind(run).execute(&mut *tx).await?;
-    assert_eq!(page(&mut tx, None, 4, Some(run)).await?.len(), 1);
+    assert!(page(&mut tx, None, 4, Some(run), &[attempt]).await?.is_empty());
+    assert_eq!(page(&mut tx, None, 4, Some(run), &[]).await?.len(), 1);
     tx.commit().await?;
     let (left, right) = tokio::join!(step(&pool, attempt, None), step(&pool, attempt, None));
     left?;

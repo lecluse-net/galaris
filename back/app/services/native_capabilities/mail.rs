@@ -227,10 +227,38 @@ impl Read {
     }
 
     pub(crate) async fn admit(self, tx: &mut Tx<'_>, agent: i32) -> Result<Permit, InferenceError> {
-        lock_active_manager(tx, agent).await?;
+        self.admission(tx, agent, false).await.map(|(permit, _)| permit)
+    }
+
+    /// Replies and forwards require both a sender and a readable origin.
+    /// Share the locks and alias projection, keeping the two policy sets
+    /// independent. A shared origin can never become a sending account.
+    pub(crate) async fn admit_with_origin(
+        self,
+        tx: &mut Tx<'_>,
+        agent: i32,
+    ) -> Result<(Permit, Option<Permit>), InferenceError> {
+        let origin = matches!(self, Self::Change(Change::Reply | Change::Forward));
+        self.admission(tx, agent, origin).await
+    }
+
+    async fn admission(
+        self,
+        tx: &mut Tx<'_>,
+        agent: i32,
+        origin: bool,
+    ) -> Result<(Permit, Option<Permit>), InferenceError> {
+        let owner = lock_active_manager(tx, agent).await?;
         lock_internal_execute(tx).await?;
-        let rows: Vec<(i32, i32, String, bool)> = sqlx::query_as(
-            "SELECT s.id,c.id,s.code,c.user_id IS NOT NULL FROM public.connections c
+        let shared = origin || matches!(self, Self::Get | Self::Search | Self::Change(Change::Flags));
+        let messages = self != Self::Search;
+        let writable = self == Self::Change(Change::Flags);
+        let candidates = catalogue::Candidates::Mail { shared, messages, writable };
+        if candidates.empty(tx, agent) {
+            return Err(InferenceError::Forbidden);
+        }
+        let rows: Vec<(i32, i32, String, bool, bool)> = sqlx::query_as(
+            "SELECT s.id,c.id,s.code,c.user_id IS NOT NULL,c.agent_id IS NOT DISTINCT FROM $1 FROM public.connections c
           JOIN public.services s ON s.id=c.service_id AND jsonb_typeof(s.mail_config)='object'
           WHERE (c.agent_id=$1 OR ($2 AND EXISTS (
               SELECT FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
@@ -241,46 +269,54 @@ impl Read {
           ))) AND c.active ORDER BY c.id FOR SHARE OF c,s",
         )
         .bind(agent)
-        .bind(matches!(
-            self,
-            Self::Get | Self::Search | Self::Change(Change::Flags)
-        ))
-        .bind(self != Self::Search)
-        .bind(self == Self::Change(Change::Flags))
+        .bind(shared)
+        .bind(messages)
+        .bind(writable)
         .fetch_all(&mut **tx)
         .await
         .map_err(|_| InferenceError::Storage)?;
         if rows.is_empty() {
+            candidates.remember_empty(tx, agent);
             return Err(InferenceError::Forbidden);
         }
         let ids = rows.iter().map(|r| r.1).collect::<Vec<_>>();
         let mut aliases = mail_addresses(tx, &ids)
             .await
             .map_err(|_| InferenceError::Storage)?;
-        let mut accounts = vec![];
-        for (service, id, code, shared) in rows {
-            let mut approve_change = false;
-            let enabled = if let Self::Change(op) = self {
-                let state = policy(tx, service, id, op.tool().capability())
-                    .await?
-                    .effective_state;
-                approve_change = state == State::Ask;
-                matches!(state, State::Ask | State::Enabled)
-            } else if self == Self::Process {
-                matches!(
-                    policy(tx, service, id, PROCESS.capability())
-                        .await?
-                        .effective_state,
-                    State::Enabled | State::Ask
-                )
-            } else {
-                match require_enabled(tx, service, id, self.tool()).await {
-                    Ok(()) => true,
-                    Err(InferenceError::Forbidden) => false,
-                    Err(e) => return Err(e),
+        let pairs: Vec<_> = rows.iter().filter(|row| !origin || row.4)
+            .map(|r| (r.1, r.0)).collect();
+        let states = account_states(tx, &pairs, self.tool()).await?;
+        let readable = if origin {
+            let all = rows.iter().map(|r| (r.1, r.0)).collect::<Vec<_>>();
+            Some(account_states(tx, &all, Self::Get.tool()).await?)
+        } else {
+            None
+        };
+        let mut accounts = Vec::with_capacity(pairs.len());
+        let mut origins = Vec::new();
+        for (service, id, code, shared, owned) in rows {
+            if let Some(readable) = &readable {
+                origins.push(Account {
+                    owner,
+                    shared,
+                    service,
+                    id,
+                    code: code.clone(),
+                    email: aliases.get(&id).cloned(),
+                    enabled: readable.get(&id) == Some(&State::Enabled),
+                    approve_change: false,
+                });
+                if !owned {
+                    continue;
                 }
-            };
+            }
+            let state = *states.get(&id).ok_or(InferenceError::Forbidden)?;
+            let approve_change = state == State::Ask && matches!(self, Self::Change(_));
+            let enabled = state == State::Enabled
+                || approve_change
+                || (state == State::Ask && self == Self::Process);
             accounts.push(Account {
+                owner,
                 shared,
                 service,
                 id,
@@ -290,13 +326,16 @@ impl Read {
                 approve_change,
             });
         }
-        if !accounts.iter().any(|a| a.enabled) {
+        if !accounts.iter().any(|a| a.enabled)
+            || (origin && !origins.iter().any(|a| a.enabled))
+        {
             return Err(InferenceError::Forbidden);
         }
-        Ok(Permit(accounts))
+        Ok((Permit(accounts), origin.then_some(Permit(origins))))
     }
 }
 pub(crate) struct Account {
+    pub owner: i32,
     pub shared: bool,
     pub service: i32,
     pub id: i32,
@@ -307,6 +346,10 @@ pub(crate) struct Account {
 }
 pub(crate) struct Permit(Vec<Account>);
 impl Permit {
+    pub(crate) fn account(&self, id: i32) -> Option<&Account> {
+        self.0.iter().find(|account| account.id == id && account.enabled)
+    }
+
     /// The mailbox is selected by the subsequent model call. Seal the entire
     /// admitted set, including encrypted parameter changes and denied aliases.
     pub(crate) async fn binding(

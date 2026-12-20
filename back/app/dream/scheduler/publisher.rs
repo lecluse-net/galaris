@@ -1,7 +1,10 @@
 //! A single replaceable observer per scheduler. A count request is read-only
 //! with respect to the mechanisms and never holds the singleton while scanning.
 use super::{Claim, process};
-use crate::core::websocket;
+use crate::{
+    app::{llm::configured_embeddings, signals},
+    core::{params, websocket},
+};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -10,7 +13,7 @@ use std::time::Duration;
 use tokio::{
     sync::watch,
     task::JoinSet,
-    time::{sleep, timeout},
+    time::{Instant, sleep, sleep_until, timeout},
 };
 use uuid::Uuid;
 
@@ -120,32 +123,49 @@ impl Snapshot {
         );
     }
 
+    fn notifies(&self) -> bool {
+        matches!(self.phase, "waiting" | "applying" | "starting" | "stopped")
+    }
+
     pub(super) fn stop(&mut self) {
         self.transition("stopped", "stopped", "not_started");
         self.worker_running = false;
     }
 }
 
-const WORK: &str = concat!(
-    "WITH RECURSIVE ",
-    include_str!("publisher/blocked.sql"),
-    include_str!("publisher/work.sql"),
-    " AND (r.id IS NULL OR ",
-    include_str!("publisher/unverified.sql"),
-    ")"
-);
+struct Coverage {
+    enabled: [bool; 4],
+    schedule: Option<String>,
+    model: Option<String>,
+}
+
+async fn settings(db: &mut PgConnection) -> Result<Coverage, sqlx::Error> {
+    const SCHEDULE: &str = "DREAM_FILE_RESCAN_SCHEDULE";
+    let flags = attachments::MECHANISMS.map(|(_, name)| name);
+    let mut names = flags.to_vec();
+    names.push(SCHEDULE);
+    let stored = params::stored_values_in(&mut *db, &names).await?;
+    let read = |name: &str| {
+        params::normalized_runtime_value(name, stored.get(name).and_then(|v| v.as_deref()))
+    };
+    Ok(Coverage {
+        enabled: flags.map(|name| read(name).as_deref() == Some("true")),
+        schedule: read(SCHEDULE),
+        model: configured_embeddings::current_key(db).await?,
+    })
+}
 
 async fn counts(db: &mut PgConnection) -> Result<Value, sqlx::Error> {
-    let (contacts, attachments) = attachments::counts(db).await?;
+    let settings = settings(db).await?;
+    let (contacts, attachments) = attachments::pending(db, settings.enabled).await?;
     let [documents, datasets, index, document_topics, dataset_topics] =
-        resources::counts(db).await?;
+        resources::pending(db, settings.model.as_deref()).await?;
     let (messages, work_topics): (i64, i64) = sqlx::query_as(include_str!("publisher/topics.sql"))
         .fetch_one(&mut *db)
         .await?;
-    let work: i64 = sqlx::query_scalar(WORK).fetch_one(&mut *db).await?;
-    let rounds = conversation::count(db).await?;
+    let (work, rounds) = conversation::counts(db).await?;
     let processes = process::count(db).await?;
-    let [files, resource_index, thumbnails] = files::counts(db).await?;
+    let [files, resource_index, thumbnails] = files::pending(db, &settings).await?;
     // Registration order is part of the overview. Hidden maintenance and
     // structure repairs have receipts but must not affect these gauges.
     Ok(Value::Array(
@@ -186,7 +206,13 @@ async fn publish(
     snapshot: &Snapshot,
     changed: bool,
 ) -> Result<Option<bool>, sqlx::Error> {
-    let query = if mode == Publication::Heartbeat {
+    let query = if mode == Publication::Heartbeat && !changed {
+        sqlx::query_scalar(
+            "UPDATE public.dream_monitoring SET published_at=clock_timestamp()
+             WHERE id=1 AND publisher=$1 RETURNING pending_requested",
+        )
+        .bind(id)
+    } else if mode == Publication::Heartbeat {
         sqlx::query_scalar(
             "UPDATE public.dream_monitoring SET runtime=$2,published_at=clock_timestamp()
              WHERE id=1 AND publisher=$1 RETURNING pending_requested",
@@ -195,7 +221,7 @@ async fn publish(
         .bind(json!(snapshot))
     } else {
         // A newly started server takes over immediately. Older servers only
-        // compete after a stop or five missed beats, before the HTTP reader's
+        // compete after a stop or ten seconds of silence, before the HTTP reader's
         // 15-second freshness limit. Keep any outstanding count request.
         sqlx::query_scalar(
             "INSERT INTO public.dream_monitoring AS m(id,publisher,runtime,published_at)
@@ -212,13 +238,7 @@ async fn publish(
         .bind(mode == Publication::Startup)
     };
     let requested = query.fetch_optional(&mut *db).await?;
-    if requested.is_some()
-        && changed
-        && matches!(
-            snapshot.phase,
-            "waiting" | "applying" | "starting" | "stopped"
-        )
-    {
+    if requested.is_some() && changed && snapshot.notifies() {
         websocket::notify(
             db,
             "dream.update",
@@ -234,17 +254,21 @@ async fn complete(
     db: &mut PgConnection,
     id: Uuid,
     counts: Option<Value>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
+) -> Result<bool, sqlx::Error> {
+    let changed = sqlx::query(
         "UPDATE public.dream_monitoring SET pending=$2,
        pending_at=CASE WHEN $2::jsonb IS NULL THEN NULL ELSE clock_timestamp() END,
        pending_requested=false WHERE id=1 AND publisher=$1 AND pending_requested",
     )
     .bind(id)
     .bind(counts)
-    .execute(db)
-    .await?;
-    Ok(())
+    .execute(&mut *db)
+    .await?
+    .rows_affected() == 1;
+    if changed {
+        websocket::notify(db, "dream.counts_ready", None, Value::Null).await?;
+    }
+    Ok(changed)
 }
 
 async fn refresh(pool: PgPool, id: Uuid) {
@@ -254,28 +278,49 @@ async fn refresh(pool: PgPool, id: Uuid) {
             .execute(&mut *tx)
             .await?;
         let results = counts(&mut tx).await?;
-        complete(&mut tx, id, Some(results)).await?;
-        tx.commit().await
+        let changed = complete(&mut tx, id, Some(results)).await?;
+        tx.commit().await?;
+        Ok::<_, sqlx::Error>(changed)
     };
-    if !matches!(timeout(Duration::from_secs(20), scan).await, Ok(Ok(()))) {
+    let changed = if let Ok(Ok(changed)) = timeout(Duration::from_secs(20), scan).await {
+        changed
+    } else {
         tracing::warn!("Dream pending counts unavailable");
         let clear = async {
-            let mut db = pool.acquire().await?;
-            complete(&mut db, id, None).await
+            let mut tx = pool.begin().await?;
+            let changed = complete(&mut tx, id, None).await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(changed)
         };
-        if !matches!(timeout(Duration::from_secs(2), clear).await, Ok(Ok(()))) {
+        let Ok(Ok(changed)) = timeout(Duration::from_secs(2), clear).await else {
             tracing::warn!("Could not release Dream pending request");
             sleep(Duration::from_secs(5)).await;
-        }
+            return;
+        };
+        changed
+    };
+    if changed && !signals::online() {
+        signals::DREAM_COUNTS_READY.wake();
     }
 }
 
 pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
     let mut id = Uuid::new_v4();
     let mut mode = Publication::Startup;
+    const HEARTBEAT: Duration = Duration::from_secs(4);
+    let mut heartbeat_at = Instant::now();
+    // The heartbeat itself checks durable demand, even while the listener
+    // is offline. Keep its deadline independent from the signal cursor.
+    let mut requests = signals::DREAM_COUNTS_REQUESTED.clock(Duration::from_secs(300));
+    requests.tick().await;
     let mut scans = JoinSet::new();
     let mut last = None;
     loop {
+        // Coalesce short-lived checks into the resulting state. Still publish
+        // checks that block, so operators can see a stalled selection.
+        if last.is_some() && matches!(rx.borrow().phase, "checking" | "claiming") {
+            sleep(Duration::from_millis(100)).await;
+        }
         let snapshot = rx.borrow_and_update().clone();
         let stopping = !snapshot.worker_running;
         if stopping {
@@ -284,16 +329,30 @@ pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
                 return;
             }
         }
+        let changed = last != Some(snapshot.state_changed_at);
+        let due = changed || Instant::now() >= heartbeat_at;
+        // A scan can finish between reading the flag and acting on it.
+        // Observe its state first so a stale true cannot start a second scan.
+        while scans.try_join_next().is_some() {}
+        let mut recheck = false;
         let heartbeat = async {
+            // A wake is a hint, including reconnects and duplicate deliveries.
+            // Verify ownership and demand without writing or delaying the beat.
+            if !due {
+                return sqlx::query_scalar(
+                    "SELECT pending_requested FROM public.dream_monitoring
+                     WHERE id=1 AND publisher=$1",
+                )
+                .bind(id)
+                .fetch_optional(pool)
+                .await;
+            }
+            if !changed || !snapshot.notifies() {
+                let mut db = pool.acquire().await?;
+                return publish(&mut db, id, mode, &snapshot, changed).await;
+            }
             let mut tx = pool.begin().await?;
-            let requested = publish(
-                &mut tx,
-                id,
-                mode,
-                &snapshot,
-                last != Some(snapshot.state_changed_at),
-            )
-            .await?;
+            let requested = publish(&mut tx, id, mode, &snapshot, true).await?;
             tx.commit().await?;
             Ok::<_, sqlx::Error>(requested)
         };
@@ -315,11 +374,17 @@ pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
                 continue;
             }
             Ok(Ok(Some(requested))) => {
+                if due {
+                    heartbeat_at = Instant::now() + HEARTBEAT;
+                }
                 mode = Publication::Heartbeat;
                 last = Some(snapshot.state_changed_at);
-                while scans.try_join_next().is_some() {}
                 if requested && scans.is_empty() {
                     scans.spawn(refresh(pool.clone(), id));
+                } else if requested {
+                    // This request could have followed the previous scan's
+                    // commit. Recheck demand after that task exits.
+                    recheck = true;
                 }
             }
             _ => {
@@ -329,11 +394,11 @@ pub(super) async fn run(pool: &PgPool, mut rx: watch::Receiver<Snapshot>) {
             }
         }
         sleep(Duration::from_millis(100)).await;
-        if matches!(
-            timeout(Duration::from_millis(1900), rx.changed()).await,
-            Ok(Err(_))
-        ) {
-            return;
+        tokio::select! {
+            changed = rx.changed() => if changed.is_err() { return; },
+            _ = sleep_until(heartbeat_at) => {}
+            _ = scans.join_next(), if recheck => {}
+            _ = requests.tick() => {}
         }
     }
 }

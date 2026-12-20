@@ -11,7 +11,7 @@ use crate::{
         connection::{agent_change, delegated_catalogue::selected},
         harness::contracts::InferenceError,
     },
-    core::{authorize::lock_any, params::crypto::Encryption},
+    core::{authorize::lock_granted_codes_in, params::crypto::Encryption},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -76,19 +76,12 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
     if matches!(op, Op::Generation(_)) && !Op::ALL.contains(&op) {
         return Err(DENIED);
     }
-    caps::lock_active_manager(tx, caller).await?;
+    let manager = caps::lock_active_manager(tx, caller).await?;
     caps::lock_internal_execute(tx).await?;
     let (scope, mode, _) = team_directory::lock_policy_for(tx, caller, Action::Service(op)).await?;
     if mode != PolicyMode::Ask {
         return Err(DENIED);
     }
-    let manager: i32 = sqlx::query_scalar(
-        "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(caller)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(storage)?;
     let owner = matches!(op,Op::AudioMessage | Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::File(_) | Op::Topic(_) | Op::Lab(_) | Op::Calendar(_))||matches!(op,Op::Process(change) if change.owner())||matches!(op,Op::Goal(caps::GoalChange::RunNow|caps::GoalChange::Tracking));
     let privileges: &[&str] = match op {
         Op::AudioMessage => &["CHAT_SEND"],
@@ -110,9 +103,25 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
         Op::Process(_) => &["PROCESS_ADMIN"],
         _ => &["CONNECTION_EDIT"],
     };
-    if !lock_any(tx, manager, None, privileges)
+    let service_admin = op.account().is_none()
+        && !matches!(
+            op,
+            Op::AudioMessage | Op::TestAccount | Op::RefreshCatalogue | Op::Process(_) | Op::Goal(_) | Op::Calendar(_) | Op::Topic(_) | Op::Lab(_) | Op::Skill(_) | Op::File(_) | Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::DocumentShare | Op::AnalysisStart | Op::AnalysisCancel
+        );
+    let sync = op == Op::Process(caps::ProcessChange::Sync);
+    let mut codes = privileges.to_vec();
+    if service_admin {
+        codes.push("SERVICE_EDIT");
+    }
+    if sync {
+        codes.push("AGENT_MANAGE_ALL");
+    }
+    let granted = caps::manager_grants(tx, manager, &codes)
         .await
-        .map_err(storage)?
+        .map_err(storage)?;
+    if !privileges.iter().any(|code| granted.contains(*code))
+        || service_admin && !granted.contains("SERVICE_EDIT")
+        || sync && !granted.contains("AGENT_MANAGE_ALL")
     {
         return Err(DENIED);
     }
@@ -127,19 +136,8 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
         .or_else(|| (owner).then(|| "usage".into()))
         .filter(|s| matches!(s.as_str(), "personal" | "team" | "all") || (s == "usage" && owner))
         .ok_or(DENIED)?;
-    if op==Op::Process(caps::ProcessChange::Sync)&&(level!="all" || !lock_any(tx,manager,None,&["AGENT_MANAGE_ALL"]).await.map_err(storage)?){return Err(DENIED)}
-    if op == Op::Process(caps::ProcessChange::Create) && level != "all" {
-        return Err(DENIED);
-    }
-    if op.account().is_none()
-        && !matches!(
-            op,
-            Op::AudioMessage | Op::TestAccount | Op::RefreshCatalogue | Op::Process(_) | Op::Goal(_) | Op::Calendar(_) | Op::Topic(_) | Op::Lab(_) | Op::Skill(_) | Op::File(_) | Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::DocumentShare | Op::AnalysisStart | Op::AnalysisCancel
-        )
-        && (level != "all"
-            || !lock_any(tx, manager, None, &["SERVICE_EDIT"])
-                .await
-                .map_err(storage)?)
+    if (service_admin || sync || op == Op::Process(caps::ProcessChange::Create))
+        && level != "all"
     {
         return Err(DENIED);
     }
@@ -519,16 +517,17 @@ impl Request {
             .await?;
             return Ok(json!({"authority":self.hash,"reference_before":state}));
         }
-        if matches!(self.op, Op::Function | Op::Global)
-            && (!lock_any(tx, permit.manager, None, &["PERMISSION_DECIDE"])
-                .await
-                .map_err(storage)?
-                || (matches!(self.args["state"].as_str(), Some("disabled" | "ask"))
-                    && !lock_any(tx, permit.manager, None, &["PERMISSION_REVOKE"])
-                        .await
-                        .map_err(storage)?))
-        {
-            return Err(DENIED);
+        if matches!(self.op, Op::Function | Op::Global) {
+            let required: &[&str] = if matches!(self.args["state"].as_str(), Some("disabled" | "ask")) {
+                &["PERMISSION_DECIDE", "PERMISSION_REVOKE"]
+            } else {
+                &["PERMISSION_DECIDE"]
+            };
+            let granted = lock_granted_codes_in(tx, permit.manager, None, required)
+                .await.map_err(storage)?;
+            if !required.iter().all(|code| granted.contains(*code)) {
+                return Err(DENIED);
+            }
         }
         if matches!(self.op, Op::TestAccount | Op::TestService) {
             let test = super::external_mcp::diagnostic::Prepared::resolve(
@@ -555,14 +554,11 @@ impl Request {
         {
             return Err(DENIED);
         }
-        let target: Option<i32> = sqlx::query_scalar(
-            "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(self.target)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage)?;
-        if target != Some(permit.manager) {
+        if self.target != caller
+            && !crate::app::agent::lock_managed(tx, self.target, permit.manager, false)
+                .await
+                .map_err(storage)?
+        {
             return Err(DENIED);
         }
         let mut state = agent_change::snapshot(

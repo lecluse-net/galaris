@@ -8,7 +8,7 @@ use super::super::{
 use super::*;
 use crate::app::{
     agent::share_directory::directory,
-    share::{Kind, Level, Policy, Principal, SingleGrantUpdate, Update, UpdateError},
+    share::{Kind, Level, Policy, SingleGrantUpdate, Update, UpdateError},
 };
 use serde::Deserialize;
 
@@ -36,12 +36,6 @@ pub(crate) enum Change {
     Transfer(Transfer),
 }
 
-fn owner(row: &Dataset) -> Option<Principal> {
-    row.owner_agent_id
-        .map(|id| (Kind::Agent, id))
-        .or_else(|| row.owner_user_id.map(|id| (Kind::User, id)))
-}
-
 fn version_conflict() -> ApiError {
     conflict("Dataset sharing changed; reload before updating")
 }
@@ -49,46 +43,25 @@ fn version_conflict() -> ApiError {
 async fn target(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
+    rights: &access::Access,
     requested: &Transfer,
 ) -> Result<DocumentOwner, ApiError> {
-    let (all_agents, admin) = access_scope(tx, actor, true).await?;
     let denied = || forbidden("Dataset owner is outside the current management scope");
     let id = requested.principal;
     match requested.kind {
         Kind::Agent => {
-            let manager = sqlx::query_scalar(
-                "SELECT user_id FROM public.agents
-                 WHERE id=$1 AND deleted_at IS NULL AND ($2 OR user_id=$3) FOR SHARE",
-            )
-            .bind(id)
-            .bind(all_agents)
-            .bind(actor.user.id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or_else(denied)?;
+            let manager = crate::app::agent::lock_managed_manager(tx, id, actor.user.id, rights.global)
+                .await?.ok_or_else(denied)?;
             Ok(DocumentOwner::Agent { id, manager })
         }
-        Kind::User if admin || id == actor.user.id => {
-            sqlx::query_scalar("SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE")
-                .bind(id)
-                .fetch_optional(&mut **tx)
+        Kind::User if rights.admin || id == actor.user.id => {
+            crate::core::user::lock_active(tx, id)
                 .await?
                 .map(DocumentOwner::User)
                 .ok_or_else(denied)
         }
         _ => Err(denied()),
     }
-}
-
-async fn manager(db: &mut PgConnection, row: &Dataset) -> Result<Option<i32>, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT COALESCE($1::integer, (SELECT user_id FROM public.agents
-         WHERE id=$2 AND deleted_at IS NULL))",
-    )
-    .bind(row.owner_user_id)
-    .bind(row.owner_agent_id)
-    .fetch_one(db)
-    .await?)
 }
 
 fn sharing_error(error: UpdateError) -> ApiError {
@@ -108,7 +81,10 @@ pub(super) async fn levels(
     row: &Dataset,
     levels: (Option<i32>, Option<i32>),
 ) -> Result<(), ApiError> {
-    let manager = manager(db, row).await?;
+    let manager = match (row.owner_user_id, row.owner_agent_id) {
+        (None, Some(agent)) => crate::app::agent::manager(&mut *db, agent).await?,
+        (user, _) => user,
+    };
     super::super::manager_projection::set_document_access_levels(
         db, row.id, manager, levels.0, levels.1,
     )
@@ -143,7 +119,7 @@ pub(crate) async fn apply(
         return Err(invalid("Invalid Dataset sharing request"));
     }
     let mut tx = transaction(state, actor, headers, true).await?;
-    let row = record(&mut tx, actor, id, true).await?;
+    let (row, rights) = sharing_reads::context(&mut tx, actor, id, sharing_reads::View::Change).await?;
     if !row.can_manage {
         return Err(unavailable());
     }
@@ -151,7 +127,7 @@ pub(crate) async fn apply(
         if row.read_only {
             return Err(forbidden("A read-only Dataset cannot be reshared"));
         }
-        if owner(&row) == Some((g.kind, g.principal)) {
+        if row.owner() == Some((g.kind, g.principal)) {
             return Err(invalid("The owner already has access"));
         }
     } else if !row.can_write {
@@ -160,11 +136,11 @@ pub(crate) async fn apply(
     if version != row.lock_version || version == i32::MAX {
         return Err(version_conflict());
     }
-    let manager = manager(&mut tx, &row).await?;
+    let manager = row.manager;
     match change {
         Change::Transfer(t) => {
-            let next = target(&mut tx, actor, &t).await?;
-            let previous = owner(&row).ok_or_else(unavailable)?;
+            let next = target(&mut tx, actor, &rights, &t).await?;
+            let previous = row.owner().ok_or_else(unavailable)?;
             if previous == next.principal() {
                 tx.commit().await?;
                 return Ok(());
@@ -195,7 +171,7 @@ pub(crate) async fn apply(
                 .await?
                 .ok_or_else(unavailable)?;
             let candidates = directory(&mut tx).await?;
-            let current = policy.state(&candidates, owner(&row), true, version);
+            let current = policy.state(&candidates, row.owner(), true, version);
             edit_document_intent(&mut tx, id, manager, &current, edit)
                 .await
                 .map_err(sharing_error)?;
@@ -216,7 +192,8 @@ pub(crate) async fn grants(
     headers: &HeaderMap,
     id: Uuid,
 ) -> Result<Value, ApiError> {
-    let mut tx = authorized_read(state, actor, headers, id).await?;
+    let mut tx = transaction(state, actor, headers, false).await?;
+    let rights = permissions(&mut tx, actor, id, false).await?;
     let result = sqlx::query_scalar(
         "SELECT jsonb_build_object('lock_version', d.lock_version,
             'global_access', s.global_access, 'group_access', s.group_access,
@@ -228,7 +205,7 @@ pub(crate) async fn grants(
          FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id WHERE d.id=$1",
     )
     .bind(id)
-    .bind(record(&mut tx, actor, id, false).await?.can_manage)
+    .bind(rights.can_manage)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;

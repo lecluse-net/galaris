@@ -10,7 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{
     coordinates::{clean_space, country_from_localization},
-    directory::Contact,
+    directory::Card,
     mail_key,
 };
 
@@ -134,7 +134,7 @@ impl Observation {
 /// transaction, not allow old observations to recreate a forgotten contact.
 pub(super) fn contact_keys(
     validator: &impl PhoneValidator,
-    contact: &Contact,
+    contact: &Card,
     default_region: Option<&str>,
 ) -> Result<BTreeSet<Key>, KeyError> {
     let mut keys = BTreeSet::new();

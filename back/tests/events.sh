@@ -207,7 +207,7 @@ SQL
     probe cache "$1"
     local fetches
     fetches=$(event_db -c "SELECT coalesce(sum(calls),0) FROM pg_stat_statements
-        WHERE query LIKE 'SELECT id, rules FROM dream_event_rulesets%'")
+        WHERE query LIKE '%SELECT id, rules FROM dream_event_rulesets%'")
     # Allow an independent background renewal on either instance.
     echo "Ten catalogue reads with a live rule, $fetches rule fetches including renewals."
     (( fetches <= 2 ))

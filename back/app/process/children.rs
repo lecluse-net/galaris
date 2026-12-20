@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -53,10 +52,10 @@ async fn children(
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     let agent = filters.agent_id;
-    super::variable_history::read_graph(&mut tx, &actor, &headers, id, agent).await?;
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin =
-        agent.is_none() && authorize::check_any_in(&mut *tx, &actor, &["PROCESS_ADMIN"]).await?;
+    let super::run_access::AuthorizedRun { global, admin, .. } = super::run_access::require_run(
+        &mut tx, &actor, &headers, id, agent, super::run_access::Access::Read,
+    )
+    .await?;
     let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
     let (total, items): (i64, Value) = sqlx::query_as(&format!(
         "{PRINCIPALS}, visible AS (

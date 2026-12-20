@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     app::lab::{
-        mcp::REGISTRY,
+        catalogue::REGISTRY,
         routes::tests::{reader, serve},
     },
     core::params::crypto::Encryption,

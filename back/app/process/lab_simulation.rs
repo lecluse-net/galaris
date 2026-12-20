@@ -3,7 +3,7 @@ use super::{
     bpmn_linear_compiler::validation,
     run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG},
 };
-use crate::core::{authorize, http::ApiError, user::Actor};
+use crate::core::{http::ApiError, user::Actor};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -31,11 +31,8 @@ struct Scope {
 
 impl Scope {
     async fn read(tx: &mut Tx<'_>, actor: &Actor) -> Result<Self, ApiError> {
-        Ok(Self {
-            viewer: actor.user.id,
-            global: authorize::check_any_in(&mut **tx, actor, &["AGENT_MANAGE_ALL"]).await?,
-            admin: authorize::check_any_in(&mut **tx, actor, &["PROCESS_ADMIN"]).await?,
-        })
+        let (global, admin) = super::run_access::Grants::read(tx, actor).await?.management();
+        Ok(Self { viewer: actor.user.id, global, admin })
     }
 
     /// Fetch one dependency level per query. Never return an inaccessible
@@ -84,14 +81,7 @@ impl Saved {
 async fn current(tx: &mut Tx<'_>, actor: &Actor, code: &str) -> Result<(i32, Value), ApiError> {
     // Campaign admission and worker runs are writable transactions. Stabilize
     // the current revision and sharing policy before evaluating the ACL.
-    sqlx::query(
-        "SELECT d.id FROM public.process_definitions d
-        JOIN public.share_configs c ON c.id=d.share_id
-        WHERE d.code=$1 AND d.deleted_at IS NULL FOR SHARE OF d,c",
-    )
-    .bind(code)
-    .fetch_optional(&mut **tx)
-    .await?;
+    super::lab::lock_definition(tx, code).await?;
     let saved = Scope::read(tx, actor)
         .await?
         .load(tx, &[code.to_owned()])

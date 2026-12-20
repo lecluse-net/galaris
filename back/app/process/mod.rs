@@ -10,6 +10,7 @@ mod definition_history;
 mod definition_detail;
 pub(crate) use definition_detail::compiled as compiled_definition;
 mod definition_archive;
+mod definition_store;
 mod definition_write;
 mod definition_validation;
 mod call_targets;
@@ -32,7 +33,7 @@ mod models;
 mod privileges;
 pub(crate) mod realtime;
 mod references;
-pub(crate) use references::{ProcessReference, reference_titles};
+pub(crate) use references::{ProcessReference, data_usages, reference_titles};
 mod run_access;
 pub(crate) mod replacement;
 mod run_router;
@@ -56,7 +57,9 @@ mod internal_files;
 mod variable_content;
 mod export;
 mod memory_output;
-pub(crate) use memory_output::memory_output;
+pub(crate) use memory_output::{
+    MemoryDefinition, RECENT_SUCCESSES, memory_definition, memory_output, memory_run,
+};
 mod external_edits;
 mod external_callback;
 mod external_admission;
@@ -78,7 +81,10 @@ mod lab_simulation;
 pub(crate) use lab_simulation::{lab_definition, simulate_lab_case};
 pub(crate) use simulation::simulate;
 mod lab;
-pub(crate) use lab::{launch_lab_case, lab_run_evidence};
+pub(crate) use lab::{
+    TERMINAL_RUN_IDS, agent_can_read_native, lab_run_evidence, lab_source, launch_lab_case, lock_native_source,
+    lock_visible_revision,
+};
 #[cfg(test)]
 pub(crate) use lab::advance_lab_run;
 mod run_inputs;

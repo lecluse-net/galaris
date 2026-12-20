@@ -35,16 +35,45 @@ pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken) {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct Notifications {
+    pending: Vec<Uuid>,
+    finished: Option<Vec<Uuid>>,
+}
+
+const FINISHED: &str = "SELECT id FROM public.mail_outbound_deliveries
+    WHERE status<>'pending_approval' AND approval_notified_at IS NOT NULL
+      AND approval_notification_after IS NOT NULL ORDER BY updated_at,id LIMIT 20";
+
+impl Notifications {
+    async fn withdrawals(self, pool: &PgPool) -> Result<Vec<Uuid>, sqlx::Error> {
+        match self.finished {
+            Some(ids) => Ok(ids),
+            None => sqlx::query_scalar(FINISHED).fetch_all(pool).await,
+        }
+    }
+}
+
+// Historical writers do not publish a wakeup. Check both queues in one
+// round trip when idle. After any pending deliveries, use a fresh snapshot
+// for withdrawals so decisions made during the sweep are still visible.
+async fn due(pool: &PgPool) -> Result<Notifications, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "WITH queue AS MATERIALIZED (SELECT ARRAY(
+            SELECT id FROM public.mail_outbound_deliveries
+            WHERE status='pending_approval' AND raw_message IS NOT NULL AND approval_notified_at IS NULL
+              AND (approval_notification_after IS NULL OR approval_notification_after<=statement_timestamp())
+            ORDER BY created_at,id LIMIT 20
+         ) AS pending)
+         SELECT pending,CASE WHEN cardinality(pending)=0 THEN ARRAY({FINISHED}) END AS finished FROM queue"
+    ))
+    .fetch_one(pool)
+    .await
+}
+
 async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
-    // Bound the two queues independently so an unavailable Chat does not
-    // prevent the withdrawal of decisions already made in the Mail journal.
-    let pending:Vec<Uuid>=sqlx::query_scalar(
-        "SELECT id FROM public.mail_outbound_deliveries
-         WHERE status='pending_approval' AND raw_message IS NOT NULL AND approval_notified_at IS NULL
-           AND (approval_notification_after IS NULL OR approval_notification_after<=statement_timestamp())
-         ORDER BY created_at,id LIMIT 20"
-    ).fetch_all(pool).await?;
-    for id in pending {
+    let batch = due(pool).await?;
+    for &id in &batch.pending {
         if !matches!(
             timeout(Duration::from_secs(20), attempt(pool, id)).await,
             Ok(Ok(()))
@@ -52,14 +81,7 @@ async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
             tracing::warn!(%id,"Mail approval notification deferred");
         }
     }
-    let finished: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM public.mail_outbound_deliveries
-         WHERE status<>'pending_approval' AND approval_notified_at IS NOT NULL
-           AND approval_notification_after IS NOT NULL ORDER BY updated_at,id LIMIT 20",
-    )
-    .fetch_all(pool)
-    .await?;
-    for id in finished {
+    for id in batch.withdrawals(pool).await? {
         if !matches!(
             timeout(Duration::from_secs(2), withdraw(pool, id)).await,
             Ok(Ok(()))
@@ -112,12 +134,17 @@ async fn deliver(
     agent: i32,
     user: i32,
 ) -> Result<bool, sqlx::Error> {
-    if !authorize::lock_any(tx, user, None, &["MAIL_EDIT"]).await?
-        || !authorize::lock_any(tx, user, None, &["PERMISSION_DECIDE"]).await?
-    {
+    let grants = authorize::lock_granted_codes_in(
+        tx,
+        user,
+        None,
+        &["MAIL_EDIT", "PERMISSION_DECIDE", "AGENT_MANAGE_ALL"],
+    )
+    .await?;
+    if !grants.contains("MAIL_EDIT") || !grants.contains("PERMISSION_DECIDE") {
         return Ok(false);
     }
-    let global = authorize::lock_any(tx, user, None, &["AGENT_MANAGE_ALL"]).await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
     let Some(preview)=sqlx::query_as::<_,preview::Preview>(
         "SELECT d.sender_address,d.to_addresses,d.cc_addresses,d.bcc_addresses,d.subject,
             left(d.body,6000) AS body,left(nullif(d.html_body,''),6000) AS html,d.attachment_metadata,

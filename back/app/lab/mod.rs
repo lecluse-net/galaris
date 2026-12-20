@@ -1,5 +1,6 @@
 use crate::modules::Module;
 
+mod catalogue;
 mod datasets;
 mod from_execution;
 mod from_message;

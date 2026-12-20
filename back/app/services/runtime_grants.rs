@@ -20,6 +20,32 @@ pub(super) mod journal;
 /// scheduled backoff, then deny if the current authority is still unavailable.
 pub(crate) const LOCK_RETRY_MS: [u64; 8] = [1, 2, 4, 8, 16, 32, 64, 0];
 
+/// Deep renewals may extend only the exact, still-live grant issued on
+/// first dispatch. Preserve the canonical JSON representation while using
+/// the grant's indexed UUID for the lookup.
+pub(crate) async fn lock_extension(
+    db: &mut sqlx::PgConnection,
+    grant: &Value,
+    agent: i32,
+    run: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let Some(id) = grant.as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
+        return Ok(false);
+    };
+    if grant.as_str() != Some(id.to_string().as_str()) {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.runtime_run_grants WHERE id=$1 AND agent_id=$2
+           AND run_key=$3 AND active AND expires_at>clock_timestamp() FOR SHARE)",
+    )
+    .bind(id)
+    .bind(agent)
+    .bind(run)
+    .fetch_one(db)
+    .await
+}
+
 pub(super) fn fingerprint(key: &Encryption, mut value: Value) -> Result<String, sqlx::Error> {
     value.sort_all_objects();
     let data = serde_json::to_vec(&value).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
@@ -27,14 +53,16 @@ pub(super) fn fingerprint(key: &Encryption, mut value: Value) -> Result<String, 
 }
 
 #[derive(sqlx::FromRow)]
-struct Grant {
-    id: Uuid,
+pub(super) struct Grant {
+    pub(super) id: Uuid,
     run_key: Uuid,
-    attempt_key: Option<Uuid>,
-    target_ref: String,
-    target_revision: String,
-    context_key: String,
-    context_fingerprint: String,
+    pub(super) attempt_key: Option<Uuid>,
+    pub(super) target_ref: String,
+    pub(super) target_revision: String,
+    pub(super) context_key: String,
+    pub(super) context_fingerprint: String,
+    #[sqlx(flatten)]
+    pub(super) assignment: super::runtime_permissions::Assignment,
 }
 
 pub(crate) async fn resolve(
@@ -259,19 +287,38 @@ pub(crate) async fn review_grant(
         .is_some())
 }
 
+pub(super) async fn review_action(
+    tx: &mut Transaction<'_, Postgres>,
+    key: &Encryption,
+    agent: i32,
+    request: Uuid,
+) -> Result<Option<Grant>, sqlx::Error> {
+    let binding: Option<(Uuid, i32)> = sqlx::query_as(
+        "SELECT g.id,g.token_id FROM public.service_action_authorizations r
+         JOIN public.runtime_run_grants g ON g.id=r.runtime_grant_id AND g.agent_id=r.agent_id
+         WHERE r.id=$1 AND r.agent_id=$2 AND r.source='runtime'",
+    )
+    .bind(request)
+    .bind(agent)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((id, token)) = binding else {
+        return Ok(None);
+    };
+    find_grant(tx, key, agent, token, None, Some(id), true).await
+}
+
 pub(super) async fn control_grant(
     tx: &mut Transaction<'_, Postgres>,
     key: &Encryption,
     secret: &str,
     agent: i32,
     token: i32,
-) -> Result<Option<Uuid>, sqlx::Error> {
+) -> Result<Option<Grant>, sqlx::Error> {
     if secret.is_empty() || secret.len() > 4096 {
         return Ok(None);
     }
-    Ok(find_grant(tx, key, agent, token, Some(secret), None, true)
-        .await?
-        .map(|g| g.id))
+    find_grant(tx, key, agent, token, Some(secret), None, true).await
 }
 async fn live_assignment(
     tx: &mut Transaction<'_, Postgres>,
@@ -282,7 +329,9 @@ async fn live_assignment(
     review: Option<Uuid>,
 ) -> Result<Option<Grant>, sqlx::Error> {
     let grant=sqlx::query_as::<_,Grant>(
-        "SELECT g.id,g.run_key,g.attempt_key,g.target_ref,g.target_revision,g.context_key,g.context_fingerprint
+        "SELECT g.id,g.run_key,g.attempt_key,g.target_ref,g.target_revision,g.context_key,g.context_fingerprint,
+                g.agent_id,a.user_id AS owner,a.authorization_version AS version,
+                assignment.id AS target,assignment.revision
         FROM public.runtime_run_grants g
         JOIN public.agent_mcp_tokens t ON t.id=g.token_id AND t.agent_id=g.agent_id AND t.enabled AND t.hidden
         JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
@@ -366,16 +415,19 @@ async fn find_grant(
     if !bool::from(live.as_bytes().ct_eq(g.context_fingerprint.as_bytes())) {
         return Ok(None);
     }
+    Ok(still_active(tx, g.id).await?.then_some(g))
+}
+
+async fn still_active(db: &mut sqlx::PgConnection, id: Uuid) -> Result<bool, sqlx::Error> {
     // FOR SHARE protects against revocation but the clock keeps advancing
     // while a lease renewal finishes. Check expiry after obtaining the run.
-    let active = sqlx::query_scalar::<_, bool>(
+    sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM public.runtime_run_grants WHERE id=$1
          AND active AND (expires_at IS NULL OR expires_at>clock_timestamp()))",
     )
-    .bind(g.id)
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(active.then_some(g))
+    .bind(id)
+    .fetch_one(db)
+    .await
 }
 
 /// Only Work can supply a live, locked reservation. The context secret is

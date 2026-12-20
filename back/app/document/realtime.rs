@@ -35,12 +35,11 @@ fn access<'a>(
         let Ok(document) = Uuid::parse_str(resource) else {
             return Ok(false);
         };
-        let global = authorize::check_any(pool, actor, &["AGENT_MANAGE_ALL"]).await?;
-        let process_admin = authorize::check_any(pool, actor, &["PROCESS_ADMIN"]).await?;
+        let grants = authorize::granted_codes_in(pool, actor, &["AGENT_MANAGE_ALL", "PROCESS_ADMIN"]).await?;
         sqlx::query_scalar(concat!(
             include_str!("access.sql"), " SELECT EXISTS(SELECT FROM access WHERE allowed)"
-        )).bind(document).bind(actor.user.id).bind(None::<i32>).bind(process_admin)
-            .bind(global).bind(true).fetch_one(pool).await
+        )).bind(document).bind(actor.user.id).bind(None::<i32>).bind(grants.contains("PROCESS_ADMIN"))
+            .bind(grants.contains("AGENT_MANAGE_ALL")).bind(true).fetch_one(pool).await
     })
 }
 
@@ -59,14 +58,29 @@ fn event<'a>(
             }
             "invalidate" => data.as_object().is_some_and(serde_json::Map::is_empty),
             _ => match data.get("id").and_then(Value::as_str) {
-                Some(id) if resource.is_none_or(|resource| resource == id) => {
-                    access(pool, actor, id).await?
-                }
+                // The websocket dispatcher checks ROOM.allow for this exact
+                // actor/resource before invoking the event policy.
+                Some(id) => match resource {
+                    Some(authorized) => authorized == id,
+                    None => access(pool, actor, id).await?,
+                },
                 _ => false,
             },
         };
         Ok(allowed.then(|| data.clone()))
     })
+}
+
+/// Use only the shared public fields from the response read under lock.
+/// Never put document content, metadata or actor-specific rights on the bus.
+pub(super) async fn publish_public(db: &mut sqlx::PgConnection, row: &Value) -> Result<(), sqlx::Error> {
+    let notice = serde_json::json!({
+        "id":row["id"], "node_kind":"document",
+        "owner_agent_id":row["owner_agent_id"], "owner_user_id":row["owner_user_id"],
+        "revision":row["revision"], "lock_version":row["lock_version"], "media_type":row["media_type"],
+        "content_profile":row["content_profile"], "content_profile_version":row["content_profile_version"]
+    });
+    crate::core::websocket::notify(db, "document.update", None, notice).await
 }
 
 pub(super) async fn publish_update(db: &mut sqlx::PgConnection, id: Uuid) -> Result<(), sqlx::Error> {

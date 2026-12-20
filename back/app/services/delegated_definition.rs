@@ -224,6 +224,7 @@ pub(super) async fn apply(
             {
                 return Err(DENIED);
             }
+            crate::core::store::stage(tx, &["services"]).await.map_err(storage)?;
             return Ok(
                 json!({"success":true,"persisted":true,"deleted":true,"service_code":code,"refresh":{"complete":true}}),
             );
@@ -233,7 +234,7 @@ pub(super) async fn apply(
     let Outcome::Updated {
         definition,
         publish_roots: _, // File Share and existing observed roots are excluded by snapshot.
-        ..
+        changed,
     } = outcome
     else {
         return Err(DENIED);
@@ -258,6 +259,9 @@ pub(super) async fn apply(
         super::administration::persist_globals(tx, service, &settings.schema, saved)
             .await
             .map_err(|_| InferenceError::Storage)?;
+    }
+    if changed {
+        crate::core::store::stage(tx, &["services"]).await.map_err(storage)?;
     }
     Ok(
         json!({"success":true,"persisted":true,"service_code":code,"version":version(tx,code,key).await?,

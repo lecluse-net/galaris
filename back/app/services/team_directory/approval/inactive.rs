@@ -106,7 +106,11 @@ pub(crate) async fn cancel_unconsumed(
     .execute(&mut **db)
     .await
     .map_err(storage)?;
-    Ok(changed.rows_affected() == 1)
+    if changed.rows_affected() != 1 {
+        return Ok(false);
+    }
+    super::notifications::changed(db).await.map_err(storage)?;
+    Ok(true)
 }
 
 pub(crate) async fn can_cancel(

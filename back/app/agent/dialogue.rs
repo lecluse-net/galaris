@@ -1,6 +1,8 @@
 //! Current human dialogue authority, independent of the calling HTTP role.
 
-use sqlx::{Postgres, Transaction};
+use crate::core::authorize;
+use sqlx::{PgConnection, Postgres, Transaction};
+use std::sync::LazyLock;
 
 const TEAM_DIALOGUE_GRANT: &str = "FROM public.agent_teams agent_membership
     JOIN public.agent_groups team ON team.id = agent_membership.team_id AND team.deleted_at IS NULL
@@ -69,7 +71,70 @@ pub(crate) async fn lock_human_dialogue_for_role(
     user_id: i32,
     role_id: Option<i32>,
 ) -> Result<bool, sqlx::Error> {
-    let manager = sqlx::query_scalar::<_, i32>(
+    let Some(manager) = lock_participants(transaction, agent_id, user_id).await? else {
+        return Ok(false);
+    };
+    if manager == user_id || lock_unrestricted_dialogue(transaction, user_id, role_id).await? {
+        return Ok(true);
+    }
+    lock_team_contact(transaction, agent_id, user_id).await
+}
+
+/// Push delivery needs a single role granting both Chat and unrestricted
+/// dialogue. Never combine unrelated role assignments to establish it.
+pub(crate) async fn lock_role_contact(
+    transaction: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    user_id: i32,
+    roles: &[i32],
+) -> Result<bool, sqlx::Error> {
+    Ok(lock_contact_role(transaction, agent_id, user_id, roles).await?.is_some())
+}
+
+/// Recovery must keep the original preference order. Ownership or a team
+/// grant admits the first candidate even if a later role grants global access.
+pub(crate) async fn lock_contact_role(
+    transaction: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    user_id: i32,
+    roles: &[i32],
+) -> Result<Option<i32>, sqlx::Error> {
+    let Some(&first) = roles.first() else {
+        return Ok(None);
+    };
+    let Some(manager) = lock_participants(transaction, agent_id, user_id).await? else {
+        return Ok(None);
+    };
+    if manager == user_id {
+        return Ok(Some(first));
+    }
+    let mut granted = authorize::lock_roles_for(transaction, user_id, "AGENT_MANAGE_ALL").await?;
+    granted.sort_unstable();
+    let global = roles.iter().copied().find(|role| granted.binary_search(role).is_ok());
+    if global == Some(first) || lock_team_contact(transaction, agent_id, user_id).await? {
+        return Ok(Some(first));
+    }
+    Ok(global)
+}
+
+/// A denied global grant was already checked in the caller's repeatable snapshot.
+pub(super) async fn lock_local_contact(
+    transaction: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    user_id: i32,
+) -> Result<bool, sqlx::Error> {
+    let Some(manager) = lock_participants(transaction, agent_id, user_id).await? else {
+        return Ok(false);
+    };
+    Ok(manager == user_id || lock_team_contact(transaction, agent_id, user_id).await?)
+}
+
+async fn lock_participants(
+    transaction: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    user_id: i32,
+) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar(
         "SELECT agent.user_id
          FROM public.agents agent
          JOIN public.users human ON human.id = $2 AND human.is_active
@@ -79,18 +144,14 @@ pub(crate) async fn lock_human_dialogue_for_role(
     .bind(agent_id)
     .bind(user_id)
     .fetch_optional(&mut **transaction)
-    .await?;
-    let Some(manager) = manager else {
-        return Ok(false);
-    };
-    if manager == user_id {
-        return Ok(true);
-    }
+    .await
+}
 
-    if lock_unrestricted_dialogue(transaction, user_id, role_id).await? {
-        return Ok(true);
-    }
-
+async fn lock_team_contact(
+    transaction: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    user_id: i32,
+) -> Result<bool, sqlx::Error> {
     let team_grant = sqlx::query_scalar::<_, i32>(&format!(
         "SELECT team.id {TEAM_DIALOGUE_GRANT}
          WHERE agent_membership.agent_id = $1 AND human_membership.user_id = $2
@@ -104,6 +165,76 @@ pub(crate) async fn lock_human_dialogue_for_role(
     Ok(team_grant.is_some())
 }
 
+/// Scope projections in PostgreSQL so paginated consumers and requests for a
+/// single code need not materialize a user's full list of contact IDs.
+/// The first two parameters are the viewer and their locked global grant.
+pub(super) fn with_contacts(projection: &'static str) -> String {
+    format!(
+        "WITH contacts AS (
+            SELECT agent.id
+            FROM public.agents agent JOIN public.users human ON human.id = $1 AND human.is_active
+            WHERE agent.deleted_at IS NULL AND (agent.user_id = human.id OR $2 OR EXISTS (
+                SELECT 1 {TEAM_DIALOGUE_GRANT}
+                WHERE agent_membership.agent_id = agent.id AND human_membership.user_id = human.id
+            ))
+         ) {projection}"
+    )
+}
+
+/// Codes are the only fields needed by the compatibility models endpoint.
+/// The caller pins its API and global grants together before entering here.
+pub(super) async fn model_codes(
+    db: &mut PgConnection,
+    user: i32,
+    global: bool,
+) -> Result<Vec<String>, sqlx::Error> {
+    static CODES: LazyLock<String> = LazyLock::new(|| with_contacts(
+        "SELECT code FROM public.agents WHERE id IN (SELECT id FROM contacts) ORDER BY first_name,id",
+    ));
+    sqlx::query_scalar(&CODES)
+        .bind(user)
+        .bind(global)
+        .fetch_all(db)
+        .await
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct RoutingAgent {
+    pub(super) id: i32,
+    pub(super) code: String,
+    pub(super) driver: String,
+    pub(super) name: String,
+    pub(super) title: Option<String>,
+}
+
+/// Janus matches names across the live directory. A direct model request
+/// selects only its exact code. Final admission still locks the chosen target.
+pub(super) async fn routing_candidates(
+    tx: &mut Transaction<'_, Postgres>,
+    user: i32,
+    role: Option<i32>,
+    code: Option<&str>,
+) -> Result<Vec<RoutingAgent>, sqlx::Error> {
+    // Unknown model strings used to be compared in Rust. Keep the same
+    // no-match response for values PostgreSQL cannot store in varchar(50).
+    if code.is_some_and(|code| code.contains('\0') || code.chars().nth(50).is_some()) {
+        return Ok(Vec::new());
+    }
+    static DIRECTORY: LazyLock<String> = LazyLock::new(|| with_contacts(
+        "SELECT id,code,agent_driver AS driver,
+                btrim(concat_ws(' ',first_name,last_name)) AS name,job_title AS title
+         FROM public.agents WHERE id IN (SELECT id FROM contacts)
+           AND ($3::text IS NULL OR code=$3) ORDER BY first_name,id",
+    ));
+    let global = lock_unrestricted_dialogue(tx, user, role).await?;
+    sqlx::query_as(&DIRECTORY)
+        .bind(user)
+        .bind(global)
+        .bind(code)
+        .fetch_all(&mut **tx)
+        .await
+}
+
 /// Read candidates together from the same authorized catalogue transaction.
 pub(crate) async fn human_dialogue_scope(
     transaction: &mut Transaction<'_, Postgres>,
@@ -111,18 +242,34 @@ pub(crate) async fn human_dialogue_scope(
     role_id: Option<i32>,
 ) -> Result<Vec<i32>, sqlx::Error> {
     let unrestricted = lock_unrestricted_dialogue(transaction, user_id, role_id).await?;
-    sqlx::query_scalar(&format!(
-        "SELECT agent.id
-         FROM public.agents agent JOIN public.users human ON human.id = $1 AND human.is_active
-         WHERE agent.deleted_at IS NULL AND (agent.user_id = human.id OR $2 OR EXISTS (
-             SELECT 1 {TEAM_DIALOGUE_GRANT}
-             WHERE agent_membership.agent_id = agent.id AND human_membership.user_id = human.id
-         ))",
-    ))
-    .bind(user_id)
-    .bind(unrestricted)
-    .fetch_all(&mut **transaction)
-    .await
+    static IDS: LazyLock<String> = LazyLock::new(|| with_contacts("SELECT id FROM contacts"));
+    sqlx::query_scalar(&IDS)
+        .bind(user_id)
+        .bind(unrestricted)
+        .fetch_all(&mut **transaction)
+        .await
+}
+
+/// Intersect the live dialogue scope with an already selected room page,
+/// author list or set of readers without sending the whole directory back.
+pub(crate) async fn human_dialogue_subset(
+    transaction: &mut Transaction<'_, Postgres>,
+    user_id: i32,
+    role_id: Option<i32>,
+    candidates: &[i32],
+) -> Result<Vec<i32>, sqlx::Error> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let unrestricted = lock_unrestricted_dialogue(transaction, user_id, role_id).await?;
+    static IDS: LazyLock<String> =
+        LazyLock::new(|| with_contacts("SELECT id FROM contacts WHERE id=ANY($3)"));
+    sqlx::query_scalar(&IDS)
+        .bind(user_id)
+        .bind(unrestricted)
+        .bind(candidates)
+        .fetch_all(&mut **transaction)
+        .await
 }
 
 async fn lock_unrestricted_dialogue(
@@ -130,14 +277,5 @@ async fn lock_unrestricted_dialogue(
     user_id: i32,
     role_id: Option<i32>,
 ) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, i32>(&format!(
-        "SELECT assignment.id {UNRESTRICTED_DIALOGUE_GRANT}
-         ORDER BY assignment.id LIMIT 1
-         FOR SHARE OF assignment, role_grant, privilege",
-    ))
-    .bind(user_id)
-    .bind(role_id)
-    .fetch_optional(&mut **transaction)
-    .await?
-    .is_some())
+    authorize::lock_any(transaction, user_id, role_id, &["AGENT_MANAGE_ALL"]).await
 }

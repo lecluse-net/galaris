@@ -52,6 +52,7 @@ mod owner_options;
 mod ownership;
 mod privilege_migration;
 mod privileges;
+pub(crate) mod projection;
 pub(crate) mod realtime;
 mod references;
 mod safety;
@@ -75,7 +76,7 @@ mod topic_assignment;
 mod topic_catalogue;
 
 pub(crate) use attachment_metadata::Entry as AttachmentEntry;
-pub(crate) use attachment_metadata::{lock_owned_attachment, lock_owned_image};
+pub(crate) use attachment_metadata::{lock_owned_attachments, lock_owned_image, lock_owned_image_with_digest};
 pub(crate) use manager_projection::reconcile_folder_placements;
 #[cfg(target_os="linux")]
 pub(crate) use attachment_metadata::readable_attachment;
@@ -87,7 +88,7 @@ pub(crate) use manager_projection::{project_agent_archive, project_agent_manager
 pub(crate) use summary::generate_summary;
 pub(crate) use topic_assignment::{
     TopicAssignment, TopicAssignmentError, TopicKeywordMove, TopicResourceKind,
-    change_topic_assignment, topic_assignment_manual,
+    change_topic_assignment, change_topic_assignments, topic_assignment_manual,
 };
 pub(crate) use topic_catalogue::{TopicResource, agent_topic_resources, list_topic_resources, reassign_retired_topic};
 
@@ -176,8 +177,6 @@ pub(crate) fn project_team_access(
 
 pub(crate) fn project_agent_team_access(
     db: &mut sqlx::PgConnection,
-    _team: i32,
-    _agent: i32,
 ) -> futures_util::future::BoxFuture<'_, Result<(), sqlx::Error>> {
     Box::pin(invalidate_team_access(db))
 }

@@ -6,6 +6,42 @@ use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
+/// Composable with the Process worker's own eligibility query. A stale
+/// notice can only request a check, never prove the activity is accepted.
+pub(crate) const ACTIVITY_RUN_IDS: &str =
+    "SELECT CASE WHEN pg_input_is_valid(data->>'process_run_id','uuid')
+                 THEN (data->>'process_run_id')::uuid END
+     FROM public.work WHERE id=ANY($3::uuid[]) AND data->'native_process_activity'='true'::jsonb";
+
+/// The caller owns the Process node. The same assignment, requester and
+/// attempt must remain valid while that node consumes the Work result.
+pub(crate) async fn lock_process_activity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run: Uuid,
+    node: Uuid,
+    work: Uuid,
+    agent: i32,
+    requester: i32,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT w.status::text FROM public.process_node_attempts a
+         JOIN public.work w ON w.id=a.work_id
+         WHERE a.node_run_id=$1 AND a.work_id=$2 AND a.status='accepted'
+           AND w.agent_id=$3 AND w.requester_user_id=$4 AND w.requester_agent_id=$3
+           AND w.deleted_at IS NULL AND w.data->>'process_run_id'=$5
+           AND w.data->>'process_node_run_id'=$1::uuid::text
+           AND w.data->'native_process_activity'='true'
+         FOR SHARE OF a,w",
+    )
+    .bind(node)
+    .bind(work)
+    .bind(agent)
+    .bind(requester)
+    .bind(run.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+}
+
 #[derive(FromRow)]
 pub(crate) struct Status {
     pub(crate) id: Uuid,

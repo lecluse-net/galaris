@@ -7,7 +7,6 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     user::Actor,
     websocket::{self, EventPolicy},
 };
@@ -91,10 +90,11 @@ fn event<'a>(
             .await?;
         // Confirm the privilege and the current ACL in the same snapshot.
         // The socket's earlier eligibility check is not sufficient.
-        if !authorize::check_any_in(&mut *tx, actor, ACCESS).await? {
+        let grants = super::run_access::Grants::read(&mut tx, actor).await?;
+        if !grants.any(ACCESS) {
             return Ok(None);
         }
-        let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+        let (global, admin) = grants.management();
         if action == "delete" {
             let Ok(Removed {
                 id,
@@ -112,7 +112,6 @@ fn event<'a>(
         let Ok(Change { id, status }) = Change::deserialize(data) else {
             return Ok(None);
         };
-        let admin = authorize::check_any_in(&mut *tx, actor, &["PROCESS_ADMIN"]).await?;
         let permitted = sqlx::query_scalar::<_, bool>(&visible_run_query("TRUE", ""))
             .bind(id)
             .bind(actor.user.id)

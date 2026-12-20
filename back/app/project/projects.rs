@@ -1,34 +1,15 @@
 use super::*;
 use crate::app::{agent::share_directory::directory, share};
 
-pub(super) async fn options(db: &mut PgConnection, a: &Caller) -> Result<Value> {
-    Ok(sqlx::query_scalar(concat!(
-        include_str!("acl.sql"),
-        " SELECT coalesce(jsonb_agg(jsonb_build_object(
-            'id',p.id,'label',p.label,'icon',p.icon,'can_write',v.level=2 AND $4,
-            'current',pref.current_project_id IS NOT DISTINCT FROM p.id
-        ) ORDER BY lower(p.label),p.id),'[]')
-        FROM accessible_projects v JOIN projects p USING(id)
-        LEFT JOIN user_project_preferences pref ON pref.user_id=$1 WHERE v.level>0"
-    ))
-    .bind(a.user)
-    .bind(a.agent)
-    .bind(a.admin)
-    .bind(a.edit)
-    .fetch_one(db)
-    .await?)
-}
-
-pub(super) async fn require(db: &mut PgConnection, a: &Caller, id: i32, write: bool) -> Result<()> {
+pub(super) async fn require_edit(db: &mut PgConnection, a: &Caller, id: i32) -> Result<()> {
     let allowed: bool = sqlx::query_scalar(concat!(
         include_str!("acl.sql"),
-        " SELECT EXISTS(SELECT FROM accessible_projects WHERE id=$4 AND level >= $5)"
+        " SELECT EXISTS(SELECT FROM accessible_projects WHERE id=$4 AND level=2)"
     ))
     .bind(a.user)
     .bind(a.agent)
     .bind(a.admin)
     .bind(id)
-    .bind(if write { 2 } else { 1 })
     .fetch_one(db)
     .await?;
     if !allowed {
@@ -37,17 +18,36 @@ pub(super) async fn require(db: &mut PgConnection, a: &Caller, id: i32, write: b
     Ok(())
 }
 
-async fn select(db: &mut PgConnection, user: i32, id: i32) -> Result<bool> {
-    let selected = sqlx::query(
-        "INSERT INTO user_project_preferences(user_id,current_project_id) VALUES($1,$2)
-        ON CONFLICT(user_id) DO UPDATE SET current_project_id=excluded.current_project_id
-        WHERE user_project_preferences.current_project_id IS DISTINCT FROM excluded.current_project_id",
-    )
-    .bind(user)
+async fn select(db: &mut PgConnection, a: &Caller, id: i32) -> Result<bool> {
+    sqlx::query_scalar(concat!(
+        include_str!("acl.sql"),
+        ", chosen AS (SELECT id FROM accessible_projects WHERE id=$4 AND level>0),
+           selected AS (", include_str!("set_preference.sql"), ")
+         SELECT EXISTS(SELECT FROM selected) FROM chosen",
+    ))
+    .bind(a.user)
+    .bind(a.agent)
+    .bind(a.admin)
     .bind(id)
-    .execute(db)
-    .await?;
-    Ok(selected.rows_affected() != 0)
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(missing)
+}
+
+fn fields(p: &Value) -> Result<(&str, Option<&str>, &str)> {
+    fn optional(value: &Value) -> Result<Option<&str>> {
+        match value {
+            Value::Null => Ok(None),
+            Value::String(text) => Ok(Some(text)),
+            _ => Err(invalid()),
+        }
+    }
+    let label = p["label"].as_str().ok_or_else(invalid)?.trim();
+    let icon = optional(&p["icon"])?;
+    if label.is_empty() || icon.is_some_and(|s| s.len() > 262144) {
+        return Err(invalid());
+    }
+    Ok((label, icon, optional(&p["description"])?.unwrap_or_default()))
 }
 
 pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value, batch: &mut events::Batch) -> Result<Value> {
@@ -89,8 +89,7 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
     let id: Option<i32> = required(&p["id"])?;
     if action == "select_project" {
         if let Some(id) = id {
-            require(db, a, id, false).await?;
-            if select(db, user, id).await? {
+            if select(db, a, id).await? {
                 batch.fact(Fact::ProjectSelected, Uuid::new_v4());
             }
         } else {
@@ -102,17 +101,21 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
         return Ok(json!({}));
     }
     let id = if let Some(id) = id {
-        require(db, a, id, false).await?;
         let track = action == "share_project" && batch.tracks_access();
-        let (mut data, key, owner, version, before): (Value, Uuid, i32, i32, Option<access_events::Capture>) = sqlx::query_as(
-            "SELECT jsonb_build_object('id',id,'label',label,'icon',icon,'description',description,
-             'lock_version',lock_version),share_id,owner_user_id,lock_version,
-             CASE WHEN $2 AND owner_user_id=$3 THEN project_file_readers(id,NULL,'{}') END FROM projects
-             WHERE id=$1 AND deleted_at IS NULL",
-        )
+        let (mut data, key, owner, version, before): (Value, Uuid, i32, i32, Option<access_events::Capture>) = sqlx::query_as(concat!(
+            include_str!("acl.sql"),
+            " SELECT CASE WHEN $6 THEN jsonb_build_object('id',p.id,'label',p.label,'icon',p.icon,
+                'description',p.description,'lock_version',p.lock_version) ELSE '{}'::jsonb END,
+                p.share_id,p.owner_user_id,p.lock_version,
+                CASE WHEN $5 AND p.owner_user_id=$1 THEN project_file_readers(p.id,NULL,'{}') END
+              FROM accessible_projects v JOIN projects p USING(id) WHERE v.id=$4 AND v.level>0",
+        ))
+        .bind(user)
+        .bind(a.agent)
+        .bind(a.admin)
         .bind(id)
         .bind(track)
-        .bind(user)
+        .bind(action == "project")
         .fetch_optional(&mut **db)
         .await?
         .ok_or_else(missing)?;
@@ -177,14 +180,26 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
                 return Err(conflict());
             }
             batch.fact(Fact::ProjectDeleted, key);
-        } else {
-            if action == "save_project" && (
-                p["label"].as_str().map(str::trim) != data["label"].as_str()
-                || p["icon"] != data["icon"]
-                || p["description"].as_str().unwrap_or_default() != data["description"].as_str().unwrap_or_default()
-            ) {
-                batch.fact(Fact::ProjectUpdated, Uuid::new_v5(&key, &version.to_be_bytes()));
+        } else if action == "save_project" {
+            let (label, icon, description) = fields(p)?;
+            let updated = sqlx::query(
+                "UPDATE projects SET label=$2,icon=$3,description=$4,updated_at=now(),
+                 updated_by=$5,lock_version=lock_version+1 WHERE id=$1
+                   AND (label,icon,description) IS DISTINCT FROM ($2,$3,$4)",
+            )
+            .bind(id)
+            .bind(label)
+            .bind(icon)
+            .bind(description)
+            .bind(user)
+            .execute(&mut **db)
+            .await
+            .map_err(input_error)?;
+            if updated.rows_affected() == 0 {
+                return Ok(json!({"id":id}));
             }
+            batch.fact(Fact::ProjectUpdated, Uuid::new_v5(&key, &version.to_be_bytes()));
+        } else {
             let after: Option<access_events::Capture> = sqlx::query_scalar(
                 "UPDATE projects SET updated_at=now(),updated_by=$2,lock_version=lock_version+1 WHERE id=$1
                  RETURNING CASE WHEN $3::uuid[] IS NOT NULL THEN project_file_readers(NULL,NULL,$3) END")
@@ -195,39 +210,27 @@ pub(super) async fn handle(db: &mut Tx<'_>, a: &Caller, action: &str, p: &Value,
         }
         id
     } else if action == "save_project" {
-        let id = sqlx::query_scalar(
+        let (label, icon, description) = fields(p)?;
+        let id = sqlx::query_scalar(concat!(
             "WITH config AS (INSERT INTO share_configs(id,resource_kind,created_by)
-            VALUES(gen_random_uuid(),'project',$1) RETURNING id)
-            INSERT INTO projects(label,owner_user_id,created_by,share_id)
-            SELECT btrim($2),$1,$1,id FROM config RETURNING id",
-        )
+                VALUES(gen_random_uuid(),'project',$1) RETURNING id),
+             chosen AS (
+                INSERT INTO projects(label,owner_user_id,created_by,share_id,icon,description)
+                SELECT $2,$1,$1,id,$3,$4 FROM config RETURNING id
+             ) ", include_str!("set_preference.sql"),
+        ))
         .bind(user)
-        .bind(required::<String>(&p["label"])?)
+        .bind(label)
+        .bind(icon)
+        .bind(description)
         .fetch_one(&mut **db)
         .await
         .map_err(input_error)?;
-        select(db, user, id).await?;
         batch.fact(Fact::ProjectCreated, Uuid::new_v4());
         id
     } else {
         return Err(invalid());
     };
-    if action == "save_project" {
-        let label: String = required(&p["label"])?;
-        let icon: Option<String> = required(&p["icon"])?;
-        let description: Option<String> = required(&p["description"])?;
-        if label.trim().is_empty() || icon.as_ref().is_some_and(|s| s.len() > 262144) {
-            return Err(invalid());
-        }
-        sqlx::query("UPDATE projects SET label=$2,icon=$3,description=coalesce($4,'') WHERE id=$1")
-            .bind(id)
-            .bind(label.trim())
-            .bind(icon)
-            .bind(description)
-            .execute(&mut **db)
-            .await
-            .map_err(input_error)?;
-    }
     websocket::notify(db, "project.invalidate", None, json!({})).await?;
     Ok(json!({"id":id}))
 }

@@ -12,10 +12,9 @@ use uuid::Uuid;
 
 use super::{
     ProcessReference,
-    run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG, visible_run_projection},
+    run_access::{Access, Grants, NATIVE_ACL, PRINCIPALS, SHARE_CONFIG, visible_run_projection},
 };
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -61,15 +60,13 @@ async fn search(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, READ).await? {
-        return Err(authorize::missing_privileges(&headers, READ));
-    }
+    let grants = Grants::require(&mut tx, &actor, &headers, READ).await?;
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Process search");
     let Query(Search { query, agent_id }) = input.map_err(|_| invalid())?;
     if query.chars().count() > 200 || query.contains('\0') || agent_id.is_some_and(|id| id <= 0) {
         return Err(invalid());
     }
-    let (global, admin) = scope(&mut tx, &actor, agent_id).await?;
+    let (global, admin) = grants.acting_as(&mut tx, &actor, agent_id).await?;
     let user = actor.user.id;
     let term = query
         .replace('/', "//")
@@ -306,33 +303,4 @@ pub(super) async fn verify(
         .execute(pool)
         .await
         .unwrap();
-}
-
-async fn scope(
-    db: &mut sqlx::PgConnection,
-    actor: &Actor,
-    agent_id: Option<i32>,
-) -> Result<(bool, bool), ApiError> {
-    let user = actor.user.id;
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    if let Some(id) = agent_id {
-        let managed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM public.agents
-             WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3))",
-        )
-        .bind(id)
-        .bind(user)
-        .bind(global)
-        .fetch_one(&mut *db)
-        .await?;
-        if !managed {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "Agent not found in the current management scope.",
-            ));
-        }
-    }
-    let admin =
-        agent_id.is_none() && authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
-    Ok((global, admin))
 }

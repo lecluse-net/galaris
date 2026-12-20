@@ -24,20 +24,17 @@ async fn capabilities(
     tx: &mut Tx<'_>,
     permit: &Permit,
 ) -> Result<Vec<&'static str>, InferenceError> {
-    let mut enabled = Vec::new();
-    for (name, tool) in [
-        ("info", &caps::FILE_INFO),
-        ("read", &caps::FILE_READ),
-        ("list", &caps::FILE_LIST),
-        ("search", caps::DocumentRead::Search.tool()),
-    ] {
-        match caps::require_enabled(tx, permit.service, permit.connection, tool).await {
-            Ok(()) => enabled.push(name),
-            Err(InferenceError::Forbidden) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(enabled)
+    use crate::app::connection::capabilities::State;
+    let tools = [
+        &caps::FILE_INFO,
+        &caps::FILE_READ,
+        &caps::FILE_LIST,
+        caps::DocumentRead::Search.tool(),
+    ];
+    let policies = caps::tool_policies(tx, permit.service, Some(permit.connection), &tools).await?;
+    Ok(["info", "read", "list", "search"].into_iter().zip(policies)
+        .filter_map(|(name, grant)| (grant.effective_state == State::Enabled).then_some(name))
+        .collect())
 }
 
 impl Permit {
@@ -109,7 +106,7 @@ pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, 
     let formats = if permit.documents {
         formats::catalogue()
     } else {
-        Vec::new()
+        &[]
     };
     Ok(json!({"schemes":schemes,"document_formats":formats}).to_string())
 }

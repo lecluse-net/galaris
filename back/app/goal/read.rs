@@ -2,6 +2,23 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// Work admission must pin the live Goal assigned to this agent before
+/// selecting the weekly retrospective execution policy.
+pub(crate) async fn lock_work_context(
+    db: &mut PgConnection,
+    goal: Uuid,
+    agent: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT is_weekly_retrospective FROM public.goals
+         WHERE id=$1 AND agent_id=$2 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(goal)
+    .bind(agent)
+    .fetch_one(db)
+    .await
+}
+
 pub(super) async fn detail(
     db: &mut PgConnection,
     goal: Uuid,
@@ -28,7 +45,15 @@ pub(super) async fn details(
     global: bool,
     projected: bool,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    details_at(db, goals, user, global, projected.then(chrono::Utc::now)).await
+    details_at(db, goals, user, global, projected.then(chrono::Utc::now), View::Operator).await
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum View {
+    Operator,
+    // A mutation may transfer the Goal. Resolve its connection only for the new owner.
+    Agent(i32),
+    Resource,
 }
 
 pub(super) async fn details_at(
@@ -37,23 +62,32 @@ pub(super) async fn details_at(
     user: i32,
     global: bool,
     reference: Option<chrono::DateTime<chrono::Utc>>,
+    view: View,
 ) -> Result<Vec<Value>, sqlx::Error> {
+    if goals.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = sqlx::query_as::<_, super::windows::Projection>(
         "SELECT jsonb_build_object(
             'id',g.id,'revision',g.revision,'title',g.title,'description',g.description,
             'tracking_document_id',g.tracking_document_id,'tracking_content',d.content,
             'content_media_type','text/html','content_profile','rich-text','content_profile_version',1,
             'agent_id',g.agent_id,'agent_name',trim(concat_ws(' ',a.first_name,a.last_name)),'agent_code',a.code,
-            'category_id', CASE WHEN cat.created_by=$2 AND cat.deleted_at IS NULL THEN cat.id END,
+            'category_id', CASE WHEN $4 AND cat.created_by=$2 AND cat.deleted_at IS NULL THEN cat.id END,
             'memory_item_id',g.memory_item_id,'is_weekly_retrospective',g.is_weekly_retrospective,
             'process_definition_id',g.process_definition_id,'requester_user_id',g.requester_user_id,
             'referrer',CASE WHEN g.referrer_type IS NOT NULL THEN jsonb_build_object(
                 'type',g.referrer_type,'agent_id',g.referrer_agent_id,'agent_code',ref.code,
-                'connection_id',g.referrer_connection_id,'user_id',g.referrer_user_id,
+                'user_id',g.referrer_user_id,
                 'display_name',CASE WHEN ref.id IS NOT NULL THEN trim(concat_ws(' ',ref.first_name,ref.last_name))
                     ELSE coalesce(nullif(g.referrer_display_name,''),g.referrer_user_id,'Agent #'||g.referrer_agent_id::text) END,
                 'platform',g.referrer_platform
-            ) END,
+            ) || CASE WHEN $4 THEN jsonb_build_object('connection_id',g.referrer_connection_id)
+                      WHEN g.referrer_connection_id IS NULL THEN '{}'::jsonb
+                      ELSE jsonb_build_object('service_code',(
+                          SELECT s.code FROM public.connections c JOIN public.services s ON s.id=c.service_id
+                          WHERE c.id=g.referrer_connection_id AND ($5::int IS NULL OR c.agent_id=$5)
+                      )) END END,
             'parent_goal_id',g.parent_goal_id,'parent_title',parent.title,'children_count',children.total,
             'cycle_delay_seconds',g.cycle_delay_seconds,'recurrence',g.recurrence,
             'schedule_enabled',g.schedule_enabled,'schedule',g.schedule,'referrer_max_reminders',g.referrer_max_reminders,
@@ -102,9 +136,11 @@ pub(super) async fn details_at(
     .bind(goals)
     .bind(user)
     .bind(global)
+    .bind(matches!(view, View::Operator))
+    .bind(match view { View::Agent(owner) => Some(owner), _ => None })
     .fetch_all(&mut *db)
     .await?;
-    let Some(now) = reference else {
+    let Some(now) = reference.filter(|_| !rows.is_empty()) else {
         return Ok(rows.into_iter().map(|row| row.node).collect());
     };
     let config = super::windows::settings(db).await?;

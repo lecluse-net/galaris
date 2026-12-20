@@ -79,7 +79,27 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
         .bind(&code).bind(agent).bind(key.encrypt("https://calendar.example.invalid/collection/"))
         .fetch_one(&db).await.unwrap();
     discovery_and_retry(&db, feed, &key).await;
+    let due = upcoming(&db).await.unwrap();
+    assert!(due.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+    assert!(due.len() == 20 || due.contains(&(feed, 0)));
+    // A worker disappears with a live lease. A manual request made while
+    // it was offline must become eligible at expiry, without an early fetch.
+    let abandoned = claim(&db, feed).await.unwrap().unwrap();
+    sqlx::query(
+        "UPDATE calendar_feeds SET next_sync_at=NULL,lease_expires_at=now()+interval '2 minutes'
+         WHERE id=$1 AND lease_token=$2",
+    ).bind(feed).bind(abandoned.lease).execute(&db).await.unwrap();
+    let waiting = upcoming(&db).await.unwrap();
+    assert!(waiting.len() == 20 || waiting.iter().any(|(id, delay)|
+        *id == feed && (30_000..=120_000).contains(delay)));
+    assert!(claim(&db, feed).await.unwrap().is_none());
+    sqlx::query("UPDATE calendar_feeds SET lease_expires_at=now()-interval '1 second' WHERE id=$1")
+        .bind(feed).execute(&db).await.unwrap();
     let job = claim(&db, feed).await.unwrap().unwrap();
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT state='interrupted' AND error_category='LeaseExpired'
+         FROM calendar_sync_runs WHERE id=$1",
+    ).bind(abandoned.run).fetch_one(&db).await.unwrap());
     assert!(claim(&db, feed).await.unwrap().is_none());
     let mut progress = Progress::default();
     let url = Url::parse("https://calendar.example.invalid/collection/incoming.ics").unwrap();
@@ -253,9 +273,16 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
         (2, 1, true, "conflict".into())
     );
     // A provider can converge to the local edit, then replay the same snapshot.
+    let mut previous = None;
     for _ in 0..2 {
         let agreed = incoming(vec![remote("unchanged", "local pending edit")], false);
         apply(&db, &job, &key, agreed, &mut progress).await.unwrap();
+        let version: String = sqlx::query_scalar(
+            "SELECT xmin::text FROM public.calendar_events WHERE calendar_id=$1 AND uid='unchanged'",
+        ).bind(feed).fetch_one(&db).await.unwrap();
+        if let Some(first) = previous.replace(version.clone()) {
+            assert_eq!(version, first, "provider replay must not rewrite the event");
+        }
     }
     let resolved: bool = sqlx::query_scalar(
         "SELECT NOT conflict AND revision=2 AND synced_revision=2 FROM public.calendar_events
@@ -266,8 +293,9 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
     .await
     .unwrap();
     assert!(resolved);
-    sqlx::query("UPDATE public.calendar_feeds SET source_revision=source_revision+1,lease_token=NULL,lease_expires_at=NULL WHERE id=$1")
-        .bind(feed).execute(&db).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    authorization_changed(&mut tx, job.source.connection_id).await.unwrap();
+    tx.commit().await.unwrap();
     transport::fixture::exercise(
         |_| panic!("a lost lease must prevent the provider call"),
         async {
@@ -338,7 +366,7 @@ async fn discovery_and_retry(db: &PgPool, feed: i32, key: &Encryption) {
     transport::fixture::exercise(
         |request| {
             let body = match request.method().as_str() {
-                "PROPFIND" => ["collection", "sibling"].map(|name| format!(
+                "PROPFIND" => ["collection", "sibling", "third"].map(|name| format!(
                     "<d:response><d:href>/{name}/</d:href><d:propstat><d:prop>
                      <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
                      <d:displayname>{name}</d:displayname>
@@ -367,6 +395,6 @@ async fn discovery_and_retry(db: &PgPool, feed: i32, key: &Encryption) {
     .fetch_one(db)
     .await
     .unwrap();
-    assert_eq!(outcome, ("error".into(), "success".into(), 2));
+    assert_eq!(outcome, ("error".into(), "success".into(), 3));
     due().await;
 }

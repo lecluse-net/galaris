@@ -10,11 +10,11 @@ use super::{
         self,
         cases::Case,
         commands::restore::{self, Prepared},
+        store::{self, imports::{self, CapturedCase}},
     },
     mcp::source_import,
 };
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -69,10 +69,10 @@ pub(super) async fn scope(
     headers: &HeaderMap,
     mechanism: &str,
 ) -> Result<(Tx, Option<i32>), ApiError> {
-    let mut tx = datasets::access(state, actor, headers, mechanism, true).await?;
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    Ok((tx, (!global).then_some(actor.user.id)))
+    let codes = datasets::permissions(mechanism)?;
+    let mut tx = state.pool.begin().await?;
+    let grants = actor.lock_grants(&mut tx, headers, &codes[1..], &["AGENT_MANAGE_ALL"]).await?;
+    Ok((tx, (!grants.contains("AGENT_MANAGE_ALL")).then_some(actor.user.id)))
 }
 
 async fn import(
@@ -100,9 +100,7 @@ async fn import(
         return Err(invalid());
     }
     let source = input.source_id.or(input.call_id).ok_or_else(invalid)?;
-    sqlx::query("SELECT id FROM lab_evaluation_datasets WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL")
-        .bind(dataset).bind(&mechanism).fetch_optional(&mut *tx).await?
-        .ok_or_else(||datasets::missing_dataset(&headers))?;
+    store::require_dataset(&mut tx, &mechanism, dataset, &headers).await?;
     let name = input.name.filter(|n| !n.is_empty());
     let saved = if mechanism == "topic_classification" {
         topic(
@@ -157,17 +155,9 @@ async fn topic(
     headers: &HeaderMap,
 ) -> Result<Case, ApiError> {
     // Freeze the manager's link to the journal before loading any room history.
-    sqlx::query(
-        "SELECT m.id FROM messenger_messages m
-        JOIN connections c ON c.id=m.connection_id JOIN agents a ON a.id=c.agent_id
-        WHERE m.id=$1 AND m.deleted_at IS NULL AND a.deleted_at IS NULL
-          AND ($2::integer IS NULL OR a.user_id=$2) FOR SHARE OF m,c,a",
-    )
-    .bind(source)
-    .bind(owner)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| datasets::cases::missing(headers))?;
+    if !crate::app::messenger::lock_managed_message(tx, source, owner).await? {
+        return Err(datasets::cases::missing(headers));
+    }
     let journal: Value = sqlx::query_scalar(include_str!("mcp/source_import.sql"))
         .bind(source)
         .bind(true)
@@ -176,23 +166,9 @@ async fn topic(
         .ok_or_else(|| datasets::cases::missing(headers))?;
     let page = source_import::topic_case(journal, &json!(source), name).map_err(|_| invalid())?;
     // Empty topic labels are intentional. The editor must complete them before a run.
-    sqlx::query_as(
-        "INSERT INTO lab_evaluation_cases(id,dataset_id,name,enabled,readiness,
-                  input_data,expected_output,reference,source_capture,created_by)
-         SELECT gen_random_uuid(),id,$2,true,'draft',$3,$4,$5,$6,$7 FROM lab_evaluation_datasets
-         WHERE id=$1 AND mechanism='topic_classification' AND deleted_at IS NULL
-         FOR SHARE RETURNING *",
-    )
-    .bind(dataset)
-    .bind(page.name)
-    .bind(page.input)
-    .bind(page.output)
-    .bind(page.reference)
-    .bind(page.captured)
-    .bind(creator)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| datasets::missing_dataset(headers))
+    page.insert(tx, dataset, "topic_classification", Some(creator))
+        .await?
+        .ok_or_else(|| datasets::missing_dataset(headers))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -206,15 +182,9 @@ pub(super) async fn save(
     creator: Option<i32>,
     headers: &HeaderMap,
 ) -> Result<Result<Case, Value>, ApiError> {
-    let info = sqlx::query_as(
-        "SELECT id,revision,name,parameters,configuration FROM lab_evaluation_datasets
-          WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR UPDATE",
-    )
-    .bind(dataset)
-    .bind(mechanism)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| datasets::missing_dataset(headers))?;
+    let info = imports::lock_target(tx, dataset, mechanism)
+        .await?
+        .ok_or_else(|| datasets::missing_dataset(headers))?;
     let prepared = restore::prepare_import(tx, mechanism, info, &mut source.capture, &confirmation)
         .await
         .map_err(|error| match error {
@@ -256,11 +226,18 @@ pub(super) async fn save(
         .chars()
         .take(400)
         .collect::<String>();
-    let row=sqlx::query_as("INSERT INTO lab_evaluation_cases(id,dataset_id,name,enabled,readiness,
-         input_data,expected_output,reference,source_capture,source_work_id,source_work_revision,created_by)
-         VALUES(gen_random_uuid(),$1,$2,true,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *")
-        .bind(dataset).bind(name).bind(readiness).bind(input).bind(output).bind(source.reference)
-        .bind(source.capture).bind(source.work).bind(source.revision).bind(creator)
-        .fetch_one(&mut **tx).await?;
+    let row = CapturedCase {
+        name,
+        input,
+        output,
+        reference: source.reference,
+        captured: source.capture,
+        readiness,
+        work: source.work,
+        revision: source.revision,
+    }
+    .insert(tx, dataset, mechanism, creator)
+    .await?
+    .ok_or_else(|| datasets::missing_dataset(headers))?;
     Ok(Ok(row))
 }

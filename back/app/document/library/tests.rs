@@ -538,7 +538,10 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     use sha2::{Digest, Sha256};
     let mut tx = pool.begin().await.unwrap();
     let (data, _) = document(&mut tx, Some(writer), None, "data", &[]).await;
-    let html = format!(r#"<form data-dataset="data://{data}"></form>"#);
+    let missing = Uuid::new_v4();
+    let html = format!(r#"<form data-dataset="data://{data}"></form>
+        <div data-dataset="data://{missing}" data-dataset-alias="missing"></div>
+        <div data-dataset="document://{data}" data-dataset-alias="mirror"></div>"#);
     sqlx::query("UPDATE documents SET content=$2, content_hash=$3 WHERE id=$1")
         .bind(carrier).bind(&html).bind(hex::encode(Sha256::digest(&html)))
         .execute(&mut *tx).await.unwrap();
@@ -669,6 +672,17 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     let blocked = reply(application(read.clone()), StatusCode::FORBIDDEN).await;
     assert_eq!(blocked["detail"]["code"], "permission_required");
     let granted = reply(consent(&editor, json!("read")), StatusCode::OK).await;
+    // A missing binding must not shift later declarations or duplicate an
+    // existing consent onto a second alias of the same Data document.
+    let bindings = granted["grants"].as_array().unwrap();
+    assert_eq!(bindings.len(), 3);
+    assert_eq!(bindings[0]["access"], "read");
+    assert!(bindings[0]["dataset_title"].is_string());
+    assert_eq!(bindings[1]["alias"], "missing");
+    assert!(bindings[1]["dataset_title"].is_null());
+    assert_eq!(bindings[2]["alias"], "mirror");
+    assert_eq!(bindings[2]["dataset_title"], bindings[0]["dataset_title"]);
+    assert!(bindings[2]["access"].is_null());
     assert_eq!(reply(consent(&editor, json!("read")), StatusCode::OK).await, granted);
     assert_eq!(reply(application(read.clone()),StatusCode::OK).await, json!({"revision":1,"data":{}}));
     let replace = json!({"document_revision":1,"operation":"replace","expected_revision":1,"value":[]});

@@ -6,14 +6,14 @@ use axum::{
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-use super::{EDIT, global_scope, granted, not_found, transaction};
+use super::{EDIT, MANAGE_ALL, not_found, transaction};
 use crate::{
     app::{
         document::{
             TopicAssignment, TopicAssignmentError, TopicKeywordMove, TopicResourceKind,
-            change_topic_assignment,
+            change_topic_assignment, change_topic_assignments,
         },
-        topic::lock_existing,
+        topic::{lock_existing, read::lock_topics},
     },
     core::{
         events::{self, Fact},
@@ -147,14 +147,15 @@ pub(super) async fn change_resource(
     if data.expected_lock_version < 1 {
         return Err(invalid());
     }
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    if !granted(&mut db, &actor, privileges).await? {
+    let (mut db, grants) =
+        transaction(&state, &actor, &headers, EDIT, false, &[MANAGE_ALL, privileges]).await?;
+    if !grants.any(privileges) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Resource editing is required",
         ));
     }
-    let global = global_scope(&mut db, &actor).await?;
+    let global = grants.any(MANAGE_ALL);
     if !lock_existing(&mut db, data.topic_id).await? {
         return Err(not_found(&headers));
     }
@@ -183,24 +184,23 @@ async fn move_library(
     headers: &HeaderMap,
     mut documents: Vec<(Uuid, TopicAssignment<'_>)>,
 ) -> Result<StatusCode, ApiError> {
-    let mut db = transaction(state, actor, headers, EDIT, false).await?;
-    if !granted(&mut db, actor, DOCUMENT_EDIT).await? {
+    let (mut db, grants) =
+        transaction(state, actor, headers, EDIT, false, &[MANAGE_ALL, DOCUMENT_EDIT]).await?;
+    if !grants.any(DOCUMENT_EDIT) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Document editing is required",
         ));
     }
-    let global = global_scope(&mut db, actor).await?;
+    let global = grants.any(MANAGE_ALL);
     let mut topics: Vec<_> = documents
         .iter()
         .filter_map(|(_, data)| data.topic_id)
         .collect();
     topics.sort_unstable();
     topics.dedup();
-    for topic in topics {
-        if !lock_existing(&mut db, topic).await? {
-            return Err(not_found(headers));
-        }
+    if !lock_topics(&mut db, &topics).await? {
+        return Err(not_found(headers));
     }
     documents.sort_unstable_by_key(|(id, _)| *id);
     if documents
@@ -211,21 +211,18 @@ async fn move_library(
     }
     let ids: Vec<_> = documents.iter().map(|(id, _)| *id).collect();
     let mut facts = Vec::new();
-    for (id, assignment) in documents {
-        let previous = assignment.expected_topic_id;
-        let next = assignment.topic_id;
-        change_topic_assignment(
-            &mut db,
-            id,
-            actor.user.id,
-            global,
-            TopicResourceKind::Document,
-            assignment,
-        )
-        .await
-        .map_err(assignment_error)?;
-        assignment_facts(&mut facts, previous, next);
+    for (_, assignment) in &documents {
+        assignment_facts(&mut facts, assignment.expected_topic_id, assignment.topic_id);
     }
+    change_topic_assignments(
+        &mut db,
+        actor.user.id,
+        global,
+        TopicResourceKind::Document,
+        documents,
+    )
+    .await
+    .map_err(assignment_error)?;
     events::commit(db, facts).await?;
     crate::app::document::after_document_updates(&state.pool, &ids, actor.user.id).await;
     Ok(StatusCode::NO_CONTENT)

@@ -8,11 +8,10 @@ use axum::{
 use caseless::Caseless;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
-use uuid::Uuid;
 
 use super::{READ, invalid, unavailable, uri};
 use crate::{
-    app::{file_share::access, messenger::{self, native_input, native_room}},
+    app::{file_share::access, messenger::file_browser::{self, Attachment, Room}},
     core::{http::{ApiError, AppState}, user::Actor},
 };
 
@@ -20,25 +19,10 @@ type Tx = Transaction<'static, Postgres>;
 
 const SAFE: &[u8] = b"!$&'()*+,;=@:";
 
-struct Room {
-    id: Uuid,
-    connection: i32,
-    service: i32,
-    locator: String,
-}
-
 impl Room {
     fn uri(&self) -> String {
         format!("chat://{}/", uri::encode(&self.locator, SAFE))
     }
-}
-
-#[derive(sqlx::FromRow)]
-struct Attachment {
-    id: Uuid,
-    name: String,
-    media_type: String,
-    size: Option<i64>,
 }
 
 impl Attachment {
@@ -63,55 +47,6 @@ fn locator(reference: &str) -> Option<String> {
     (!matches!(value, "" | ".") && !value.starts_with('/')).then(|| value.to_owned())
 }
 
-async fn room(
-    db: &mut Tx,
-    agent: i32,
-    locator: &str,
-    headers: &HeaderMap,
-) -> Result<Room, ApiError> {
-    let missing = || unavailable(headers);
-    if !native_input::channel_enabled(db).await? {
-        return Err(missing());
-    }
-    let account = native_room::lock_connection(db, agent).await?.ok_or_else(missing)?;
-    let local = Uuid::parse_str(locator).ok();
-    // A UUID always names a local room. Only non-UUID locators match external IDs.
-    let (id, external): (Uuid, String) = sqlx::query_as(
-        "SELECT r.id,r.external_id FROM public.messenger_rooms r
-         JOIN public.services s ON s.id=$2
-         WHERE r.connection_id=$1 AND r.deleted_at IS NULL
-           AND CASE WHEN $3::uuid IS NULL THEN r.external_id=$4 ELSE r.id=$3 END
-           AND s.messenger_config->>'service'='internal'
-           AND nullif(s.mail_config,'null'::jsonb) IS NULL
-           AND (nullif(s.file_share_config,'null'::jsonb) IS NULL OR r.external_id=$4)
-           AND (SELECT count(*) FROM public.connections c
-                WHERE c.agent_id=$5 AND c.service_id=$2 AND c.active)=1
-         FOR SHARE OF r",
-    )
-    .bind(account.connection_id())
-    .bind(account.service_id())
-    .bind(local)
-    .bind(locator)
-    .bind(agent)
-    .fetch_optional(&mut **db)
-    .await?
-    .ok_or_else(missing)?;
-    if matches!(external.as_str(), "" | "." | "..")
-        || external.starts_with("messenger:")
-        || external.contains(['/', '\\'])
-        || external.chars().any(char::is_control)
-        || external.trim() != external
-    {
-        return Err(missing());
-    }
-    Ok(Room {
-        id,
-        connection: account.connection_id(),
-        service: account.service_id(),
-        locator: external,
-    })
-}
-
 async fn resolve(
     state: &AppState,
     actor: &Actor,
@@ -124,32 +59,11 @@ async fn resolve(
     let path = locator(reference).ok_or_else(|| invalid(headers))?;
     let (target, key) = path.split_once('/').filter(|(_, key)| !key.contains('/'))
         .ok_or_else(|| invalid(headers))?;
-    let room = room(&mut db, agent, target, headers).await?;
-    // Share the same account, pending-output and legacy filename proof as
-    // media admission. Stable UUIDs remain usable beyond the history window.
-    let sql = format!(
-        "WITH requested AS MATERIALIZED (SELECT $2::text AS uri)
-         SELECT f.id,stored.name,coalesce(nullif(f.mime_type,''),'application/octet-stream') AS media_type,
-                f.size_bytes AS size
-         FROM requested source
-         CROSS JOIN LATERAL ({}) proof
-         JOIN public.messenger_files f ON f.id=proof.file_id AND f.connection_id=$3
-         JOIN public.files stored ON stored.id=f.id
-         JOIN public.messenger_message_files link ON link.file_id=f.id
-         JOIN public.messenger_messages m ON m.id=link.message_id
-         WHERE m.messenger_room_id=$4 AND m.connection_id=$3 AND m.deleted_at IS NULL
-           AND m.platform='internal' AND (m.service_id=$5 OR m.service_id IS NULL)
-           AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
-         LIMIT 1 FOR SHARE OF f,stored,link,m",
-        messenger::agent_chat_attachment_sql()
-    );
-    let file = sqlx::query_as::<_, Attachment>(&sql)
-        .bind(agent)
-        .bind(format!("chat://{}/{}", uri::encode(target, SAFE), uri::encode(key, SAFE)))
-        .bind(room.connection)
-        .bind(room.id)
-        .bind(room.service)
-        .fetch_optional(&mut *db)
+    let room = file_browser::room(&mut db, agent, target)
+        .await?
+        .ok_or_else(|| unavailable(headers))?;
+    let uri = format!("chat://{}/{}", uri::encode(target, SAFE), uri::encode(key, SAFE));
+    let file = file_browser::attachment(&mut db, agent, &room, &uri)
         .await?
         .ok_or_else(|| unavailable(headers))?;
     Ok((db, room, file))
@@ -178,17 +92,10 @@ async fn recent(
     let headers = HeaderMap::new();
     let mut db = access::for_agent(state, actor, &headers, agent, READ).await?;
     let path = locator(reference).filter(|path| !path.contains('/')).ok_or_else(|| invalid(&headers))?;
-    let room = room(&mut db, agent, &path, &headers).await?;
-    let mut files = sqlx::query_as::<_, Attachment>(include_str!("chat/recent.sql"))
-        .bind(room.connection)
-        .bind(&room.locator)
-        .bind(room.id)
-        .bind(room.service)
-        .bind((limit + 1).clamp(30, 200) as i64)
-        .bind((limit + 1) as i64)
-        .bind(agent)
-        .fetch_all(&mut *db)
-        .await?;
+    let room = file_browser::room(&mut db, agent, &path)
+        .await?
+        .ok_or_else(|| unavailable(&headers))?;
+    let mut files = file_browser::recent(&mut db, agent, &room, limit).await?;
     db.commit().await?;
     let more = files.len() > limit;
     files.truncate(limit);

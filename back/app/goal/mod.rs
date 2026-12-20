@@ -20,6 +20,7 @@ mod referrers;
 pub(crate) mod resources;
 mod retrospective;
 mod router;
+mod schedule;
 mod terminal;
 mod windows;
 
@@ -30,6 +31,7 @@ pub(crate) use judgement::{
     tracking_scope,
 };
 pub(crate) use manual_run::serve_manual_runs;
+pub(crate) use read::lock_work_context;
 pub(crate) use retrospective::{
     ensure_weekly_retrospective, initialize_retrospective, serve_weekly_retrospectives,
 };

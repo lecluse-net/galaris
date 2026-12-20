@@ -86,7 +86,7 @@ pub(crate) async fn list_reachable_humans(
         .fetch_all(&mut *db)
         .await?;
         for page in contacts.chunks(500) {
-            for contact in directory::selected(db, owner, page).await? {
+            for contact in directory::selected_cards(db, owner, page).await? {
                 for identity in contact.identities {
                     let canonical = (contact.memory_item_id, contact.display_name.clone());
                     if identity.kind == "messenger" {

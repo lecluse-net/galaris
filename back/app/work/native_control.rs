@@ -1,13 +1,33 @@
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::core::authorize;
-use crate::app::llm::store::profile_controls::work_changed;
+use crate::app::harness::contracts::InferenceError;
 
 use super::{
     native_read::Scope,
     native_text::{LaunchError, WORKER},
 };
+
+/// Publish the owner's revision and the Work invalidation in the same
+/// transaction, regardless of which API or tool issued the command.
+pub(super) async fn changed(
+    db: &mut sqlx::PgConnection,
+    id: Uuid,
+) -> Result<(), InferenceError> {
+    changed_with_wake(db, id, None).await
+}
+
+pub(super) async fn changed_with_wake(
+    db: &mut sqlx::PgConnection,
+    id: Uuid,
+    wake: Option<&str>,
+) -> Result<(), InferenceError> {
+    crate::app::llm::store::profile_controls::work_changed(db, id).await?;
+    match wake {
+        Some(wake) => super::control::publish_with_wake(db, id, "task.update", wake).await,
+        None => super::control::publish(db, id).await,
+    }.map_err(|_| InferenceError::Storage)
+}
 
 /// Intersect the inference state with the currently owned Work phase.
 /// Only an active generation or a scheduler-owned wait can be held.
@@ -65,11 +85,10 @@ pub(crate) async fn control_execution(
     action: &str,
 ) -> Result<(), LaunchError> {
     let user = actor.user.id;
-    if !authorize::lock_any(tx, user, actor.role_id, &["WORK_EDIT"]).await? {
-        return Err(LaunchError::Forbidden);
-    }
-    let global = authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let scope = Scope { user, global };
+    let scope = Scope::lock(tx, user, actor.role_id, &["WORK_EDIT"])
+        .await?
+        .ok_or(LaunchError::Forbidden)?;
+    let global = scope.global;
     let (id, revision, paused): (Uuid, i32, bool) = sqlx::query_as(
         "SELECT w.id, w.revision, w.paused
          FROM public.llm_inferences i
@@ -202,8 +221,7 @@ pub(super) async fn hold_waiting(
         sqlx::query("UPDATE public.work SET paused=true,updated_at=clock_timestamp(),updated_by=$2,
            revision=revision+1,data=COALESCE(data,'{}') || '{\"pause_reasons\":[\"user\"]}'::jsonb WHERE id=$1")
            .bind(id).bind(scope.user).execute(&mut **tx).await?;
-        work_changed(tx, id).await?;
-        crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
+        changed(tx, id).await?;
     }
     Ok(())
 }
@@ -261,8 +279,7 @@ async fn waiting_hold(
         .bind(hold)
         .execute(&mut **tx)
         .await?;
-        work_changed(tx, id).await?;
-        crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
+        changed(tx, id).await?;
     }
     Ok(Some(inference))
 }
@@ -299,11 +316,19 @@ pub(super) async fn release_dispatch(
         if paused {
             super::native_text::retry::prepare_resume(tx, id, user, role_id).await?;
         }
-        sqlx::query("UPDATE public.work SET paused=false,data=data-'pause_reasons',next_attempt_at=clock_timestamp(),
-             updated_by=$2,updated_at=clock_timestamp(),revision=revision+CASE WHEN paused THEN 1 ELSE 0 END WHERE id=$1")
-            .bind(id).bind(user).execute(&mut **tx).await?;
+        let updated = sqlx::query(
+            "UPDATE public.work SET paused=false,data=data-'pause_reasons',next_attempt_at=clock_timestamp(),
+             updated_by=$2,updated_at=clock_timestamp(),revision=revision+CASE WHEN paused THEN 1 ELSE 0 END
+             WHERE id=$1 AND (paused OR next_attempt_at IS NULL OR next_attempt_at>clock_timestamp())",
+        )
+        .bind(id)
+        .bind(user)
+        .execute(&mut **tx)
+        .await?;
         if paused {
-            work_changed(tx, id).await?;
+            changed(tx, id).await?;
+        } else if updated.rows_affected() != 0 {
+            crate::core::websocket::notify(tx, "work.wake", None, serde_json::Value::Null).await?;
         }
     }
     Ok(inference.map(|(id, _)| id))
@@ -468,7 +493,11 @@ pub(super) async fn queued_chat_hold(
         .bind(scope.user)
         .execute(&mut **tx)
         .await?;
-        crate::core::websocket::notify(tx, "task.update", None, serde_json::json!({"id":id})).await?;
+        if hold {
+            super::control::publish(tx, id).await?;
+        } else {
+            super::control::publish_with_wake(tx, id, "task.update", "chat_work.wake").await?;
+        }
     }
     Ok(true)
 }
@@ -484,17 +513,15 @@ pub(super) async fn cancel(
     message: &str,
 ) -> Result<(), LaunchError> {
     let mut transaction = pool.begin().await?;
-    if !authorize::lock_any(&mut transaction, user_id, role_id, &["WORK_EDIT"]).await? {
-        return Err(LaunchError::Forbidden);
-    }
-    let manage_all =
-        authorize::lock_any(&mut transaction, user_id, role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let scope = Scope::lock(&mut transaction, user_id, role_id, &["WORK_EDIT"])
+        .await?
+        .ok_or(LaunchError::Forbidden)?;
 
     cancel_in(
         &mut transaction,
         work_id,
         user_id,
-        manage_all,
+        scope.global,
         expected_revision,
         message,
         false,
@@ -632,7 +659,7 @@ pub(super) async fn cancel_in(
     }
 
     cancel_external(transaction, work_id).await?;
-    work_changed(transaction, work_id).await?;
+    changed(transaction, work_id).await?;
     Ok(())
 }
 
@@ -643,7 +670,7 @@ pub(super) async fn force_terminate(
     scope: Scope,
     work_id: Uuid,
     reason: &str,
-) -> Result<bool, LaunchError> {
+) -> Result<Option<Stop>, LaunchError> {
     let query = format!(
         r#"SELECT t.lease_token,
               CASE WHEN t.lease_owner=$4 AND t.status IN ('CREATE','ERROR')
@@ -712,7 +739,7 @@ pub(super) async fn force_terminate(
     }
     cancel_question(tx, work_id, reason).await?;
     crate::app::mcp::native::invalidate_work(tx, work_id).await?;
-    let changed = sqlx::query(
+    let stopped = sqlx::query_as::<_, Stop>(
         "UPDATE public.work
          SET status=CASE WHEN status IN ('SUCCESS','ERROR') THEN status ELSE 'ERROR' END,
              last_error=CASE WHEN status IN ('SUCCESS','ERROR') THEN last_error ELSE $2 END,
@@ -726,17 +753,20 @@ pub(super) async fn force_terminate(
          WHERE id=$1 AND (status NOT IN ('SUCCESS','ERROR') OR lease_token IS NOT NULL
                OR lease_expires_at IS NOT NULL OR (lease_owner IS NOT NULL AND NOT $3)
                OR cancel_requested OR next_attempt_at IS NOT NULL OR paused
-               OR (jsonb_typeof(data)='object' AND data ? 'pause_reasons'))",
+               OR (jsonb_typeof(data)='object' AND data ? 'pause_reasons'))
+         RETURNING revision,clock_timestamp(),goal_id,parent_id IS NOT NULL",
     )
     .bind(work_id)
     .bind(reason)
     .bind(keep_native_owner || queued_link.is_some())
     .bind(scope.user)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected() != 0;
-    if changed {
+    .fetch_optional(&mut **tx)
+    .await?;
+    if stopped.is_some() {
         cancel_external(tx, work_id).await?;
+        // The public event includes the Goal outcome, which is reconciled
+        // after commit. Interrupt in-flight owners without waiting for it.
+        super::control::wake_owner(tx, work_id).await?;
     }
     if let Some(link) = queued_link {
         // An admitted Chat Work that never ran has no attempt to notify.
@@ -751,7 +781,102 @@ pub(super) async fn force_terminate(
         .execute(&mut **tx)
         .await?;
     }
-    Ok(changed)
+    Ok(stopped)
+}
+
+type Stop = (i32, chrono::DateTime<chrono::Utc>, Option<Uuid>, bool);
+
+/// Stop authorization and cancellation commit together. The Harness dialog
+/// may only terminate a root that is still paused for the observed agent.
+pub(super) async fn stop_and_notify(
+    pool: &PgPool,
+    mut tx: Transaction<'_, Postgres>,
+    scope: Scope,
+    work_id: Uuid,
+    paused_agent: Option<i32>,
+    reason: &str,
+) -> Result<(), LaunchError> {
+    if let Some(agent_id) = paused_agent {
+        let paused = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM public.work WHERE id=$1 AND agent_id=$2 AND parent_id IS NULL
+             AND paused AND deleted_at IS NULL AND status NOT IN ('SUCCESS','ERROR')
+             FOR NO KEY UPDATE",
+        )
+        .bind(work_id)
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if paused.is_none() {
+            tx.rollback().await?;
+            return Ok(());
+        }
+    }
+    let stopped = force_terminate(&mut tx, scope, work_id, reason).await?;
+    let changed = stopped.is_some();
+    let (revision, stopped_at, linked_goal, child) = match stopped {
+        Some(stop) => stop,
+        None => sqlx::query_as::<_, Stop>(
+            "SELECT revision,clock_timestamp(),goal_id,parent_id IS NOT NULL
+             FROM public.work WHERE id=$1",
+        )
+        .bind(work_id)
+        .fetch_one(&mut *tx)
+        .await?,
+    };
+    tx.commit().await?;
+    // Goal takes Goal -> cycle -> Work locks, so the stop transaction must be
+    // completed first. A repeated stop may repair a previously failed follow-up.
+    let goal_id = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::app::goal::close_cycle_after_forced_work(pool, work_id, revision, stopped_at),
+    )
+    .await
+    {
+        Ok(Ok(goal_id)) => goal_id,
+        Ok(Err(error)) => {
+            let sqlstate = error.as_database_error().and_then(|cause| cause.code());
+            tracing::warn!(%work_id, sqlstate = sqlstate.as_deref().unwrap_or("unavailable"),
+                "Work force termination committed, Goal cycle follow-up failed");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(%work_id, "Work force termination committed, Goal cycle follow-up timed out");
+            None
+        }
+    };
+    if child {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            super::collaboration::apply_terminal(pool, work_id, revision),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%work_id, sqlstate=?error.as_database_error().and_then(|e|e.code()),"Work stop committed, collaboration follow-up failed")
+            }
+            Err(_) => {
+                tracing::warn!(%work_id,"Work stop committed, collaboration follow-up timed out")
+            }
+        }
+    }
+    if changed || goal_id.is_some() {
+        let notification = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let mut connection = pool.acquire().await?;
+            crate::core::websocket::notify(
+                &mut connection,
+                "task.update",
+                None,
+                serde_json::json!({"id":work_id,"goal_id":goal_id.or(linked_goal)}),
+            )
+            .await
+        })
+        .await;
+        if !matches!(notification, Ok(Ok(()))) {
+            tracing::warn!(%work_id, "Work force termination committed, notification failed");
+        }
+    }
+    Ok(())
 }
 
 async fn cancel_external(

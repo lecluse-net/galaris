@@ -8,8 +8,10 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Component, Path},
+    sync::LazyLock,
 };
 
+use crate::core::params::RESOURCE_LIMIT_SQL;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 pub(crate) mod chat;
@@ -49,17 +51,11 @@ pub(crate) fn file_key(id: Uuid) -> String {
 
 const DEFAULT_RESOURCE_LIMIT: i64 = 100_000_000;
 
-pub(crate) async fn resource_limit(db: &mut PgConnection) -> Result<i64, DiskError> {
-    let limit: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT value FROM public.params WHERE name = 'MEMORY_RESOURCE_MAX_BYTES'",
-    )
-    .fetch_optional(db)
-    .await?;
-    Ok(limit
-        .flatten()
+pub(crate) fn parse_resource_limit(limit: Option<String>) -> i64 {
+    limit
         .and_then(|value| value.trim().parse::<i64>().ok())
         .filter(|value| *value >= 1024)
-        .unwrap_or(DEFAULT_RESOURCE_LIMIT))
+        .unwrap_or(DEFAULT_RESOURCE_LIMIT)
 }
 
 /// Read a live file whose exact identity the owning domain has already authorized.
@@ -68,57 +64,97 @@ pub(crate) async fn read_immutable_file(
     path: &Path,
     id: Uuid,
 ) -> Result<Vec<u8>, DiskError> {
-    let limit = resource_limit(db).await?;
-    read_managed(db, path, id, limit, None).await
+    read_managed(db, path, id, None, None).await
 }
 
 async fn read_managed(
     db: &mut PgConnection,
     path: &Path,
     id: Uuid,
-    limit: i64,
+    known_limit: Option<i64>,
     expected_hash: Option<&str>,
 ) -> Result<Vec<u8>, DiskError> {
-    let (store_id, stored_key, size, hash): (Uuid, String, i64, String) = sqlx::query_as(
-        "SELECT s.id, f.storage_key, f.size_bytes, f.sha256 FROM public.files f
-         JOIN public.file_stores s ON s.code = f.backend
-         WHERE f.id = $1 AND f.backend = 'disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL",
-    )
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or(DiskError::Unavailable)?;
+    static SOURCE: LazyLock<String> = LazyLock::new(|| format!(
+        "SELECT s.id, f.storage_key, f.size_bytes, f.sha256,
+                CASE WHEN $2 THEN ({RESOURCE_LIMIT_SQL}) END
+         FROM public.files f JOIN public.file_stores s ON s.code=f.backend
+         WHERE f.id=$1 AND f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL"
+    ));
+    let (store_id, stored_key, size, hash, raw): (Uuid, String, i64, String, Option<String>) =
+        sqlx::query_as(&SOURCE)
+            .bind(id)
+            .bind(known_limit.is_none())
+            .fetch_optional(db)
+            .await?
+            .ok_or(DiskError::Unavailable)?;
+    let limit = known_limit.unwrap_or_else(|| parse_resource_limit(raw));
+    // Older memory revisions survive reductions in the current write limit.
+    let limit = if expected_hash.is_some() { limit.max(DEFAULT_RESOURCE_LIMIT) } else { limit };
     let key = file_key(id);
     if stored_key != key || size < 0 || size > limit || expected_hash.is_some_and(|h| h != hash) {
         return Err(DiskError::Mismatch);
     }
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let file = open_file(&root(&path, store_id)?, key.as_bytes())?;
-        if file.metadata()?.len() != size as u64 {
-            return Err(DiskError::Mismatch);
-        }
-        read_verified(file, size as u64, &hash)
-    })
-    .await
-    .map_err(|_| DiskError::Unavailable)?
+    DiskIdentity { path: path.to_path_buf(), id: store_id }
+        .read_verified(id, size as u64, &hash)
+        .await
 }
 
 fn read_verified(file: File, size: u64, hash: &str) -> Result<Vec<u8>, DiskError> {
     let mut bytes = Vec::new();
-    file.take(size + 1).read_to_end(&mut bytes)?;
+    file.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != size || hex::encode(Sha256::digest(&bytes)) != hash {
         return Err(DiskError::Mismatch);
     }
     Ok(bytes)
 }
 
+/// Lock both identities through the caller's mutation and compare all bytes.
+pub(crate) async fn verify_disk_file(
+    db: &mut PgConnection,
+    path: &Path,
+    file: Uuid,
+) -> Result<bool, DiskError> {
+    let (id, key, size, hash): (Uuid, String, i64, String) = sqlx::query_as(
+        "SELECT s.id,f.storage_key,f.size_bytes,f.sha256
+         FROM public.files f JOIN public.file_stores s ON s.code=f.backend
+         WHERE f.id=$1 AND f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL
+         FOR SHARE OF f,s",
+    )
+    .bind(file)
+    .fetch_optional(db)
+    .await?
+    .ok_or(DiskError::Unavailable)?;
+    let mut digest = [0; 32];
+    let Ok(size) = usize::try_from(size) else { return Ok(false) };
+    if key != file_key(file) || hex::decode_to_slice(hash, &mut digest).is_err() {
+        return Ok(false);
+    }
+    DiskIdentity { path: path.to_owned(), id }.verify(file, size, digest).await
+}
+
+#[derive(Clone)]
 pub(crate) struct DiskIdentity {
     path: std::path::PathBuf,
     id: Uuid,
 }
 
 impl DiskIdentity {
+    /// Fetch the live quota with the volume lock. The caller applies its
+    /// domain's size policy and repeats admission after long transfers.
+    pub(crate) async fn select_with_limit(
+        db: &mut PgConnection,
+        path: &Path,
+    ) -> Result<(Self, Option<String>), DiskError> {
+        static SQL: LazyLock<String> = LazyLock::new(|| format!(
+            "SELECT id, ({RESOURCE_LIMIT_SQL}) FROM public.file_stores WHERE code='disk' FOR SHARE"
+        ));
+        let (id, limit) = sqlx::query_as(&SQL)
+            .fetch_optional(db)
+            .await?
+            .ok_or(DiskError::Unavailable)?;
+        Ok((Self { path: path.to_owned(), id }, limit))
+    }
+
     pub(crate) async fn select(db: &mut PgConnection, path: &Path) -> Result<Self, DiskError> {
         let id =
             sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk' FOR SHARE")
@@ -195,18 +231,35 @@ impl DiskIdentity {
         .map_err(|_| DiskError::Unavailable)?
     }
 
+    fn open_checked(&self, id: Uuid, size: u64) -> Result<File, DiskError> {
+        let file = open_file(&root(&self.path, self.id)?, file_key(id).as_bytes())?;
+        if file.metadata()?.len() != size {
+            return Err(DiskError::Mismatch);
+        }
+        Ok(file)
+    }
+
+    /// The caller has authorized the exact identity, checked its storage key
+    /// and applied the live resource limit. Recheck the volume on every open.
+    pub(crate) async fn read_verified(
+        &self,
+        id: Uuid,
+        size: u64,
+        hash: &str,
+    ) -> Result<Vec<u8>, DiskError> {
+        let disk = self.clone();
+        let hash = hash.to_owned();
+        tokio::task::spawn_blocking(move || read_verified(disk.open_checked(id, size)?, size, &hash))
+            .await
+            .map_err(|_| DiskError::Unavailable)?
+    }
+
     /// Open an authorized immutable identity for bounded streaming. The caller
     /// has already locked and checked the file manifest in its transaction.
     pub(crate) async fn open_for_stream(self, id: Uuid, size: u64) -> Result<File, DiskError> {
-        tokio::task::spawn_blocking(move || {
-            let file = open_file(&root(&self.path, self.id)?, file_key(id).as_bytes())?;
-            if file.metadata()?.len() != size {
-                return Err(DiskError::Mismatch);
-            }
-            Ok(file)
-        })
-        .await
-        .map_err(|_| DiskError::Unavailable)?
+        tokio::task::spawn_blocking(move || self.open_checked(id, size))
+            .await
+            .map_err(|_| DiskError::Unavailable)?
     }
 }
 

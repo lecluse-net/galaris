@@ -76,18 +76,9 @@ pub(crate) async fn offer(
     op: DocumentRead,
     approval: &mut native_capabilities::ConversationApproval,
 ) -> Result<Permit, InferenceError> {
-    let (service, connection, scope) =
-        native_capabilities::document_offer(tx, agent, op.tool(), approval).await?;
-    let user = match user {
-        Some(id) => id,
-        None => sqlx::query_scalar(
-            "SELECT user_id FROM agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(agent)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(storage)?,
-    };
+    let (service, connection, scope, manager) =
+        native_capabilities::document_offer_with_manager(tx, agent, op.tool(), approval).await?;
+    let user = user.unwrap_or(manager);
     let documents = op != DocumentRead::Chart
         && crate::core::authorize::lock_any(
             tx,
@@ -108,14 +99,10 @@ pub(crate) async fn offer(
         return Err(DENIED);
     }
     if !documents && op != DocumentRead::Chart {
-        sqlx::query_scalar::<_, i32>(
-            "SELECT id FROM public.users WHERE id=$1 AND is_active AND NOT invitation_pending FOR SHARE",
-        )
-        .bind(user)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage)?
-        .ok_or(DENIED)?;
+        crate::core::user::lock_auth_version(tx, user)
+            .await
+            .map_err(storage)?
+            .ok_or(DENIED)?;
     }
     Ok(Permit {
         service,

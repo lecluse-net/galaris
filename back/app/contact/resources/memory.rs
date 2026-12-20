@@ -5,7 +5,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 #[derive(Serialize)]
@@ -42,7 +42,8 @@ fn timestamp(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(precision, true)
 }
 
-fn render(mut contact: directory::Contact) -> Result<String, sqlx::Error> {
+fn render(record: directory::Contact) -> Result<String, sqlx::Error> {
+    let mut contact = record.card;
     // The historical encoder emits the default empty country and puts the
     // renamed title last. Serialize the ordered struct directly, never a map.
     for number in &mut contact.coordinates.phone_numbers {
@@ -67,7 +68,7 @@ fn render(mut contact: directory::Contact) -> Result<String, sqlx::Error> {
                 galaris_user_id: identity.galaris_user_id,
             })
             .collect(),
-        linked_memory_count: contact.linked_memory_count,
+        linked_memory_count: record.linked_memory_count,
         created_at: timestamp(contact.created_at),
         updated_at: contact.updated_at.map(timestamp),
         coordinates: contact.coordinates,
@@ -101,7 +102,7 @@ pub(crate) async fn memory_checksums(
     let mut checks = BTreeMap::new();
     for batch in ids.chunks(500) {
         for row in directory::selected(db, agent, batch).await? {
-            checks.insert(row.memory_item_id, checksum(row)?);
+            checks.insert(row.card.memory_item_id, checksum(row)?);
         }
     }
     Ok(checks)
@@ -109,7 +110,7 @@ pub(crate) async fn memory_checksums(
 
 #[test]
 fn memory_contact_hash_matches_python_directory_rendering() {
-    let contact = directory::Contact {
+    let card = directory::Card {
         memory_item_id: Uuid::from_u128(1),
         owner_agent_id: 3,
         display_name: "Étoile".into(),
@@ -122,12 +123,12 @@ fn memory_contact_hash_matches_python_directory_rendering() {
             display_name: "Étoile".into(),
             galaris_user_id: None,
         }],
-        linked_memory_count: 4,
         created_at: "2024-01-01T00:00:00Z".parse().unwrap(),
         updated_at: Some("2024-01-02T00:00:00.120000Z".parse().unwrap()),
         coordinates: serde_json::from_value(serde_json::json!({"phone_numbers":[{"number":"+12025550123"}]}))
             .unwrap(),
     };
+    let contact = directory::Contact { card, linked_memory_count: 4 };
     // Produced with MessengerContactRecord and read_contact_json's encoder.
     assert_eq!(
         checksum(contact).unwrap(),
@@ -142,10 +143,30 @@ pub(crate) async fn memory_contains_fact(
     id: Uuid,
     fact: &str,
 ) -> Result<bool, sqlx::Error> {
+    Ok(memories_containing_fact(db, agent, &[id], fact).await?.contains(&id))
+}
+
+/// Only matching IDs cross the boundary. Do not retain serialized cards or
+/// expose a match from another agent's directory.
+pub(crate) async fn memories_containing_fact(
+    db: &mut PgConnection,
+    agent: i32,
+    ids: &[Uuid],
+    fact: &str,
+) -> Result<BTreeSet<Uuid>, sqlx::Error> {
     use caseless::Caseless;
-    let Some(record) = memory_json(db, agent, id).await? else {
-        return Ok(false);
-    };
-    let text: String = record.chars().default_case_fold().collect();
-    Ok(!fact.is_empty() && text.split_whitespace().collect::<Vec<_>>().join(" ").contains(fact))
+    let mut matched = BTreeSet::new();
+    if fact.is_empty() {
+        return Ok(matched);
+    }
+    for batch in ids.chunks(500) {
+        for row in directory::selected(db, agent, batch).await? {
+            let id = row.card.memory_item_id;
+            let text: String = render(row)?.chars().default_case_fold().collect();
+            if text.split_whitespace().collect::<Vec<_>>().join(" ").contains(fact) {
+                matched.insert(id);
+            }
+        }
+    }
+    Ok(matched)
 }

@@ -1,6 +1,6 @@
 //! Write-only projections shared by the Service management reads.
 
-use std::collections::BTreeMap;
+use std::{collections::{BTreeMap, HashMap}, sync::Arc};
 
 use base64::{
     Engine, alphabet,
@@ -11,15 +11,97 @@ use base64::{
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use sqlx::{Error, PgConnection, Row, postgres::PgRow, query, query_scalar};
+use sqlx::{Error, PgConnection, PgPool, Row, postgres::PgRow, query};
 
-use crate::app::connection::parameters::is_local_scope;
+use crate::{
+    app::connection::parameters::is_local_scope,
+    core::{params, store::Store},
+};
 
 use super::configuration_fields as rest_catalogue;
 use super::parameter_schema::{ParameterSources, effective_schema};
 use super::protocol_catalogue::{catalogue, truthy};
 
+mod references;
+pub(crate) use references::{
+    ServiceReference, SkillSource, lock_by_code, lock_code, lock_skill_source, references, references_in,
+    lock_skill_target, lock_stamp, resource_providers,
+};
+
 pub const READ_PRIVILEGES: &[&str] = &["SERVICE_ACCESS", "SERVICE_EDIT"];
+
+pub(super) enum Edit<T> {
+    Missing,
+    ReadOnly,
+    Allowed(T),
+}
+
+/// Only an editable definition may contribute its saved MCP credentials
+/// when testing a draft. The return value is local to this request.
+pub(super) async fn preview_configuration(pool: &PgPool, id: i32) -> Result<Edit<Value>, Error> {
+    let row: Option<(String, bool, Option<Value>)> =
+        sqlx::query_as("SELECT code,can_disable,mcp_config FROM public.services WHERE id=$1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(match row {
+        None => Edit::Missing,
+        Some((code, can_disable, _)) if !can_edit_service(&code, can_disable) => Edit::ReadOnly,
+        Some((_, _, value)) => Edit::Allowed(value.unwrap_or(Value::Null)),
+    })
+}
+
+pub(super) async fn lock_globals(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<Edit<(Value, Value)>, Error> {
+    crate::app::connection::capabilities::lock_service_policy_write(db, id).await?;
+    let Some(row) = query(&format!(
+        "SELECT {CONNECTION_COLUMNS},can_disable,global_params FROM public.services WHERE id=$1 FOR UPDATE"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(Edit::Missing);
+    };
+    if !row.try_get::<bool, _>("can_disable")? {
+        return Ok(Edit::ReadOnly);
+    }
+    Ok(Edit::Allowed((effective_parameter_schema(&row)?, field(&row, "global_params")?)))
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct PolicyService {
+    pub(crate) code: String,
+    pub(crate) calendar: bool,
+    pub(crate) mail: bool,
+    pub(crate) external: bool,
+    pub(crate) can_disable: bool,
+    pub(crate) conversation_tools: Value,
+}
+
+/// Policy editors need protocol availability, never protocol credentials.
+pub(crate) async fn policy_service(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<Option<PolicyService>, Error> {
+    sqlx::query_as(
+        "SELECT code,COALESCE(calendar_config<>'null'::jsonb,false) AS calendar,
+                COALESCE(jsonb_typeof(mail_config)='object',false) AS mail,
+                COALESCE(mcp_config<>'null'::jsonb,false) AS external,can_disable,conversation_tools
+         FROM public.services WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// Minimum protocol inputs for computing a connection's normalized schema.
+/// Global values and presentation fields are separate, explicit selections.
+pub(crate) const CONNECTION_COLUMNS: &str =
+    "code, connection_schema, mcp_config, rest_config, file_share_config,
+     messenger_config, mail_config, calendar_config, carddav_config, listener_config";
 
 #[derive(Serialize, sqlx::FromRow)]
 pub(crate) struct ConnectedService {
@@ -33,10 +115,6 @@ pub(crate) async fn connected_external_services(
     db: &mut PgConnection,
     agent: i32,
 ) -> Result<Vec<ConnectedService>, Error> {
-    let integrated: Vec<_> = rest_catalogue::integrated_codes()
-        .iter()
-        .map(String::as_str)
-        .collect();
     sqlx::query_as(
         "SELECT DISTINCT s.code,s.label FROM public.services s
          JOIN public.connections c ON c.service_id=s.id AND c.agent_id=$1 AND c.active
@@ -46,7 +124,7 @@ pub(crate) async fn connected_external_services(
          ORDER BY s.label,s.code",
     )
     .bind(agent)
-    .bind(integrated)
+    .bind(rest_catalogue::integrated_list())
     .fetch_all(db)
     .await
 }
@@ -58,12 +136,11 @@ pub fn can_edit_service(code: &str, can_disable: bool) -> bool {
 }
 
 pub(super) const COLUMNS: &str = r#"
-    SELECT id, code, label, description, icon, catalog, capabilities, can_disable,
+           id, code, label, description, icon, catalog, capabilities, can_disable,
            mcp_config, rest_config, file_share_config, messenger_config, mail_config, calendar_config, carddav_config,
            listener_config, connection_schema, global_params, work_config,
            replace(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS created_at,
-           replace(to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS updated_at
-    FROM public.services"#;
+           replace(to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS updated_at"#;
 
 // These are the owners of the installed MCP service families, not privilege
 // grants or proofs that an agent is currently connected to any of them.
@@ -210,6 +287,24 @@ impl Configuration {
 
     fn schema(&self, code: &str, saved: &Value) -> Result<Value, Error> {
         rest_catalogue::connection_schema(&self.effective_schema(code, saved)?).map_err(invalid)
+    }
+
+    fn connection(self, row: &PgRow) -> Result<ConnectionConfiguration, Error> {
+        let code = row.try_get::<String, _>("code")?;
+        let schema = self.schema(&code, &field(row, "connection_schema")?)?;
+        self.with_schema(row, code, schema)
+    }
+
+    fn with_schema(self, row: &PgRow, code: String, schema: Value) -> Result<ConnectionConfiguration, Error> {
+        Ok(ConnectionConfiguration {
+            code,
+            can_disable: row.try_get("can_disable")?,
+            schema,
+            globals: field(row, "global_params")?,
+            calendar: self.calendar,
+            mail: self.mail,
+            multiple: self.files["service"].as_str().is_some_and(|kind| kind != "mail"),
+        })
     }
 }
 
@@ -443,32 +538,70 @@ pub(super) fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, E
     })
 }
 
+// Only retain the serialized, redacted public picker. No raw PostgreSQL rows,
+// protocol configurations, global values, or per-viewer entries survive a load.
+// The JSON bytes include the icons, sparse parameter definitions and labels.
+struct Picker {
+    count: usize,
+    json: Box<serde_json::value::RawValue>,
+}
+
+static PICKER: Store<(), Picker> =
+    Store::new(&["services", "params"], 1, 2 * 1024 * 1024, |_, options| {
+        if !(1..=512).contains(&options.count) {
+            return usize::MAX;
+        }
+        size_of::<Picker>().saturating_add(options.json.get().len())
+    });
+
+pub(crate) struct ConnectionOptions(Arc<Picker>);
+
+impl Serialize for ConnectionOptions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.json.serialize(serializer)
+    }
+}
+
 /// Service metadata for the Connections picker, including Services with no account.
 /// The caller must enforce Connection read access and authorize globals separately.
-pub async fn connection_options(
-    db: &mut PgConnection,
+pub(crate) async fn connection_options(
+    pool: &PgPool,
     include_globals: bool,
-) -> Result<Vec<Value>, Error> {
-    let channels = configured_channels(db).await?;
+) -> Result<ConnectionOptions, Error> {
+    let options = if include_globals {
+        Arc::new(load_options(pool, true).await?)
+    } else {
+        PICKER.get_or_try_init(pool, (), || load_options(pool, false)).await?
+    };
+    Ok(ConnectionOptions(options))
+}
+
+async fn load_options(pool: &PgPool, include_globals: bool) -> Result<Picker, Error> {
+    let channels = current_channels(pool).await?;
     let globals_column = if include_globals {
         "global_params,"
     } else {
         ""
     };
     let statement = format!(
-        r#"SELECT id, code, label, description, icon, capabilities, can_disable,
-                   mcp_config, rest_config, file_share_config, messenger_config, mail_config,
-                   calendar_config, carddav_config, listener_config, connection_schema, {globals_column}
+        r#"SELECT id, label, description, icon, capabilities, can_disable,
+                   {CONNECTION_COLUMNS}, {globals_column}
                    replace(to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS created_at,
                    replace(to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '.000000Z', 'Z') AS updated_at
             FROM public.services ORDER BY code"#,
     );
-    query(&statement)
-        .fetch_all(db)
+    let options = query(&statement)
+        .fetch_all(pool)
         .await?
         .iter()
         .map(|row| project_connection_option(row, &channels, include_globals))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    let retain = !include_globals && options.len() <= 512
+        && options.iter().all(|option| super::catalog_validation::shareable_option(option).is_ok());
+    Ok(Picker {
+        count: if retain { options.len() } else { 0 },
+        json: serde_json::value::to_raw_value(&options).map_err(|_| invalid(""))?,
+    })
 }
 
 fn project_connection_option(
@@ -514,33 +647,48 @@ fn project_connection_option(
     }))
 }
 
+const CHANNELS: &str = "MESSENGER_ENABLED_CHANNELS";
+
+pub(super) async fn current_channels(pool: &PgPool) -> Result<Vec<String>, Error> {
+    Ok(parse_channels(params::stored_value(pool, CHANNELS).await?))
+}
+
 pub(super) async fn configured_channels(db: &mut PgConnection) -> Result<Vec<String>, Error> {
-    let raw: Option<Option<String>> =
-        query_scalar("SELECT value FROM public.params WHERE name='MESSENGER_ENABLED_CHANNELS'")
-            .fetch_optional(db)
-            .await?;
-    Ok(match raw.flatten() {
+    Ok(parse_channels(params::stored_value_in(db, CHANNELS).await?))
+}
+
+fn parse_channels(raw: Option<String>) -> Vec<String> {
+    match raw {
         None => vec!["internal".into()],
         Some(raw) => serde_json::from_str::<Vec<Value>>(&raw)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|value| value.as_str().map(str::to_owned))
             .collect(),
-    })
+    }
 }
 
-pub async fn list(db: &mut PgConnection) -> Result<Vec<ServiceRead>, Error> {
+pub(super) async fn list(db: &mut PgConnection) -> Result<Vec<Value>, Error> {
     let channels = configured_channels(db).await?;
-    query(&format!("{COLUMNS} ORDER BY code"))
+    query(&format!(
+        "SELECT s.*, coalesce(c.total,0) AS connection_count
+         FROM (SELECT {COLUMNS} FROM public.services) s
+         LEFT JOIN (SELECT service_id,count(*) AS total FROM public.connections GROUP BY service_id) c
+           ON c.service_id=s.id ORDER BY s.code"
+    ))
         .fetch_all(db)
         .await?
         .iter()
-        .map(|row| project(row, &channels))
+        .map(|row| {
+            let mut item = project(row, &channels)?.public;
+            item["connection_count"] = json!(row.try_get::<i64, _>("connection_count")?);
+            Ok(item)
+        })
         .collect()
 }
 
 pub async fn detail(db: &mut PgConnection, id: i32) -> Result<Option<ServiceRead>, Error> {
-    let Some(row) = query(&format!("{COLUMNS} WHERE id=$1"))
+    let Some(row) = query(&format!("SELECT {COLUMNS} FROM public.services WHERE id=$1"))
         .bind(id)
         .fetch_optional(&mut *db)
         .await?
@@ -552,17 +700,9 @@ pub async fn detail(db: &mut PgConnection, id: i32) -> Result<Option<ServiceRead
 }
 
 pub async fn globals(db: &mut PgConnection, id: i32) -> Result<Option<Value>, Error> {
-    let Some(row) = query(&format!("{COLUMNS} WHERE id=$1"))
-        .bind(id)
-        .fetch_optional(db)
-        .await?
-    else {
-        return Ok(None);
-    };
-    let schema = effective_parameter_schema(&row)?;
-    Ok(Some(
-        json!({"service_id":id, "params":global_params(&schema, &field(&row, "global_params")?)}),
-    ))
+    Ok(connection_configuration(db, id).await?.map(|config| {
+        json!({"service_id":id, "params":global_params(&config.schema, &config.globals)})
+    }))
 }
 
 pub(crate) fn effective_parameter_schema(row: &PgRow) -> Result<Value, Error> {
@@ -576,11 +716,9 @@ pub async fn connection_password_fields(
     db: &mut PgConnection,
     services: &[i32],
 ) -> Result<BTreeMap<i32, Vec<String>>, Error> {
-    let rows = query(
-        "SELECT id, code, connection_schema, mcp_config, rest_config, file_share_config,
-                messenger_config, mail_config, calendar_config, carddav_config, listener_config
-         FROM public.services WHERE id=ANY($1)",
-    )
+    let rows = query(&format!(
+        "SELECT id, {CONNECTION_COLUMNS} FROM public.services WHERE id=ANY($1)"
+    ))
     .bind(services)
     .fetch_all(db)
     .await?;
@@ -612,43 +750,179 @@ pub(crate) struct ConnectionConfiguration {
     pub(crate) globals: Value,
     pub(crate) calendar: Value,
     pub(crate) mail: Value,
+    /// Mail shares the Service URI namespace with a separate file provider.
+    pub(crate) multiple: bool,
+}
+
+pub(crate) fn configuration_from_row(row: &PgRow) -> Result<ConnectionConfiguration, Error> {
+    Configuration::read(row)?.connection(row)
+}
+
+pub(super) struct LockedConfiguration {
+    pub id: i32,
+    pub external: bool,
+    pub executable: bool,
+    pub config: ConnectionConfiguration,
+}
+
+/// Keep the same Service version through target selection, policy inspection
+/// and output redaction, including delegated administration of inactive accounts.
+pub(super) async fn lock_configuration(
+    db: &mut PgConnection,
+    code: &str,
+) -> Result<Option<LockedConfiguration>, Error> {
+    let Some(row) = query(&format!(
+        "SELECT id, {CONNECTION_COLUMNS}, can_disable, global_params
+         FROM public.services WHERE code=$1 FOR SHARE"
+    ))
+    .bind(code)
+    .fetch_optional(db)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let cfg = Configuration::read(&row)?;
+    Ok(Some(LockedConfiguration {
+        id: row.try_get("id")?,
+        external: cfg.mcp.is_object(),
+        executable: cfg.mcp["type"] == "stdio",
+        config: cfg.connection(&row)?,
+    }))
 }
 
 pub(crate) async fn connection_configuration(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<ConnectionConfiguration>, Error> {
-    let Some(row) = query(&format!("{COLUMNS} WHERE id=$1"))
+    configuration_by_id(db, id, false).await
+}
+
+/// Writers acquire the Service policy advisory lock first. Fetch the row
+/// and normalized schema in the same statement that obtains the row lock.
+pub(crate) async fn lock_connection_configuration(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<Option<ConnectionConfiguration>, Error> {
+    configuration_by_id(db, id, true).await
+}
+
+pub(crate) async fn lock_mutability(db: &mut PgConnection, id: i32) -> Result<Option<bool>, Error> {
+    sqlx::query_scalar("SELECT can_disable FROM public.services WHERE id=$1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+async fn configuration_by_id(
+    db: &mut PgConnection,
+    id: i32,
+    write: bool,
+) -> Result<Option<ConnectionConfiguration>, Error> {
+    let lock = if write { " FOR UPDATE" } else { "" };
+    query(&format!(
+        "SELECT {CONNECTION_COLUMNS}, can_disable, global_params FROM public.services WHERE id=$1{lock}"
+    ))
         .bind(id)
         .fetch_optional(db)
         .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(ConnectionConfiguration {
-        code: row.try_get("code")?,
-        can_disable: row.try_get("can_disable")?,
-        schema: effective_parameter_schema(&row)?,
-        globals: field(&row, "global_params")?,
-        calendar: field(&row, "calendar_config")?,
-        mail: field(&row, "mail_config")?,
-    }))
+        .as_ref()
+        .map(configuration_from_row)
+        .transpose()
+}
+
+/// Load historic Messenger mappings for the scoped services in one snapshot.
+pub(crate) async fn messenger_configurations(
+    db: &mut PgConnection,
+    ids: &[i32],
+) -> Result<HashMap<i32, (Value, ConnectionConfiguration)>, Error> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    query(&format!(
+        "SELECT id, {CONNECTION_COLUMNS}, can_disable, global_params
+         FROM public.services WHERE id=ANY($1)"
+    ))
+    .bind(ids)
+    .fetch_all(db)
+    .await?
+    .iter()
+    .map(|row| {
+        let cfg = Configuration::read(row)?;
+        let messenger = cfg.messenger.clone();
+        Ok((row.try_get("id")?, (messenger, cfg.connection(row)?)))
+    })
+    .collect()
+}
+
+/// Read channel enablement and the selected encrypted credential in one
+/// live snapshot. A missing Service never falls back to the instance secret.
+pub(crate) async fn whatsapp_credential<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    service_id: Option<i64>,
+    param: &str,
+    field: &str,
+) -> Result<(Option<String>, Option<String>, Option<String>), Error> {
+    if !matches!(
+        (param, field),
+        ("MESSENGER_WHATSAPP_APP_SECRET", "app_secret")
+            | ("MESSENGER_WHATSAPP_VERIFY_TOKEN", "verify_token")
+    ) {
+        return Err(invalid(""));
+    }
+    sqlx::query_as(
+        "SELECT (SELECT value FROM public.params WHERE name='MESSENGER_ENABLED_CHANNELS'),
+                s.messenger_config->>'service',
+                CASE WHEN $1::bigint IS NULL THEN (SELECT value FROM public.params WHERE name=$2)
+                WHEN jsonb_typeof(s.messenger_config->'settings'->$3::text)='string'
+                    THEN s.messenger_config->'settings'->>$3::text
+                END
+         FROM (SELECT 1) AS singleton LEFT JOIN public.services s ON s.id=$1",
+    )
+    .bind(service_id)
+    .bind(param)
+    .bind(field)
+    .fetch_one(db)
+    .await
 }
 
 /// Authorization material for a Mail-only service. Mixed protocols may
 /// contribute their own runtime secrets and require a separate projection.
+#[cfg(test)]
 pub(crate) async fn mail_consent_tool(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<Option<Value>, Error> {
-    let Some(row) = query(&format!("{COLUMNS} WHERE id=$1"))
-        .bind(id)
-        .fetch_optional(db)
-        .await?
+    let Some(row) = query(&format!(
+        "SELECT {CONNECTION_COLUMNS}, can_disable, global_params, work_config
+         FROM public.services WHERE id=$1"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await?
     else {
         return Ok(None);
     };
-    let cfg = Configuration::read(&row)?;
+    Ok(mail_configuration_from_row(&row, true)?.1)
+}
+
+/// Resolve the same protocol and parameter declarations for the authorized
+/// Mail operation and its optional consent document. No account data is retained.
+pub(crate) fn mail_configuration_from_row(
+    row: &PgRow,
+    with_consent: bool,
+) -> Result<(ConnectionConfiguration, Option<Value>), Error> {
+    let cfg = Configuration::read(row)?;
+    let code = row.try_get::<String, _>("code")?;
+    let schema = cfg.schema(&code, &field(row, "connection_schema")?)?;
+    let consent = if with_consent {
+        consent_tool(row, &cfg, &schema)?
+    } else {
+        None
+    };
+    Ok((cfg.with_schema(row, code, schema)?, consent))
+}
+
+fn consent_tool(row: &PgRow, cfg: &Configuration, schema: &Value) -> Result<Option<Value>, Error> {
     if !cfg.mail.is_object()
         || [
             &cfg.mcp,
@@ -659,7 +933,7 @@ pub(crate) async fn mail_consent_tool(
         ]
         .iter()
         .any(|v| truthy(v))
-        || truthy(&field(&row, "work_config")?)
+        || truthy(&field(row, "work_config")?)
         || [&cfg.files, &cfg.messenger]
             .iter()
             .any(|v| truthy(v) && v["service"] != "mail")
@@ -678,7 +952,7 @@ pub(crate) async fn mail_consent_tool(
         "code":row.try_get::<String,_>("code")?, "can_disable":row.try_get::<bool,_>("can_disable")?,
         "mcp":null,"rest":null,"listener":null,"calendar":null,"work":null,
         "file_share":file,"messenger":messenger,"mail":protocol_config(&cfg.mail),
-        "connection":effective_parameter_schema(&row)?,
+        "connection":schema,
         "has_api":false,"has_mail":true,"has_calendar":false
     })))
 }

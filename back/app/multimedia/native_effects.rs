@@ -166,10 +166,7 @@ impl<R: Runtime> Effects for NativeEffects<'_, R> {
     ) -> Result<(Uuid, AuthorizedProvider), RunError> {
         let scope = self.runtime.authorize_in(tx, lease, Effect::Submit).await?;
         let model = self.selected(tx, lease, input, &scope).await?;
-        if lease.input.get("pricing").is_some()
-            && lease.input["pricing"]
-                != super::admission::pricing_in(tx, model.binding.llm_id).await?
-        {
+        if lease.input.get("pricing").is_some_and(|pricing| pricing != &model.pricing_snapshot) {
             return Err(RunError::Unauthorized);
         }
         let frames = if lease.input["frames"]

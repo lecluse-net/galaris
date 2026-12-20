@@ -100,8 +100,9 @@ explicitement dans un calcul isolé, sans résultat partiel présenté comme com
 Une modification locale et son opération d'outbox sont enregistrées dans la même transaction.
 Le reçu `sync_state=pending` indique une intention locale, jamais une confirmation distante.
 
-Le worker externe est examiné chaque minute et applique l'intervalle de la connexion,
-y compris après une erreur ou une interruption. Les agendas sont traités un à un ; une
+La synchronisation externe attend un signal ou la prochaine échéance de la connexion,
+y compris après une erreur ou une interruption. Le rattrapage intervient sous cinq minutes
+ou toutes les 30 secondes si l’écoute est interrompue. Les agendas sont traités un à un. Une
 demande manuelle possède son suivi dans `calendar_sync_runs`.
 Un bail et une révision de configuration empêchent l'application d'une réponse périmée.
 
@@ -139,9 +140,12 @@ Les reçus MCP indiquent en UTC la prochaine alarme programmée pour l’événe
 Ces valeurs reflètent la projection au moment de l’écriture. Une valeur nulle signale
 l’absence d’horaire futur pour ce type de déclenchement. La remise d’un message a son propre reçu.
 
-Le worker local examine les échéances toutes les dix secondes, indépendamment du réseau et
-des vues ouvertes. Il vérifie activation, révision, occurrence et politique de retard ; une
-échéance trop tardive est marquée `skipped`. Une alarme interne destinée à un Travail est
+Le serveur mémorise le délai jusqu’à la prochaine échéance proche ou à l’expiration
+d’un bail. Une relance ou la programmation d’une action imminente le réveille après
+validation de la transaction, même si l’agenda est fermé. À vide, un contrôle de rattrapage
+intervient sous cinq minutes, ou toutes les 15 secondes si l’écoute est interrompue.
+Avant le lancement, il revérifie l’activation, la révision, l’occurrence et le retard
+autorisé. Une échéance trop tardive est marquée `skipped`. Une alarme interne destinée à un Travail est
 rattrapée dès la reprise si l’événement est encore à venir. Les autres lancements anticipés
 hors délai conservent le repli au début de l’événement. L'admission utilise une clé stable. Une Work déjà
 créée dont le reçu a été perdu est retrouvée avant modification, reprise ou relance, sans

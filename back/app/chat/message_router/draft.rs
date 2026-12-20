@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     Actor, ApiError, AppState, MessageCreate, Rejection, SEND, Tx, authorize, journal,
-    lock_chat_grant, lock_human_dialogue_for_role,
+    lock_human_dialogue_for_role,
 };
 use crate::app::harness::contracts::InferenceError;
 
@@ -23,17 +23,11 @@ mod promote;
 #[cfg(target_os = "linux")]
 mod upload;
 use promote::alias;
-pub(super) use promote::{claim_file, release_file};
+pub(super) use promote::prepare_files;
 #[cfg(target_os = "linux")]
 pub(super) use upload::Incoming;
 
 const CONFLICT: &str = "Draft changed in another session; the local draft was preserved.";
-
-/// Drafts and private uploads share the Python tables. Publishing a message
-/// with attachments stays with the worker that owns message submission.
-pub(crate) fn snapshot_routes() -> Router<AppState> {
-    private_routes(Some("/data/chat".into()))
-}
 
 pub(super) fn private_routes(chat_root: Option<std::path::PathBuf>) -> Router<AppState> {
     let routes = Router::new().route("/api/chat/rooms/{room_id}/draft", get(read).put(write));
@@ -133,6 +127,7 @@ struct Update {
 #[derive(FromRow)]
 struct Draft {
     id: i32,
+    current_session: bool,
     revision: i32,
     mutation_key: Option<Uuid>,
     last_sent_key: Option<Uuid>,
@@ -247,7 +242,7 @@ async fn authorize_draft(
         .await?
         .ok_or(Rejection::Denied)?,
     };
-    if lock_chat_grant(&mut db, actor, SEND).await?.is_none()
+    if authorize::lock_grant_language(&mut db, actor, &[SEND]).await?.is_none()
         || !lock_human_dialogue_for_role(&mut db, agent, actor.user.id, actor.role_id)
             .await?
     {
@@ -348,48 +343,45 @@ async fn save(
     })
 }
 
-async fn scoped(db: &mut Tx<'_>, scope: Scope<'_>) -> Result<Option<Draft>, sqlx::Error> {
-    sqlx::query_as::<_, Draft>(
-        "SELECT id, revision, mutation_key, last_sent_key, payload FROM public.chat_drafts
-         WHERE user_id = $1 AND room_id = $2 AND session_key = $3 FOR UPDATE",
+/// The first authenticated browser to open a pre-upgrade draft adopts both the
+/// snapshot and its existing file references while keeping the storage aliases.
+async fn lock_draft(db: &mut Tx<'_>, scope: Scope<'_>) -> Result<Option<Draft>, sqlx::Error> {
+    // Prefer the browser's own row. Lock a legacy snapshot before its files,
+    // keeping the same order as edits and publication.
+    let saved = sqlx::query_as::<_, Draft>(
+        "SELECT id,revision,mutation_key,last_sent_key,payload,session_key=$3 AS current_session
+         FROM public.chat_drafts
+         WHERE user_id=$1 AND room_id=$2 AND session_key IN ($3,'')
+         ORDER BY current_session DESC LIMIT 1 FOR UPDATE",
     )
     .bind(scope.user)
     .bind(scope.room)
     .bind(scope.family)
     .fetch_optional(&mut **db)
-    .await
-}
-
-/// The first authenticated browser to open a pre-upgrade draft adopts both the
-/// snapshot and its existing file references while keeping the storage aliases.
-async fn lock_draft(db: &mut Tx<'_>, scope: Scope<'_>) -> Result<Option<Draft>, sqlx::Error> {
-    let current = scoped(db, scope).await?;
-    if current.is_some() || scope.family.is_empty() {
-        return Ok(current);
-    }
-    let legacy = scoped(
-        db,
-        Scope {
-            family: "",
-            ..scope
-        },
-    )
     .await?;
-    if let Some(row) = &legacy {
-        sqlx::query("UPDATE public.chat_drafts SET session_key = $2 WHERE id = $1")
-            .bind(row.id)
-            .bind(scope.family)
-            .execute(&mut **db)
-            .await?;
+    if scope.family.is_empty() || saved.as_ref().is_some_and(|row| row.current_session) {
+        return Ok(saved);
     }
-    sqlx::query("UPDATE public.chat_draft_files SET session_key = $3 WHERE user_id = $1 AND room_id = $2 AND session_key = ''")
-        .bind(scope.user).bind(scope.room).bind(scope.family).execute(&mut **db).await?;
-    // A concurrent Python upload may already have adopted the same row
-    // while we waited on the legacy key. Re-read the destination in that case.
-    if legacy.is_none() {
-        return scoped(db, scope).await;
-    }
-    Ok(legacy)
+    // Private uploads may predate any snapshot. If the legacy key disappeared
+    // while we waited, re-read the destination in this fresh statement.
+    let concurrent = sqlx::query_as::<_, Draft>(
+        "WITH adopted AS (
+           UPDATE public.chat_drafts SET session_key=$3 WHERE id=$4
+         ), files AS (
+           UPDATE public.chat_draft_files SET session_key=$3
+           WHERE user_id=$1 AND room_id=$2 AND session_key=''
+         )
+         SELECT id,revision,mutation_key,last_sent_key,payload,true AS current_session
+         FROM public.chat_drafts
+         WHERE $4::integer IS NULL AND user_id=$1 AND room_id=$2 AND session_key=$3 FOR UPDATE",
+    )
+    .bind(scope.user)
+    .bind(scope.room)
+    .bind(scope.family)
+    .bind(saved.as_ref().map(|row| row.id))
+    .fetch_optional(&mut **db)
+    .await?;
+    Ok(saved.or(concurrent))
 }
 
 pub(super) enum Completion {
@@ -529,6 +521,26 @@ pub(super) async fn verify(
         }
         return Err(Rejection::DraftConflict(CONFLICT));
     }
+    // A private upload may have completed after the composer fell back to
+    // multipart. Compare only those keys, without reading any file contents.
+    let pending: Vec<_> = files.iter().filter(|file| !keys.contains(&file.key))
+        .map(|file| file.key).collect();
+    let existing = if pending.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String, String, String)>(
+            "SELECT d.id,f.sha256,f.media_type,f.name
+             FROM public.chat_draft_files d JOIN public.files f ON f.id=d.file_id
+             WHERE d.id=ANY($1) AND d.user_id=$2 AND d.room_id=$3 AND d.session_key=$4
+             ORDER BY d.id FOR SHARE OF d,f",
+        )
+        .bind(&pending)
+        .bind(scope.user)
+        .bind(room)
+        .bind(scope.family)
+        .fetch_all(&mut **db)
+        .await?
+    };
     let mut selected_files = Vec::new();
     let mut next = 0;
     for file in files {
@@ -542,23 +554,12 @@ pub(super) async fn verify(
         if upload["name"] != file.name || upload["size"] != file.size {
             return Err(Rejection::DraftConflict(CONFLICT));
         }
-        let existing = sqlx::query_scalar::<_, bool>(
-            "SELECT f.sha256=$5 AND f.media_type=$6 AND f.name=$7
-             FROM public.chat_draft_files d JOIN public.files f ON f.id=d.file_id
-             WHERE d.id=$1 AND d.user_id=$2 AND d.room_id=$3 AND d.session_key=$4 FOR SHARE OF d,f",
-        )
-        .bind(file.key)
-        .bind(scope.user)
-        .bind(room)
-        .bind(scope.family)
-        .bind(upload["sha256"].as_str())
-        .bind(upload["mime"].as_str())
-        .bind(&file.name)
-        .fetch_optional(&mut **db)
-        .await?;
-        selected_files.push(match existing {
-            Some(false) => return Err(Rejection::DraftConflict(CONFLICT)),
-            Some(true) => Selection::Private(file.key),
+        selected_files.push(match existing.iter().find(|row| row.0 == file.key) {
+            Some((_, sha256, mime, name))
+                if upload["sha256"].as_str() == Some(sha256.as_str())
+                    && upload["mime"].as_str() == Some(mime.as_str())
+                    && file.name == *name => Selection::Private(file.key),
+            Some(_) => return Err(Rejection::DraftConflict(CONFLICT)),
             None => Selection::Upload(next),
         });
         next += 1;

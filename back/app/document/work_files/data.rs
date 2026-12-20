@@ -1,5 +1,5 @@
 //! Read jointly accessible Data and private Data created by this Work.
-use super::super::{create::agent_document, data_lifecycle, formats::Format, text_edit};
+use super::super::{create::{InitialSource, agent_document}, data_lifecycle, formats::Format, text_edit};
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
@@ -27,6 +27,60 @@ fn key(agent: i32, work: Uuid, operation: Uuid) -> String {
     format!("work-file-create:v1:{agent}:{work}:{operation}")
 }
 
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL after Rust DbAdmin synchronization"]
+async fn postgres_document_work_exports_keep_order_and_recheck_grants_and_digest()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::app::document::agent_library::tests::{agent, user};
+    let pool = sqlx::PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()").fetch_one(&pool).await?,
+        "rust_test",
+    );
+    let mut tx = pool.begin().await?;
+    let (reader, _) = user(&mut tx, &["DOCUMENT_ACCESS"]).await;
+    let (unlicensed, _) = user(&mut tx, &["FILE_ACCESS"]).await;
+    let producer = agent(&mut tx, reader, "Synthetic export producer", false).await;
+    let work = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.work(id,label,agent_id,requester_user_id,ai,cost,objective,status,paused,data)
+         VALUES($1,'Export',$2,$3,false,0,'Read','ERROR',false,'{}')",
+    )
+    .bind(work).bind(producer).bind(reader).execute(&mut *tx).await?;
+    let mut uris = Vec::new();
+    for (name, body) in [("First", "[1]"), ("Second.JSON", "[2]")] {
+        let (receipt, _) = create(
+            &mut tx, producer, work, Uuid::new_v4(),
+            json!({"path":"data://","name":name,"content":body}),
+        ).await.unwrap();
+        uris.push(receipt["uri"].as_str().unwrap().to_owned());
+    }
+    let request = [uris[1].clone(), uris[0].clone(), uris[1].clone()];
+    let result = export_data_batch(&mut tx, producer, reader, work, &request).await.unwrap();
+    assert_eq!(result, [
+        ("Second.JSON".to_owned(), b"[2]".to_vec()),
+        ("First.json".to_owned(), b"[1]".to_vec()),
+        ("Second.JSON".to_owned(), b"[2]".to_vec()),
+    ]);
+    assert!(matches!(
+        export_data_batch(&mut tx, producer, reader, Uuid::new_v4(), &request).await,
+        Err(InferenceError::Forbidden)
+    ));
+    assert!(matches!(
+        export_data_batch(&mut tx, producer, unlicensed, work, &request).await,
+        Err(InferenceError::Forbidden)
+    ));
+    sqlx::query("UPDATE public.documents SET content_hash=repeat('0',64) WHERE id=$1")
+        .bind(Uuid::parse_str(uris[0].strip_prefix("data://").unwrap())?)
+        .execute(&mut *tx).await?;
+    assert!(matches!(
+        export_data_batch(&mut tx, producer, reader, work, &request).await,
+        Err(InferenceError::InvalidRequest(_))
+    ));
+    tx.rollback().await?;
+    Ok(())
+}
+
 /// Resolve a native Data document under the exact Agent's live grants.
 pub(crate) async fn agent_source(
     tx: &mut Tx<'_>,
@@ -44,6 +98,30 @@ pub(crate) async fn agent_source(
         super::super::live_acl::agent_access()
     );
     sqlx::query_as(&sql).bind(agent).bind(id).fetch_optional(&mut **tx).await
+}
+
+/// A namespaced creation key belongs to a single agent. A collision with
+/// another request must never be treated as an unused destination.
+pub(crate) async fn lock_synthetic_destination(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    key: &str,
+) -> Result<Option<(Uuid, i32)>, InferenceError> {
+    let existing = sqlx::query_as::<_, (Uuid, i32, bool)>(
+        "SELECT id,revision,coalesce(owner_agent_id=$2 AND owner_user_id IS NULL
+            AND deleted_at IS NULL AND document_format='data',false)
+         FROM public.documents WHERE creation_key=$1 FOR SHARE",
+    )
+    .bind(key)
+    .bind(agent)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    match existing {
+        Some((_, _, false)) => Err(InferenceError::Forbidden),
+        Some((id, revision, true)) => Ok(Some((id, revision))),
+        None => Ok(None),
+    }
 }
 
 /// Recover only the original receipt under the producing Agent's current ACL.
@@ -151,9 +229,6 @@ pub(in crate::app::document) async fn create_as(
     } else {
         ("data", "data")
     };
-    let min_chars = data_lifecycle::summary_min_chars(tx)
-        .await
-        .map_err(invalid)?;
     let lock = i64::from_be_bytes(
         Sha256::digest(&key)[..8]
             .try_into()
@@ -174,13 +249,17 @@ pub(in crate::app::document) async fn create_as(
         Some((_, false)) => return Err(InferenceError::Forbidden),
         Some((id, true)) => id,
         None => {
-            let id = agent_document(tx, agent, &title, &source, format)
-                .await
-                .map_err(|_| InferenceError::Storage)?;
-            sqlx::query("UPDATE public.documents SET creation_key=$2,creation_fingerprint=$3,summary_pending=$4,search_text=CASE WHEN document_format='text' THEN $5 ELSE search_text END WHERE id=$1")
- .bind(id).bind(key).bind(fingerprint).bind(normalized.chars().count()>min_chars).bind(&normalized).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-            sqlx::query("UPDATE public.document_revisions SET work_id=$2 WHERE document_id=$1 AND revision=1 AND author_agent_id=$3").bind(id).bind(work).bind(agent).execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-            id
+            let minimum = data_lifecycle::summary_min_chars(tx).await.map_err(invalid)?;
+            let initial = InitialSource {
+                content: &source,
+                search: if matches!(format, Format::Text) { &normalized } else { &source },
+                pending: normalized.chars().count() > minimum,
+                key: Some(&key),
+                fingerprint: Some(&fingerprint),
+                work,
+            };
+            agent_document(tx, agent, &title, initial, format)
+                .await.map_err(|_| InferenceError::Storage)?
         }
     };
     Ok((
@@ -205,6 +284,73 @@ pub(crate) async fn verify(
     sqlx::query_scalar::<_,Uuid>("SELECT id FROM public.documents WHERE id=$1 AND owner_agent_id=$2 AND creation_key=$3 AND deleted_at IS NULL AND document_format=$4 FOR SHARE")
  .bind(id).bind(agent).bind(key(agent,work,operation)).bind(kind).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
     Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Resource {
+    pub id: Uuid,
+    pub title: String,
+    revision: i32,
+    lock_version: i32,
+    size_bytes: i64,
+    content_hash: String,
+    content: Option<String>,
+}
+
+impl Resource {
+    pub(super) fn verified_content(self) -> Result<String, InferenceError> {
+        let body = self.content.ok_or(INVALID)?;
+        if hex::encode(Sha256::digest(&body)) != self.content_hash {
+            return Err(INVALID);
+        }
+        Ok(body)
+    }
+}
+
+pub(super) enum Projection {
+    Info,
+    Read,
+    Export,
+}
+
+/// Read each distinct resource once under the same live Work policy. Export
+/// further requires private creation by this Work, even for shared resources.
+pub(super) async fn resources(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    requester: i32,
+    work: Option<Uuid>,
+    ids: &[Uuid],
+    projection: Projection,
+) -> Result<Vec<Resource>, InferenceError> {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(
+        "SELECT candidate.id,candidate.title,candidate.revision,candidate.lock_version,
+                candidate.size_bytes,candidate.content_hash,
+                CASE WHEN $5 AND octet_length(candidate.content)<=8000000 THEN candidate.content END AS content
+         FROM (
+            SELECT d.*,s.global_access,s.group_access,false AS orphan_process
+            FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
+              AND s.deleted_at IS NULL AND s.resource_kind='document'
+            WHERE d.id=ANY($1) AND d.document_format='data' AND d.deleted_at IS NULL
+              AND d.provider_code='native' AND d.storage_kind='text'
+              AND (NOT $6::boolean OR (d.owner_agent_id=$3 AND d.owner_user_id IS NULL
+                   AND starts_with(d.creation_key,$4) AND octet_length(d.content)<=2000000))
+            ORDER BY d.id FOR SHARE OF d,s
+         ) candidate CROSS JOIN LATERAL ({}) acl
+         WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL
+               AND starts_with(candidate.creation_key,$4))",
+        super::super::live_acl::work_read_subquery()
+    ));
+    sqlx::query_as(&SQL)
+        .bind(ids)
+        .bind(requester)
+        .bind(agent)
+        .bind(work.map(|w| format!("work-file-create:v1:{agent}:{w}:")))
+        .bind(!matches!(projection, Projection::Info))
+        .bind(matches!(projection, Projection::Export))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)
 }
 
 pub(super) async fn read(
@@ -232,36 +378,21 @@ pub(super) async fn read(
         return Err(INVALID);
     }
     let id = uuid(path)?;
-    let sql=format!("SELECT candidate.title,candidate.revision,candidate.lock_version,candidate.size_bytes,candidate.content_hash,
-        CASE WHEN $5 AND octet_length(candidate.content)<=8000000 THEN candidate.content END
-        FROM (SELECT d.*,s.global_access,s.group_access,false AS orphan_process FROM public.documents d
-          JOIN public.share_configs s ON s.id=d.share_id AND s.deleted_at IS NULL AND s.resource_kind='document'
-          WHERE d.id=$1 AND d.document_format='data' AND d.deleted_at IS NULL AND d.provider_code='native'
-          AND d.storage_kind='text' FOR SHARE OF d,s) candidate CROSS JOIN LATERAL ({}) acl
-        WHERE acl.allowed OR (candidate.owner_agent_id=$3 AND $4::text IS NOT NULL AND starts_with(candidate.creation_key,$4))",
-        super::super::live_acl::work_read_subquery());
-    let (title, revision, lock, size, hash, content) =
-        sqlx::query_as::<_, (String, i32, i32, i64, String, Option<String>)>(&sql)
-            .bind(id)
-            .bind(requester)
-            .bind(agent)
-            .bind(work.map(|w| format!("work-file-create:v1:{agent}:{w}:")))
-            .bind(name == "file_read")
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|_| InferenceError::Storage)?
-            .ok_or(InferenceError::Forbidden)?;
+    let projection = if name == "file_read" { Projection::Read } else { Projection::Info };
+    let row = resources(tx, agent, requester, work, &[id], projection)
+        .await?
+        .pop()
+        .ok_or(InferenceError::Forbidden)?;
+    let revision = row.revision;
     if name == "file_info" {
         return Ok(descriptor(
-            json!({"uri":input.uri,"name":title,"is_collection":false,"media_type":"application/json","size":size,"revision":revision,"lock_version":lock,"checksum":input.include_checksum.then_some(hash),"capabilities":["info","read"],"metadata":{"resource_type":"dataset","document_format":"data"}}),
+            json!({"uri":input.uri,"name":row.title,"is_collection":false,"media_type":"application/json","size":row.size_bytes,"revision":revision,"lock_version":row.lock_version,"checksum":input.include_checksum.then_some(row.content_hash),"capabilities":["info","read"],"metadata":{"resource_type":"dataset","document_format":"data"}}),
         ));
     }
-    let content = content.ok_or(INVALID)?;
-    if input.revision.is_some_and(|v| v != revision)
-        || hex::encode(Sha256::digest(&content)) != hash
-    {
+    if input.revision.is_some_and(|v| v != revision) {
         return Err(INVALID);
     }
+    let content = row.verified_content()?;
     let mut result = page(
         &content,
         "application/json",

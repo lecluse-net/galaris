@@ -122,6 +122,8 @@ pub(crate) struct Binding {
 pub(crate) struct Model {
     specialty: Specialty,
     pricing: super::TokenPricing,
+    /// Keep PostgreSQL's number representation for existing approval digests.
+    pub(crate) pricing_snapshot: serde_json::Value,
     pub binding: Binding,
     pub provider_name: String,
     pub credential: String,
@@ -132,7 +134,17 @@ pub(crate) struct Model {
 struct Selected {
     #[sqlx(flatten)]
     model: ConfiguredModel,
+    pricing_snapshot: serde_json::Value,
     provider_limit: i32,
+}
+
+/// Only batched queries have a requested position. Portrait selection
+/// reads the same model and pricing fields directly from a single row.
+#[derive(sqlx::FromRow)]
+struct BatchSelection {
+    ordinal: i64,
+    #[sqlx(flatten)]
+    selected: Selected,
 }
 
 const MISSING: AdmissionError = AdmissionError::Inference(InferenceError::ModelNotFound);
@@ -150,14 +162,9 @@ pub(crate) async fn select_in(
     specialty: Specialty,
     frozen: Option<&Binding>,
 ) -> Result<Model, AdmissionError> {
-    let profile: Option<i32> = sqlx::query_scalar(
-        "SELECT a.profile_id FROM public.agents a JOIN public.users u ON u.id=a.user_id
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND u.is_active FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(MISSING)?;
+    let (_, profile) = crate::app::agent::lock_active_profile(tx, agent)
+        .await?
+        .ok_or(MISSING)?;
     select_profile_in(tx, encryption, profile, requester, specialty, frozen).await
 }
 
@@ -183,50 +190,110 @@ async fn select_profile_in(
     specialty: Specialty,
     frozen: Option<&Binding>,
 ) -> Result<Model, AdmissionError> {
-    let llm_id = if let Some(frozen) = frozen {
-        frozen.llm_id
+    let ids = if let Some(binding) = frozen {
+        vec![Some(binding.llm_id)]
     } else {
-        let profile = match profile {
-            Some(id) => id,
-            None => sqlx::query_scalar::<_, Option<String>>(
-                "SELECT value FROM public.params WHERE name='llm_profile_id' FOR SHARE",
-            )
-            .fetch_optional(&mut **tx)
-            .await?
-            .flatten()
-            .and_then(|value| value.trim().parse::<i32>().ok())
-            .ok_or(MISSING)?,
-        };
-        // Only a constant from Specialty is interpolated.
-        sqlx::query_scalar::<_, Option<i32>>(&format!(
-            "SELECT {} FROM public.llm_profiles WHERE id=$1 FOR SHARE",
-            specialty.field()
-        ))
-        .bind(profile)
-        .fetch_optional(&mut **tx)
-        .await?
-        .flatten()
-        .ok_or(MISSING)?
+        profile_models(tx, profile, &[specialty]).await?
     };
-    let selected:Selected=sqlx::query_as(
-        "SELECT m.id AS llm_id,m.llm_name AS model_name,m.code AS model_code,p.id AS provider_id,p.name AS provider_name,
+    if ids.first().copied().flatten().is_none() {
+        return Err(MISSING);
+    }
+    let row = lock_models(tx, &ids, &[specialty]).await?.pop().ok_or(MISSING)?;
+    checked_model(row.selected, encryption, requester, specialty, frozen)
+}
+
+/// Discover a set of operations under the caller's live authority. Return only
+/// bindings, in request order. Execution rechecks the exact same predicates.
+pub(crate) async fn eligible_models_in(
+    tx: &mut Transaction<'_, Postgres>,
+    encryption: &Encryption,
+    agent: i32,
+    manager: i32,
+    specialties: &[Specialty],
+) -> Result<Vec<Option<Binding>>, sqlx::Error> {
+    let mut bindings = vec![None; specialties.len()];
+    if specialties.is_empty() {
+        return Ok(bindings);
+    }
+    let Some((_, profile)) = crate::app::agent::lock_active_profile(tx, agent).await? else {
+        return Ok(bindings);
+    };
+    let ids = profile_models(tx, profile, specialties).await?;
+    if ids.iter().any(Option::is_some) {
+        for row in lock_models(tx, &ids, specialties).await? {
+            let index = (row.ordinal - 1) as usize;
+            bindings[index] = checked_model(
+                row.selected, Some(encryption), Some(manager), specialties[index], None,
+            ).ok().map(|model| model.binding);
+        }
+    }
+    Ok(bindings)
+}
+
+async fn profile_models(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: Option<i32>,
+    specialties: &[Specialty],
+) -> Result<Vec<Option<i32>>, sqlx::Error> {
+    let profile = match profile {
+        Some(id) => Some(id),
+        None => super::super::profile_selection::lock_current_profile_id(tx).await?,
+    };
+    let Some(profile) = profile else {
+        return Ok(Vec::new());
+    };
+    // Column names come exclusively from the closed specialty catalogue.
+    let fields = specialties.iter().map(|s| s.field()).collect::<Vec<_>>().join(",");
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT ARRAY[{fields}] FROM public.llm_profiles WHERE id=$1 FOR SHARE"
+    ))
+    .bind(profile)
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or_default())
+}
+
+async fn lock_models(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[Option<i32>],
+    specialties: &[Specialty],
+) -> Result<Vec<BatchSelection>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT q.ordinal,m.id AS llm_id,m.llm_name AS model_name,m.code AS model_code,p.id AS provider_id,p.name AS provider_name,
          p.catalog_code,p.provider_type,p.base_url,p.api_key,NULLIF(p.oauth_credentials,'') IS NOT NULL AS has_oauth,
          p.user_id AS owner_id,p.subscription_acknowledged,m.is_subscription AS subscription,
          m.cost_per_input_token AS input_rate,m.cost_per_cached_input_token AS cached_input_rate,
          m.cost_per_output_token AS output_rate,
+         jsonb_build_array(m.cost_per_input_token,m.cost_per_cached_input_token,m.cost_per_output_token) AS pricing_snapshot,
          COALESCE(p.max_concurrent_calls,CASE WHEN p.catalog_code IS NULL THEN 1 ELSE 10 END) AS provider_limit
-         FROM public.llms m JOIN public.llm_providers p ON p.id=m.llm_provider_id
-         WHERE m.id=$1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
-           AND ($2<>'vision' OR (m.input_image AND m.input_text AND m.output_text))
-           AND ($2<>'chat' OR (m.input_text AND m.output_text AND p.provider_type='openai_compatible'
+         FROM unnest($1::integer[],$2::text[]) WITH ORDINALITY AS q(llm_id,capability,ordinal)
+         JOIN public.llms m ON m.id=q.llm_id
+         JOIN public.llm_providers p ON p.id=m.llm_provider_id
+         WHERE m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
+           AND (q.capability<>'vision' OR (m.input_image AND m.input_text AND m.output_text))
+           AND (q.capability<>'chat' OR (m.input_text AND m.output_text AND p.provider_type='openai_compatible'
              AND p.user_id IS NULL AND NOT m.is_subscription))
-           AND ($2<>'document' OR (m.input_file AND m.output_text AND p.provider_type='openai_compatible'
+           AND (q.capability<>'document' OR (m.input_file AND m.output_text AND p.provider_type='openai_compatible'
              AND p.user_id IS NULL AND NOT m.is_subscription))
-           AND ($2='document' OR m.primary_capability=$2 OR m.service_capabilities ? $2 OR
+           AND (q.capability='document' OR m.primary_capability=q.capability OR m.service_capabilities ? q.capability OR
              (m.primary_capability='chat' AND m.output_text
-               AND (($2='vision' AND m.input_image) OR ($2='audio_understanding' AND m.input_audio) OR ($2='video_understanding' AND m.input_video))))
-         FOR NO KEY UPDATE OF p,m",
-    ).bind(llm_id).bind(specialty.capability()).fetch_optional(&mut **tx).await?.ok_or(MISSING)?;
+               AND ((q.capability='vision' AND m.input_image) OR (q.capability='audio_understanding' AND m.input_audio) OR (q.capability='video_understanding' AND m.input_video))))
+         ORDER BY p.id,m.id FOR NO KEY UPDATE OF p,m",
+    )
+    .bind(ids)
+    .bind(specialties.iter().map(|s| s.capability()).collect::<Vec<_>>())
+    .fetch_all(&mut **tx)
+    .await
+}
+
+
+fn checked_model(
+    selected: Selected,
+    encryption: Option<&Encryption>,
+    requester: Option<i32>,
+    specialty: Specialty,
+    frozen: Option<&Binding>,
+) -> Result<Model, AdmissionError> {
     let model = selected.model;
     model
         .subscription_access(ModelAccess::Scoped(requester))
@@ -240,7 +307,7 @@ async fn select_profile_in(
     }
     super::super::provider_resources::safe_endpoint(&model.base_url).map_err(|_| MISSING)?;
     let binding = Binding {
-        llm_id,
+        llm_id: model.llm_id,
         provider_id: model.provider_id,
         provider_code: code,
         provider_base_url: model.base_url.clone(),
@@ -256,6 +323,7 @@ async fn select_profile_in(
     }
     Ok(Model {
         specialty,
+        pricing_snapshot: selected.pricing_snapshot,
         pricing: super::TokenPricing {
             input: model.input_rate,
             cached_input: model.cached_input_rate,
@@ -278,6 +346,9 @@ pub(in crate::app::llm) async fn reserve_in(
         model.binding.provider_id,
         PRIORITY,
         model.provider_limit,
+        // Both normal and avatar selection require scoped API-key access.
+        // subscription_access rejects any shared Codex account.
+        false,
     )
     .await?;
     budget::admit(tx, requester, None).await

@@ -1,7 +1,7 @@
 //! Convert the native calendar APIs at the boundary, retaining the canonical
 //! UID and provider-lossy iCalendar properties in a bounded private envelope.
 
-use std::io::{Read, Write};
+use std::{collections::BTreeMap, io::{Read, Write}, sync::LazyLock};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeDelta, Utc};
@@ -16,11 +16,14 @@ const MAX_PROPERTY_BYTES: usize = 256 * 1024;
 type Result<T> = std::result::Result<T, &'static str>;
 
 fn zone(value: &str) -> Result<Tz> {
-    let value = include_str!("windows-zones.tsv")
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .find_map(|(name, iana)| (name == value).then_some(iana))
-        .unwrap_or(value);
+    // This finite CLDR catalogue is compiled into the binary. Its entries
+    // borrow static strings, and no provider-supplied key is ever retained.
+    static WINDOWS: LazyLock<BTreeMap<&str, &str>> = LazyLock::new(|| {
+        include_str!("windows-zones.tsv").lines()
+            .filter_map(|line| line.split_once('\t'))
+            .collect()
+    });
+    let value = WINDOWS.get(value).copied().unwrap_or(value);
     value
         .parse()
         .map_err(|_| "Unknown calendar provider timezone")

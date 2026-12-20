@@ -98,25 +98,27 @@ fn digest(token: &str) -> String {
 }
 
 pub(super) async fn issue(db: &mut PgConnection, id: i32) -> Result<Invitation, ApiError> {
-    let account: Option<(String, Option<String>, bool)> = sqlx::query_as("SELECT email,language,invitation_pending AND NOT is_active FROM users WHERE id=$1 FOR UPDATE")
-        .bind(id).fetch_optional(&mut *db).await?;
-    let Some((email, language, pending)) = account else {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "User not found"));
-    };
-    if !pending {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "The account is not awaiting invitation acceptance",
-        ));
-    }
     let token = password::random_token::<32>()?;
-    sqlx::query("UPDATE users SET invitation_digest=$2,invitation_expires_at=clock_timestamp()+interval '24 hours' WHERE id=$1")
-        .bind(id).bind(digest(&token)).execute(db).await?;
-    Ok(Invitation {
-        email,
-        language,
-        token,
-    })
+    let account: Option<(String, Option<String>)> = sqlx::query_as(
+        "UPDATE public.users SET invitation_digest=$2,invitation_expires_at=clock_timestamp()+interval '24 hours'
+         WHERE id=$1 AND invitation_pending AND NOT is_active RETURNING email,language",
+    )
+    .bind(id)
+    .bind(digest(&token))
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some((email, language)) = account {
+        return Ok(Invitation { email, language, token });
+    }
+    // Preserve the distinction between an unknown account and a link that
+    // has already been accepted. Only failed renewals need this lookup.
+    if super::lock_for_update(db, &[id]).await?.is_empty() {
+        return Err(accounts::missing());
+    }
+    Err(ApiError::new(
+        StatusCode::CONFLICT,
+        "The account is not awaiting invitation acceptance",
+    ))
 }
 
 async fn resend(
@@ -196,36 +198,7 @@ async fn accept(
         ));
     }
     password::validate(&body.password)?;
-    let digest = digest(&body.token);
-    let invalid = || {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            localized(
-                &headers,
-                [
-                    "This invitation is invalid, expired or already used",
-                    "Cette invitation est invalide, a expiré ou a déjà été utilisée",
-                    "此邀请无效、已过期或已被使用",
-                ],
-            ),
-        )
-    };
-    let eligible = "invitation_digest=$1 AND invitation_pending AND NOT is_active AND invitation_expires_at>clock_timestamp()";
-    let id: Option<i32> = sqlx::query_scalar(&format!("SELECT id FROM users WHERE {eligible}"))
-        .bind(&digest)
-        .fetch_optional(&state.pool)
-        .await?;
-    if id.is_none() {
-        return Err(invalid());
-    }
-    let hash = password::hash(body.password).await?;
-    let mut tx = state.pool.begin().await?;
-    accounts::lock_sharing(&mut tx).await?;
-    let id: i32 = sqlx::query_scalar(&format!("UPDATE users SET hashed_password=$2,is_active=true,invitation_pending=false,invitation_digest=NULL,
-         invitation_expires_at=NULL,failed_login_attempts=0,locked_until=NULL WHERE {eligible} RETURNING id"))
-        .bind(digest).bind(hash).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
-    (project.project_access)(&mut tx, id, true).await?;
-    crate::core::events::Fact::InvitationAccepted.commit(tx).await?;
+    let id = body.redeem(&state, project, &headers).await?;
     super::notify_access_changed(
         observer.map(|Extension(value)| value),
         &state.pool,
@@ -233,6 +206,49 @@ async fn accept(
     )
     .await;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+impl Acceptance {
+    /// Reject bad links before password hashing. Activation still rechecks the
+    /// token and expiry atomically after acquiring the sharing lock.
+    async fn redeem(
+        self,
+        state: &AppState,
+        project: AccountHooks,
+        headers: &HeaderMap,
+    ) -> Result<i32, ApiError> {
+        let digest = digest(&self.token);
+        let invalid = || {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                localized(
+                    headers,
+                    [
+                        "This invitation is invalid, expired or already used",
+                        "Cette invitation est invalide, a expiré ou a déjà été utilisée",
+                        "此邀请无效、已过期或已被使用",
+                    ],
+                ),
+            )
+        };
+        let eligible = "invitation_digest=$1 AND invitation_pending AND NOT is_active AND invitation_expires_at>clock_timestamp()";
+        let id: Option<i32> = sqlx::query_scalar(&format!("SELECT id FROM users WHERE {eligible}"))
+            .bind(&digest)
+            .fetch_optional(&state.pool)
+            .await?;
+        if id.is_none() {
+            return Err(invalid());
+        }
+        let hash = password::hash(self.password).await?;
+        let mut tx = state.pool.begin().await?;
+        accounts::lock_sharing(&mut tx).await?;
+        let id: i32 = sqlx::query_scalar(&format!("UPDATE users SET hashed_password=$2,is_active=true,invitation_pending=false,invitation_digest=NULL,
+             invitation_expires_at=NULL,failed_login_attempts=0,locked_until=NULL WHERE {eligible} RETURNING id"))
+            .bind(digest).bind(hash).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
+        (project.project_access)(&mut tx, id, true).await?;
+        crate::core::events::Fact::InvitationAccepted.commit(tx).await?;
+        Ok(id)
+    }
 }
 
 #[derive(Deserialize)]

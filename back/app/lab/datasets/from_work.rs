@@ -3,7 +3,7 @@
 
 pub(in crate::app::lab) mod work_analysis;
 
-use super::{create, missing_dataset};
+use super::{create, store};
 use crate::{
     app::{
         harness::contracts::InferenceError,
@@ -73,30 +73,15 @@ async fn import(
     let work = input.work_id;
     // Use the candidate list's visibility predicate and pin the manager link
     // through insertion. Memory recall revalidates it if it reopens the transaction.
-    let (name, revision): (String, i32) = sqlx::query_as(concat!(
-        "SELECT label, coalesce(nullif(revision,0),1) FROM (",
-        include_str!("../work.sql"),
-        " AND w.id=$2 AND ($1 IS NULL OR EXISTS(
-             SELECT FROM public.agents owner WHERE owner.id=w.agent_id AND owner.user_id=$1
-             AND owner.deleted_at IS NULL FOR SHARE)) FOR SHARE OF w) visible"
-    ))
-    .bind(owner)
-    .bind(work)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            localized(
-                &headers,
-                ["Work not found", "Travail introuvable", "找不到工作"],
-            ),
-        )
-    })?;
-    sqlx::query("SELECT id FROM public.lab_evaluation_datasets WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL")
-        .bind(dataset).bind(&mechanism).fetch_optional(&mut *tx).await?
-        .ok_or_else(|| missing_dataset(&headers))?;
-
+    let (name, revision) = crate::app::work::lock_managed_revision(&mut tx, work, owner)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                localized(&headers, ["Work not found", "Travail introuvable", "找不到工作"]),
+            )
+        })?;
+    store::require_dataset(&mut tx, &mechanism, dataset, &headers).await?;
     let source = match mechanism.as_str() {
         "dispatcher" => {
             let mut row =

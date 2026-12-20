@@ -23,6 +23,7 @@ use crate::{
 };
 
 use super::{
+    configured_embeddings::{shared_selector, shared_search_key},
     embedding::EmbeddingBatch,
     inference_router::{map_admission_error, map_store_error, require_llm_api},
     model_admission::{AdmissionError, embedding::admit_embedding_in},
@@ -172,13 +173,14 @@ async fn execute_embedding<T: Send + 'static>(
             error,
             AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy
         ) && let Some(waiting) = &pending
+            && waiting.wait_for_turn(&state.shutdown, deadline, || async {
+                let mut check = state.pool.begin().await?;
+                actor.lock_grant(&mut check, headers, &["LLM_API_ACCESS"]).await?;
+                check.rollback().await?;
+                Ok::<_, ApiError>(())
+            }).await?
         {
-            tokio::select! {
-                biased;
-                _=state.shutdown.cancelled()=>{}
-                _=tokio::time::sleep_until(deadline)=>{}
-                _=waiting.wake()=>continue,
-            }
+            continue;
         }
         return Err(map_store_error(StoreError::Admission(error), headers));
     };
@@ -200,23 +202,6 @@ async fn execute_embedding<T: Send + 'static>(
     .await
 }
 
-async fn shared_selector(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT f.code||'/embedding/default' FROM public.params v
-         JOIN public.llm_profiles f ON f.id::text=btrim(v.value)
-         JOIN public.llms m ON m.id=f.vector_llm_id
-         JOIN public.llm_providers p ON p.id=m.llm_provider_id
-         WHERE v.name=$1 AND p.user_id IS NULL AND NOT m.is_subscription
-           AND p.is_active AND p.deleted_at IS NULL AND m.deleted_at IS NULL
-         FOR SHARE OF v,f FOR NO KEY UPDATE OF m,p",
-    )
-    .bind(super::profile_selection::CURRENT_PROFILE_PARAM)
-    .fetch_optional(&mut **tx)
-    .await
-}
-
 pub(crate) struct Accepted {
     authority: InferenceAuthority,
     model: super::model_admission::embedding::AdmittedEmbedding,
@@ -232,14 +217,10 @@ pub(crate) async fn search_profile(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     requester: i32,
 ) -> Result<Option<String>, sqlx::Error> {
-    if !crate::core::authorize::lock_any(tx, requester, None, &["LLM_API_ACCESS"]).await?
-        || shared_selector(tx).await?.is_none()
-    {
+    if !crate::core::authorize::lock_any(tx, requester, None, &["LLM_API_ACCESS"]).await? {
         return Ok(None);
     }
-    Ok(super::configured_embeddings::current(tx)
-        .await?
-        .map(|m| m.key()))
+    shared_search_key(tx).await
 }
 
 impl Accepted {

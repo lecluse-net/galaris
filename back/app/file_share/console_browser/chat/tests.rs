@@ -5,6 +5,7 @@ use crate::app::file_share::{
 };
 use sqlx::postgres::PgPoolOptions;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 #[test]
 fn legacy_names_are_decoded_once_and_cannot_escape_the_room() {

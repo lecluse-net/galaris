@@ -77,51 +77,54 @@ async fn relocate(
         ));
     }
     let mut tx = scoped_transaction(&state, &actor, &headers, EDIT, true).await?;
-    // Match other Document writes: the policy and its source stay locked
-    // until the applied version and realtime notice commit together.
-    let (revision, lock_version): (i32, i32) = sqlx::query_as(
-        "SELECT d.revision,d.lock_version FROM public.documents d
-         JOIN public.share_configs s ON s.id=d.share_id AND s.resource_kind='document'
-         WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL FOR UPDATE OF d,s",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(denied)?;
-    let writer = managed_write::find(&mut tx, &actor, id, true)
-        .await?
-        .ok_or_else(denied)?;
-    if input.expected_revision != revision
-        || input
-            .expected_lock_version
-            .is_some_and(|version| version != lock_version)
-    {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "The document changed while it was being edited; reload and retry.",
-        ));
-    }
-    sqlx::query(
-        "WITH proposed AS (
-           SELECT CASE WHEN $2::text='' THEN metadata-'document_path'
-                  ELSE jsonb_set(metadata,'{document_path}',to_jsonb($2::text)) END AS metadata
-           FROM public.documents WHERE id=$1
-         )
-         UPDATE public.documents d SET metadata=p.metadata,
-                lock_version=d.lock_version+1,updated_at=clock_timestamp(),updated_by=$3
-         FROM proposed p WHERE d.id=$1 AND d.metadata IS DISTINCT FROM p.metadata
-         ",
-    )
-    .bind(id)
-    .bind(folder)
-    .bind(actor.user.id)
-    .execute(&mut *tx)
-    .await?;
-    let output = writer.public(&mut tx, id).await?;
-    // update_item also refreshes observers on a repeated move at the
-    // current version. The lock and content revision remain unchanged.
-    super::realtime::publish_update(&mut tx, id).await?;
+    let output = input.apply(&mut tx, &actor, id, &folder).await?;
     tx.commit().await?;
     super::after_document_updates(&state.pool, &[id], actor.user.id).await;
     Ok(Json(output))
+}
+
+impl Move {
+    async fn apply(
+        self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        actor: &Actor,
+        id: Uuid,
+        folder: &str,
+    ) -> Result<Value, ApiError> {
+        let head = managed_write::lock_head(tx, id).await?.ok_or_else(denied)?;
+        let writer = managed_write::find(tx, actor, id, true)
+            .await?
+            .ok_or_else(denied)?;
+        if self.expected_revision != head.revision
+            || self
+                .expected_lock_version
+                .is_some_and(|version| version != head.lock_version)
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "The document changed while it was being edited; reload and retry.",
+            ));
+        }
+        sqlx::query(
+            "WITH proposed AS (
+               SELECT CASE WHEN $2::text='' THEN metadata-'document_path'
+                      ELSE jsonb_set(metadata,'{document_path}',to_jsonb($2::text)) END AS metadata
+               FROM public.documents WHERE id=$1
+             )
+             UPDATE public.documents d SET metadata=p.metadata,
+                    lock_version=d.lock_version+1,updated_at=clock_timestamp(),updated_by=$3
+             FROM proposed p WHERE d.id=$1 AND d.metadata IS DISTINCT FROM p.metadata
+             ",
+        )
+        .bind(id)
+        .bind(folder)
+        .bind(actor.user.id)
+        .execute(&mut **tx)
+        .await?;
+        let output = writer.public(tx, id).await?;
+        // update_item also refreshes observers on a repeated move at the
+        // current version. The lock and content revision remain unchanged.
+        super::realtime::publish_public(tx, &output).await?;
+        Ok(output)
+    }
 }

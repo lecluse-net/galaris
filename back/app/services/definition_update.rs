@@ -717,7 +717,7 @@ pub async fn create_locked(
         Ok(record) => record,
         Err(error) => return Ok(Outcome::Rejected(error)),
     };
-    let saved: Option<i32> = query_scalar("INSERT INTO public.services
+    let saved = query(&format!("INSERT INTO public.services
         (code,label,description,icon,catalog,capabilities,connection_schema,global_params,
          mcp_config,rest_config,listener_config,mail_config,carddav_config,calendar_config,work_config,file_share_config,messenger_config)
          VALUES($1,$2::jsonb->>'label',$2->>'description',NULLIF($2->'icon','null'::jsonb),NULLIF($2->'catalog','null'::jsonb),
@@ -726,15 +726,13 @@ pub async fn create_locked(
                 NULLIF($2->'listener_config','null'::jsonb),NULLIF($2->'mail_config','null'::jsonb),
                 NULLIF($2->'carddav_config','null'::jsonb),NULLIF($2->'calendar_config','null'::jsonb),NULLIF($2->'work_config','null'::jsonb),
                 NULLIF($2->'file_share_config','null'::jsonb),NULLIF($2->'messenger_config','null'::jsonb))
-         ON CONFLICT(code) DO NOTHING RETURNING id")
+         ON CONFLICT(code) DO NOTHING RETURNING {}", read::COLUMNS))
         .bind(code).bind(record).fetch_optional(&mut **tx).await?;
-    let Some(id) = saved else {
+    let Some(row) = saved else {
         return Ok(Outcome::Rejected(Rejection::AlreadyExists));
     };
-    let definition = read::detail(&mut **tx, id)
-        .await?
-        .ok_or(Error::RowNotFound)?
-        .public;
+    let channels = read::configured_channels(tx).await?;
+    let definition = read::project(&row, &channels)?.public;
     Ok(Outcome::Updated {
         definition,
         publish_roots: false,
@@ -742,17 +740,65 @@ pub async fn create_locked(
     })
 }
 
-/// Called only after taking the shared Service administration and authorization locks.
+/// A definition and its authentication mode must describe the very same
+/// locked row. The importer can fill its confirmation field without reading
+/// the definition again or making any secrets part of the HTTP projection.
+pub(super) struct LockedDefinition(sqlx::postgres::PgRow);
+
+pub(super) async fn lock_for_update(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<Option<LockedDefinition>, Error> {
+    crate::app::connection::capabilities::lock_service_policy_write(db, id).await?;
+    let row = query(&format!(
+        "SELECT {},coalesce(mcp_config #>> '{{auth,type}}','none') AS auth_mode
+         FROM public.services WHERE id=$1 FOR UPDATE", read::COLUMNS,
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(LockedDefinition))
+}
+
+impl LockedDefinition {
+    pub(super) fn import_mode(&self, code: &str) -> Result<Option<String>, Error> {
+        if self.0.try_get::<&str, _>("code")? != code {
+            return Ok(None);
+        }
+        self.0.try_get("auth_mode").map(Some)
+    }
+
+    pub(super) async fn write(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        request: Value,
+        encryption: Option<&Encryption>,
+    ) -> Result<Outcome, Error> {
+        write_snapshot(tx, self.0, request, encryption).await
+    }
+}
+
+/// Delegated edits already hold their NOWAIT row lock and approval proof.
 pub async fn write_locked(
     tx: &mut Transaction<'_, Postgres>,
     id: i32,
     request: Value,
     encryption: Option<&Encryption>,
 ) -> Result<Outcome, Error> {
-    let row = query(&format!("{} WHERE id=$1", read::COLUMNS))
+    let row = query(&format!("SELECT {} FROM public.services WHERE id=$1", read::COLUMNS))
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
+    write_snapshot(tx, row, request, encryption).await
+}
+
+async fn write_snapshot(
+    tx: &mut Transaction<'_, Postgres>,
+    row: sqlx::postgres::PgRow,
+    request: Value,
+    encryption: Option<&Encryption>,
+) -> Result<Outcome, Error> {
+    let id: i32 = row.try_get("id")?;
     let code: &str = row.try_get("code")?;
     if !read::can_edit_service(code, row.try_get("can_disable")?) {
         return Ok(Outcome::Rejected(Rejection::ReadOnly));
@@ -795,10 +841,10 @@ pub async fn write_locked(
         crate::app::connection::retire_service_auth(&mut **tx, id, &names, encryption).await?;
     }
     let changed = !changes.is_empty();
-    if changed {
+    let saved = if changed {
         // JSON null is defined by the mapping of each Service column. Unchanged
         // columns retain their existing SQL/JSON Null representation.
-        query("UPDATE public.services SET
+        query(&format!("UPDATE public.services SET
             label=COALESCE($2::jsonb->>'label',label), description=COALESCE($2->>'description',description),
             icon=CASE WHEN $2 ? 'icon' THEN NULLIF($2->'icon','null'::jsonb) ELSE icon END,
             catalog=CASE WHEN $2 ? 'catalog' THEN NULLIF($2->'catalog','null'::jsonb) ELSE catalog END,
@@ -812,15 +858,16 @@ pub async fn write_locked(
             work_config=COALESCE($2->'work_config',work_config),
             connection_schema=COALESCE($2->'connection_schema',connection_schema),
             global_params=COALESCE($2->'global_params',global_params), updated_at=clock_timestamp()
-            WHERE id=$1")
-            .bind(id).bind(Value::Object(changes)).execute(&mut **tx).await?;
-    }
+            WHERE id=$1 RETURNING {}", read::COLUMNS))
+            .bind(id).bind(Value::Object(changes)).fetch_one(&mut **tx).await?
+    } else {
+        row
+    };
     if label_supplied {
         crate::app::memory::reconcile_service_root_titles(&mut **tx, id).await?;
     }
-    let service = read::detail(&mut **tx, id)
-        .await?
-        .ok_or(Error::RowNotFound)?;
+    let channels = read::configured_channels(tx).await?;
+    let service = read::project(&saved, &channels)?;
     Ok(Outcome::Updated {
         definition: service.public,
         publish_roots: label_supplied,

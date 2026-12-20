@@ -7,6 +7,44 @@ fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
 }
 
+pub(crate) enum Reminder {
+    Exhausted,
+    Send(i32),
+}
+
+/// The caller has locked and correlated the parent, child and prompt.
+/// Claim a due reminder and roll it back with any failed delivery.
+pub(crate) async fn advance_reminder(
+    db: &mut sqlx::PgConnection,
+    child: Uuid,
+    limit: i32,
+) -> Result<Option<Reminder>, sqlx::Error> {
+    let next = sqlx::query_as::<_, (bool, i32)>(
+        "WITH due AS (
+           SELECT id,(data#>>'{awaiting_reply,reminders_sent}')::integer AS sent
+           FROM public.work WHERE id=$1
+             AND (data#>>'{awaiting_reply,next_action_at}')::timestamptz<=clock_timestamp()
+           FOR UPDATE
+         )
+         UPDATE public.work w
+         SET data=jsonb_set(w.data,'{awaiting_reply}',(w.data->'awaiting_reply') ||
+           CASE WHEN due.sent >= $2 THEN jsonb_build_object(
+             'next_action_at',NULL,'auto_paused',true,'auto_paused_at',clock_timestamp(),'exhausted',true)
+           ELSE jsonb_build_object(
+             'reminders_sent',due.sent+1,'last_reminder_at',clock_timestamp(),'send_failures',0,
+             'next_action_at',clock_timestamp()+interval '24 hours') END)
+         FROM due WHERE w.id=due.id
+         RETURNING due.sent >= $2,(w.data#>>'{awaiting_reply,reminders_sent}')::integer",
+    )
+    .bind(child)
+    .bind(limit)
+    .fetch_optional(db)
+    .await?;
+    Ok(next.map(|(exhausted, number)| {
+        if exhausted { Reminder::Exhausted } else { Reminder::Send(number) }
+    }))
+}
+
 pub(crate) async fn stage(
     tx: &mut Tx<'_>,
     work: Uuid,
@@ -65,10 +103,9 @@ pub(crate) async fn deliver(
     if rows != 1 {
         return Err(DENIED);
     }
-    for item in [work, child] {
-        crate::core::websocket::notify(tx, "task.update", None, json!({"id":item}))
-            .await
-            .map_err(storage)?;
-    }
-    Ok(())
+    crate::core::websocket::notify_many(
+        tx, "task.update", None, vec![json!({"id":work}), json!({"id":child})],
+    )
+    .await
+    .map_err(storage)
 }

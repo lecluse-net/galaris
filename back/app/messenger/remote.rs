@@ -1,6 +1,6 @@
 //! Bound transport for short-lived directory lookups. Do not retain a database
 //! connection during network I/O or publish observations from a replaced account.
-use super::external_ingress::{Scope, lock_scope};
+use super::external_ingress::{Scope, lock_configuration};
 use crate::{
     app::connection::messenger_account::{MessengerValues, messenger_values_in},
     core::{http::AppState, params::crypto::Encryption},
@@ -27,7 +27,11 @@ impl Account {
     }
 
     pub(crate) fn same_binding(&self, other: &Account) -> bool {
-        self.base == other.base && self.fingerprint == other.fingerprint
+        self.matches_binding(other.scope, &other.base, other.fingerprint)
+    }
+
+    pub(crate) fn matches_binding(&self, scope: Scope, base: &str, fingerprint: [u8; 32]) -> bool {
+        self.scope == scope && self.base == base && self.fingerprint == fingerprint
     }
 
     pub(crate) fn value(&self, name: &str) -> Option<String> {
@@ -77,12 +81,7 @@ pub(crate) async fn binding(
     tx: &mut Transaction<'_, Postgres>,
     scope: Scope,
 ) -> Option<(MessengerValues, String)> {
-    lock_scope(tx, scope).await.ok()?;
-    let config: Value = sqlx::query_scalar("SELECT messenger_config FROM services WHERE id=$1")
-        .bind(scope.service_id)
-        .fetch_one(&mut **tx)
-        .await
-        .ok()?;
+    let config = lock_configuration(tx, scope).await.ok()?;
     let mapped = |role: &str| {
         config["param_map"][role]
             .as_str()

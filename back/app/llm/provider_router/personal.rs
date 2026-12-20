@@ -6,25 +6,14 @@ use crate::app::llm::provider_capacity;
 use provider_admin::Provider;
 use std::collections::HashMap;
 
-#[derive(sqlx::FromRow)]
-struct User {
-    id: i32,
-    display_name: Option<String>,
-    email: String,
-    is_active: bool,
-}
-
 fn summary(
-    provider: &Provider,
+    provider: &Provider<bool>,
     label: Option<&str>,
     active: bool,
     manage: bool,
 ) -> Result<Value, ApiError> {
     let staging = manage && provider.chatgpt_configured && provider.user_id.is_none();
-    let connected = provider
-        .oauth_credentials
-        .as_ref()
-        .is_some_and(|s| !s.is_empty());
+    let connected = provider.oauth_credentials;
     let status = if !connected {
         "not_connected"
     } else if active
@@ -49,12 +38,13 @@ fn summary(
 pub(super) async fn catalogue(
     state: &AppState,
     actor: &Actor,
-    providers: &[Provider],
+    providers: &[Provider<bool>],
     mut items: Vec<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let mut db = state.pool.acquire().await?;
-    let manage = authorize::check_any_in(&mut *db, actor, PROVIDER_EDIT).await?;
-    let show_others = manage || authorize::check_any_in(&mut *db, actor, PROVIDER_READ).await?;
+    let grants = authorize::granted_codes_in(&mut *db, actor, PROVIDER_READ).await?;
+    let manage = grants.contains("LLM_PROVIDER_EDIT");
+    let show_others = !grants.is_empty();
     let requester = actor.user.id;
     let mut assigned = HashMap::new();
     let mut connections = Vec::new();
@@ -70,18 +60,8 @@ pub(super) async fn catalogue(
             connections.push(summary(provider, None, true, manage)?);
         }
     }
-    let active_count: i64 = sqlx::query_scalar("SELECT count(*) FROM public.users WHERE is_active")
-        .fetch_one(&mut *db)
-        .await?;
-    let rows = sqlx::query_as::<_, User>(
-        "SELECT id, NULLIF(display_name,'') AS display_name, email, is_active FROM public.users
-        WHERE (is_active AND ($1 OR id=$2)) OR id=ANY($3) ORDER BY display_name, email",
-    )
-    .bind(manage)
-    .bind(requester)
-    .bind(assigned.keys().copied().collect::<Vec<_>>())
-    .fetch_all(&mut *db)
-    .await?;
+    let owners = assigned.keys().copied().collect::<Vec<_>>();
+    let (active_count, rows) = crate::core::user::provider_owners(&mut db, requester, manage, &owners).await?;
     let mut users = Vec::new();
     for user in rows {
         let label = user

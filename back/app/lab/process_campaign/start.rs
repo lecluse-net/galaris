@@ -32,23 +32,14 @@ pub(super) async fn managed(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     agent: i32,
+    global: bool,
 ) -> Result<(), ApiError> {
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    sqlx::query(
-        "SELECT id FROM agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-    )
-    .bind(agent)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| {
-        ApiError::new(
+    if !crate::app::agent::lock_managed(tx, agent, actor.user.id, global).await? {
+        return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Agent not found in the current management scope.",
-        )
-    })?;
+        ));
+    }
     Ok(())
 }
 
@@ -60,13 +51,7 @@ pub(in crate::app::lab) async fn start<const SCHEDULED: bool>(
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut tx = state.pool.begin().await?;
     crate::core::user::lock_account_sharing(&mut tx).await?;
-    actor
-        .lock_grant(&mut tx, &headers, &["PROCESS_EVALUATION_EDIT"])
-        .await?;
-    let launch = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, launch).await? {
-        return Err(authorize::missing_privileges(&headers, launch));
-    }
+    let global = authorize_edit(&mut tx, &actor, &headers, "PROCESS_LAUNCH").await?;
     let Json(input) = body.map_err(|_| invalid("Invalid campaign"))?;
     if input.agent_id <= 0
         || !(1..=300).contains(&input.title.chars().count())
@@ -77,21 +62,17 @@ pub(in crate::app::lab) async fn start<const SCHEDULED: bool>(
     {
         return Err(invalid("Invalid campaign"));
     }
-    managed(&mut tx, &actor, input.agent_id).await?;
-    let content = crate::app::document::data_lifecycle::source_content(
+    managed(&mut tx, &actor, input.agent_id, global).await?;
+    let (content, revision) = crate::app::document::data_lifecycle::source_snapshot(
         &mut tx,
         &actor,
         input.dataset_id,
         true,
     )
     .await?;
-    let revision: i32 = sqlx::query_scalar("SELECT revision FROM documents WHERE id=$1")
-        .bind(input.dataset_id)
-        .fetch_one(&mut *tx)
-        .await?;
     let snapshot = prepare(&input, &content, revision)?;
     let id = admit::<SCHEDULED>(&mut tx, &actor, &input, snapshot, false).await?;
-    let response = report(&mut tx, id, input.agent_id, 1, 50, 0).await?;
+    let response = report(&mut tx, id, Audience::Agent(input.agent_id), 1, 50, 0).await?;
     tx.commit().await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
@@ -183,10 +164,17 @@ async fn admit<const SCHEDULED: bool>(
         .await?;
         let id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO lab_process_campaigns
-            (id,owner_agent_id,owner_user_id,dataset_document_id,process_code,title,invocation_key,
-             fingerprint,execution_profile,created_by,updated_by)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$3,$3)",
+            "WITH campaign AS (
+                 INSERT INTO lab_process_campaigns
+                     (id,owner_agent_id,owner_user_id,dataset_document_id,process_code,title,invocation_key,
+                      fingerprint,execution_profile,created_by,updated_by)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$3,$3) RETURNING id
+             )
+             INSERT INTO lab_process_cases
+                 (id,campaign_id,position,input,expected,files,responses,simulation_context,created_by,updated_by)
+             SELECT gen_random_uuid(),campaign.id,ordinality-1,c->'input',c->'expected',c->'files',
+                    coalesce(c->'responses','{}'::jsonb),c->'simulation_context',$3,$3
+             FROM campaign CROSS JOIN jsonb_array_elements($10::jsonb) WITH ORDINALITY AS cases(c,ordinality)",
         )
         .bind(id)
         .bind(input.agent_id)
@@ -197,14 +185,9 @@ async fn admit<const SCHEDULED: bool>(
         .bind(&input.invocation_key)
         .bind(digest)
         .bind(json!({"mode":mode,"http_role_id":actor.role_id,"delegated":delegated}))
+        .bind(&snapshot["cases"])
         .execute(&mut **tx)
         .await?;
-        sqlx::query("INSERT INTO lab_process_cases
-            (id,campaign_id,position,input,expected,files,responses,simulation_context,created_by,updated_by)
-            SELECT gen_random_uuid(),$1,ordinality-1,c->'input',c->'expected',c->'files',
-             coalesce(c->'responses','{}'::jsonb),c->'simulation_context',$2,$2
-            FROM jsonb_array_elements($3) WITH ORDINALITY AS cases(c,ordinality)")
-            .bind(id).bind(actor.user.id).bind(&snapshot["cases"]).execute(&mut **tx).await?;
         crate::core::websocket::notify(tx, crate::app::lab::scheduler::CAMPAIGNS, None, json!({"id": id})).await?;
         id
     };

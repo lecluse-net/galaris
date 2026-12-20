@@ -1,6 +1,6 @@
 //! Freeze a Lab benchmark in the same transaction as the scheduler
-//! notification. The Python scheduler owns inference and later publication.
-use super::{Run, access, lock_benchmark, missing_dataset, publish, rejudge};
+//! notification. The worker owns inference and later publication.
+use super::{Admission, Run, missing_dataset, rejudge};
 use crate::core::{
     http::{ApiError, AppState, localized},
     user::Actor,
@@ -119,120 +119,129 @@ pub(super) async fn start(
             "Invalid evaluation dataset",
         )
     })?;
-    let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
+    let admission = Admission::begin(&state, &actor, &headers, &mechanism).await?;
     let Json(body) =
         body.map_err(|_| ApiError::invalid_body("json_invalid", "Expected a benchmark request"))?;
     let request = Start::parse(&body)?;
-    let dataset: Value = sqlx::query_scalar(
-        "SELECT to_jsonb(d) FROM lab_evaluation_datasets d
-         WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(id)
-    .bind(&mechanism)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing_dataset(&headers))?;
-    let invalid_model = || {
-        ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            localized(
-                &headers,
-                [
-                    "The selected test LLM is unavailable or does not support chat",
-                    "Le LLM de test sélectionné est indisponible ou ne prend pas en charge le chat",
-                    "所选测试模型不可用或不支持聊天",
-                ],
-            ),
-        )
-    };
-    let (candidate, decision) = rejudge::model(&mut tx, request.llm_id, &mechanism)
+    let run = admission.start(id, request).await?;
+    Ok((StatusCode::ACCEPTED, Json(run)))
+}
+
+impl Admission<'_> {
+    async fn start(mut self, id: Uuid, request: Start) -> Result<Run, ApiError> {
+        let tx = &mut self.tx;
+        let mechanism = self.mechanism;
+        let headers = self.headers;
+        let dataset: Value = sqlx::query_scalar(concat!(
+            "SELECT ", include_str!("../benchmark_inputs.sql"),
+            " FROM lab_evaluation_datasets d
+              WHERE d.id=$1 AND d.mechanism=$2 AND d.deleted_at IS NULL FOR SHARE"
+        ))
+        .bind(id)
+        .bind(mechanism)
+        .fetch_optional(&mut **tx)
         .await?
-        .ok_or_else(invalid_model)?;
-    // Decision-capable models classify the input first. The Python worker
-    // generates new topics and memories with the frozen DREAM chat binding.
-    let generation = if decision
-        && matches!(
-            mechanism.as_str(),
-            "topic_classification" | "memory_extraction"
-        ) {
-        let id = configuration::generation_model(&mut tx)
+        .ok_or_else(|| missing_dataset(headers))?;
+        let invalid_model = || {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                localized(
+                    headers,
+                    [
+                        "The selected test LLM is unavailable or does not support chat",
+                        "Le LLM de test sélectionné est indisponible ou ne prend pas en charge le chat",
+                        "所选测试模型不可用或不支持聊天",
+                    ],
+                ),
+            )
+        };
+        let (candidate, decision) = rejudge::model(tx, request.llm_id, mechanism)
             .await?
             .ok_or_else(invalid_model)?;
-        Some(
-            rejudge::chat(&mut tx, id)
+        // Decision-capable models classify the input first. The worker
+        // generates new topics and memories with the frozen DREAM chat binding.
+        let generation = if decision
+            && matches!(
+                mechanism,
+                "topic_classification" | "memory_extraction"
+            ) {
+            let id = configuration::generation_model(tx)
                 .await?
-                .ok_or_else(invalid_model)?,
+                .ok_or_else(invalid_model)?;
+            Some(
+                rejudge::chat(tx, id)
+                    .await?
+                    .ok_or_else(invalid_model)?,
+            )
+        } else {
+            None
+        };
+        let (judge_id, judge, effort) = rejudge::judge(
+            tx,
+            request.judge_llm_id,
+            Some((headers, mechanism)),
         )
-    } else {
-        None
-    };
-    let (judge_id, judge, effort) = rejudge::judge(
-        &mut tx,
-        request.judge_llm_id,
-        Some((&headers, mechanism.as_str())),
-    )
-    .await?;
-    let mut configuration = configuration::snapshot(&mut tx, &mechanism, &dataset).await?;
-    if let Some(model) = generation {
-        configuration["generation_llm_snapshot"] = model;
-    }
-    configuration["judge_reasoning_effort"] = effort;
-    let snapshots = cases::snapshots(
-        &mut tx,
-        &mechanism,
-        id,
-        &dataset["parameters"],
-        &configuration,
-        request.repetitions,
-    )
-    .await?;
-    if snapshots.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            localized(
-                &headers,
-                [
-                    "This dataset has no enabled, ready case",
-                    "Ce jeu ne contient aucun cas actif et prêt",
-                    "此数据集没有已启用且就绪的用例",
-                ],
-            ),
-        ));
-    }
-    configuration["fingerprints"] =
-        fingerprints::benchmark_fingerprints(&snapshots, &configuration, &candidate, &judge)
-            .ok_or_else(|| {
-                ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid benchmark inputs")
-            })?;
-    let score_version = configuration::score_version(&mechanism).ok_or_else(ApiError::internal)?;
-    let total = i32::try_from(snapshots.len()).map_err(|_| ApiError::internal())?;
+        .await?;
+        let mut configuration = configuration::snapshot(tx, mechanism, &dataset).await?;
+        if let Some(model) = generation {
+            configuration["generation_llm_snapshot"] = model;
+        }
+        configuration["judge_reasoning_effort"] = effort;
+        let snapshots = cases::snapshots(
+            tx,
+            mechanism,
+            id,
+            &dataset["parameters"],
+            &configuration,
+            request.repetitions,
+        )
+        .await?;
+        if snapshots.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                localized(
+                    headers,
+                    [
+                        "This dataset has no enabled, ready case",
+                        "Ce jeu ne contient aucun cas actif et prêt",
+                        "此数据集没有已启用且就绪的用例",
+                    ],
+                ),
+            ));
+        }
+        configuration["fingerprints"] =
+            fingerprints::benchmark_fingerprints(&snapshots, &configuration, &candidate, &judge)
+                .ok_or_else(|| {
+                    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid benchmark inputs")
+                })?;
+        let score_version = configuration::score_version(mechanism).ok_or_else(ApiError::internal)?;
+        let total = i32::try_from(snapshots.len()).map_err(|_| ApiError::internal())?;
 
-    // Each accepted POST is an independent experiment, even when its four
-    // comparison fingerprints match a previous run.
-    let run_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO lab_evaluation_runs(id,dataset_id,llm_id,judge_llm_id,status,score_version,
-             repetitions,max_cost,llm_snapshot,judge_llm_snapshot,configuration_snapshot,
-             case_snapshots,total_cases,created_by,updated_by)
-         VALUES($1,$2,$3,$4,'queued',$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)",
-    )
-    .bind(run_id)
-    .bind(id)
-    .bind(request.llm_id)
-    .bind(judge_id)
-    .bind(score_version)
-    .bind(request.repetitions)
-    .bind(request.max_cost)
-    .bind(candidate)
-    .bind(judge)
-    .bind(configuration)
-    .bind(Value::Array(snapshots))
-    .bind(total)
-    .bind(actor.user.id)
-    .execute(&mut *tx)
-    .await?;
-    let run = lock_benchmark(&mut tx, &mechanism, run_id).await?;
-    publish::publish(&mut tx, run_id).await?;
-    tx.commit().await?;
-    Ok((StatusCode::ACCEPTED, Json(run)))
+        // Each accepted POST is an independent experiment, even when its four
+        // comparison fingerprints match a previous run.
+        let run_id = Uuid::new_v4();
+        let run = sqlx::query_as::<_, Run>(concat!(
+            "INSERT INTO lab_evaluation_runs AS r(id,dataset_id,llm_id,judge_llm_id,status,score_version,
+                 repetitions,max_cost,llm_snapshot,judge_llm_snapshot,configuration_snapshot,
+                 case_snapshots,total_cases,created_by,updated_by)
+             VALUES($1,$2,$3,$4,'queued',$5,$6,$7,$8,$9,$10,$11,$12,$13,$13) RETURNING ",
+            include_str!("../run_columns.sql")
+        ))
+        .bind(run_id)
+        .bind(id)
+        .bind(request.llm_id)
+        .bind(judge_id)
+        .bind(score_version)
+        .bind(request.repetitions)
+        .bind(request.max_cost)
+        .bind(candidate)
+        .bind(judge)
+        .bind(configuration)
+        .bind(Value::Array(snapshots))
+        .bind(total)
+        .bind(self.user)
+        .fetch_one(&mut **tx)
+        .await?;
+        self.queue(run).await
+    }
 }

@@ -8,6 +8,7 @@ use sqlx::{Acquire, Postgres, Transaction};
 
 pub(super) enum Outcome {
     Waiting,
+    Deferred,
     Failed,
     Result(Value),
 }
@@ -15,6 +16,19 @@ pub(super) enum Outcome {
 async fn poll(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> Result<Outcome, sqlx::Error> {
     sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,'{native,decision_poll_after}',to_jsonb(clock_timestamp()+interval '2 seconds')),updated_at=clock_timestamp() WHERE id=$1")
  .bind(run).execute(&mut **tx).await?;
+    Ok(Outcome::Deferred)
+}
+
+// Work's committed control and terminal notices wake the Process. A retry
+// deadline is needed only for a conflicting admission.
+async fn wait_for_work(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> Result<Outcome, sqlx::Error> {
+    sqlx::query(
+        "UPDATE public.process_runs SET updated_at=clock_timestamp(),
+         engine_metadata=engine_metadata #- '{native,decision_poll_after}' WHERE id=$1",
+    )
+    .bind(run)
+    .execute(&mut **tx)
+    .await?;
     Ok(Outcome::Waiting)
 }
 
@@ -35,11 +49,10 @@ pub(super) async fn advance(
         else {
             return Ok(Outcome::Failed);
         };
-        let status:Option<String>=sqlx::query_scalar("SELECT w.status::text FROM public.process_node_attempts a
-     JOIN public.work w ON w.id=a.work_id WHERE a.node_run_id=$1 AND a.work_id=$2 AND a.status='accepted'
-     AND w.agent_id=$3 AND w.requester_user_id=$4 AND w.requester_agent_id=$3 AND w.deleted_at IS NULL
-     AND w.data->>'process_run_id'=$5 AND w.data->>'process_node_run_id'=$6 AND w.data->'native_process_activity'='true' FOR SHARE OF a,w")
-     .bind(node.id).bind(work).bind(agent).bind(requester).bind(run.to_string()).bind(node.id.to_string()).fetch_optional(&mut **tx).await?;
+        let status = crate::app::work::scheduled_status::lock_process_activity(
+            tx, run, node.id, work, agent, requester,
+        )
+        .await?;
         return match status.as_deref() {
             Some("SUCCESS") => {
                 let value = &node.context["activity_result"]["output"];
@@ -88,10 +101,10 @@ pub(super) async fn advance(
                         }
                     }
                 }
-                poll(tx, run).await
+                wait_for_work(tx, run).await
             }
             Some("ERROR") | None => Ok(Outcome::Failed),
-            _ => poll(tx, run).await,
+            _ => Ok(Outcome::Waiting),
         };
     }
     let Some(key) = key else {
@@ -127,7 +140,7 @@ pub(super) async fn advance(
             )
             .await?;
             admission.commit().await?;
-            poll(tx, run).await
+            wait_for_work(tx, run).await
         }
         Err(error) => {
             admission.rollback().await?;

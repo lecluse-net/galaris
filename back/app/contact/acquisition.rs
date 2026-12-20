@@ -14,9 +14,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    comparison::{all, directory_fingerprint, fingerprint},
+    comparison::{directory_fingerprint, fingerprint},
     coordinates::{self, Coordinates, PhoneNumber, PostalAddress},
-    directory::Contact,
+    directory::{self, Card},
     discovery::{self, contact_keys},
     edits,
     keys::{Kind, Observation},
@@ -24,7 +24,9 @@ use super::{
 };
 use decision::{Action, Plan, Proposal};
 pub(crate) use decision::{Owner, Status};
-pub(crate) use queue::{Source, enqueue, next_due};
+pub(crate) use queue::{Source, next_due};
+#[cfg(test)]
+pub(crate) use queue::enqueue;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -92,26 +94,16 @@ pub(crate) trait Provider: Sync {
     ) -> impl Future<Output = Result<(String, Value, f64), Failure>> + Send;
 }
 
-fn known(contacts: &[Contact], info: &Observation, default: &str) -> Result<Option<Uuid>, Failure> {
-    let key = info.key(&NativePhone).map_err(|_| Failure::Invalid)?;
-    for item in contacts {
-        if contact_keys(item, default)?.contains(&key) {
-            return Ok(Some(item.memory_item_id));
-        }
-    }
-    Ok(None)
-}
-
 async fn prepare(pool: &PgPool, job: &Job, provider: &impl Provider) -> Result<(), Failure> {
     let info: Observation = serde_json::from_value(job.coordinate.clone())?;
-    let (contacts, default) = {
+    let setting = crate::core::params::stored_value(pool, coordinates::LOCALIZATION).await?;
+    let default = coordinates::country_from_localization(setting.as_deref().unwrap_or(""));
+    let key = info.key(&NativePhone).map_err(|_| Failure::Invalid)?;
+    let matched = {
         let mut db = pool.acquire().await?;
-        (
-            all(&mut db, job.agent_id).await?,
-            coordinates::default_country(&mut db).await?,
-        )
+        discovery::match_directory(&mut db, job.agent_id, key, default).await?
     };
-    if let Some(id) = known(&contacts, &info, default)? {
+    if let Some(id) = matched {
         return queue::checkpoint(pool, job, json!(Plan::known(id)), 0.).await;
     }
     let (mut owner, cost) = match &job.prepared {
@@ -127,7 +119,10 @@ async fn prepare(pool: &PgPool, job: &Job, provider: &impl Provider) -> Result<(
     };
     owner.validate(&job.context, &info)?;
     queue::checkpoint(pool, job, json!({"stage":"owner","owner":owner}), cost).await?;
-    let proposal = Proposal::new(job, &info, &owner, &contacts);
+    let proposal = {
+        let mut db = pool.acquire().await?;
+        Proposal::load(&mut db, job, &info, &owner).await?
+    };
     let (choice, trace, cost) = provider
         .decision(
             job,
@@ -142,7 +137,18 @@ async fn prepare(pool: &PgPool, job: &Job, provider: &impl Provider) -> Result<(
 
 async fn apply(pool: &PgPool, job: &Job) -> Result<(), Failure> {
     let mut tx = pool.begin().await?;
-    edits::lock_directory(&mut tx, job.agent_id).await?;
+    apply_in(&mut tx, job).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// All prepared decisions, including an exact match, pass the same lease
+/// and source checks after waiting for the directory lock.
+pub(super) async fn apply_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    job: &Job,
+) -> Result<Option<Uuid>, Failure> {
+    edits::lock_directory(tx, job.agent_id).await?;
     let value = sqlx::query_scalar::<_, Value>(
         "SELECT prepared FROM public.contact_discovery_jobs WHERE id=$1 AND status='running'
             AND lease_token=$2 AND lease_expires_at>clock_timestamp() AND agent_id=$3
@@ -153,22 +159,23 @@ async fn apply(pool: &PgPool, job: &Job) -> Result<(), Failure> {
     .bind(job.agent_id)
     .bind(&job.coordinate)
     .bind(&job.context)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or(Failure::LostLease)?;
     let mut plan: Plan = serde_json::from_value(value)?;
     if plan.action == Action::Known {
-        discovery::complete_recorded_known(&mut tx, job.id, job.token).await?;
-        tx.commit().await?;
-        return Ok(());
+        let target = discovery::complete_known(tx, job.agent_id, job.id, job.coordinate.clone()).await?;
+        if target.is_none() {
+            queue::wake(tx).await?;
+        }
+        return Ok(target);
     }
-    if !queue::enabled(&mut tx).await? {
+    let Some(default) = discovery::lock_capture_region(tx).await? else {
         sqlx::query(
             "UPDATE public.contact_discovery_jobs SET status='retry', lease_token=NULL,lease_expires_at=NULL WHERE id=$1"
-        ).bind(job.id).execute(&mut *tx).await?;
-        tx.commit().await?;
-        return Ok(());
-    }
+        ).bind(job.id).execute(&mut **tx).await?;
+        return Ok(None);
+    };
     let mut info: Observation = serde_json::from_value(job.coordinate.clone())?;
     if let Some(owner) = &mut plan.owner {
         owner.validate(&job.context, &info)?;
@@ -176,59 +183,75 @@ async fn apply(pool: &PgPool, job: &Job) -> Result<(), Failure> {
             info.platform.clone_from(&owner.messaging_platform);
         }
     }
-    let contacts = all(&mut tx, job.agent_id).await?;
-    let default = coordinates::default_country(&mut tx).await?;
-    let mut target = known(&contacts, &info, default)?;
-    let status = if target.is_some() {
-        "success"
-    } else {
-        match plan.action {
-            Action::Ignore => "ignored",
-            Action::Unresolved => "unresolved",
-            Action::Create | Action::Enrich => {
-                target = record(&mut tx, job.agent_id, contacts, &plan, info).await?;
-                if target.is_some() { "success" } else { "retry" }
-            }
-            Action::Known => unreachable!(),
-        }
-    };
+    let (status, target) = recheck(tx, job.agent_id, default, &plan, info).await?;
     sqlx::query(
         "UPDATE public.contact_discovery_jobs SET status=$2,contact_item_id=$3,lease_token=NULL,
           lease_expires_at=NULL,last_error=NULL,prepared=CASE WHEN $2='retry' THEN NULL ELSE prepared END WHERE id=$1"
-    ).bind(job.id).bind(status).bind(target).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(())
+    ).bind(job.id).bind(status).bind(target).execute(&mut **tx).await?;
+    if status == "retry" {
+        queue::wake(tx).await?;
+    }
+    Ok(target)
+}
+
+/// A concurrent exact match wins over a stale proposal. Keep at most one
+/// enrichment candidate, and collect directory digests only for creation.
+async fn recheck(
+    db: &mut PgConnection,
+    agent: i32,
+    default: &str,
+    plan: &Plan,
+    info: Observation,
+) -> Result<(&'static str, Option<Uuid>), Failure> {
+    let key = info.key(&NativePhone).map_err(|_| Failure::Invalid)?;
+    let mut hashes = Vec::new();
+    let mut existing = None;
+    let mut scan = directory::scan(agent);
+    while let Some(page) = scan.next(db).await? {
+        for card in page {
+            if contact_keys(&card, default)?.contains(&key) {
+                return Ok(("success", Some(card.memory_item_id)));
+            }
+            if plan.action == Action::Create {
+                hashes.push(fingerprint(&card));
+            } else if plan.action == Action::Enrich && Some(card.memory_item_id) == plan.contact_item_id {
+                existing = Some(card);
+            }
+        }
+    }
+    match plan.action {
+        Action::Ignore => return Ok(("ignored", None)),
+        Action::Unresolved => return Ok(("unresolved", None)),
+        Action::Create => {
+            if plan.expected_directory_fingerprint.as_deref() != Some(directory_fingerprint(hashes).as_str()) {
+                return Ok(("retry", None));
+            }
+        }
+        Action::Enrich => {
+            if plan.contact_item_id.is_none() {
+                return Err(Failure::Invalid);
+            }
+            let Some(card) = existing.as_ref() else { return Ok(("retry", None)); };
+            if plan.expected_contact_fingerprint.as_deref() != Some(fingerprint(card).as_str()) {
+                return Ok(("retry", None));
+            }
+        }
+        Action::Known => return Err(Failure::Invalid),
+    }
+    let target = record(db, agent, existing, plan, info).await?;
+    Ok(("success", Some(target)))
 }
 
 async fn record(
     db: &mut PgConnection,
     agent: i32,
-    contacts: Vec<Contact>,
+    existing: Option<Card>,
     plan: &Plan,
     info: Observation,
-) -> Result<Option<Uuid>, Failure> {
-    let owner = plan
-        .owner
-        .as_ref()
+) -> Result<Uuid, Failure> {
+    let owner = plan.owner.as_ref()
         .filter(|o| o.status == Status::Identified)
         .ok_or(Failure::Invalid)?;
-    let existing = if plan.action == Action::Create {
-        if plan.expected_directory_fingerprint.as_deref()
-            != Some(directory_fingerprint(&contacts).as_str())
-        {
-            return Ok(None);
-        }
-        None
-    } else {
-        let id = plan.contact_item_id.ok_or(Failure::Invalid)?;
-        let Some(contact) = contacts.into_iter().find(|c| c.memory_item_id == id) else {
-            return Ok(None);
-        };
-        if plan.expected_contact_fingerprint.as_deref() != Some(fingerprint(&contact).as_str()) {
-            return Ok(None);
-        }
-        Some(contact)
-    };
     let mut coordinates = Coordinates::default();
     let mut email = None;
     let mut channel = None;
@@ -252,18 +275,9 @@ async fn record(
             channel = Some((key.platform, key.value));
         }
     }
-    Ok(Some(
-        edits::apply_observation(
-            db,
-            agent,
-            existing,
-            &owner.display_name,
-            email,
-            channel,
-            coordinates,
-        )
-        .await?,
-    ))
+    Ok(edits::apply_observation(
+        db, agent, existing, &owner.display_name, email, channel, coordinates,
+    ).await?)
 }
 
 pub(crate) async fn process(
@@ -332,10 +346,12 @@ async fn observations_in(
 ) -> Result<(u64, Vec<Value>), sqlx::Error> {
     use crate::app::harness::contracts::PromptRole;
     let current_text = detection::visible(text);
-    if current_text.is_empty() || !queue::enabled(db).await? {
+    if current_text.is_empty() {
         return Ok((0, Vec::new()));
     }
-    let region = coordinates::default_country(db).await?;
+    let Some(region) = discovery::capture_region(db).await? else {
+        return Ok((0, Vec::new()));
+    };
     let coordinates = detection::detect(&current_text, (!region.is_empty()).then_some(region));
     if coordinates.is_empty() {
         return Ok((0, Vec::new()));

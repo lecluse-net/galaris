@@ -14,7 +14,9 @@ use axum::{
     http::{HeaderValue, Method},
     routing::{MethodFilter, on},
 };
-use std::time::Duration;
+use futures_util::{FutureExt, future::{BoxFuture, Shared}};
+use sqlx::postgres::PgConnectOptions;
+use std::{sync::{Arc, Mutex, Weak}, time::Duration};
 use tokio::time::timeout;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -43,6 +45,17 @@ struct Gate {
     cookie: String,
 }
 
+// Admission is always independent. Only the subsequent ten-second revocation
+// checks can be shared by streams carrying the same scoped cookie digest.
+struct Watch {
+    source: Weak<PgConnectOptions>,
+    id: Uuid,
+    digest: String,
+    revoked: Shared<BoxFuture<'static, ()>>,
+}
+
+static WATCHES: Mutex<Vec<Weak<Watch>>> = Mutex::new(Vec::new());
+
 fn unavailable() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "Editor access unavailable")
 }
@@ -65,13 +78,12 @@ impl Gate {
     }
 
     async fn authorize(&self, tx: &mut Transaction<'_, Postgres>) -> Result<BoundConsole, ApiError> {
-        let row = live(tx, self.id, false).await.map_err(|_| unavailable())?;
+        let row = Permit::lock(tx, self.id, false).await.map_err(|_| unavailable())?;
         let expected = row.cookie_digest.as_deref().ok_or_else(unavailable)?;
         if !bool::from(expected.as_bytes().ct_eq(self.cookie.as_bytes())) {
             return Err(unavailable());
         }
-        let (console, _) = row.connection(&self.state, tx).await.map_err(|_| unavailable())?;
-        Ok(console)
+        row.connection(&self.state, tx).await.map_err(|_| unavailable())
     }
 
     async fn endpoint(&self) -> Result<EditorEndpoint, ApiError> {
@@ -83,17 +95,53 @@ impl Gate {
         Ok(endpoint)
     }
 
-    async fn watch(&self) {
+    fn subscribe(self) -> Arc<Watch> {
+        let source = Arc::downgrade(&self.state.pool.connect_options());
+        let mut watches = WATCHES.lock().unwrap();
+        watches.retain(|entry| entry.strong_count() > 0);
+        if let Some(active) = watches.iter().filter_map(Weak::upgrade).find(|entry| {
+            entry.id == self.id && entry.source.ptr_eq(&source)
+                && entry.digest == self.cookie && entry.revoked.peek().is_none()
+        }) {
+            return active;
+        }
+        let watch = Arc::new(Watch {
+            source,
+            id: self.id,
+            digest: self.cookie.clone(),
+            revoked: self.recheck().boxed().shared(),
+        });
+        // Match the SSH stream budget. Additional streams still check their
+        // own lease without enlarging the process-wide registry.
+        if watches.len() < 128 {
+            watches.push(Arc::downgrade(&watch));
+        }
+        watch
+    }
+
+    async fn watch(self) {
+        let watch = self.subscribe();
+        // No detached worker. Dropping the final stream cancels an in-flight
+        // check and releases its database transaction.
+        watch.revoked.clone().await;
+    }
+
+    async fn recheck(self) {
+        const INTERVAL: Duration = Duration::from_secs(10);
         let checks = async {
+            let mut next = tokio::time::Instant::now() + INTERVAL;
             loop {
-                tokio::time::sleep(Duration::from_secs(10)).await;
+                // Joining a check already in flight must not add the duration
+                // of that query to the next stream's revocation interval.
+                tokio::time::sleep_until(next).await;
+                next = tokio::time::Instant::now() + INTERVAL;
                 let check = async {
                     let mut tx = self.state.pool.begin().await?;
                     self.authorize(&mut tx).await?;
                     tx.commit().await?;
                     Ok::<_, ApiError>(())
                 };
-                if !matches!(timeout(Duration::from_secs(10), check).await, Ok(Ok(()))) {
+                if !matches!(timeout(INTERVAL, check).await, Ok(Ok(()))) {
                     return;
                 }
             }

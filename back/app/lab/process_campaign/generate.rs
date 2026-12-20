@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::{
     lab::{datasets::runs, worker},
-    llm::profile_selection::{current_profile_id, normalized_profile_effort},
+    llm::profile_selection::{lock_current_profile_id, lock_tier},
     process,
 };
 use sqlx::{Connection, PgConnection};
@@ -42,30 +42,15 @@ async fn profile(
     global: bool,
     agent: i32,
 ) -> Result<Option<(Option<i32>, Option<String>)>, sqlx::Error> {
-    let Some(profile) = sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT profile_id FROM public.agents
-         WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-    )
-    .bind(agent)
-    .bind(user)
-    .bind(global)
-    .fetch_optional(&mut *db)
-    .await?
-    else {
+    let owner = (!global).then_some(user);
+    let Some(profile) = crate::app::agent::lock_profile_in(db, agent, owner).await? else {
         return Ok(None);
     };
     let id = match profile {
         Some(id) => Some(id),
-        None => current_profile_id(db).await?,
+        None => lock_current_profile_id(db).await?,
     };
-    let selection = sqlx::query_as(
-        "SELECT text_high_llm_id,text_high_reasoning_effort FROM public.llm_profiles
-         WHERE id=$1 FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await?;
-    Ok(Some(selection.unwrap_or_default()))
+    Ok(Some(lock_tier(db, id, "high").await?))
 }
 
 /// Each physical admission and the final publication recheck both the
@@ -78,35 +63,31 @@ pub(in crate::app::lab) async fn current(
     model: i32,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = db.begin().await?;
-    let global = authorize::lock_any(&mut tx, user, role, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::lock_any(&mut tx, user, role, &["PROCESS_ADMIN"]).await?;
+    let grants = authorize::lock_granted_codes_in(
+        &mut tx,
+        user,
+        role,
+        &["AGENT_MANAGE_ALL", "PROCESS_ADMIN"],
+    )
+    .await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    let admin = grants.contains("PROCESS_ADMIN");
     if !matches!(profile(&mut tx,user,global,agent).await?, Some((Some(selected),_)) if selected == model)
     {
         return Ok(false);
     }
-    let visible = sqlx::query_scalar(&format!(
-        "SELECT EXISTS(SELECT FROM public.process_definitions d
-          JOIN ({}) v ON v.id=d.id
-          WHERE d.id=$1 AND d.revision=$6 AND v.bpmn_xml IS NOT NULL FOR SHARE OF d)",
-        process::definition_read_sql()
-    ))
-    .bind(id)
-    .bind(user)
-    .bind(global)
-    .bind(None::<i32>)
-    .bind(admin)
-    .bind(revision)
-    .fetch_one(&mut *tx)
-    .await?;
+    let visible = process::lock_visible_revision(&mut tx, user, global, admin, id, revision).await?;
     tx.commit().await?;
     Ok(visible)
 }
 
-fn schema() -> Value {
-    let contract: Value = serde_json::from_str(include_str!("../mcp/process_dataset.json"))
-        .expect("Process dataset schema");
-    json!({"$defs":contract["$defs"],"type":"object","required":["cases"],
-        "properties":{"cases":contract["properties"]["cases"]}})
+fn schema() -> &'static Value {
+    static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+        let contract = &crate::app::lab::catalogue::PROCESS_DATASET;
+        json!({"$defs":contract["$defs"],"type":"object","required":["cases"],
+            "properties":{"cases":contract["properties"]["cases"]}})
+    });
+    &SCHEMA
 }
 
 pub(in crate::app::lab) async fn generate(
@@ -137,16 +118,8 @@ pub(in crate::app::lab) async fn generate(
                 "Agent not found in the current management scope.",
             )
         })?;
-    let id = definition(&mut tx, &actor, &input.code, global, false).await?;
-    let (revision, xml): (i32, String) = sqlx::query_as(
-        "SELECT revision,bpmn_xml FROM public.process_definitions WHERE id=$1 AND code=$2
-         AND deleted_at IS NULL AND bpmn_xml IS NOT NULL FOR SHARE",
-    )
-    .bind(id)
-    .bind(&input.code)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process not found"))?;
+    let (id, revision, xml) =
+        process::lab_source(&mut tx, &actor, &input.code, global, false, true).await?;
     let source = (id, revision, input.agent_id);
     let selected = selected
         .ok_or_else(|| invalid("Configure a Lab model before generating synthetic inputs"))?;
@@ -160,7 +133,7 @@ pub(in crate::app::lab) async fn generate(
         .ok_or_else(|| invalid("Invalid BPMN definition"))?;
     let prompt =
         json!({"count":input.count,"instructions":input.instructions,"graph":graph}).to_string();
-    let effort = json!(normalized_profile_effort(effort.as_deref()));
+    let effort = json!(effort);
     let (cases, _) = worker::generate_process(
         &state,
         &actor,
@@ -169,7 +142,7 @@ pub(in crate::app::lab) async fn generate(
         source,
         SYSTEM,
         &prompt,
-        &schema(),
+        schema(),
         |mut output| {
             normalize_cases(output.get_mut("cases").map(Value::take).unwrap_or_default())
                 .map(Value::Array)

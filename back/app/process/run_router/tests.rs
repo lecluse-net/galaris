@@ -152,6 +152,28 @@ async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execut
     .execute(&pool)
     .await
     .unwrap();
+    // The Work dossier contains two independently authorized runs. Ensure
+    // external provenance and model calls never bleed into the native one.
+    let actor = Actor {
+        user: crate::core::user::profile(&pool, owner.id).await.unwrap(),
+        role_id: Some(owner.role),
+        web_session: false,
+        session_family: None,
+        auth_version: 0,
+        api_token_label: None,
+        api_token_hash: None,
+    };
+    let mut tx = pool.begin().await.unwrap();
+    let evidence = work_evidence(&mut tx, &actor, &[work_id]).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(evidence.len(), 2);
+    assert_eq!(evidence[0]["id"], json!(external));
+    assert_eq!(evidence[0]["events"][0]["event_type"], "run.inputs.provenance");
+    assert_eq!(evidence[0]["llm_calls"][0]["total_tokens"], 12);
+    assert!(evidence[0]["llm_calls"][0].get("process_run_id").is_none());
+    assert_eq!(evidence[1]["id"], json!(native));
+    assert_eq!(evidence[1]["events"], json!([]));
+    assert_eq!(evidence[1]["llm_calls"], json!([]));
     crate::app::process::operations::verify(
         &pool, &client, &base, agent, external,
         &owner.token(&key), &reader.token(&key), &denied.token(&key),

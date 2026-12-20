@@ -1,15 +1,83 @@
 //! Rebind connected file accounts before credential use. The final library query
 //! checks the same stamp, URI routing and agent again after network I/O.
 use super::media_console::{MediaBinding, MediaCheck, MediaObservation, probe_console_media};
-use crate::core::params::crypto::Encryption;
+use crate::{app::connection::runtime::{self, ProtocolValues}, core::params::crypto::Encryption};
 use futures_util::{StreamExt, stream};
-use sqlx::{FromRow, PgPool};
-use std::collections::BTreeMap;
-#[derive(FromRow)]
-struct FileBinding {
-    config: serde_json::Value,
-    #[sqlx(flatten)]
-    values: crate::app::connection::runtime::ConnectionValues,
+use sqlx::{PgConnection, PgPool};
+use std::{collections::BTreeMap, sync::{Arc, LazyLock}};
+
+fn lookup_sql(with_account: bool) -> String {
+    let mut route = include_str!("connected_binding.sql").replace("/* metadata only */", ",'affine'");
+    if with_account {
+        route = route
+            .replace("/* connection values */", &format!(", {}", runtime::FILE_PROTOCOL_VALUES_SQL))
+            .replace("/* active agent */", "JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL");
+    }
+    format!("SELECT binding.* FROM (SELECT $2::text AS uri,split_part($2,'://',1) AS scheme) source
+             CROSS JOIN LATERAL ({route}) binding")
+}
+
+pub(super) async fn binding(
+    db: &mut PgConnection,
+    agent: i32,
+    uri: &str,
+) -> Result<Option<MediaBinding>, sqlx::Error> {
+    static LOOKUP: LazyLock<String> = LazyLock::new(|| lookup_sql(false));
+    sqlx::query_as(&LOOKUP)
+        .bind(agent)
+        .bind(uri)
+        .fetch_optional(db)
+        .await
+}
+
+/// The credential snapshot must be the one covered by the binding stamp.
+/// A stale catalogue entry must never open a transport for another account.
+pub(super) async fn bound_account(
+    db: &mut PgConnection,
+    agent: i32,
+    uri: &str,
+    expected: Option<(i32, &str)>,
+    encryption: Option<&Encryption>,
+) -> Result<Option<(MediaBinding, Transport)>, sqlx::Error> {
+    use sqlx::FromRow;
+    static LOOKUP: LazyLock<String> = LazyLock::new(|| lookup_sql(true));
+    let Some((scheme, _)) = uri.split_once("://") else { return Ok(None) };
+    let Some(row) = sqlx::query(&LOOKUP).bind(agent).bind(uri).fetch_optional(db).await? else {
+        return Ok(None);
+    };
+    let binding = MediaBinding::from_row(&row)?;
+    if expected.is_some_and(|(id, stamp)| id != binding.connection_id || stamp != binding.stamp) {
+        return Ok(None);
+    }
+    let values = ProtocolValues::from_row(&row)?;
+    Ok(transport(values, Some(agent), binding.connection_id, scheme, encryption)
+        .map(|client| (binding, client)))
+}
+
+/// Prove both sides of a rename under the same account locks. Affine is
+/// metadata-only and is deliberately absent from this write check.
+pub(super) async fn writable(
+    db: &mut PgConnection,
+    agent: i32,
+    current: &MediaBinding,
+    uri: &str,
+    target: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    if !runtime::lock_file_account(db, agent, current.connection_id).await? {
+        return Ok(false);
+    }
+    let locators: Vec<_> = std::iter::once(uri).chain(target).collect();
+    let bindings = sqlx::query_as::<_, MediaBinding>(concat!(
+        "SELECT binding.* FROM (SELECT uri,split_part(uri,'://',1) AS scheme
+         FROM unnest($2::text[]) uri) source CROSS JOIN LATERAL (",
+        include_str!("connected_binding.sql"),
+        ") binding",
+    ))
+    .bind(agent)
+    .bind(&locators)
+    .fetch_all(db)
+    .await?;
+    Ok(bindings.len() == locators.len() && bindings.iter().all(|row| row == current))
 }
 
 pub(super) async fn account(
@@ -19,103 +87,84 @@ pub(super) async fn account(
     service_code: &str,
     encryption: Option<&Encryption>,
 ) -> Result<Option<Transport>, sqlx::Error> {
-    load_account(db, agent, connection_id, service_code, encryption, false).await
+    let account = runtime::file_share_values(db, agent, connection_id, service_code).await?;
+    Ok(account.and_then(|values| transport(values, Some(agent), connection_id, service_code, encryption)))
 }
 
-pub(super) async fn load_account(
-    db: &mut sqlx::PgConnection,
+/// Share only within a single page whose live bindings have already been
+/// checked in this repeatable-read snapshot. Never retain credentials.
+pub(super) async fn accounts(
+    db: &mut PgConnection,
     agent: i32,
-    connection_id: i32,
-    service_code: &str,
+    requested: BTreeMap<i32, &str>,
     encryption: Option<&Encryption>,
-    diagnostic: bool,
-) -> Result<Option<Transport>, sqlx::Error> {
-    load_bound(
-        db,
-        Some(agent),
-        connection_id,
-        service_code,
-        encryption,
-        diagnostic,
-    )
-    .await
+) -> Result<BTreeMap<i32, Arc<Transport>>, sqlx::Error> {
+    let pairs: Vec<_> = requested.iter().map(|(&id, &code)| (id, code)).collect();
+    let values = runtime::file_share_values_many(db, agent, &pairs).await?;
+    Ok(values.into_iter().filter_map(|(id, values)| {
+        let client = transport(values, Some(agent), id, requested.get(&id)?, encryption)?;
+        Some((id, Arc::new(client)))
+    }).collect())
 }
 
-pub(super) async fn load_bound(
-    db: &mut sqlx::PgConnection,
+pub(super) fn transport(
+    ProtocolValues { config, values }: ProtocolValues,
     agent: Option<i32>,
     connection_id: i32,
     service_code: &str,
     encryption: Option<&Encryption>,
-    diagnostic: bool,
-) -> Result<Option<Transport>, sqlx::Error> {
-    let account = sqlx::query_as::<_, FileBinding>(
-        "SELECT s.file_share_config AS config, s.connection_schema AS schema, s.global_params AS globals,
-                COALESCE((SELECT jsonb_object_agg(p.param_name,p.param_value)
-                          FROM public.connection_params p WHERE p.connection_id=c.id), '{}') AS locals
-         FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE c.id=$1 AND (c.active OR $4) AND (a.id=$2 OR ($2 IS NULL AND c.user_id IS NOT NULL)) AND s.code=$3
-           AND s.file_share_config->>'service' IN ('nextcloud','affine','samba')",
-    )
-    .bind(connection_id)
-    .bind(agent)
-    .bind(service_code)
-    .bind(diagnostic)
-    .fetch_optional(db)
-    .await?;
-    Ok(account.and_then(|FileBinding { config, values }| {
-        let protocol = config["service"].as_str()?;
-        let identity = if protocol == "affine" {
-            "email"
-        } else {
-            "login"
-        };
-        let login = config["param_map"][identity].as_str()?;
-        let secret = config["param_map"]["password"].as_str()?;
-        if values.is_secret(login) || !values.is_secret(secret) {
-            return None;
+) -> Option<Transport> {
+    let protocol = config["service"].as_str()?;
+    let identity = if protocol == "affine" {
+        "email"
+    } else {
+        "login"
+    };
+    let login = config["param_map"][identity].as_str()?;
+    let secret = config["param_map"]["password"].as_str()?;
+    if values.is_secret(login) || !values.is_secret(secret) {
+        return None;
+    }
+    let user = values.effective_value(login, encryption).ok()??;
+    let password = values.effective_value(secret, encryption).ok()??;
+    let base = config["base_url"].as_str()?;
+    match protocol {
+        "samba" => {
+            let encrypted = match config["param_map"]["encrypt"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                Some(name) if values.is_secret(name) => return None,
+                Some(name) => match values.effective_value(name, encryption).ok()?.as_deref() {
+                    Some(v) if v.eq_ignore_ascii_case("true") => true,
+                    Some(v) if !v.is_empty() && !v.eq_ignore_ascii_case("false") => {
+                        return None;
+                    }
+                    _ => false,
+                },
+                None => false,
+            };
+            crate::bridge::samba::Client::new(base, user, password, encrypted)
+                .map(Transport::Samba)
         }
-        let user = values.effective_value(login, encryption).ok()??;
-        let password = values.effective_value(secret, encryption).ok()??;
-        let base = config["base_url"].as_str()?;
-        match protocol {
-            "samba" => {
-                let encrypted = match config["param_map"]["encrypt"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                {
-                    Some(name) if values.is_secret(name) => return None,
-                    Some(name) => match values.effective_value(name, encryption).ok()?.as_deref() {
-                        Some(v) if v.eq_ignore_ascii_case("true") => true,
-                        Some(v) if !v.is_empty() && !v.eq_ignore_ascii_case("false") => {
-                            return None;
-                        }
-                        _ => false,
-                    },
-                    None => false,
-                };
-                crate::bridge::samba::Client::new(base, user, password, encrypted)
-                    .map(Transport::Samba)
-            }
-            "nextcloud" => crate::bridge::nextcloud::WebDav::new(base, user, password)
-                .map(Transport::Nextcloud),
-            "affine" => {
-                let binding = serde_json::to_vec(&(
-                    agent?,
-                    connection_id,
-                    service_code,
-                    base,
-                    &user,
-                    &password,
-                ))
-                .ok()?;
-                let key = encryption?.authenticate(b"galaris-affine-session-v1:", &binding);
-                crate::bridge::affine::Blobs::new(base, user, password, key).map(Transport::Affine)
-            }
-            _ => None,
+        "nextcloud" => crate::bridge::nextcloud::WebDav::new(base, user, password)
+            .map(Transport::Nextcloud),
+        "affine" => {
+            let binding = serde_json::to_vec(&(
+                agent?,
+                connection_id,
+                service_code,
+                base,
+                &user,
+                &password,
+            ))
+            .ok()?;
+            let encryption = encryption?;
+            let key = encryption.authenticate(b"galaris-affine-session-v1:", &binding);
+            crate::bridge::affine::Blobs::new(base, user, password, key, encryption).map(Transport::Affine)
         }
-    }))
+        _ => None,
+    }
 }
 
 pub(crate) async fn probe_remote_media(
@@ -141,15 +190,15 @@ pub(crate) async fn probe_remote_media(
     let mut db = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let sql = format!(
+    static CHECKS: LazyLock<String> = LazyLock::new(|| format!(
         "SELECT source.uri,dav.connection_id,dav.stamp
         FROM (SELECT uri,split_part(uri,'://',1) AS scheme FROM unnest($2::text[]) uri) source
         CROSS JOIN LATERAL ({} UNION ALL SELECT * FROM ({}) inbox
             WHERE split_part(source.uri,'/',8)='body.txt') dav",
         include_str!("connected_binding.sql"),
         include_str!("mail_binding.sql").replace("$5::boolean", "$3::boolean")
-    );
-    let live: BTreeMap<_, _> = sqlx::query_as::<_, (String, i32, String)>(&sql)
+    ));
+    let live: BTreeMap<_, _> = sqlx::query_as::<_, (String, i32, String)>(&CHECKS)
         .bind(agent)
         .bind(&uris)
         .bind(mail)
@@ -166,53 +215,46 @@ pub(crate) async fn probe_remote_media(
             )
         })
         .collect();
-    let mut accounts = BTreeMap::new();
-    let mut remote = Vec::new();
-    let mut inbox = BTreeMap::new();
+    let mut requested = BTreeMap::new();
+    let mut paths = Vec::new();
+    let mut messages = Vec::new();
     for check in checks {
         if live.get(&check.uri) != Some(&check.binding) {
             continue;
         }
-        let Some((scheme, path)) = check.uri.split_once("://") else {
-            continue;
-        };
+        let Some((scheme, path)) = check.uri.split_once("://") else { continue };
         let id = check.binding.connection_id;
         if check.binding.stamp.starts_with("mail/") {
-            if let Some(key) = encryption
-                && !inbox.contains_key(&check.uri)
-                && let Some(probe) =
-                    crate::bridge::mail::indexed::prepare(&mut db, agent, id, &check.uri, key)
-                        .await?
-            {
-                inbox.insert(check.uri.clone(), (check.binding.clone(), probe));
-            }
-            continue;
-        }
-        if let std::collections::btree_map::Entry::Vacant(slot) = accounts.entry(id) {
-            slot.insert(
-                account(&mut db, agent, id, scheme, encryption)
-                    .await?
-                    .map(std::sync::Arc::new),
-            );
-        }
-        if let Some(Some(client)) = accounts.get(&id) {
-            remote.push((
-                client.clone(),
-                path.to_owned(),
-                check.uri.clone(),
-                check.binding.clone(),
-            ));
+            messages.push((id, check.uri.as_str()));
+        } else {
+            requested.insert(id, scheme);
+            paths.push((id, path, check));
         }
     }
+    let accounts = accounts(&mut db, agent, requested, encryption).await?;
+    let inbox = if let Some(key) = encryption {
+        crate::bridge::mail::indexed::prepare_many(&mut db, agent, &messages, key).await?
+    } else {
+        BTreeMap::new()
+    };
     db.commit().await?;
+    let remote: Vec<_> = paths.into_iter().filter_map(|(id, path, check)| {
+        Some((accounts.get(&id)?.clone(), path.to_owned(), check.uri.clone(), check.binding.clone()))
+    }).collect();
+    let inbox: Vec<_> = inbox.into_iter().filter_map(|((id, uri), probe)| {
+        let binding = live.get(&uri).filter(|b| b.connection_id == id)?;
+        Some((uri, binding.clone(), probe))
+    }).collect();
     let mut receipts = stream::iter(inbox)
-        .map(|(uri, (binding, probe))| async move {
-            let digest = probe.checksum().await;
-            MediaObservation {
-                uri,
-                binding,
-                decision: i16::from(digest.is_some()),
-                digest,
+        .map(|(uri, binding, probe)| {
+            async move {
+                let digest = probe.checksum().await;
+                MediaObservation {
+                    uri,
+                    binding,
+                    decision: i16::from(digest.is_some()),
+                    digest,
+                }
             }
         })
         .buffer_unordered(4);
@@ -290,24 +332,13 @@ pub(crate) async fn prove_connected_in(
     if path.is_empty() || path.ends_with('/') || uri.chars().any(char::is_control) {
         return Ok(false);
     }
-    let sql = format!(
-        "SELECT binding.* FROM (SELECT $2::text AS uri, $3::text AS scheme) source
-         CROSS JOIN LATERAL ({}) binding",
-        include_str!("connected_binding.sql").replace("/* metadata only */", ",'affine'")
-    );
-    let lookup = || {
-        sqlx::query_as::<_, MediaBinding>(&sql)
-            .bind(agent)
-            .bind(uri)
-            .bind(scheme)
-    };
-    let Some(binding) = lookup().fetch_optional(&mut **tx).await? else {
+    let Some(current) = binding(tx, agent, uri).await? else {
         return Ok(false);
     };
-    let client = account(&mut **tx, agent, binding.connection_id, scheme, encryption)
+    let client = account(&mut **tx, agent, current.connection_id, scheme, encryption)
         .await?
         .ok_or(Error::Unavailable)?;
-    if lookup().fetch_optional(&mut **tx).await?.as_ref() != Some(&binding) {
+    if binding(tx, agent, uri).await?.as_ref() != Some(&current) {
         return Ok(false);
     }
     let mut response = match client {
@@ -324,7 +355,7 @@ pub(crate) async fn prove_connected_in(
             let actual = smb.checksum(path).await.ok_or(Error::Unavailable)?;
             return Ok(
                 bool::from(actual.as_bytes().ct_eq(hex::encode(digest).as_bytes()))
-                    && lookup().fetch_optional(&mut **tx).await?.as_ref() == Some(&binding),
+                    && binding(tx, agent, uri).await?.as_ref() == Some(&current),
             );
         }
         Transport::Nextcloud(dav) => dav.open(path).await,
@@ -345,5 +376,5 @@ pub(crate) async fn prove_connected_in(
     }
     Ok(left == 0
         && bool::from(digest.as_slice().ct_eq(&hash.finalize()[..]))
-        && lookup().fetch_optional(&mut **tx).await?.as_ref() == Some(&binding))
+        && binding(tx, agent, uri).await?.as_ref() == Some(&current))
 }

@@ -45,13 +45,13 @@ pub(crate) async fn plan_catalogue(
 impl Access {
     pub(super) fn allows(&self, tool: Tool) -> bool {
         if self.service_skill.is_some() {
-            return !self.activity && !self.review && self.leaf.is_none()
+            return !self.activity && !self.review && self.leaf().is_none()
                 && matches!(tool, Tool::SearchWeb | Tool::CreateFile);
         }
-        if self.review {return !self.activity && self.leaf.is_none() && matches!(tool, Tool::Review(_)|Tool::Services|Tool::Package(packages::Read::List))}
+        if self.review {return !self.activity && self.leaf().is_none() && matches!(tool, Tool::Review(_)|Tool::Services|Tool::Package(packages::Read::List))}
         if matches!(tool,Tool::Review(_)){return false}
         if self.activity {return matches!(tool, Tool::ProcessComplete|Tool::ProcessQuestion)}
-        let Some(leaf) = &self.leaf else { return true };
+        let Some(leaf) = self.leaf() else { return true };
         match tool {
             Tool::WorkGet | Tool::WorkUpdate => leaf.tracked,
             Tool::Directory(_) | Tool::Source(_) | Tool::CreateFile | Tool::SearchWeb => {
@@ -66,7 +66,7 @@ impl Access {
         definition: &Definition,
         permit: &Permit,
     ) -> Result<(), InferenceError> {
-        let Some(leaf) = &self.leaf else {
+        let Some(leaf) = self.leaf() else {
             return Ok(());
         };
         let binding = match permit {
@@ -106,11 +106,5 @@ pub(super) async fn inventory_creation(
     {
         return Ok(false);
     }
-    sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.work w
-        JOIN public.work discovery ON discovery.parent_id=w.id
-        WHERE w.id=$1 AND w.status='PLAN' AND w.paused AND w.plan ? 'collection'
-          AND w.plan->'cursor'='0' AND discovery.id=$2 AND discovery.data->'plan_step'='0'
-          AND NOT EXISTS(SELECT FROM jsonb_array_elements(w.data#>'{working_set,resources}') item
-           WHERE item->'producer_work_id'=to_jsonb(discovery.id) AND item#>>'{metadata,last_operation}'='file_create'))")
-        .bind(root).bind(leaf).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)
+    crate::app::work::inference::tool_effects::can_create_inventory(tx, root, leaf).await
 }

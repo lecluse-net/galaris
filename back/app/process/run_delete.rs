@@ -12,7 +12,6 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     storage,
     user::Actor,
@@ -43,11 +42,26 @@ async fn remove(
         ApiError::path_validation("run_id", "uuid_parsing", "Input should be a valid UUID")
     })?;
     let mut tx = state.pool.begin().await?;
-    actor
-        .lock_grant(&mut tx, &headers, &["PROCESS_ADMIN"])
-        .await?;
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, _) = super::run_access::Grants::pin(
+        &mut tx, &actor, &headers, &["PROCESS_ADMIN"],
+    )
+    .await?
+    .management();
+    remove_terminal(&mut tx, id, actor.user.id, global, &headers, root).await?;
+    crate::core::events::Fact::ProcessRunDeleted.commit(tx).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
+
+async fn remove_terminal(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    user: i32,
+    global: bool,
+    headers: &HeaderMap,
+    root: Option<PathBuf>,
+) -> Result<(), ApiError> {
     // PROCESS_ADMIN controls every live native definition. External runs
     // still require management of the launcher in the caller's active role.
     let (launcher, native, terminal, nested): (i32, bool, bool, bool) = sqlx::query_as(
@@ -63,14 +77,14 @@ async fn remove(
     )
     .bind(id)
     .bind(global)
-    .bind(actor.user.id)
-    .fetch_optional(&mut *tx)
+    .bind(user)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| {
         ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
-                &headers,
+                headers,
                 ["Run not found.", "Exécution introuvable.", "未找到运行。"],
             ),
         )
@@ -79,7 +93,7 @@ async fn remove(
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             localized(
-                &headers,
+                headers,
                 [
                     "An active run must finish or be cancelled before deletion.",
                     "Une exécution active doit se terminer ou être annulée avant sa suppression.",
@@ -90,9 +104,7 @@ async fn remove(
     }
     // A child inserted before the parent lock may have just committed.
     // Recheck using a fresh snapshot after acquiring the FK exclusion lock.
-    if nested || sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM public.process_runs WHERE parent_run_id=$1 OR root_run_id=$1)",
-    ).bind(id).fetch_one(&mut *tx).await? {
+    if nested || !isolated(tx, id, false).await? {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "A run referenced by process ancestry must retain its durable history",
@@ -101,10 +113,10 @@ async fn remove(
     if native {
         #[cfg(target_os = "linux")]
         storage::retire_file_references(
-            &mut tx,
+            tx,
             &root.ok_or_else(ApiError::internal)?,
             &format!("galaris://processes/runs/{id}/attachments/"),
-            Some(actor.user.id),
+            Some(user),
         )
         .await
         .map_err(|error| match error {
@@ -117,29 +129,52 @@ async fn remove(
             return Err(ApiError::internal());
         }
     }
-    sqlx::query("DELETE FROM public.process_runs WHERE id=$1")
+    erase(tx, id, launcher).await.map_err(|error| {
+        if error.as_database_error().is_some_and(|e| e.is_foreign_key_violation()) {
+            ApiError::new(StatusCode::CONFLICT, "The run is still referenced")
+        } else {
+            ApiError::from(error)
+        }
+    })
+}
+
+/// Call only after locking the target. Delegated erasure additionally
+/// requires any outstanding start job to have reached a terminal state.
+pub(super) async fn isolated(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    require_final_job: bool,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT FROM public.process_runs WHERE parent_run_id=$1 OR root_run_id=$1)
+           AND (NOT $2 OR NOT EXISTS(SELECT FROM public.process_start_jobs
+                WHERE run_id=$1 AND status NOT IN ('done','cancelled','failed')))",
+    )
+    .bind(id)
+    .bind(require_final_job)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// HTTP and MCP apply their respective authority and storage policy before
+/// releasing the exact locked run and its notification together.
+pub(super) async fn erase(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    launcher: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM public.process_runs WHERE id=$1 AND launcher_agent_id=$2 RETURNING id")
         .bind(id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .is_some_and(|e| e.is_foreign_key_violation())
-            {
-                ApiError::new(StatusCode::CONFLICT, "The run is still referenced")
-            } else {
-                ApiError::from(error)
-            }
-        })?;
+        .bind(launcher)
+        .fetch_one(&mut **tx)
+        .await?;
     websocket::notify(
-        &mut tx,
+        tx,
         "process_run.delete",
         None,
         json!({"id":id,"launcher_agent_id":launcher}),
     )
-    .await?;
-    crate::core::events::Fact::ProcessRunDeleted.commit(tx).await?;
-    Ok(StatusCode::NO_CONTENT)
+    .await
 }
 
 #[cfg(all(test, target_os = "linux"))]

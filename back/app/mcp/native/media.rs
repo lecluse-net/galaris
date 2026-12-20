@@ -8,6 +8,7 @@ const DENY: InferenceError = InferenceError::Forbidden;
 pub(super) async fn bind(
     tx: &mut Tx<'_>,
     context: &Context,
+    access: &Access,
     op: Read,
 ) -> Result<
     (
@@ -21,13 +22,8 @@ pub(super) async fn bind(
     InferenceError,
 > {
     let (claim, _) = context.work()?;
-    let actor = authorize_work(tx, claim)
-        .await?
-        .requester_user_id
-        .ok_or(DENY)?;
-    let raw:Value=sqlx::query_scalar("SELECT coalesce(data->'native_chat_work_role_id',data#>'{native_openai,role}','null'::jsonb)
-        FROM work_attempts WHERE id=$1 FOR SHARE").bind(claim.attempt_id).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    let role = serde_json::from_value(raw).map_err(|_| DENY)?;
+    let actor = access.work_requester()?.ok_or(DENY)?;
+    let role = tool_effects::requester_role(tx, claim).await?;
     let (service, connection, hash) = op.work_access(tx, claim.agent_id, actor, role).await?;
     Ok((
         service,

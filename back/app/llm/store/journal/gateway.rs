@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use chrono::{DateTime, Utc};
 
 use super::super::files;
-use super::{AIMessage, CallAdmission, InferenceAuthority, PgConnection, StoreError, Uuid, Value, json};
+use super::{AIMessage, CallAdmission, PgConnection, StoreError, Uuid, Value, json};
 use crate::app::harness::contracts::MessageType;
 
 pub(super) struct Trace {
@@ -81,21 +81,12 @@ pub(crate) async fn check_gateway_attempt(
 }
 
 pub(super) async fn project(
-    db: &mut PgConnection,
+    parent: Option<(Uuid, Value)>,
     attempt: Option<Uuid>,
-    authority: &InferenceAuthority,
     request: &Value,
     admission: &CallAdmission<'_>,
 ) -> Result<Option<(Trace, Value)>, StoreError> {
-    let Some((run, input)) = check_gateway_attempt(
-        db,
-        attempt,
-        authority.requester_user_id,
-        admission,
-        &request["origin"],
-    )
-    .await?
-    else {
+    let Some((run, input)) = parent else {
         return Ok(None);
     };
     // The bridge has already removed native frames, tool payloads and

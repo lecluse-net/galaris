@@ -37,16 +37,9 @@ fn access<'a>(
             return Ok(false);
         };
         let global = authorize::check_any(pool, actor, &["AGENT_MANAGE_ALL"]).await?;
-        sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM public.work w
-             JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
-             WHERE w.id=$1 AND w.deleted_at IS NULL AND ($2 OR a.user_id=$3))",
-        )
-        .bind(id)
-        .bind(global)
-        .bind(actor.user.id)
-        .fetch_one(pool)
-        .await
+        let scope = Scope { user: actor.user.id, global };
+        let mut db = pool.acquire().await?;
+        scope.contains(&mut db, id, false).await
     })
 }
 
@@ -71,25 +64,15 @@ fn event<'a>(
         // read. Recheck grants and project the same snapshot as GET /work/{id}.
         let mut tx = pool.begin().await?;
         let user = actor.user.id;
-        if !authorize::lock_any(&mut tx, user, actor.role_id, ACCESS).await? {
+        let Some(scope) = Scope::lock(&mut tx, user, actor.role_id, ACCESS).await? else {
             return Ok(None);
-        }
-        let global = authorize::lock_any(&mut tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+        };
         let payload = if action == "delete" {
             // A delayed delete must not hide a Work restored in the meantime.
-            let deleted: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM public.work w
-                 JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
-                 WHERE w.id=$1 AND w.deleted_at IS NOT NULL AND ($2 OR a.user_id=$3))",
-            )
-            .bind(id)
-            .bind(global)
-            .bind(user)
-            .fetch_one(&mut *tx)
-            .await?;
+            let deleted = scope.contains(&mut tx, id, true).await?;
             deleted.then(|| json!({"id":id}))
         } else {
-            native_read::by_id(&mut tx, Scope { user, global }, id).await?
+            native_read::by_id(&mut tx, scope, id).await?
         };
         tx.commit().await?;
         Ok(payload)

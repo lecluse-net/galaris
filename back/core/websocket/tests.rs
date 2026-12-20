@@ -259,12 +259,15 @@ async fn postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_
         .map_err(|error| error.into_response().status())
         .unwrap();
     assert_eq!(principal.user.id, owner);
-    let (router, io) = attach(
+    let worker = Arc::new(Notify::new());
+    let (router, io) = attach_with_wakeups(
         Router::new(),
         state,
         "https://example.invalid",
         &WORK_FIXTURE,
+        vec![Wakeup::Notice("test.worker", worker.clone())],
     );
+    timeout(Duration::from_secs(5), worker.notified()).await.unwrap();
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!(
         "ws://{}/socket.io/?EIO=4&transport=websocket",
@@ -289,10 +292,44 @@ async fn postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_
     tx.commit().await.unwrap();
     let mut witness = PgListener::connect_with(&pool).await.unwrap();
     witness.listen(CHANNEL).await.unwrap();
+    // Check delivery order across a batch boundary. A failed operation
+    // must publish none of its earlier chunks.
+    let ordered = (0..257).map(|i| json!({"sequence":i})).collect::<Vec<_>>();
+    let mut invalid = ordered.clone();
+    invalid.push(projection.clone());
+    let mut tx = pool.begin().await.unwrap();
+    assert!(matches!(notify_many(&mut tx, "batch.wake", None, invalid).await, Err(sqlx::Error::Encode(_))));
+    tx.rollback().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    notify_many(&mut tx, "batch.wake", None, ordered.clone()).await.unwrap();
+    notify_batch(&mut tx, vec![
+        ("batch.first", Some("room-a".into()), json!({"part":1})),
+        ("batch.next", Some("room-b".into()), json!({"part":2})),
+    ]).await.unwrap();
+    tx.commit().await.unwrap();
+    timeout(Duration::from_secs(5), async {
+        for expected in ordered {
+            let item = witness.recv().await.unwrap();
+            let received: Value = serde_json::from_str(item.payload()).unwrap();
+            assert_eq!(received, json!({"name":"batch.wake","room":null,"data":expected}));
+        }
+        for (name, room, part) in [("batch.first", "room-a", 1), ("batch.next", "room-b", 2)] {
+            let item = witness.recv().await.unwrap();
+            let received: Value = serde_json::from_str(item.payload()).unwrap();
+            assert_eq!(received, json!({"name":name,"room":room,"data":{"part":part}}));
+        }
+    }).await.unwrap();
+
+    // A public projection can wait for a lock. A later private signal must
+    // still reach its worker, without bypassing the room authorization.
+    let mut blocked = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE public.work IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocked).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
     notify(&mut tx, EVENT, Some(&room), json!({"task_id":work}))
         .await
         .unwrap();
+    notify(&mut tx, "test.worker", None, Value::Null).await.unwrap();
     assert!(
         timeout(Duration::from_millis(100), allowed.next())
             .await
@@ -308,6 +345,9 @@ async fn postgres_websocket_long_work_projection_uses_a_bounded_notice_and_live_
         internal,
         json!({"name":EVENT,"room":room,"data":{"task_id":work}})
     );
+    timeout(Duration::from_secs(5), worker.notified())
+        .await.expect("a locked client projection must not stall workers");
+    blocked.rollback().await.unwrap();
     let wire = packet(&mut allowed).await;
     let wire: Value = serde_json::from_str(wire.strip_prefix("42").unwrap()).unwrap();
     assert_eq!(wire[0], EVENT);

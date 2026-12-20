@@ -18,6 +18,8 @@ use crate::{
 };
 
 pub(crate) mod runtime_snapshot;
+mod display;
+pub(crate) use display::{lock_current_input, lock_repository_origin};
 mod subscription;
 pub(crate) use subscription::{NativeRoundSubscriber, authorize_native_round_subscription};
 
@@ -228,46 +230,28 @@ pub(crate) async fn lock_directory_room(
     Ok(())
 }
 
-/// Directory scope is restricted to the agent owner in a native one-to-one
-/// room. Ordinary text in other rooms remains available without these tools.
-/// The caller has already checked the exact round lease and its senders.
-pub(crate) async fn allows_directory(
-    tx: &mut Transaction<'_, Postgres>,
-    claim: &RoundClaim,
-    requester: i32,
-) -> Result<bool, InferenceError> {
-    let room = sqlx::query_scalar::<_, Uuid>(
-        "SELECT room_id FROM public.conversation_rounds
-        WHERE id=$1 AND requester_user_id=$2 AND lease_token=$3",
-    )
-    .bind(claim.round_id)
-    .bind(requester)
-    .bind(claim.lease_token)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    let Some(room) = room else {
-        return Ok(false);
-    };
-    owns_directory_room(tx, room, claim.agent_id, requester).await
-}
-
-pub(crate) async fn allows_deep_directory(
+/// The internal Deep directory is reserved to the requesting owner of a
+/// native direct room. Return the locked scope to reuse it in this transaction.
+pub(crate) async fn deep_directory(
     tx: &mut Transaction<'_, Postgres>,
     claim: &DeepClaim,
     requester: i32,
-) -> Result<bool, InferenceError> {
+) -> Result<Option<ConversationAuthority>, InferenceError> {
     if claim.driver != DeepDriver::Internal {
-        return Ok(false);
+        return Ok(None);
     }
     let scope = authorize_deep(tx, claim, None).await?;
-    if scope.requester_user_id != Some(requester) || scope.checkout.is_some() {
-        return Ok(false);
+    if scope.requester_user_id != Some(requester) || scope.checkout.is_some()
+        || !owns_directory_room(tx, scope.room_id, claim.agent_id, requester).await?
+    {
+        return Ok(None);
     }
-    owns_directory_room(tx, scope.room_id, claim.agent_id, requester).await
+    Ok(Some(scope))
 }
 
-async fn owns_directory_room(
+/// Call only after checking the exact round lease and requester in this
+/// transaction. Ordinary text in other rooms remains available without tools.
+pub(crate) async fn owns_directory_room(
     tx: &mut Transaction<'_, Postgres>,
     room: Uuid,
     agent: i32,
@@ -778,7 +762,14 @@ async fn native_sender_ids(
     .map_err(|_| InferenceError::Storage)
 }
 
-pub(super) async fn check_lease(
+pub(crate) async fn round_french(db: &mut sqlx::PgConnection, round_id: Uuid) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT lower(coalesce(language,'en'))='fr' FROM public.conversation_rounds WHERE id=$1")
+        .bind(round_id)
+        .fetch_one(db)
+        .await
+}
+
+pub(crate) async fn check_lease(
     transaction: &mut Transaction<'_, Postgres>,
     lease_until: DateTime<Utc>,
     terminal_at: Option<DateTime<Utc>>,

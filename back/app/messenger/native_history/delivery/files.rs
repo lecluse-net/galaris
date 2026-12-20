@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     app::messenger::native_resources::files::{attachment, capacity},
-    core::storage::{DiskIdentity, StagedFile, configured_file_root, file_key},
+    core::storage::{DiskIdentity, StagedFile, configured_file_root},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -69,11 +69,7 @@ impl Send {
         receipt: Option<&Value>,
     ) -> Result<(Value, Option<Pending>), InferenceError> {
         let root = configured_file_root().ok_or(DENIED)?;
-        let (mime, kind) = if source.is_some() {
-            ("application/json", "other")
-        } else {
-            ("audio/mpeg", "audio")
-        };
+        let mime = if source.is_some() { "application/json" } else { "audio/mpeg" };
         let (size, digest): (i64, [u8; 32]) = if let Some(value) = receipt {
             let hash = hex::decode(value["sha256"].as_str().ok_or(DENIED)?).map_err(|_| DENIED)?;
             (value["size"].as_i64().filter(|n| *n > 0).ok_or(DENIED)?, hash.try_into().map_err(|_| DENIED)?)
@@ -132,23 +128,12 @@ impl Send {
             }
             let mut stage = disk.stage(size as u64).await.map_err(|_| STORAGE)?;
             stage.write(content).await.map_err(|_| STORAGE)?;
-            let disk = DiskIdentity::select(tx, &root).await.map_err(|_| STORAGE)?;
-            sqlx::query("INSERT INTO public.files(id,name,original_name,media_type,size_bytes,sha256,backend,storage_key)
-                VALUES($1,$2,$2,$6,$3,$4,'disk',$5)").bind(file).bind(&name).bind(size).bind(stage.sha256()).bind(file_key(file)).bind(mime)
-                .execute(&mut **tx).await.map_err(|_|STORAGE)?;
-            sqlx::query("INSERT INTO public.messenger_files(id,connection_id,name,mime_type,size_bytes,kind)
-                VALUES($1,$2,$3,$5,$4,$6)").bind(file).bind(self.connection).bind(&name).bind(size).bind(mime).bind(kind)
-                .execute(&mut **tx).await.map_err(|_|STORAGE)?;
-            sqlx::query("INSERT INTO public.messenger_message_files(message_id,position,file_id) VALUES($1,0,$2)")
-                .bind(message).bind(file).execute(&mut **tx).await.map_err(|_|STORAGE)?;
-            sqlx::query(
-                "INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)",
-            )
-            .bind(file)
-            .bind(&uri)
-            .execute(&mut **tx)
-            .await
-            .map_err(|_| STORAGE)?;
+            stage.register(tx, file, &name, mime, None, Some(&uri))
+                .await
+                .map_err(|_| STORAGE)?;
+            native_input::attach_stored_files(tx, message, self.connection, &[file])
+                .await
+                .map_err(|_| STORAGE)?;
             Some(Pending { stage, disk, file })
         };
         let message = if french {

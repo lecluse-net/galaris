@@ -178,7 +178,7 @@ impl Route {
         if inserted.rows_affected() != 1 {
             return Err(DENIED);
         }
-        crate::core::websocket::notify(tx, "goal.wake", None, Value::Null).await.map_err(storage)?;
+        crate::core::websocket::notify(tx, "goal.referrer", None, Value::Null).await.map_err(storage)?;
         Ok(self.room)
     }
 
@@ -258,35 +258,80 @@ pub(crate) async fn capture(
             .bind(id).bind(input.id()).bind(input.requester_user_id())
             .bind(format!("{}_answer", channel.protocol)).bind(linked).bind(channel.protocol).execute(&mut **tx).await?;
     }
-    crate::core::websocket::notify(tx, "goal.wake", None, Value::Null).await?;
+    crate::core::websocket::notify(tx, "goal.referrer", None, Value::Null).await?;
     Ok(true)
 }
 
 pub(crate) async fn serve(state: AppState) {
-    tokio::join!(polling::serve(&state), deliveries(&state));
+    tokio::join!(Queue::Talk.run(&state), Queue::Delivery.run(&state));
 }
 
-async fn deliveries(state: &AppState) {
-    let mut clock = crate::app::signals::GOAL.clock(Duration::from_secs(1));
-    loop {
-        tokio::select! {
-            _=state.shutdown.cancelled()=>return,
-            result=tokio::time::timeout(Duration::from_secs(110),one(state))=>{
-                match result {
-                    Ok(Ok(true))=>continue,
-                    Ok(Ok(false))=>{},
-                    _=>{clock.retry();tracing::warn!("External Goal interaction awaits reconciliation")},
+#[derive(Clone, Copy, Debug)]
+enum Queue {
+    Talk,
+    Delivery,
+}
+
+impl Queue {
+    /// Each worker owns a clock so a slow remote read cannot hold up an
+    /// answer. Idle discovery needs no transaction, prompt or credentials.
+    async fn run(self, state: &AppState) {
+        use chrono::{DateTime, Utc};
+        let (period, timeout, deadline) = match self {
+            Self::Talk => (2, 75, concat!(
+                "SELECT now(),min(coalesce((i.metadata->>'talk_poll_at')::timestamptz,now())) ",
+                include_str!("external/talk.sql"),
+            )),
+            Self::Delivery => (1, 110, concat!(
+                "SELECT now(),min(coalesce((i.metadata->>(c.message_platform||'_retry_at'))::timestamptz,now())) ",
+                include_str!("external/deliveries.sql"),
+            )),
+        };
+        let period = Duration::from_secs(period);
+        let mut clock = crate::app::signals::GOAL_REFERRER.clock(period);
+        loop {
+            tokio::select! {
+                _ = state.shutdown.cancelled() => return,
+                _ = clock.tick() => {}
+            }
+            let next = tokio::select! {
+                _ = state.shutdown.cancelled() => return,
+                result = sqlx::query_as::<_, (DateTime<Utc>, Option<DateTime<Utc>>)>(deadline)
+                    .fetch_one(&state.pool) => result,
+            };
+            match next {
+                Ok((_, None)) => continue,
+                Ok((now, Some(at))) if at > now => {
+                    clock.after((at - now).to_std().unwrap_or(period).max(period));
+                    continue;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    clock.deadline(Err(error));
+                    continue;
                 }
             }
-        }
-        clock.deadline(sqlx::query_scalar("SELECT min(coalesce((i.metadata->>(c.message_platform||'_retry_at'))::timestamptz,now()))
-            FROM messenger_interactions i JOIN work c ON c.id::text=i.metadata->>'await_work_id'
-            WHERE i.kind='goal_referrer_question' AND i.status='PENDING' AND i.expires_at>now()
-            AND i.metadata ?| ARRAY[c.message_platform||'_delivery',c.message_platform||'_answer']")
-            .fetch_one(&state.pool).await);
-        tokio::select! {
-            _=state.shutdown.cancelled()=>return,
-            _=clock.tick()=>{}
+            loop {
+                // A competing worker can win the claim after discovery.
+                let claim = async {
+                    match self {
+                        Self::Talk => polling::poll(state).await,
+                        Self::Delivery => one(state).await,
+                    }
+                };
+                tokio::select! {
+                    _ = state.shutdown.cancelled() => return,
+                    result = tokio::time::timeout(Duration::from_secs(timeout), claim) => match result {
+                        Ok(Ok(true)) => continue,
+                        Ok(Ok(false)) => break,
+                        _ => {
+                            tracing::warn!(queue = ?self, "External Goal interaction awaits reconciliation");
+                            break;
+                        }
+                    }
+                }
+            }
+            clock.retry();
         }
     }
 }
@@ -294,19 +339,17 @@ async fn deliveries(state: &AppState) {
 async fn one(state: &AppState) -> Result<bool, InferenceError> {
     let key = state.encryption.as_deref().ok_or(DENIED)?;
     let mut tx = state.pool.begin().await.map_err(storage)?;
-    let candidate=sqlx::query_as::<_,(Uuid,Uuid,i32,String,String,Option<Uuid>,Option<Uuid>,String)>(
+    let candidate = sqlx::query_as::<_, (Uuid, Uuid, i32, String, String, Option<Uuid>, Option<Uuid>, String)>(concat!(
         "SELECT i.id,w.id,i.agent_id,i.title,i.body,(i.metadata->>(c.message_platform||'_delivery'))::uuid,
-            (i.metadata->>(c.message_platform||'_answer'))::uuid,c.message_platform
-         FROM public.messenger_interactions i JOIN public.work w ON i.metadata->'work_id'=to_jsonb(w.id)
-         JOIN public.work c ON i.metadata->'await_work_id'=to_jsonb(c.id) AND c.parent_id=w.id AND c.source_work_id=w.id
-         WHERE i.kind='goal_referrer_question' AND i.status='PENDING' AND i.metadata ? (c.message_platform||'_source')
-           AND i.metadata ?| ARRAY[c.message_platform||'_delivery',c.message_platform||'_answer'] AND i.expires_at>clock_timestamp()
-           AND (i.metadata->>(c.message_platform||'_retry_at') IS NULL OR (i.metadata->>(c.message_platform||'_retry_at'))::timestamptz<=clock_timestamp())
-           AND w.status='DISPATCH' AND w.paused AND w.lease_token IS NULL AND w.deleted_at IS NULL
-           AND c.status='DISPATCH' AND c.paused AND c.deleted_at IS NULL AND c.message_platform IN ('matrix','telegram','whatsapp','nextcloud_talk','one_bot')
-           AND w.data#>'{input_request,key}'=to_jsonb(i.id) AND c.message_group_id=i.room_id
-         ORDER BY i.created_at,i.id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED")
-        .fetch_optional(&mut *tx).await.map_err(storage)?;
+            (i.metadata->>(c.message_platform||'_answer'))::uuid,c.message_platform ",
+        include_str!("external/deliveries.sql"),
+        " AND (i.metadata->>(c.message_platform||'_retry_at') IS NULL
+               OR (i.metadata->>(c.message_platform||'_retry_at'))::timestamptz<=clock_timestamp())
+          ORDER BY i.created_at,i.id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED",
+    ))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(storage)?;
     let Some((id, work, agent, title, body, delivery, answer, platform)) = candidate else {
         return Ok(false);
     };
@@ -406,6 +449,11 @@ async fn one(state: &AppState) -> Result<bool, InferenceError> {
     if linked.rows_affected() != 1 {
         return Err(DENIED);
     }
+    // The prompt is now eligible for replies, and its reminder deadline
+    // becomes visible to the Goal scheduler after this commit.
+    crate::core::websocket::notify(&mut tx, "goal.referrer", None, Value::Null)
+        .await
+        .map_err(storage)?;
     if platform == "one_bot" {
         let early = sqlx::query_scalar::<_, Uuid>(
             "SELECT m.id FROM messenger_messages m

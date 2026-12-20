@@ -19,15 +19,14 @@ impl Plan {
         &self,
         tx: &mut Tx<'_>,
         key: Option<&Encryption>,
-    ) -> Result<Option<specialist::Model>> {
+        access: &caps::MediaAccess,
+    ) -> Option<specialist::Model> {
         // Video transcripts never create an output file. Keep the service
         // permission without requesting the separate file destination grant.
-        match caps::media_access(tx, self.agent, "multimedia", Read::Transcribe.tool()).await {
-            Ok(grant) if grant == self.grant => (),
-            Err(InferenceError::Storage) => return Err(STORAGE),
-            _ => return Ok(None),
+        if !access.enabled.contains(&Read::Transcribe.tool().name) {
+            return None;
         }
-        Ok(specialist::select_in(
+        specialist::select_in(
             tx,
             key,
             self.agent,
@@ -36,7 +35,7 @@ impl Plan {
             None,
         )
         .await
-        .ok())
+        .ok()
     }
 
     pub(crate) fn needs_speech(&self) -> bool {
@@ -55,11 +54,8 @@ impl Plan {
         if self.long.is_some() {
             return Box::pin(self.advance_long(tx, pool, key, shutdown)).await;
         }
-        self.current(&mut tx, key).await?;
-        let model = self.optional_speech(&mut tx, key).await?.ok_or(DENIED)?;
-        if Some(&model.binding) != self.speech_model.as_ref() {
-            return Err(DENIED);
-        }
+        let (_, speech) = self.current(&mut tx, key).await?;
+        let model = speech.ok_or(DENIED)?;
         if self.rendered.is_empty() {
             self.reuse_speech(&mut tx).await?;
             if self

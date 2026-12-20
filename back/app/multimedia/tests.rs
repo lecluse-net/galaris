@@ -231,7 +231,7 @@ async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_unce
         secure_cookies: false,
         shutdown: CancellationToken::new(),
     };
-    let (base, api) = start(router::coexist_routes().with_state(state)).await;
+    let (base, api) = start(router::routes().with_state(state)).await;
     let client = provider_resources::client().unwrap();
     let callback = format!("{base}/api/multimedia/callback/{run}");
     let status = |value: &'static str| {
@@ -489,7 +489,7 @@ async fn postgres_multimedia_submission_delivery_and_repair_never_repeat_an_unce
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_multimedia_visible_lookup_requires_current_policy_and_exact_run_owner() {
-    use super::{visible_lookup_available_in, visible_lookup_in};
+    use super::admission::{visible_lookup_available_in, visible_lookup_in};
 
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
@@ -741,7 +741,8 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
         Some(run)
     );
     let terminal: (String, Value, bool) = sqlx::query_as(
-        "SELECT status,output,authorization_settled FROM multimedia_generations WHERE id=$1",
+        "SELECT status,output,authorization_settled AND lease_token IS NULL AND lease_expires_at IS NULL
+         FROM multimedia_generations WHERE id=$1",
     )
     .bind(run)
     .fetch_one(&pool)
@@ -765,6 +766,18 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
     turn(&pool, run, &effects).await.unwrap();
     assert_eq!(polls.load(SeqCst), 3);
     assert_eq!(effects.settlements.load(SeqCst), 1);
+    // A worker can stop after recording the provider outcome but before
+    // closing the deferred permit. Recovery settles only, without re-polling.
+    let interrupted = insert_run(&pool, owner, store::initial_checkpoint()).await;
+    sqlx::query("UPDATE multimedia_generations SET status='cancelled' WHERE id=$1")
+        .bind(interrupted)
+        .execute(&pool)
+        .await
+        .unwrap();
+    turn(&pool, interrupted, &effects).await.unwrap();
+    turn(&pool, interrupted, &effects).await.unwrap();
+    assert_eq!(effects.settlements.load(SeqCst), 2);
+    assert_eq!(polls.load(SeqCst), 3);
     assert_eq!(effects.writes.load(SeqCst), 0);
     assert!(!effects.journaled.load(SeqCst));
     let legacy_untouched: bool = sqlx::query_scalar(
@@ -1256,6 +1269,43 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
          INSERT INTO public.connections(service_id,agent_id,active) SELECT id,$1,true FROM service
          ON CONFLICT ON CONSTRAINT uq_connection_agent_service DO UPDATE SET active=true RETURNING id",
     ).bind(agent).fetch_one(&pool).await.unwrap();
+    {
+        use crate::app::connection::capabilities::{self, Level, State};
+        use super::analysis::{Read, available};
+
+        let mut tx = pool.begin().await.unwrap();
+        let visible = |rows: &[Value], op: Read| rows.iter().any(|row| row["name"] == op.tool().name);
+        let all = available(&mut tx, agent).await.unwrap();
+        assert!(visible(&all, Read::Transcribe));
+        assert!(visible(&all, Read::Image));
+        for op in [Read::Image, Read::Video] {
+            capabilities::write(
+                &mut tx,
+                connection,
+                service,
+                op.tool().capability(),
+                Level::Connection,
+                State::Disabled,
+            )
+            .await
+            .unwrap();
+        }
+        // Speech is available to this principal, but cannot confer video access.
+        assert!(Read::Transcribe.work_access(&mut tx, agent, owner, None).await.is_ok());
+        assert!(Read::Video.work_access(&mut tx, agent, owner, None).await.is_err());
+        sqlx::query("UPDATE role_privileges SET privilege_id=(SELECT id FROM privileges WHERE code='FILE_ACCESS')
+                     WHERE role_id IN (SELECT role_id FROM assignments WHERE user_id=$1)
+                       AND privilege_id=(SELECT id FROM privileges WHERE code='FILE_EDIT')")
+            .bind(owner).execute(&mut *tx).await.unwrap();
+        let filtered = available(&mut tx, agent).await.unwrap();
+        assert!(visible(&filtered, Read::Audio));
+        assert!(!visible(&filtered, Read::Image));
+        assert!(!visible(&filtered, Read::Transcribe));
+        tx.rollback().await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(available(&mut tx, agent).await.unwrap(), all);
+        tx.commit().await.unwrap();
+    }
     let token_hash = hex::encode(Sha256::digest(Uuid::new_v4().as_bytes()));
     let principal: i32 = sqlx::query_scalar(
         "INSERT INTO public.agent_mcp_tokens(agent_id,label,token_encrypted,token_hash,enabled,hidden)
@@ -1366,8 +1416,53 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         .unwrap();
         assert!(unbound);
     }
+    {
+        // A temporary second specialist shares the provider. The video
+        // slot deliberately points at an incompatible model.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "WITH music AS (
+               INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability)
+               VALUES($1,$2,'music_v1','Synthetic music','music_generation') RETURNING id
+             )
+             UPDATE llm_profiles SET music_generation_llm_id=music.id,video_generation_llm_id=music.id
+             FROM music WHERE llm_profiles.id=$3",
+        )
+        .bind(provider)
+        .bind(format!("synthetic-{}", Uuid::new_v4()))
+        .bind(profile)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            super::generation_offers_in(&mut tx, &runtime.encryption, agent, principal)
+                .await
+                .unwrap(),
+            [Operation::SoundGenerate, Operation::MusicGenerate]
+        );
+        assert!(
+            super::generation_offers_in(&mut tx, &runtime.encryption, agent, -1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        tx.rollback().await.unwrap();
+    }
+    let mut wakes = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+    wakes.listen(crate::core::websocket::CHANNEL).await.unwrap();
     let mut tx = pool.begin().await.unwrap();
+    let writer: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     let requested = intent("Illustrative bird song");
+    // Nothing from discovery survives the rollback.
+    assert_eq!(
+        super::generation_offers_in(&mut tx, &runtime.encryption, agent, principal)
+            .await
+            .unwrap(),
+        [Operation::SoundGenerate]
+    );
     assert!(
         super::generation_available_in(
             &mut tx,
@@ -1405,6 +1500,30 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         run
     );
     tx.commit().await.unwrap();
+    let notice = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let message = wakes.recv().await.unwrap();
+            if message.process_id() as i32 == writer {
+                let event: Value = serde_json::from_str(message.payload()).unwrap();
+                if event["name"] == "multimedia.wake" {
+                    break event;
+                }
+            }
+        }
+    })
+    .await
+    .expect("committed admission should wake a sleeping worker");
+    drop(wakes);
+    assert_eq!(notice, json!({"name":"multimedia.wake","room":null,"data":null}));
+    let due = store::next_due(&pool, WorkerScope::ManagedPrincipal)
+        .await
+        .unwrap()
+        .expect("the newly admitted run is eligible for recovery");
+    let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(due <= now);
     let mut altered = pool.begin().await.unwrap();
     sqlx::query(
         "UPDATE multimedia_generations SET

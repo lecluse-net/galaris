@@ -53,7 +53,8 @@ pub(crate) async fn observation_plan(
     let tool = caps::browser::approvals()
         .find(|t| t.name == binding.name)
         .ok_or(InferenceError::Forbidden)?;
-    if !context.lock(tx).await?.allows(Tool::Browser(tool))
+    let access = context.lock(tx).await?;
+    if !access.allows(Tool::Browser(tool))
         || binding.agent != claim.agent_id
         || binding.run != claim.run_id
         || binding.context_hash.is_some()
@@ -61,8 +62,8 @@ pub(crate) async fn observation_plan(
     {
         return Err(InferenceError::Forbidden);
     }
-    let requester = authorize_work(tx, claim).await?.requester_user_id;
-    service_reads::require_owner(tx, claim.agent_id, requester).await?;
+    access.work_owner()?;
+    access.check_lease(tx).await?;
     let (service, connection) = caps::browser::ask(tx, claim.agent_id, tool).await?;
     if binding.service != Some(service) || binding.connection != Some(connection) {
         return Err(InferenceError::Forbidden);

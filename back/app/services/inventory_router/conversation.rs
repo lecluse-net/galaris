@@ -1,5 +1,6 @@
 use super::*;
 use futures_util::{StreamExt, stream};
+use sqlx::Row;
 use std::time::Duration;
 
 const EDIT: &[&str] = &["SERVICE_EDIT"];
@@ -12,8 +13,14 @@ const ACCOUNT: &[&str] = &[
 ];
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-async fn load(db: &mut PgConnection, id: i32) -> Result<Service, ApiError> {
-    sqlx::query_as::<_, Service>(&format!("{SELECT} WHERE id=$1"))
+async fn load(db: &mut PgConnection, id: i32, edit: bool) -> Result<Service, ApiError> {
+    let lock = if edit {
+        capabilities::lock_service_policy_write(db, id).await?;
+        " FOR UPDATE"
+    } else {
+        ""
+    };
+    sqlx::query_as::<_, Service>(&format!("SELECT {SUMMARY}, {FLAGS} FROM public.services WHERE id=$1{lock}"))
         .bind(id)
         .fetch_optional(db)
         .await?
@@ -74,11 +81,12 @@ pub(super) async fn read_catalog(
     Path(id): Path<i32>,
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, read::READ_PRIVILEGES).await?;
+    let channels = read::current_channels(&state.pool).await?;
     let mut db = state.pool.acquire().await?;
-    let service = load(&mut db, id).await?;
+    let service = load(&mut db, id, false).await?;
     Ok(render(
         &service,
-        &read::configured_channels(&mut db).await?,
+        &channels,
         BTreeSet::new(),
         false,
         None,
@@ -101,54 +109,66 @@ pub(super) async fn update(
     actor.require_web_session(&headers)?;
     let mut tx = state.pool.begin().await?;
     actor.lock_grant(&mut tx, &headers, EDIT).await?;
-    if !capabilities::lock_service(&mut tx, id).await? {
-        return Err(missing());
+    let enabled = change.enabled;
+    if change.apply(&mut tx, id).await? {
+        crate::core::store::commit(tx, &state.pool, &["services"]).await?;
+    } else {
+        tx.commit().await?;
     }
-    let mut service = load(&mut tx, id).await?;
-    let source = change.source.as_str();
-    let supported = match source {
-        "native" => service
-            .native(&read::configured_channels(&mut tx).await?)
-            .get(change.name.as_str())
-            .is_some_and(|d| d.conversation),
-        "external" => service.external,
-        _ => {
+    Ok(Json(json!({"enabled":enabled})))
+}
+
+impl Change {
+    async fn apply(self, db: &mut PgConnection, id: i32) -> Result<bool, ApiError> {
+        let mut service = load(db, id, true).await?;
+        let source = self.source.as_str();
+        let supported = match source {
+            "native" => service
+                .native(&read::configured_channels(db).await?)
+                .get(self.name.as_str())
+                .is_some_and(|d| d.conversation),
+            "external" => service.external,
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Invalid tool source",
+                ));
+            }
+        };
+        if !service.editable()
+            || self.name.is_empty()
+            || self.name.len() > 255
+            || self.name.contains('\0')
+            || (self.enabled && !supported)
+        {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid tool source",
+                "Invalid conversation tool",
             ));
         }
-    };
-    if !service.editable()
-        || change.name.is_empty()
-        || change.name.len() > 255
-        || change.name.contains('\0')
-        || (change.enabled && !supported)
-    {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid conversation tool",
-        ));
+        let mut selected = names(&service.conversation_tools, source);
+        if self.enabled {
+            selected.insert(self.name);
+        } else {
+            selected.remove(&self.name);
+        }
+        let policy = service
+            .conversation_tools
+            .as_object_mut()
+            .ok_or_else(ApiError::internal)?;
+        let desired = (!selected.is_empty()).then(|| json!(selected));
+        if policy.get(source) == desired.as_ref() {
+            return Ok(false);
+        }
+        if let Some(value) = desired {
+            policy.insert(source.into(), value);
+        } else {
+            policy.remove(source);
+        }
+        let changed = sqlx::query("UPDATE public.services SET conversation_tools=$2,updated_at=now() WHERE id=$1 AND conversation_tools IS DISTINCT FROM $2")
+            .bind(id).bind(&service.conversation_tools).execute(db).await?;
+        Ok(changed.rows_affected() != 0)
     }
-    let mut selected = names(&service.conversation_tools, source);
-    if change.enabled {
-        selected.insert(change.name);
-    } else {
-        selected.remove(&change.name);
-    }
-    let policy = service
-        .conversation_tools
-        .as_object_mut()
-        .ok_or_else(ApiError::internal)?;
-    if selected.is_empty() {
-        policy.remove(source);
-    } else {
-        policy.insert(source.into(), json!(selected));
-    }
-    sqlx::query("UPDATE public.services SET conversation_tools=$2,updated_at=now() WHERE id=$1 AND conversation_tools IS DISTINCT FROM $2")
-        .bind(id).bind(&service.conversation_tools).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"enabled":change.enabled})))
 }
 
 #[derive(Deserialize)]
@@ -170,21 +190,27 @@ async fn sources(
     id: i32,
     after: Option<i32>,
 ) -> Result<(Service, Vec<String>, Sources), ApiError> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     actor.lock_identity(&mut tx, headers).await?;
-    if !authorize::check_any_in(&mut *tx, actor, EDIT).await? {
+    let codes = [EDIT, ACCOUNT, &["AGENT_MANAGE_ALL"]].concat();
+    let granted = authorize::granted_codes_in(&mut *tx, actor, &codes).await?;
+    if !EDIT.iter().any(|code| granted.contains(*code)) {
         return Err(denied());
     }
-    let service = load(&mut tx, id).await?;
+    let row = sqlx::query(&format!(
+        "SELECT {SUMMARY}, {FLAGS}, md5(jsonb_build_array(mcp_config,connection_schema,global_params)::text) AS stamp
+         FROM public.services WHERE id=$1"
+    ))
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(missing)?;
+    let service = Service::from_row(&row)?;
     if !service.editable() {
         return Err(denied());
     }
     let channels = read::configured_channels(&mut tx).await?;
-    let stamp=sqlx::query_scalar("SELECT md5(jsonb_build_array(mcp_config,connection_schema,global_params)::text) FROM public.services WHERE id=$1")
-        .bind(id).fetch_one(&mut *tx).await?;
+    let stamp = row.try_get("stamp")?;
     let mut page = Vec::new();
     let mut cursor = None;
     if service.external {
@@ -194,8 +220,8 @@ async fn sources(
                 diagnostics::prepare(&mut tx, state, id, None, Default::default()).await?,
             ));
         }
-        if authorize::check_any_in(&mut *tx, actor, ACCOUNT).await? {
-            let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+        if ACCOUNT.iter().any(|code| granted.contains(*code)) {
+            let global = granted.contains("AGENT_MANAGE_ALL");
             let rows = sqlx::query_as::<_, (i32, i32)>(
                 "SELECT c.id,c.agent_id FROM public.connections c
                 JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
@@ -211,18 +237,16 @@ async fn sources(
             if rows.len() > 4 {
                 cursor = Some(rows[3].0)
             }
-            for (connection, agent_id) in rows.into_iter().take(4) {
-                let account = Metadata {
+            let accounts = rows.into_iter().take(4).map(|(connection, agent_id)| Metadata {
                     id: connection,
                     agent_id,
                     active: true,
                     managed: true,
                     service_id: id,
-                };
-                page.push((
-                    Some(connection),
-                    diagnostics::saved(&mut tx, state, &account).await?,
-                ));
+                }).collect::<Vec<_>>();
+            let mut inventories = diagnostics::saved_many(&mut tx, state, &accounts).await?;
+            for account in accounts {
+                page.push((Some(account.id), inventories.remove(&account.id)));
             }
         }
     }

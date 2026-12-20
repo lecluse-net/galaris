@@ -20,7 +20,6 @@ use uuid::Uuid;
 use crate::{
     app::{document::canonical_data, file_share},
     core::{
-        authorize,
         http::{ApiError, AppState, query_flag},
         user::Actor,
     },
@@ -70,19 +69,11 @@ async fn read(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let graph = super::variable_history::read_graph(&mut tx, &actor, &headers, id, None).await?;
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let agent: i32 = sqlx::query_scalar(
-        "SELECT launcher_agent_id FROM public.process_runs WHERE id=$1
-           AND ($2 OR launcher_agent_id IN (
-               SELECT id FROM public.agents WHERE user_id=$3 AND deleted_at IS NULL))",
+    let super::run_access::AuthorizedRun { graph, managed_launcher, .. } = super::run_access::require_run(
+        &mut tx, &actor, &headers, id, None, super::run_access::Access::Provenance,
     )
-    .bind(id)
-    .bind(global)
-    .bind(actor.user.id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| {
+    .await?;
+    let agent = managed_launcher.ok_or_else(|| {
         ApiError::new(
             StatusCode::FORBIDDEN,
             "Agent not found in the current management scope.",

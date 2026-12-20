@@ -82,11 +82,8 @@ pub(super) async fn authorize_project(
     role: Option<i32>,
     task: i32,
 ) -> Result<(), LaunchError> {
-    if !authorize::lock_any(tx,user,role,&["PROJECT_EDIT"]).await?
-        || sqlx::query_scalar::<_,i32>(
-            "SELECT id FROM public.project_tasks WHERE id=$1 AND deleted_at IS NULL AND archived_at IS NULL FOR SHARE"
-        ).bind(task).fetch_optional(&mut **tx).await?.is_none()
-        || !crate::app::project::can_edit(tx,Some(user),None,task).await?
+    if !authorize::lock_any(tx, user, role, &["PROJECT_EDIT"]).await?
+        || !crate::app::project::lock_editable_task(tx, user, task).await?
     {
         return Err(LaunchError::Forbidden);
     }
@@ -124,20 +121,20 @@ pub(in crate::app::work) async fn claim(
     let result = async {
         let role = serde_json::from_value::<Option<i32>>(ticket["role"].clone())
             .map_err(|_| LaunchError::Forbidden)?;
-        if editor != Some(user)
-            || ticket != json!({"user":user,"role":role})
-            || !authorize::lock_any(&mut reservation, user, role, &["WORK_EDIT"]).await?
-        {
+        if editor != Some(user) || ticket != json!({"user":user,"role":role}) {
             return Err(LaunchError::Forbidden);
         }
-        let global =
-            authorize::lock_any(&mut reservation, user, role, &["AGENT_MANAGE_ALL"]).await?;
+        let scope = crate::app::work::native_read::Scope::lock(
+            &mut reservation, user, role, &["WORK_EDIT"],
+        )
+        .await?
+        .ok_or(LaunchError::Forbidden)?;
         Box::pin(launch_draft_in(
             pool,
             &mut reservation,
             id,
             (user, role),
-            global,
+            scope.global,
             None,
             encryption,
         ))

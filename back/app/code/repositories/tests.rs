@@ -155,7 +155,21 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
     assert_eq!(heartbeat().send().await?.status(), StatusCode::SERVICE_UNAVAILABLE);
     sqlx::query("UPDATE code_sessions SET state='ready',created_at=now()-interval '25 hours' WHERE id=$1")
         .bind(session).execute(&pool).await?;
+    // A terminal heartbeat commits the failure and wakes cleanup even if
+    // this instance has not yet observed the original session start.
+    use crate::{app::signals, core::websocket::{self, Wakeup}};
+    use std::time::Duration;
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let (_router, _io) = websocket::attach_with_wakeups(
+        axum::Router::new(), state.clone(), "https://example.invalid",
+        &crate::app::realtime::POLICIES,
+        vec![signals::wakeup(), Wakeup::Notice("test.ready", ready.clone())],
+    );
+    tokio::time::timeout(Duration::from_secs(5), ready.notified()).await?;
+    let mut cleanup = signals::EDITOR.clock(Duration::from_secs(10));
+    cleanup.tick().await;
     assert_eq!(heartbeat().send().await?.status(), StatusCode::GONE);
+    tokio::time::timeout(Duration::from_secs(3), cleanup.tick()).await?;
     let failed: String = sqlx::query_scalar("SELECT state FROM code_sessions WHERE id=$1")
         .bind(session).fetch_one(&pool).await?;
     assert_eq!(failed, "failed");
@@ -165,8 +179,8 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
     // Reconciliation revokes credentials before any external cleanup attempt.
     sqlx::query("UPDATE code_sessions SET cookie_digest='synthetic',ticket_digest='synthetic' WHERE id=$1")
         .bind(session).execute(&pool).await?;
-    for _ in 0..2 {
-        let pending = crate::app::code::editor::lifecycle::transition(&state, session).await.unwrap();
+    for rotate in [false, true] {
+        let pending = crate::app::code::editor::lifecycle::transition(&state, session, rotate).await.unwrap();
         assert_eq!(pending, Some(connection));
         let revoked: bool = sqlx::query_scalar(
             "SELECT state='closing' AND cookie_digest IS NULL AND ticket_digest IS NULL
@@ -174,6 +188,34 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
         ).bind(session).fetch_one(&pool).await?;
         assert!(revoked);
     }
+    // A user with eight live reservations cannot add a ninth, even before
+    // the external runtime is consulted.
+    let reservations: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO public.code_sessions(id,workspace_id,user_id,role_id,role_bound,session_family,
+             auth_version,mode,state,expires_at)
+         SELECT gen_random_uuid(),w.id,$1,$2,true,$3,0,'read','opening',now()+interval '1 minute'
+         FROM public.code_workspaces w WHERE w.connection_id=$4 AND w.id<>$5 LIMIT 8 RETURNING id",
+    )
+    .bind(user).bind(role).bind(&nonce).bind(connection).bind(workspace).fetch_all(&pool).await?;
+    assert_eq!(reservations.len(), 8);
+    let busy = client.post(format!("{base}/workspaces/{workspace}/sessions"))
+        .bearer_auth(&token).json(&json!({"mode":"read"})).send().await?;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(busy.text().await?.contains("code_editor_busy"));
+    sqlx::query("DELETE FROM public.code_sessions WHERE id=ANY($1)")
+        .bind(&reservations).execute(&pool).await?;
+    // A failed editor launch on this synthetic non-console account still
+    // wakes cleanup. Observe the committed state from a different connection.
+    let launch = client.post(format!("{base}/workspaces/{workspace}/sessions"))
+        .bearer_auth(&token).header("content-type","application/json")
+        .body(r#"{"mode":"read"}"#).send().await?;
+    assert!(!launch.status().is_success());
+    tokio::time::timeout(Duration::from_secs(3), cleanup.tick()).await?;
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM code_sessions WHERE workspace_id=$1 AND state='failed'
+         AND cookie_digest IS NULL AND ticket_digest IS NULL)",
+    ).bind(workspace).fetch_one(&pool).await?);
+    state.shutdown.cancel();
     sqlx::query("DELETE FROM code_grants WHERE workspace_id=$1")
         .bind(workspace)
         .execute(&pool)

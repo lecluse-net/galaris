@@ -1,6 +1,32 @@
 use super::*;
 use crate::core::{database, settings::Settings as Environment};
 
+#[test]
+fn quiet_dream_recovers_on_a_gap_and_honors_earlier_deadlines() {
+    let now = DateTime::parse_from_rfc3339("2026-01-01T10:00:00Z").unwrap().to_utc();
+    let poll = Duration::from_secs(1);
+    let at = now + chrono::Duration::seconds(3);
+    assert_eq!(
+        next_wait(Outcome::Empty, poll, 4, true, now, None),
+        Duration::from_secs(300)
+    );
+    assert_eq!(
+        next_wait(Outcome::Empty, poll, 4, false, now, None),
+        Duration::from_secs(15)
+    );
+    for outcome in [Outcome::Empty, Outcome::Disabled, Outcome::Voice, Outcome::Work] {
+        assert_eq!(
+            next_wait(outcome, poll, 4, true, now, Some(at)),
+            Duration::from_secs(3)
+        );
+    }
+    let late = now + chrono::Duration::hours(14) - chrono::Duration::seconds(2);
+    assert_eq!(
+        next_wait(Outcome::Empty, poll, 4, true, late, None),
+        Duration::from_secs(2)
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires a synchronized disposable PostgreSQL database"]
 async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
@@ -77,17 +103,16 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     let mut config = settings(&mut tx).await?;
     let (runtime, _observations) = watch::channel(Snapshot::starting());
     assert!(config.enabled);
-    assert!(
-        select(&mut tx, &config, &runtime, &mut batch)
-            .await?
-            .0
-            .is_none()
-    );
+    assert!(matches!(
+        select(&mut tx, &config, &runtime, &mut batch).await?,
+        (None, Outcome::Work, _)
+    ));
+    assert!(pause(&mut tx, false).await?.is_none());
     sqlx::query("UPDATE public.work SET next_attempt_at=now()+interval '1 hour' WHERE id=$1")
         .bind(source)
         .execute(&mut *tx)
         .await?;
-    assert!(idle(&mut tx).await?);
+    assert!(pause(&mut tx, true).await?.is_none());
     config.enabled = false;
     assert!(
         select(&mut tx, &config, &runtime, &mut batch)
@@ -126,12 +151,10 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     .bind(format!("voice-{}",source.simple())).bind(agent).bind(source).execute(&mut *tx).await?;
     assert!(!apply(&mut tx, &first, None, &mut batch).await.unwrap());
     settle(&mut tx, &first, config.attempts, true, &mut batch).await?;
-    assert!(
-        select(&mut tx, &config, &runtime, &mut batch)
-            .await?
-            .0
-            .is_none()
-    );
+    assert!(matches!(
+        select(&mut tx, &config, &runtime, &mut batch).await?,
+        (None, Outcome::Voice, _)
+    ));
     sqlx::query("UPDATE public.voice_sessions SET status='COMPLETED' WHERE id=$1")
         .bind(source)
         .execute(&mut *tx)
@@ -204,6 +227,7 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
         "error"
     );
     publisher::attachments::verify(&mut tx, source).await?;
+    attachment_replay(&mut tx, source).await?;
     let definition: i32 = sqlx::query_scalar(
         "WITH config AS (
            INSERT INTO public.share_configs(id,resource_kind)
@@ -268,6 +292,93 @@ async fn postgres_dream_scheduler_pauses_reclaims_and_projects_once()
     ).bind(format!("process_definition:{definition}")).fetch_one(&mut *tx).await?);
     directory_recovery(&mut tx, &mut config, &runtime, agent).await?;
     tx.rollback().await?;
+    Ok(())
+}
+
+async fn attachment_replay(tx: &mut Tx<'_>, source: Uuid) -> Result<(), sqlx::Error> {
+    use crate::app::dream::structure;
+    use sqlx::Acquire;
+
+    let first = Uuid::new_v4();
+    let retained = Uuid::new_v4();
+    let ids = [first, retained];
+    sqlx::query(
+        "INSERT INTO public.files(id,name,media_type,size_bytes,sha256,backend,storage_key)
+         SELECT id,'Sample.txt','text/plain',1,repeat('a',64),'disk',id::text
+         FROM unnest($1::uuid[]) file(id)",
+    )
+    .bind(ids.as_slice())
+    .execute(&mut **tx)
+    .await?;
+    let entry = |id: Uuid| json!({
+        "id": id, "name": "Sample.txt", "media_type": "text/plain", "size_bytes": 1,
+        "created_at": "2026-01-01T00:00:00Z"
+    });
+    let update = "UPDATE public.documents SET metadata=$2 WHERE id=$1";
+    sqlx::query(update)
+        .bind(source)
+        .bind(json!({
+            "document_attachments": [entry(first)],
+            "retained_document_attachments": [entry(first), entry(retained)]
+        }))
+        .execute(&mut **tx)
+        .await?;
+    const BINDINGS: &str =
+        "SELECT a.id,a.active,m.primary_url,m.file_sha256,a.ctid::text,m.ctid::text
+         FROM public.document_attachments a JOIN public.memory_items m ON m.id=a.memory_item_id
+         WHERE a.id=ANY($1) ORDER BY a.active DESC";
+    type Binding = (Uuid, bool, Option<String>, String, String, String);
+    structure::scheduled(tx, "document", source).await.unwrap();
+    let before = sqlx::query_as::<_, Binding>(BINDINGS)
+        .bind(ids.as_slice())
+        .fetch_all(&mut **tx)
+        .await?;
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].0, first);
+    assert!(before[0].1);
+    assert_eq!(before[0].2, Some(format!("document://{source}/attachments/{first}")));
+    assert_eq!(before[1].0, retained);
+    assert!(!before[1].1);
+    assert_eq!(before[1].2, None);
+    assert!(before.iter().all(|row| row.3 == "a".repeat(64)));
+
+    // Replay must preserve both bindings without rewriting either row.
+    structure::scheduled(tx, "document", source).await.unwrap();
+    let replay = sqlx::query_as::<_, Binding>(BINDINGS)
+        .bind(ids.as_slice())
+        .fetch_all(&mut **tx)
+        .await?;
+    assert_eq!(replay, before);
+
+    // Reject a missing file without committing any partial companion.
+    let mut invalid = tx.begin().await?;
+    sqlx::query(update)
+        .bind(source)
+        .bind(json!({"document_attachments": [entry(Uuid::new_v4())]}))
+        .execute(&mut *invalid)
+        .await?;
+    assert!(structure::scheduled(&mut invalid, "document", source).await.is_err());
+    invalid.rollback().await?;
+
+    sqlx::query(update)
+        .bind(source)
+        .bind(json!({}))
+        .execute(&mut **tx)
+        .await?;
+    structure::scheduled(tx, "document", source).await.unwrap();
+    let removed = sqlx::query_as::<_, Binding>(BINDINGS)
+        .bind(ids.as_slice())
+        .fetch_all(&mut **tx)
+        .await?;
+    assert_eq!(removed.len(), 2);
+    assert!(removed.iter().all(|row| !row.1 && row.2.is_none()));
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM public.memory_links WHERE source_item_id=$1
+           AND relation_type='has_attachment' AND deleted_at IS NULL)",
+    )
+    .bind(source)
+    .fetch_one(&mut **tx)
+    .await?);
     Ok(())
 }
 
@@ -351,6 +462,13 @@ async fn event_launch_order(
     )
     .execute(&mut **tx)
     .await?;
+    let pending = Pending::read(tx, config.attempts).await?;
+    let scheduled = pending.scheduled.expect("future high-priority delivery");
+    let due = queue::next_delivery(tx, scheduled).await?;
+    let expected: DateTime<Utc> = sqlx::query_scalar("SELECT now()+interval '1 hour'")
+        .fetch_one(&mut **tx)
+        .await?;
+    assert_eq!(due, Some(expected));
     let late = delivery(1);
     for (index, expected) in [&deliveries[2], &deliveries[1], &deliveries[0], &late]
         .into_iter()

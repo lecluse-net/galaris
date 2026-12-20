@@ -12,16 +12,13 @@ use axum::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::FromRow;
 
-use super::sharing_router::scoped_definition;
+use super::definition_store::{self, Definition};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, query_flag},
     user::Actor,
 };
-
-const READ: &[&str] = &["PROCESS_READ", "PROCESS_EDIT", "PROCESS_ADMIN"];
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -35,29 +32,6 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
-pub(super) async fn snapshot(
-    state: &AppState,
-    actor: &Actor,
-    headers: &HeaderMap,
-    code: &str,
-) -> Result<(Transaction<'static, Postgres>, i32), ApiError> {
-    authorize::require_any(&state.pool, actor, headers, READ).await?;
-    let mut tx = state
-        .pool
-        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .await?;
-    let definition = scoped_definition(&mut tx, code, actor, READ)
-        .await
-        .map_err(|err| {
-            if err.status() == StatusCode::FORBIDDEN {
-                ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied")
-            } else {
-                err
-            }
-        })?;
-    Ok((tx, definition.id))
-}
-
 #[derive(Deserialize)]
 struct Page {
     page: Option<i64>,
@@ -65,7 +39,7 @@ struct Page {
     exclude_current: Option<String>,
 }
 
-#[derive(FromRow)]
+#[derive(FromRow, Deserialize)]
 struct Revision {
     revision: i32,
     created_at: DateTime<Utc>,
@@ -106,30 +80,40 @@ async fn history(
     }
     let offset = (number - 1).checked_mul(limit).ok_or_else(invalid)?;
     let exclude = query_flag(page.exclude_current.as_deref())?.unwrap_or(false);
-    let (mut tx, id) = snapshot(&state, &actor, &headers, &code).await?;
-    let filter = "FROM public.process_definition_revisions r
-                  JOIN public.process_definitions d ON d.id=r.process_id
-                  WHERE d.id=$1 AND (NOT $2 OR r.revision<d.revision)";
-    let total: i64 = sqlx::query_scalar(&format!("SELECT count(*) {filter}"))
-        .bind(id)
-        .bind(exclude)
-        .fetch_one(&mut *tx)
-        .await?;
-    let rows = sqlx::query_as::<_, Revision>(&format!(
-        "SELECT r.revision,r.created_at,r.author_agent_id {filter}
-         ORDER BY r.revision DESC LIMIT $3 OFFSET $4"
-    ))
-    .bind(id)
-    .bind(exclude)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&mut *tx)
-    .await?;
+    let (mut tx, scope) = definition_store::snapshot(&state, &actor, &headers).await?;
+    let definition = Definition::read(&mut tx, &code, &actor, scope).await?;
+    let result = definition.history(&mut tx, exclude, limit, offset).await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"items": rows.into_iter().map(Revision::metadata).collect::<Vec<_>>(),
-        "total": total, "limit": limit, "offset": offset, "has_more": offset < total - limit}),
-    ))
+    Ok(Json(result))
+}
+
+impl Definition {
+    async fn history(
+        &self,
+        db: &mut sqlx::PgConnection,
+        exclude: bool,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Value, sqlx::Error> {
+        let (total, sqlx::types::Json(rows)): (i64, sqlx::types::Json<Vec<Revision>>) = sqlx::query_as(
+            "WITH revisions AS NOT MATERIALIZED (
+                 SELECT revision,created_at,author_agent_id FROM public.process_definition_revisions
+                 WHERE process_id=$1 AND ($2::integer IS NULL OR revision<$2)
+             ), page AS (
+                 SELECT * FROM revisions ORDER BY revision DESC LIMIT $3 OFFSET $4
+             )
+             SELECT (SELECT count(*) FROM revisions),
+                    coalesce(jsonb_agg(page ORDER BY revision DESC),'[]'::jsonb) FROM page",
+        )
+        .bind(self.id)
+        .bind(exclude.then_some(self.revision))
+        .bind(limit)
+        .bind(offset)
+        .fetch_one(db)
+        .await?;
+        Ok(json!({"items": rows.into_iter().map(Revision::metadata).collect::<Vec<_>>(),
+            "total": total, "limit": limit, "offset": offset, "has_more": offset < total - limit}))
+    }
 }
 
 #[derive(Deserialize)]
@@ -158,26 +142,37 @@ async fn detail(
     let revision = revision.trim().parse::<i64>().map_err(|_| {
         ApiError::path_validation("revision", "int_parsing", "Input should be a valid integer")
     })?;
-    let (mut tx, id) = snapshot(&state, &actor, &headers, &code).await?;
-    let comparison: Comparison = sqlx::query_as(
-        "SELECT r.revision,r.created_at,r.author_agent_id,r.bpmn_xml AS content,
-                r.bpmn_sources AS historical,d.revision AS current_revision,
-                d.bpmn_xml AS current_xml,c.bpmn_sources AS current
-         FROM public.process_definition_revisions r
-         JOIN public.process_definitions d ON d.id=r.process_id
-         LEFT JOIN public.process_definition_revisions c
-            ON c.process_id=d.id AND c.revision=d.revision
-         WHERE r.process_id=$1 AND r.revision=$2::bigint",
-    )
-    .bind(id)
-    .bind(revision)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process revision not found"))?;
+    let (mut tx, scope) = definition_store::snapshot(&state, &actor, &headers).await?;
+    let definition = Definition::read(&mut tx, &code, &actor, scope).await?;
+    let comparison = definition.comparison(&mut tx, revision).await?;
     tx.commit().await?;
     tokio::task::spawn_blocking(move || Json(comparison.response()))
         .await
         .map_err(|_| ApiError::internal())
+}
+
+impl Definition {
+    async fn comparison(
+        &self,
+        db: &mut sqlx::PgConnection,
+        revision: i64,
+    ) -> Result<Comparison, ApiError> {
+        sqlx::query_as(
+            "SELECT r.revision,r.created_at,r.author_agent_id,r.bpmn_xml AS content,
+                    r.bpmn_sources AS historical,d.revision AS current_revision,
+                    d.bpmn_xml AS current_xml,c.bpmn_sources AS current
+             FROM public.process_definition_revisions r
+             JOIN public.process_definitions d ON d.id=r.process_id
+             LEFT JOIN public.process_definition_revisions c
+                ON c.process_id=d.id AND c.revision=d.revision
+             WHERE r.process_id=$1 AND r.revision=$2::bigint",
+        )
+        .bind(self.id)
+        .bind(revision)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process revision not found"))
+    }
 }
 
 // Python splitlines() ignores the line terminator, including the final one.

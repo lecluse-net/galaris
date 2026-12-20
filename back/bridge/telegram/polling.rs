@@ -300,6 +300,12 @@ pub(crate) trait Authority: Sync {
 /// implementation must fence stale cursors and recheck the same configuration
 /// and authority inside the transaction that persists the observation.
 pub(crate) trait Journal: Authority {
+    /// An empty poll still needs a post-network authority check. The live
+    /// journal can record recovery in that same transaction.
+    fn idle(&self) -> impl Future<Output = Result<(), Error>> + Send {
+        self.check()
+    }
+
     fn commit(
         &self,
         expected_offset: Option<i64>,
@@ -327,6 +333,10 @@ pub(crate) async fn poll_once<J: Journal>(
     updates.retain(|update| cursor.is_none_or(|value| update.update_id >= value));
     updates.sort_by_key(|update| update.update_id);
     updates.dedup_by_key(|update| update.update_id);
+    if updates.is_empty() {
+        journal.idle().await?;
+        return Ok(cursor);
+    }
     // Just like the reference listener, collect album parts from the first
     // unprocessed update, never from uncommitted last_update + 1.
     if updates.iter().any(Update::has_album) {

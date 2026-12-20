@@ -148,7 +148,7 @@ impl SendOnce {
         if sqlx::query_scalar::<_,Uuid>("SELECT id FROM public.process_runs WHERE id=$1
             AND status IN ('running','cancelling') AND deleted_at IS NULL AND finished_at IS NULL FOR UPDATE")
             .bind(self.run).fetch_optional(&mut *tx).await?.is_none(){return Ok(())}
-        sqlx::query("UPDATE public.process_node_attempts a SET
+        let settled = sqlx::query("UPDATE public.process_node_attempts a SET
             status=CASE WHEN $3::jsonb IS NULL THEN 'started' ELSE 'returned' END,
             receipt=coalesce($3,jsonb_set(a.receipt,'{lease_until}',to_jsonb(clock_timestamp()))),
             error=CASE WHEN $3::jsonb IS NULL THEN 'REST outcome is unknown. Reconcile before retrying.' END
@@ -156,6 +156,9 @@ impl SendOnce {
               AND a.id=$1 AND a.status='started' AND a.receipt->>'worker_token'=$2
               AND n.status IN ('waiting','cancelling')")
           .bind(self.id).bind(&self.token).bind(result).bind(self.run).execute(&mut *tx).await?;
+        if settled.rows_affected() == 1 {
+            super::wake(&mut tx).await?;
+        }
         tx.commit().await
     }
 }

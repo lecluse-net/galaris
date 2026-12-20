@@ -496,7 +496,7 @@ pub(super) async fn create(
     .await
     .map_err(provider_admin::conflict)?;
     normalize_dates(&mut result)?;
-    tx.commit().await?;
+    crate::core::store::commit(tx, &state.pool, &["llms"]).await?;
     Ok(result)
 }
 
@@ -513,9 +513,11 @@ pub(super) async fn update(
     if let Some(provider_id) = patch.llm_provider_id {
         lock_provider(&mut tx, provider_id).await?;
     }
-    let current: Value = sqlx::query_scalar(
-        "SELECT to_jsonb(l) FROM public.llms l WHERE l.id=$1 AND l.deleted_at IS NULL FOR UPDATE",
-    )
+    let fields = selection("l");
+    let current: Value = sqlx::query_scalar(&format!(
+        "SELECT to_jsonb(projected) FROM (SELECT {fields} FROM public.llms l
+         WHERE l.id=$1 AND l.deleted_at IS NULL FOR UPDATE) projected",
+    ))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?
@@ -541,25 +543,30 @@ pub(super) async fn update(
             .is_some_and(provider_signed::is_signed_code);
         validate_provider_model(&model, &provider_type, signed)?;
     }
+    let mut model = Value::Object(model);
+    if model == current {
+        normalize_dates(&mut model)?;
+        tx.commit().await?;
+        return Ok(model);
+    }
     let assign = MODELS
         .iter()
         .map(|col| format!("{col}=p.{col}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let fields = selection("l");
     let mut result = sqlx::query_scalar(&format!(
         "WITH changed AS (UPDATE public.llms l SET {assign}, updated_at=now(), updated_by=$3
         FROM jsonb_populate_record(NULL::public.llms, $2) p WHERE l.id=$1 RETURNING l.*)
         SELECT to_jsonb(projected) FROM (SELECT {fields} FROM changed l) projected",
     ))
     .bind(id)
-    .bind(Value::Object(model))
+    .bind(model)
     .bind(actor.user.id)
     .fetch_one(&mut *tx)
     .await
     .map_err(provider_admin::conflict)?;
     normalize_dates(&mut result)?;
-    tx.commit().await?;
+    crate::core::store::commit(tx, pool, &["llms"]).await?;
     Ok(result)
 }
 
@@ -622,7 +629,7 @@ pub(super) async fn delete(
         return Err(provider_changed());
     }
     soft_delete(&mut tx, actor.user.id, &[id]).await?;
-    tx.commit().await?;
+    crate::core::store::commit(tx, pool, &["llms", "llm_profiles", "agents"]).await?;
     Ok(())
 }
 
@@ -642,22 +649,20 @@ pub(super) async fn soft_delete(
     .bind(ids)
     .execute(&mut **tx)
     .await?;
-    for field in profile_selection::model_columns() {
-        sqlx::query(&format!(
-            "UPDATE public.llm_profiles SET {field}=NULL, updated_at=now() WHERE {field}=ANY($1)"
-        ))
-        .bind(ids)
-        .execute(&mut **tx)
-        .await?;
-    }
-    sqlx::query(
-        "UPDATE public.agents SET voice=NULL WHERE deleted_at IS NULL AND EXISTS (
-        SELECT FROM unnest($1::integer[]) selected(id)
-        WHERE voice='tts:' || selected.id OR voice LIKE 'realtime:' || selected.id || ':%')",
-    )
+    // One profile may reference a model in several slots. Clear those slots
+    // together, without rewriting the same profile once per reference.
+    let fields = profile_selection::model_columns().collect::<Vec<_>>();
+    let assignments = fields.iter()
+        .map(|field| format!("{field}=CASE WHEN {field}=ANY($1) THEN NULL ELSE {field} END"))
+        .collect::<Vec<_>>().join(", ");
+    sqlx::query(&format!(
+        "UPDATE public.llm_profiles SET {assignments},updated_at=now()
+         WHERE ARRAY[{}] && $1::integer[]", fields.join(", "),
+    ))
     .bind(ids)
     .execute(&mut **tx)
     .await?;
+    crate::app::agent::clear_model_voices(tx, ids).await?;
     sqlx::query("UPDATE public.llms SET deleted_at=now(), deleted_by=$2 WHERE id=ANY($1)")
         .bind(ids)
         .bind(actor)

@@ -14,8 +14,7 @@ use uuid::Uuid;
 
 use crate::core::{
     http::{ApiError, AppState},
-    params::stored_value_in,
-    storage::{DiskError, DiskIdentity, StagedFile, configured_file_root, file_key},
+    storage::{DiskError, DiskIdentity, FileRegistration, StagedFile, configured_file_root, parse_resource_limit},
     user::Actor,
 };
 
@@ -70,15 +69,10 @@ async fn admit(
     let root = root
         .as_deref()
         .ok_or_else(|| storage_error(DiskError::Unavailable))?;
-    let disk = DiskIdentity::select(&mut tx, root)
+    let (disk, raw) = DiskIdentity::select_with_limit(&mut tx, root)
         .await
         .map_err(storage_error)?;
-    let limit = stored_value_in(&mut *tx, "MEMORY_RESOURCE_MAX_BYTES")
-        .await?
-        .and_then(|value| value.trim().parse::<i64>().ok())
-        .filter(|value| *value >= 1024)
-        .unwrap_or(100_000_000);
-    Ok((tx, disk, limit as u64))
+    Ok((tx, disk, parse_resource_limit(raw) as u64))
 }
 
 async fn upload(
@@ -149,23 +143,14 @@ async fn upload(
     }
     let digest = staged.sha256();
     let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO public.files (id,name,original_name,media_type,size_bytes,sha256,backend,storage_key,created_by)
-         VALUES ($1,$2,$2,$3,$4,$5,'disk',$6,$7)"
-    ).bind(id).bind(&name).bind(&media).bind(size as i64).bind(&digest).bind(file_key(id)).bind(actor.user.id)
-        .execute(&mut *tx).await?;
-    sqlx::query(
-        "INSERT INTO public.file_owners(id,file_id,agent_id) VALUES(gen_random_uuid(),$1,$2)",
-    )
-    .bind(id)
-    .bind(agent)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
-        .bind(id)
-        .bind(format!("agent-file://{agent}/{id}"))
-        .execute(&mut *tx)
-        .await?;
+    super::managed::register(&mut tx, agent, FileRegistration {
+        id,
+        name: &name,
+        media_type: &media,
+        size_bytes: size,
+        sha256: &digest,
+        created_by: Some(actor.user.id),
+    }).await?;
     let mut batch = crate::app::dream::events::Batch::new(context);
     batch.record(crate::app::dream::events::FILE_CREATED, "file_share", id, Some(id), Some(actor.user.id));
     batch.commit_with(tx, move |tx| {

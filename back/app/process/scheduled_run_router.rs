@@ -65,9 +65,8 @@ async fn llm_profiles(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, READ).await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = state.pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     let options = crate::app::llm::process::profiles(&mut tx).await?;
     tx.commit().await?;
@@ -122,30 +121,9 @@ async fn context(
     headers: &HeaderMap,
     id: Uuid,
     agent: Option<i32>,
-) -> Result<RunView, ApiError> {
-    if !authorize::check_any_in(&mut *db, actor, READ).await? {
-        return Err(authorize::missing_privileges(headers, READ));
-    }
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = agent.is_none()
-        && authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
-    if let Some(agent) = agent {
-        let managed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM public.agents
-             WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3))",
-        )
-        .bind(agent)
-        .bind(actor.user.id)
-        .bind(global)
-        .fetch_one(&mut *db)
-        .await?;
-        if !managed {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "Agent not found in the current management scope.",
-            ));
-        }
-    }
+) -> Result<(RunView, bool), ApiError> {
+    let grants = super::run_access::Grants::require(db, actor, headers, READ).await?;
+    let (global, admin) = grants.acting_as(db, actor, agent).await?;
 
     // Only the run, its parent and its immediate children participate. Each
     // link needs its own ACL or a delegation covering that run's launcher.
@@ -202,6 +180,7 @@ async fn context(
     .bind(PROFILE)
     .fetch_optional(db)
     .await?
+    .map(|run| (run, grants.any(CONTROL)))
     .ok_or_else(not_found)
 }
 
@@ -224,7 +203,7 @@ async fn inspect(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let run = context(&mut tx, &actor, &headers, id, query.agent_id).await?;
+    let (run, control) = context(&mut tx, &actor, &headers, id, query.agent_id).await?;
     let mut view = run.view.ok_or_else(|| {
         if run.local_runtime {
             not_found()
@@ -235,7 +214,7 @@ async fn inspect(
     // The local worker supports a narrower control profile. Its terminal
     // states and any in-flight cancellation must remain non-interactive.
     let can_control = run.writable && (!run.local_runtime ||
-        (run.local_control && authorize::check_any_in(&mut *tx, &actor, CONTROL).await?));
+        (run.local_control && control));
     let (total, statuses): (i64, Value) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM public.process_node_runs WHERE run_id=$1),
                 coalesce(jsonb_object_agg(node_key,status),'{}'::jsonb)

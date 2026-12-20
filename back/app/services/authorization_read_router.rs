@@ -29,6 +29,12 @@ const READ: &[&str] = &[
 ];
 const DECIDE: &[&str] = &["PERMISSION_DECIDE"];
 const REVOKE: &[&str] = &["PERMISSION_REVOKE"];
+const REVIEW_GRANTS: &[&str] = &[
+    "PERMISSION_ACCESS",
+    "PERMISSION_DECIDE",
+    "PERMISSION_REVOKE",
+    "AGENT_MANAGE_ALL",
+];
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -118,11 +124,7 @@ async fn detail(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Detail>, ApiError> {
-    let (mut db, scope) = authorize_reader(&state, &actor, &headers).await?;
-    let can_decide =
-        actor.role_id.is_some() && authorize::check_any_in(&mut *db, &actor, DECIDE).await?;
-    let can_revoke =
-        actor.role_id.is_some() && authorize::check_any_in(&mut *db, &actor, REVOKE).await?;
+    let (mut db, scope, can_decide, can_revoke) = review_session(&state, &actor, &headers).await?;
     let detail = authorization_read::detail(
         &mut db,
         state.encryption.as_deref(),
@@ -362,7 +364,8 @@ async fn authorize_action_role(
     permission: &[&str],
     denied: [&'static str; 3],
 ) -> Result<Scope, ApiError> {
-    if actor.role_id.is_none() || !authorize::check_any_in(&mut **db, actor, permission).await? {
+    let grants = authorize::granted_codes_in(&mut **db, actor, REVIEW_GRANTS).await?;
+    if actor.role_id.is_none() || !permission.iter().any(|code| grants.contains(*code)) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(headers, denied),
@@ -370,7 +373,7 @@ async fn authorize_action_role(
     }
     Ok(Scope {
         viewer: actor.user.id,
-        manage_all: authorize::check_any_in(&mut **db, actor, &["AGENT_MANAGE_ALL"]).await?,
+        manage_all: grants.contains("AGENT_MANAGE_ALL"),
     })
 }
 
@@ -421,12 +424,22 @@ pub(super) async fn authorize_reader<'a>(
     actor: &Actor,
     headers: &HeaderMap,
 ) -> Result<(Transaction<'a, Postgres>, Scope), ApiError> {
+    let (db, scope, _, _) = review_session(state, actor, headers).await?;
+    Ok((db, scope))
+}
+
+async fn review_session<'a>(
+    state: &'a AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+) -> Result<(Transaction<'a, Postgres>, Scope, bool, bool), ApiError> {
     actor.require_web_session(headers)?;
     let mut db = state
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
-    if !authorize::check_any_in(&mut *db, actor, READ).await? {
+    let grants = authorize::granted_codes_in(&mut *db, actor, REVIEW_GRANTS).await?;
+    if !READ.iter().any(|code| grants.contains(*code)) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -439,13 +452,14 @@ pub(super) async fn authorize_reader<'a>(
             ),
         ));
     }
-    let manage_all = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
     Ok((
         db,
         Scope {
             viewer: actor.user.id,
-            manage_all,
+            manage_all: grants.contains("AGENT_MANAGE_ALL"),
         },
+        actor.role_id.is_some() && grants.contains("PERMISSION_DECIDE"),
+        actor.role_id.is_some() && grants.contains("PERMISSION_REVOKE"),
     ))
 }
 

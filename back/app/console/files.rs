@@ -103,23 +103,10 @@ impl ConsoleFiles {
         encryption: Option<&crate::core::params::crypto::Encryption>,
         lock: bool,
     ) -> Result<Option<(i32, Self, String)>, sqlx::Error> {
-        use crate::app::connection::runtime;
-        let Some(id) = runtime::select_console_account(db, agent, lock).await? else {
+        let Some(account) = super::SelectedConsole::for_agent(db, agent, lock).await? else {
             return Ok(None);
         };
-        let Some(values) = runtime::values_for_active_console(db, id, agent).await? else {
-            return Ok(None);
-        };
-        let Ok(credentials) = super::transport::credentials(&values, encryption) else {
-            return Ok(None);
-        };
-        let indexing = values
-            .effective_value("services.fileindexing", encryption)
-            .ok()
-            .flatten()
-            .filter(|value| value == "known_uris")
-            .unwrap_or_else(|| "excluded".to_owned());
-        Ok(Some((id, Self(credentials), indexing)))
+        Ok(account.files(encryption).map(|(files, indexing)| (account.id, files, indexing)))
     }
 
     pub(crate) fn storage_path_label(&self) -> String {

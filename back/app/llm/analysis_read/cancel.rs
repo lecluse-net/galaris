@@ -81,10 +81,18 @@ pub(crate) async fn cancel(tx: &mut Tx<'_>, before: &Value) -> Result<Value, Inf
     Ok(receipt(next))
 }
 
-/// Standalone worker only. A legacy deferred grant still belongs to the
-/// issuer. Never take it over, or finish while a converter holds a live lease.
+#[cfg(test)]
 pub(crate) async fn drain_cancellations(pool: &sqlx::PgPool) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query(
+    drain_with_deadline(pool).await.map(|(count, _)| count as u64)
+}
+
+/// A legacy deferred grant still belongs to the issuer. Never take it over,
+/// or finish while a converter holds a live lease. A live lease can expire
+/// without any further notification if the converter was interrupted.
+pub(crate) async fn drain_with_deadline(
+    pool: &sqlx::PgPool,
+) -> Result<(i64, Option<chrono::DateTime<chrono::Utc>>), sqlx::Error> {
+    sqlx::query_as(
         "WITH drained AS (
             SELECT a.id FROM llm_document_analyses a
             WHERE a.status='cancelling' AND a.checkpoint->'cancelled'='true'::jsonb
@@ -99,14 +107,19 @@ pub(crate) async fn drain_cancellations(pool: &sqlx::PgPool) -> Result<u64, sqlx
                     AND i.status IN ('completed','failed','interrupted','stopped','paused')
                   FOR SHARE OF i SKIP LOCKED))
             ORDER BY a.updated_at,a.id LIMIT 32 FOR UPDATE OF a SKIP LOCKED
+        ), settled AS (
+            UPDATE llm_document_analyses a SET status='cancelled',updated_at=clock_timestamp(),
+                lease_token=NULL,lease_expires_at=NULL,authorization_settled=true,error=NULL,
+                output=jsonb_build_object('complete',false,'completed_batches',
+                    coalesce(a.checkpoint->'completed_batches','0'::jsonb))
+            FROM drained WHERE a.id=drained.id RETURNING a.id
         )
-        UPDATE llm_document_analyses a SET status='cancelled',updated_at=clock_timestamp(),
-            lease_token=NULL,lease_expires_at=NULL,authorization_settled=true,error=NULL,
-            output=jsonb_build_object('complete',false,'completed_batches',
-                coalesce(a.checkpoint->'completed_batches','0'::jsonb))
-        FROM drained WHERE a.id=drained.id",
+        SELECT (SELECT count(*) FROM settled),
+               min(CASE WHEN lease_token IS NOT NULL THEN lease_expires_at
+                        ELSE statement_timestamp()+interval '30 seconds' END)
+        FROM llm_document_analyses WHERE status='cancelling'
+          AND checkpoint->'cancelled'='true'::jsonb AND dispatch->>'authorization_permit' IS NULL",
     )
-    .execute(pool)
-    .await?
-    .rows_affected())
+    .fetch_one(pool)
+    .await
 }

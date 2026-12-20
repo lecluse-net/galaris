@@ -1,7 +1,7 @@
 //! Private draft aliases are scoped by human, room, session and client key.
 
 use super::*;
-use crate::core::storage::{configured_file_root, purge_retired_file, retire_file_reference};
+use crate::core::storage::{PurgeError, configured_file_root, purge_retired_file, retire_aliases};
 use axum::{http::StatusCode, routing::delete};
 
 pub(super) fn routes(chat_root: Option<std::path::PathBuf>) -> Router<AppState> {
@@ -36,34 +36,44 @@ async fn discard(
             .into());
         }
     }
-    let retired = retire(&mut db, scope, key).await?;
+    let retired = retire(&mut db, scope, &[key]).await?;
     db.commit().await?;
     purge(&state.pool, retired).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn retire(db: &mut Tx<'_>, scope: Scope<'_>, key: Uuid) -> Result<Vec<Uuid>, Rejection> {
-    let id = sqlx::query_scalar::<_,Uuid>(
-        "DELETE FROM public.chat_draft_files WHERE user_id=$1 AND room_id=$2 AND session_key=$3 AND id=$4 RETURNING file_id",
-    ).bind(scope.user).bind(scope.room).bind(scope.family).bind(key)
-        .fetch_optional(&mut **db).await?;
-    let Some(id) = id else {
-        return Ok(vec![]);
-    };
-    let uri = alias(scope, key);
-    let linked = sqlx::query_scalar::<_, Uuid>(
-        "SELECT file_id FROM public.file_aliases WHERE uri=$1 FOR SHARE",
-    )
-    .bind(&uri)
-    .fetch_optional(&mut **db)
-    .await?;
-    if linked != Some(id) {
-        return Err(unavailable());
+async fn retire(
+    db: &mut Tx<'_>,
+    scope: Scope<'_>,
+    keys: &[Uuid],
+) -> Result<Vec<Uuid>, Rejection> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
     }
+    let removed = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "DELETE FROM public.chat_draft_files
+         WHERE user_id=$1 AND room_id=$2 AND session_key=$3 AND id=ANY($4)
+         RETURNING file_id,id",
+    )
+    .bind(scope.user)
+    .bind(scope.room)
+    .bind(scope.family)
+    .bind(keys)
+    .fetch_all(&mut **db)
+    .await?;
+    if removed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let entries: Vec<_> = removed.into_iter()
+        .map(|(file, key)| (file, alias(scope, key)))
+        .collect();
     let root = configured_file_root().ok_or(Rejection::Unavailable)?;
-    retire_file_reference(db, &root, &uri, Some(scope.user))
+    retire_aliases(db, &root, &entries, Some(scope.user))
         .await
-        .map_err(|_| Rejection::Unavailable)
+        .map_err(|error| match error {
+            PurgeError::InvalidReference => unavailable(),
+            _ => Rejection::Unavailable,
+        })
 }
 
 pub(super) async fn purge(pool: &sqlx::PgPool, retired: Vec<Uuid>) {
@@ -92,15 +102,17 @@ pub(super) async fn reconcile(
         if !keys.insert(file.key) {
             return Err(Rejection::Invalid("Duplicate Chat attachment."));
         }
-        if file.uploaded && lookup(db, scope, file.key).await?.as_ref() != Some(file) {
-            return Err(unavailable());
-        }
     }
-    for file in previous {
-        if !keys.contains(&file.key) {
-            retired.extend(retire(db, scope, file.key).await?);
-        }
+    let uploaded: Vec<_> = selected.iter().filter(|file| file.uploaded).map(|file| file.key).collect();
+    let stored = promote::stored_files(db, scope, &uploaded, false).await?;
+    if !stored.iter().map(|(_, file)| file).eq(selected.iter().filter(|file| file.uploaded)) {
+        return Err(unavailable());
     }
+    let removed: Vec<_> = previous.iter()
+        .filter(|file| !keys.contains(&file.key))
+        .map(|file| file.key)
+        .collect();
+    retired.extend(retire(db, scope, &removed).await?);
     Ok(())
 }
 
@@ -109,24 +121,8 @@ pub(super) async fn lookup(
     scope: Scope<'_>,
     key: Uuid,
 ) -> Result<Option<File>, Rejection> {
-    let row = sqlx::query_as::<_, (String, i64, String)>(
-        "SELECT f.name,f.size_bytes,f.media_type FROM public.chat_draft_files d
-         JOIN public.files f ON f.id=d.file_id AND f.deleted_at IS NULL AND f.purged_at IS NULL
-         JOIN public.file_aliases a ON a.file_id=f.id AND a.uri=$5
-         WHERE d.user_id=$1 AND d.room_id=$2 AND d.session_key=$3 AND d.id=$4 FOR SHARE OF d,f,a",
-    )
-    .bind(scope.user)
-    .bind(scope.room)
-    .bind(scope.family)
-    .bind(key)
-    .bind(alias(scope, key))
-    .fetch_optional(&mut **db)
-    .await?;
-    Ok(row.map(|(name, size, mime)| File {
-        key,
-        name,
-        size: size as u64,
-        mime,
-        uploaded: true,
-    }))
+    Ok(promote::stored_files(db, scope, &[key], false)
+        .await?
+        .pop()
+        .map(|(_, file)| file))
 }

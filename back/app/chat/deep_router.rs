@@ -27,7 +27,6 @@ use crate::{
     },
 };
 
-use super::message_router::lock_chat_grant;
 
 const ACCESS: &str = "CHAT_ACCESS";
 const SEND: &str = "CHAT_SEND";
@@ -73,7 +72,7 @@ async fn room(
     headers: HeaderMap,
 ) -> Result<Json<DeepRoom>, ApiError> {
     let (mut db, target) = authorize_room(&state, &actor, &headers, room_id, ACCESS).await?;
-    let allow_steer = lock_chat_grant(&mut db, &actor, SEND).await?.is_some()
+    let allow_steer = authorize::lock_grant_language(&mut db, &actor, &[SEND]).await?.is_some()
         && channel_enabled(&mut db).await?
         && target_enabled(&mut db, &target).await?;
     let result = deep_control::room(
@@ -181,7 +180,7 @@ async fn authorize_room(
         .await
         .map_err(|_| ApiError::internal())?
         .ok_or_else(denied)?;
-    if lock_chat_grant(&mut db, actor, privilege).await?.is_none()
+    if authorize::lock_grant_language(&mut db, actor, &[privilege]).await?.is_none()
         || !lock_human_dialogue_for_role(&mut db, target.agent_id, target.requester, actor.role_id)
             .await?
     {

@@ -335,6 +335,8 @@ pub(crate) async fn events(
 #[derive(FromRow)]
 struct StopTarget {
     state: String,
+    stop_requested: bool,
+    lease_token: Option<Uuid>,
     current: bool,
     native_text: bool,
     has_reply: bool,
@@ -385,7 +387,7 @@ pub(crate) async fn stop(
     encryption: Option<&Encryption>,
 ) -> Result<Stop, InferenceError> {
     let target = sqlx::query_as::<_, StopTarget>(
-        "SELECT d.state,
+        "SELECT d.state,d.stop_requested,d.lease_token,
                 coalesce(s.driver_code='openai_messages',false) AS managed,
                 (SELECT i.id FROM public.llm_inferences i
                  WHERE i.id=CASE WHEN pg_input_is_valid(d.inference_admission->>'claim','uuid')
@@ -463,6 +465,9 @@ pub(crate) async fn stop(
     };
     if target.state == "running" {
         deep_stream::seal(db, submission_id).await?;
+        if state == "running" && target.stop_requested {
+            return Ok(Stop::Accepted);
+        }
     }
     sqlx::query(
         "UPDATE public.deep_submissions
@@ -492,6 +497,11 @@ pub(crate) async fn stop(
         } else {
             crate::app::llm::store::profile_controls::round_changed(db, run).await?;
         }
+    } else if state == "running" && let Some(run) = target.lease_token {
+        // Older admissions have no file-backed execution state to publish.
+        crate::app::llm::store::notify_changed(db, run)
+            .await
+            .map_err(super::execution::store_error)?;
     }
     Ok(Stop::Accepted)
 }

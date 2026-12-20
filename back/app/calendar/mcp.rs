@@ -210,14 +210,8 @@ impl Permit {
         if !account.native {
             return Ok(vec![account.connection]);
         }
-        sqlx::query_scalar("SELECT c.id FROM public.connections c
-            JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
-            JOIN public.services s ON s.id=c.service_id
-            WHERE c.active AND (s.code='calendar' AND NOT s.can_disable OR jsonb_typeof(s.calendar_config)='object')
-            AND (c.id=$1 OR c.agent_id<>$2 AND ($3::integer[] IS NULL OR c.agent_id=ANY($3)))
-            ORDER BY c.id FOR SHARE OF c,a,s")
-            .bind(account.connection).bind(self.agent).bind(self.delegated.as_deref())
-            .fetch_all(&mut **tx).await.map_err(storage)
+        feeds::delegated_connections(tx, account.connection, self.agent, self.delegated.as_deref())
+            .await.map_err(storage)
     }
 
     async fn list(
@@ -227,20 +221,7 @@ impl Permit {
         ids: &[i32],
         key: &Encryption,
     ) -> Result<Value, InferenceError> {
-        let missing:Vec<i32>=sqlx::query_scalar("SELECT c.id FROM public.connections c
-            WHERE c.id=ANY($1) AND c.service_id=$2 AND c.active AND NOT EXISTS
-            (SELECT FROM public.calendar_feeds f WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
-            ORDER BY c.id FOR UPDATE OF c NOWAIT")
-            .bind(ids).bind(account.service).fetch_all(&mut **tx).await.map_err(storage)?;
-        for id in missing {
-            let held = feeds::lock_account(tx, id, 0, true)
-                .await
-                .map_err(storage)?
-                .ok_or(InferenceError::Forbidden)?;
-            feeds::ensure(tx, id, &held, Some(key))
-                .await
-                .map_err(domain)?;
-        }
+        feeds::ensure_delegated(tx, ids, account.service, account.native, key).await.map_err(domain)?;
         let rows = feeds::scoped(tx, 0, true, None, None, None, Some(ids))
             .await
             .map_err(storage)?;
@@ -478,14 +459,8 @@ impl Permit {
             }
             return Ok(json!(window));
         }
-        let remote: Vec<i32> = feeds
-            .iter()
-            .filter(|feed| feed.remote())
-            .map(|feed| feed.id)
-            .collect();
-        let unsent:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.calendar_events WHERE calendar_id=ANY($1) AND synced_revision<revision)")
-            .bind(remote).fetch_one(&mut **tx).await.map_err(storage)?;
-        let complete = !feeds.is_empty() && window.complete && !unsent;
+        let complete = !feeds.is_empty() && window.complete
+            && !event_store::has_unsent(tx, &feeds).await.map_err(storage)?;
         window.items.retain(|row| {
             row["transparent"] != true
                 && !row["status"]

@@ -238,6 +238,13 @@ async fn telegram_poll_acknowledges_only_persisted_cursor_and_rechecks_revocatio
         poll_once(&api, &fixture, &bot, &policy, Some(14), 30, || NOW).await,
         Err(Error::NoLongerAuthorized)
     );
+    // Even an empty response is stale if the account changed while waiting.
+    fixture.revoked.store(false, Ordering::SeqCst);
+    fixture.log.lock().unwrap().batches.push_back((Vec::new(), true));
+    assert_eq!(
+        poll_once(&api, &fixture, &bot, &policy, Some(14), 30, || NOW).await,
+        Err(Error::NoLongerAuthorized)
+    );
     let log = fixture.log.lock().unwrap();
     assert_eq!(log.messages.len(), 1);
     assert_eq!(log.messages[0].remote_message_id, "20:17");

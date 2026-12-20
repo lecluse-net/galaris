@@ -45,11 +45,10 @@ async fn authenticate(
     user: &str,
     digest: &[u8; 32],
 ) -> Option<Binding> {
-    let accounts=sqlx::query_as::<_,(i32,i32,i32)>("SELECT c.id,c.service_id,c.agent_id FROM connections c
-        JOIN services s ON c.service_id=s.id JOIN agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
-        WHERE c.active AND s.messenger_config#>>'{settings,platform}'=$1
-          AND coalesce(s.messenger_config#>>'{param_map,user_id}','')<>''
-        ORDER BY c.id").bind(platform).fetch_all(&mut **tx).await.ok()?;
+    let accounts = external_ingress::lock_one_bot_accounts(tx, platform).await.ok()?;
+    let settings = messenger_values_many_in(tx, &accounts, "one_bot", &["user_id", "token"])
+        .await
+        .ok()?;
     let mut matched = None;
     for (connection_id, service_id, agent_id) in accounts {
         let scope = Scope {
@@ -58,8 +57,8 @@ async fn authenticate(
             agent_id,
             protocol: "one_bot",
         };
-        if let Some(binding) = load(tx, key, scope).await
-            && binding.platform == platform
+        if let Some(values) = settings.get(&connection_id)
+            && let Some(binding) = account_binding(scope, platform, values, key)
             && binding.user == user
             && bool::from(binding.token_digest.ct_eq(digest))
         {
@@ -247,7 +246,7 @@ async fn listen(
 ) -> Option<()> {
     let mut pending: Option<(String, oneshot::Sender<Value>)> = None;
     let key = state.encryption.as_deref()?;
-    let mut refresh = tokio::time::interval(Duration::from_secs(30));
+    let mut refresh = crate::app::signals::LISTENERS.clock(Duration::from_secs(30));
     loop {
         if pending.as_ref().is_some_and(|(_, reply)| reply.is_closed()) {
             pending = None
@@ -257,6 +256,7 @@ async fn listen(
                 let mut tx=state.pool.begin().await.ok()?;
                 current(&mut tx,key,account).await?;
                 tx.commit().await.ok()?;
+                refresh.scanned(false);
             }
             _=async{if let Some((_,tx))=&mut pending{tx.closed().await}},if pending.is_some()=>{pending=None;}
             command=commands.recv(),if pending.is_none()=>{

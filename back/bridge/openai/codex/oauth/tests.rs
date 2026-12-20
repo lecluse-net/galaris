@@ -344,7 +344,7 @@ async fn postgres_codex_forced_refresh_reuses_only_a_new_bearer_for_the_same_acc
             InferenceError::Forbidden,
         ),
     ] {
-        write_credentials(
+        codex_accounts::write_credentials(
             &mut *pool.acquire().await.unwrap(),
             scope.provider_id,
             Some(&replacement),
@@ -363,7 +363,7 @@ async fn postgres_codex_forced_refresh_reuses_only_a_new_bearer_for_the_same_acc
 
     // A faulty issuer return cannot silently move a still-current binding to
     // another account either. Keep the existing ciphertext intact.
-    write_credentials(
+    codex_accounts::write_credentials(
         &mut *pool.acquire().await.unwrap(),
         scope.provider_id,
         Some(&seal),

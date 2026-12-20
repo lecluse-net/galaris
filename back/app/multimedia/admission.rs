@@ -15,8 +15,8 @@ use crate::{
 };
 
 use super::{
-    contracts::{Operation, Request, Snapshot, Status},
-    store::{RunError, check_managed_store_in},
+    contracts::{Operation, Request},
+    store::{self, ResultView, RunError, check_managed_store_in, read_in},
 };
 
 #[derive(Clone, Copy)]
@@ -92,14 +92,6 @@ pub(crate) struct Intent {
     pub frames: Vec<FrameRef>,
 }
 
-#[derive(Serialize)]
-pub(crate) struct ResultView {
-    pub generation_id: Uuid,
-    pub run_id: Uuid,
-    #[serde(flatten)]
-    pub snapshot: Snapshot,
-}
-
 pub(crate) async fn admit(
     pool: &PgPool,
     encryption: Option<&Encryption>,
@@ -123,14 +115,6 @@ pub(super) async fn admit_with_managed_root(
     let result = admit_in(&mut tx, encryption, runtime, caller, intent, managed_root).await?;
     tx.commit().await?;
     Ok(result)
-}
-
-pub(super) async fn pricing_in(
-    tx: &mut Transaction<'_, Postgres>,
-    model: i32,
-) -> Result<Value, sqlx::Error> {
-    sqlx::query_scalar("SELECT jsonb_build_array(cost_per_input_token,cost_per_cached_input_token,cost_per_output_token)
-        FROM public.llms WHERE id=$1 FOR SHARE").bind(model).fetch_one(&mut **tx).await
 }
 
 pub(super) async fn admit_in(
@@ -199,43 +183,23 @@ pub(super) async fn admit_in(
         .as_ref()
         .map(|key| format!("{operation}:{key}"));
 
-    if let Some(key) = key.as_deref() {
-        // Avoid allocating a second permit when a duplicate invocation arrives concurrently.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(format!("galaris.multimedia:{}:{key}", caller.agent_id))
-            .execute(&mut **tx)
-            .await?;
-        if let Some((id, previous)) = sqlx::query_as::<_, (Uuid, Option<String>)>(
-            "SELECT id,input->>'request_fingerprint' FROM multimedia_generations
-             WHERE agent_id=$1 AND idempotency_key=$2",
-        )
-        .bind(caller.agent_id)
-        .bind(key)
-        .fetch_optional(&mut **tx)
-        .await?
-        {
-            runtime.authorize_lookup(tx, caller).await?;
-            if previous.as_deref() != Some(&digest) {
-                return Err(RunError::IdempotencyConflict);
-            }
-            return read_in(tx, caller.agent_id, id).await;
+    if let Some(key) = key.as_deref()
+        && let Some((id, previous)) = store::lock_invocation(tx, caller.agent_id, key).await?
+    {
+        runtime.authorize_lookup(tx, caller).await?;
+        if previous.as_deref() != Some(&digest) {
+            return Err(RunError::IdempotencyConflict);
         }
+        return read_in(tx, caller.agent_id, id).await;
     }
 
     let scope = runtime
         .authorize_generation(tx, caller, intent.request.operation)
         .await?;
-    if let Some(work) = caller.work_id {
-        let own = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM work WHERE id=$1 AND agent_id=$2 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(work)
-        .bind(caller.agent_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if own.is_none() {
-            return Err(RunError::Unauthorized);
-        }
+    if let Some(work) = caller.work_id
+        && !crate::app::work::lock_agent_source(tx, work, caller.agent_id).await?
+    {
+        return Err(RunError::Unauthorized);
     }
     let selected = specialist::select_in(
         tx,
@@ -286,31 +250,16 @@ pub(super) async fn admit_in(
     }
     if let Some(account) = runtime.file_account() {
         input["file_account"] = json!(account);
-        input["pricing"] = pricing_in(tx, selected.binding.llm_id).await?;
+        input["pricing"] = selected.pricing_snapshot;
     }
-    let mut dispatch = json!({"input":input});
-    let id = Uuid::new_v4();
-    let mut token = [0; 32];
-    getrandom::fill(&mut token).map_err(|_| RunError::InvalidCheckpoint)?;
+    let mut dispatch = json!({});
+    dispatch["input"] = input;
     let permit = runtime.bind_dispatch(tx, caller, &dispatch).await?;
     if permit.is_nil() {
         return Err(RunError::Unauthorized);
     }
     dispatch["authorization_permit"] = json!(permit);
-    let inserted=sqlx::query(
-        "INSERT INTO multimedia_generations (id,agent_id,work_id,idempotency_key,input,dispatch,authority,
-         callback_token,checkpoint,status,created_at,updated_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',now(),now()) ON CONFLICT(agent_id,idempotency_key) DO NOTHING",
-    ).bind(id).bind(caller.agent_id).bind(caller.work_id).bind(key).bind(input).bind(dispatch)
-        .bind(serde_json::to_value(scope).map_err(|_|RunError::InvalidCheckpoint)?).bind(hex::encode(token))
-        .bind(super::store::initial_checkpoint())
-        .execute(&mut **tx).await?.rows_affected();
-    // A competing Python admission does not take this advisory lock.
-    // Roll back our newly bound permit instead of silently consuming an extra one.
-    if inserted != 1 {
-        return Err(RunError::IdempotencyConflict);
-    }
-    read_in(tx, caller.agent_id, id).await
+    store::enqueue_in(tx, caller, key, dispatch, scope).await
 }
 
 pub(crate) async fn lookup(
@@ -326,47 +275,15 @@ pub(crate) async fn lookup(
     Ok(result)
 }
 
-pub(super) async fn read_in(
-    tx: &mut Transaction<'_, Postgres>,
-    agent: i32,
-    id: Uuid,
-) -> Result<ResultView, RunError> {
-    let (status, output, error): (String, Option<Value>, Option<Value>) = sqlx::query_as(
-        "SELECT status,output,error FROM multimedia_generations WHERE id=$1 AND agent_id=$2",
-    )
-    .bind(id)
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(RunError::Unauthorized)?;
-    Ok(ResultView {
-        generation_id: id,
-        run_id: id,
-        snapshot: Snapshot {
-            status: Status::parse(&status).ok_or(RunError::InvalidCheckpoint)?,
-            output,
-            error: error
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|_| RunError::InvalidCheckpoint)?,
-        },
-    })
-}
-
 /// Direct bearer reads require Enabled. Ask uses the sealed inspection path.
 /// The transport must already have authenticated and locked the token in `tx`.
 pub(crate) async fn visible_lookup_available_in(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
 ) -> Result<bool, sqlx::Error> {
-    let service: Option<i32> =
-        sqlx::query_scalar("SELECT id FROM public.services WHERE code='multimedia'")
-            .fetch_optional(&mut **tx)
-            .await?;
-    let Some(service) = service else {
+    let Some(service) = capabilities::lock_service_policy_by_code(tx, "multimedia").await? else {
         return Ok(false);
     };
-    capabilities::lock_service_policy_read(tx, service).await?;
     let connections: Vec<i32> = sqlx::query_scalar(
         "SELECT c.id FROM public.connections c
          JOIN public.services s ON s.id=c.service_id AND s.code='multimedia'

@@ -1,7 +1,7 @@
 //! One delegated decision for one optional connection of the authorized
 //! target agent. Never accepts an internal account ID from the model.
 use super::{
-    administration::store_params_in,
+    account_params,
     capabilities::{self, Level, State},
     delegated_catalogue::selected,
     parameters,
@@ -64,19 +64,16 @@ pub(crate) async fn snapshot(
 ) -> Result<Value, InferenceError> {
     validate(op, args)?;
     let code = args["service_code"].as_str().ok_or(INVALID)?;
-    let service: i32 =
-        sqlx::query_scalar("SELECT id FROM public.services WHERE code=$1 AND can_disable")
-            .bind(code)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(storage)?
-            .ok_or(DENIED)?;
-    if !sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock(147,$1)")
-        .bind(service)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(storage)?
-    {
+    let (service, acquired) = sqlx::query_as::<_, (i32, bool)>(
+        "SELECT id,pg_try_advisory_xact_lock(147,id) FROM public.services
+         WHERE code=$1 AND can_disable",
+    )
+    .bind(code)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(storage)?
+    .ok_or(DENIED)?;
+    if !acquired {
         return Err(DENIED);
     }
     // Hash in PostgreSQL so that no password, URI credential or OAuth grant
@@ -95,14 +92,6 @@ pub(crate) async fn snapshot(
     let selected = selected(tx, agent, service, args["account_email"].as_str())
         .await
         .map_err(storage)?;
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.connections WHERE service_id=$1 AND agent_id=$2",
-    )
-    .bind(service)
-    .bind(agent)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(storage)?;
     let account = selected.map(|row| row.0);
     let account_state = if let Some(id) = account {
         Some(sqlx::query_scalar::<_,String>(
@@ -117,7 +106,14 @@ pub(crate) async fn snapshot(
         None
     };
     let eligible = if op == Reference::AccountCreate {
-        total == 0
+        account.is_none() && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.connections WHERE service_id=$1 AND agent_id=$2)",
+        )
+        .bind(service)
+        .bind(agent)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage)?
     } else {
         account.is_some()
     };
@@ -159,6 +155,7 @@ pub(crate) async fn apply(
         Reference::AccountCreate => {
             sqlx::query("INSERT INTO public.connections(service_id,agent_id,active,singleton_key) VALUES($1,$2,$3,$4)")
                 .bind(service).bind(agent).bind(active).bind(config.mail.is_null().then_some(0i32)).execute(&mut **tx).await.map_err(storage)?;
+            crate::core::store::stage(tx, &["connections"]).await.map_err(storage)?;
         }
         Reference::AccountDelete => {
             sqlx::query("DELETE FROM public.connections WHERE id=$1")
@@ -166,19 +163,23 @@ pub(crate) async fn apply(
                 .execute(&mut **tx)
                 .await
                 .map_err(storage)?;
+            crate::core::store::stage(tx, &["connections", "connection_params"]).await.map_err(storage)?;
             return Ok(json!({"agent_id":agent,"deleted":true}));
         }
         Reference::AccountUpdate => {
-            sqlx::query("UPDATE public.connections SET active=$2 WHERE id=$1")
+            let updated = sqlx::query("UPDATE public.connections SET active=$2 WHERE id=$1 AND active<>$2")
                 .bind(account()?)
                 .bind(active)
                 .execute(&mut **tx)
                 .await
                 .map_err(storage)?;
+            if updated.rows_affected() != 0 {
+                crate::core::store::stage(tx, &["connections"]).await.map_err(storage)?;
+            }
         }
         Reference::AccountParams => {
             let params = serde_json::from_value(args["params"].clone()).map_err(|_| INVALID)?;
-            store_params_in(tx, Some(encryption), account()?, &config, params, false)
+            let saved = account_params::save(tx, Some(encryption), account()?, &config, params, false, None)
                 .await
                 .map_err(|err| {
                     if err.status().is_client_error() {
@@ -187,6 +188,9 @@ pub(crate) async fn apply(
                         InferenceError::Storage
                     }
                 })?;
+            if saved.written {
+                crate::core::store::stage(tx, &["connection_params"]).await.map_err(storage)?;
+            }
         }
         Reference::AccountRemoveParam => {
             let name = args["param_name"].as_str().ok_or(INVALID)?;
@@ -203,6 +207,7 @@ pub(crate) async fn apply(
             {
                 return Err(INVALID);
             }
+            crate::core::store::stage(tx, &["connection_params"]).await.map_err(storage)?;
         }
         Reference::AccountFunction => {
             let tool = caps::for_service(&config.code, config.calendar.is_object())

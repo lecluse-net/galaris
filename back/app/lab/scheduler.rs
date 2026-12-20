@@ -18,6 +18,10 @@ impl Schedule {
         Self(signal)
     }
 
+    pub(super) async fn changed(&self) {
+        self.0.notified().await;
+    }
+
     pub(super) async fn run(self, shutdown: CancellationToken, tick: impl AsyncFn() -> bool) {
         let mut seconds = 1;
         loop {
@@ -33,7 +37,7 @@ impl Schedule {
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return,
-                _ = self.0.notified(), if !active => seconds = 1,
+                _ = self.changed(), if !active => seconds = 1,
                 _ = tokio::time::sleep_until(started + Duration::from_secs(seconds)) => {
                     if !active {
                         seconds = (seconds * 2).min(30);

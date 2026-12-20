@@ -69,6 +69,17 @@ async fn postgres_voice_hangup_fences_exact_contexts_and_closes_calls_before_own
                 ($3,$5,$6,2,'COMPLETED',NULL,NULL,NULL,NULL,'{\"result\":\"Keep audit\"}'),
                 ($4,$7,NULL,1,'RUNNING',NULL,NULL,NULL,NULL,NULL)",
     ).bind(target).bind(sibling).bind(completed).bind(text).bind(room).bind(session).bind(text_room).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO public.conversation_round_attempts
+            (id,round_id,attempt_number,worker_id,lease_token,status,finished_at)
+         SELECT gen_random_uuid(),id,1,'synthetic',coalesce(lease_token,gen_random_uuid()),status,
+                CASE WHEN status='COMPLETED' THEN now() END
+         FROM public.conversation_rounds WHERE id=ANY($1)",
+    )
+    .bind(&[target, sibling, completed, text][..])
+    .execute(&pool)
+    .await
+    .unwrap();
     let context = |round| format!("voice:{session}:round:{round}");
     let approval = authorization(&pool, owner, agent, &context(target), "approved").await;
     let pending = authorization(&pool, owner, agent, &format!("round:{sibling}"), "pending").await;
@@ -197,6 +208,19 @@ async fn postgres_voice_hangup_fences_exact_contexts_and_closes_calls_before_own
          AND finished_at=interrupted_at",
     ).bind(&[target,sibling][..]).fetch_one(&pool).await.unwrap();
     assert_eq!(correct, 2);
+    let attempts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.conversation_round_attempts
+         WHERE (round_id=ANY($1) AND status='INTERRUPTED' AND finished_at IS NOT NULL)
+            OR (round_id=$2 AND status='COMPLETED' AND finished_at IS NOT NULL)
+            OR (round_id=$3 AND status='RUNNING' AND finished_at IS NULL)",
+    )
+    .bind(&[target, sibling][..])
+    .bind(completed)
+    .bind(text)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(attempts, 4);
     let kept: bool = sqlx::query_scalar(
         "SELECT status='COMPLETED' AND execution_result->>'result'='Keep audit'
          FROM public.conversation_rounds WHERE id=$1",

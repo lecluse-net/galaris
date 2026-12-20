@@ -21,28 +21,11 @@ pub(crate) async fn scope(
     agent: i32,
     connection: i32,
 ) -> Result<String, InferenceError> {
-    let active = sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM connections c JOIN services s ON s.id=c.service_id
-         WHERE c.id=$1 AND c.agent_id=$2 AND c.active AND s.code='work' FOR SHARE OF c,s",
-    )
-    .bind(connection)
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    if active != Some(true) {
-        return Err(InferenceError::Forbidden);
-    }
-    let scope = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT param_value FROM connection_params WHERE connection_id=$1
-           AND param_name='services.management_scope' FOR SHARE",
-    )
-    .bind(connection)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .flatten()
-    .unwrap_or_else(|| "personal".into());
+    let (_, _, scope) =
+        crate::app::connection::lock_management_account(tx, agent, "work", Some(connection))
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?;
     matches!(scope.as_str(), "personal" | "team" | "all")
         .then_some(scope)
         .ok_or(InferenceError::Forbidden)

@@ -10,7 +10,6 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -73,7 +72,8 @@ async fn sync(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, &["PROCESS_ADMIN"]).await? {
+    let (global, admin) = super::run_access::Grants::read(&mut tx, &actor).await?.management();
+    if !admin {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -86,7 +86,7 @@ async fn sync(
             ),
         ));
     }
-    if !authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await? {
+    if !global {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Global Agent management is required",

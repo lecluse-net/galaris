@@ -123,9 +123,9 @@ pub(super) async fn agent_grant(
         crate::app::harness::contracts::InferenceError::Storage => rest::Error::Unknown,
         _ => rest::Error::Denied,
     })?;
-    let generation: Option<i32> = sqlx::query_scalar(
-        "SELECT authorization_version FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
-        .bind(agent).fetch_optional(&mut **tx).await.map_err(rest::Error::Storage)?;
+    let generation = crate::app::agent::lock_authorization_version(tx, agent)
+        .await
+        .map_err(rest::Error::Storage)?;
     let generation = generation.ok_or(rest::Error::Denied)?;
     Ok(json!({"generation":generation,"grant":grant.hash}))
 }
@@ -328,6 +328,7 @@ pub(super) async fn admit(
         .bind(Value::Object(ports))
         .execute(&mut **tx)
         .await?;
+        rest_activities::wake(tx).await?;
         // Reuse the exact graph, output mapping, state and size checks of recovery.
         // Rejection rolls the entire launch back, including events and the key.
         if !rest_activities::accepts_start(tx, attempt).await? {

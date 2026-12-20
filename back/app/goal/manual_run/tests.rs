@@ -213,6 +213,7 @@ async fn manual_admission(external: bool) -> Result<(), Box<dyn std::error::Erro
     assert_eq!(status, StatusCode::OK, "{queued}");
     assert!(queued["manual_run_requested_at"].is_string());
     assert!(queued["current_work_id"].is_null());
+    assert!(Schedule::load(&pool).await?.manual);
     let receipt = candidates(&pool)
         .await?
         .into_iter()

@@ -36,7 +36,16 @@ async fn read(
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
     const MONTH_PATTERN: &str = r"^\d{4}-(0[1-9]|1[0-2])$";
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
+    // Resolve both scopes against the same snapshot as the report, including
+    // the available months. Deny access before interpreting any month input.
+    let mut tx = state
+        .pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await?;
+    let grants = authorize::granted_codes_in(&mut *tx, &actor, &[ACCESS, "AGENT_MANAGE_ALL"]).await?;
+    if !grants.contains(ACCESS) {
+        return Err(authorize::missing_privileges(&headers, &[ACCESS]));
+    }
     let parameter = query.get("month").map(String::as_str);
     let month = match calendar::Month::parse(parameter, timezone, Utc::now()) {
         Ok(month) => month,
@@ -65,17 +74,7 @@ async fn read(
             return Ok((StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response());
         }
     };
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, &[ACCESS]).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Dashboard access denied",
-        ));
-    }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
     let result = service::read(&mut tx, month, (!global).then_some(actor.user.id)).await?;
     tx.commit().await?;
     Ok(Json(result).into_response())

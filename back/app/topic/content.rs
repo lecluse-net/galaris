@@ -1,10 +1,15 @@
-use serde::Serialize;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgConnection, types::Json};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 use super::{catalogue::Scope, read};
-use crate::app::document::TopicResource;
+use crate::app::{
+    document::{TopicResource, agent_topic_resources},
+    harness::contracts::InferenceError,
+    memory::topic_projection::{MemoriesError, linked_memories},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Sections {
@@ -14,61 +19,6 @@ pub(super) struct Sections {
     pub(super) memories: bool,
     pub(super) documents: bool,
     pub(super) datasets: bool,
-}
-
-#[derive(sqlx::FromRow, Serialize)]
-pub(super) struct LinkedMemory {
-    id: Uuid,
-    title: String,
-    excerpt: String,
-    owner_agent_id: Option<i32>,
-    visibility: String,
-}
-
-pub(super) enum MemoriesError {
-    MissingProjection,
-    Storage(sqlx::Error),
-}
-impl From<sqlx::Error> for MemoriesError {
-    fn from(error: sqlx::Error) -> Self {
-        Self::Storage(error)
-    }
-}
-
-pub(super) async fn memories(
-    db: &mut PgConnection,
-    topic: &read::Topic,
-    scope: Scope,
-    visible_documents: &[Uuid],
-) -> Result<Vec<LinkedMemory>, MemoriesError> {
-    let Some(projection) = topic.memory_item_id else {
-        return Ok(Vec::new());
-    };
-    let ours: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM public.memory_items WHERE id=$1 AND topic_id=$2
-           AND deleted_at IS NULL AND source_managed AND managed_source_kind='topic'
-           AND managed_source_ref='topic:'||$2::uuid::text AND owner_agent_id IS NULL AND owner_user_id IS NULL)",
-    ).bind(projection).bind(topic.id).fetch_one(&mut *db).await?;
-    if !ours {
-        return Err(MemoriesError::MissingProjection);
-    }
-    let mut rows: Vec<LinkedMemory> = sqlx::query_as(
-        "SELECT m.id, coalesce(d.title,m.title) AS title, left(m.search_text,800) AS excerpt,
-                m.owner_agent_id, coalesce(d.visibility, CASE WHEN m.source_managed AND m.owner_agent_id IS NULL
-                    AND m.owner_user_id IS NULL THEN 'public' ELSE 'private' END) AS visibility
-         FROM public.memory_links link JOIN public.memory_items m ON m.id=link.target_item_id
-         LEFT JOIN public.documents d ON d.id=m.id AND m.node_kind='document'
-         WHERE link.source_item_id=$1 AND link.relation_type='topic_contains' AND link.deleted_at IS NULL
-           AND m.deleted_at IS NULL AND ($3 OR EXISTS (
-                SELECT FROM public.agents g WHERE g.id=m.owner_agent_id AND g.user_id=$2 AND g.deleted_at IS NULL
-           ))
-           AND (m.node_kind<>'document' OR d.id=ANY($4))
-         ORDER BY coalesce(d.title,m.title),m.id LIMIT 5000",
-    ).bind(projection).bind(scope.user).bind(scope.global).bind(visible_documents).fetch_all(db).await?;
-    for row in &mut rows {
-        row.excerpt = row.excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
-    }
-    Ok(rows)
 }
 
 pub(super) async fn dossier(
@@ -95,10 +45,13 @@ pub(super) async fn dossier(
         .filter(|value| !value.data)
         .map(|value| value.id)
         .collect();
-    let mut linked = if sections.memories {
-        memories(db, &topic, scope, &doc_ids).await?
+    let (linked, memory_count) = if sections.memories {
+        linked_memories(
+            db, topic.id, topic.memory_item_id, scope.user, scope.global, &doc_ids, limit,
+        )
+        .await?
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
     let mut documents = Vec::new();
     let mut datasets = Vec::new();
@@ -109,11 +62,10 @@ pub(super) async fn dossier(
             documents.push(resource);
         }
     }
-    result["summary"]["memories"] = json!(linked.len());
+    result["summary"]["memories"] = json!(memory_count);
     result["summary"]["documents"] = json!(documents.len());
     result["summary"]["datasets"] = json!(datasets.len());
     let limit = limit as usize;
-    linked.truncate(limit);
     // The dossier selects its first page after case-insensitive title sorting.
     documents.sort_by_cached_key(|resource| (read::casefold(&resource.title), resource.id));
     let documents: Vec<_> = documents.into_iter().take(limit).map(|resource| {
@@ -125,4 +77,75 @@ pub(super) async fn dossier(
     result["documents"] = json!(documents);
     result["datasets"] = json!(datasets);
     Ok(result)
+}
+
+#[derive(Deserialize, Serialize)]
+struct ItemRow {
+    item_type: String,
+    item_id: Uuid,
+    title: String,
+    preview: String,
+    created_at: DateTime<Utc>,
+    metadata: Value,
+}
+
+fn preview(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() > max_chars {
+        let first = normalized.chars().take(max_chars - 1).collect::<String>();
+        format!("{}…", first.trim_end())
+    } else {
+        normalized
+    }
+}
+
+pub(super) async fn items(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    user: i32,
+    id: Uuid,
+    kind: Option<String>,
+    offset: i64,
+    limit: i64,
+    selected: Option<&[Uuid]>,
+) -> Result<Value, InferenceError> {
+    let docs = if matches!(kind.as_deref(), None | Some("document")) {
+        agent_topic_resources(db, &[id], user, agent)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .into_iter()
+            .map(|d| d.id)
+            .collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
+    let (total, Json(rows)): (i64, Json<Vec<ItemRow>>) =
+        sqlx::query_as(include_str!("tool_items.sql"))
+            .bind(id)
+            .bind(kind)
+            .bind(offset)
+            .bind(limit)
+            .bind(agent)
+            .bind(&docs)
+            .bind(selected)
+            .fetch_one(&mut **db)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+    let items = rows
+        .into_iter()
+        .map(|mut row| {
+            row.preview = preview(&row.preview, 500);
+            if row.item_type == "message" {
+                let from_text = preview(&row.preview, 120);
+                if !from_text.is_empty() {
+                    row.title = from_text;
+                }
+            }
+            let mut out =
+                serde_json::to_value(row).expect("Topic item has only serializable fields");
+            out["topic_id"] = json!(id);
+            out
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"items":items,"total":total,"offset":offset,"limit":limit}))
 }

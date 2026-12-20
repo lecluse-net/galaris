@@ -1,6 +1,7 @@
 //! Replace the owner's rules for a personal folder without republishing received documents.
 
 use super::*;
+use super::super::sharing_reads::Folder;
 use crate::app::document::manager_projection::replace_folder_intent;
 use crate::app::{
     agent::share_directory::directory,
@@ -24,30 +25,32 @@ async fn replace(
         return Err(invalid("Invalid sharing request"));
     }
 
-    let mut tx = tree_write(&state, &actor, &headers).await?;
-    let user = actor.user.id;
-    let (share, version): (Uuid, i32) = sqlx::query_as(
-        "SELECT t.share_id,t.lock_version FROM public.document_tags t
-         JOIN public.share_configs s ON s.id=t.share_id AND s.resource_kind='document'
-         WHERE t.id=$1 AND t.user_id=$2 AND t.deleted_at IS NULL AND s.deleted_at IS NULL
-         FOR UPDATE OF t,s",
-    )
-    .bind(id)
-    .bind(user)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| not_found(&headers))?;
+    let (mut tx, _) = tree_write(&state, &actor, &headers).await?;
+    let response = replace_policy(&mut tx, actor.user.id, id, update, &headers).await?;
+    tx.commit().await?;
+    Ok(Json(response))
+}
+
+async fn replace_policy(
+    tx: &mut Transaction<'_, Postgres>,
+    user: i32,
+    id: Uuid,
+    update: Update,
+    headers: &HeaderMap,
+) -> Result<SharingState, ApiError> {
+    let Folder { share, version } = Folder::load(tx, user, id, true)
+        .await?.ok_or_else(|| not_found(headers))?;
     if version != update.expected_lock_version || version == i32::MAX {
         return Err(conflict());
     }
 
     let owner = Some((Kind::User, user));
-    let candidates = directory(&mut tx).await?;
-    let policy = Policy::read(&mut tx, share, "document")
+    let candidates = directory(tx).await?;
+    let policy = Policy::read(tx, share, "document")
         .await?
-        .ok_or_else(|| not_found(&headers))?;
+        .ok_or_else(|| not_found(headers))?;
     let current = policy.state(&candidates, owner, true, version);
-    replace_folder_intent(&mut tx, id, user, &current, update)
+    replace_folder_intent(tx, id, user, &current, update)
         .await
         .map_err(update_error)?;
     // Effective projection may already have advanced this version. Even a
@@ -59,15 +62,14 @@ async fn replace(
     .bind(id)
     .bind(version)
     .bind(user)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    let policy = Policy::read(&mut tx, share, "document")
+    let policy = Policy::read(tx, share, "document")
         .await?
-        .ok_or_else(|| not_found(&headers))?;
+        .ok_or_else(|| not_found(headers))?;
     let response = policy.state(&candidates, owner, true, version);
-    websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
-    tx.commit().await?;
-    Ok(Json(response))
+    websocket::notify(tx, "document.invalidate", None, json!({})).await?;
+    Ok(response)
 }
 
 fn not_found(headers: &HeaderMap) -> ApiError {

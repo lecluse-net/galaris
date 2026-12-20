@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::{
-    metrics, native_launch, run_access::NATIVE_WRITE_ACL, sharing_router::definition_access,
+    metrics, native_launch, run_access::NATIVE_WRITE_ACL, definition_store::definition_access,
 };
 use crate::core::{
     http::{ApiError, AppState},
@@ -57,6 +57,25 @@ fn invalid(message: &'static str) -> ApiError {
 }
 
 impl Source {
+    async fn lock(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        id: Uuid,
+        actor: &Actor,
+    ) -> Result<Self, ApiError> {
+        let source: Source = sqlx::query_as(
+            "SELECT r.process_id,r.launcher_agent_id,r.status,r.input,r.launch_snapshot,r.parent_run_id,d.code,
+              (r.error_code IS NOT DISTINCT FROM 'effect_outcome_unknown' OR EXISTS (
+                  SELECT FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
+                  WHERE n.run_id=r.id AND (n.status='unknown' OR a.status='started'))) AS uncertain
+             FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
+             WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='galaris'
+               AND d.deleted_at IS NULL AND d.code IS NOT NULL FOR SHARE OF r,d"
+        ).bind(id).fetch_optional(&mut **tx).await?
+            .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Internal run not found"))?;
+        definition_access(tx, &source.code, actor, NATIVE_WRITE_ACL).await?;
+        Ok(source)
+    }
+
     fn inputs(&self) -> Result<Map<String, Value>, ApiError> {
         let snapshot = &self.launch_snapshot;
         if self.uncertain {
@@ -165,17 +184,7 @@ async fn retry(
     if request.revision.is_some_and(|n| n < 1) {
         return Err(invalid("Invalid Process revision"));
     }
-    let source: Source = sqlx::query_as(
-        "SELECT r.process_id,r.launcher_agent_id,r.status,r.input,r.launch_snapshot,r.parent_run_id,d.code,
-          (r.error_code IS NOT DISTINCT FROM 'effect_outcome_unknown' OR EXISTS (
-              SELECT FROM process_node_runs n JOIN process_node_attempts a ON a.node_run_id=n.id
-              WHERE n.run_id=r.id AND (n.status='unknown' OR a.status='started'))) AS uncertain
-         FROM public.process_runs r JOIN public.process_definitions d ON d.id=r.process_id
-         WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='galaris'
-           AND d.deleted_at IS NULL AND d.code IS NOT NULL FOR SHARE OF r,d"
-    ).bind(id).fetch_optional(&mut *tx).await?
-        .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,"Internal run not found"))?;
-    definition_access(&mut tx, &source.code, &actor, NATIVE_WRITE_ACL).await?;
+    let source = Source::lock(&mut tx, id, &actor).await?;
     let (mode, review) = match request.mode {
         Mode::Restart => ("restart", None),
         Mode::Continue => (

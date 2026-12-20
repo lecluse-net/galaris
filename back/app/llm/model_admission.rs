@@ -19,12 +19,13 @@ use crate::{
 
 use super::rig::{RigDriver, RigProtocol, RigProviderSettings};
 
-mod budget;
+pub(super) mod budget;
 pub(crate) mod decision;
 pub(super) mod direct;
 pub(super) mod embedding;
 pub(super) mod personal_audio;
 pub(crate) mod specialist;
+pub(crate) mod work;
 
 pub(crate) struct AdmittedModel {
     pub driver: RigDriver,
@@ -145,12 +146,42 @@ struct CodexAccess {
     dispatch: bool,
 }
 
+#[derive(PartialEq)]
 struct AnthropicTransport {
     messages: Url,
     credential: HeaderValue,
 }
 
 impl AdmittedModel {
+    /// Waiting for capacity must never redirect an already prepared prompt
+    /// or let it use a credential that was replaced in the meantime.
+    /// Called only after physical admission has locked the provider and model
+    /// and rechecked the requester and budget in the same transaction.
+    pub(super) async fn queued_anthropic_pricing(
+        &self,
+        db: &mut PgConnection,
+        encryption: &Encryption,
+        model_id: i32,
+        requester: Option<i32>,
+    ) -> Result<TokenPricing, InferenceError> {
+        let row = configured_model_in(db, model_id, requester).await?;
+        row.subscription_access(ModelAccess::Scoped(requester))?;
+        if row.signed_code().is_some() {
+            return Err(InferenceError::Forbidden);
+        }
+        let current = row.build(Some(encryption), None)?;
+        if self.provider_id != current.provider_id
+            || self.provider_code != current.provider_code
+            || self.model_code != current.model_code
+            || self.model_name != current.model_name
+            || self.anthropic.is_none()
+            || self.anthropic != current.anthropic
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok(current.pricing)
+    }
+
     pub(super) async fn lock_signed_registry(
         &self,
         db: &mut PgConnection,
@@ -526,23 +557,15 @@ async fn resolve_model(
     .await
 }
 
-async fn resolve_model_for_wire(
-    pool: &PgPool,
-    encryption: Option<&Encryption>,
+async fn configured_model_in(
+    connection: &mut PgConnection,
     llm_id: i32,
-    access: ModelAccess<'_>,
-    operation: ModelOperation<'_>,
-    wire: TextWire,
-) -> Result<AdmittedModel, InferenceError> {
-    if llm_id <= 0 {
-        return Err(InferenceError::InvalidRequest("Invalid LLM identifier"));
-    }
-
-    let mut connection = pool.acquire().await.map_err(storage_error)?;
+    requester: Option<i32>,
+) -> Result<ConfiguredModel, InferenceError> {
     // A personal model can point at a retired catalogue row. Resolve only
     // the requester's connection, keeping the model and its pricing intact.
     // Without a personal row, subscription_access must deny the template.
-    let model: ConfiguredModel = sqlx::query_as(
+    sqlx::query_as(
         "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code, m.input_image,
                 p.id AS provider_id, p.name AS provider_name,
                 p.catalog_code, p.provider_type, p.base_url, p.api_key,
@@ -564,12 +587,28 @@ async fn resolve_model_for_wire(
            AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')",
     )
     .bind(llm_id)
-    .bind(access.requester())
+    .bind(requester)
     .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
-    .fetch_optional(&mut *connection)
+    .fetch_optional(connection)
     .await
     .map_err(storage_error)?
-    .ok_or(InferenceError::ModelNotFound)?;
+    .ok_or(InferenceError::ModelNotFound)
+}
+
+async fn resolve_model_for_wire(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    llm_id: i32,
+    access: ModelAccess<'_>,
+    operation: ModelOperation<'_>,
+    wire: TextWire,
+) -> Result<AdmittedModel, InferenceError> {
+    if llm_id <= 0 {
+        return Err(InferenceError::InvalidRequest("Invalid LLM identifier"));
+    }
+
+    let mut connection = pool.acquire().await.map_err(storage_error)?;
+    let model = configured_model_in(&mut connection, llm_id, access.requester()).await?;
 
     let subscription_access = model.subscription_access(access)?;
     let signed = model.signed_declaration(&mut connection).await?;
@@ -1211,25 +1250,15 @@ async fn recheck_native_round(
         })
 }
 
-async fn lock_model_physical_admission(
+async fn physical_model(
     connection: &mut PgConnection,
     provider_id: i32,
     llm_id: i32,
-    priority: i32,
     requester_user_id: Option<i32>,
-    round_id: Option<Uuid>,
     subscription: Option<&CodexAdmission>,
-) -> Result<DateTime<Utc>, AdmissionError> {
-    if subscription.is_some_and(|proof| {
-        !proof.access.dispatch
-            || requester_user_id != Some(proof.access.owner_id)
-            || provider_id != proof.provider_id
-            || llm_id != proof.llm_id
-    }) {
-        return Err(AdmissionError::Inference(InferenceError::Forbidden));
-    }
-    let admitted: Option<(i32, String)> = sqlx::query_as(
-        "SELECT coalesce(p.max_concurrent_calls,
+    lock: bool,
+) -> Result<Option<(i32, String)>, sqlx::Error> {
+    const MODEL: &str = "SELECT coalesce(p.max_concurrent_calls,
                         CASE WHEN p.provider_type = 'ollama' OR p.catalog_code IS NULL
                              THEN 1 ELSE 10 END), m.llm_name
            FROM llm_providers p JOIN llms m ON m.id=$2
@@ -1247,16 +1276,63 @@ async fn lock_model_physical_admission(
                 ELSE
                   template.id=p.id AND p.catalog_code IS DISTINCT FROM 'openai-codex' AND p.provider_type <> 'openai_codex'
                   AND NULLIF(p.oauth_credentials, '') IS NULL AND NOT m.is_subscription
-                END)
-          FOR NO KEY UPDATE OF p, m, template",
+                END)";
+    static LOCKED: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{MODEL} FOR NO KEY UPDATE OF p, m, template"));
+    sqlx::query_as(if lock { LOCKED.as_str() } else { MODEL })
+        .bind(provider_id)
+        .bind(llm_id)
+        .bind(requester_user_id)
+        .bind(subscription.is_some())
+        .bind(subscription.map(CodexAdmission::is_subscription))
+        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .fetch_optional(connection)
+        .await
+}
+
+/// A scheduling hint after a real capacity refusal. Neither query locks
+/// the provider or reserves a permit. An ineligible or missing model goes
+/// through full admission to obtain the authoritative refusal.
+pub(super) async fn anthropic_still_saturated(
+    connection: &mut PgConnection,
+    provider_id: i32,
+    llm_id: i32,
+    priority: i32,
+    requester: Option<i32>,
+) -> Result<bool, InferenceError> {
+    let Some((limit, _)) = physical_model(connection, provider_id, llm_id, requester, None, false)
+        .await
+        .map_err(storage_error)?
+    else {
+        return Ok(false);
+    };
+    match check_provider_capacity(connection, provider_id, priority, limit, false).await {
+        Ok(()) => Ok(false),
+        Err(AdmissionError::ProviderCapacity) => Ok(true),
+        Err(error) => Err(error.inference_error()),
+    }
+}
+
+async fn lock_model_physical_admission(
+    connection: &mut PgConnection,
+    provider_id: i32,
+    llm_id: i32,
+    priority: i32,
+    requester_user_id: Option<i32>,
+    round_id: Option<Uuid>,
+    subscription: Option<&CodexAdmission>,
+) -> Result<DateTime<Utc>, AdmissionError> {
+    if subscription.is_some_and(|proof| {
+        !proof.access.dispatch
+            || requester_user_id != Some(proof.access.owner_id)
+            || provider_id != proof.provider_id
+            || llm_id != proof.llm_id
+    }) {
+        return Err(AdmissionError::Inference(InferenceError::Forbidden));
+    }
+    let admitted = physical_model(
+        connection, provider_id, llm_id, requester_user_id, subscription, true,
     )
-    .bind(provider_id)
-    .bind(llm_id)
-    .bind(requester_user_id)
-    .bind(subscription.is_some())
-    .bind(subscription.map(CodexAdmission::is_subscription))
-    .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
-    .fetch_optional(&mut *connection)
     .await?;
     let Some((limit, model_name)) = admitted else {
         if let Some(proof) = subscription
@@ -1289,7 +1365,9 @@ async fn lock_model_physical_admission(
             )));
         }
     }
-    check_provider_capacity(connection, provider_id, priority, limit).await?;
+    // The locked predicate above requires exactly the shared Codex pool
+    // for subscription proofs, and excludes it for all other requests.
+    check_provider_capacity(connection, provider_id, priority, limit, subscription.is_some()).await?;
     budget::admit(connection, requester_user_id, round_id).await
 }
 
@@ -1298,14 +1376,10 @@ async fn check_provider_capacity(
     provider_id: i32,
     priority: i32,
     limit: i32,
+    shared: bool,
 ) -> Result<(), AdmissionError> {
-    // All callers already hold the provider row until permit insertion.
-    let shared: bool = sqlx::query_scalar(
-        "SELECT catalog_code IS NOT DISTINCT FROM 'openai-codex' FROM llm_providers WHERE id = $1",
-    )
-    .bind(provider_id)
-    .fetch_one(&mut *connection)
-    .await?;
+    // Admission holds the provider row until permit insertion and requires
+    // a fresh snapshot. An unlocked hint may only defer and cannot admit.
     let limit = if shared {
         super::provider_capacity::lock(connection).await?;
         super::provider_capacity::limit(connection).await?
@@ -1390,6 +1464,41 @@ fn storage_error(error: sqlx::Error) -> InferenceError {
         .and_then(|database| database.code());
     tracing::error!(?code, "Model admission database operation failed");
     InferenceError::Storage
+}
+
+#[cfg(test)]
+pub(super) async fn running_background_call(
+    transaction: &mut PgConnection,
+    user: i32,
+    model: i32,
+    provider: i32,
+    started: DateTime<Utc>,
+) -> Uuid {
+    let running_call = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO llm_calls (
+            id, user_id, llm_id, provider_name, requested_model, effective_model,
+            status, stream, request_messages, prompt, system_prompt, response_text,
+            reasoning, tool_calls, usage, input_tokens, output_tokens, total_tokens,
+            cache_read_tokens, cache_write_tokens, reasoning_tokens, duration,
+            started_at, created_at, updated_at
+         ) VALUES (
+            $1, $2, $3, 'Synthetic fixture', 'synthetic-model', 'synthetic-model',
+            'running', true, '[]', '', '', '', '', '[]', '{}', 0, 0, 0, 0, 0, 0, 0,
+            $4, $4, $4
+         )",
+    )
+    .bind(running_call)
+    .bind(user)
+    .bind(model)
+    .bind(started)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    insert_permit(transaction, running_call, provider, 2)
+        .await
+        .unwrap();
+    running_call
 }
 
 #[cfg(test)]
@@ -1731,40 +1840,6 @@ mod tests {
             .unwrap();
         assert_eq!(database, "rust_test");
         pool
-    }
-
-    async fn running_background_call(
-        transaction: &mut PgConnection,
-        user: i32,
-        model: i32,
-        provider: i32,
-        started: DateTime<Utc>,
-    ) -> Uuid {
-        let running_call = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO llm_calls (
-                id, user_id, llm_id, provider_name, requested_model, effective_model,
-                status, stream, request_messages, prompt, system_prompt, response_text,
-                reasoning, tool_calls, usage, input_tokens, output_tokens, total_tokens,
-                cache_read_tokens, cache_write_tokens, reasoning_tokens, duration,
-                started_at, created_at, updated_at
-             ) VALUES (
-                $1, $2, $3, 'Synthetic fixture', 'synthetic-model', 'synthetic-model',
-                'running', true, '[]', '', '', '', '', '[]', '{}', 0, 0, 0, 0, 0, 0, 0,
-                $4, $4, $4
-             )",
-        )
-        .bind(running_call)
-        .bind(user)
-        .bind(model)
-        .bind(started)
-        .execute(&mut *transaction)
-        .await
-        .unwrap();
-        insert_permit(transaction, running_call, provider, 2)
-            .await
-            .unwrap();
-        running_call
     }
 
     #[tokio::test]

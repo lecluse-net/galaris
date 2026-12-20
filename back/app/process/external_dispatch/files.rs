@@ -59,19 +59,14 @@ pub(super) async fn validate(
         let Some(root) = storage::configured_file_root() else {
             return Ok(false);
         };
-        let owner = sqlx::query_scalar::<_, i32>(
-            "SELECT a.id FROM public.agents a JOIN public.users u ON u.id=a.user_id
-             WHERE a.id=$1 AND a.deleted_at IS NULL AND u.is_active FOR SHARE OF a,u",
-        )
-        .bind(agent)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if owner.is_none() {
+        if crate::app::agent::lock_active_manager(tx, agent).await?.is_none() {
             return Ok(false);
         }
         let stored = params::stored_value_in(&mut **tx, external_resources::BASE_URL).await?;
         let base = external_resources::download_base(stored.as_deref());
-        let mut ids = std::collections::HashSet::new();
+        let mut slots = std::collections::HashSet::new();
+        let mut ids = Vec::with_capacity(files.len());
+        let mut references = Vec::with_capacity(files.len());
         let mut deadline = DateTime::<Utc>::MAX_UTC;
         for value in files {
             let Ok(file) = Reference::deserialize(value) else {
@@ -84,21 +79,30 @@ pub(super) async fn validate(
                 || file.expires_at <= Utc::now()
                 || file.id.len() != 32
                 || !file.id.bytes().all(|c| c.is_ascii_hexdigit())
-                || !ids.insert(file.id)
+                || !slots.insert(file.id)
                 || file.download_url != format!("{base}/api/processes/runs/{run}/files/{}", file.id)
             {
                 return Ok(false);
             }
             deadline = deadline.min(file.expires_at);
-            let source = match file_share::open_managed_file(tx, &root, agent, id).await {
-                Ok(source) => source,
-                Err(error) if error.status().is_client_error() => return Ok(false),
-                Err(error) => return Err(error),
+            ids.push(id);
+            references.push(file);
+        }
+        // Each slot has a separate capability. The authoritative source
+        // checks and descriptor open are shared only within this transaction.
+        let sources = match file_share::verified_manifests(tx, &root, agent, &ids).await {
+            Ok(sources) => sources,
+            Err(error) if error.status().is_client_error() => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        for (file, id) in references.into_iter().zip(ids) {
+            let Some((name, media_type, size, _)) = sources.get(&id) else {
+                return Ok(false);
             };
-            let media = external_resources::content_type(&source.name, &source.media_type);
-            if source.size > external_resources::MAX_BYTES
-                || file.size != Some(source.size)
-                || storage::display_name(&source.name).as_deref() != Some(file.filename)
+            let media = external_resources::content_type(name, media_type);
+            if *size > external_resources::MAX_BYTES
+                || file.size != Some(*size)
+                || storage::display_name(name).as_deref() != Some(file.filename)
                 || file.content_type != media
             {
                 return Ok(false);

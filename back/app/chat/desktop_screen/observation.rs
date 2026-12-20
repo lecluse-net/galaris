@@ -31,18 +31,14 @@ impl Observation {
                 if self.tabs.len() >= 16 { return Err(denied()); }
                 let mut tx = state.pool.begin().await?;
                 check_grant(&mut tx, actor).await?;
-                let added = sqlx::query("INSERT INTO chat_desktop_screen_sessions
-                    (id,user_id,web_family,expires_at) VALUES($1,$2,$3,clock_timestamp()+interval '18 seconds')
-                    ON CONFLICT DO NOTHING")
-                    .bind(tab).bind(actor.user.id).bind(&actor.session_family).execute(&mut *tx).await?;
-                if added.rows_affected() != 1 { return Err(denied()); }
+                session::register(&mut tx, actor, tab, session::Open::Observation).await?;
                 tx.commit().await?;
                 self.tabs.insert(tab, key.clone());
                 return Ok(Some(json!({"watching":key})));
             }
             Command::Forget { .. } => {
                 if self.tabs.remove(&tab).is_some() {
-                    remove(state, &[tab]).await?;
+                    session::release(&state.pool, &[tab], session::Owner::Observation).await?;
                 }
             }
             Command::Capture { request, jpeg, .. } => {
@@ -63,20 +59,14 @@ impl Observation {
     pub(crate) async fn renew(&self, state: &AppState, actor: &Actor) -> Result<(), ApiError> {
         if self.tabs.is_empty() { return Ok(()); }
         let mut tx = state.pool.begin().await?;
-        check_grant(&mut tx, actor).await?;
-        let renewed = sqlx::query("UPDATE chat_desktop_screen_sessions
-            SET expires_at=clock_timestamp()+interval '18 seconds'
-            WHERE id=ANY($1) AND user_id=$2 AND web_family=$3
-            AND control_binding IS NULL AND expires_at>clock_timestamp()")
-            .bind(self.ids()).bind(actor.user.id).bind(&actor.session_family).execute(&mut *tx).await?;
-        if renewed.rows_affected() != self.tabs.len() as u64 { return Err(denied()); }
+        session::renew(&mut tx, actor, &self.ids(), false).await?;
         tx.commit().await?;
         Ok(())
     }
 
     pub(crate) async fn next(&self, state: &AppState, actor: &Actor) -> Result<Option<Value>, ApiError> {
         if self.tabs.is_empty() { return Ok(None); }
-        Ok(claim(&state.pool, actor, &self.ids()).await?.map(|request|
+        Ok(session::claim(&state.pool, actor, &self.ids()).await?.map(|request|
             json!({"capture":request.id,"key":self.tabs[&request.session_id]})))
     }
 
@@ -85,13 +75,9 @@ impl Observation {
     }
 
     pub(crate) async fn release(&self, state: &AppState) -> Result<(), ApiError> {
-        if !self.tabs.is_empty() { remove(state, &self.ids()).await?; }
+        if !self.tabs.is_empty() {
+            session::release(&state.pool, &self.ids(), session::Owner::Observation).await?;
+        }
         Ok(())
     }
-}
-
-async fn remove(state: &AppState, tabs: &[Uuid]) -> Result<(), ApiError> {
-    sqlx::query("DELETE FROM chat_desktop_screen_sessions WHERE id=ANY($1) AND control_binding IS NULL")
-        .bind(tabs).execute(&state.pool).await?;
-    Ok(())
 }

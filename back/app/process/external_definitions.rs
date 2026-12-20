@@ -11,11 +11,10 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgConnection};
+use sqlx::FromRow;
 
 use super::run_access::{NATIVE_ACL, PRINCIPALS, SHARE_CONFIG};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -33,31 +32,27 @@ struct Filter {
     agent_id: Option<i32>,
 }
 
+#[derive(Clone, Deserialize, FromRow, PartialEq, Serialize)]
+pub(super) struct Link {
+    pub(super) agent_id: Option<i32>,
+    pub(super) service_id: i32,
+    pub(super) engine_process_id: String,
+    pub(super) label: String,
+    pub(super) description: Option<String>,
+}
+
 #[derive(FromRow, Serialize)]
 pub(super) struct Definition {
     id: i32,
-    agent_id: Option<i32>,
-    service_id: i32,
-    engine_process_id: String,
-    label: String,
-    description: Option<String>,
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub(super) link: Link,
     created_at: DateTime<Utc>,
     updated_at: Option<DateTime<Utc>>,
 }
 
 pub(super) const FIELDS: &str = "d.id, d.agent_id, d.service_id, d.engine_process_id,
     d.label, d.description, d.created_at, d.updated_at";
-
-async fn global_access(
-    db: &mut PgConnection,
-    actor: &Actor,
-    headers: &HeaderMap,
-) -> Result<bool, ApiError> {
-    if !authorize::check_any_in(&mut *db, actor, READ).await? {
-        return Err(authorize::missing_privileges(headers, READ));
-    }
-    Ok(authorize::check_any_in(db, actor, &["AGENT_MANAGE_ALL"]).await?)
-}
 
 pub(super) fn missing_agent(headers: &HeaderMap) -> ApiError {
     ApiError::new(
@@ -84,17 +79,12 @@ async fn list(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let global = global_access(&mut tx, &actor, &headers).await?;
+    let (global, _) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
+        .await?
+        .management();
     if let Some(id) = agent_id
         && !global
-        && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM public.agents
-             WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL)",
-        )
-        .bind(id)
-        .bind(actor.user.id)
-        .fetch_one(&mut *tx)
-        .await?
+        && !crate::app::agent::managed(&mut *tx, id, actor.user.id, false).await?
     {
         return Err(missing_agent(&headers));
     }
@@ -129,8 +119,9 @@ async fn detail(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    let global = global_access(&mut tx, &actor, &headers).await?;
-    let admin = authorize::check_any_in(&mut *tx, &actor, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
+        .await?
+        .management();
     #[derive(FromRow)]
     struct Scoped {
         #[sqlx(flatten)]

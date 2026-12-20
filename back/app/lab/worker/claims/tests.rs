@@ -111,8 +111,17 @@ async fn postgres_lab_worker_claims_exclude_competitors_and_recover_pending_repe
     let config = judgment.judgment_configuration.as_ref().unwrap();
     assert_eq!(config["rubric"]["version"], "synthetic");
     assert_eq!(config["reasoning_effort"], "low");
+    let version = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT xmin::text FROM lab_judgment_campaigns WHERE id=$1 AND status='running'",
+        )
+        .bind(judgment.campaign_id)
+        .fetch_one(&pool)
+    };
+    let started = version().await?;
     expire().await?;
     let recovery = claim().await?.work.unwrap();
+    assert_eq!(version().await?, started);
     assert_eq!(recovery.campaign_id, judgment.campaign_id);
     assert_eq!(recovery.result_id, judgment.result_id);
     assert_ne!(recovery.token, judgment.token);

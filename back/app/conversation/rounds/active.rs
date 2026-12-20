@@ -1,5 +1,10 @@
 use super::*;
 use axum::extract::{Query, rejection::QueryRejection};
+use std::sync::LazyLock;
+
+static ACTIVE: LazyLock<String> = LazyLock::new(|| {
+    include_str!("active.sql").replace("/* runs */", &crate::app::process::active_round_runs_sql())
+});
 
 #[derive(Deserialize)]
 pub(super) struct Page {
@@ -18,11 +23,12 @@ pub(super) async fn list(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    for code in ["WORK_ACCESS", "PROCESS_READ"] {
-        if !authorize::check_any_in(&mut *tx, &actor, &[code]).await? {
-            return Err(authorize::missing_privileges(&headers, &[code]));
-        }
-    }
+    let grants = authorize::granted_codes_in(
+        &mut *tx,
+        &actor,
+        &["WORK_ACCESS", "PROCESS_READ", "AGENT_MANAGE_ALL", "PROCESS_ADMIN"],
+    ).await?;
+    authorize::require_all_codes(&grants, &headers, &["WORK_ACCESS", "PROCESS_READ"])?;
     let Path(agent) = path.map_err(|_| invalid(&headers))?;
     let Query(q) = query.map_err(|_| invalid(&headers))?;
     let page = q.page.unwrap_or(1);
@@ -30,11 +36,9 @@ pub(super) async fn list(
     if page < 1 || !(1..=500).contains(&size) {
         return Err(invalid(&headers));
     }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *tx, &actor, &["PROCESS_ADMIN"]).await?;
-    let visible:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3))")
-        .bind(agent).bind(actor.user.id).bind(global).fetch_one(&mut *tx).await?;
-    if !visible {
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    let admin = grants.contains("PROCESS_ADMIN");
+    if !crate::app::agent::managed(&mut *tx, agent, actor.user.id, global).await? {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
@@ -43,9 +47,7 @@ pub(super) async fn list(
             ),
         ));
     }
-    let sql = include_str!("active.sql")
-        .replace("/* runs */", &crate::app::process::active_round_runs_sql());
-    let result: Value = sqlx::query_scalar(&sql)
+    let result: Value = sqlx::query_scalar(ACTIVE.as_str())
         .bind(agent)
         .bind(actor.user.id)
         .bind(global)

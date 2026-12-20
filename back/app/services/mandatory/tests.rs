@@ -61,6 +61,20 @@ async fn postgres_mandatory_services_provision_all_eight_or_reject_without_parti
     super::super::ensure_mandatory_connections(&mut tx, new_agent).await?;
     assert_eq!(accounts(&mut tx, new_agent).await?.len(), 8);
     assert!(accounts(&mut tx, unrelated).await?.is_empty());
+    super::super::initialize_agent_connections_many(&mut tx, &[]).await?;
+    assert!(matches!(
+        super::super::initialize_agent_connections_many(&mut tx, &[unrelated, archived]).await,
+        Err(DbAdminError::Message(_))
+    ));
+    assert!(accounts(&mut tx, unrelated).await?.is_empty());
+    assert!(accounts(&mut tx, archived).await?.is_empty());
+    let additional = fixture_agent(&mut tx, &marker, "batch", false).await?;
+    ensure_connections(&mut tx, Some(&[new_agent, additional])).await?;
+    let batch = accounts(&mut tx, additional).await?;
+    assert_eq!(batch.len(), 8);
+    ensure_connections(&mut tx, Some(&[additional, new_agent])).await?;
+    assert_eq!(accounts(&mut tx, additional).await?, batch);
+    assert!(accounts(&mut tx, unrelated).await?.is_empty());
 
     let work_service: i32 = sqlx::query_scalar(
         "UPDATE public.services SET code='task',label='Tasks' WHERE code='work' RETURNING id",

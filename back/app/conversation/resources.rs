@@ -18,6 +18,41 @@ fn voice(medium: &str) -> Result<bool, InferenceError> {
     }
 }
 
+/// Console directory metadata in the caller's current management scope.
+/// Search terms are literal here, unlike the agent's pattern search.
+pub(crate) async fn browse_rounds(
+    tx: &mut Tx<'_>,
+    scope: Option<&[i32]>,
+    audio: bool,
+    id: Option<&str>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',t.id,'status',t.status,'created_at',t.created_at,'finished_at',t.finished_at,
+             'label',CASE WHEN t.voice_session_id IS NULL THEN 'Text' ELSE 'Voice' END ||
+             CASE WHEN nullif(r.label,'') IS NOT NULL THEN ' conversation — '||r.label ELSE ' conversation round '||t.id END)
+         FROM public.conversation_rounds t JOIN public.messenger_rooms r ON r.id=t.room_id
+         JOIN public.connections c ON c.id=r.connection_id
+         WHERE ($1::integer[] IS NULL OR c.agent_id=ANY($1)) AND ($2::text IS NULL OR t.id=$2::text::uuid)
+           AND ($3='' OR strpos(lower(r.label),lower($3))>0 OR strpos(lower(t.status),lower($3))>0 OR strpos(t.id::text,lower($3))>0
+                OR EXISTS(SELECT FROM public.conversation_round_messages p JOIN public.messenger_messages m ON m.id=p.message_id
+                     WHERE p.round_id=t.id AND m.connection_id=c.id AND m.messenger_room_id=r.id
+                       AND m.deleted_at IS NULL AND strpos(lower(m.text),lower($3))>0))
+           AND (t.voice_session_id IS NOT NULL)=$6
+         ORDER BY t.created_at DESC,t.id DESC OFFSET $4 LIMIT $5",
+    )
+    .bind(scope)
+    .bind(id)
+    .bind(query)
+    .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+    .bind(limit.min(501) as i64)
+    .bind(audio)
+    .fetch_all(&mut **tx)
+    .await
+}
+
 pub(crate) async fn fetch(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -127,27 +162,53 @@ async fn postgres_conversation_directory_locks_current_scope_and_separates_media
     .await?;
     // A stale association must not disclose a message from another room,
     // even through a search hit rather than the round's content.
+    let mut messages = Vec::new();
     for (sequence, target, content) in [
         (1_i32, &owner, "Garden schedule"),
         (2, &other, "Foreign marker"),
     ] {
-        sqlx::query(
+        let message = sqlx::query_scalar::<_, Uuid>(
             "WITH m AS (INSERT INTO public.messenger_messages
               (id,connection_id,service_id,messenger_room_id,platform,remote_message_id,direction,text)
               SELECT gen_random_uuid(),id,service_id,$2,'chat',gen_random_uuid()::text,'inbound',$3
               FROM public.connections WHERE id=$1 RETURNING id)
              INSERT INTO public.conversation_round_messages(round_id,message_id,role,sequence)
-             SELECT $4,m.id,'input',$5 FROM m",
+             SELECT $4,m.id,'input',$5 FROM m RETURNING message_id",
         )
         .bind(target.connection_id)
         .bind(target.room_id)
         .bind(content)
         .bind(text)
         .bind(sequence)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
+        messages.push(message);
     }
     let agent = owner.agent_id;
+    assert_eq!(super::round_requester(&mut tx, text, agent).await?, Some(None));
+    assert_eq!(super::round_requester(&mut tx, text, other.agent_id).await?, None);
+    assert_eq!(super::message_rounds(&mut tx, messages[0]).await?, [text]);
+    assert_eq!(super::voice_rounds(&mut tx, session).await?, [turn]);
+    assert_eq!(
+        super::round_sources(&mut tx, &[turn, Uuid::new_v4(), text]).await?,
+        vec![(None, vec![]), (None, vec![]), (None, messages)],
+    );
+    let scope = [agent];
+    for (agents, audio, query, offset, expected) in [
+        (&scope[..], false, "gArden", 0, Some(text)),
+        (&scope[..], false, "gArden", 1, None),
+        (&scope[..], false, "Foreign marker", 0, None),
+        (&scope[..], true, "Garden", 0, None),
+        (&scope[..], true, "", 0, Some(turn)),
+        (&[][..], false, "Garden", 0, None),
+    ] {
+        let page = browse_rounds(&mut tx, Some(agents), audio, None, query, offset, 1).await?;
+        assert_eq!(page.len(), usize::from(expected.is_some()));
+        if let Some(id) = expected {
+            assert_eq!(page[0]["id"], json!(id));
+            assert!(!page[0].to_string().contains("private-marker"));
+        }
+    }
     for (medium, id, query) in [("text", text, " gARden "), ("voice", turn, "")] {
         let rows = matching(&mut tx, agent, medium, query, -1, 1)
             .await

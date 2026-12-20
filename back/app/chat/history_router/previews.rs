@@ -57,7 +57,8 @@ async fn authorized_image(
     viewer: Option<i32>,
     requested: Option<&str>,
 ) -> Result<Option<(Tx, String, file_share::ChatImage)>, ApiError> {
-    authorize::require_any(&state.pool, actor, headers, &[ACCESS]).await?;
+    let mut db = state.pool.begin().await?;
+    access::require(&mut db, actor, headers, ACCESS, forbidden).await?;
     if viewer.is_some_and(|id| id < 1)
         || requested.is_some_and(|uri| uri.is_empty() || uri.chars().count() > 2048)
     {
@@ -65,10 +66,6 @@ async fn authorized_image(
     }
     // A personal image receipt belongs to the human author's selected role.
     if viewer.is_some() {
-        return Err(forbidden(headers));
-    }
-    let mut db = state.pool.begin().await?;
-    if lock_chat_grant(&mut db, actor, ACCESS).await?.is_none() {
         return Err(forbidden(headers));
     }
     let target = native_input::lock_target(&mut db, room, actor.user.id)
@@ -114,11 +111,7 @@ async fn list<const STANDALONE: bool>(
     if query.agent_id.is_some_and(|id| id < 1) {
         return Err(invalid_filters(&headers));
     }
-    let global = query.agent_id.is_some()
-        && authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
-            .await?;
-    let agent =
-        panels::panel_agent(&mut db, room, &actor, &headers, query.agent_id, global).await?;
+    let agent = panels::panel_agent(&mut db, room, &actor, &headers, query.agent_id).await?;
     let (uris, native_image) =
         native_history::repository::message_references(&mut db, room, message)
             .await?

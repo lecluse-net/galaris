@@ -15,7 +15,7 @@ use serde::Deserialize;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::variable_history::{Access, require_run};
+use super::run_access::{Access, AuthorizedRun, require_run};
 use crate::core::{
     http::{
         ApiError, AppState,
@@ -84,10 +84,8 @@ async fn attachment(
     } else {
         "FOR SHARE OF f"
     };
-    require_run(db, actor, headers, run, viewer.agent_id, access).await?;
-    let global = crate::core::authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = viewer.agent_id.is_none()
-        && crate::core::authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
+    let AuthorizedRun { global, admin, .. } =
+        require_run(db, actor, headers, run, viewer.agent_id, access).await?;
     let scope = super::run_access::file_scope();
     sqlx::query_as(&format!(
         "{scope} SELECT f.id,f.name,f.media_type,f.size_bytes,f.sha256
@@ -177,11 +175,7 @@ async fn rename(
         .await?;
     let item = attachment(&mut tx, &actor, &headers, ids, filters, Access::Control).await?;
     if item.name != name {
-        sqlx::query("UPDATE public.files SET name=$2,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1")
-            .bind(item.id)
-            .bind(name)
-            .bind(actor.user.id)
-            .execute(&mut *tx).await?;
+        storage::rename_file(&mut tx, item.id, &name, actor.user.id).await?;
     }
     tx.commit().await?;
     Ok(Json(()))

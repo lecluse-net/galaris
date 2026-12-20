@@ -27,7 +27,7 @@ pub(crate) async fn binding(
     base: &str,
     anchor: &Anchor,
 ) -> Result<[u8; 32], DeliveryError> {
-    proof(tx, scope, key, Some(base), anchor).await
+    proof(tx, scope, key, Some(base), anchor, None).await
 }
 
 pub(crate) async fn admitted_binding(
@@ -37,7 +37,7 @@ pub(crate) async fn admitted_binding(
     source: Uuid,
 ) -> Result<[u8; 32], DeliveryError> {
     let anchor = external_delivery::resolve_anchor(tx, scope, source).await?;
-    proof(tx, scope, key, None, &anchor).await
+    proof(tx, scope, key, None, &anchor, None).await
 }
 
 async fn proof(
@@ -46,6 +46,7 @@ async fn proof(
     key: &Encryption,
     base: Option<&str>,
     anchor: &Anchor,
+    transport: Option<&Account>,
 ) -> Result<[u8; 32], DeliveryError> {
     let (values, current) = remote::binding(tx, scope).await.ok_or(DENIED)?;
     if scope.protocol != "nextcloud_talk"
@@ -62,10 +63,14 @@ async fn proof(
     if base.is_none() && !inbox::bound(tx, scope, &current, anchor.bot_id()).await? {
         return Err(DENIED);
     }
+    let fingerprint = values.fingerprint(key).map_err(|_| DENIED)?;
+    if transport.is_some_and(|client| !client.matches_binding(scope, &current, fingerprint)) {
+        return Err(DENIED);
+    }
     Ok(Sha256::digest(
         json!([
             current,
-            values.fingerprint(key).map_err(|_| DENIED)?,
+            fingerprint,
             anchor.room_id(),
             anchor.sender_id(),
             anchor.remote_id()
@@ -156,9 +161,6 @@ async fn checked(
     referrer: bool,
 ) -> Result<Anchor, DeliveryError> {
     let scope = account.scope();
-    if !account.current(tx).await {
-        return Err(DENIED);
-    }
     let anchor = if referrer {
         external_delivery::resolve_referrer(tx, scope, source).await?
     } else {
@@ -170,6 +172,7 @@ async fn checked(
         state.encryption.as_deref().ok_or(DENIED)?,
         referrer.then_some(account.base.as_str()),
         &anchor,
+        Some(account),
     )
     .await?
         != expected

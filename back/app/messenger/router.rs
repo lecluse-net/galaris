@@ -15,13 +15,8 @@ use crate::core::{
     user::Actor,
 };
 
-mod catalogue;
-pub(super) mod decisions;
-mod diagnostics;
-mod directory;
-pub(crate) use catalogue::{bridge_definition, bridge_protocols};
-pub(crate) use diagnostics::test_saved_connection;
-pub(crate) use directory::{DirectoryUser, active_messenger_route, search_agent_users};
+use super::{catalogue, diagnostics, directory};
+mod decisions;
 #[cfg(test)]
 mod tests;
 
@@ -30,19 +25,45 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(decisions::routes())
         .route(
             "/api/messenger/configuration/test",
-            axum::routing::post(diagnostics::test),
+            axum::routing::post(test),
         )
         .route("/api/messenger/bridges", get(bridges))
         .route("/api/messenger/channels", get(channels))
-        .route("/api/messenger/users", get(directory::users))
+        .route("/api/messenger/users", get(users))
         .route("/api/messenger/permissions", get(permissions))
+}
+
+#[derive(Deserialize)]
+struct Probe {
+    provider: Option<String>,
+}
+
+async fn test(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    query: Result<Query<Probe>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    authorize::require_any(&state.pool, &actor, &headers, diagnostics::ACCESS).await?;
+    let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid provider");
+    let Query(query) = query.map_err(|_| invalid())?;
+    if let Some(value) = &query.provider
+        && (value.len() > 64
+            || !value.starts_with(|c: char| c.is_ascii_lowercase())
+            || !value
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'))
+    {
+        return Err(invalid());
+    }
+    diagnostics::test(&state, &actor, &headers, query.provider.as_deref()).await.map(Json)
 }
 
 async fn bridges(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<Vec<catalogue::Bridge>>, ApiError> {
+) -> Result<Json<&'static [catalogue::Bridge]>, ApiError> {
     authorize::require_any(
         &state.pool,
         &actor,
@@ -65,8 +86,38 @@ async fn channels(
         &["CONNECTION_ACCESS", "CONNECTION_EDIT"],
     )
     .await?;
-    let configured = params::stored_value(&state.pool, "MESSENGER_ENABLED_CHANNELS").await?;
+    let configured = params::stored_value(&state.pool, catalogue::CHANNELS).await?;
     Ok(Json(catalogue::enabled(configured.as_deref())))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    agent_id: i32,
+    #[serde(default)]
+    query: String,
+}
+
+async fn users(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    search: Result<Query<Search>, QueryRejection>,
+) -> Result<Json<Vec<directory::DirectoryUser>>, ApiError> {
+    let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid directory search");
+    let Query(search) = search.map_err(|_| invalid())?;
+    if search.agent_id <= 0 || search.query.chars().count() > 500 || search.query.contains('\0') {
+        return Err(invalid());
+    }
+    directory::search_agent_users(
+        &state,
+        &actor,
+        &headers,
+        search.agent_id,
+        &search.query,
+        &["CONNECTION_ACCESS", "CONNECTION_EDIT"],
+    )
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize, Default)]
@@ -95,7 +146,10 @@ async fn permissions(
         "PERMISSION_DECIDE",
         "PERMISSION_REVOKE",
     ];
-    if !authorize::check_any_in(&mut *db, &actor, privileges).await? {
+    let mut requested = privileges.to_vec();
+    requested.push("AGENT_MANAGE_ALL");
+    let grants = authorize::granted_codes_in(&mut *db, &actor, &requested).await?;
+    if !privileges.iter().any(|code| grants.contains(*code)) {
         return Err(authorize::missing_privileges(&headers, privileges));
     }
     let invalid = || {
@@ -121,18 +175,16 @@ async fn permissions(
     {
         return Err(invalid());
     }
-    let global = authorize::check_any_in(&mut *db, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let page = sqlx::query_scalar(include_str!("router/permissions.sql"))
-        .bind(actor.user.id)
-        .bind(global)
-        .bind(filters.agent_id)
-        .bind(filters.q.trim().to_lowercase())
-        .bind(query_flag(filters.pending.as_deref())?)
-        .bind(query_flag(filters.allowed.as_deref())?)
-        .bind(limit)
-        .bind(filters.offset)
-        .fetch_one(&mut *db)
-        .await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    let search = super::decisions::Search {
+        agent: filters.agent_id,
+        query: &filters.q,
+        pending: query_flag(filters.pending.as_deref())?,
+        allowed: query_flag(filters.allowed.as_deref())?,
+        limit,
+        offset: filters.offset,
+    };
+    let page = super::decisions::page(&mut db, actor.user.id, global, search).await?;
     db.commit().await?;
     Ok(Json(page))
 }

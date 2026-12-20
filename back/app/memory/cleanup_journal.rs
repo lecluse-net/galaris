@@ -42,28 +42,55 @@ pub(super) async fn enqueue(
     kind: &str,
     resources: &[Uuid],
 ) -> Result<Vec<Uuid>, sqlx::Error> {
-    let mut jobs = Vec::new();
-    for resource in resources {
-        let job = sqlx::query_scalar(
-            "INSERT INTO galaris_memory_runtime.storage_cleanup AS previous (id,kind,resource_ref,updated_at)
-             VALUES(gen_random_uuid(),$1,$2,clock_timestamp())
+    if resources.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A resource may occur in multiple manifests. Lock each unique durable
+    // intent once, but return the handles in the caller's original order.
+    let jobs = sqlx::query_scalar(
+        "WITH requested AS MATERIALIZED (
+             SELECT * FROM unnest($2::uuid[]) WITH ORDINALITY AS r(resource,ordinal)
+         ), jobs AS (
+             INSERT INTO galaris_memory_runtime.storage_cleanup AS previous (id,kind,resource_ref,updated_at)
+             SELECT gen_random_uuid(),$1,resource,clock_timestamp()
+             FROM (SELECT DISTINCT resource FROM requested) r ORDER BY resource
              ON CONFLICT(kind,resource_ref) DO UPDATE SET
                status=CASE WHEN previous.outcome='retained' THEN 'pending' ELSE previous.status END,
                outcome=CASE WHEN previous.outcome='retained' THEN NULL ELSE previous.outcome END,
                attempts=CASE WHEN previous.outcome='retained' THEN 0 ELSE previous.attempts END,
                updated_at=clock_timestamp()
              WHERE previous.status IN ('pending','running') OR previous.outcome='retained'
-             RETURNING id",
-        )
-        .bind(kind)
-        .bind(resource)
-        .fetch_optional(&mut *db)
-        .await?;
-        if let Some(job) = job {
-            jobs.push(job);
-        }
+             RETURNING id,resource_ref
+         )
+         SELECT j.id FROM requested r JOIN jobs j ON j.resource_ref=r.resource ORDER BY r.ordinal",
+    )
+    .bind(kind)
+    .bind(resources)
+    .fetch_all(&mut *db)
+    .await?;
+    if !jobs.is_empty() {
+        crate::core::websocket::notify(db, "memory.cleanup", None, serde_json::Value::Null).await?;
     }
     Ok(jobs)
+}
+
+/// Check both queues in one statement before opening a claim transaction.
+/// Use the database clock and mirror the claim grace and lease boundaries.
+/// A zero delay is only a hint. The locked claim still decides ownership.
+#[cfg(target_os = "linux")]
+pub(super) async fn next_delay<'c>(
+    db: impl Executor<'c, Database = Postgres>,
+) -> Result<Option<std::time::Duration>, sqlx::Error> {
+    let millis = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT ceil(extract(epoch FROM (min(CASE
+             WHEN status='running' THEN locked_at+interval '5 minutes'
+             WHEN attempts=0 THEN greatest(available_at,updated_at+interval '2 seconds')
+             ELSE available_at END)-statement_timestamp()))*1000)::bigint
+         FROM galaris_memory_runtime.storage_cleanup WHERE status IN ('pending','running')",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(millis.map(|ms| std::time::Duration::from_millis(ms.max(0) as u64)))
 }
 
 #[derive(sqlx::FromRow)]

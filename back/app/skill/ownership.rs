@@ -174,13 +174,7 @@ async fn owners(
     second: Option<i32>,
 ) -> Outcome<Vec<(i32, Option<i32>, bool)>> {
     let ids: Vec<_> = first.into_iter().chain(second).collect();
-    Ok(sqlx::query_as(
-        "SELECT id,user_id,deleted_at IS NULL FROM public.agents
-            WHERE id=ANY($1) ORDER BY id FOR UPDATE",
-    )
-    .bind(ids)
-    .fetch_all(db)
-    .await?)
+    Ok(crate::app::agent::lock_skill_owners(db, &ids).await?)
 }
 
 async fn blocking<T: Send + 'static>(

@@ -11,9 +11,8 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{classification::denied, live_acl, source};
+use super::{classification::denied, live_acl};
 use crate::core::{
-    authorize,
     events::{self, Fact},
     http::{ApiError, AppState},
     user::{Actor, lock_account_sharing},
@@ -49,68 +48,58 @@ struct Carrier {
 }
 
 impl Carrier {
-    async fn load(
-        tx: &mut Transaction<'_, Postgres>,
-        actor: &Actor,
-        headers: &HeaderMap,
-        id: Uuid,
-        agent: Option<i32>,
-        write: bool,
-    ) -> Result<Self, ApiError> {
-        Self::load_scoped(tx, actor, headers, id, agent, None, write).await
-    }
-
-    async fn load_scoped(
-        tx: &mut Transaction<'_, Postgres>,
+    async fn open(
+        state: &AppState,
         actor: &Actor,
         headers: &HeaderMap,
         id: Uuid,
         agent: Option<i32>,
         resource_agent: Option<i32>,
         write: bool,
-    ) -> Result<Self, ApiError> {
+    ) -> Result<(Transaction<'static, Postgres>, Self, live_acl::Reader), ApiError> {
         if agent.is_some_and(|id| id < 1) {
             return Err(invalid());
         }
         let missing = || ApiError::new(StatusCode::NOT_FOUND, "Authored Document not found");
-        if write {
-            lock_account_sharing(tx).await?;
-            actor.lock_identity(tx, headers).await?;
-            if !authorize::lock_any(tx, actor.user.id, actor.role_id, &["DOCUMENT_EDIT"]).await? {
-                return Err(denied(headers));
+        let mut agents: Vec<_> = resource_agent.into_iter().chain(agent).collect();
+        agents.sort_unstable();
+        agents.dedup();
+        let missing_agent = || ApiError::new(StatusCode::NOT_FOUND, "Agent not found");
+        let (mut tx, reader) = if write {
+            let mut tx = state.pool.begin().await?;
+            lock_account_sharing(&mut tx).await?;
+            actor.lock_identity(&mut tx, headers).await?;
+            let reader = live_acl::Reader::lock(&mut tx, actor).await?
+                .filter(|reader| reader.edit).ok_or_else(|| denied(headers))?;
+            if !agents.is_empty() && crate::app::agent::lock_managed_managers(
+                &mut tx, &agents, actor.user.id, reader.global,
+            ).await?.len() != agents.len() {
+                return Err(missing_agent());
             }
-            if let Some(resource) = resource_agent {
-                super::create::lock_managed_agent(tx, actor, resource).await?;
-            }
-            if let Some(selected) = agent.filter(|id| Some(*id) != resource_agent) {
-                super::create::lock_managed_agent(tx, actor, selected).await?;
-            }
-            sqlx::query("SELECT d.id FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
-                    WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL FOR UPDATE OF d,s")
-                .bind(id).fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
+            super::managed_write::lock_head(&mut tx, id).await?.ok_or_else(missing)?;
+            (tx, reader)
         } else {
-            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                .execute(&mut **tx).await?;
-            if !authorize::check_any_in(&mut **tx, actor, &["DOCUMENT_ACCESS","DOCUMENT_EDIT","DOCUMENT_ADMIN"]).await? {
-                return Err(denied(headers));
+            let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+            let reader = live_acl::Reader::load(&mut tx, actor).await?.ok_or_else(|| denied(headers))?;
+            if !agents.is_empty() && !crate::app::agent::managed_all(
+                &mut tx, &agents, actor.user.id, reader.global,
+            ).await? {
+                return Err(missing_agent());
             }
-            if let Some(resource) = resource_agent {
-                source::scope(tx, actor, Some(resource), false).await?;
-            }
-        }
-        let (global, _) = source::scope(tx, actor, agent, false).await?;
+            (tx, reader)
+        };
         let carrier: Self = sqlx::query_as(concat!(
             include_str!("access.sql"),
             " SELECT d.id,d.lock_version,d.metadata,a.allowed,a.can_write
               FROM access a JOIN public.documents d ON d.id=a.id
               WHERE d.document_format IN ('text','html') AND NOT d.deletion_protected"
         ))
-        .bind(id).bind(actor.user.id).bind(agent).bind(false).bind(global).bind(false)
-        .fetch_optional(&mut **tx).await?.ok_or_else(missing)?;
+        .bind(id).bind(actor.user.id).bind(agent).bind(false).bind(reader.global).bind(false)
+        .fetch_optional(&mut *tx).await?.ok_or_else(missing)?;
         if !carrier.allowed || (write && !carrier.can_write) {
             return Err(ApiError::new(StatusCode::FORBIDDEN, "Document access denied"));
         }
-        Ok(carrier)
+        Ok((tx, carrier, reader))
     }
 
     fn manifest(&self, key: &str) -> Result<Vec<&str>, ApiError> {
@@ -203,8 +192,8 @@ async fn data_references(
     if change.is_some_and(|(_, version, _)| version < 1) {
         return Err(invalid());
     }
-    let mut tx = state.pool.begin().await?;
-    let mut document = Carrier::load(&mut tx, &actor, &headers, id, agent, change.is_some()).await?;
+    let (mut tx, mut document, reader) =
+        Carrier::open(&state, &actor, &headers, id, agent, None, change.is_some()).await?;
     let mut ids = Vec::new();
     for uri in document.manifest("dataset_attachments")? {
         let target = uri.strip_prefix("data://").and_then(|id| Uuid::parse_str(id).ok())
@@ -223,7 +212,6 @@ async fn data_references(
             ids.push(target);
         }
     }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
     let sql = format!(
         "WITH candidate AS (
             SELECT d.id,d.title,d.document_format,d.owner_user_id,d.owner_agent_id,d.share_id,
@@ -235,9 +223,13 @@ async fn data_references(
          SELECT candidate.id,candidate.title FROM candidate CROSS JOIN LATERAL ({}) acl WHERE acl.allowed",
         live_acl::candidate_subquery()
     );
-    let visible: Vec<(Uuid,String)> = sqlx::query_as(&sql)
-        .bind(&ids).bind(actor.user.id).bind(None::<i32>).bind(false).bind(global).bind(true)
-        .fetch_all(&mut *tx).await?;
+    let visible: Vec<(Uuid,String)> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(&sql)
+            .bind(&ids).bind(actor.user.id).bind(None::<i32>).bind(false).bind(reader.global).bind(true)
+            .fetch_all(&mut *tx).await?
+    };
     if let Some((target, _, remove)) = mutation {
         if !remove && !visible.iter().any(|(id,_)| *id==target) {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "Dataset not found"));

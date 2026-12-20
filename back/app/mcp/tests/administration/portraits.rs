@@ -87,8 +87,28 @@ pub(super) async fn run(
             .await?,
         original
     );
+    // Warm the shared Team directory after approval. The first read after
+    // generation must see the committed portrait without waiting for replay.
+    crate::app::signals::test_catalogues(pool).await;
+    let (api, _) = url.rsplit_once("/mcp/").unwrap();
+    let directory = format!("{api}/agents/selection?scope=teams");
+    let has_avatar = async || {
+        let rows = response(client.get(&directory).bearer_auth(session), StatusCode::OK).await;
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == peer)
+            .expect("portrait target in the Team directory")["has_avatar"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(!has_avatar().await);
     let completed = response(call(meta.clone()), StatusCode::OK).await;
     assert_eq!(completed["result"]["isError"], false, "{completed}");
+    assert!(has_avatar().await);
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+        else { unreachable!() };
+    connected(pool, false);
     let output = &completed["result"]["structuredContent"];
     assert_eq!(output["agent_id"], peer);
     assert_eq!(output["registered"], true);

@@ -12,18 +12,7 @@ pub(crate) async fn chat_readers(
     document: Uuid,
 ) -> Result<Vec<i32>, ApiError> {
     let denied = || ApiError::new(StatusCode::FORBIDDEN, "Document access denied.");
-    if !authorize::lock_any(
-        db,
-        actor.user.id,
-        actor.role_id,
-        &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
-    )
-    .await?
-    {
-        return Err(denied());
-    }
-    let global =
-        authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let global = super::live_acl::Reader::lock(db, actor).await?.ok_or_else(denied)?.global;
     // Enumerate all permitted recipients for this Document. The global flag
     // below applies only to the caller's management test. Chat independently
     // intersects recipients with its own dialogue and membership policies.

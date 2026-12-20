@@ -1,5 +1,7 @@
 //! Remembered decisions are bound to the manager holding responsibility now.
 //! The caller locks the agent before inspecting or requesting any decision.
+use std::collections::BTreeMap;
+
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -9,22 +11,39 @@ use crate::core::http::ApiError;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+#[cfg(test)]
 pub(crate) async fn decision(
     db: &mut Tx<'_>,
     agent: i32,
     manager: i32,
     key: &str,
 ) -> Result<Option<bool>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT allowed FROM public.permission_decisions
-         WHERE agent_id=$1 AND approver_user_id=$2 AND permission_key=$3
-           AND deleted_at IS NULL AND allowed IS NOT NULL FOR SHARE",
+    Ok(decisions(db, agent, manager, &[key.to_owned()]).await?.remove(key))
+}
+
+/// Lock the manager's current decisions together in a stable order. Missing and
+/// pending answers are absent, so neither can be mistaken for an explicit denial.
+pub(crate) async fn decisions(
+    db: &mut Tx<'_>,
+    agent: i32,
+    manager: i32,
+    keys: &[String],
+) -> Result<BTreeMap<String, bool>, sqlx::Error> {
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let rows = sqlx::query_as::<_, (String, bool)>(
+        "SELECT permission_key, allowed FROM public.permission_decisions
+         WHERE agent_id=$1 AND approver_user_id=$2 AND permission_key=ANY($3)
+           AND deleted_at IS NULL AND allowed IS NOT NULL
+         ORDER BY permission_key FOR SHARE",
     )
     .bind(agent)
     .bind(manager)
-    .bind(key)
-    .fetch_optional(&mut **db)
-    .await
+    .bind(keys)
+    .fetch_all(&mut **db)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 pub(crate) struct Request<'a> {
@@ -164,7 +183,8 @@ pub(crate) async fn request_permission(
         }
         interaction
     };
-    sqlx::query("UPDATE public.permission_decisions SET interaction_id=$2,notification_after=NULL WHERE id=$1")
+    sqlx::query("UPDATE public.permission_decisions SET interaction_id=$2,notification_after=NULL WHERE id=$1
+            AND (interaction_id IS DISTINCT FROM $2 OR notification_after IS NOT NULL)")
         .bind(id).bind(interaction).execute(&mut **db).await?;
     Ok(None)
 }

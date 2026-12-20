@@ -7,6 +7,31 @@ use uuid::Uuid;
 use super::{AppState, routes};
 
 #[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_browser_settings_keep_approval_values_local_until_commit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
+        .await?;
+    assert_eq!(sqlx::query_scalar::<_, String>("SELECT current_database()")
+        .fetch_one(&pool).await?, "rust_test");
+    let original = super::settings(&pool).await.unwrap();
+    let mut tx = pool.begin().await?;
+    let width = if original["viewport_width"] == 768 { 1024 } else { 768 };
+    sqlx::query("INSERT INTO params(name,value) VALUES('BROWSER_VIEWPORT_WIDTH',$1)
+                 ON CONFLICT(name) DO UPDATE SET value=excluded.value")
+        .bind(width.to_string()).execute(&mut *tx).await?;
+    let mut expected = original.clone();
+    expected["viewport_width"] = json!(width);
+    assert_eq!(super::render::settings_in(&mut tx).await.unwrap(), expected);
+    assert_eq!(super::settings(&pool).await.unwrap(), original);
+    tx.rollback().await?;
+    assert_eq!(super::settings(&pool).await.unwrap(), original);
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_browser_http_checks_live_grants_and_active_connections()
 -> Result<(), Box<dyn std::error::Error>> {

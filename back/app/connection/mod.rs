@@ -1,6 +1,12 @@
-use crate::{core::dbadmin::schema_projection::SchemaProjection, modules::Module};
+use crate::{
+    core::{dbadmin::schema_projection::SchemaProjection, store::Store},
+    modules::Module,
+};
 
+mod account_params;
+pub(crate) use account_params::{lock_management_account, lock_param};
 mod administration;
+mod authorization;
 pub(crate) mod diagnostics;
 mod refresh;
 pub(crate) mod resources;
@@ -12,6 +18,8 @@ mod initial_grants;
 pub(crate) use initial_grants::grant_initial_connection;
 pub(crate) mod delegated_catalogue;
 pub(crate) mod management_read;
+mod management_write;
+pub(crate) use management_read::messenger_agent_senders;
 mod metadata;
 pub(crate) use metadata::metadata_routes;
 pub(crate) mod mcp_oauth;
@@ -24,16 +32,26 @@ mod privileges;
 pub(crate) mod runtime;
 mod singleton_migration;
 
-/// Messenger resolves remote senders across all accounts of a service, including
-/// inactive ones. An ambiguous account cannot establish an agent identity.
-pub(crate) async fn messenger_identity_is_agent(
+/// Bind a live agent operation, or retain an old journal entry's original
+/// account. The caller has already locked the agent for historical reads.
+pub(crate) async fn lock_agent_link(
     db: &mut sqlx::PgConnection,
-    service: i32,
-    parameter: &str,
-    sender: &str,
+    connection: i32,
+    agent: i32,
+    active: bool,
 ) -> Result<bool, sqlx::Error> {
-    let agents = management_read::matching_agent_ids(db, 0, true, service, parameter, sender).await?;
-    Ok(agents.first().is_some_and(|id| agents.iter().all(|other| other == id)))
+    let statement = if active {
+        "SELECT c.id FROM public.connections c JOIN public.agents a ON c.agent_id=a.id
+         WHERE c.id=$1 AND c.agent_id=$2 AND a.deleted_at IS NULL AND c.active FOR SHARE OF c,a"
+    } else {
+        "SELECT id FROM public.connections WHERE id=$1 AND agent_id=$2 FOR SHARE"
+    };
+    Ok(sqlx::query(statement)
+        .bind(connection)
+        .bind(agent)
+        .fetch_optional(db)
+        .await?
+        .is_some())
 }
 
 /// Called while the Service definition is locked, in the same transaction.
@@ -43,17 +61,7 @@ pub(crate) async fn retire_service_auth(
     names: &[String],
     key: Option<&crate::core::params::crypto::Encryption>,
 ) -> Result<(), sqlx::Error> {
-    let accounts = sqlx::query_scalar::<_, i32>(
-        "SELECT o.connection_id FROM public.connection_oauth o
-         JOIN public.connections c ON c.id=o.connection_id
-         WHERE c.service_id=$1 ORDER BY o.connection_id FOR UPDATE OF o",
-    )
-    .bind(service)
-    .fetch_all(&mut *db)
-    .await?;
-    for id in accounts {
-        calendar_oauth::clear_authorization(db, id, false, key).await?;
-    }
+    authorization::revoke(db, authorization::Revocation::ServiceMcp(service), key).await?;
     if !names.is_empty() {
         sqlx::query(
             "DELETE FROM public.connection_params p USING public.connections c
@@ -67,18 +75,70 @@ pub(crate) async fn retire_service_auth(
     Ok(())
 }
 
-/// Service-wide availability only. This does not authorize an individual account.
+/// The built-in personal Calendar and Contact accounts are singletons.
+/// Keep the row stable through the caller's transaction. Only a missing or
+/// inactive account reaches the upsert, including a concurrent first open.
+/// The flag tells the caller whether to publish a change on commit.
+pub(crate) async fn ensure_personal(
+    db: &mut sqlx::PgConnection,
+    user: i32,
+    service_code: &str,
+) -> Result<(i32, bool), sqlx::Error> {
+    if !matches!(service_code, "calendar" | "contact") {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    if let Some(id) = sqlx::query_scalar(
+        "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
+         WHERE c.user_id=$1 AND c.singleton_key=0 AND c.active
+           AND s.code=$2 AND NOT s.can_disable FOR UPDATE OF c",
+    )
+    .bind(user)
+    .bind(service_code)
+    .fetch_optional(&mut *db)
+    .await?
+    {
+        return Ok((id, false));
+    }
+    let id = sqlx::query_scalar(
+        "INSERT INTO public.connections(service_id,user_id,active,singleton_key)
+         SELECT id,$1,true,0 FROM public.services WHERE code=$2 AND NOT can_disable
+         ON CONFLICT(service_id,user_id,singleton_key) DO UPDATE SET active=true RETURNING id",
+    )
+    .bind(user)
+    .bind(service_code)
+    .fetch_one(db)
+    .await?;
+    Ok((id, true))
+}
+
+/// Only a configured Service's availability is shared. Keys are built-in
+/// codes, not user input. Neither an identity nor an access decision is kept.
+static AVAILABILITY: Store<&'static str, bool> = Store::new(
+    &["services", "connections"],
+    32,
+    128,
+    |key, value| {
+        std::mem::size_of_val(key)
+            .saturating_add(std::mem::size_of_val(value))
+            .saturating_add(key.len())
+    },
+);
+
 pub(crate) async fn has_any_active_tool_connection(
     pool: &sqlx::PgPool,
-    code: &str,
+    code: &'static str,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM public.services s
-         JOIN public.connections c ON c.service_id=s.id AND c.active WHERE s.code=$1)",
-    )
-    .bind(code)
-    .fetch_one(pool)
-    .await
+    let available = AVAILABILITY
+        .get_optional(pool, code, || {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM public.connections c WHERE c.service_id=s.id AND c.active)
+                 FROM public.services s WHERE s.code=$1",
+            )
+            .bind(code)
+            .fetch_optional(pool)
+        })
+        .await?;
+    Ok(available.is_some_and(|active| *active))
 }
 
 #[cfg(test)]

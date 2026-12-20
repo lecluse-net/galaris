@@ -1,6 +1,6 @@
 //! Lexical search over one explicitly addressed Skills hierarchy. The caller
 //! holds the live catalogue and membership locks through the blocking scan.
-use super::{catalogue_for, extra, failure, package_descriptor, route, skill_file};
+use super::{catalogue_for, failure, package_descriptor, route, skill_file};
 use crate::app::{harness::contracts::InferenceError, skill::files::Package};
 use caseless::Caseless;
 use serde_json::{Value, json};
@@ -159,7 +159,7 @@ pub(crate) async fn search(
         .ok_or(INVALID)?;
     let position = cursor(input["cursor"].as_str().unwrap_or_default())?;
     let limit = input["max_results"].as_i64().unwrap_or(50).clamp(1, 100) as usize;
-    let visible = catalogue_for(tx, agent, extra::direct_owner(&parts).map_err(failure)?).await?;
+    let visible = catalogue_for(tx, agent, &parts).await?;
     let (packages, full) = select(
         visible.packages,
         visible.personal_owner.map(|(id, _)| id),

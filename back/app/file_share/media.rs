@@ -115,30 +115,24 @@ fn validate(token: &str, key: &str, id: Uuid) -> Result<Grant, ApiError> {
 async fn open(state: &AppState, root: Root, grant: &Grant) -> Result<ManagedDownload, ApiError> {
     let id = managed::file_id(&grant.uri).ok_or_else(unavailable)?;
     let mut db = state.pool.begin().await?;
-    if sqlx::query_scalar::<_,i32>(
-        "SELECT u.id FROM public.users u JOIN public.user_refresh_sessions s ON s.user_id=u.id
-        WHERE u.id=$1 AND u.is_active AND NOT u.invitation_pending AND u.auth_version=$2
-        AND s.family_id=$3 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() FOR SHARE OF u,s")
-        .bind(grant.user_id).bind(grant.auth_version).bind(&grant.family)
-        .fetch_optional(&mut *db).await?.is_none(){
+    if !crate::core::user::lock_live_session(
+        &mut db, grant.user_id, grant.auth_version, &grant.family,
+    ).await? {
         return Err(unauthenticated());
     }
-    if !authorize::lock_any(
+    let grants = authorize::lock_granted_codes_in(
         &mut db,
         grant.user_id,
         grant.role_id,
-        &["FILE_ACCESS", "FILE_EDIT"],
+        &["FILE_ACCESS", "FILE_EDIT", "AGENT_MANAGE_ALL"],
     )
-    .await?
-    {
+    .await?;
+    if !super::access::any(&grants, &["FILE_ACCESS", "FILE_EDIT"]) {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Media access denied"));
     }
-    let global =
-        authorize::lock_any(&mut db, grant.user_id, grant.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    if sqlx::query_scalar::<_,i32>(
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE")
-        .bind(grant.agent_id).bind(grant.user_id).bind(global)
-        .fetch_optional(&mut *db).await?.is_none(){
+    if !crate::app::agent::lock_managed(
+        &mut db, grant.agent_id, grant.user_id, grants.contains("AGENT_MANAGE_ALL"),
+    ).await? {
         return Err(unavailable());
     }
     let file = downloads::open(
@@ -287,14 +281,9 @@ async fn read(
 }
 
 async fn live_actor(state: &AppState, grant: &Grant) -> Result<Actor, ApiError> {
-    use crate::core::user::{PROFILE_COLUMNS, Profile};
-    let user=sqlx::query_as::<_,Profile>(&format!(
-        "SELECT {PROFILE_COLUMNS} FROM public.users
-         WHERE users.id=$1 AND users.is_active AND NOT users.invitation_pending AND users.auth_version=$2
-         AND EXISTS(SELECT FROM public.user_refresh_sessions s WHERE s.user_id=users.id
-             AND s.family_id=$3 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp())"))
-        .bind(grant.user_id).bind(grant.auth_version).bind(&grant.family)
-        .fetch_optional(&state.pool).await?.ok_or_else(unauthenticated)?;
+    let user = crate::core::user::live_session_profile(
+        &state.pool, grant.user_id, grant.auth_version, &grant.family,
+    ).await?.ok_or_else(unauthenticated)?;
     if grant.exp <= Utc::now().timestamp() {
         return Err(unauthenticated());
     }

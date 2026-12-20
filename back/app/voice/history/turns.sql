@@ -1,7 +1,9 @@
 SELECT t.voice_session_id AS session_id, t.id, coalesce(t.sequence, 0) AS sequence, t.id AS run_id,
        t.source_round_id AS source_turn_id, t.resolved_by_round_id AS resolved_by_turn_id, t.topic_id,
        texts.transcript, t.effective_objective, texts.assistant_response, t.status, t.last_error AS error,
-       t.created_at AS started_at, t.first_text_at, t.first_audio_at, t.interrupted_at, t.finished_at AS completed_at
+       t.created_at AS started_at, t.first_text_at, t.first_audio_at, t.interrupted_at, t.finished_at AS completed_at,
+       -- Only a single turn's detail may include the full driver exchange.
+       CASE WHEN $2::uuid IS NOT NULL THEN t.execution_result END AS execution_result
 FROM public.conversation_rounds t
 JOIN public.voice_sessions s ON s.id=t.voice_session_id
 JOIN public.messenger_rooms r ON r.id=s.messenger_room_id

@@ -36,34 +36,47 @@ async fn resolve(pool: &PgPool, id: Uuid) -> Result<(), ApiError> {
     Ok(())
 }
 
-async fn recover(pool: &PgPool) -> Result<(), ApiError> {
-    let ids = sqlx::query_scalar::<_, Uuid>(&format!(
-        "SELECT id FROM public.process_runs r WHERE {SCOPE} AND {WAIT}
-         ORDER BY finished_at,id LIMIT 100"
-    ))
-    .fetch_all(pool)
-    .await?;
+#[derive(sqlx::FromRow)]
+struct Batch {
+    waits: Vec<Uuid>,
+    #[sqlx(json)]
+    polls: Vec<(Uuid, String)>,
+    delay: Option<f64>,
+}
+
+// Project only IDs and revision fences. The idle path obtains both queues
+// and their next deadline in a single snapshot, without retaining credentials.
+async fn discover(pool: &PgPool, stale: u64) -> Result<Batch, ApiError> {
+    Ok(sqlx::query_as(&format!(
+        "WITH active AS (
+             SELECT r.id,r.xmin::text AS version,coalesce(r.updated_at,r.created_at) AS changed,
+                greatest(
+                    $1::float8 - extract(epoch FROM statement_timestamp()-coalesce(r.updated_at,r.created_at))::float8,
+                    CASE WHEN pg_input_is_valid(r.engine_metadata->>'next_refresh_at','timestamp with time zone')
+                         THEN extract(epoch FROM (r.engine_metadata->>'next_refresh_at')::timestamptz-statement_timestamp())::float8
+                         ELSE 0 END
+                ) AS delay
+             FROM public.process_runs r
+             WHERE {SCOPE} AND r.status IN ('running','waiting','unknown','cancelling')
+               AND nullif(r.engine_run_id,'') IS NOT NULL
+               AND NOT (r.status='waiting' AND coalesce(r.engine_metadata#>>'{{input_preparation,status}}','')
+                        IN ('collecting','ready'))
+         ), due AS (
+             SELECT id,version,changed FROM active WHERE delay<=0 ORDER BY changed,id LIMIT 4
+         )
+         SELECT ARRAY(SELECT id FROM public.process_runs r WHERE {SCOPE} AND {WAIT}
+                      ORDER BY finished_at,id LIMIT 100) AS waits,
+                coalesce((SELECT jsonb_agg(jsonb_build_array(id,version) ORDER BY changed,id) FROM due),'[]') AS polls,
+                (SELECT min(delay) FROM active WHERE delay>0) AS delay"
+    )).bind(stale as f64).fetch_one(pool).await?)
+}
+
+async fn recover(pool: &PgPool, ids: Vec<Uuid>) {
     for id in ids {
         if let Err(error) = resolve(pool, id).await {
             tracing::warn!(run_id=%id,status=%error.status(),"External Process Work recovery failed");
         }
     }
-    Ok(())
-}
-
-async fn due(pool: &PgPool, stale: u64) -> Result<Vec<(Uuid, String)>, ApiError> {
-    Ok(sqlx::query_as(&format!(
-        "SELECT r.id,r.xmin::text FROM public.process_runs r
-         WHERE {SCOPE} AND r.status IN ('running','waiting','unknown','cancelling')
-           AND nullif(r.engine_run_id,'') IS NOT NULL
-           AND NOT (r.status='waiting' AND coalesce(r.engine_metadata#>>'{{input_preparation,status}}','')
-                    IN ('collecting','ready'))
-           AND extract(epoch FROM statement_timestamp()-coalesce(r.updated_at,r.created_at)) >= $1::float8
-           AND CASE WHEN pg_input_is_valid(r.engine_metadata->>'next_refresh_at','timestamp with time zone')
-                    THEN (r.engine_metadata->>'next_refresh_at')::timestamptz <= statement_timestamp()
-                    ELSE true END
-         ORDER BY coalesce(r.updated_at,r.created_at),r.id LIMIT 4"
-    )).bind(stale as f64).fetch_all(pool).await?)
 }
 
 async fn poll(state: &AppState, id: Uuid, version: String) -> Result<(), ApiError> {
@@ -112,23 +125,32 @@ async fn poll(state: &AppState, id: Uuid, version: String) -> Result<(), ApiErro
     Ok(())
 }
 
-async fn tick(state: &AppState, stale: u64) -> Result<(), ApiError> {
-    recover(&state.pool).await?;
-    let ids = due(&state.pool, stale).await?;
-    stream::iter(ids)
+async fn tick(state: &AppState, stale: u64) -> Result<Option<Duration>, ApiError> {
+    let started = tokio::time::Instant::now();
+    let Batch { waits, polls, delay } = discover(&state.pool, stale).await?;
+    let busy = !waits.is_empty() || !polls.is_empty();
+    recover(&state.pool, waits).await;
+    stream::iter(polls)
         .for_each_concurrent(4, |(id, version)| async move {
             if let Err(error) = poll(state, id, version).await {
                 tracing::warn!(run_id=%id,status=%error.status(),"External Process refresh failed");
             }
         })
         .await;
-    Ok(())
+    let deadline = delay.map(|seconds| {
+        Duration::from_secs_f64(seconds.clamp(0.0, 300.0))
+            .saturating_sub(started.elapsed())
+            .max(Duration::from_secs(1))
+    });
+    // Work leases and an interrupted observation may still need retry.
+    let retry = busy.then(|| Duration::from_secs(stale.clamp(1, 10)));
+    Ok(deadline.into_iter().chain(retry).min())
 }
 
-async fn cycle(state: &AppState) -> Result<u64, ApiError> {
+async fn cycle(state: &AppState) -> Result<Option<Duration>, ApiError> {
     const STALE: &str = "PROCESS_REFRESH_STALENESS_SECONDS";
     const TIMEOUT: &str = "PROCESS_REFRESH_TIMEOUT_SECONDS";
-    let values = params::stored_values_in(&state.pool, &[STALE, TIMEOUT]).await?;
+    let values = params::stored_values(&state.pool, &[STALE, TIMEOUT]).await?;
     let setting = |name: &str| {
         params::normalized_runtime_value(name, values.get(name).and_then(Option::as_deref))
     };
@@ -141,8 +163,7 @@ async fn cycle(state: &AppState) -> Result<u64, ApiError> {
         .ok_or_else(ApiError::internal)?;
     tokio::time::timeout(budget, tick(state, stale))
         .await
-        .map_err(|_| ApiError::internal())??;
-    Ok(stale.clamp(1, 10))
+        .map_err(|_| ApiError::internal())?
 }
 
 pub(super) async fn serve(state: &AppState) {
@@ -153,23 +174,11 @@ pub(super) async fn serve(state: &AppState) {
             _ = state.shutdown.cancelled() => return,
             _ = async {
                 timer.tick().await;
-                let seconds = match cycle(state).await {
-                    Ok(seconds) => seconds,
+                match cycle(state).await {
+                    Ok(Some(delay)) => timer.after(delay),
+                    Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(status=%error.status(),"External Process monitor failed");
-                        timer.retry();
-                        return;
-                    }
-                };
-                match sqlx::query_scalar::<_, bool>(&format!(
-                    "SELECT EXISTS(SELECT FROM public.process_runs r WHERE {SCOPE} AND
-                        (({WAIT}) OR (r.status IN ('running','waiting','unknown','cancelling')
-                         AND nullif(r.engine_run_id,'') IS NOT NULL)))"
-                )).fetch_one(&state.pool).await {
-                    Ok(false) => {}
-                    Ok(true) => timer.after(Duration::from_secs(seconds)),
-                    Err(error) => {
-                        tracing::warn!(%error, "Could not read the external Process backlog");
                         timer.retry();
                     }
                 }
@@ -206,9 +215,10 @@ pub(in crate::app::process) mod tests {
         // The integration database can also contain other tests' running
         // executions. Never send their references to this test's provider.
         let candidate = |stale| async move {
-            due(pool, stale)
+            discover(pool, stale)
                 .await
                 .unwrap()
+                .polls
                 .into_iter()
                 .find_map(|(run, version)| (run == id).then_some(version))
         };
@@ -268,7 +278,7 @@ pub(in crate::app::process) mod tests {
             .await
             .unwrap();
         for _ in 0..2 {
-            recover(pool).await.unwrap();
+            recover(pool, discover(pool, 0).await.unwrap().waits).await;
             assert!(candidate(0).await.is_none());
         }
         assert_eq!(

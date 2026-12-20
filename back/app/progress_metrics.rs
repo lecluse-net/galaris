@@ -11,6 +11,17 @@ mod tests;
 const WORK: &str = include_str!("progress_metrics/work.sql");
 const PROCESS: &str = include_str!("progress_metrics/process.sql");
 const NOTIFICATION: &str = include_str!("progress_metrics/notification.sql");
+// The labels are fixed by the inner queries. Only two process engines and
+// two notification kinds cross the wire, even for a large execution history.
+const PROGRESS: &str = concat!(
+    "SELECT w.*, (SELECT json_agg(p ORDER BY p.engine) FROM (",
+    include_str!("progress_metrics/process.sql"),
+    ") p) AS processes, (SELECT json_agg(n ORDER BY n.kind) FROM (",
+    include_str!("progress_metrics/notification.sql"),
+    ") n) AS notifications FROM (",
+    include_str!("progress_metrics/work.sql"),
+    ") w"
+);
 const STORAGE: &str = "SELECT c.relname::text AS relation, pg_total_relation_size(c.oid) AS bytes,
         trunc(greatest(c.reltuples,0))::bigint AS estimated_rows
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
@@ -30,7 +41,7 @@ struct Work {
     expired: i64,
 }
 
-#[derive(Debug, PartialEq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, sqlx::FromRow, serde::Deserialize)]
 struct Process {
     engine: String,
     pending: i64,
@@ -39,11 +50,21 @@ struct Process {
     oldest_observation: f64,
 }
 
-#[derive(Debug, PartialEq, sqlx::FromRow)]
+#[derive(Debug, PartialEq, sqlx::FromRow, serde::Deserialize)]
 struct Notification {
     kind: String,
     oldest: f64,
     uncertain: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct Progress {
+    #[sqlx(flatten)]
+    work: Work,
+    #[sqlx(json)]
+    processes: Vec<Process>,
+    #[sqlx(json)]
+    notifications: Vec<Notification>,
 }
 
 #[cfg(target_os = "linux")]
@@ -89,7 +110,19 @@ async fn pressure(pool: &PgPool) {
 }
 
 async fn progress(db: &mut PgConnection) {
-    match sqlx::query_as::<_, Work>(WORK).fetch_one(&mut *db).await {
+    let (work, processes, notifications) = match sqlx::query_as::<_, Progress>(PROGRESS)
+        .fetch_one(&mut *db)
+        .await
+    {
+        Ok(row) => (Ok(row.work), Ok(row.processes), Ok(row.notifications)),
+        // Preserve the remaining gauges when one source is unavailable.
+        Err(_) => (
+            sqlx::query_as::<_, Work>(WORK).fetch_one(&mut *db).await,
+            sqlx::query_as::<_, Process>(PROCESS).fetch_all(&mut *db).await,
+            sqlx::query_as::<_, Notification>(NOTIFICATION).fetch_all(db).await,
+        ),
+    };
+    match work {
         Ok(row) => {
             tracing::info!(
                 target: "galaris::metrics",
@@ -100,10 +133,7 @@ async fn progress(db: &mut PgConnection) {
         }
         Err(_) => tracing::warn!("Work progress gauges unavailable"),
     }
-    match sqlx::query_as::<_, Process>(PROCESS)
-        .fetch_all(&mut *db)
-        .await
-    {
+    match processes {
         Ok(rows) => {
             for row in rows {
                 tracing::info!(
@@ -119,10 +149,7 @@ async fn progress(db: &mut PgConnection) {
         }
         Err(_) => tracing::warn!("Process progress gauges unavailable"),
     }
-    match sqlx::query_as::<_, Notification>(NOTIFICATION)
-        .fetch_all(db)
-        .await
-    {
+    match notifications {
         Ok(rows) => {
             for row in rows {
                 tracing::info!(

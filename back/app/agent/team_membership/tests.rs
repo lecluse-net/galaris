@@ -63,11 +63,9 @@ async fn expect(request: reqwest::RequestBuilder, expected: StatusCode) -> Value
     if body.is_empty() { Value::Null } else { serde_json::from_str(&body).unwrap() }
 }
 
-fn failed_projection(
-    db: &mut PgConnection, team: i32, agent: i32,
-) -> BoxFuture<'_, Result<(), sqlx::Error>> {
+fn failed_projection(db: &mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>> {
     Box::pin(async move {
-        project_agent_team_access(db, team, agent).await?;
+        project_agent_team_access(db).await?;
         Err(sqlx::Error::Protocol("synthetic Agent membership projection failure".into()))
     })
 }
@@ -132,7 +130,11 @@ async fn postgres_agent_team_membership_http_preserves_roles_projection_and_audi
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build()?;
+    let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
+        else { unreachable!() };
+    crate::app::signals::test_catalogues(&pool).await;
     let catalogue = format!("{origin}/teams/agents");
+    let team_options = || client.get(format!("{origin}/selection?scope=teams")).bearer_auth(&access_only);
     let change = |team_id, agent_id, token: &str, present: bool| {
         client.put(format!("{origin}/teams/{team_id}/members/{agent_id}"))
             .bearer_auth(token).json(&json!({"present":present}))
@@ -171,6 +173,14 @@ async fn postgres_agent_team_membership_http_preserves_roles_projection_and_audi
         let changed = expect(directory(&access_only), StatusCode::OK).await;
         let row = changed.as_array().unwrap().iter().find(|row| row["id"] == agent).unwrap();
         assert_eq!(row["team_ids"], if present { json!([team]) } else { json!([]) });
+        let options = expect(team_options(), StatusCode::OK).await;
+        let option = options.as_array().unwrap().iter().find(|row| row["id"] == agent).unwrap();
+        assert_eq!(option["teams"].as_array().unwrap().len(), usize::from(present));
+        if present {
+            assert_eq!(option["teams"][0]["id"], team);
+        }
+        assert!(option.get("code").is_none() && option.get("manager_user_id").is_none());
+        assert!(option["driver"].is_null() && option["updated_at"].is_null());
         let visible = expect(dialogue(), StatusCode::OK).await;
         assert_eq!(visible.as_array().unwrap().iter().any(|row| row["id"] == agent), present);
         assert_eq!(rights(explicit,None,Some(agent)).await?, Some(expected));
@@ -190,6 +200,36 @@ async fn postgres_agent_team_membership_http_preserves_roles_projection_and_audi
     assert_eq!(rights(explicit,None,Some(agent)).await?, Some(false));
     assert_eq!(rights(inherited,Some(reader),None).await?, None);
     assert!(tokio::time::timeout(Duration::from_millis(100), notice.recv()).await.is_err());
+    // The failed projection did not change either cached presentation.
+    assert_eq!(expect(directory(&access_only), StatusCode::OK).await, listed);
+
+    // Let this reader start a cold load, then revoke access while its
+    // directory query is waiting. The completed data remains usable by a
+    // different authorized reader, never by the original principal.
+    crate::core::store::invalidate(&pool, &["agent_groups"]);
+    let mut blocker = pool.begin().await?;
+    sqlx::query("LOCK TABLE public.agent_groups IN ACCESS EXCLUSIVE MODE NOWAIT")
+        .execute(&mut *blocker).await?;
+    let pending = tokio::spawn(directory(&access_only).send());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted
+             AND relation='public.agent_groups'::regclass
+             AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+        )
+        .fetch_one(&mut *blocker).await? {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, sqlx::Error>(())
+    }).await??;
+    sqlx::query("DELETE FROM public.role_privileges WHERE role_id=$1")
+        .bind(restricted_role).execute(&mut *blocker).await?;
+    blocker.commit().await?;
+    assert_eq!(pending.await??.status(), StatusCode::FORBIDDEN);
+    assert_eq!(expect(directory(&privileged), StatusCode::OK).await, listed);
+    expect(team_options(), StatusCode::FORBIDDEN).await;
+    expect(directory(&access_only), StatusCode::FORBIDDEN).await;
+    connected(&pool, false);
     faulty_server.abort();
     server.abort();
     let mut db = pool.begin().await?;

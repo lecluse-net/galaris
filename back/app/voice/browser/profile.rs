@@ -78,22 +78,27 @@ async fn resolve(
     db: &mut PgConnection,
     agent: i32,
     encryption: Option<&Encryption>,
-    language: &str,
+    language: Option<&str>,
 ) -> Result<Option<Profile>, sqlx::Error> {
     let Some(encryption) = encryption else {
         return Ok(None);
     };
     // Match the identifier as text before parsing the full selection so a
     // malformed or oversized stored identifier cannot trigger an integer cast.
+    // Availability checks need live credentials, not the agent's prompt.
+    // With ordinary names the three capped fields fit comfortably within
+    // the realtime limit. Validate exceptionally long names in full too.
     let row = sqlx::query_as::<_, Selection>(
         "SELECT m.id,a.voice,m.llm_name,p.base_url,p.api_key,
-                concat_ws(' ',a.first_name,a.last_name) AS name,
-                left(coalesce(a.job_title,''),4096) AS job_title,
-                left(coalesce(a.personality,''),4096) AS personality,
-                left(coalesce(a.job_description,''),4096) AS job_description
+                CASE WHEN prompt.include_text THEN concat_ws(' ',a.first_name,a.last_name) ELSE '' END AS name,
+                CASE WHEN prompt.include_text THEN left(coalesce(a.job_title,''),4096) ELSE '' END AS job_title,
+                CASE WHEN prompt.include_text THEN left(coalesce(a.personality,''),4096) ELSE '' END AS personality,
+                CASE WHEN prompt.include_text THEN left(coalesce(a.job_description,''),4096) ELSE '' END AS job_description
          FROM public.agents a
          JOIN public.llms m ON m.id::text=substring(trim(a.voice) FROM '^realtime:0*([1-9][0-9]*):')
          JOIN public.llm_providers p ON p.id=m.llm_provider_id
+         CROSS JOIN LATERAL (VALUES ($2 OR greatest(octet_length(a.first_name),
+             octet_length(a.last_name)) > 4096)) AS prompt(include_text)
          WHERE a.id=$1 AND a.deleted_at IS NULL
            AND m.deleted_at IS NULL AND m.resource_type='model' AND NOT m.is_subscription
            AND m.service_capabilities ? 'realtime_conversation'
@@ -102,9 +107,10 @@ async fn resolve(
            AND p.api_key IS NOT NULL",
     )
     .bind(agent)
+    .bind(language.is_some())
     .fetch_optional(db)
     .await?;
-    Ok(row.and_then(|selection| selection.resolve(encryption, language)))
+    Ok(row.and_then(|selection| selection.resolve(encryption, language.unwrap_or("en"))))
 }
 
 pub(crate) async fn available(
@@ -112,7 +118,7 @@ pub(crate) async fn available(
     agent: i32,
     encryption: Option<&Encryption>,
 ) -> Result<bool, sqlx::Error> {
-    Ok(resolve(db, agent, encryption, "en").await?.is_some())
+    Ok(resolve(db, agent, encryption, None).await?.is_some())
 }
 
 pub(crate) async fn open(
@@ -122,7 +128,7 @@ pub(crate) async fn open(
 ) -> Result<Session, ApiError> {
     let profile = {
         let mut db = state.pool.acquire().await?;
-        resolve(&mut db, agent, state.encryption.as_deref(), language).await?
+        resolve(&mut db, agent, state.encryption.as_deref(), Some(language)).await?
     }
     .ok_or_else(|| {
         ApiError::new(

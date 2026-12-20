@@ -9,8 +9,9 @@ use uuid::Uuid;
 use crate::app::messenger::external_ingress::{
     IngressError, Scope,
     input::{
-        ContactAuthority, ExternalInput, InputStatus, archive_stale, contact_authority,
-        ensure_pending_contact, lock_input, mark_admitted,
+        ContactAuthority, ExternalInput, InputStatus, archive_stale, awaiting_one_bot_receipt,
+        ensure_pending_contact, live_contact_authority, lock_input, lock_round_inputs,
+        mark_locked_admitted,
     },
 };
 
@@ -75,15 +76,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
     // A reverse WebSocket can deliver the reply before acknowledging
     // send_private_msg. Keep it available for Goal correlation until the
     // outstanding send is resolved, then let the queue revisit unrelated replies.
-    if input.is_direct() && scope.protocol == "one_bot" && sqlx::query_scalar::<_,Uuid>(
-        "UPDATE messenger_messages m SET metadata=metadata||'{\"awaiting_one_bot_receipt\":true}'::jsonb
-         WHERE m.id=$1 AND m.status='received' AND m.reply_to IS NOT NULL AND EXISTS(
-            SELECT FROM messenger_interactions i WHERE i.connection_id=m.connection_id
-            AND i.room_id=m.messenger_room_id::text AND i.user_id=m.user_id
-            AND i.kind='goal_referrer_question' AND i.status='PENDING'
-            AND i.expires_at>clock_timestamp() AND i.metadata ? 'one_bot_delivery')
-         RETURNING m.id")
-        .bind(source).fetch_optional(&mut **db).await?.is_some() {
+    if awaiting_one_bot_receipt(db, scope, &input).await? {
         return Ok(Admission::Unavailable);
     }
     let previous = linked_round(db, source, input.room()).await?;
@@ -112,7 +105,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
         // requester or allows a mixed-requester round.
         return Ok(Admission::Unavailable);
     }
-    match contact_authority(db, scope, &input).await? {
+    match live_contact_authority(db, scope, &input).await? {
         ContactAuthority::NeedsConsent { key, manager } => {
             if key != input.contact_key() {
                 return Err(IngressError::Invalid);
@@ -153,7 +146,7 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
             if paused.is_some() {
                 promote_contact_pause(db, scope, round, &input).await?;
             } else {
-                mark_admitted(db, scope, &input, round).await?;
+                mark_locked_admitted(db, scope, &input, round).await?;
             }
             Ok(Admission::Frozen { round })
         }
@@ -274,7 +267,10 @@ async fn attach(
     .execute(&mut **db)
     .await?;
     if existing.is_some() && linked.rows_affected() == 1 {
-        sqlx::query("UPDATE public.conversation_rounds SET topic_id=$2 WHERE id=$1")
+        sqlx::query(
+            "UPDATE public.conversation_rounds SET topic_id=$2
+             WHERE id=$1 AND topic_id IS DISTINCT FROM $2",
+        )
             .bind(round)
             .bind(input.topic_id())
             .execute(&mut **db)
@@ -310,31 +306,24 @@ async fn promote_contact_pause(
     if promoted.rows_affected() != 1 {
         return Err(IngressError::Invalid);
     }
-    for source in attached {
-        let prior = lock_input(db, scope, source).await?;
-        if prior.room() != input.room()
-            || prior.sender() != input.sender()
-            || prior.requester_user_id() != input.requester_user_id()
-            || !matches!(
-                contact_authority(db, scope, &prior).await?,
-                ContactAuthority::Allowed
-            )
-        {
-            return Err(IngressError::Revoked);
+    for batch in attached.chunks(100) {
+        for prior in lock_round_inputs(db, scope, batch).await? {
+            if prior.room() != input.room()
+                || prior.sender() != input.sender()
+                || prior.requester_user_id() != input.requester_user_id()
+            {
+                return Err(IngressError::Revoked);
+            }
+            // Messenger rechecks consent and the exact durable link before
+            // changing each journal status. Any failure rolls back the batch.
+            mark_locked_admitted(db, scope, &prior, round).await?;
         }
-        mark_admitted(db, scope, &prior, round).await?;
     }
     Ok(())
 }
 
 async fn language(db: &mut Tx<'_>, user: Option<i32>) -> Result<&'static str, sqlx::Error> {
-    let configured = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT coalesce((SELECT language FROM public.users WHERE id=$1),
-                         (SELECT value FROM public.params WHERE name='DEFAULT_LANGUAGE'))",
-    )
-    .bind(user)
-    .fetch_one(&mut **db)
-    .await?;
+    let configured = crate::core::user::preferred_language(db, user).await?;
     Ok(match configured.as_deref().map(str::trim) {
         Some("fr") => "fr",
         Some("zh" | "zh-CN" | "zh-TW") => "zh",

@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{
     external_callback::{notify, reconcile, transition},
-    external_refresh::{apply, commit_then_resolve, load, matches_workflow, read, unavailable},
+    external_refresh::{Current, apply, commit_then_resolve, load, matches_workflow, read, unavailable},
     metrics,
 };
 use crate::{
@@ -39,144 +39,205 @@ async fn cancel(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    let run = load(&mut tx, &actor, &headers, id).await?;
-    if run.terminal() {
-        return finish(tx, &state, &headers, id, Outcome::Unchanged).await;
+    Cancellation {
+        state: &state,
+        actor: &actor,
+        headers: &headers,
+        id,
     }
-    if run.waiting() {
+    .request()
+    .await
+    .map(Json)
+}
+
+struct Cancellation<'a> {
+    state: &'a AppState,
+    actor: &'a Actor,
+    headers: &'a HeaderMap,
+    id: Uuid,
+}
+
+impl Cancellation<'_> {
+    async fn request(&self) -> Result<Value, ApiError> {
+        let id = self.id;
+        let mut tx = self.state.pool.begin().await?;
+        let run = load(&mut tx, self.actor, self.headers, id).await?;
+        if run.terminal() {
+            return self.finish(tx, Outcome::Unchanged).await;
+        }
+        if run.waiting() {
+            transition(
+                &mut tx,
+                id,
+                "cancelled",
+                "run.inputs.cancelled",
+                "galaris",
+                json!({}),
+            )
+            .await?;
+            return self.finish(tx, Outcome::Confirmed).await;
+        }
+        metrics::cancel_request(n8n::SERVICE_CODE);
+        if run.status == "queued" && cancel_pending_job(&mut tx, id).await? {
+            local_cancellation(&mut tx, id, false).await?;
+            return self.finish(tx, Outcome::Confirmed).await;
+        }
+        let remote = run
+            .engine_run_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty());
+        let dispatch = if remote && let Some(engine) = run.engine(self.state) {
+            let deadline = Instant::now()
+                .checked_add(engine.timeout())
+                .ok_or_else(|| unavailable("invalid_configuration"))?;
+            if !claim_stop(&mut tx, id, engine.timeout().as_secs_f64()).await? {
+                return self.finish(tx, Outcome::Unchanged).await;
+            }
+            Some((engine, deadline))
+        } else {
+            None
+        };
         transition(
             &mut tx,
             id,
-            "cancelled",
-            "run.inputs.cancelled",
+            "cancelling",
+            "engine.cancel.requested",
             "galaris",
             json!({}),
         )
         .await?;
-        return finish(tx, &state, &headers, id, Outcome::Confirmed).await;
-    }
-    metrics::cancel_request(n8n::SERVICE_CODE);
-    if run.status == "queued" && cancel_pending_job(&mut tx, id).await? {
-        local_cancellation(&mut tx, id, false).await?;
-        return finish(tx, &state, &headers, id, Outcome::Confirmed).await;
-    }
-    let remote = run
-        .engine_run_id
-        .as_deref()
-        .is_some_and(|id| !id.is_empty());
-    let dispatch = if remote && let Some(engine) = run.engine(&state) {
-        let deadline = Instant::now()
-            .checked_add(engine.timeout())
-            .ok_or_else(|| unavailable("invalid_configuration"))?;
-        if !claim_stop(&mut tx, id, engine.timeout().as_secs_f64()).await? {
-            return finish(tx, &state, &headers, id, Outcome::Unchanged).await;
-        }
-        Some((engine, deadline))
-    } else {
-        None
-    };
-    transition(
-        &mut tx,
-        id,
-        "cancelling",
-        "engine.cancel.requested",
-        "galaris",
-        json!({}),
-    )
-    .await?;
-    if !remote {
-        local_cancellation(&mut tx, id, true).await?;
-        return finish(tx, &state, &headers, id, Outcome::LocalOnly).await;
-    }
-    // The intent itself changes status and engine metadata. Compare against
-    // this new state, including the configured provider and remote identity.
-    let pending = load(&mut tx, &actor, &headers, id).await?;
-    if pending.status != run.status {
-        notify(&mut tx, id, &pending.status).await?;
-    }
-    tx.commit().await?;
-    let Some((engine, deadline)) = dispatch else {
-        return Err(unavailable("invalid_configuration"));
-    };
-    // A first callback may have supplied the polling key. Check its workflow
-    // before sending a stop, then recheck the caller and lease after the GET.
-    let remote_id = pending
-        .engine_run_id
-        .as_deref()
-        .ok_or_else(ApiError::internal)?;
-    let verified = timeout_at(
-        deadline,
-        engine.correlated_status(&pending.workflow_id, remote_id),
-    )
-    .await
-    .map_err(|_| "engine_timeout")
-    .and_then(|response| response.map_err(|error| error.code));
-    let result = match verified {
-        Err(code) => Err(code),
-        Ok(status) => {
-            let mut tx = state.pool.begin().await?;
-            if load(&mut tx, &actor, &headers, id).await? != pending {
-                return finish(tx, &state, &headers, id, Outcome::Unchanged).await;
-            }
-            tx.commit().await?;
-            let terminal = matches!(
-                status,
-                n8n::RunStatus::Success | n8n::RunStatus::Error | n8n::RunStatus::Cancelled
-            );
-            if Instant::now() >= deadline {
-                Err("engine_timeout")
-            } else {
-                // A completed execution needs its full result, never a stop.
-                let reference = pending.reference();
-                let observed = if terminal {
-                    timeout_at(deadline, engine.get_run(&reference)).await
-                } else {
-                    timeout_at(deadline, engine.cancel_run(&reference)).await
-                };
-                observed
-                    .map_err(|_| "engine_timeout")
-                    .and_then(|response| response.map_err(|error| error.code))
-                    .and_then(|snapshot| {
-                        if terminal && snapshot.status != status {
-                            return Err("invalid_response");
-                        }
-                        if (terminal || snapshot.raw.contains_key("workflowId"))
-                            && !matches_workflow(&snapshot, &pending.workflow_id)
-                        {
-                            return Err("invalid_response");
-                        }
-                        Ok(snapshot)
-                    })
-            }
-        }
-    };
-
-    let mut tx = state.pool.begin().await?;
-    let current = load(&mut tx, &actor, &headers, id).await?;
-    if current != pending {
-        return finish(tx, &state, &headers, id, Outcome::Unchanged).await;
-    }
-    // The row version still matches our claim. Release it before applying a
-    // terminal snapshot, or immediately on a transport failure to allow retry.
-    sqlx::query("UPDATE public.process_runs SET execution_state=execution_state-'n8n_cancel_until' WHERE id=$1")
-        .bind(id).execute(&mut *tx).await?;
-    let outcome = match result {
-        Ok(snapshot) => {
-            apply(&mut tx, id, snapshot, "engine.cancel.confirmed").await?;
-            remote_flag(&mut tx, id, false).await?;
-            Outcome::Confirmed
-        }
-        Err("cancel_unsupported") => {
+        if !remote {
             local_cancellation(&mut tx, id, true).await?;
-            Outcome::LocalOnly
+            return self.finish(tx, Outcome::LocalOnly).await;
         }
-        Err(code) => {
-            tx.commit().await?;
-            return Err(unavailable(code));
+        // The intent itself changes status and engine metadata. Compare against
+        // this new state, including the configured provider and remote identity.
+        let pending = load(&mut tx, self.actor, self.headers, id).await?;
+        if pending.status != run.status {
+            notify(&mut tx, id, &pending.status).await?;
         }
-    };
-    finish(tx, &state, &headers, id, outcome).await
+        tx.commit().await?;
+        let Some((engine, deadline)) = dispatch else {
+            return Err(unavailable("invalid_configuration"));
+        };
+        self.stop(pending, engine, deadline).await
+    }
+
+    async fn stop(
+        &self,
+        pending: Current,
+        engine: n8n::Engine,
+        deadline: Instant,
+    ) -> Result<Value, ApiError> {
+        let id = self.id;
+        // A first callback may have supplied the polling key. Check its workflow
+        // before sending a stop, then recheck the caller and lease after the GET.
+        let remote_id = pending
+            .engine_run_id
+            .as_deref()
+            .ok_or_else(ApiError::internal)?;
+        let verified = timeout_at(
+            deadline,
+            engine.correlated_status(&pending.workflow_id, remote_id),
+        )
+        .await
+        .map_err(|_| "engine_timeout")
+        .and_then(|response| response.map_err(|error| error.code));
+        let result = match verified {
+            Err(code) => Err(code),
+            Ok(status) => {
+                let mut tx = self.state.pool.begin().await?;
+                if load(&mut tx, self.actor, self.headers, id).await? != pending {
+                    return self.finish(tx, Outcome::Unchanged).await;
+                }
+                tx.commit().await?;
+                let terminal = matches!(
+                    status,
+                    n8n::RunStatus::Success | n8n::RunStatus::Error | n8n::RunStatus::Cancelled
+                );
+                if Instant::now() >= deadline {
+                    Err("engine_timeout")
+                } else {
+                    // A completed execution needs its full result, never a stop.
+                    let reference = pending.reference();
+                    let observed = if terminal {
+                        timeout_at(deadline, engine.get_run(&reference)).await
+                    } else {
+                        timeout_at(deadline, engine.cancel_run(&reference)).await
+                    };
+                    observed
+                        .map_err(|_| "engine_timeout")
+                        .and_then(|response| response.map_err(|error| error.code))
+                        .and_then(|snapshot| {
+                            if terminal && snapshot.status != status {
+                                return Err("invalid_response");
+                            }
+                            if (terminal || snapshot.raw.contains_key("workflowId"))
+                                && !matches_workflow(&snapshot, &pending.workflow_id)
+                            {
+                                return Err("invalid_response");
+                            }
+                            Ok(snapshot)
+                        })
+                }
+            }
+        };
+        self.receipt(pending, result).await
+    }
+
+    async fn receipt(
+        &self,
+        pending: Current,
+        result: Result<n8n::Snapshot, &'static str>,
+    ) -> Result<Value, ApiError> {
+        let id = self.id;
+        let mut tx = self.state.pool.begin().await?;
+        let current = load(&mut tx, self.actor, self.headers, id).await?;
+        if current != pending {
+            return self.finish(tx, Outcome::Unchanged).await;
+        }
+        // The row version still matches our claim. Release it before applying a
+        // terminal snapshot, or immediately on a transport failure to allow retry.
+        sqlx::query("UPDATE public.process_runs SET execution_state=execution_state-'n8n_cancel_until' WHERE id=$1")
+            .bind(id).execute(&mut *tx).await?;
+        let outcome = match result {
+            Ok(snapshot) => {
+                apply(&mut tx, id, snapshot, "engine.cancel.confirmed").await?;
+                remote_flag(&mut tx, id, false).await?;
+                Outcome::Confirmed
+            }
+            Err("cancel_unsupported") => {
+                local_cancellation(&mut tx, id, true).await?;
+                Outcome::LocalOnly
+            }
+            Err(code) => {
+                tx.commit().await?;
+                return Err(unavailable(code));
+            }
+        };
+        self.finish(tx, outcome).await
+    }
+
+    async fn finish(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        outcome: Outcome,
+    ) -> Result<Value, ApiError> {
+        let id = self.id;
+        if outcome == Outcome::Confirmed {
+            reconcile(&mut tx, self.state.encryption.as_deref(), id).await?;
+        }
+        let result = read(&mut tx, id, self.headers).await?;
+        if outcome != Outcome::Unchanged {
+            notify(
+                &mut tx,
+                id,
+                result["status"].as_str().ok_or_else(ApiError::internal)?,
+            )
+            .await?;
+        }
+        commit_then_resolve(tx, &self.state.pool, id, result).await
+    }
 }
 
 // A row lock serializes admission across workers, not the network call. The
@@ -243,26 +304,4 @@ enum Outcome {
     Confirmed,
     // The local run is terminal, but dispatch may still be in flight.
     LocalOnly,
-}
-
-async fn finish(
-    mut tx: Transaction<'_, Postgres>,
-    state: &AppState,
-    headers: &HeaderMap,
-    id: Uuid,
-    outcome: Outcome,
-) -> Result<Json<Value>, ApiError> {
-    if outcome == Outcome::Confirmed {
-        reconcile(&mut tx, state.encryption.as_deref(), id).await?;
-    }
-    let result = read(&mut tx, id, headers).await?;
-    if outcome != Outcome::Unchanged {
-        notify(
-            &mut tx,
-            id,
-            result.0["status"].as_str().ok_or_else(ApiError::internal)?,
-        )
-        .await?;
-    }
-    commit_then_resolve(tx, &state.pool, id, result).await
 }

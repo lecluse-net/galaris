@@ -1,10 +1,7 @@
 //! Recheck launch authority and input revision after streaming into an
 //! anonymous file. Publish only after all logical checks succeed.
 use super::*;
-use crate::core::{
-    params::stored_value_in,
-    storage::{self, DiskError, DiskIdentity},
-};
+use crate::core::storage::{self, DiskError, DiskIdentity};
 use axum::{
     Extension,
     extract::{DefaultBodyLimit, Multipart, Query, rejection::QueryRejection},
@@ -59,12 +56,11 @@ async fn admit(
     {
         return Err(bad("Only a selected File input accepts an upload"));
     }
-    let limit = stored_value_in(&mut **tx, "MEMORY_RESOURCE_MAX_BYTES")
-        .await?
+    let (disk, limit) = DiskIdentity::select_with_limit(tx, root).await.map_err(disk_error)?;
+    let limit = limit
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|n| *n >= 1024)
         .unwrap_or(100_000_000);
-    let disk = DiskIdentity::select(tx, root).await.map_err(disk_error)?;
     Ok((draft, disk, limit))
 }
 
@@ -126,31 +122,47 @@ async fn upload(
     if stage.size() > limit {
         return Err(bad("Input upload exceeds its file limit"));
     }
-    let (count,position):(i64,i32)=sqlx::query_as("SELECT count(*),coalesce(max(position),-1)+1 FROM public.process_run_files WHERE run_id=$1 AND deleted_at IS NULL")
-        .bind(id).fetch_one(&mut *tx).await?;
-    if count >= 500 {
-        return Err(bad("A run accepts at most 500 file references"));
-    }
-    let file = Uuid::new_v4();
-    let uri = format!("galaris://processes/runs/{id}/attachments/{file}");
-    sqlx::query("INSERT INTO public.files(id,name,original_name,media_type,size_bytes,sha256,backend,storage_key)
-        VALUES($1,$2,$2,$3,$4,$5,'disk',$6)").bind(file).bind(&filename).bind(&media).bind(stage.size() as i64)
-        .bind(stage.sha256()).bind(storage::file_key(file)).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
-        .bind(file)
-        .bind(&uri)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO public.process_run_files(id,run_id,file_id,uri,name,position,created_by) VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6)")
-        .bind(id).bind(file).bind(&uri).bind(&filename).bind(position).bind(actor.user.id).execute(&mut *tx).await?;
-    let result = draft
-        .apply(
-            &mut tx,
-            &actor,
-            Map::from_iter([(name, Value::String(uri))]),
-            None,
-        )
+    let (file, result) = draft
+        .attach(&mut tx, &actor, name, &stage, &filename, &media)
         .await?;
     storage::StagedFile::commit_uploads(tx, [(stage, disk, file)], disk_error).await?;
     Ok(Json(result))
+}
+
+impl Draft {
+    /// The run lock serializes attachment positions. A full run rolls back
+    /// both the staged registration and alias before any bytes are published.
+    async fn attach(
+        self,
+        tx: &mut Tx<'_>,
+        actor: &Actor,
+        name: String,
+        stage: &storage::StagedFile,
+        filename: &str,
+        media: &str,
+    ) -> Result<(Uuid, Value), ApiError> {
+        let id = self.run.id;
+        let file = Uuid::new_v4();
+        let uri = format!("galaris://processes/runs/{id}/attachments/{file}");
+        stage.register(tx, file, filename, media, None, Some(&uri)).await?;
+        let link = sqlx::query(
+            "INSERT INTO public.process_run_files(id,run_id,file_id,uri,name,position,created_by)
+             SELECT gen_random_uuid(),$1,$2,$3,$4,coalesce(max(position),-1)+1,$5
+             FROM public.process_run_files WHERE run_id=$1 AND deleted_at IS NULL
+             HAVING count(*)<500",
+        )
+        .bind(id)
+        .bind(file)
+        .bind(&uri)
+        .bind(filename)
+        .bind(actor.user.id)
+        .execute(&mut **tx)
+        .await?;
+        if link.rows_affected() != 1 {
+            return Err(bad("A run accepts at most 500 file references"));
+        }
+        let result = self.apply(tx, actor, Map::from_iter([(name, Value::String(uri))]), None)
+            .await?;
+        Ok((file, result))
+    }
 }

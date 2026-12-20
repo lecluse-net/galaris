@@ -20,7 +20,6 @@ use crate::{
         authorize,
         http::{ApiError, AppState},
         user::{Actor, lock_account_sharing},
-        websocket,
     },
 };
 
@@ -325,15 +324,9 @@ async fn lock_summary_write(
     let mut tx = state.pool.begin().await?;
     lock_account_sharing(&mut tx).await?;
     actor.lock_grant(&mut tx, headers, EDIT).await?;
-    // Share mutations take the same document/share row locks before editing grants.
-    sqlx::query(
-        "SELECT d.id FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
-         WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL FOR UPDATE OF d,s",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Document not found."))?;
+    super::managed_write::lock_head(&mut tx, id)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Document not found."))?;
     Ok(tx)
 }
 
@@ -346,14 +339,10 @@ async fn finish_summary_write(
     changed: Option<i32>,
 ) -> Result<Json<Value>, ApiError> {
     let updated = load(&mut tx, actor, id, agent, false).await?;
-    let notice = changed.map(|lock| json!({"id":id,"node_kind":"document",
-        "owner_agent_id":updated.detail["owner_agent_id"],"owner_user_id":updated.detail["owner_user_id"],
-        "revision":updated.revision,"lock_version":lock,"media_type":updated.media_type,
-        "content_profile":updated.detail["content_profile"],"content_profile_version":updated.detail["content_profile_version"]}));
-    let response = updated.response()?;
-    if let Some(notice) = notice {
-        websocket::notify(&mut tx, "document.update", None, notice).await?;
+    if changed.is_some() {
+        super::realtime::publish_public(&mut tx, &updated.detail).await?;
     }
+    let response = updated.response()?;
     tx.commit().await?;
     // "index" and "content" refresh Memory without bumping a tracking Goal.
     if changed.is_some()

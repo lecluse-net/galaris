@@ -19,7 +19,7 @@ pub(crate) async fn tick(pool: &PgPool) -> Result<(), sqlx::Error> {
     .execute(&mut *tx)
     .await?;
     if elapsed.rows_affected() > 0 {
-        crate::core::websocket::notify(&mut tx, "approval.wake", None, serde_json::Value::Null).await?;
+        super::notifications::changed(&mut tx).await?;
     }
     tx.commit().await?;
     let mut tx = pool.begin().await?;

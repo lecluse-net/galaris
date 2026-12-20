@@ -98,13 +98,25 @@ pub(crate) async fn initialize_agent_connections(
     db: &mut sqlx::PgConnection,
     agent_id: i32,
 ) -> Result<(), crate::core::dbadmin::DbAdminError> {
-    ensure_mandatory_connections(db, agent_id).await?;
+    initialize_agent_connections_many(db, &[agent_id]).await
+}
+
+/// Reconcile the selected active agents in their caller's transaction.
+/// An empty management scope cannot fall back to installation-wide provisioning.
+pub(crate) async fn initialize_agent_connections_many(
+    db: &mut sqlx::PgConnection,
+    agents: &[i32],
+) -> Result<(), crate::core::dbadmin::DbAdminError> {
+    if agents.is_empty() {
+        return Ok(());
+    }
+    mandatory::ensure_connections(db, Some(agents)).await?;
     let optional: Vec<&str> = assistant_installation::CONNECTIONS
         .iter()
         .copied()
         .filter(|code| !mandatory::CODES.contains(code) && *code != "topic")
         .collect();
-    crate::app::connection::runtime::seed_optional_connections(db, agent_id, &optional, &["lab"])
+    crate::app::connection::runtime::seed_optional_connections(db, agents, &optional, &["lab"])
         .await?;
     Ok(())
 }
@@ -114,7 +126,7 @@ pub(crate) async fn ensure_mandatory_connections(
     db: &mut sqlx::PgConnection,
     agent_id: i32,
 ) -> Result<(), crate::core::dbadmin::DbAdminError> {
-    mandatory::ensure_connections(db, Some(agent_id)).await
+    mandatory::ensure_connections(db, Some(&[agent_id])).await
 }
 
 pub(crate) const MODULE: Module = Module {

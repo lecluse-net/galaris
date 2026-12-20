@@ -20,7 +20,9 @@ mod history;
 mod known;
 mod projection;
 mod repair;
+mod runs;
 mod start;
+use runs::Runs;
 mod traversal;
 pub(crate) use traversal::FileTraversal;
 
@@ -186,12 +188,7 @@ async fn progress(
         &["FILE_INDEX_ACCESS", "FILE_INDEX_RUN"],
     )
     .await?;
-    let result = sqlx::query_scalar(include_str!("indexing/progress.sql"))
-        .bind(query.agent_id)
-        .bind(size)
-        .bind(offset)
-        .fetch_one(&mut *db)
-        .await?;
+    let result = Runs { db: &mut db, agent: query.agent_id }.progress(size, offset).await?;
     db.commit().await?;
     Ok(Json(result))
 }
@@ -216,43 +213,20 @@ async fn cancel(
         &["FILE_INDEX_RUN"],
     )
     .await?;
-    let row: Option<(String, Option<i32>, String)> = sqlx::query_as(
-        "SELECT status,connection_id,binding_stamp FROM public.file_index_runs
-         WHERE id=$1 AND agent_id=$2 FOR UPDATE",
-    )
-    .bind(run)
-    .bind(query.agent_id)
-    .fetch_optional(&mut *db)
-    .await?;
     let mut batch = events::Batch::new(context);
-    match row {
-        None => {
-            return Err(ApiError::new(
-                StatusCode::NOT_FOUND,
-                localized(
-                    &headers,
-                    [
-                        "Index run not found",
-                        "Indexation introuvable",
-                        "找不到索引任务",
-                    ],
-                ),
-            ));
-        }
-        Some((status, connection, stamp)) if matches!(status.as_str(), "queued" | "running" | "retry") => {
-            sqlx::query(
-                "UPDATE public.file_index_runs SET status='cancelled', updated_at=clock_timestamp()
-                 WHERE id=$1 AND agent_id=$2",
-            )
-            .bind(run)
-            .bind(query.agent_id)
-            .execute(&mut *db)
-            .await?;
-            if let Some(connection) = connection {
-                batch.record_index(events::INDEX_CANCELLED, run, run, query.agent_id, connection, &stamp);
-            }
-        }
-        Some(_) => {} // A repeated cancellation acknowledges the unchanged terminal result.
+    let mut runs = Runs { db: &mut db, agent: query.agent_id };
+    if !runs.cancel(run, &mut batch).await? {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            localized(
+                &headers,
+                [
+                    "Index run not found",
+                    "Indexation introuvable",
+                    "找不到索引任务",
+                ],
+            ),
+        ));
     }
     batch.commit(db).await?;
     Ok(Json(json!({"cancelled": true})))
@@ -273,18 +247,7 @@ async fn retry(
         &["FILE_INDEX_RUN"],
     )
     .await?;
-    let count = sqlx::query(
-        "UPDATE public.file_observation_repairs
-         SET status='pending', attempts=0, next_attempt_at=statement_timestamp(), error_type=NULL
-         WHERE agent_id=$1 AND status='error'",
-    )
-    .bind(query.agent_id)
-    .execute(&mut *db)
-    .await?
-    .rows_affected();
-    if count > 0 {
-        super::observations::wake_repair(&mut db).await?;
-    }
+    let count = Runs { db: &mut db, agent: query.agent_id }.retry_repairs().await?;
     db.commit().await?;
     Ok(Json(json!({"retried": count})))
 }

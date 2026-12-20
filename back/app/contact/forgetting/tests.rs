@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool};
 
 use super::*;
 use crate::{
-    app::contact::{discovery::KnownResult, edits},
+    app::contact::{acquisition::{self, Failure}, edits},
     core::{database, settings::Settings, user::Profile},
 };
 
@@ -102,6 +102,17 @@ async fn job(
     Ok(id)
 }
 
+async fn claimed(
+    db: &PgPool,
+    id: Uuid,
+    token: Uuid,
+) -> Result<acquisition::Job, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT id,agent_id,source_kind,source_ref,coordinate,context,prepared,$2::uuid AS token
+         FROM public.contact_discovery_jobs WHERE id=$1",
+    ).bind(id).bind(token).fetch_one(db).await
+}
+
 async fn state(db: &PgPool, id: Uuid) -> Result<(String, Option<Uuid>, Option<Uuid>), sqlx::Error> {
     sqlx::query_as(
         "SELECT status,contact_item_id,lease_token FROM public.contact_discovery_jobs WHERE id=$1",
@@ -177,7 +188,7 @@ async fn postgres_contact_forget_revokes_matching_phone_leases_and_fences_late_r
     let card = edits::create(&mut setup, None, input)
         .await
         .map_err(|_| "contact fixture creation failed")?;
-    let contact = card.memory_item_id;
+    let contact = card.card.memory_item_id;
     let other_card_input = serde_json::from_value(
         json!({"agent_id":owner,"display_name":"Synthetic retained card",
         "email":"retained@example.org"}),
@@ -185,7 +196,7 @@ async fn postgres_contact_forget_revokes_matching_phone_leases_and_fences_late_r
     let retained = edits::create(&mut setup, None, other_card_input)
         .await
         .map_err(|_| "retained contact fixture creation failed")?
-        .memory_item_id;
+        .card.memory_item_id;
     let intl = phone("＋44 20 7946 0958 x004", "+442079460958;ext=004", None);
     let national = phone(
         "020 7946 0958 ext. 004",
@@ -231,19 +242,14 @@ async fn postgres_contact_forget_revokes_matching_phone_leases_and_fences_late_r
     let (work, event, message, round) = retained_references(&mut setup, owner, contact).await?;
     setup.commit().await?;
 
+    let stale = claimed(&db, expired, old_token).await?;
+    let wrong = claimed(&db, running, Uuid::new_v4()).await?;
+    let valid = claimed(&db, linked, known_token).await?;
+    let late_job = claimed(&db, running, token).await?;
     let mut tx = db.begin().await?;
-    assert_eq!(
-        discovery::complete_recorded_known(&mut tx, expired, old_token).await?,
-        KnownResult::LostLease
-    );
-    assert_eq!(
-        discovery::complete_recorded_known(&mut tx, running, Uuid::new_v4()).await?,
-        KnownResult::LostLease
-    );
-    assert_eq!(
-        discovery::complete_recorded_known(&mut tx, linked, known_token).await?,
-        KnownResult::Existing(contact)
-    );
+    assert_eq!(acquisition::apply_in(&mut tx, &stale).await, Err(Failure::LostLease));
+    assert_eq!(acquisition::apply_in(&mut tx, &wrong).await, Err(Failure::LostLease));
+    assert_eq!(acquisition::apply_in(&mut tx, &valid).await, Ok(Some(contact)));
     tx.commit().await?;
     assert_eq!(
         state(&db, linked).await?,
@@ -294,7 +300,7 @@ async fn postgres_contact_forget_revokes_matching_phone_leases_and_fences_late_r
             .fetch_one(&mut *tx)
             .await?;
         pid_tx.send(pid).expect("test awaits worker pid");
-        let outcome = discovery::complete_recorded_known(&mut tx, running, token).await?;
+        let outcome = acquisition::apply_in(&mut tx, &late_job).await;
         tx.commit().await?;
         Ok::<_, sqlx::Error>(outcome)
     });
@@ -315,7 +321,7 @@ async fn postgres_contact_forget_revokes_matching_phone_leases_and_fences_late_r
     retirement.commit().await?;
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), late).await???,
-        KnownResult::LostLease
+        Err(Failure::LostLease)
     );
     for canceled in [pending, retry, running, expired, linked] {
         assert_eq!(

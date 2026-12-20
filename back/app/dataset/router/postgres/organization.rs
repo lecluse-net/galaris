@@ -343,11 +343,21 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
         .status(),
         StatusCode::OK
     );
+    let assignment = || sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.dataset_tag_assignments WHERE dataset_id=$1 AND tag_id=$2",
+    ).bind(doc).bind(Uuid::parse_str(&child).unwrap()).fetch_one(&pool);
+    let stable = assignment().await.unwrap();
+    assert_eq!(
+        put(&classification, &reader_token, json!({"tags":[child],"icon":"folder:blue"}))
+            .send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert_eq!(assignment().await.unwrap(), stable);
     assert_eq!(
         put(
             &classification,
             &reader_token,
-            json!({"tags":[owner_folder]})
+            json!({"tags":[child,owner_folder]})
         )
         .send()
         .await
@@ -355,6 +365,7 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
         .status(),
         StatusCode::NOT_FOUND
     );
+    assert_eq!(assignment().await.unwrap(), stable);
     assert_eq!(
         put(
             &classification,

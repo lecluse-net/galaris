@@ -38,7 +38,7 @@ impl Projection {
     ) -> Result<Self, ApiError> {
         let channels = read::configured_channels(tx).await?;
         let services = sqlx::query_as::<_, Service>(&format!(
-            "{SELECT} WHERE $1 OR id IN (SELECT service_id FROM public.connections
+            "SELECT {SUMMARY}, {FLAGS} FROM public.services WHERE $1 OR id IN (SELECT service_id FROM public.connections
                WHERE agent_id=$2 AND active) ORDER BY code"
         ))
         .bind(include_inactive)
@@ -54,13 +54,12 @@ impl Projection {
         .bind(agent)
         .fetch_all(&mut **tx)
         .await?;
-        let mut ids = Vec::new();
+        let chat_accounts = connections.iter().filter(|row| row.2)
+            .map(|&(id, service, _)| (service, id)).collect::<Vec<_>>();
+        let channels_enabled = crate::app::messenger::native_input::enabled_connections(tx, &chat_accounts).await?;
+        let mut pairs = Vec::with_capacity(connections.len());
         for (id, service_id, chat) in connections {
-            let channel = !chat
-                || crate::app::messenger::native_input::connection_channel_enabled(
-                    tx, service_id, id,
-                )
-                .await?;
+            let channel = !chat || channels_enabled.contains(&(service_id, id));
             let metadata = Metadata {
                 id,
                 service_id,
@@ -72,19 +71,11 @@ impl Projection {
                 .entry(service_id)
                 .or_default()
                 .push(Account { metadata, channel });
-            ids.push(id);
+            pairs.push((id, service_id));
         }
-        let policies = sqlx::query_as::<_,(bool,i32,String,Policy)>(
-            "SELECT true,connection_id,function_name,
-                coalesce(state,case enabled when true then 'enabled' else 'disabled' end)::text
-             FROM public.connection_function_state WHERE connection_id=ANY($1) AND capability_kind='tool'
-             UNION ALL
-             SELECT false,service_id,function_name,
-                coalesce(state,case enabled when true then 'enabled' else 'disabled' end)::text
-             FROM public.service_function_state WHERE service_id=ANY($2) AND capability_kind='tool'")
-            .bind(ids).bind(accounts.keys().copied().collect::<Vec<_>>()).fetch_all(&mut **tx).await?;
+        let policies = capabilities::account_policies(tx, &pairs, Some(Kind::Tool), None).await?;
         let mut overrides = BTreeMap::<_, BTreeMap<_, _>>::new();
-        for (local, id, name, policy) in policies {
+        for (id, local, _, name, policy) in policies {
             overrides
                 .entry((local, id))
                 .or_default()
@@ -123,16 +114,16 @@ impl Projection {
             default: definition.map_or(Policy::Enabled, |d| d.default),
             native: definition.is_some(),
         };
-        let lookup = |local, id| {
+        let lookup = |local| {
             self.overrides
-                .get(&(local, id))
+                .get(&(local, account.metadata.id))
                 .and_then(|rows| rows.get(name))
                 .copied()
         };
         capabilities::project(
             capability,
-            lookup(true, account.metadata.id),
-            lookup(false, group.service.id),
+            lookup(true),
+            lookup(false),
             0,
         )
         .effective_state
@@ -181,13 +172,8 @@ async fn authorize_agent(
     agent: i32,
 ) -> Result<(String, i32), ApiError> {
     actor.lock_identity(tx, headers).await?;
-    if !authorize::check_any_in(&mut **tx, actor, read::READ_PRIVILEGES).await? {
-        return Err(authorize::missing_privileges(
-            headers,
-            read::READ_PRIVILEGES,
-        ));
-    }
-    let global = authorize::check_any_in(&mut **tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+    let global = management_access(tx, actor, read::READ_PRIVILEGES).await?
+        .ok_or_else(|| authorize::missing_privileges(headers, read::READ_PRIVILEGES))?;
     let scope: (String, i32) = sqlx::query_as(
         "SELECT lower(trim(agent_driver)),authorization_version
          FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3)",
@@ -233,33 +219,11 @@ async fn remote(
     headers: &HeaderMap,
     agent: i32,
 ) -> Result<(i32, Results), ApiError> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     let (_, version) = authorize_agent(&mut tx, actor, headers, agent).await?;
-    let ids = sqlx::query_as::<_, (i32, i32)>(
-        "SELECT c.id,c.service_id FROM public.connections c
-         JOIN public.services s ON s.id=c.service_id
-         WHERE c.agent_id=$1 AND c.active AND s.mcp_config<>'null'::jsonb ORDER BY c.id",
-    )
-    .bind(agent)
-    .fetch_all(&mut *tx)
-    .await?;
-    let mut pending = Vec::new();
-    for (id, service_id) in ids {
-        let account = Metadata {
-            id,
-            service_id,
-            agent_id: agent,
-            active: true,
-            managed: true,
-        };
-        if let Some(target) = diagnostics::saved(&mut tx, state, &account).await? {
-            pending.push(probe(state.pool.clone(), id, target));
-        }
-    }
+    let targets = probe_targets(&mut tx, state, agent, None).await?;
     tx.commit().await?;
+    let pending = targets.into_iter().map(|(id, target)| probe(state.pool.clone(), id, target));
     let results = stream::iter(pending).buffer_unordered(4).collect().await;
     Ok((version, results))
 }
@@ -337,10 +301,7 @@ pub(super) async fn catalog(
     let (version, results) = remote(&state, &actor, &headers, agent).await?;
     // Network I/O happened outside SQL. Re-read all grants, active accounts,
     // credential bindings and policy before releasing any metadata.
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
     let (driver, current) = authorize_agent(&mut tx, &actor, &headers, agent).await?;
     if current != version {
         return Err(denied());
@@ -374,6 +335,12 @@ async fn render_catalog(
         .flat_map(|group| group.accounts.iter().map(|account| account.metadata.id))
         .collect::<Vec<_>>();
     let addresses = mail_addresses(tx, &mail).await?;
+    let checked = projection.groups.iter().filter(|group| group.service.external)
+        .flat_map(|group| &group.accounts)
+        .filter(|account| matches!(results.get(&account.metadata.id), Some((_, Some(_)))))
+        .map(|account| account.metadata.clone())
+        .collect::<Vec<_>>();
+    let mut current = diagnostics::saved_many(tx, state, &checked).await?;
     let mut groups = Vec::new();
     for group in &projection.groups {
         if group.accounts.is_empty() {
@@ -385,10 +352,7 @@ async fn render_catalog(
             let external = if !group.service.external {
                 Ok(Vec::new())
             } else if let Some((target, Some(rows))) = results.remove(&id)
-                && diagnostics::saved(tx, state, &account.metadata)
-                    .await?
-                    .as_ref()
-                    == Some(&target)
+                && current.remove(&id).as_ref() == Some(&target)
             {
                 Ok(rows)
             } else {

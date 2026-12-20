@@ -24,37 +24,39 @@ pub(super) async fn source(
     key: &str,
     id: Uuid,
     args: &Value,
-) -> Result<Option<Value>, InferenceError> {
-    let (dataset,revision,name,raw,config,mut capture):(Uuid,i32,String,Value,Value,Value)=sqlx::query_as(
-        "SELECT d.id,d.revision,d.name,d.parameters,d.configuration,c.source_capture
-         FROM lab_evaluation_cases c JOIN lab_evaluation_datasets d ON d.id=c.dataset_id
-         WHERE c.id=$1 AND c.revision=$2 AND d.mechanism=$3 AND c.deleted_at IS NULL AND d.deleted_at IS NULL FOR UPDATE")
-        .bind(id).bind(args["revision"].as_i64().ok_or(INVALID)?).bind(key).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
+) -> Result<Value, InferenceError> {
+    let revision = args["revision"].as_i64().ok_or(INVALID)?;
+    let (target, mut capture) = store::imports::lock_capture(tx, id, key, None, Some(revision))
+        .await
+        .map_err(storage)?
+        .ok_or(INVALID)?;
     let (input, output, readiness) = match prepare(
         tx,
         key,
-        (dataset, revision, name, raw, config),
+        target,
         &mut capture,
         &args["confirmation_token"],
     )
     .await?
     {
-        Prepared::Confirmation(info) => return Ok(Some(info)),
+        Prepared::Confirmation(info) => return Ok(info),
         Prepared::Case {
             input,
             output,
             readiness,
         } => (input, output, readiness),
     };
-    let reference = capture
-        .get("llm")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or(json!({}));
-    sqlx::query("UPDATE lab_evaluation_cases SET input_data=$2,expected_output=$3,reference=$4,source_capture=$5,readiness=$6,revision=revision+1,updated_by=NULL,updated_at=now() WHERE id=$1")
-        .bind(id).bind(input).bind(output).bind(reference).bind(capture).bind(readiness)
-        .execute(&mut **tx).await.map_err(storage)?;
-    Ok(None)
+    let restored = store::CasePatch {
+        input: Some(input),
+        output: Some(output),
+        readiness: Some(readiness),
+        capture: Some(capture),
+        ..Default::default()
+    }
+    .save(tx, id, None)
+    .await
+    .map_err(storage)?;
+    mcp::response(restored)
 }
 
 pub(in crate::app::lab) enum Prepared {
@@ -117,10 +119,7 @@ pub(in crate::app::lab::datasets) async fn prepare_case(
         &capture["input_data"]
     };
     let parameters = edit::parameters(key, raw).map_err(|_| INVALID)?;
-    let mechanism = edit::MECHANISMS
-        .iter()
-        .find(|m| m["key"] == key)
-        .ok_or(INVALID)?;
+    let mechanism = crate::app::lab::catalogue::mechanism(key).ok_or(INVALID)?;
     let fields = |kind: &str| -> Result<Value, InferenceError> {
         let names = mechanism["contract"][kind]["properties"]
             .as_object()

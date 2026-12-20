@@ -1,18 +1,24 @@
 //! Discovery only. Reading model metadata does not admit a paid inference.
 //! Keep managed principal, assignment and run locks through the catalogue read.
 use super::*;
+use crate::core::store::Store;
 use crate::app::{
     llm::inference_router::{require_llm_api, runtime_required},
     mcp::system,
     services::runtime_grants,
 };
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
-pub(in crate::app::llm) async fn scope(
-    state: &AppState,
+pub(in crate::app::llm) enum Scope<'a> {
+    User(&'a PgPool),
+    Managed(Transaction<'static, Postgres>),
+}
+
+pub(in crate::app::llm) async fn scope<'a>(
+    state: &'a AppState,
     headers: &HeaderMap,
     key: Option<&str>,
-) -> Result<Transaction<'static, Postgres>, ApiError> {
+) -> Result<Scope<'a>, ApiError> {
     let invalid_token = || crate::app::llm::inference_router::invalid_token(headers);
     let bearer = key
         .or_else(|| {
@@ -49,7 +55,7 @@ pub(in crate::app::llm) async fn scope(
                 }
             })?;
         require_llm_api(state, &actor, headers).await?;
-        return Ok(state.pool.begin().await?);
+        return Ok(Scope::User(&state.pool));
     }
     let unavailable = || runtime_required(headers);
     let credential = context
@@ -77,15 +83,75 @@ pub(in crate::app::llm) async fn scope(
             .await?
             .ok_or_else(unavailable)?;
     }
-    Ok(tx)
+    Ok(Scope::Managed(tx))
 }
 
-pub(in crate::app::llm) async fn models(
-    tx: &mut PgConnection,
-) -> Result<Vec<(String, Option<String>, Option<i32>, String)>, sqlx::Error> {
+type Selector = (String, Option<i32>, String);
+
+static SELECTORS: Store<(), Vec<Selector>> = Store::new(
+    &["llm_profiles", "llms", "llm_providers"],
+    1,
+    256 * 1024,
+    |_, rows| {
+        if rows.is_empty() || rows.len() > 7 * 256 {
+            return usize::MAX;
+        }
+        let bytes = size_of::<Vec<Selector>>().saturating_add(rows.capacity().saturating_mul(size_of::<Selector>()));
+        rows.iter().fold(bytes, |n, (id, _, capability)| {
+            n.saturating_add(id.capacity()).saturating_add(capability.capacity())
+        })
+    },
+);
+
+async fn selector_rows(db: impl PgExecutor<'_>) -> Result<Vec<Selector>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT l.code,l.label,l.context_length,p.name FROM public.llms l JOIN public.llm_providers p
-        ON p.id=l.llm_provider_id AND p.deleted_at IS NULL
-        WHERE l.deleted_at IS NULL AND l.service_capabilities ? 'chat' ORDER BY l.label,l.id",
-    ).fetch_all(tx).await
+        "SELECT p.code || '/' || x.usage,l.context_length,x.capability FROM public.llm_profiles p
+        CROSS JOIN LATERAL (VALUES (1,'text/ultra-low','chat',p.text_ultra_low_llm_id),
+            (2,'text/low','chat',p.text_low_llm_id),(3,'text/standard','chat',p.text_standard_llm_id),
+            (4,'text/default','chat',p.text_standard_llm_id),(5,'text/high','chat',p.text_high_llm_id),
+            (6,'embedding/default','embedding',p.vector_llm_id),(7,'decision/default','decision',p.decision_llm_id))
+        AS x(position,usage,capability,model_id)
+        JOIN public.llms l ON l.id=x.model_id AND l.deleted_at IS NULL
+        JOIN public.llm_providers c ON c.id=l.llm_provider_id AND c.deleted_at IS NULL
+            AND (c.is_active OR (x.capability='chat' AND c.catalog_code='openai-codex'))
+        WHERE l.primary_capability=x.capability OR l.service_capabilities ? x.capability
+        ORDER BY p.code,x.position",
+    )
+    .fetch_all(db)
+    .await
+}
+
+impl Scope<'_> {
+    pub(super) async fn selectors(
+        self,
+        capabilities: &[&str],
+    ) -> Result<Vec<(String, Option<i32>)>, ApiError> {
+        let rows = match self {
+            Self::User(pool) => SELECTORS.get_or_try_init(pool, (), || selector_rows(pool)).await?,
+            Self::Managed(mut tx) => {
+                let rows = selector_rows(&mut *tx).await?;
+                tx.commit().await?;
+                rows.into()
+            }
+        };
+        Ok(rows.iter().filter(|(_, _, cap)| capabilities.contains(&cap.as_str()))
+            .map(|(id, length, _)| (id.clone(), *length))
+            .collect())
+    }
+
+    pub(in crate::app::llm) async fn models(
+        self,
+    ) -> Result<Vec<(String, String, Option<i32>, String)>, ApiError> {
+        let rows = match self {
+            Self::User(pool) => discovery::models(pool).await?,
+            Self::Managed(mut tx) => {
+                let rows = discovery::models_in(&mut *tx).await?;
+                tx.commit().await?;
+                rows.into()
+            }
+        };
+        Ok(rows.iter().filter(|m| m.chat).filter_map(|m| {
+            Some((m.code.clone(), m.label.clone(), m.context_length, m.provider.clone()?))
+        }).collect())
+    }
 }

@@ -1,21 +1,47 @@
 //! Work-scoped sessions. The executor checks the same owner on every operation.
 //! Only private file references and bounded page observations enter the journal.
-use super::{render_browser, settings};
-use crate::app::{connection::runtime, harness::contracts::InferenceError};
+use super::{render::settings_in, render_browser};
+use crate::app::{
+    connection::runtime, harness::contracts::InferenceError,
+    services::native_capabilities::browser,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, sync::{LazyLock, OnceLock}};
 use uuid::Uuid;
+
+mod owners;
 
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid browser arguments.");
 const BAD: InferenceError = InferenceError::Protocol("Invalid browser response.");
 const STORAGE: InferenceError = InferenceError::Storage;
 type Tx<'a> = Transaction<'a, Postgres>;
+
+struct Input {
+    schema: Value,
+    validator: jsonschema::Validator,
+}
+
+/// Only built-in tools allocate a slot. Compile their canonical schema once,
+/// never a schema received from a client or another tool.
+fn validate(name: &str, schema: &Value, arguments: &Value) -> Result<(), InferenceError> {
+    static INPUTS: LazyLock<BTreeMap<&str, OnceLock<Option<Input>>>> = LazyLock::new(|| {
+        browser::TOOLS.iter().map(|tool| (tool.name, OnceLock::new())).collect()
+    });
+    let input = INPUTS.get(name).ok_or(INVALID)?
+        .get_or_init(|| {
+            let schema = browser::schema(name);
+            let validator = jsonschema::validator_for(&schema).ok()?;
+            Some(Input { schema, validator })
+        })
+        .as_ref()
+        .ok_or(STORAGE)?;
+    if input.schema != *schema || !input.validator.is_valid(arguments) {
+        return Err(INVALID);
+    }
+    Ok(())
+}
 
 pub(crate) struct Plan {
     agent: i32,
@@ -38,12 +64,7 @@ impl Plan {
         schema: &Value,
         mut body: Value,
     ) -> Result<Box<Self>, InferenceError> {
-        if !jsonschema::validator_for(schema)
-            .map_err(|_| STORAGE)?
-            .is_valid(&body)
-        {
-            return Err(INVALID);
-        }
+        validate(name, schema, &body)?;
         let action = name.strip_prefix("browser_").ok_or(INVALID)?;
         let operation = match action {
             "open" => "open",
@@ -94,7 +115,7 @@ impl Plan {
             }
         }
         body["owner"] = json!({"agent_id":agent,"work_id":format!("{work}:{run}:{connection}")});
-        body["settings"] = settings(tx).await.map_err(|_| STORAGE)?;
+        body["settings"] = settings_in(tx).await.map_err(|_| STORAGE)?;
         Ok(Box::new(Self {
             agent,
             work,
@@ -161,21 +182,19 @@ impl Plan {
             // The executor repeats the check inside the serialized session operation.
             body["expected_snapshot"] = current;
         }
+        let slot = (self.operation != "close").then(owners::reserve).transpose()?;
         let raw=render_browser(self.operation,body,limit).await
             .map_err(|_|InferenceError::Unavailable("Browser operation failed. Check the session and destination policy before retrying."))?;
         let result: Value = serde_json::from_slice(&raw).map_err(|_| BAD)?;
         let id = result["session_id"].as_str().ok_or(BAD)?;
-        if Uuid::parse_str(id).is_err()
-            || self.operation != "open" && result["session_id"] != self.body["session_id"]
-        {
+        let id = Uuid::parse_str(id).map_err(|_| BAD)?;
+        if self.operation != "open" && result["session_id"] != self.body["session_id"] {
             return Err(BAD);
         }
-        if self.operation == "close" {
-            if result["closed"] != true {
-                return Err(BAD);
-            }
-        } else {
-            self.watch(pool);
+        let owner = (self.work, self.run, self.connection, self.agent);
+        if let Some(slot) = slot {
+            let ttl = self.body["settings"]["session_ttl_seconds"].as_u64().ok_or(STORAGE)?;
+            owners::track(pool, owner, id, ttl, slot);
             if !result["revision"].is_u64()
                 || !result["url"].is_string()
                 || !result["title"].is_string()
@@ -187,6 +206,10 @@ impl Plan {
             {
                 return Err(BAD);
             }
+        } else if result["closed"] == true {
+            owners::release(pool, owner, id);
+        } else {
+            return Err(BAD);
         }
         Ok(result)
     }
@@ -255,76 +278,21 @@ impl Plan {
             Ok(result)
         }
     }
+}
 
-    fn watch(&self, pool: &PgPool) {
-        // Keep one watcher per live owner. The executor's own idle expiry
-        // also releases sessions if the backend exits unexpectedly.
-        static OWNERS: LazyLock<Mutex<HashMap<(Uuid, Uuid, i32), Instant>>> =
-            LazyLock::new(Default::default);
-        let id = (self.work, self.run, self.connection);
-        let deadline = Instant::now()
-            + Duration::from_secs(
-                self.body["settings"]["session_ttl_seconds"]
-                    .as_u64()
-                    .unwrap_or(120)
-                    + 60,
-            );
-        if OWNERS.lock().unwrap().insert(id, deadline).is_some() {
-            return;
-        }
-        let pool = pool.clone();
-        let owner = self.body["owner"].clone();
-        let agent = self.agent;
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                // Parking an approval releases the active identity. The retry
-                // still owns this run until its successor takes over, including
-                // the interval between a decision and the next lease.
-                let done = sqlx::query_scalar::<_, bool>(
-                    "SELECT NOT EXISTS(
-                        SELECT FROM work w
-                        JOIN connections c ON c.id=$2 AND c.agent_id=w.agent_id AND c.active
-                        WHERE w.id=$1 AND w.agent_id=$4 AND w.deleted_at IS NULL
-                          AND NOT w.cancel_requested AND w.status NOT IN ('SUCCESS','ERROR')
-                          AND (w.data#>>'{_agent_run_identity,request_run_id}'=$3
-                            OR (w.status='DISPATCH' AND w.lease_token IS NULL
-                              AND NOT (w.data ? '_agent_run_identity')
-                              AND EXISTS(
-                                SELECT FROM work_attempts p
-                                WHERE p.work_id=w.id AND p.attempt_number=w.attempt_count
-                                  AND p.status='WAITING_APPROVAL' AND p.finished_at IS NOT NULL
-                                  AND w.data#>'{native_retry,previous_attempt}'=to_jsonb(p.id)
-                                  AND p.data#>>'{agent_run,request_run_id}'=$3))))",
-                )
-                .bind(id.0)
-                .bind(id.2)
-                .bind(id.1.to_string())
-                .bind(agent)
-                .fetch_one(&pool)
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "Could not check browser session ownership");
-                    false
-                });
-                {
-                    let mut owners = OWNERS.lock().unwrap();
-                    if !done && owners.get(&id).is_some_and(|t| *t > Instant::now()) {
-                        continue;
-                    }
-                    owners.remove(&id);
-                }
-                if done
-                    && render_browser("close-owner", json!({"owner":owner}), 4096)
-                        .await
-                        .is_err()
-                {
-                    tracing::warn!(
-                        "Browser owner cleanup failed. The executor will expire idle sessions."
-                    );
-                }
-                break;
-            }
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_tool_validation_stays_scoped_to_the_registered_operation() {
+        let name = "browser_type";
+        let schema = browser::schema(name);
+        let mut args = json!({"session_id":Uuid::new_v4(),"ref":"e4","text":"synthetic"});
+        assert!(validate(name, &json!({}), &args).is_err());
+        assert!(validate(name, &schema, &args).is_ok());
+        assert!(validate("browser_click", &schema, &args).is_err());
+        args["ref"] = json!("invalid");
+        assert!(validate(name, &schema, &args).is_err());
     }
 }

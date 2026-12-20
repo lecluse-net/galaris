@@ -4,9 +4,9 @@ use crate::{
     app::{
         lab::{
             datasets::{configuration, create::invalid, edit, preview},
-            mcp::REGISTRY,
+            catalogue,
         },
-        llm::profile_selection::normalized_profile_effort,
+        llm::profile_selection::{lock_current_profile_id, lock_tier},
     },
     core::http::ApiError,
 };
@@ -24,31 +24,14 @@ pub(super) fn score_version(mechanism: &str) -> Option<&'static str> {
     }
 }
 
-pub(in crate::app::lab) async fn current(db: &mut PgConnection) -> Result<Option<i32>, ApiError> {
-    let value = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='llm_profile_id' FOR SHARE",
-    )
-    .fetch_optional(db)
-    .await?
-    .flatten();
-    Ok(value.and_then(|s| s.trim().parse().ok()))
-}
-
 /// The Lab judge uses the high tier even if an explicit judge model was
 /// selected. Keep its reasoning setting independent of the model override.
 pub(in crate::app::lab) async fn profile(
     db: &mut PgConnection,
 ) -> Result<(Option<i32>, Value), ApiError> {
-    let active = current(db).await?;
-    let (model, effort) = sqlx::query_as::<_, (Option<i32>, Option<String>)>(
-        "SELECT text_high_llm_id,text_high_reasoning_effort FROM public.llm_profiles
-         WHERE id=$1 FOR SHARE",
-    )
-    .bind(active)
-    .fetch_optional(db)
-    .await?
-    .unwrap_or_default();
-    Ok((model, json!(normalized_profile_effort(effort.as_deref()))))
+    let active = lock_current_profile_id(db).await?;
+    let (model, effort) = lock_tier(db, active, "high").await?;
+    Ok((model, json!(effort)))
 }
 
 pub(super) async fn reasoning_effort(
@@ -64,13 +47,7 @@ pub(super) async fn reasoning_effort(
     };
     let agent = agent.filter(|_| mechanism == "dispatcher");
     let selected = if let Some(agent) = agent {
-        let Some(profile) = sqlx::query_scalar::<_, Option<i32>>(
-            "SELECT profile_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(agent)
-        .fetch_optional(&mut *db)
-        .await?
-        else {
+        let Some(profile) = crate::app::agent::lock_profile_in(db, agent, None).await? else {
             return Ok(None);
         };
         profile
@@ -80,31 +57,16 @@ pub(super) async fn reasoning_effort(
     // An explicit profile with an unset tier never borrows the current tier.
     let profile = match selected {
         Some(profile) => Some(profile),
-        None => current(db).await?,
+        None => lock_current_profile_id(db).await?,
     };
-    let effort = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT CASE $2::text WHEN 'low' THEN text_low_reasoning_effort
-                  WHEN 'ultra_low' THEN text_ultra_low_reasoning_effort
-                  ELSE text_high_reasoning_effort END
-         FROM public.llm_profiles WHERE id=$1 FOR SHARE",
-    )
-    .bind(profile)
-    .bind(tier)
-    .fetch_optional(db)
-    .await?
-    .flatten();
-    Ok(normalized_profile_effort(effort.as_deref()))
+    Ok(lock_tier(db, profile, tier).await?.1)
 }
 
-pub(in crate::app::lab) async fn generation_model(db: &mut PgConnection) -> Result<Option<i32>, ApiError> {
-    let active = current(db).await?;
-    Ok(sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT text_ultra_low_llm_id FROM public.llm_profiles WHERE id=$1 FOR SHARE",
-    )
-    .bind(active)
-    .fetch_optional(db)
-    .await?
-    .flatten())
+pub(in crate::app::lab) async fn generation_model(
+    db: &mut PgConnection,
+) -> Result<Option<i32>, ApiError> {
+    let active = lock_current_profile_id(db).await?;
+    Ok(lock_tier(db, active, "ultra_low").await?.0)
 }
 
 pub(in crate::app::lab) async fn snapshot(
@@ -180,10 +142,7 @@ fn common(mechanism: &str, dataset: &Value) -> Result<Value, ApiError> {
     }
     // The full registry retains Python's numeric representation (50.0 versus
     // 50), which participates in the cross-runtime corpus fingerprints.
-    let descriptor = REGISTRY
-        .iter()
-        .find(|item| item["key"] == mechanism)
-        .ok_or_else(invalid)?;
+    let descriptor = catalogue::mechanism(mechanism).ok_or_else(invalid)?;
     let parameters = edit::parameters(mechanism, dataset["parameters"].clone())?;
     let mut result = json!({
         "dataset_purpose": dataset["purpose"],

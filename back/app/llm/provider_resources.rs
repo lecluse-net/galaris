@@ -452,7 +452,10 @@ async fn decision_models(base: &str, key: Option<&str>) -> Result<Vec<Value>, Ap
         .collect())
 }
 
-pub(super) async fn metadata(provider: &Provider, model: &str) -> Result<Value, ApiError> {
+pub(super) async fn metadata(
+    provider: &Provider<impl provider_admin::Credential>,
+    model: &str,
+) -> Result<Value, ApiError> {
     let Some(profile) = provider.legacy_profile() else {
         return Ok(Value::Null);
     };
@@ -513,7 +516,7 @@ pub(super) async fn discover(
     capability: &str,
     refresh: bool,
 ) -> Result<Vec<Value>, ApiError> {
-    let mut models = discover_live(state, provider, capability).await?;
+    let mut models = discover_resources(state, provider, capability, refresh).await?;
     if let Some(profile) = provider.legacy_profile() {
         enrich_provider_models(&bridge::models_dev::CATALOG, profile, &mut models, refresh).await;
     }
@@ -553,6 +556,15 @@ pub(super) async fn discover_live(
     state: &AppState,
     provider: &Provider,
     capability: &str,
+) -> Result<Vec<Value>, ApiError> {
+    discover_resources(state, provider, capability, false).await
+}
+
+async fn discover_resources(
+    state: &AppState,
+    provider: &Provider,
+    capability: &str,
+    refresh: bool,
 ) -> Result<Vec<Value>, ApiError> {
     if !provider.capabilities().contains(&capability) {
         return Err(ApiError::new(
@@ -608,7 +620,7 @@ pub(super) async fn discover_live(
             bridge::openai::codex::catalog::models(state, provider.id, provider.user_id).await?
         }
         Some("elevenlabs" | "google-cloud-tts" | "azure-speech" | "byteplus" | "sunoapi") => {
-            super::provider_specialized::resources(provider, key.as_deref(), capability).await?
+            super::provider_specialized::resources(provider, key.as_deref(), capability, refresh).await?
         }
         Some("huggingface") if !matches!(capability, "chat" | "vision") => {
             super::provider_specialized::huggingface(key.as_deref(), capability).await?

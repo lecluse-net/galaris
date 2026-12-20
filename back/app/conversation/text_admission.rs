@@ -1,7 +1,7 @@
 //! Freeze and claim a new native direct text conversation in the caller's transaction.
 
 use serde_json::{Value, json};
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
@@ -14,7 +14,7 @@ use super::{
 };
 use crate::app::{
     harness::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
-    llm::store::InferenceStore,
+    llm::{embedded_limit, profile_selection, store::InferenceStore},
     messenger::native_input::{self, Anchor, Target},
 };
 
@@ -42,22 +42,7 @@ impl From<sqlx::Error> for TextRejection {
     }
 }
 
-#[derive(FromRow)]
-struct AgentProfile {
-    profile_id: Option<i32>,
-    first_name: String,
-    last_name: String,
-    job_title: Option<String>,
-    personality: Option<String>,
-    job_description: Option<String>,
-}
-
-#[derive(FromRow)]
-pub(super) struct Model {
-    pub id: i32,
-    pub code: String,
-    pub reasoning_effort: Option<String>,
-}
+pub(super) use profile_selection::TextModel as Model;
 
 pub(crate) struct Plan(Admission);
 
@@ -70,6 +55,7 @@ struct NewRound {
     model: Model,
     system_prompt: String,
     request_limit: u32,
+    tool_call_limit: u32,
     paused: Option<PausedSource>,
 }
 
@@ -128,11 +114,12 @@ pub(crate) async fn prepare(
          Work submission alone never confirms scheduling or delivery.",
         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     ));
-    let request_limit = request_limit(db).await?;
+    let (request_limit, tool_call_limit) = embedded_limit::limits(db, true).await?;
     Ok(Plan(Admission::New(NewRound {
         model,
         system_prompt,
         request_limit,
+        tool_call_limit: tool_call_limit.ok_or(TextRejection::Unsupported)?,
         paused,
     })))
 }
@@ -184,37 +171,18 @@ pub(super) async fn model_context_for_room(
     tier: TextTier,
     group: bool,
 ) -> Result<(Model, String), TextRejection> {
-    let profile = sqlx::query_as::<_, AgentProfile>(
-        "SELECT profile_id, first_name, last_name, job_title, left(personality, 4096) AS personality,
-                left(job_description, 4096) AS job_description
-         FROM public.agents WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
-    ).bind(agent_id).fetch_optional(&mut **db).await?.ok_or(TextRejection::Unsupported)?;
+    let profile = crate::app::agent::lock_conversation_profile(db, agent_id)
+        .await?
+        .ok_or(TextRejection::Unsupported)?;
     let profile_id = match profile.profile_id {
         Some(id) => Some(id),
-        None => sqlx::query_scalar::<_, Option<String>>(
-            "SELECT value FROM public.params WHERE name = 'llm_profile_id' FOR SHARE",
-        )
-        .fetch_optional(&mut **db)
-        .await?
-        .flatten()
-        .and_then(|id| id.trim().parse::<i32>().ok()),
+        None => profile_selection::lock_current_profile_id(db).await?,
     }
     .ok_or(TextRejection::ModelUnavailable)?;
-    // Python aliases Conversation to the low text tier and Deep execution to standard.
     let standard = matches!(tier, TextTier::StandardExecution);
-    let mut model = sqlx::query_as::<_, Model>(
-        "SELECT m.id, m.code, CASE WHEN $2 THEN p.text_standard_reasoning_effort
-                                  ELSE p.text_low_reasoning_effort END AS reasoning_effort
-         FROM public.llm_profiles p JOIN public.llms m
-           ON m.id = CASE WHEN $2 THEN p.text_standard_llm_id ELSE p.text_low_llm_id END
-         WHERE p.id = $1 AND m.resource_type = 'model' AND m.input_text AND m.output_text
-         FOR SHARE OF p, m",
-    )
-    .bind(profile_id)
-    .bind(standard)
-    .fetch_optional(&mut **db)
-    .await?
-    .ok_or(TextRejection::ModelUnavailable)?;
+    let mut model = profile_selection::lock_text_model(db, profile_id, standard)
+        .await?
+        .ok_or(TextRejection::ModelUnavailable)?;
     model.reasoning_effort = model
         .reasoning_effort
         .and_then(|effort| normalized_effort(&effort).map(str::to_owned));
@@ -230,32 +198,6 @@ pub(super) async fn model_context_for_room(
         profile.job_description.as_deref().unwrap_or_default(),
     );
     Ok((model, system_prompt))
-}
-
-pub(super) async fn request_limit(db: &mut Tx<'_>) -> Result<u32, sqlx::Error> {
-    let configured = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name = 'WORK_AGENT_MAX_REQUESTS' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await?
-    .flatten();
-    Ok(configured
-        .as_deref()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .filter(|value| (1..=500).contains(value))
-        .unwrap_or(200))
-}
-
-pub(super) async fn model_accepts_image(db: &mut Tx<'_>, model: i32) -> Result<bool, sqlx::Error> {
-    Ok(
-        sqlx::query_scalar(
-            "SELECT input_image FROM public.llms WHERE id=$1 AND deleted_at IS NULL",
-        )
-        .bind(model)
-        .fetch_optional(&mut **db)
-        .await?
-        .unwrap_or(false),
-    )
 }
 
 pub(crate) struct Turn<'a> {
@@ -322,7 +264,7 @@ pub(crate) async fn admit(
         if plan.paused.is_some() {
             return Err(TextRejection::Busy);
         }
-        if !model_accepts_image(db, plan.model.id).await? {
+        if !plan.model.input_image {
             return Err(TextRejection::ModelUnavailable);
         }
     }
@@ -417,8 +359,7 @@ pub(crate) async fn admit(
     };
     let mut admission = json!({"model_id": claim.model_id, "model_code": claim.model_code,
         "reasoning_effort": claim.reasoning_effort, "request_limit": plan.request_limit});
-    admission["tool_call_limit"] =
-        json!(crate::app::llm::embedded_limit::tool_call_limit(db).await?);
+    admission["tool_call_limit"] = json!(plan.tool_call_limit);
     admission["tool_calls_used"] = json!(0);
     if let Some(paused) = plan.paused
         && let Some(predecessor_attempt) = paused.draining_attempt

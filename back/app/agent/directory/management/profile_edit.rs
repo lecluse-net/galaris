@@ -27,14 +27,16 @@ impl Permit {
             .unwrap_or_default();
         if (teams.is_empty() && !self.global_delegation)
             || (!teams.is_empty()
-                && (!has(tx, self.manager, "TEAM_ACCESS").await?
-                    || !has(tx, self.manager, "TEAM_MEMBERS_EDIT").await?))
+                && !has_all(tx, self.manager, &["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"]).await?)
         {
             return Err(InferenceError::Forbidden);
         }
         let active:Value=sqlx::query_scalar("SELECT jsonb_build_object('manager',u.id,'title',t.label,'gender',t.gender)
             FROM public.users u CROSS JOIN public.titles t WHERE u.id=$1 AND u.is_active AND t.id=$2 FOR SHARE")
             .bind(manager).bind(title).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+        if teams.is_empty() {
+            return Ok(json!({"references":active,"teams":[]}));
+        }
         let authorized: Vec<Value> = sqlx::query_scalar(
             "SELECT jsonb_build_object('id',g.id,'name',g.name)
             FROM public.agent_groups g WHERE g.id=ANY($1) AND g.deleted_at IS NULL AND
@@ -81,14 +83,10 @@ impl Permit {
                 return Err(InferenceError::Forbidden);
             }
             let id: i32 = serde_json::from_value(manager.clone()).map_err(|_| INVALID)?;
-            sqlx::query_scalar::<_, i32>(
-                "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
-            )
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|_| InferenceError::Storage)?
-            .ok_or(InferenceError::Forbidden)?;
+            crate::core::user::lock_active(tx, id)
+                .await
+                .map_err(|_| InferenceError::Storage)?
+                .ok_or(InferenceError::Forbidden)?;
         }
         let previous: Vec<i32> = sqlx::query_scalar(
             "SELECT team_id FROM public.agent_teams WHERE agent_id=$1 ORDER BY team_id FOR SHARE",
@@ -98,9 +96,7 @@ impl Permit {
         .await
         .map_err(|_| InferenceError::Storage)?;
         if let Some(input) = changes.get("team_ids") {
-            if !has(tx, self.manager, "TEAM_ACCESS").await?
-                || !has(tx, self.manager, "TEAM_MEMBERS_EDIT").await?
-            {
+            if !has_all(tx, self.manager, &["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"]).await? {
                 return Err(InferenceError::Forbidden);
             }
             let requested: Vec<i32> = serde_json::from_value(input.clone()).map_err(|_| INVALID)?;

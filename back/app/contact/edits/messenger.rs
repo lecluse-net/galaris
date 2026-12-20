@@ -26,7 +26,7 @@ async fn by_source(
     source: &str,
 ) -> Result<Option<Projection>, ApiError> {
     Ok(sqlx::query_as(
-        "SELECT id,managed_source_ref,metadata FROM public.memory_items
+        "SELECT id,title,managed_source_ref,metadata FROM public.memory_items
          WHERE owner_agent_id=$1 AND provider_code='native' AND source_managed
            AND managed_source_kind='messenger_contact' AND managed_source_ref=$2
            AND deleted_at IS NULL FOR UPDATE",

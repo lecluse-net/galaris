@@ -80,15 +80,10 @@ pub(crate) async fn invoke(
         Err(e) => return Err(e),
     };
     // Context::lock has serialized native admissions for this room.
-    let fresh=sqlx::query_scalar::<_,bool>(
-        "SELECT EXISTS(SELECT FROM public.conversation_round_messages i
-         JOIN public.messenger_messages m ON m.id=i.message_id AND m.messenger_room_id=$1
-         WHERE i.round_id=$2 AND i.role='input' AND m.direction='inbound' AND m.deleted_at IS NULL
-           AND m.requester_user_id=$3 AND m.platform='internal' AND m.status='admitted'
-           AND NOT EXISTS(SELECT FROM public.messenger_messages n WHERE n.messenger_room_id=$1
-             AND n.direction='inbound' AND n.deleted_at IS NULL AND n.journal_position>m.journal_position)
-         FOR SHARE OF i,m)"
-    ).bind(room).bind(binding.run).bind(requester).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+    let fresh = crate::app::conversation::inference::lock_current_input(
+        tx, room, binding.run, requester,
+    )
+    .await?;
     if !fresh {
         return Err(InferenceError::Forbidden);
     }

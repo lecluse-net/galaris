@@ -6,10 +6,9 @@ use super::{
     native_launch,
     realtime::{self, Status},
     scheduled_admission::{PROFILE, event},
-    variable_history::{Access, require_run},
+    run_access::{Access, require_run},
 };
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -99,15 +98,14 @@ async fn locked(
         return Err(bad("Invalid input revision"));
     }
     actor.lock_identity(tx, headers).await?;
-    require_run(tx, actor, headers, id, None, Access::Control).await?;
+    let grants = super::run_access::Grants::lock_execution(tx, actor.user.id, actor.role_id).await?;
+    let access = grants.require_run(tx, actor, headers, id, None, Access::Control).await?;
     let run:Run=sqlx::query_as(
         "SELECT id,process_id,launcher_agent_id,status,data_revision,launch_snapshot,engine_metadata,input,data,input_provenance,
            EXISTS(SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id) OR EXISTS(SELECT FROM public.process_node_runs n WHERE n.run_id=r.id) AS admitted
          FROM public.process_runs r WHERE id=$1 AND deleted_at IS NULL AND engine_code='galaris' FOR UPDATE OF r")
         .bind(id).fetch_optional(&mut **tx).await?.ok_or_else(unavailable)?;
-    let global = authorize::check_any_in(&mut **tx, actor, &["AGENT_MANAGE_ALL"]).await?;
-    if sqlx::query_scalar::<_,i32>("SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE")
-        .bind(run.launcher_agent_id).bind(actor.user.id).bind(global).fetch_optional(&mut **tx).await?.is_none(){
+    if !crate::app::agent::lock_managed(tx, run.launcher_agent_id, actor.user.id, access.global).await? {
         return Err(unavailable())
     }
     if run.waiting()

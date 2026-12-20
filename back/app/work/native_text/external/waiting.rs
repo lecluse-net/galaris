@@ -78,18 +78,14 @@ pub(super) async fn continuation(
 pub(in crate::app::work::native_text) async fn wake(
     pool: &PgPool,
     key: &Encryption,
-) -> Result<(), LaunchError> {
-    super::children::wake(pool, key).await?;
-    let ids=sqlx::query_scalar::<_,Uuid>("SELECT w.id FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
- WHERE w.status='DISPATCH' AND w.paused AND w.lease_owner=$1 AND w.data->'pause_reasons'='[\"approval\"]'::jsonb
- AND a.status='WAITING_APPROVAL' AND a.data ? 'native_runtime_wait'
- AND NOT w.cancel_requested AND w.deleted_at IS NULL
- AND (w.next_attempt_at IS NULL OR w.next_attempt_at<=clock_timestamp()
-      OR NOT EXISTS(SELECT FROM public.service_action_authorizations r WHERE r.status='pending' AND a.data->'native_runtime_wait' ? r.id::text))
- ORDER BY w.next_attempt_at NULLS FIRST,w.updated_at,w.id LIMIT 32").bind(WORKER).fetch_all(pool).await?;
+    children: Vec<Uuid>,
+    ids: Vec<Uuid>,
+) -> Result<bool, LaunchError> {
+    let mut skipped = super::children::wake(pool, key, children).await?;
     for work in ids {
         let mut tx = pool.begin().await?;
         let Some(old) = held(&mut tx, work).await? else {
+            skipped = true;
             continue;
         };
         let (number, mut data) = sqlx::query_as::<_, (i32, Value)>(
@@ -152,5 +148,5 @@ pub(in crate::app::work::native_text) async fn wake(
         crate::core::websocket::notify(&mut tx, "task.update", None, json!({"id":work})).await?;
         tx.commit().await?;
     }
-    Ok(())
+    Ok(skipped)
 }

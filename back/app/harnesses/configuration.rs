@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgConnection, Postgres, Transaction, types::Json};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction, types::Json};
 use uuid::Uuid;
 
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
         dispatch::{DriverPolicy, Effort},
         harness::claude_execution::runtime_unavailability,
     },
-    core::http::AppState,
+    core::{http::AppState, store::Store},
 };
 
 const CONFIGURABLE: &[&str] = &[
@@ -505,21 +505,46 @@ fn describe(
     }
 }
 
-pub(super) async fn list(
-    db: &mut PgConnection,
-) -> Result<Vec<Configuration>, Error> {
+// A settings page may reuse the three validated policies. Admission and
+// editing still lock the exact revisions in their respective transactions.
+type Policies = Vec<(i32, ExecutionPolicy)>;
+static POLICIES: Store<(), Policies> = Store::new(
+    &["harness_execution_configurations"],
+    1,
+    64 * 1024,
+    |_, rows| {
+        if rows.len() != PROVIDERS.len() {
+            return usize::MAX;
+        }
+        let bytes = size_of::<Policies>().saturating_add(
+            rows.capacity().saturating_mul(size_of::<(i32, ExecutionPolicy)>()),
+        );
+        // Charge a full B-tree node per validated capability, even when shared.
+        rows.iter().fold(bytes, |bytes, (_, policy)| {
+            policy.disabled_capabilities.iter().fold(bytes, |n, name| {
+                n.saturating_add(1024).saturating_add(name.capacity())
+            })
+        })
+    },
+);
+
+async fn load_policies(pool: &PgPool) -> Result<Policies, Error> {
     let codes = PROVIDERS
         .iter()
         .map(|provider| provider.code)
         .collect::<Vec<_>>();
-    let rows = stored_policies(db, &codes, "").await?;
+    let rows = stored_policies(&mut *pool.acquire().await?, &codes, "").await?;
     PROVIDERS
         .iter()
-        .map(|provider| {
-            let (revision, policy) = effective_policy(provider.code, &rows)?;
-            Ok(describe(provider, policy, revision))
-        })
+        .map(|provider| effective_policy(provider.code, &rows))
         .collect()
+}
+
+pub(super) async fn list(pool: &PgPool) -> Result<Vec<Configuration>, Error> {
+    let rows = POLICIES.get_or_try_init(pool, (), || load_policies(pool)).await?;
+    Ok(PROVIDERS.iter().zip(rows.iter())
+        .map(|(provider, (revision, policy))| describe(provider, policy.clone(), *revision))
+        .collect())
 }
 
 pub(super) async fn save(

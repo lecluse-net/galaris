@@ -8,11 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::message_router::lock_chat_grant;
 use crate::{
     app::messenger::native_read_marker::{self, ReadMarker},
     core::{
-        authorize,
         http::{ApiError, AppState, localized},
         user::LocalizedAccount,
     },
@@ -41,7 +39,11 @@ async fn mark_read(
     RawQuery(query): RawQuery,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<MutationResult>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
+    let mut db = state
+        .pool
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await?;
+    super::access::require(&mut db, &actor, &headers, ACCESS, forbidden).await?;
     let input = body
         .ok()
         .filter(|Json(value)| value.is_object())
@@ -59,13 +61,6 @@ async fn mark_read(
                 ),
             )
         })?;
-    let mut db = state
-        .pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await?;
-    if lock_chat_grant(&mut db, &actor, ACCESS).await?.is_none() {
-        return Err(forbidden(&headers));
-    }
     let agent_view = super::preference_router::authorize_viewer_query(
         &mut db, &actor, &headers, room, query.as_deref(),
     )

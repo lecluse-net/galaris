@@ -42,29 +42,27 @@ pub(crate) async fn available(
     {
         return Ok(false);
     }
-    let account = sqlx::query_as::<_, (i32, i32)>(
-        "SELECT c.id,c.service_id FROM public.connections c
-        JOIN public.services s ON s.id=c.service_id AND s.code='chat'
-        WHERE c.active AND c.agent_id=$1 AND EXISTS(
+    sqlx::query_scalar::<_, bool>(concat!(
+        "SELECT ",
+        include_str!("../channel_enabled.sql"),
+        " FROM public.connections c
+        JOIN public.services s ON s.id=c.service_id AND s.code='chat' ",
+        include_str!("../channel_setting.sql"),
+        " WHERE c.active AND c.agent_id=$1 AND EXISTS(
             SELECT 1 FROM public.messenger_rooms r
             JOIN public.messenger_room_users m ON m.room_id=r.id AND m.role='owner'
             JOIN public.messenger_users u ON u.id=m.user_id AND u.service_id=s.id
               AND u.galaris_user_id=$2 AND u.deleted_at IS NULL
             WHERE r.connection_id=c.id AND r.kind='direct' AND r.conversation_type='text'
               AND r.deleted_at IS NULL)
-        LIMIT 1 FOR SHARE OF c,s",
-    )
+        LIMIT 1 FOR SHARE OF c,s"
+    ))
     .bind(agent)
     .bind(requester)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| InferenceError::Storage)?;
-    let Some((connection, service)) = account else {
-        return Ok(false);
-    };
-    native_input::connection_channel_enabled(tx, service, connection)
-        .await
-        .map_err(|_| InferenceError::Storage)
+    .map(|enabled| enabled.unwrap_or(false))
+    .map_err(|_| InferenceError::Storage)
 }
 
 pub(crate) async fn load(
@@ -97,7 +95,8 @@ pub(crate) async fn load(
         "SELECT r.id FROM public.messenger_rooms r
         JOIN public.connections c ON c.id=r.connection_id AND c.active AND c.agent_id=$1
         JOIN public.services s ON s.id=c.service_id AND s.code='chat'
-        WHERE r.deleted_at IS NULL AND (r.external_id=$2 OR r.id::text=$2) LIMIT 2",
+        WHERE r.deleted_at IS NULL AND (r.external_id=$2 OR r.id::text=$2)
+        ORDER BY r.id LIMIT 2 FOR NO KEY UPDATE OF r",
     )
     .bind(agent)
     .bind(room)
@@ -107,7 +106,7 @@ pub(crate) async fn load(
     let [id] = room_ids.as_slice() else {
         return Err(InferenceError::Forbidden);
     };
-    let target = native_input::lock_target(tx, *id, requester)
+    let target = native_input::text_target(tx, *id, requester)
         .await?
         .filter(|t| t.agent_id == agent && t.connection_id == connection)
         .ok_or(InferenceError::Forbidden)?;

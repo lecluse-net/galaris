@@ -170,16 +170,18 @@ impl CommandPlan {
                     DENIED
                 }
             })?;
-        let installation = native::active_in(db, connection, &account.credentials, Some(key))
-            .await
-            .map_err(|_| InferenceError::Storage)?;
         // A release belonging to a former host/pin must never turn a signed
         // command into a plain SSH command on the replacement machine.
-        if installation.is_none() && sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM console_exec_credentials WHERE connection_id=$1 AND phase='active')",
-        ).bind(connection).fetch_one(db).await.map_err(|_| InferenceError::Storage)? {
-            return Err(DENIED);
-        }
+        let installation = native::StoredKey::active(db, connection)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .map(|release| {
+                if release.connection_scope != native::scope(connection, &account.credentials) {
+                    return Err(DENIED);
+                }
+                release.decrypt(key).ok_or(InferenceError::Storage)
+            })
+            .transpose()?;
         Ok(Self {
             account,
             installation,

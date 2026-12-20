@@ -1,6 +1,6 @@
 //! Canonical Lab expectations. These output models ignore extra fields and
 //! use empty lists for optional arrays without an explicit schema default.
-use super::{ApiError, MECHANISMS, Value, invalid, json};
+use super::{ApiError, Value, invalid, json};
 
 fn fill(value: &mut Value, schema: &Value) -> Result<(), ApiError> {
     let properties = schema["properties"].as_object().ok_or_else(invalid)?;
@@ -25,10 +25,7 @@ fn fill(value: &mut Value, schema: &Value) -> Result<(), ApiError> {
 }
 
 pub(super) fn normalize(mechanism: &str, output: &mut Value) -> Result<(), ApiError> {
-    let definition = MECHANISMS
-        .iter()
-        .find(|item| item["key"] == mechanism)
-        .ok_or_else(invalid)?;
+    let definition = crate::app::lab::catalogue::mechanism(mechanism).ok_or_else(invalid)?;
     let schema = &definition["algorithm"]["output_schema"];
     fill(output, schema)?;
     let nested: &[(&str, &str)] = match mechanism {

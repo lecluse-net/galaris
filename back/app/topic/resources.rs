@@ -8,6 +8,37 @@ use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+/// The console checks the signed-in user and the selected agent separately.
+/// Validate the live Topic connection again on every page and every detail.
+pub(crate) async fn browse_files(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    id: Option<&str>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',t.id,'title',t.title,
+                'description',CASE WHEN $2::text IS NOT NULL THEN t.description END,
+                'revision',t.revision,'keywords',t.keywords,'memory_item_id',t.memory_item_id,
+                'created_at',t.created_at,'updated_at',t.updated_at)
+         FROM public.topics t
+         WHERE t.deleted_at IS NULL AND ($2::text IS NULL OR t.id=$2::text::uuid)
+           AND EXISTS(SELECT FROM public.connections c JOIN public.services s ON s.id=c.service_id
+                      WHERE c.agent_id=$1 AND c.active AND s.code='topic')
+           AND ($3='' OR strpos(lower(t.title),lower($3))>0 OR strpos(lower(t.description),lower($3))>0)
+         ORDER BY t.title,t.id OFFSET $4 LIMIT $5",
+    )
+    .bind(agent)
+    .bind(id)
+    .bind(query)
+    .bind(offset as i64)
+    .bind(limit as i64)
+    .fetch_all(&mut **tx)
+    .await
+}
+
 pub(crate) async fn fetch(tx: &mut Tx<'_>, agent: i32, id: Uuid) -> Result<Value, InferenceError> {
     rows(tx, agent, Some(id), "", 0, 1)
         .await?
@@ -144,6 +175,14 @@ mod tests {
             Err(InferenceError::Forbidden)
         );
         assert!(matching(&mut tx, peer, "", 0, 10).await?.is_empty());
+        let page = browse_files(&mut tx, reader, None, &term, 1, 1).await?;
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], json!(second));
+        assert!(page[0]["description"].is_null());
+        let id = first.to_string();
+        let detail = browse_files(&mut tx, reader, Some(&id), "", 0, 1).await?;
+        assert_eq!(detail[0]["description"], "Public description");
+        assert!(detail[0].get("metadata").is_none());
 
         sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
             .bind(account)
@@ -154,6 +193,7 @@ mod tests {
             Err(InferenceError::Forbidden)
         );
         assert!(matching(&mut tx, reader, &term, 1, 501).await?.is_empty());
+        assert!(browse_files(&mut tx, reader, Some(&id), "", 0, 1).await?.is_empty());
         tx.rollback().await?;
         Ok(())
     }

@@ -69,6 +69,30 @@ const USER_SLOT_NAMESPACE: i32 = 0x55534552;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+async fn lock_agent_slot(tx: &mut Tx<'_>, agent: i32) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1,$2)")
+        .bind(AGENT_SLOT_NAMESPACE)
+        .bind(agent)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+/// A Goal may reserve the agent only after acquiring the scheduler lock.
+/// Take a new snapshot after the lock, including any running paused owner.
+pub(crate) async fn lock_idle_agent(tx: &mut Tx<'_>, agent: i32) -> Result<bool, sqlx::Error> {
+    if !lock_agent_slot(tx, agent).await? {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS(SELECT FROM public.work WHERE agent_id=$1 AND deleted_at IS NULL
+          AND status IN ('CREATE','DISPATCH','EXEC','PLAN')
+          AND (NOT paused OR (lease_token IS NOT NULL AND lease_expires_at>clock_timestamp())))",
+    )
+    .bind(agent)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 #[derive(Debug)]
 pub(crate) enum LaunchError {
     InvalidInput,
@@ -194,12 +218,10 @@ pub(crate) async fn launch(
     encryption: Option<&Encryption>,
 ) -> Result<(), LaunchError> {
     let mut tx = pool.begin().await?;
-    if !authorize::lock_any(&mut tx, actor_id, role_id, &["WORK_EDIT"]).await? {
-        return Err(LaunchError::Forbidden);
-    }
-    let manage_all = authorize::lock_any(&mut tx, actor_id, role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let scope = super::native_read::Scope::lock(&mut tx, actor_id, role_id, &["WORK_EDIT"])
+        .await?
+        .ok_or(LaunchError::Forbidden)?;
     initial::adopt(&mut tx, work_id, actor_id).await?;
-    let scope = super::native_read::Scope { user: actor_id, global: manage_all };
     native_control::prepare_human_resume(&mut tx, scope, work_id).await?;
     if native_control::queued_chat_hold(&mut tx, scope, work_id, false).await? {
         tx.commit().await?;
@@ -210,7 +232,7 @@ pub(crate) async fn launch(
         &mut tx,
         work_id,
         (actor_id, role_id),
-        manage_all,
+        scope.global,
         None,
         encryption,
     )
@@ -300,7 +322,7 @@ pub(super) async fn launch_draft_in(
                 .remove("calendar_trigger_id");
         }
         Some(ScheduledSource::Goal { goal, cycle }) => {
-            review=sqlx::query_scalar("SELECT is_weekly_retrospective FROM public.goals WHERE id=$1 AND agent_id=$2 AND deleted_at IS NULL FOR SHARE").bind(goal).bind(draft.agent_id).fetch_one(&mut **tx).await?;
+            review = crate::app::goal::lock_work_context(tx, goal, draft.agent_id).await?;
             if data.get("native_goal_admission")
                 != Some(&super::scheduled_admission::goal_receipt(goal, cycle))
                 || data.get("goal_cycle_id") != Some(&json!(cycle))
@@ -376,13 +398,7 @@ pub(super) async fn launch_draft_in(
         .ok_or(LaunchError::Unsupported)?
     };
     let requester = draft.requester.ok_or(LaunchError::Unsupported)?;
-    let active_requester = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
-    )
-    .bind(requester)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if active_requester.is_none() {
+    if crate::core::user::lock_active(tx, requester).await?.is_none() {
         return Err(LaunchError::Unsupported);
     }
     let language = data["language"].as_str().unwrap_or("en");
@@ -575,6 +591,7 @@ pub(super) async fn launch_draft_in(
             run,
             request,
             DispatchStart {
+                profile: target.profile,
                 contact_infos,
                 choices,
                 language,
@@ -627,6 +644,7 @@ pub(super) enum ScheduledSource {
 }
 
 struct DispatchStart<'a> {
+    profile: i32,
     contact_infos: Vec<Value>,
     choices: DispatchChoices,
     language: Language,
@@ -647,9 +665,9 @@ async fn reserve_dispatch_in(
     let hints = context::for_work(tx, executor_run.claim.agent_id, start.requester,
         executor_run.claim.work_id, &executor.prompt).await?;
     let mut executor = executor;
-    let Some(model) = catalog::resolve_dispatch(
+    let Some(model) = catalog::resolve_dispatch_profile(
         tx,
-        executor_run.claim.agent_id,
+        start.profile,
         start.requester,
         start.encryption,
     )
@@ -764,7 +782,7 @@ async fn reserve_dispatch_in(
         base_cost: executor_run.base_cost,
         dispatch: Some(NativeDispatch {
             contact_infos: start.contact_infos,
-            targets: Some(catalog::dispatch_targets(tx, executor_run.claim.agent_id).await?),
+            targets: Some(model.targets),
             choices: start.choices.choices().to_vec(),
             language: start.language,
             decision_questions,
@@ -1010,12 +1028,7 @@ pub(super) async fn reserve_planned_leaf_in(
     leaf: PlannedLeaf<'_>,
     encryption: Option<&Encryption>,
 ) -> Result<Uuid, LaunchError> {
-    let active =
-        sqlx::query_scalar::<_, bool>("SELECT is_active FROM public.users WHERE id=$1 FOR SHARE")
-            .bind(leaf.requester)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if active != Some(true) {
+    if crate::core::user::lock_active(tx, leaf.requester).await?.is_none() {
         return Err(LaunchError::Forbidden);
     }
     let tools = leaf.metadata["plan_tools"].as_array().ok_or(LaunchError::Unsupported)?;
@@ -1219,14 +1232,14 @@ async fn previous_launch(tx: &mut Tx<'_>, work_id: Uuid) -> Result<Option<Native
     Ok(previous.map(|run| run.0))
 }
 
-pub(super) async fn scheduler_limits(tx: &mut Tx<'_>) -> Result<(i64, i64), LaunchError> {
-    let values: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name,value FROM public.params WHERE name IN (
-           'WORK_SCHEDULER_MAX_CONCURRENCY', 'WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER'
-         ) FOR SHARE",
-    )
-    .fetch_all(&mut **tx)
-    .await?;
+pub(super) const SCHEDULER_PARAMS: &[&str] = &[
+    "WORK_SCHEDULER_MAX_CONCURRENCY",
+    "WORK_SCHEDULER_MAX_CONCURRENCY_PER_USER",
+];
+
+pub(super) fn scheduler_limits(
+    values: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<(i64, i64), LaunchError> {
     let mut concurrency = 8;
     let mut per_user = 0;
     for (name, value) in values {
@@ -1261,18 +1274,15 @@ pub(super) async fn check_capacity(
     owner_id: i32,
     agent_limit: Option<i64>,
 ) -> Result<(), LaunchError> {
-    let (concurrency, per_user) = scheduler_limits(tx).await?;
+    let keys = [SCHEDULER_PARAMS, crate::core::params::WORK_BUDGET_NAMES].concat();
+    let values = crate::core::params::lock_stored_values(tx, &keys).await?;
+    let (concurrency, per_user) = scheduler_limits(&values)?;
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtextextended('galaris.native-work-capacity', 0))",
     )
     .execute(&mut **tx)
     .await?;
-    let agent_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, $2)")
-        .bind(AGENT_SLOT_NAMESPACE)
-        .bind(agent_id)
-        .fetch_one(&mut **tx)
-        .await?;
-    if !agent_lock {
+    if !lock_agent_slot(tx, agent_id).await? {
         return Err(LaunchError::Conflict);
     }
     if per_user > 0 {
@@ -1304,7 +1314,7 @@ pub(super) async fn check_capacity(
     {
         return Err(LaunchError::Conflict);
     }
-    native_budget::admit(tx, work_id).await
+    native_budget::admit_with_values(tx, work_id, &values).await
 }
 
 fn run_identity(claim: &WorkClaim, step: WorkStep) -> Value {

@@ -69,22 +69,14 @@ pub(super) fn connected(uri: &str) -> bool {
 
 pub(crate) async fn test_saved_connection(state: &AppState, id: i32) -> Option<bool> {
     let mut db = state.pool.acquire().await.ok()?;
-    let (agent, code, protocol): (Option<i32>, String, String) = sqlx::query_as(
-        "SELECT c.agent_id,s.code,s.file_share_config->>'service'
-         FROM connections c JOIN services s ON s.id=c.service_id WHERE c.id=$1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await
-    .ok()??;
-    if !matches!(protocol.as_str(), "nextcloud" | "samba") {
-        return None;
-    }
-    let client =
-        accounts::load_bound(&mut db, agent, id, &code, state.encryption.as_deref(), true).await;
+    let (agent, code, values) = crate::app::connection::runtime::file_diagnostic(&mut db, id)
+        .await.ok()??;
+    let client = values.and_then(|values| accounts::transport(
+        values, agent, id, &code, state.encryption.as_deref(),
+    ));
     drop(db);
     Some(match client {
-        Ok(Some(dav)) => dav.browse("", true).await.is_ok(),
+        Some(dav) => dav.browse("", true).await.is_ok(),
         _ => false,
     })
 }
@@ -100,34 +92,14 @@ struct Account<'a> {
     client: Transport,
 }
 
-async fn binding(
-    state: &AppState,
-    actor: &Actor,
-    agent: i32,
-    reference: &str,
-    rights: MetadataAccess,
-) -> Result<(Transaction<'static, Postgres>, MediaBinding)> {
-    let mut db = access::for_agent(
-        state,
-        actor,
-        &HeaderMap::new(),
-        agent,
-        rights.grants(),
-    )
-    .await?;
-    let sql = format!(
-        "SELECT binding.* FROM (SELECT $2::text AS uri,split_part($2,'://',1) AS scheme) source
-        CROSS JOIN LATERAL ({}) binding",
-        include_str!("connected_binding.sql").replace("/* metadata only */", ",'affine'")
-    );
-    let current = sqlx::query_as::<_, MediaBinding>(&sql)
-        .bind(agent)
-        .bind(reference)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or_else(missing)?;
-    Ok((db, current))
+fn locator(reference: &str) -> Result<(&str, &str)> {
+    let (scheme, path) = reference.split_once("://").ok_or_else(invalid)?;
+    if reference.len() > 4096 || path.contains('\\') || uri::relative_path(path).is_none() {
+        return Err(invalid());
+    }
+    Ok((scheme, path))
 }
+
 async fn open<'a>(
     state: &AppState,
     actor: &Actor,
@@ -143,17 +115,21 @@ async fn open_with_access<'a>(
     reference: &'a str,
     rights: MetadataAccess,
 ) -> Result<Account<'a>> {
-    let (scheme, path) = reference.split_once("://").ok_or_else(invalid)?;
-    if reference.len() > 4096 || path.contains('\\') || uri::relative_path(path).is_none() {
-        return Err(invalid());
-    }
-    let (mut db, binding) = binding(state, actor, agent, reference, rights).await?;
-    let client = accounts::account(
-        &mut db,
-        agent,
-        binding.connection_id,
-        scheme,
-        state.encryption.as_deref(),
+    let target = locator(reference)?;
+    let db = access::for_agent(state, actor, &HeaderMap::new(), agent, rights.grants()).await?;
+    open_authorized(state, db, agent, reference, rights, target).await
+}
+
+async fn open_authorized<'a>(
+    state: &AppState,
+    mut db: Transaction<'static, Postgres>,
+    agent: i32,
+    reference: &'a str,
+    rights: MetadataAccess,
+    (scheme, path): (&'a str, &'a str),
+) -> Result<Account<'a>> {
+    let (binding, client) = accounts::bound_account(
+        &mut db, agent, reference, None, state.encryption.as_deref(),
     )
     .await?
     .ok_or_else(missing)?;
@@ -171,28 +147,22 @@ async fn open_with_access<'a>(
 }
 impl Account<'_> {
     async fn finish(&self, state: &AppState, actor: &Actor, result: &Value) -> Result<()> {
-        let (mut db, current) = binding(state, actor, self.agent, self.reference, self.rights).await?;
+        let mut db = access::for_agent(
+            state, actor, &HeaderMap::new(), self.agent, self.rights.grants(),
+        ).await?;
+        let current = accounts::binding(&mut db, self.agent, self.reference).await?.ok_or_else(missing)?;
         if current != self.binding {
             return Err(missing());
         }
-        let payload = if let Some(hits) = result["hits"].as_array() {
-            let entries = hits.iter().map(|hit| &hit["resource"]).collect::<Vec<_>>();
-            json!({"kind":"ResourceListing","recursive":true,"result":{"uri":self.reference,"entries":entries,"truncated":true}})
-        } else if result["entries"].is_array() {
-            json!({"kind":"ResourceListing","recursive":false,"result":result})
-        } else {
-            json!({"kind":"ResourceDescriptor","recursive":false,"result":result})
-        };
-        let queued = sqlx::query(concat!(include_str!("live_bindings.sql"),"
-            INSERT INTO public.file_observation_repairs
-             (id,agent_id,connection_id,binding_stamp,runtime,started_at,payload,status,attempts,next_attempt_at)
-            SELECT gen_random_uuid(),agent_id,connection_id,binding_stamp,'internal',$3,$4,'pending',0,statement_timestamp()
-            FROM live_bindings WHERE connection_id=$2 AND indexing_mode='known_uris' AND binding_stamp=$5"))
-            .bind(self.agent).bind(current.connection_id).bind(self.started).bind(payload).bind(&current.stamp)
-            .execute(&mut *db).await?;
-        if queued.rows_affected() > 0 {
-            super::observations::wake_repair(&mut db).await?;
+        use super::observations::{Browser, Observation};
+        Observation {
+            agent: self.agent,
+            connection: current.connection_id,
+            stamp: &current.stamp,
+            started: self.started,
         }
+        .record(&mut db, Browser::Connected(self.reference), result)
+        .await?;
         db.commit().await?;
         Ok(())
     }
@@ -601,11 +571,12 @@ pub(super) async fn mutate(
     recursive: bool,
 ) -> Result<Json<Value>> {
     let edit = access::for_agent(state, actor, &HeaderMap::new(), agent, &["FILE_EDIT"]).await?;
-    edit.commit().await?;
     let name = name
         .map(|v| crate::core::storage::display_name(v).ok_or_else(invalid))
         .transpose()?;
-    let account = open(state, actor, agent, reference).await?;
+    let account = open_authorized(
+        state, edit, agent, reference, MetadataAccess::Browser, locator(reference)?,
+    ).await?;
     if account.path.trim_matches('/').is_empty() {
         return Err(missing());
     }
@@ -637,32 +608,16 @@ pub(super) async fn mutate(
             uri::encode(&path, b"/!$&'()*+,;=@:")
         )
     });
-    let (mut db, current) = binding(state, actor, agent, reference, MetadataAccess::Browser).await?;
-    if current != account.binding
-        || !crate::core::authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["FILE_EDIT"])
-            .await?
+    // The source and destination both have to resolve to the original
+    // account after locking it. Only then may the provider apply the change.
+    let (mut db, grants) = access::for_agent_with_grants(
+        state, actor, &HeaderMap::new(), agent, MetadataAccess::Browser.grants(), &[],
+    ).await?;
+    let current = &account.binding;
+    if !grants.contains("FILE_EDIT")
+        || !accounts::writable(&mut db, agent, current, reference, target.as_deref()).await?
     {
         return Err(missing());
-    }
-    sqlx::query("SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id WHERE c.id=$1 AND c.agent_id=$2 AND c.active FOR SHARE OF c,s")
- .bind(current.connection_id).bind(agent).fetch_optional(&mut *db).await?.ok_or_else(missing)?;
-    sqlx::query("SELECT id FROM public.connection_params WHERE connection_id=$1 FOR SHARE")
-        .bind(current.connection_id)
-        .execute(&mut *db)
-        .await?;
-    for locator in std::iter::once(reference).chain(target.as_deref()) {
-        let sql = format!(
-            "SELECT binding.* FROM (SELECT $2::text AS uri,split_part($2,'://',1) AS scheme) source CROSS JOIN LATERAL ({}) binding",
-            include_str!("connected_binding.sql")
-        );
-        let proof = sqlx::query_as::<_, MediaBinding>(&sql)
-            .bind(agent)
-            .bind(locator)
-            .fetch_optional(&mut *db)
-            .await?;
-        if proof.as_ref() != Some(&current) {
-            return Err(missing());
-        }
     }
     match &account.client {
         Transport::Nextcloud(dav) => dav.mutate(&entry, name.as_deref()).await,

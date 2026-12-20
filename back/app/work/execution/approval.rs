@@ -289,13 +289,14 @@ pub(crate) async fn suspend_for_tool(
     if changed.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
-    crate::core::websocket::notify(
-        tx,
-        "task.update",
-        None,
-        serde_json::json!({"id":claim.work_id}),
-    )
-    .await
-    .map_err(|_| InferenceError::Storage)?;
+    let mut notices = vec![("task.update", None, serde_json::json!({"id":claim.work_id}))];
+    if input && !active.process_activity {
+        // The prompt may already be visible. Delivery is only authorized
+        // once the parent has committed its input suspension.
+        notices.push(("goal.referrer", None, Value::Null));
+    }
+    crate::core::websocket::notify_batch(tx, notices)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
     Ok(true)
 }

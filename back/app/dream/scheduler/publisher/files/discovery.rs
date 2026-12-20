@@ -6,16 +6,20 @@ pub(super) async fn pending(db: &mut PgConnection) -> Result<i64, sqlx::Error> {
     // Only transfer the first frame of runs with a claim. A stale claim
     // must not hide another page, even when the directory URI is unchanged.
     let mut runs=sqlx::query_as::<_,(String,i32,i32,Option<Value>,Option<Value>)>(
-        "WITH claims AS (
-           SELECT prepared_payload#>>'{discovery,run_id}' AS run_id,
-              jsonb_object_agg(prepared_payload#>>'{discovery,identity}',status) AS statuses
-           FROM public.dream_receipts WHERE mechanism_key='memory.file_catalogue' AND subject_kind='file_directory'
-             AND status IN ('running','retry','error') AND prepared_payload#>>'{discovery,identity}' IS NOT NULL
-           GROUP BY 1)
-         SELECT r.id::text, greatest(1,jsonb_array_length(r.frontier)), r.scanned,
-             CASE WHEN c.statuses IS NOT NULL THEN coalesce(r.frontier->0,jsonb_build_object('uri',r.root_uri,'cursor',NULL)) END,
-             c.statuses FROM public.file_index_runs r LEFT JOIN claims c ON c.run_id=r.id::text
-         WHERE r.status IN ('queued','running','retry')").fetch(db);
+        "WITH active AS MATERIALIZED (
+           SELECT id::text AS run_id,scanned,frontier,root_uri FROM public.file_index_runs
+           WHERE status IN ('queued','running','retry')
+         ), claims AS (
+           SELECT a.run_id,
+              jsonb_object_agg(d.prepared_payload#>>'{discovery,identity}',d.status) AS statuses
+           FROM active a JOIN public.dream_receipts d
+             ON d.prepared_payload#>>'{discovery,run_id}'=a.run_id
+           WHERE d.mechanism_key='memory.file_catalogue' AND d.subject_kind='file_directory'
+             AND d.status IN ('running','retry','error') AND d.prepared_payload#>>'{discovery,identity}' IS NOT NULL
+           GROUP BY a.run_id)
+         SELECT a.run_id,greatest(1,jsonb_array_length(a.frontier)),a.scanned,
+             CASE WHEN c.statuses IS NOT NULL THEN coalesce(a.frontier->0,jsonb_build_object('uri',a.root_uri,'cursor',NULL)) END,
+             c.statuses FROM active a LEFT JOIN claims c USING(run_id)").fetch(db);
     let mut total = 0i64;
     while let Some((id, size, scanned, frame, claims)) = runs.try_next().await? {
         let mut count = size;

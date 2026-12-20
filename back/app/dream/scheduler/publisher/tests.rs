@@ -32,9 +32,16 @@ async fn postgres_dream_publisher_fences_replacements_and_counts_replayable_work
         publish(&mut tx, first, Publication::Heartbeat, &state, false).await?,
         Some(true)
     );
+    let waiting: (Option<Value>, bool) = sqlx::query_as(include_str!("../../overview.sql"))
+        .bind(3_i32)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(waiting, (None, true));
     let baseline = counts(&mut tx).await?;
-    complete(&mut tx, first, Some(baseline.clone())).await?;
+    assert!(complete(&mut tx, first, Some(baseline.clone())).await?);
+    assert!(!complete(&mut tx, first, None).await?);
     let overview: Value = sqlx::query_scalar(include_str!("../../overview.sql"))
+        .bind(5_i32)
         .fetch_one(&mut *tx)
         .await?;
     assert_eq!(overview["runtime"]["status"], "paused_work_items");
@@ -52,7 +59,7 @@ async fn postgres_dream_publisher_fences_replacements_and_counts_replayable_work
     sqlx::query("UPDATE public.dream_monitoring SET pending_requested=true WHERE id=1")
         .execute(&mut *tx)
         .await?;
-    complete(&mut tx, first, Some(baseline.clone())).await?;
+    assert!(!complete(&mut tx, first, Some(baseline.clone())).await?);
     let current: (bool, bool, bool) = sqlx::query_as(
         "SELECT pending_requested,pending IS NULL,pending_at IS NULL
  FROM public.dream_monitoring WHERE publisher=$1 AND runtime->>'status'='paused_work_items'",
@@ -74,7 +81,7 @@ async fn postgres_dream_publisher_fences_replacements_and_counts_replayable_work
         publish(&mut tx, standby, Publication::Standby, &running, true).await?,
         Some(true)
     );
-    complete(&mut tx, successor, Some(baseline.clone())).await?;
+    assert!(!complete(&mut tx, successor, Some(baseline.clone())).await?);
     assert_eq!(
         publish(&mut tx, standby, Publication::Heartbeat, &state, true).await?,
         Some(true)
@@ -89,7 +96,7 @@ async fn postgres_dream_publisher_fences_replacements_and_counts_replayable_work
         publish(&mut tx, standby, Publication::Heartbeat, &state, true).await?,
         None
     );
-    complete(&mut tx, resumed, None).await?;
+    assert!(complete(&mut tx, resumed, None).await?);
     assert!(
         !sqlx::query_scalar::<_, bool>(
             "SELECT pending_requested FROM public.dream_monitoring WHERE id=1"

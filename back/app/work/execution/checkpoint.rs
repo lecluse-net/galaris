@@ -6,6 +6,11 @@ use super::{InferenceError, Postgres, Transaction, Uuid, Value, WaitingTool, Wor
 use crate::{app::llm::store::files, core::params::crypto::Encryption};
 use crate::app::mcp::native::ToolReceipt;
 
+mod recovery;
+pub(crate) use recovery::{
+    clear_wait, pending_input, recovery_proof, resume_markers, save_context, save_restored_tools,
+};
+
 pub(crate) const MAX_TRANSCRIPT_BYTES: usize = 4_000_000;
 
 /// Save one sealed chain for both native execution drivers. Only a driver

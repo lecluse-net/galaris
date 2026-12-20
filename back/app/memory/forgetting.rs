@@ -1,7 +1,8 @@
 //! Governed retirement of private Memory sealed to a Contact.
 
+use chrono::{DateTime, Utc};
 use sqlx::{Acquire, PgConnection, Postgres, Transaction};
-use std::{error::Error, fmt, ops::AsyncFnOnce};
+use std::{collections::BTreeSet, error::Error, fmt, ops::AsyncFnOnce};
 use uuid::Uuid;
 
 use crate::core::{authorize, user::Actor};
@@ -11,6 +12,36 @@ use super::{
     managed_cleanup,
     projection::digest,
 };
+
+pub(super) async fn retention_preview(
+    db: &mut PgConnection,
+    days: i32,
+) -> Result<serde_json::Value, sqlx::Error> {
+    // Both counters use the same snapshot. Expiry takes precedence over
+    // inactivity, and zero days disables only the inactivity criterion.
+    let now = Utc::now();
+    let cutoff = (days > 0).then(|| now - chrono::Duration::days(i64::from(days)));
+    let (expired, inactive, oldest) = sqlx::query_as::<_, (i64, i64, Option<DateTime<Utc>>)>(
+        "SELECT count(*) FILTER (WHERE valid_until <= $1),
+                count(*) FILTER (WHERE valid_until IS NULL OR valid_until > $1),
+                min(activity_at)
+         FROM public.memory_items
+         WHERE deleted_at IS NULL AND node_kind = 'memory' AND NOT source_managed
+           AND (valid_until <= $1 OR activity_at <= $2)",
+    )
+    .bind(now)
+    .bind(cutoff)
+    .fetch_one(db)
+    .await?;
+    Ok(serde_json::json!({
+        "days": days,
+        "inactivity_enabled": days > 0,
+        "inactive_count": inactive,
+        "expired_count": expired,
+        "total_candidates": expired + inactive,
+        "oldest_activity_at": oldest,
+    }))
+}
 
 #[derive(Debug)]
 pub(crate) enum ContactForgetError {
@@ -105,12 +136,14 @@ async fn forget<T>(
     clear: impl AsyncFnOnce(&mut PgConnection, i32, Uuid) -> Result<T, sqlx::Error>,
 ) -> Result<ContactForgetOutcome<T>, ContactForgetError> {
     let user = actor.user.id;
-    for privilege in ["CONTACT_EDIT", "MEMORY_EDIT"] {
-        if !authorize::lock_any(tx, user, actor.role_id, &[privilege]).await? {
-            return Err(ContactForgetError::Forbidden);
-        }
+    let grants = authorize::lock_granted_codes_in(
+        tx, user, actor.role_id, &["CONTACT_EDIT", "MEMORY_EDIT", "AGENT_MANAGE_ALL"],
+    )
+    .await?;
+    if !grants.contains("CONTACT_EDIT") || !grants.contains("MEMORY_EDIT") {
+        return Err(ContactForgetError::Forbidden);
     }
-    let global = authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
     let agent = sqlx::query_scalar::<_, i32>(
         "SELECT a.id FROM public.agents a JOIN public.memory_items contact
            ON contact.owner_agent_id=a.id
@@ -150,7 +183,7 @@ async fn forget<T>(
     let hashes: Vec<_> = sealed.iter().map(|(_, hash)| hash.as_str()).collect();
     if !ids.is_empty() {
         retain_forget_receipts(&mut **tx, agent, Some(contact), &ids, &hashes).await?;
-        scrub_private_memory(&mut **tx, Some(user), &ids).await?;
+        scrub_private_memory(&mut **tx, Erasure::Retention(Some(user)), &ids).await?;
     }
     scrub_candidates(&mut **tx, &[contact], &[&contact_hash], "retention").await?;
     delete_index_jobs(&mut **tx, &[contact]).await?;
@@ -391,12 +424,19 @@ async fn delete_index_jobs(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), sq
     Ok(())
 }
 
+/// A user editing an individual note advances its optimistic lock. Source
+/// retirement preserves the historical edit attribution and version.
+enum Erasure {
+    Personal(i32),
+    Retention(Option<i32>),
+}
+
 async fn scrub_private_memory(
     db: &mut PgConnection,
-    user: Option<i32>,
+    erasure: Erasure,
     ids: &[Uuid],
 ) -> Result<(), sqlx::Error> {
-    scrub_payload(db, user, ids).await?;
+    scrub_payload(db, erasure, ids).await?;
     sqlx::query("UPDATE public.memory_findings SET details='{}'::jsonb,
             status=CASE WHEN status='pending' THEN 'obsolete' ELSE status END,
             resolved_at=CASE WHEN status='pending' THEN statement_timestamp() ELSE resolved_at END
@@ -409,11 +449,18 @@ async fn scrub_private_memory(
 
 async fn scrub_payload(
     db: &mut PgConnection,
-    user: Option<i32>,
+    erasure: Erasure,
     ids: &[Uuid],
 ) -> Result<(), sqlx::Error> {
+    let (user, edit) = match erasure {
+        Erasure::Personal(user) => (Some(user), true),
+        Erasure::Retention(user) => (user, false),
+    };
     sqlx::query(
         "UPDATE public.memory_items SET deleted_at=statement_timestamp(),deleted_by=$2,
+          updated_by=CASE WHEN $4 THEN $2 ELSE updated_by END,
+          updated_at=CASE WHEN $4 THEN statement_timestamp() ELSE updated_at END,
+          lock_version=lock_version+$4::integer,
           title='Forgotten memory',search_text='',content_hash=$3,semantic_fingerprint='',
           content='',size_bytes=0,keywords='[]'::jsonb,metadata='{}'::jsonb,primary_url=NULL,
           file_sha256=NULL,file_media_type=NULL,file_size_bytes=NULL,resource_id='forgotten',temporal=NULL
@@ -422,23 +469,17 @@ async fn scrub_payload(
     .bind(ids)
     .bind(user)
     .bind(digest(""))
+    .bind(edit)
     .execute(&mut *db)
     .await?;
-    for statement in [
-        "DELETE FROM public.memory_embedding_manifests WHERE item_id=ANY($1)",
-        "DELETE FROM public.memory_embedding_chunks WHERE item_id=ANY($1)",
-        "DELETE FROM public.memory_revisions WHERE item_id=ANY($1)",
-        "DELETE FROM public.memory_sources WHERE item_id=ANY($1)",
-        "DELETE FROM public.memory_usages WHERE item_id=ANY($1)",
-        "DELETE FROM public.memory_urls WHERE memory_node_id=ANY($1)",
-        "DELETE FROM public.memory_links WHERE source_item_id=ANY($1) OR target_item_id=ANY($1)",
-        "DELETE FROM public.memory_associations WHERE item_a_id=ANY($1) OR item_b_id=ANY($1)",
-        "DELETE FROM public.memory_context_edges WHERE item_id=ANY($1)",
-        "DELETE FROM public.memory_graph_positions WHERE node_key=ANY($1)",
-    ] {
-        sqlx::query(statement).bind(ids).execute(&mut *db).await?;
-    }
-    delete_index_jobs(db, ids).await
+    // The primary URLs have been cleared above. The remaining consumers are
+    // independent tables keyed by the same, already locked Memory IDs.
+    sqlx::query(include_str!("forgetting/scrub.sql"))
+        .bind(ids)
+        .bind(ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// The caller transferred admissible provenance and holds the item lock.
@@ -455,25 +496,12 @@ pub(super) async fn retire_duplicate(
         return Err(ContactForgetError::UnsupportedStorage);
     }
     scrub_candidates(db, &[id], &[hash], "retention").await?;
-    scrub_payload(db, Some(user), &[id]).await?;
-    sqlx::query("UPDATE public.memory_items SET updated_by=$2,updated_at=statement_timestamp(),
-        lock_version=lock_version+1 WHERE id=$1")
-        .bind(id).bind(user).execute(&mut *db).await?;
+    scrub_payload(db, Erasure::Personal(user), &[id]).await?;
     Ok(PersonalForget {
         resources_deleted,
         legacy_jobs: enqueue(db, &files.legacy).await?,
         managed_jobs: managed_cleanup::enqueue(db, &files.managed).await?,
     })
-}
-
-/// This port is called under the active agent's Work transaction. Keep a
-/// tombstone to prevent automatic acquisition from the same source.
-pub(crate) async fn forget_personal(
-    db: &mut PgConnection,
-    agent: i32,
-    id: Uuid,
-) -> Result<i64, ContactForgetError> {
-    Ok(forget_personal_in(db, agent, id, true).await?.resources_deleted)
 }
 
 pub(super) struct PersonalForget {
@@ -482,14 +510,66 @@ pub(super) struct PersonalForget {
     pub managed_jobs: Vec<Uuid>,
 }
 
-/// HTTP can attempt only its own receipts, once the owning transaction commits.
-/// A Work caller leaves them to the background worker after its later commit.
-pub(super) async fn forget_personal_in(
+#[derive(sqlx::FromRow, PartialEq)]
+pub(super) struct PersonalTarget {
+    id: Uuid,
+    pub(super) owner: Option<i32>,
+    pub(super) protected: bool,
+    pub(super) live_source: bool,
+    version: i32,
+    content_hash: String,
+}
+
+impl PersonalTarget {
+    pub(super) async fn inspect(db: &mut PgConnection, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
+        Self::load(db, id, false).await
+    }
+
+    async fn load(db: &mut PgConnection, id: Uuid, lock: bool) -> Result<Option<Self>, sqlx::Error> {
+        let sql = if lock {
+            concat!(include_str!("forgetting/target.sql"), " FOR UPDATE OF m")
+        } else {
+            include_str!("forgetting/target.sql")
+        };
+        sqlx::query_as(sql).bind(id).fetch_optional(db).await
+    }
+
+    /// The caller can release its snapshot to check a remote source. Match
+    /// the authorized target again under lock before erasing any data.
+    pub(super) async fn forget(
+        self,
+        db: &mut PgConnection,
+        user: i32,
+        cleanup_available: bool,
+    ) -> Result<Option<PersonalForget>, ContactForgetError> {
+        let agent = self.owner.ok_or(ContactForgetError::Forbidden)?;
+        if self.protected {
+            return Err(ContactForgetError::Forbidden);
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(38172,$1)")
+            .bind(agent)
+            .execute(&mut *db)
+            .await?;
+        let current = Self::load(db, self.id, true).await?.ok_or(ContactForgetError::NotFound)?;
+        if current != self {
+            return Ok(None);
+        }
+        let result = forget_locked(
+            db, agent, self.id, &self.content_hash, Erasure::Personal(user), cleanup_available,
+        )
+        .await?;
+        super::realtime::personal_deleted(db, self.id).await?;
+        Ok(Some(result))
+    }
+}
+
+/// A Work caller leaves any cleanup receipts to the background worker after
+/// its transaction commits. The tombstone prevents automatic reacquisition.
+pub(crate) async fn forget_personal(
     db: &mut PgConnection,
     agent: i32,
     id: Uuid,
-    cleanup_available: bool,
-) -> Result<PersonalForget, ContactForgetError> {
+) -> Result<i64, ContactForgetError> {
     sqlx::query("SELECT pg_advisory_xact_lock(38172,$1)")
         .bind(agent)
         .execute(&mut *db)
@@ -504,6 +584,18 @@ pub(super) async fn forget_personal_in(
     .fetch_optional(&mut *db)
     .await?
     .ok_or(ContactForgetError::NotFound)?;
+    Ok(forget_locked(db, agent, id, &hash, Erasure::Retention(None), true)
+        .await?.resources_deleted)
+}
+
+async fn forget_locked(
+    db: &mut PgConnection,
+    agent: i32,
+    id: Uuid,
+    hash: &str,
+    erasure: Erasure,
+    cleanup_available: bool,
+) -> Result<PersonalForget, ContactForgetError> {
     let foreign: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM public.memory_contact_items
                     WHERE item_id=$1 AND owner_agent_id<>$2)
@@ -522,13 +614,12 @@ pub(super) async fn forget_personal_in(
     if !cleanup_available && (!files.legacy.is_empty() || !files.managed.is_empty()) {
         return Err(ContactForgetError::UnsupportedStorage);
     }
-    retain_forget_receipts(db, agent, None, &[id], &[&hash]).await?;
-    scrub_private_memory(db, None, &[id]).await?;
-    sqlx::query("DELETE FROM public.memory_contact_items WHERE item_id=$1")
-        .bind(id)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query("DELETE FROM public.memory_topic_contact_items WHERE item_id=$1")
+    retain_forget_receipts(db, agent, None, &[id], &[hash]).await?;
+    scrub_private_memory(db, erasure, &[id]).await?;
+    sqlx::query(
+        "WITH direct AS (DELETE FROM public.memory_contact_items WHERE item_id=$1)
+         DELETE FROM public.memory_topic_contact_items WHERE item_id=$1",
+    )
         .bind(id)
         .execute(&mut *db)
         .await?;
@@ -606,72 +697,108 @@ async fn retire_locations(
     .bind(descendants)
     .fetch_all(&mut *db)
     .await?;
-    for (id, agent, hash, kind) in rows {
-        // Re-evaluate the exact locations after serializing on the item.
-        let deleted = sqlx::query(
-            "DELETE FROM public.memory_urls u USING unnest($2::text[]) AS targets(uri)
-             WHERE u.memory_node_id=$1 AND (u.url=uri OR ($3 AND starts_with(u.url,uri||'/')))",
+    let mut agents = BTreeSet::new();
+    for batch in rows.chunks(250) {
+        let ids: Vec<_> = batch.iter().map(|row| row.0).collect();
+        // Re-evaluate the exact locations after serializing on the items.
+        let removed = sqlx::query_scalar::<_, Uuid>(
+            "WITH removed AS (
+                 DELETE FROM public.memory_urls u USING unnest($2::text[]) AS targets(uri)
+                 WHERE u.memory_node_id=ANY($1) AND (u.url=uri OR ($3 AND starts_with(u.url,uri||'/')))
+                 RETURNING u.memory_node_id
+             ) SELECT DISTINCT memory_node_id FROM removed",
         )
-        .bind(id)
+        .bind(&ids)
         .bind(urls)
         .bind(descendants)
-        .execute(&mut *db)
+        .fetch_all(&mut *db)
         .await?;
-        if deleted.rows_affected() == 0 {
+        if removed.is_empty() {
             continue;
         }
-        let remaining = sqlx::query(
-            "UPDATE public.memory_items m SET primary_url=(
-                SELECT u.url FROM public.memory_urls u WHERE u.memory_node_id=m.id
-                ORDER BY (u.url=m.primary_url) DESC, u.url COLLATE \"C\" LIMIT 1
-             ) WHERE id=$1 AND EXISTS(SELECT FROM public.memory_urls WHERE memory_node_id=$1)",
+        // A separate statement must observe the location removals. Keep the
+        // old primary whenever it is still live, then prefer bytewise order.
+        let remaining = sqlx::query_scalar::<_, Uuid>(
+            "WITH kept AS MATERIALIZED (
+                 SELECT m.id,choice.url FROM public.memory_items m
+                 CROSS JOIN LATERAL (
+                    SELECT u.url FROM public.memory_urls u WHERE u.memory_node_id=m.id
+                    ORDER BY (u.url=m.primary_url) DESC, u.url COLLATE \"C\" LIMIT 1
+                 ) choice WHERE m.id=ANY($1)
+             ), updated AS (
+                 UPDATE public.memory_items m SET primary_url=k.url FROM kept k
+                 WHERE m.id=k.id AND m.primary_url IS DISTINCT FROM k.url
+             )
+             SELECT id FROM kept",
         )
-        .bind(id)
+        .bind(&removed)
+        .fetch_all(&mut *db)
+        .await?;
+        let removed: BTreeSet<_> = removed.into_iter().collect();
+        let remaining: BTreeSet<_> = remaining.into_iter().collect();
+        let mut inventory = Vec::new();
+        let mut structural = Vec::new();
+        let mut retired = Vec::new();
+        let mut hashes = Vec::new();
+        for (id, agent, hash, kind) in batch {
+            if !removed.contains(id) {
+                continue;
+            }
+            agents.extend(*agent);
+            if remaining.contains(id) {
+                continue;
+            }
+            if matches!(source, Location::Data { .. }) || kind == "memory" {
+                inventory.push(*id);
+            } else {
+                structural.push(*id);
+            }
+            retired.push(*id);
+            hashes.push(hash.as_str());
+        }
+        if retired.is_empty() {
+            continue;
+        }
+        // Refuse to discard external pointers unless the storage inventory
+        // can transactionally schedule their cleanup.
+        if !structural.is_empty() {
+            let external: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=ANY($1) AND
+                   (provider_code<>'native' OR (content IS NULL AND resource_id<>'')))
+                 OR EXISTS(SELECT FROM public.memory_revisions WHERE item_id=ANY($1) AND
+                   (provider_code<>'native' OR (content IS NULL AND resource_id<>'')))",
+            )
+            .bind(structural)
+            .fetch_one(&mut *db)
+            .await?;
+            if external {
+                return Err(ContactForgetError::UnsupportedStorage);
+            }
+        }
+        if let Some((&first, others)) = inventory.split_first() {
+            let projection = match source {
+                Location::Data { .. } => Projection::Resource,
+                #[cfg(target_os = "linux")]
+                Location::File => Projection::Personal,
+            };
+            let (_, files) = inventory_storage(db, first, others, projection).await?;
+            enqueue(db, &files.legacy).await?;
+            managed_cleanup::enqueue(db, &files.managed).await?;
+        }
+        scrub_candidates(db, &retired, &hashes, "retention").await?;
+        scrub_private_memory(db, Erasure::Retention(Some(user)), &retired).await?;
+        // A private projection can be reacquired. An ownerless or
+        // structural tombstone must retain its governed source identity.
+        sqlx::query(
+            "UPDATE public.memory_items SET source_managed=false,managed_source_kind=NULL,
+               managed_source_ref=NULL WHERE id=ANY($1) AND node_kind='memory'
+               AND owner_agent_id IS NOT NULL AND source_managed",
+        )
+        .bind(retired)
         .execute(&mut *db)
         .await?;
-        if remaining.rows_affected() == 0 {
-            // Refuse to discard external pointers unless the storage inventory
-            // can transactionally schedule their cleanup.
-            if matches!(source, Location::Data { .. }) || kind == "memory" {
-                let projection = match source {
-                    Location::Data { .. } => Projection::Resource,
-                    #[cfg(target_os = "linux")]
-                    Location::File => Projection::Personal,
-                };
-                let (_, files) = inventory_storage(db, id, &[], projection).await?;
-                enqueue(db, &files.legacy).await?;
-                managed_cleanup::enqueue(db, &files.managed).await?;
-            } else {
-                let external: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT FROM public.memory_items WHERE id=$1 AND
-                       (provider_code<>'native' OR (content IS NULL AND resource_id<>'')))
-                     OR EXISTS(SELECT FROM public.memory_revisions WHERE item_id=$1 AND
-                       (provider_code<>'native' OR (content IS NULL AND resource_id<>'')))",
-                )
-                .bind(id)
-                .fetch_one(&mut *db)
-                .await?;
-                if external {
-                    return Err(ContactForgetError::UnsupportedStorage);
-                }
-            }
-            scrub_candidates(db, &[id], &[&hash], "retention").await?;
-            scrub_private_memory(db, Some(user), &[id]).await?;
-            // A private projection can be reacquired. An ownerless or
-            // structural tombstone must retain its governed source identity.
-            sqlx::query(
-                "UPDATE public.memory_items SET source_managed=false,managed_source_kind=NULL,
-                   managed_source_ref=NULL WHERE id=$1 AND node_kind='memory'
-                   AND owner_agent_id IS NOT NULL AND source_managed",
-            )
-            .bind(id)
-            .execute(&mut *db)
-            .await?;
-        }
-        if let Some(agent) = agent {
-            super::realtime::invalidate_agent(db, agent).await?;
-        }
     }
+    super::realtime::invalidate_agents(db, agents).await?;
     Ok(())
 }
 
@@ -697,6 +824,6 @@ pub(super) async fn retire_catalogue(
     enqueue(db, &files.legacy).await?;
     managed_cleanup::enqueue(db, &files.managed).await?;
     scrub_candidates(db, &[id], &[&hash], "retention").await?;
-    scrub_private_memory(db, None, &[id]).await?;
+    scrub_private_memory(db, Erasure::Retention(None), &[id]).await?;
     super::realtime::invalidate_agent(db, agent).await
 }

@@ -29,7 +29,6 @@ use super::{
 
 const EDIT: &str = "WORK_EDIT";
 const ACCESS: &str = "WORK_ACCESS";
-const MANAGE_ALL: &str = "AGENT_MANAGE_ALL";
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -62,15 +61,8 @@ async fn cleanup(
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let global = lock_scope(&mut tx, &actor, &["WORK_PURGE"], &headers).await?;
-    let removed = native_retention::purge(
-        &mut tx,
-        Scope {
-            user: actor.user.id,
-            global,
-        },
-    )
-    .await?;
+    let scope = lock_scope(&mut tx, &actor, &["WORK_PURGE"], &headers).await?;
+    let removed = native_retention::purge(&mut tx, scope).await?;
     tx.commit().await?;
     tracing::info!(
         user_id = actor.user.id,
@@ -87,15 +79,8 @@ async fn budget(
     Path(work): Path<Uuid>,
 ) -> Result<Json<native_budget::Snapshot>, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let global = lock_scope(&mut tx, &actor, &[ACCESS, EDIT], &headers).await?;
-    let visible: Option<Uuid> = sqlx::query_scalar(
-        "SELECT w.id FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
-         WHERE w.id=$1 AND w.deleted_at IS NULL AND (a.user_id=$2 OR $3) FOR SHARE OF w,a",
-    ).bind(work).bind(actor.user.id).bind(global).fetch_optional(&mut *tx).await?;
-    if visible.is_none() {
-        return Err(not_found(&headers));
-    }
-    let snapshot = native_budget::inspect(&mut tx, work)
+    let scope = lock_scope(&mut tx, &actor, &[ACCESS, EDIT], &headers).await?;
+    let snapshot = native_budget::inspect_visible(&mut tx, scope, work)
         .await
         .map_err(|error| map_error(error, &headers))?;
     tx.commit().await?;
@@ -109,17 +94,11 @@ async fn pause(
     Path(work): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
+    let scope = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
     native_control::hold_waiting(&mut transaction, scope, work)
         .await
         .map_err(|error| map_error(error, &headers))?;
-    let work = native_read::by_id(&mut transaction, scope, work)
-        .await?
-        .ok_or_else(|| not_found(&headers))?;
+    let work = work_projection(&mut transaction, scope, work, &headers).await?;
     transaction.commit().await?;
     Ok(Json(work))
 }
@@ -131,17 +110,10 @@ async fn remove(
     Path(work): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
-    native_retention::soft_delete(
-        &mut transaction,
-        Scope {
-            user: actor.user.id,
-            global,
-        },
-        work,
-    )
-    .await
-    .map_err(|error| map_error(error, &headers))?;
+    let scope = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
+    native_retention::soft_delete(&mut transaction, scope, work)
+        .await
+        .map_err(|error| map_error(error, &headers))?;
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -153,17 +125,11 @@ async fn restore(
     Path(work): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
+    let scope = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
     native_retention::restore(&mut transaction, scope, work)
         .await
         .map_err(|error| map_error(error, &headers))?;
-    let work = native_read::by_id(&mut transaction, scope, work)
-        .await?
-        .ok_or_else(|| not_found(&headers))?;
+    let work = work_projection(&mut transaction, scope, work, &headers).await?;
     transaction.commit().await?;
     Ok(Json(work))
 }
@@ -244,7 +210,7 @@ async fn work_list(
     listing: Listing,
 ) -> Result<Json<Value>, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, actor, &[ACCESS, EDIT], headers).await?;
+    let scope = lock_scope(&mut transaction, actor, &[ACCESS, EDIT], headers).await?;
     if !filters.valid() || (matches!(listing, Listing::Active) && filters.limit > 50) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -258,10 +224,6 @@ async fn work_list(
             ),
         ));
     }
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
     let work = native_read::list(&mut transaction, scope, filters, listing).await?;
     transaction.commit().await?;
     Ok(Json(work))
@@ -273,11 +235,7 @@ async fn active_agents(
     headers: HeaderMap,
 ) -> Result<Json<Vec<i32>>, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
+    let scope = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
     let ids = native_read::active_agents(&mut transaction, scope).await?;
     transaction.commit().await?;
     Ok(Json(ids))
@@ -295,7 +253,7 @@ async fn activity(
     Json(query): Json<ActivityQuery>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
+    let scope = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
     if !(1..=50).contains(&query.work_ids.len()) {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -309,10 +267,6 @@ async fn activity(
             ),
         ));
     }
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
     let activity = native_read::activity(&mut transaction, scope, &query.work_ids).await?;
     transaction.commit().await?;
     Ok(Json(activity))
@@ -331,11 +285,7 @@ async fn costs(
     Path(work): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
+    let scope = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
     let report = native_cost::report(&mut transaction, scope, work)
         .await?
         .ok_or_else(|| not_found(&headers))?;
@@ -352,11 +302,7 @@ async fn children(
 ) -> Result<Json<Vec<Value>>, ApiError> {
     let Query(query) = query.map_err(|_| invalid_query(&headers))?;
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
+    let scope = lock_scope(&mut transaction, &actor, &[ACCESS, EDIT], &headers).await?;
     let children = native_read::children(&mut transaction, scope, work, query.summary)
         .await?
         .ok_or_else(|| not_found(&headers))?;
@@ -370,31 +316,27 @@ async fn create(
     headers: HeaderMap,
     Json(body): Json<WorkCreate>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[EDIT]).await?;
-    require_editorial(&headers)?;
     let mut transaction = state.pool.begin().await?;
-    let manage_all = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
-    if body.project_task_uri.is_some() {
-        lock_scope(&mut transaction, &actor, &["PROJECT_EDIT"], &headers).await?;
+    let scope = Scope::lock(&mut transaction, actor.user.id, actor.role_id, &[EDIT])
+        .await?
+        .ok_or_else(|| authorize::missing_privileges(&headers, &[EDIT]))?;
+    require_editorial(&headers)?;
+    if body.project_task_uri.is_some()
+        && !authorize::lock_any(&mut transaction, actor.user.id, actor.role_id, &["PROJECT_EDIT"]).await?
+    {
+        return Err(forbidden(&headers));
     }
     let work_id = native_create::create_in(
         &mut transaction,
         body,
         actor.user.id,
         actor.role_id,
-        manage_all,
+        scope.global,
         state.encryption.as_deref(),
     )
     .await
     .map_err(|error| map_error(error, &headers))?;
-    let work = work_projection(
-        &mut transaction,
-        actor.user.id,
-        manage_all,
-        work_id,
-        &headers,
-    )
-    .await?;
+    let work = work_projection(&mut transaction, scope, work_id, &headers).await?;
     transaction.commit().await?;
     Ok((StatusCode::CREATED, Json(work)))
 }
@@ -427,19 +369,15 @@ async fn update(
     Json(patch): Json<native_edit::Patch>,
 ) -> Result<Json<Value>, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
+    let scope = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
     require_editorial(&headers)?;
     if patch.expected_revision < 1 {
         return Err(map_error(LaunchError::InvalidInput, &headers));
     }
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
     native_edit::apply(&mut transaction, scope, work_id, patch)
         .await
         .map_err(|error| map_error(error, &headers))?;
-    let work = work_projection(&mut transaction, actor.user.id, global, work_id, &headers).await?;
+    let work = work_projection(&mut transaction, scope, work_id, &headers).await?;
     transaction.commit().await?;
     Ok(Json(work))
 }
@@ -469,7 +407,6 @@ async fn read(
     Path(work_id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS, EDIT]).await?;
     work_response(&state, &actor, work_id, &[ACCESS, EDIT], &headers).await
 }
 
@@ -487,7 +424,7 @@ async fn retry(
     Json(command): Json<WorkCommand>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let global = lock_scope(&mut tx, &actor, &[EDIT], &headers).await?;
+    let scope = lock_scope(&mut tx, &actor, &[EDIT], &headers).await?;
     if command.expected_revision < 1 {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -501,10 +438,6 @@ async fn retry(
             ),
         ));
     }
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
     if !super::native_plan::retry::enqueue(
         &crate::app::llm::store::InferenceStore::new(state.pool.clone()),
         &mut tx,
@@ -530,9 +463,7 @@ async fn retry(
             .await
             .map_err(|error| map_error(error, &headers))?;
     }
-    let work = native_read::by_id(&mut tx, scope, work_id)
-        .await?
-        .ok_or_else(|| not_found(&headers))?;
+    let work = work_projection(&mut tx, scope, work_id, &headers).await?;
     crate::core::websocket::notify(&mut tx, "task.update", None, json!({"id":work_id})).await?;
     tx.commit().await?;
     Ok(Json(work))
@@ -588,7 +519,7 @@ async fn force_terminate(
     Json(command): Json<WorkCommand>,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let global = lock_scope(&mut tx, &actor, &[EDIT], &headers).await?;
+    let scope = lock_scope(&mut tx, &actor, &[EDIT], &headers).await?;
     if command.expected_revision < 1 {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -603,11 +534,9 @@ async fn force_terminate(
         ));
     }
     // Validate the request shape, but an older view must never veto an emergency stop.
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
-    stop_and_notify(&state, tx, scope, work_id, &headers).await?;
+    native_control::stop_and_notify(&state.pool, tx, scope, work_id, None, stop_reason(&headers))
+        .await
+        .map_err(|error| map_error(error, &headers))?;
     // Rendering or a follow-up failure must never roll back the committed stop.
     work_response(&state, &actor, work_id, &[EDIT], &headers).await
 }
@@ -627,106 +556,25 @@ pub(crate) async fn terminate_paused(
         // revoked. Allow the approval scheduler to check the same manager
         // while it holds this Work row.
         actor.lock_shared_identity(&mut tx, headers).await?;
-        let global = lock_scope(&mut tx, actor, &[EDIT], headers).await?;
-        let paused = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM public.work WHERE id=$1 AND agent_id=$2 AND parent_id IS NULL
-             AND paused AND deleted_at IS NULL AND status NOT IN ('SUCCESS','ERROR')
-             FOR NO KEY UPDATE",
+        let scope = lock_scope(&mut tx, actor, &[EDIT], headers).await?;
+        native_control::stop_and_notify(
+            &state.pool, tx, scope, work_id, Some(agent_id), stop_reason(headers),
         )
-        .bind(work_id)
-        .bind(agent_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if paused.is_none() {
-            tx.rollback().await?;
-            continue;
-        }
-        let scope = Scope {
-            user: actor.user.id,
-            global,
-        };
-        stop_and_notify(state, tx, scope, work_id, headers).await?;
+        .await
+        .map_err(|error| map_error(error, headers))?;
     }
     Ok(())
 }
 
-async fn stop_and_notify(
-    state: &AppState,
-    mut tx: Transaction<'_, Postgres>,
-    scope: Scope,
-    work_id: Uuid,
-    headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    let reason = localized(
+fn stop_reason(headers: &HeaderMap) -> &'static str {
+    localized(
         headers,
         [
             "Work force-terminated by a user.",
             "Travail terminé de force par un utilisateur.",
             "工作事项已由用户强制终止。",
         ],
-    );
-    let changed = native_control::force_terminate(&mut tx, scope, work_id, reason)
-        .await
-        .map_err(|error| map_error(error, headers))?;
-    let (revision, stopped_at, linked_goal, child): (i32, chrono::DateTime<chrono::Utc>, Option<Uuid>,bool) =
-        sqlx::query_as("SELECT revision, clock_timestamp(), goal_id, parent_id IS NOT NULL FROM public.work WHERE id=$1")
-            .bind(work_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    tx.commit().await?;
-    // Goal takes Goal -> cycle -> Work locks, so the stop transaction must be
-    // completed first. A repeated stop may repair a previously failed follow-up.
-    let goal_id = match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        crate::app::goal::close_cycle_after_forced_work(&state.pool, work_id, revision, stopped_at),
     )
-    .await
-    {
-        Ok(Ok(goal_id)) => goal_id,
-        Ok(Err(error)) => {
-            let sqlstate = error.as_database_error().and_then(|cause| cause.code());
-            tracing::warn!(%work_id, sqlstate = sqlstate.as_deref().unwrap_or("unavailable"),
-                "Work force termination committed, Goal cycle follow-up failed");
-            None
-        }
-        Err(_) => {
-            tracing::warn!(%work_id, "Work force termination committed, Goal cycle follow-up timed out");
-            None
-        }
-    };
-    if child {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            super::collaboration::apply_terminal(&state.pool, work_id, revision),
-        )
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(%work_id, sqlstate=?error.as_database_error().and_then(|e|e.code()),"Work stop committed, collaboration follow-up failed")
-            }
-            Err(_) => {
-                tracing::warn!(%work_id,"Work stop committed, collaboration follow-up timed out")
-            }
-        }
-    }
-    if changed || goal_id.is_some() {
-        let notification = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            let mut connection = state.pool.acquire().await?;
-            crate::core::websocket::notify(
-                &mut connection,
-                "task.update",
-                None,
-                json!({"id":work_id,"goal_id":goal_id.or(linked_goal)}),
-            )
-            .await
-        })
-        .await;
-        if !matches!(notification, Ok(Ok(()))) {
-            tracing::warn!(%work_id, "Work force termination committed, notification failed");
-        }
-    }
-    Ok(())
 }
 
 async fn work_response(
@@ -737,15 +585,10 @@ async fn work_response(
     headers: &HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut transaction = state.pool.begin().await?;
-    let manage_all = lock_scope(&mut transaction, actor, privileges, headers).await?;
-    let work = work_projection(
-        &mut transaction,
-        actor.user.id,
-        manage_all,
-        work_id,
-        headers,
-    )
-    .await?;
+    let scope = Scope::lock(&mut transaction, actor.user.id, actor.role_id, privileges)
+        .await?
+        .ok_or_else(|| authorize::missing_privileges(headers, privileges))?;
+    let work = work_projection(&mut transaction, scope, work_id, headers).await?;
     transaction.commit().await?;
     Ok(Json(work))
 }
@@ -755,30 +598,21 @@ async fn lock_scope(
     actor: &Actor,
     privileges: &[&str],
     headers: &HeaderMap,
-) -> Result<bool, ApiError> {
-    if !authorize::lock_any(transaction, actor.user.id, actor.role_id, privileges).await? {
-        return Err(forbidden(headers));
-    }
-    Ok(authorize::lock_any(transaction, actor.user.id, actor.role_id, &[MANAGE_ALL]).await?)
+) -> Result<Scope, ApiError> {
+    Scope::lock(transaction, actor.user.id, actor.role_id, privileges)
+        .await?
+        .ok_or_else(|| forbidden(headers))
 }
 
 async fn work_projection(
     transaction: &mut Transaction<'_, Postgres>,
-    user_id: i32,
-    manage_all: bool,
+    scope: Scope,
     work_id: Uuid,
     headers: &HeaderMap,
 ) -> Result<Value, ApiError> {
-    native_read::by_id(
-        transaction,
-        Scope {
-            user: user_id,
-            global: manage_all,
-        },
-        work_id,
-    )
-    .await?
-    .ok_or_else(|| not_found(headers))
+    native_read::by_id(transaction, scope, work_id)
+        .await?
+        .ok_or_else(|| not_found(headers))
 }
 
 pub(crate) fn map_error(error: LaunchError, headers: &HeaderMap) -> ApiError {
@@ -892,11 +726,7 @@ async fn recover_call(
 ) -> Result<Json<super::native_recovery::Control>, ApiError> {
     use super::native_recovery::{self, Conflict};
     let mut transaction = state.pool.begin().await?;
-    let global = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
-    let scope = Scope {
-        user: actor.user.id,
-        global,
-    };
+    let scope = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
     let control=native_recovery::request(&mut transaction,scope,work,command).await.map_err(|error|match error {
         Conflict::Missing=>not_found(&headers),
         Conflict::Database(error)=>ApiError::from(error),

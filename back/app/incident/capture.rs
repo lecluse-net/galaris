@@ -138,59 +138,47 @@ pub(crate) async fn record(
     let category = limited(&sanitizer::category(&event), 60);
     let message = limited(event.error_message, 200_000);
     let fingerprint = sanitizer::fingerprint(&event, &category, &message);
-    let pattern_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO public.failure_patterns
-           (id,fingerprint,fingerprint_version,kind,category,title,first_seen_at,last_seen_at)
-         VALUES ($1,$2,2,$3,$4,$5,$6,$6)
-         ON CONFLICT (fingerprint) DO UPDATE SET
-           occurrence_count=failure_patterns.occurrence_count+1,
-           last_seen_at=GREATEST(failure_patterns.last_seen_at,excluded.last_seen_at),
-           status=CASE WHEN failure_patterns.status='resolved' THEN 'regression'
-                       ELSE failure_patterns.status END,
-           resolved_at=CASE WHEN failure_patterns.status='resolved' THEN NULL
-                            ELSE failure_patterns.resolved_at END,
-           updated_at=clock_timestamp()
-         RETURNING id",
-    )
-    .bind(Uuid::new_v4())
-    .bind(fingerprint)
-    .bind(event.kind.as_str())
-    .bind(&category)
-    .bind(title(&event, &message))
-    .bind(event.occurred_at)
-    .fetch_one(&mut *db)
-    .await?;
-
-    let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO public.failure_incidents
-           (id,pattern_id,causal_incident_id,idempotency_key,kind,category,phase,severity,
-            error_type,error_code,error_message,retryable,attempt_number,retry_limit,will_retry,
-            work_id,work_attempt_id,llm_call_id,conversation_round_id,process_run_id,agent_id,
-            run_uuid,driver_code,provider_code,model_code,tool_name,tool_call_external_id,occurred_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
-                 $21,$22,$23,$24,$25,$26,$27,$28)",
-    )
-    .bind(id).bind(pattern_id).bind(event.causal_incident_id).bind(event.idempotency_key)
-    .bind(event.kind.as_str()).bind(category).bind(limited(event.phase, 100))
-    .bind(limited(event.severity, 20)).bind(limited(event.error_type, 300))
-    .bind(optional_text(event.error_code, 200)).bind(message).bind(event.retryable)
-    .bind(event.attempt_number).bind(event.retry_limit).bind(event.will_retry).bind(event.work_id)
-    .bind(event.work_attempt_id).bind(event.llm_call_id).bind(event.conversation_round_id)
-    .bind(event.process_run_id).bind(event.agent_id).bind(event.run_uuid)
-    .bind(optional_text(event.driver_code, 100)).bind(optional_text(event.provider_code, 100))
-    .bind(optional_text(event.model_code, 500)).bind(optional_text(event.tool_name, 500))
-    .bind(optional_text(event.tool_call_external_id, 500)).bind(event.occurred_at)
-    .execute(&mut *db).await?;
+    let title = title(&event, &message);
     let trace = sanitizer::trace(event.trace);
-    sqlx::query(
-        "INSERT INTO public.failure_incident_traces
-           (incident_id,schema_version,payload,redacted_fields,truncated_fields,content_hash,byte_size)
-         VALUES ($1,'galaris.failure-trace/v1',$2,$3,$4,$5,$6)",
-    )
-    .bind(id).bind(Json(trace.payload)).bind(Json(trace.redacted)).bind(Json(trace.truncated))
-    .bind(trace.hash).bind(trace.bytes)
-    .execute(db).await?;
+    let id = Uuid::new_v4();
+    sqlx::query(include_str!("capture/record.sql"))
+        .bind(id)
+        .bind(Uuid::new_v4())
+        .bind(event.causal_incident_id)
+        .bind(event.idempotency_key)
+        .bind(event.kind.as_str())
+        .bind(category)
+        .bind(limited(event.phase, 100))
+        .bind(limited(event.severity, 20))
+        .bind(limited(event.error_type, 300))
+        .bind(optional_text(event.error_code, 200))
+        .bind(message)
+        .bind(event.retryable)
+        .bind(event.attempt_number)
+        .bind(event.retry_limit)
+        .bind(event.will_retry)
+        .bind(event.work_id)
+        .bind(event.work_attempt_id)
+        .bind(event.llm_call_id)
+        .bind(event.conversation_round_id)
+        .bind(event.process_run_id)
+        .bind(event.agent_id)
+        .bind(event.run_uuid)
+        .bind(optional_text(event.driver_code, 100))
+        .bind(optional_text(event.provider_code, 100))
+        .bind(optional_text(event.model_code, 500))
+        .bind(optional_text(event.tool_name, 500))
+        .bind(optional_text(event.tool_call_external_id, 500))
+        .bind(event.occurred_at)
+        .bind(fingerprint)
+        .bind(title)
+        .bind(Json(trace.payload))
+        .bind(Json(trace.redacted))
+        .bind(Json(trace.truncated))
+        .bind(trace.hash)
+        .bind(trace.bytes)
+        .execute(db)
+        .await?;
     Ok(id)
 }
 
@@ -225,35 +213,69 @@ async fn enrich(
            tool_name=COALESCE(tool_name,$13), tool_call_external_id=COALESCE(tool_call_external_id,$14),
            retryable=COALESCE(retryable,$15), attempt_number=COALESCE(attempt_number,$16),
            retry_limit=COALESCE(retry_limit,$17), will_retry=COALESCE(will_retry,$18)
-         WHERE id=$1",
+         WHERE id=$1 AND (
+              (causal_incident_id IS NULL AND $2 IS NOT NULL)
+           OR (work_id IS NULL AND $3 IS NOT NULL)
+           OR (work_attempt_id IS NULL AND $4 IS NOT NULL)
+           OR (llm_call_id IS NULL AND $5 IS NOT NULL)
+           OR (conversation_round_id IS NULL AND $6 IS NOT NULL)
+           OR (process_run_id IS NULL AND $7 IS NOT NULL)
+           OR (agent_id IS NULL AND $8 IS NOT NULL)
+           OR (run_uuid IS NULL AND $9 IS NOT NULL)
+           OR (driver_code IS NULL AND $10 IS NOT NULL)
+           OR (provider_code IS NULL AND $11 IS NOT NULL)
+           OR (model_code IS NULL AND $12 IS NOT NULL)
+           OR (tool_name IS NULL AND $13 IS NOT NULL)
+           OR (tool_call_external_id IS NULL AND $14 IS NOT NULL)
+           OR (retryable IS NULL AND $15 IS NOT NULL)
+           OR (attempt_number IS NULL AND $16 IS NOT NULL)
+           OR (retry_limit IS NULL AND $17 IS NOT NULL)
+           OR (will_retry IS NULL AND $18 IS NOT NULL)
+         )",
     )
-    .bind(id).bind(event.causal_incident_id).bind(event.work_id).bind(event.work_attempt_id)
-    .bind(event.llm_call_id).bind(event.conversation_round_id).bind(event.process_run_id)
-    .bind(event.agent_id).bind(event.run_uuid).bind(optional_text(event.driver_code,100))
-    .bind(optional_text(event.provider_code,100)).bind(optional_text(event.model_code,500))
-    .bind(optional_text(event.tool_name,500)).bind(optional_text(event.tool_call_external_id,500))
-    .bind(event.retryable).bind(event.attempt_number).bind(event.retry_limit).bind(event.will_retry)
-    .execute(&mut *db).await?;
+    .bind(id)
+    .bind(event.causal_incident_id)
+    .bind(event.work_id)
+    .bind(event.work_attempt_id)
+    .bind(event.llm_call_id)
+    .bind(event.conversation_round_id)
+    .bind(event.process_run_id)
+    .bind(event.agent_id)
+    .bind(event.run_uuid)
+    .bind(optional_text(event.driver_code, 100))
+    .bind(optional_text(event.provider_code, 100))
+    .bind(optional_text(event.model_code, 500))
+    .bind(optional_text(event.tool_name, 500))
+    .bind(optional_text(event.tool_call_external_id, 500))
+    .bind(event.retryable)
+    .bind(event.attempt_number)
+    .bind(event.retry_limit)
+    .bind(event.will_retry)
+    .execute(&mut *db)
+    .await?;
     if event.trace.is_empty() {
         return Ok(());
     }
-    type ExistingTrace = (
-        Json<Map<String, Value>>,
-        Json<Vec<String>>,
-        Json<Vec<String>>,
-    );
+    // Never read a truncated or expired trace back into the process, and
+    // skip potentially large payloads when every incoming field is known.
+    let keys = event
+        .trace
+        .keys()
+        .map(|key| sanitizer::clean_text(key))
+        .collect::<Vec<_>>();
+    type ExistingTrace = (Json<Map<String, Value>>, Json<Vec<String>>);
     let row: Option<ExistingTrace> = sqlx::query_as(
-        "SELECT payload,redacted_fields,truncated_fields FROM public.failure_incident_traces
-         WHERE incident_id=$1 FOR UPDATE",
+        "SELECT payload,redacted_fields FROM public.failure_incident_traces
+         WHERE incident_id=$1 AND truncated_fields='[]'::jsonb
+            AND NOT (payload ?& $2::text[]) FOR UPDATE",
     )
     .bind(id)
+    .bind(&keys)
     .fetch_optional(&mut *db)
     .await?;
-    if let Some((Json(mut payload), Json(redacted), Json(truncated))) = row
-        && truncated.is_empty()
-    {
+    if let Some((Json(mut payload), Json(redacted))) = row {
         let original_len = payload.len();
-        for (key, value) in event.trace {
+        for (key, (_, value)) in keys.into_iter().zip(event.trace) {
             payload.entry(key).or_insert(value);
         }
         if payload.len() != original_len {

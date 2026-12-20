@@ -16,7 +16,7 @@ use crate::{
         harness::contracts::{
             InferenceError, InferenceRequest, ModelParameters, Output, PromptMessage, PromptRole,
         },
-        llm::{rig::RigProtocol, store::InferenceStore},
+        llm::{embedded_limit, profile_selection, rig::RigProtocol, store::InferenceStore},
         messenger::native_input::{Anchor, ConversationImage, Target},
         services::team_directory::{self, DirectoryRead},
     },
@@ -104,7 +104,8 @@ pub(super) async fn set_enabled(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO public.deep_room_modes (room_id, enabled) VALUES ($1, $2)
-         ON CONFLICT (room_id) DO UPDATE SET enabled = EXCLUDED.enabled",
+         ON CONFLICT (room_id) DO UPDATE SET enabled = EXCLUDED.enabled
+         WHERE deep_room_modes.enabled IS DISTINCT FROM EXCLUDED.enabled",
     )
     .bind(room_id)
     .bind(enabled)
@@ -253,7 +254,7 @@ pub(crate) async fn admit_for_requester_role(
         if !super::image_input::same_image_role(checkout.as_ref(), &image) {
             return Err(TextRejection::Inference(InferenceError::Forbidden));
         }
-        check_image(db, driver, model.id, &image).await?;
+        check_image(db, driver, model.input_image, &image).await?;
         Some(image)
     } else {
         None
@@ -291,7 +292,8 @@ pub(crate) async fn admit_for_requester_role(
     let session = open_session(db, target, driver, &model, encryption, checkout.as_ref()).await?;
     let session_id = session.id;
     let (history, canonical_digest) = freeze_history(db, target, &session, message_id).await?;
-    let request_limit = text_admission::request_limit(db).await?;
+    let (request_limit, tool_limit) =
+        embedded_limit::limits(db, image_uri.is_none() && checkout.is_none()).await?;
     if driver != DeepDriver::ClaudeEmbedded {
         system_prompt.push_str(text_admission::NATIVE_INSTRUCTIONS);
     }
@@ -315,8 +317,7 @@ pub(crate) async fn admit_for_requester_role(
     if let Some(digest) = canonical_digest {
         admission[canonical_history::DIGEST_FIELD] = json!(digest);
     }
-    if image_uri.is_none() && checkout.is_none() {
-        let tool_limit = pending_text::tool_call_limit(db).await?;
+    if let Some(tool_limit) = tool_limit {
         admission["tool_call_limit"] = json!(tool_limit);
         admission["tool_calls_used"] = json!(0);
     }
@@ -368,23 +369,18 @@ pub(crate) async fn admit_for_requester_role(
 async fn check_image(
     db: &mut Tx<'_>,
     driver: DeepDriver,
-    model_id: i32,
+    input_image: bool,
     image: &ConversationImage,
 ) -> Result<(), TextRejection> {
-    if driver != DeepDriver::ClaudeEmbedded
-        || !text_admission::model_accepts_image(db, model_id).await?
-    {
+    if driver != DeepDriver::ClaudeEmbedded || !input_image {
         return Err(TextRejection::ModelUnavailable);
     }
-    let allowed = sqlx::query_scalar::<_, bool>(
-        "SELECT size_bytes BETWEEN 1 AND $2 AND lower(trim(split_part(media_type,';',1))) IN ('image/png','image/jpeg')
-         FROM public.files WHERE id=$1 AND backend='disk' AND deleted_at IS NULL AND purged_at IS NULL FOR SHARE",
+    let allowed = crate::core::storage::lock_image(
+        db,
+        image.binding.file_id,
+        crate::app::llm::embedded_anthropic::MAX_CLAUDE_IMAGE_BYTES as i64,
     )
-    .bind(image.binding.file_id)
-    .bind(crate::app::llm::embedded_anthropic::MAX_CLAUDE_IMAGE_BYTES as i64)
-    .fetch_optional(&mut **db)
-    .await?
-    .unwrap_or(false);
+    .await?;
     allowed.then_some(()).ok_or(TextRejection::Unsupported)
 }
 
@@ -430,12 +426,7 @@ async fn configured_driver(
     agent_id: i32,
     encryption: Option<&Encryption>,
 ) -> Result<DeepDriver, TextRejection> {
-    let driver = sqlx::query_scalar::<_, String>(
-        "SELECT agent_driver FROM public.agents WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent_id)
-    .fetch_optional(&mut **db)
-    .await?;
+    let driver = crate::app::agent::lock_driver(db, agent_id).await?;
     match driver.as_deref() {
         Some("internal" | "claude_embedded") if encryption.is_some() => Ok(DeepDriver::ClaudeEmbedded),
         _ => Err(TextRejection::Unsupported),
@@ -448,18 +439,9 @@ async fn check_model(
     driver: DeepDriver,
     requester: i32,
 ) -> Result<(), TextRejection> {
-    let provider = sqlx::query_as::<_, (String, Option<String>, bool)>(
-        "SELECT p.provider_type, p.catalog_code, NULLIF(p.api_key, '') IS NOT NULL
-         FROM public.llms m JOIN public.llm_providers p ON p.id = m.llm_provider_id
-         WHERE m.id = $1 AND m.deleted_at IS NULL AND NOT m.is_subscription
-           AND p.deleted_at IS NULL AND p.is_active AND NULLIF(p.oauth_credentials, '') IS NULL
-           AND (p.user_id IS NULL OR p.user_id = $2) FOR SHARE OF p",
-    )
-    .bind(model.id)
-    .bind(requester)
-    .fetch_optional(&mut **db)
-    .await?
-    .ok_or(TextRejection::ModelUnavailable)?;
+    let provider = profile_selection::lock_deep_provider(db, model.id, requester)
+        .await?
+        .ok_or(TextRejection::ModelUnavailable)?;
     let protocol = RigProtocol::for_provider(&provider.0, provider.1.as_deref())
         .map_err(|_| TextRejection::ModelUnavailable)?;
     // Claude Agent requires native Anthropic Messages and does not use a

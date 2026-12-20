@@ -13,7 +13,7 @@ pub(in crate::app::services) async fn validate(
     credential: &str,
     agent: i32,
     token: i32,
-) -> Result<Option<(Uuid, Value)>, sqlx::Error> {
+) -> Result<Option<(Grant, Value)>, sqlx::Error> {
     if credential.is_empty() || credential.len() > 4096 {
         return Ok(None);
     }
@@ -52,7 +52,7 @@ async fn snapshot(
     key: &Encryption,
     agent: i32,
     g: Grant,
-) -> Result<Option<(Uuid, Value)>, sqlx::Error> {
+) -> Result<Option<(Grant, Value)>, sqlx::Error> {
     let snapshot: Option<Value> = match g.context_key.split(':').collect::<Vec<_>>().as_slice() {
         ["work", id] => sqlx::query_scalar(
             "SELECT jsonb_build_object('work_id',id,'objective',objective,'effort',effort)
@@ -87,7 +87,7 @@ async fn snapshot(
     if !bool::from(live.as_bytes().ct_eq(g.context_fingerprint.as_bytes())) {
         return Ok(None);
     }
-    Ok(Some((g.id, snapshot)))
+    Ok(still_active(tx, g.id).await?.then_some((g, snapshot)))
 }
 
 async fn deep(

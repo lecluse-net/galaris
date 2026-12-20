@@ -75,6 +75,42 @@ async fn update(
     write(state, actor, headers, Some(id), body).await
 }
 
+/// Follow only this account's active ancestors. A missing ancestor must keep
+/// its own not-found response, distinct from a cycle in an existing branch.
+pub(super) async fn validate_parent(
+    db: &mut PgConnection,
+    user: i32,
+    moving: Option<Uuid>,
+    parent: Option<Uuid>,
+    headers: &HeaderMap,
+) -> Result<Option<String>, ApiError> {
+    let Some(parent) = parent else { return Ok(None) };
+    if Some(parent) == moving {
+        return Err(invalid_placement(headers));
+    }
+    let (cycle, complete, icon): (bool, bool, Option<String>) = sqlx::query_as(
+        "WITH RECURSIVE ancestors(id,parent_id) AS (
+            SELECT id,parent_id FROM public.document_tags
+            WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL
+            UNION ALL
+            SELECT t.id,t.parent_id FROM ancestors a JOIN public.document_tags t ON t.id=a.parent_id
+            WHERE t.user_id=$2 AND t.deleted_at IS NULL
+         ) CYCLE id SET cyclic USING path
+         SELECT EXISTS(SELECT FROM ancestors WHERE cyclic OR parent_id=$3),
+                EXISTS(SELECT FROM ancestors WHERE parent_id IS NULL),
+                (SELECT icon FROM public.document_tags
+                 WHERE $3::uuid IS NULL AND id=$1 AND user_id=$2 AND deleted_at IS NULL)",
+    )
+    .bind(parent).bind(user).bind(moving).fetch_one(db).await?;
+    if cycle {
+        return Err(invalid_placement(headers));
+    }
+    if !complete {
+        return Err(missing_folder(headers));
+    }
+    Ok(icon)
+}
+
 async fn write(
     state: AppState,
     actor: Actor,
@@ -86,23 +122,16 @@ async fn write(
     // Image decoding runs before acquiring the global sharing lock.
     let edit = Edit::checked(body, &headers).await?;
     let user = actor.user.id;
-    let mut tx = tree_write(&state, &actor, &headers).await?;
-    let mut seen: HashSet<_> = id.into_iter().collect();
-    let mut cursor = edit.parent_id;
-    let mut ancestor_icon = None;
-    while let Some(parent) = cursor {
-        if !seen.insert(parent) {
-            return Err(invalid_placement(&headers));
-        }
-        let row = require_folder(&mut tx, user, parent, &headers).await?;
-        if Some(parent) == edit.parent_id {
-            ancestor_icon = row.icon;
-        }
-        cursor = row.parent_id;
-    }
+    let (mut tx, _) = tree_write(&state, &actor, &headers).await?;
+    let ancestor_icon = validate_parent(&mut tx, user, id, edit.parent_id, &headers).await?;
     let mut facts = Vec::new();
     let (tag, sharing_changed) = if let Some(id) = id {
-        let old = require_folder(&mut tx, user, id, &headers).await?;
+        let old: Tag = sqlx::query_as(
+            "SELECT id,name,parent_id,position,icon,memory_item_id FROM public.document_tags
+             WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE",
+        )
+        .bind(id).bind(user).fetch_optional(&mut *tx).await?
+        .ok_or_else(|| missing_folder(&headers))?;
         let moving = old.parent_id != edit.parent_id;
         if moving { facts.push(Fact::FolderMoved); }
         if old.name != edit.name { facts.push(Fact::FolderRenamed); }
@@ -120,19 +149,23 @@ async fn write(
         } else {
             old.position
         };
-        let tag = sqlx::query_as(
+        let tag = if facts.is_empty() {
+            old
+        } else {
+            sqlx::query_as(
             "UPDATE public.document_tags SET name=$2,parent_id=$3,position=$4,icon=$5,
                     updated_at=now(),updated_by=$6
              WHERE id=$1 RETURNING id,name,parent_id,position,icon,memory_item_id",
-        )
-        .bind(id)
-        .bind(edit.name)
-        .bind(edit.parent_id)
-        .bind(position)
-        .bind(edit.icon.unwrap_or(old.icon))
-        .bind(user)
-        .fetch_one(&mut *tx)
-        .await?;
+            )
+            .bind(id)
+            .bind(edit.name)
+            .bind(edit.parent_id)
+            .bind(position)
+            .bind(edit.icon.unwrap_or(old.icon))
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?
+        };
         let sharing_changed = if let Some(previous) = previous {
             previous
                 .reconcile_tree(&mut tx, user, &[], &[id], &HashSet::new())
@@ -199,60 +232,72 @@ async fn remove(
 ) -> Result<Json<Removed>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
     let user = actor.user.id;
-    let mut tx = tree_write(&state, &actor, &headers).await?;
-    require_folder(&mut tx, user, id, &headers).await?;
-    // A recursive set keeps legacy cycles finite and never crosses accounts.
-    let branch: Vec<Uuid> = sqlx::query_scalar(
-        "WITH RECURSIVE tree(id) AS (
-           SELECT $1::uuid
-           UNION SELECT t.id FROM public.document_tags t JOIN tree p ON p.id=t.parent_id
-           WHERE t.user_id=$2 AND t.deleted_at IS NULL
-         ) SELECT id FROM tree",
-    )
-    .bind(id)
-    .bind(user)
-    .fetch_all(&mut *tx)
-    .await?;
-    let documents: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT document_id FROM public.document_tag_assignments WHERE tag_id=ANY($1)",
-    )
-    .bind(&branch)
-    .fetch_all(&mut *tx)
-    .await?;
+    let (mut tx, _) = tree_write(&state, &actor, &headers).await?;
+    let branch = FolderBranch::load(&mut tx, user, id).await?
+        .ok_or_else(|| missing_folder(&headers))?;
     let mut response = Removed {
         deleted: false,
-        tag_count: branch.len(),
-        document_count: documents.len(),
+        tag_count: branch.folders.len(),
+        document_count: branch.documents.len(),
     };
     if crate::core::http::query_flag(input.confirmed.as_deref())?.unwrap_or_default()
-        || (branch.len() == 1 && documents.is_empty()) {
-        let previous = PlacementSnapshot::load(&mut tx, user).await?;
-        sqlx::query(
-            "DELETE FROM public.document_tag_assignments a USING public.document_tags t
-             WHERE a.tag_id=t.id AND t.user_id=$1 AND a.document_id=ANY($2)",
-        )
-        .bind(user)
-        .bind(&documents)
-        .execute(&mut *tx)
-        .await?;
+        || (response.tag_count == 1 && response.document_count == 0) {
+        branch.retire(&mut tx, user).await?;
+        response.deleted = true;
+    }
+    Fact::FolderDeleted.commit_if(tx, response.deleted).await?;
+    Ok(Json(response))
+}
+
+#[derive(sqlx::FromRow)]
+struct FolderBranch {
+    folders: Vec<Uuid>,
+    documents: Vec<Uuid>,
+}
+
+impl FolderBranch {
+    async fn load(db: &mut PgConnection, user: i32, id: Uuid) -> Result<Option<Self>, sqlx::Error> {
+        // UNION keeps legacy cycles finite and never crosses accounts.
+        sqlx::query_as(
+            "WITH RECURSIVE tree(id) AS (
+               SELECT id FROM public.document_tags WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL
+               UNION SELECT t.id FROM public.document_tags t JOIN tree p ON p.id=t.parent_id
+               WHERE t.user_id=$2 AND t.deleted_at IS NULL
+             ) SELECT ARRAY(SELECT id FROM tree ORDER BY id) AS folders,
+                      ARRAY(SELECT DISTINCT document_id FROM public.document_tag_assignments a
+                            JOIN tree t ON t.id=a.tag_id ORDER BY document_id) AS documents
+               WHERE EXISTS(SELECT FROM tree)",
+        ).bind(id).bind(user).fetch_optional(db).await
+    }
+
+    async fn retire(self, db: &mut PgConnection, user: i32) -> Result<(), sqlx::Error> {
+        let Self { folders, documents } = self;
+        let previous = PlacementSnapshot::load(db, user).await?;
+        if !documents.is_empty() {
+            sqlx::query(
+                "DELETE FROM public.document_tag_assignments a USING public.document_tags t
+                 WHERE a.tag_id=t.id AND t.user_id=$1 AND a.document_id=ANY($2)",
+            )
+            .bind(user).bind(&documents).execute(&mut *db).await?;
+        }
         // Project the future graph before soft-deleting the branch. Old policies
         // remain available here to distinguish inherited grants from own intent.
-        let retired = branch.iter().copied().collect();
+        let retired = folders.iter().copied().collect();
         let sharing_changed = previous
-            .reconcile_tree(&mut tx, user, &documents, &branch, &retired)
+            .reconcile_tree(db, user, &documents, &folders, &retired)
             .await?;
         sqlx::query(
             "UPDATE public.document_tags SET deleted_at=now(),deleted_by=$1
              WHERE user_id=$1 AND id=ANY($2)",
         )
         .bind(user)
-        .bind(&branch)
-        .execute(&mut *tx)
+        .bind(&folders)
+        .execute(&mut *db)
         .await?;
-        stage_placements(&mut tx, user, &documents, true).await?;
+        stage_placements(db, user, &documents, true).await?;
         let list_changed = !documents.is_empty();
         publish_change(
-            &mut tx,
+            db,
             user,
             vec![],
             documents,
@@ -260,11 +305,8 @@ async fn remove(
             list_changed,
             sharing_changed,
         )
-        .await?;
-        response.deleted = true;
+        .await
     }
-    Fact::FolderDeleted.commit_if(tx, response.deleted).await?;
-    Ok(Json(response))
 }
 
 async fn add(
@@ -295,9 +337,9 @@ async fn assign(
 ) -> Result<StatusCode, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
     let user = actor.user.id;
-    let mut tx = tree_write(&state, &actor, &headers).await?;
-    require_document(&mut tx, &actor, &headers, document).await?;
-    require_folder(&mut tx, user, tag, &headers).await?;
+    let (mut tx, global) = tree_write(&state, &actor, &headers).await?;
+    require_documents(&mut tx, user, global, &[document], &headers).await?;
+    folder_parent(&mut tx, user, tag, &headers).await?;
     let previous = PlacementSnapshot::load(&mut tx, user).await?;
     let mut changed_documents = vec![document];
     let mut facts = Vec::new();

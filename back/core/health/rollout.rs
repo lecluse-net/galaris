@@ -4,6 +4,7 @@ use std::{
     sync::{Mutex, OnceLock},
     time::Duration,
 };
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 const OWNER: &str = "/run/galaris-rollout/owner";
@@ -20,11 +21,35 @@ struct Admissions {
 struct Gate {
     activated: CancellationToken,
     admissions: Mutex<Admissions>,
+    reopened: Notify,
 }
 
 impl Gate {
     fn enter(&self) -> Option<Permit<'_>> {
         self.reserve(false)
+    }
+
+    async fn admitted(&self) -> Permit<'_> {
+        self.activated.cancelled().await;
+        loop {
+            // Register before examining the gate. A cancelled drain may
+            // reopen it between the failed reservation and the first poll.
+            let reopened = self.reopened.notified();
+            if let Some(permit) = self.enter() {
+                return permit;
+            }
+            reopened.await;
+        }
+    }
+
+    fn set_draining(&self, draining: bool) {
+        let mut state = self.admissions.lock().expect("rollout admissions");
+        let reopen = state.draining && !draining;
+        state.draining = draining;
+        drop(state);
+        if reopen {
+            self.reopened.notify_waiters();
+        }
     }
 
     fn reserve(&self, transport: bool) -> Option<Permit<'_>> {
@@ -67,6 +92,21 @@ impl Drop for Permit<'_> {
 /// Hold across reservation, execution and receipt, including detached children.
 pub(crate) fn enter() -> Option<Permit<'static>> {
     GATE.get().map_or(Some(Permit(None)), Gate::enter)
+}
+
+/// Wait outside any transaction or prior reservation. Race with shutdown
+/// since a successful handover leaves this instance permanently drained.
+pub(crate) async fn admitted() -> Permit<'static> {
+    match GATE.get() {
+        Some(gate) => gate.admitted().await,
+        None => Permit(None),
+    }
+}
+
+/// A standby server can serve HTTP before all earlier writers have drained.
+/// Defer populating reference stores until this instance owns the queues.
+pub(crate) fn active() -> bool {
+    GATE.get().is_none_or(|gate| gate.activated.is_cancelled() && !gate.admissions.lock().expect("rollout admissions").draining)
 }
 
 pub(super) fn role() -> Option<&'static str> {
@@ -131,7 +171,7 @@ pub(crate) async fn monitor(
             continue;
         }
         let draining = tokio::fs::read_to_string(DRAIN).await.is_ok_and(|s| s.trim() == id);
-        gate.admissions.lock().expect("rollout admissions").draining = draining;
+        gate.set_draining(draining);
         if draining {
             // The new route has already been tested. Rejoin rooms on the new
             // server while unrelated streaming HTTP connections finish here.
@@ -146,20 +186,34 @@ pub(crate) async fn monitor(
 mod tests {
     use super::*;
 
-    #[test]
-    fn standby_and_drain_exclude_admissions_until_the_last_receipt() {
+    #[tokio::test]
+    async fn standby_and_drain_exclude_admissions_until_the_last_receipt() {
+        use futures_util::FutureExt;
         let gate = Gate::default();
         assert!(gate.enter().is_none());
+        let restart = gate.admitted();
+        tokio::pin!(restart);
+        assert!(restart.as_mut().now_or_never().is_none());
         gate.activated.cancel();
-        let first = gate.enter().unwrap();
+        let first = restart.await;
         let second = gate.enter().unwrap();
-        gate.admissions.lock().unwrap().draining = true;
+        gate.set_draining(true);
         drop(first);
         assert!(gate.enter().is_none());
         assert_eq!(gate.role(), "draining");
+        let waiting = async { tokio::join!(gate.admitted(), gate.admitted()) };
+        tokio::pin!(waiting);
+        assert!(waiting.as_mut().now_or_never().is_none());
         drop(second);
         assert_eq!(gate.role(), "drained");
-        gate.admissions.lock().unwrap().draining = false;
+        gate.set_draining(true);
+        assert!(waiting.as_mut().now_or_never().is_none());
+        gate.set_draining(false);
+        let (first, second) = tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("all suspended queues resume on an aborted handover");
+        assert_eq!(gate.role(), "active");
+        drop((first, second));
         assert!(gate.enter().is_some());
     }
 }

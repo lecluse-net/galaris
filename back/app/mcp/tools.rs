@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
+use std::{collections::BTreeMap, sync::{LazyLock, OnceLock}};
 
 use crate::{
     app::{
@@ -106,6 +107,19 @@ enum Authorized {
     NavigateDocumentation(documentation_navigation::Permit),
 }
 
+// Only code-defined declarations are shared. Discovery keeps registration
+// order, checks access in the current transaction and edits its own copy.
+struct Registration {
+    tool: Tool,
+    definition: OnceLock<Value>,
+}
+
+static REGISTRY: LazyLock<BTreeMap<&'static str, Registration>> = LazyLock::new(|| {
+    Tool::registered()
+        .map(|tool| (tool.name(), Registration { tool, definition: OnceLock::new() }))
+        .collect()
+});
+
 pub(super) fn describe(name: &str) -> Option<Value> {
     if name == caps::WORK_RUN.name {
         return Some(delegation::definition());
@@ -116,9 +130,7 @@ pub(super) fn describe(name: &str) -> Option<Value> {
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true}
         }));
     }
-    Tool::registered()
-        .find(|t| t.name() == name)
-        .map(Tool::definition)
+    REGISTRY.get(name).map(|entry| entry.tool.definition())
 }
 
 impl Tool {
@@ -217,6 +229,18 @@ impl Tool {
     }
 
     fn definition(self) -> Value {
+        self.template().clone()
+    }
+
+    fn template(self) -> &'static Value {
+        REGISTRY[self.name()].definition.get_or_init(|| self.build_definition())
+    }
+
+    fn schema(self) -> &'static Value {
+        &self.template()["inputSchema"]
+    }
+
+    fn build_definition(self) -> Value {
         let (title, description) = match self {
             Self::WorkControl(op) => (
                 op.tool().name,
@@ -335,13 +359,13 @@ impl Tool {
         };
         json!({
             "name": self.name(), "title": title, "description": description,
-            "inputSchema": self.schema(),
+            "inputSchema": self.build_schema(),
             "outputSchema": output,
             "annotations": {"readOnlyHint": !write, "destructiveHint": matches!(self,Self::AdminChange(op) if op!=caps::ServiceChange::Create)||matches!(self, Self::WorkControl(_)|Self::Contact(contact::Tool::Update))||matches!(self,Self::AgentReference(caps::AgentReference::Change(op)) if !op.creation()), "idempotentHint": !write||matches!(self,Self::WorkUpdate | Self::AdminChange(caps::ServiceChange::AnalysisCancel))||matches!(self,Self::AgentReference(caps::AgentReference::Change(op)) if !op.creation()), "openWorldHint": false}
         })
     }
 
-    fn schema(self) -> Value {
+    fn build_schema(self) -> Value {
         match self {
             Self::WorkControl(op) => op.schema(),
             Self::WorkUpdate => crate::app::work::progress::schema(),
@@ -438,12 +462,9 @@ impl Tool {
             Self::Inspect(op) => inspection::enabled(tx, principal.agent_id, op)
                 .await
                 .map(|p| Authorized::Inspect(op, p)),
-            Self::Skill(read) => match read.authorize(tx, principal.agent_id).await {
-                Ok(permit) if principal.internal_driver && !principal.managed => {
-                    permit.with_scope(tx, None).await.map(Authorized::Skill)
-                }
-                result => result.map(Authorized::Skill),
-            },
+            Self::Skill(read) => read.authorize(tx, principal.agent_id)
+                .await
+                .map(Authorized::Skill),
             Self::AgentReference(
                 caps::AgentReference::SetHarness
                 | caps::AgentReference::ResetHarness
@@ -580,6 +601,21 @@ pub(super) async fn list(
     principal: &Principal,
     encryption: Option<&Encryption>,
 ) -> Result<Vec<Value>, ApiError> {
+    caps::Catalogue::new(tx, principal.agent_id).scope(async {
+        let tools = list_authorized(tx, principal, encryption).await?;
+        match caps::Catalogue::finish(tx).await {
+            Ok(()) => Ok(tools),
+            Err(InferenceError::Forbidden) => Ok(Vec::new()),
+            Err(_) => Err(ApiError::internal()),
+        }
+    }).await
+}
+
+async fn list_authorized(
+    tx: &mut Transaction<'_, Postgres>,
+    principal: &Principal,
+    encryption: Option<&Encryption>,
+) -> Result<Vec<Value>, ApiError> {
     let mut tools = Vec::new();
     if search::account(tx,principal).await?.is_some() {
         tools.push(search_definition());
@@ -589,13 +625,11 @@ pub(super) async fn list(
     }
     #[cfg(target_os="linux")]
     if principal.internal_driver && !principal.managed && principal.task.is_none() {
-        for op in crate::app::multimedia::analysis::Read::ALL {
-            match op.access(tx,principal.agent_id).await {
-                Ok(_)=>tools.push(op.definition()),
-                Err(InferenceError::Storage)=>return Err(ApiError::internal()),
-                Err(_)=>{}
-            }
-        }
+        tools.extend(
+            crate::app::multimedia::analysis::available(tx, principal.agent_id)
+                .await
+                .map_err(|_| ApiError::internal())?,
+        );
     }
     if principal.managed && principal.task.is_some() && encryption.is_some() {
         match crate::app::work::native_text::delegation::account(tx, principal.agent_id).await {
@@ -604,10 +638,11 @@ pub(super) async fn list(
             Err(_) => return Err(ApiError::internal()),
         }
     }
+    let mut discovery = approval::Discovery::default();
     for tool in Tool::registered() {
         if (!matches!(tool, Tool::ServiceGet | Tool::AdminRead(_) | Tool::Calendar(_) | Tool::Upcoming | Tool::Mail(_)) || encryption.is_some())
             && (tool.authorize(tx, principal).await?.is_some()
-                || approval::offered(tx, principal, tool, encryption).await?)
+                || approval::offered(tx, principal, tool, encryption, Some(&mut discovery)).await?)
         {
             let mut definition = tool.definition();
             if (principal.task.is_some() || principal.internal_driver)
@@ -747,9 +782,10 @@ pub(super) async fn dispatch(
         };
         return Ok(Dispatch::Complete(response));
     }
-    let Some(tool) = Tool::registered().find(|tool| params["name"] == tool.name()) else {
+    let Some(entry) = params["name"].as_str().and_then(|name| REGISTRY.get(name)) else {
         return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
     };
+    let tool = entry.tool;
     if let Tool::Mail(op) = tool {
         return Box::pin(mail::prepare(tx, encryption, principal, params, op)).await;
     }
@@ -768,29 +804,12 @@ pub(super) async fn dispatch(
     {
         return voices::prepare(tx, principal, params).await;
     }
-    if may_reserve(tool.name()) {
-        let resume = params["_meta"].get("galaris.authorization/v1").is_some();
-        if resume || tool.authorize(tx, principal).await?.is_none() {
-            if let Some(key) = encryption
-                && approval::offered(tx, principal, tool, Some(key)).await?
-            {
-                return match approval::call(tx, principal, tool, params, key).await {
-                    Ok(reply) => Ok(reply),
-                    Err(InferenceError::InvalidRequest(_)) => {
-                        Ok(Dispatch::Complete(invalid_arguments(&tool.schema())))
-                    }
-                    Err(InferenceError::Storage) => Err(ApiError::internal()),
-                    Err(_) => Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE))),
-                };
-            }
-            return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
-        }
-    }
+
     if matches!(tool, Tool::Documentation(Operation::ReadSource) | Tool::NavigateDocumentation(documentation_navigation::Tool::Info))
         && let Some(mut args) = call_arguments(params)
         && crate::app::file_share::archive_read::handles(&args)
     {
-        let warning = remove_extra_arguments(&mut args, &tool.schema(), tool.name());
+        let warning = remove_extra_arguments(&mut args, tool.schema(), tool.name());
         return Ok(match attachment_plan(tx, principal, tool.name(), &args).await? {
             Some((accounts, plan)) => Dispatch::Attachment(accounts, Box::new(plan), args, warning),
             None => Dispatch::Complete(tool_error(NOT_AVAILABLE)),
@@ -813,14 +832,14 @@ pub(super) async fn dispatch(
         }
         let schema = tool.schema();
         let Some(arguments) = call_arguments(params) else {
-            return Ok(Dispatch::Complete(invalid_arguments(&schema)));
+            return Ok(Dispatch::Complete(invalid_arguments(schema)));
         };
         let (work, requester) = match principal.task {
             Some((id, requester)) => (Some(id), requester),
             None => {
-                let owner:i32 = sqlx::query_scalar("SELECT a.user_id FROM agents a JOIN users u ON u.id=a.user_id
-                    WHERE a.id=$1 AND a.deleted_at IS NULL AND a.agent_driver='internal' AND u.is_active FOR SHARE OF a,u")
-                    .bind(principal.agent_id).fetch_one(&mut **tx).await?;
+                let owner = crate::app::agent::lock_active_internal_manager(tx, principal.agent_id)
+                    .await?
+                    .ok_or_else(ApiError::internal)?;
                 (None, owner)
             }
         };
@@ -842,7 +861,7 @@ pub(super) async fn dispatch(
         let result = match response {
             Ok(data) => wrap_result(Value::String(data.to_string()), false, None),
             Err(InferenceError::Forbidden) => tool_error(NOT_AVAILABLE),
-            Err(InferenceError::InvalidRequest(_)) => invalid_arguments(&schema),
+            Err(InferenceError::InvalidRequest(_)) => invalid_arguments(schema),
             Err(_) => return Err(ApiError::internal()),
         };
         return Ok(Dispatch::Complete(result));
@@ -863,9 +882,9 @@ pub(super) async fn dispatch(
         }
         let schema = tool.schema();
         let Some(mut arguments) = call_arguments(params) else {
-            return Ok(Dispatch::Complete(invalid_arguments(&schema)));
+            return Ok(Dispatch::Complete(invalid_arguments(schema)));
         };
-        let warning = remove_extra_arguments(&mut arguments, &schema, tool.name());
+        let warning = remove_extra_arguments(&mut arguments, schema, tool.name());
         let result = match super::file_directory::read(
             tx,
             principal.agent_id,
@@ -877,7 +896,7 @@ pub(super) async fn dispatch(
         {
             Ok(data) => wrap_result(Value::String(data.to_string()), false, warning),
             Err(InferenceError::Forbidden) => tool_error(NOT_AVAILABLE),
-            Err(InferenceError::InvalidRequest(_)) => invalid_arguments(&schema),
+            Err(InferenceError::InvalidRequest(_)) => invalid_arguments(schema),
             Err(_) => return Err(ApiError::internal()),
         };
         return Ok(Dispatch::Complete(result));
@@ -905,27 +924,45 @@ pub(super) async fn dispatch(
             Err(error) => documentation_error(error, &schema).map(Dispatch::Complete),
         };
     }
-    call_ordinary(tool, sources, tx, principal, params, encryption)
+    // A resumed approval must use its recorded request. Otherwise pass the
+    // live permit directly to execution without admitting the same call twice.
+    let reservable = may_reserve(tool.name());
+    let resume = reservable && params["_meta"].get("galaris.authorization/v1").is_some();
+    let binding = if resume { None } else { tool.authorize(tx, principal).await? };
+    let Some(binding) = binding else {
+        if reservable && let Some(key) = encryption
+            && approval::offered(tx, principal, tool, Some(key), None).await?
+        {
+            return match approval::call(tx, principal, tool, params, key).await {
+                Ok(reply) => Ok(reply),
+                Err(InferenceError::InvalidRequest(_)) => {
+                    Ok(Dispatch::Complete(invalid_arguments(tool.schema())))
+                }
+                Err(InferenceError::Storage) => Err(ApiError::internal()),
+                Err(_) => Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE))),
+            };
+        }
+        return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
+    };
+    call_ordinary(tool, binding, sources, tx, principal, params, encryption)
         .await
         .map(Dispatch::Complete)
 }
 
 async fn call_ordinary(
     tool: Tool,
+    binding: Authorized,
     sources: &Sources,
     tx: &mut Transaction<'_, Postgres>,
     principal: &Principal,
     params: &Value,
     encryption: Option<&Encryption>,
 ) -> Result<Value, ApiError> {
-    let Some(binding) = tool.authorize(tx, principal).await? else {
-        return Ok(tool_error(NOT_AVAILABLE));
-    };
     let schema = tool.schema();
     let Some(mut arguments) = call_arguments(params) else {
-        return Ok(invalid_arguments(&schema));
+        return Ok(invalid_arguments(schema));
     };
-    let warning = remove_extra_arguments(&mut arguments, &schema, tool.name());
+    let warning = remove_extra_arguments(&mut arguments, schema, tool.name());
     let (payload, is_error) = match binding {
         Authorized::WorkEffect(permit) => {
             let Some(key) = encryption else {
@@ -937,7 +974,7 @@ async fn call_ordinary(
                     .and_then(|v| uuid::Uuid::parse_str(v).ok())
                     .filter(|v| !v.is_nil())
                 else {
-                    return Ok(invalid_arguments(&schema));
+                    return Ok(invalid_arguments(schema));
                 };
                 Some(id)
             } else {
@@ -945,7 +982,7 @@ async fn call_ordinary(
             };
             match permit.apply(tx, key, operation, arguments).await {
                 Ok(value) => (value, false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                     return Ok(tool_error(NOT_AVAILABLE));
                 }
@@ -954,12 +991,12 @@ async fn call_ordinary(
         }
         Authorized::WorkGet(task) => {
             let Some(uri) = arguments.get("work_id").and_then(Value::as_str) else {
-                return Ok(invalid_arguments(&schema));
+                return Ok(invalid_arguments(schema));
             };
             match crate::app::work::progress::read_external(tx, principal.agent_id, task, uri).await
             {
                 Ok(value) => (value, false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                     return Ok(tool_error(NOT_AVAILABLE));
                 }
@@ -973,14 +1010,16 @@ async fn call_ordinary(
                     false,
                 ),
                 Ok(data) => (Value::String(data), false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                     return Ok(tool_error(NOT_AVAILABLE));
                 }
                 Err(_) => return Err(ApiError::internal()),
             }
         }
-        Authorized::Skill(permit) => match permit.call(tx, Value::Object(arguments)).await {
+        Authorized::Skill(permit) => match permit.call_external(
+            tx, Value::Object(arguments), principal.internal_driver && !principal.managed,
+        ).await {
             Ok(data) => (
                 if data.is_string() {
                     data
@@ -989,7 +1028,7 @@ async fn call_ordinary(
                 },
                 false,
             ),
-            Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+            Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                 return Ok(tool_error(NOT_AVAILABLE));
             }
@@ -998,7 +1037,7 @@ async fn call_ordinary(
         Authorized::AgentReference(permit) => {
             match permit.read(tx, arguments, encryption.is_some()).await {
                 Ok(data) => (data, false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                     return Ok(tool_error(NOT_AVAILABLE));
                 }
@@ -1007,7 +1046,7 @@ async fn call_ordinary(
         }
         Authorized::DocumentRead(permit) => match permit.read(tx, &arguments).await {
             Ok(value) => (Value::String(value), false),
-            Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+            Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                 return Ok(tool_error(NOT_AVAILABLE));
             }
@@ -1015,7 +1054,7 @@ async fn call_ordinary(
         },
         Authorized::Analysis(permit) => match permit.read(tx, &arguments).await {
             Ok(value) => (value, false),
-            Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+            Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                 return Ok(tool_error(NOT_AVAILABLE));
             }
@@ -1024,7 +1063,7 @@ async fn call_ordinary(
         #[cfg(target_os="linux")]
         Authorized::Pdf=>match Box::pin(crate::app::file_share::pdf::convert(tx,principal.agent_id,None,&arguments,None)).await{
             Ok(value)=>(value,false),
-            Err(InferenceError::InvalidRequest(_))=>return Ok(invalid_arguments(&schema)),
+            Err(InferenceError::InvalidRequest(_))=>return Ok(invalid_arguments(schema)),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_))=>return Ok(tool_error(NOT_AVAILABLE)),
             Err(_)=>return Err(ApiError::internal()),
         },
@@ -1034,7 +1073,7 @@ async fn call_ordinary(
                 .and_then(Value::as_i64)
                 .and_then(|v| i32::try_from(v).ok())
             else {
-                return Ok(invalid_arguments(&schema));
+                return Ok(invalid_arguments(schema));
             };
             match crate::app::agent::directory::profile::read(tx, id, principal.french).await {
                 Ok(Some(profile)) => (Value::String(profile.to_string()), false),
@@ -1052,7 +1091,7 @@ async fn call_ordinary(
         }
         Authorized::Directory(read, binding) => {
             if !read.valid_arguments(&Value::Object(arguments.clone())) {
-                return Ok(invalid_arguments(&schema));
+                return Ok(invalid_arguments(schema));
             }
             let outcome = binding
                 .read(tx, read, arguments)
@@ -1065,7 +1104,7 @@ async fn call_ordinary(
         }
         Authorized::Contact(permit) => match Box::pin(permit.call_with_key(tx, arguments, encryption)).await {
             Ok(object) => (object, false),
-            Err(contact::ReadError::InvalidArguments) => return Ok(invalid_arguments(&schema)),
+            Err(contact::ReadError::InvalidArguments) => return Ok(invalid_arguments(schema)),
             Err(contact::ReadError::OutsideScope) => {
                 return Ok(tool_error("Resource not found in the administration scope"));
             }
@@ -1083,7 +1122,7 @@ async fn call_ordinary(
                     );
                 }
                 Ok(v) => (v, false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden) => return Ok(tool_error(NOT_AVAILABLE)),
                 Err(_) => return Err(ApiError::internal()),
             }
@@ -1098,7 +1137,7 @@ async fn call_ordinary(
             .await
             {
                 Ok(v) => (v, false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                     return Ok(tool_error(NOT_AVAILABLE));
                 }
@@ -1108,7 +1147,7 @@ async fn call_ordinary(
         Authorized::Lab(op) => {
             match crate::app::lab::mcp::read(tx, principal.agent_id, op, &arguments).await {
                 Ok(v) => (v, false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden) => return Ok(tool_error(NOT_AVAILABLE)),
                 Err(_) => return Err(ApiError::internal()),
             }
@@ -1122,7 +1161,7 @@ async fn call_ordinary(
                 tx, key, principal.agent_id, contact, Value::Object(arguments), None,
             )).await {
                 Ok(v) => (v, false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                     return Ok(tool_error(NOT_AVAILABLE));
                 }
@@ -1136,7 +1175,7 @@ async fn call_ordinary(
             match Box::pin(permit.call(tx, Value::Object(arguments), key, uuid::Uuid::new_v4())).await {
                 Ok(v) if v.is_array() => return Ok(with_warning(approval_result(v), warning)),
                 Ok(v) => (v, false),
-                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(&schema)),
+                Err(InferenceError::InvalidRequest(_)) => return Ok(invalid_arguments(schema)),
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => {
                     return Ok(tool_error(NOT_AVAILABLE));
                 }
@@ -1161,7 +1200,7 @@ async fn call_ordinary(
         Authorized::ServiceList(permit) => match permit.read(tx, arguments).await {
             Ok(page) => (Value::String(page), false),
             Err(service_catalogue::ReadError::InvalidArguments) => {
-                return Ok(invalid_arguments(&schema));
+                return Ok(invalid_arguments(schema));
             }
             Err(service_catalogue::ReadError::Storage) => return Err(ApiError::internal()),
         },
@@ -1172,7 +1211,7 @@ async fn call_ordinary(
             match permit.read(tx, arguments, encryption).await {
                 Ok(detail) => (Value::String(detail), false),
                 Err(service_detail::ReadError::InvalidArguments) => {
-                    return Ok(invalid_arguments(&schema));
+                    return Ok(invalid_arguments(schema));
                 }
                 Err(service_detail::ReadError::NotFound) => {
                     return Ok(tool_error("Service not found."));
@@ -1183,7 +1222,7 @@ async fn call_ordinary(
         Authorized::ServiceConnectionList(permit) => match permit.read(tx, arguments).await {
             Ok(page) => (Value::String(page), false),
             Err(delegated_connections::ReadError::InvalidArguments) => {
-                return Ok(invalid_arguments(&schema));
+                return Ok(invalid_arguments(schema));
             }
             Err(delegated_connections::ReadError::OutsideScope) => {
                 return Ok(tool_error("Agent not found in the management scope."));
@@ -1211,7 +1250,7 @@ async fn call_ordinary(
             };
             match result {
                 Ok(page) => (Value::String(page), false),
-                Err(NavigationError::InvalidArguments) => return Ok(invalid_arguments(&schema)),
+                Err(NavigationError::InvalidArguments) => return Ok(invalid_arguments(schema)),
                 Err(NavigationError::CollectionRequired) => {
                     return Ok(tool_error(
                         "file_list requires a documentation collection URI.",
@@ -1380,7 +1419,7 @@ pub(super) fn reserved(name: &str) -> bool {
         || name == caps::console::STATUS.name
         || caps::console::Operation::from_name(name).is_some()
         || name == caps::search::SEARCH_WEB.name
-        || Tool::registered().any(|tool| tool.name() == name)
+        || REGISTRY.contains_key(name)
         || PROJECT.iter().any(|tool| tool.name == name)
 }
 pub(super) fn tool_error(message: &'static str) -> Value {
@@ -1400,6 +1439,13 @@ fn invalid_arguments(schema: &Value) -> Value {
 #[test]
 fn registered_tool_definitions_are_unique_and_have_usable_input_schemas() {
     use std::collections::BTreeSet;
+    let file_read = Tool::Documentation(Operation::ReadSource);
+    let mut scoped = file_read.definition();
+    scoped["description"] = json!("Synthetic private scope");
+    scoped["inputSchema"]["properties"] = json!({});
+    let other = describe(file_read.name()).unwrap();
+    assert_ne!(other["description"], scoped["description"]);
+    assert_ne!(other["inputSchema"], scoped["inputSchema"]);
     let mut public = BTreeSet::new();
     let definitions = Tool::registered().map(Tool::definition)
         .chain([delegation::definition(), inventory::definition()])

@@ -21,7 +21,7 @@ use super::{
     execution_plan::Plan,
     realtime::{self, Status},
     run_access::{NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
-    scheduled_admission::{PROFILE, event},
+    scheduled_admission::PROFILE,
 };
 
 pub(super) const CONTROL: &[&str] = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
@@ -89,15 +89,14 @@ pub(super) async fn locked_run(
     // Both the worker and debugger serialize on the same ProcessRun. Check
     // current grants after any wait for that lock.
     let run = load(tx, id, include_graph).await?;
-    if !authorize::lock_any(tx, actor.user.id, actor.role_id, CONTROL).await? {
+    let grants = super::run_access::Grants::lock_execution(tx, actor.user.id, actor.role_id).await?;
+    if !grants.any(CONTROL) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Missing Process control privilege",
         ));
     }
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::lock_any(tx, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = grants.management();
     // Lock the definition before reading ACL facts, just as the scheduler
     // locks it after the run. The Process sharing editor serializes on it.
     sqlx::query_scalar::<_, i32>(
@@ -160,7 +159,7 @@ async fn control(
 }
 
 async fn execute_control(
-    mut tx: &mut PgConnection,
+    tx: &mut PgConnection,
     id: Uuid,
     command: Command,
     run: Run,
@@ -253,12 +252,10 @@ async fn execute_control(
             if command.nodes.iter().any(|key| !plan.contains_node(key)) {
                 return Err(invalid("Unknown breakpoint node"));
             }
-            let mut configured = Vec::new();
-            for key in &command.nodes {
-                if !configured.contains(&key) {
-                    configured.push(key);
-                }
-            }
+            let mut seen = std::collections::HashSet::new();
+            let configured = command.nodes.iter()
+                .filter(|key| seen.insert(key.as_str()))
+                .collect::<Vec<_>>();
             native.insert("breakpoints".into(), json!(configured));
         }
     }
@@ -279,29 +276,26 @@ async fn execute_control(
         breakpoints,
         debugger_revision: next,
     };
-    sqlx::query(
-        "UPDATE public.process_runs SET engine_metadata=$2,updated_at=clock_timestamp()
-         WHERE id=$1",
+    let result = sqlx::query(
+        "WITH recorded AS (
+             INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
+             VALUES ($1,$3,'native',$4,$5) ON CONFLICT(run_id,event_id) DO NOTHING
+             RETURNING run_id
+         )
+         UPDATE public.process_runs r SET engine_metadata=$2,updated_at=clock_timestamp()
+         FROM recorded WHERE r.id=recorded.run_id",
     )
     .bind(id)
     .bind(metadata)
+    .bind(event_id)
+    .bind(kind)
+    .bind(json!({"nodes": command.nodes, "receipt": receipt}))
     .execute(&mut *tx)
     .await?;
-    let payload = json!({"nodes": command.nodes, "receipt": receipt});
-    if let Some(key) = &event_id {
-        event(&mut tx, id, key, "native", kind, payload).await?;
-    } else {
-        sqlx::query(
-            "INSERT INTO public.process_run_events (run_id,source,event_type,payload)
-             VALUES ($1,'native',$2,$3)",
-        )
-        .bind(id)
-        .bind(kind)
-        .bind(payload)
-        .execute(&mut *tx)
-        .await?;
+    if result.rows_affected() != 1 {
+        return Err(ApiError::new(StatusCode::CONFLICT, "Debugger command already recorded"));
     }
-    realtime::updated(&mut tx, id, status).await?;
+    realtime::updated(tx, id, status).await?;
 
     Ok(receipt)
 }
@@ -371,7 +365,6 @@ async fn execute_cancel(
     run: Run,
 ) -> Result<Value, ApiError> {
     let tx = &mut **transaction;
-    let mut tx: &mut PgConnection = tx;
     let queued = match run.status.as_str() {
         "success" | "error" | "cancelled" => {
             return Ok(json!({"id": id, "status": run.status}));
@@ -413,6 +406,7 @@ async fn execute_cancel(
                     (engine_metadata#>'{native,python}') || '{\"stop\":\"cancelled\"}'::jsonb)),
                 updated_at=clock_timestamp() WHERE id=$1")
                 .bind(id).execute(&mut *tx).await?;
+            crate::core::websocket::notify(tx, "process.wake", None, json!({"id":id})).await?;
         }
         return Ok(json!({"id":id,"status":"cancelling"}));
     }
@@ -433,7 +427,7 @@ async fn execute_cancel(
     } else {
         false
     };
-    let mut tx = &mut **transaction;
+    let tx = &mut **transaction;
     // Admission and cancellation share the run lock. An already dispatched
     // provider may still charge the call but cannot advance a successor.
     let pending: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
@@ -494,48 +488,39 @@ async fn execute_cancel(
         metadata["next_refresh_at"] = Value::Null;
     }
     metadata["remote_may_continue"] = json!(remote);
+    let (from, kind) = match run.status.as_str() {
+        "waiting" => ("waiting", "run.inputs.cancelled"),
+        "queued" => ("queued", "run.cancelled"),
+        _ => ("cancelling", "engine.cancel.confirmed"),
+    };
+    let requested = (run.status == "running")
+        .then(|| json!({"from":"running","to":"cancelling","accepted":true}));
     sqlx::query(
-        "UPDATE public.process_runs SET status='cancelled',finished_at=clock_timestamp(),
-            updated_at=clock_timestamp(),engine_metadata=$2 WHERE id=$1",
+        "WITH cancelled AS (
+             UPDATE public.process_runs SET status='cancelled',finished_at=clock_timestamp(),
+                 updated_at=clock_timestamp(),engine_metadata=$2 WHERE id=$1
+             RETURNING id,finished_at
+         ), nodes AS (
+             UPDATE public.process_node_runs n SET status='cancelled',finished_at=r.finished_at
+             FROM cancelled r WHERE n.run_id=r.id AND (n.status='ready' OR
+                 (n.status='waiting' AND n.context ?| ARRAY['native_work','pending_waits','native_human']))
+         )
+         INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
+         SELECT r.id,e.key,'galaris',e.kind,e.payload FROM cancelled r CROSS JOIN (VALUES
+             (1,'engine:cancel:requested','engine.cancel.requested',$3::jsonb),
+             (2,'engine:cancel:confirmed',$4::text,$5::jsonb)
+         ) e(ordinal,key,kind,payload)
+         WHERE e.payload IS NOT NULL ORDER BY e.ordinal
+         ON CONFLICT(run_id,event_id) DO NOTHING",
     )
     .bind(id)
     .bind(metadata)
+    .bind(requested)
+    .bind(kind)
+    .bind(json!({"from":from,"to":"cancelled","accepted":true,"remote_may_continue":remote}))
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "UPDATE public.process_node_runs n SET status='cancelled',finished_at=r.finished_at
-         FROM public.process_runs r WHERE r.id=$1 AND n.run_id=r.id AND (n.status='ready' OR (n.status='waiting' AND n.context ?| ARRAY['native_work','pending_waits','native_human']))",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-
-    let (from, kind) = if run.status=="waiting"{
-        ("waiting","run.inputs.cancelled")
-    }else if queued {
-        ("queued", "run.cancelled")
-    } else {
-        event(
-            &mut tx,
-            id,
-            "engine:cancel:requested",
-            "galaris",
-            "engine.cancel.requested",
-            json!({"from":"running","to":"cancelling","accepted":true}),
-        )
-        .await?;
-        ("cancelling", "engine.cancel.confirmed")
-    };
-    event(
-        &mut tx,
-        id,
-        "engine:cancel:confirmed",
-        "galaris",
-        kind,
-        json!({"from":from,"to":"cancelled","accepted":true,"remote_may_continue":remote}),
-    )
-    .await?;
-    realtime::updated(&mut tx, id, Status::Cancelled).await?;
+    realtime::updated(tx, id, Status::Cancelled).await?;
 
     Ok(json!({"id": id, "status": "cancelled"}))
 }

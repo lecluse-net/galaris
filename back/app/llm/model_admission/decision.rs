@@ -833,6 +833,7 @@ pub(crate) async fn lock_decision_admission(
         proof.provider_id,
         priority,
         selected.provider_limit,
+        selected.model.catalog_code.as_deref() == Some("openai-codex"),
     )
     .await?;
     budget::admit(connection, Some(requester), None).await

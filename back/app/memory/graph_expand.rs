@@ -68,12 +68,5 @@ async fn expand(
     {
         return Err(invalid());
     }
-    graph_roots::page(
-        state,
-        actor,
-        json!(input),
-        include_str!("graph_expand/selection.sql"),
-        Some(input.item_id),
-    )
-    .await
+    graph_roots::page(state, actor, json!(input), Some(input.item_id)).await
 }

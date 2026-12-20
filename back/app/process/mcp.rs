@@ -104,8 +104,9 @@ async fn read_at(
         _ => Some(vec![]),
     };
     let value=match op{
-        Op::Engines=>Value::Array(sqlx::query_scalar("SELECT jsonb_build_object('id',id,'label',label,'code',code) FROM public.services WHERE code IN ('galaris','fake','n8n') ORDER BY label,id")
-            .fetch_all(&mut **tx).await.map_err(storage)?),
+        Op::Engines => json!(crate::app::services::management_read::references_in(
+            &mut **tx, super::engine_services::ENGINES,
+        ).await.map_err(storage)?),
         Op::List|Op::Get=>{
             let selected=if data["agent_id"].is_null(){None}else{Some(integer(&data["agent_id"])?)};
             if let Some(target)=selected && ids.as_ref().is_some_and(|group|!group.contains(&target)){return Err(DENIED)}

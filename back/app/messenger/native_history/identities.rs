@@ -7,6 +7,28 @@ use crate::app::{
 use std::collections::HashMap;
 use uuid::Uuid;
 
+/// Members referenced by non-deleted messages, after the caller has verified
+/// room access. Keep unresolved authors for historical account matching.
+pub(crate) async fn authors(
+    db: &mut sqlx::PgConnection,
+    room: Uuid,
+) -> Result<Vec<(i32, String, Option<i32>)>, sqlx::Error> {
+    sqlx::query_as(
+        "WITH authors AS (
+             SELECT DISTINCT CASE WHEN direction='inbound' THEN user_id
+                                  ELSE metadata->>'sender_id' END AS external_id
+             FROM public.messenger_messages WHERE messenger_room_id=$1 AND deleted_at IS NULL
+         )
+         SELECT u.service_id,u.external_id,u.agent_id FROM authors
+         JOIN public.messenger_room_users m ON m.room_id=$1
+         JOIN public.messenger_users u ON u.id=m.user_id AND u.external_id=authors.external_id
+         WHERE u.deleted_at IS NULL AND (u.agent_id IS NULL OR u.is_ai)",
+    )
+    .bind(room)
+    .fetch_all(db)
+    .await
+}
+
 pub(super) async fn enrich(
     db: &mut Tx<'_>,
     people: Vec<(&str, &mut Member)>,

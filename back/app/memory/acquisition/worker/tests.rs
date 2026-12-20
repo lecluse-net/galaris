@@ -1,6 +1,127 @@
 use super::*;
 use crate::app::memory::router::tests::seed_agent;
 
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_memory_idle_workers_share_limits_without_holding_a_pool_slot()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        app::memory::projection::sources,
+        core::{params, store, websocket::Wakeup},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let acquisitions = Arc::new(AtomicUsize::new(0));
+    let count = acquisitions.clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(5))
+        .before_acquire(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        })
+        .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)
+        .await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await?,
+        "rust_test"
+    );
+    let (idle, current) = indexing::automation_limits(&pool).await?;
+    let shutdown = CancellationToken::new();
+    let absent = Some(Uuid::new_v4());
+    let round = || async {
+        let before = acquisitions.load(Ordering::SeqCst);
+        let (index, source, capture) = tokio::join!(
+            indexing::tick(&pool, None, &shutdown, absent),
+            sources::tick(&pool, absent),
+            tick(&pool, None, &shutdown, absent),
+        );
+        assert_eq!(index?, Some(idle));
+        assert_eq!(source?, idle);
+        assert_eq!(capture?, idle);
+        Ok::<_, sqlx::Error>(acquisitions.load(Ordering::SeqCst) - before)
+    };
+    let Wakeup::Observer(_, connected) = store::wakeup() else { unreachable!() };
+    let direct = round().await?;
+    connected(&pool, true);
+    // Three independent queue checks. The preference pair goes from three
+    // direct reads to one coalesced cold load and zero reads on a warm tick.
+    assert_eq!(round().await?, direct - 2);
+    assert_eq!(round().await?, direct - 3);
+    params::invalidate(&pool);
+    assert_eq!(round().await?, direct - 2);
+
+    let mut tx = pool.begin().await?;
+    let changed = if current == 2 { 3 } else { 2 };
+    sqlx::query("UPDATE public.params SET value=$1 WHERE name='MEMORY_AUTOMATION_MAX_ATTEMPTS'")
+        .bind(changed.to_string())
+        .execute(&mut *tx)
+        .await?;
+    assert_eq!(indexing::attempt_limit(&mut tx).await?, changed);
+    assert_eq!(indexing::automation_limits(&pool).await?, (idle, current));
+    tx.rollback().await?;
+    connected(&pool, false);
+    assert_eq!(round().await?, direct);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL"]
+async fn postgres_memory_acquisition_rechecks_retry_budget_before_claiming()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
+    let mut tx = pool.begin().await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&mut *tx)
+            .await?,
+        "rust_test"
+    );
+    let limit = indexing::attempt_limit(&mut tx).await?;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload,attempts)
+         VALUES($1,'consolidate',$1::uuid::text,'{}',$2)",
+    )
+    .bind(id)
+    .bind(limit)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    // Simulate the old, higher limit arriving just before invalidation.
+    let exhausted = claim(&pool, limit + 1, Some(id)).await?.unwrap();
+    assert!(exhausted.locked_at.is_none());
+    let state: (String, i32, bool) = sqlx::query_as(
+        "SELECT status,attempts,locked_at IS NULL FROM public.memory_automation_jobs WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(state, ("error".into(), limit, true));
+    assert!(claim(&pool, limit + 1, Some(id)).await?.is_none());
+
+    // A lower discovery budget must not terminalize a retry allowed by the live policy.
+    if limit > 1 {
+        sqlx::query(
+            "UPDATE public.memory_automation_jobs SET status='pending',attempts=1 WHERE id=$1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await?;
+        let retry = claim(&pool, 1, Some(id)).await?.unwrap();
+        assert!(retry.locked_at.is_some());
+        assert!(claim(&pool, limit, Some(id)).await?.is_none());
+    }
+    sqlx::query("DELETE FROM public.memory_automation_jobs WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
+
 async fn fixture(
     tx: &mut Tx<'_>,
     agent: i32,

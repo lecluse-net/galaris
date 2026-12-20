@@ -24,7 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 mod device;
 #[cfg(test)]
 pub(crate) use device::local_issuer;
-pub(crate) use device::{DevicePoll, DeviceStart, disconnect, poll, start};
+pub(crate) use device::{DevicePoll, DeviceStart, poll, start};
 fn encryption(state: &AppState) -> Result<&Encryption, ApiError> {
     state.encryption.as_deref().ok_or_else(|| {
         ApiError::new(

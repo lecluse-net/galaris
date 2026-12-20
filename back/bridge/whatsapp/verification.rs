@@ -63,23 +63,11 @@ pub(super) async fn credential<'e>(
         ("MESSENGER_WHATSAPP_VERIFY_TOKEN", "verify_token", 16)
     };
     // One snapshot. A missing Service must never fall back to the instance token.
-    let (channels, kind, stored): (Option<String>, Option<String>, Option<String>) =
-        sqlx::query_as(
-            "SELECT (SELECT value FROM public.params WHERE name='MESSENGER_ENABLED_CHANNELS'),
-                    s.messenger_config->>'service',
-                    CASE WHEN $1::bigint IS NULL THEN
-                        (SELECT value FROM public.params WHERE name=$2)
-                    WHEN jsonb_typeof(s.messenger_config->'settings'->$3::text)='string'
-                        THEN s.messenger_config->'settings'->>$3::text
-                    END
-             FROM (SELECT 1) AS singleton LEFT JOIN public.services s ON s.id=$1",
-        )
-        .bind(service_id)
-        .bind(param)
-        .bind(field)
-        .fetch_one(db)
-        .await
-        .map_err(|_| ApiError::internal())?;
+    let (channels, kind, stored) = crate::app::services::management_read::whatsapp_credential(
+        db, service_id, param, field,
+    )
+    .await
+    .map_err(|_| ApiError::internal())?;
     if !params::normalized_runtime_value("MESSENGER_ENABLED_CHANNELS", channels.as_deref())
         .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
         .is_some_and(|channels| channels.iter().any(|channel| channel == "whatsapp"))

@@ -114,20 +114,13 @@ async fn lock_owner(
     };
     match origin.as_str() {
         "work" => {
-            let grants: &[&str] = if editing {
-                &["WORK_EDIT"]
-            } else {
-                &["WORK_ACCESS", "WORK_EDIT"]
-            };
-            if !authorize::lock_any(tx, user, actor.role_id, grants)
-                .await
-                .map_err(storage)?
-            {
+            let grants = authorize::lock_granted_codes_in(
+                tx, user, actor.role_id, &["WORK_ACCESS", "WORK_EDIT", "AGENT_MANAGE_ALL"],
+            ).await.map_err(storage)?;
+            if !grants.contains("WORK_EDIT") && (editing || !grants.contains("WORK_ACCESS")) {
                 return Ok(None);
             }
-            let global = authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"])
-                .await
-                .map_err(storage)?;
+            let global = grants.contains("AGENT_MANAGE_ALL");
             let valid = sqlx::query_scalar::<_, bool>(
                 "SELECT true FROM public.llm_inferences i
                  JOIN public.work_attempts p ON p.id=(i.request#>>'{origin,attempt_id}')::uuid

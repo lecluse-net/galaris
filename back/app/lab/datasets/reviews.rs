@@ -30,12 +30,10 @@ struct Filter {
     campaign_id: Option<Uuid>,
 }
 
-#[derive(FromRow)]
 struct Campaign {
     id: Uuid,
     configuration: Value,
 }
-
 #[derive(Serialize, FromRow)]
 struct Item {
     result_id: Uuid,
@@ -168,26 +166,37 @@ async fn campaign(
     mechanism: &str,
     id: Uuid,
     selected: Option<Uuid>,
+    lock: bool,
 ) -> Result<(Value, Campaign), ApiError> {
-    let parameters = sqlx::query_scalar(
-        "SELECT coalesce(r.configuration_snapshot->'parameters','{}'::jsonb)
-         FROM lab_evaluation_runs r JOIN lab_evaluation_datasets d ON d.id=r.dataset_id
-         WHERE r.id=$1 AND d.mechanism=$2 AND r.deleted_at IS NULL AND d.deleted_at IS NULL",
+    // A read-only queue uses the HTTP snapshot. A submission pins the run,
+    // dataset and immutable rubric before locking the exact candidate.
+    let (parent, judgment) = if lock {
+        (" FOR SHARE OF r,d", " FOR SHARE")
+    } else {
+        ("", "")
+    };
+    let (parameters, campaign, config) = sqlx::query_as::<_, (Value, Option<Uuid>, Option<Value>)>(
+        &format!(
+            "WITH benchmark AS MATERIALIZED (
+                 SELECT r.id,coalesce(r.configuration_snapshot->'parameters','{{}}'::jsonb) AS parameters
+                 FROM lab_evaluation_runs r JOIN lab_evaluation_datasets d ON d.id=r.dataset_id
+                 WHERE r.id=$1 AND d.mechanism=$2 AND r.deleted_at IS NULL AND d.deleted_at IS NULL{parent}
+             )
+             SELECT r.parameters,j.id,j.configuration FROM benchmark r
+             LEFT JOIN LATERAL (
+                 SELECT id,configuration FROM lab_judgment_campaigns
+                 WHERE run_id=r.id AND deleted_at IS NULL AND ($3::uuid IS NULL OR id=$3)
+                 ORDER BY sequence DESC LIMIT 1{judgment}
+             ) j ON true"
+        )
     )
     .bind(id)
     .bind(mechanism)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or_else(|| runs::missing(headers))?;
-    let selected = sqlx::query_as(
-        "SELECT id,configuration FROM lab_judgment_campaigns WHERE run_id=$1 AND deleted_at IS NULL
-         AND ($2::uuid IS NULL OR id=$2) ORDER BY sequence DESC LIMIT 1",
-    )
-    .bind(id)
     .bind(selected)
     .fetch_optional(db)
     .await?
-    .ok_or_else(|| {
+    .ok_or_else(|| runs::missing(headers))?;
+    let id = campaign.ok_or_else(|| {
         ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
@@ -200,7 +209,53 @@ async fn campaign(
             ),
         )
     })?;
-    Ok((parameters, selected))
+    let configuration = config.ok_or_else(ApiError::internal)?;
+    Ok((parameters, Campaign { id, configuration }))
+}
+
+impl Campaign {
+    async fn record(
+        &self,
+        db: &mut PgConnection,
+        headers: &HeaderMap,
+        reviewer: i32,
+        run: Uuid,
+        input: &Submission,
+    ) -> Result<(), ApiError> {
+        let details: Value = sqlx::query_scalar(
+            "SELECT c.score_details FROM lab_evaluation_run_cases c
+             WHERE c.run_id=$1 AND c.id=$2 AND c.error IS NULL AND c.actual_output IS NOT NULL
+               AND c.deleted_at IS NULL
+             FOR UPDATE OF c")
+            .bind(run)
+            .bind(input.result_id)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,localized(headers,[
+                "Candidate output not available","La sortie candidate n’est pas disponible","候选输出不可用"
+            ])))?;
+        let (score, verdict) = score(input, &self.configuration, &details, headers)?;
+        let saved = sqlx::query(
+            "INSERT INTO lab_human_reviews(id,campaign_id,result_id,reviewer_id,assessment,score_percent,verdict,created_by)
+             VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$3)
+             ON CONFLICT(campaign_id,result_id,reviewer_id) DO NOTHING")
+            .bind(self.id).bind(input.result_id).bind(reviewer).bind(json!(input))
+            .bind(score).bind(verdict).execute(db).await?;
+        if saved.rows_affected() == 0 {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                localized(
+                    headers,
+                    [
+                        "This review is already submitted and cannot be changed after disclosure",
+                        "Cette revue est déjà enregistrée et ne peut plus être modifiée après révélation",
+                        "此评审已提交，公开后不可修改",
+                    ],
+                ),
+            ));
+        }
+        Ok(())
+    }
 }
 
 async fn items(
@@ -258,7 +313,7 @@ async fn list(
 ) -> Result<Json<Queue>, ApiError> {
     let mut tx = access(&state, &actor, &headers, &mechanism, false).await?;
     let (params, campaign) =
-        campaign(&mut tx, &headers, &mechanism, id, filter.campaign_id).await?;
+        campaign(&mut tx, &headers, &mechanism, id, filter.campaign_id, false).await?;
     let items = items(&mut tx, id, campaign.id, actor.user.id).await?;
     tx.commit().await?;
     queue(campaign, params, items).await
@@ -274,38 +329,8 @@ async fn submit(
     let Json(input) = body.map_err(|_| invalid())?;
     let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
     let (params, campaign) =
-        campaign(&mut tx, &headers, &mechanism, id, Some(input.campaign_id)).await?;
-    let details:Value=sqlx::query_scalar(
-        "SELECT c.score_details FROM lab_evaluation_run_cases c
-         JOIN lab_evaluation_runs r ON r.id=c.run_id JOIN lab_evaluation_datasets d ON d.id=r.dataset_id
-         JOIN lab_judgment_campaigns j ON j.run_id=r.id AND j.id=$3
-         WHERE c.run_id=$1 AND c.id=$2 AND c.error IS NULL AND c.actual_output IS NOT NULL
-           AND c.deleted_at IS NULL AND r.deleted_at IS NULL AND d.deleted_at IS NULL AND j.deleted_at IS NULL
-         FOR UPDATE OF c")
-        .bind(id).bind(input.result_id).bind(campaign.id).fetch_optional(&mut *tx).await?
-        .ok_or_else(||ApiError::new(StatusCode::NOT_FOUND,localized(&headers,[
-            "Candidate output not available","La sortie candidate n’est pas disponible","候选输出不可用"
-        ])))?;
-    let (score, verdict) = score(&input, &campaign.configuration, &details, &headers)?;
-    let saved=sqlx::query(
-        "INSERT INTO lab_human_reviews(id,campaign_id,result_id,reviewer_id,assessment,score_percent,verdict,created_by)
-         VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$3)
-         ON CONFLICT(campaign_id,result_id,reviewer_id) DO NOTHING")
-        .bind(campaign.id).bind(input.result_id).bind(actor.user.id).bind(json!(input))
-        .bind(score).bind(verdict).execute(&mut *tx).await?;
-    if saved.rows_affected() == 0 {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            localized(
-                &headers,
-                [
-                    "This review is already submitted and cannot be changed after disclosure",
-                    "Cette revue est déjà enregistrée et ne peut plus être modifiée après révélation",
-                    "此评审已提交，公开后不可修改",
-                ],
-            ),
-        ));
-    }
+        campaign(&mut tx, &headers, &mechanism, id, Some(input.campaign_id), true).await?;
+    campaign.record(&mut tx, &headers, actor.user.id, id, &input).await?;
     let items = items(&mut tx, id, campaign.id, actor.user.id).await?;
     tx.commit().await?;
     queue(campaign, params, items).await

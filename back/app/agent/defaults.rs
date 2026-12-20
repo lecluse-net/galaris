@@ -4,7 +4,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::collections::BTreeSet;
 
 use super::creation::{DocumentAccess, Initializer};
-use crate::core::{authorize, dbadmin::DbAdminError, user::lock_account_sharing};
+use crate::core::{authorize, dbadmin::DbAdminError, store, user::lock_account_sharing};
 
 pub(super) const PARAMETER: &str = "galaris.agent_id";
 const INSTALLATION_LOCK: i64 = 719_362_840_125;
@@ -28,12 +28,32 @@ pub(crate) enum Outcome {
     Proposed(i32),
 }
 
+/// Only a positive installation marker suppresses a lifecycle reconciliation.
+/// It does not identify an active agent or authorize any request.
+pub(crate) async fn already_proposed(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    static PROPOSED: store::Store<(), ()> = store::Store::new(&["params"], 1, 1, |_, _| 1);
+    let known = PROPOSED.get_optional(pool, (), || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM public.params WHERE name=$1 AND NULLIF(value,'') IS NOT NULL)",
+        )
+        .bind(PARAMETER)
+        .fetch_one(pool)
+        .await
+        .map(|present| present.then_some(()))
+    }).await?;
+    Ok(known.is_some())
+}
+
 /// User lifecycle and DbAdmin should use this same transition. The event that
 /// prompted a reconciliation is not authority to select a different manager.
 pub(crate) async fn reconcile(pool: &PgPool, effects: Effects) -> Result<Outcome, DbAdminError> {
     let mut tx = pool.begin().await?;
     let result = reconcile_in(&mut tx, effects).await?;
-    tx.commit().await?;
+    if matches!(result, Outcome::Proposed(_)) {
+        store::commit(tx, pool, &["agents", "connections", "params"]).await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(result)
 }
 
@@ -120,17 +140,30 @@ pub(crate) async fn marker(
     db: &mut PgConnection,
     lock: bool,
 ) -> Result<Option<String>, sqlx::Error> {
-    let sql = if lock {
-        "SELECT value FROM public.params WHERE name=$1 FOR NO KEY UPDATE"
-    } else {
-        "SELECT value FROM public.params WHERE name=$1"
-    };
-    Ok(sqlx::query_scalar::<_, Option<String>>(sql)
+    let value = if lock {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT value FROM public.params WHERE name=$1 FOR NO KEY UPDATE",
+        )
         .bind(PARAMETER)
         .fetch_optional(db)
         .await?
         .flatten()
-        .filter(|value| !value.is_empty()))
+    } else {
+        crate::core::params::stored_value_in(db, PARAMETER).await?
+    };
+    Ok(value.filter(|value| !value.is_empty()))
+}
+
+/// The immutable installation pointer may refer to an archived assistant.
+/// Only the exact, still-active identity can receive new work.
+pub(crate) async fn lock_assistant(db: &mut PgConnection) -> Result<Option<i32>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT a.id FROM public.params p JOIN public.agents a ON p.value=a.id::text
+         WHERE p.name=$1 AND a.deleted_at IS NULL FOR SHARE OF p,a",
+    )
+    .bind(PARAMETER)
+    .fetch_optional(db)
+    .await
 }
 
 pub(super) async fn write_marker(db: &mut PgConnection, agent: i32) -> Result<bool, sqlx::Error> {

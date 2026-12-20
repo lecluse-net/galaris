@@ -24,6 +24,14 @@ authorization and freshness checks still apply.
 
 ## Preparation and recovery under load
 
+The server tracks active Works independently of open sessions. The native
+scheduler reads up to 100 candidates and retains attempt, lease and inference
+identifiers, a revision, a deadline and change subscriptions. A committed pause
+or stop request wakes the affected attempt. An inference result also wakes
+its consumer. Other current attempts can skip reading their journals.
+Transitions verify leases and access in the database. After a restart, the
+durable queue supplies the information needed to rebuild these references.
+
 By default each worker runs up to four conversation rounds at once. It can
 deliver a mission result even while all four rounds are busy. The combined
 limit is five active rounds and deliveries. The worker takes turns serving
@@ -46,6 +54,20 @@ attempt applies it without calling the model again. [Recovery contract](../../..
 Conversations and work items have independent MCP preparation queues. The database
 coordinates provider capacity. The scheduler reserves interactive capacity before
 claiming background work. [LLM admission](../../../../_bmad-output/decisions/0181-provider-llm-admission.md)
+
+After an outage, an interrupted call can still hold the provider's last slot.
+The embedded Claude gateway waits for a slot before sending a request and
+holds no database connection while waiting. The PostgreSQL notification
+`llm_provider_capacity` wakes requests queued for that provider. The gateway
+rechecks permissions, request limits, budget and model configuration. If the
+destination or credential changed during the wait, it refuses the request.
+Releasing the slot never replays the interrupted call.
+
+After an initial capacity refusal, a Work with tools checks whether its priority
+could now get a slot. If the queue is still full, the server checks the attempt,
+lease and request limit and resumes waiting. Once a slot looks available, the
+gateway checks tool access again before trying to reserve the slot under lock.
+It may detect a revocation at that point, always before sending the request.
 
 ## Contact coordinate detection in the Dispatcher
 
@@ -104,11 +126,30 @@ Console connection. The gateway rebuilds declarations from the signed catalogue
 and checks each previous result. A change in permissions or account invalidates
 the current grant.
 
-Rig and Claude share tool execution and encrypted receipts. Claude waits for a
-required approval without holding a transaction open. A rejection before a
-document write lets the model correct the path. If receipt delivery fails
-after creation, the revision remains stored and a retry cannot replay the
-write. Deep keeps its own grants.
+While building one MCP catalogue, tools for the same account share reads of
+service policy and delegation under the caller’s existing locks. Another
+discovery reads permissions again, even within the same transaction. Approval
+and execution recheck the selected account.
+
+Rig and Claude share tool execution and encrypted receipts. The Claude SDK
+can invoke a tool as soon as its content block ends. The gateway streams
+earlier text immediately. It holds the end of the first tool block and the
+rest of the stream in order until the proposal and call outcome are durable.
+If the upstream stream breaks before completion, the SDK receives no complete
+tool block to execute.
+
+For Work approvals the server subscribes before reading the durable state,
+then releases the transaction. A decision, cancellation or request expiry
+interrupts the wait. A check after 10 seconds also covers silent permission
+changes. This interval drops to one second if the listener is unavailable.
+For already suspended Works, the shared queue query identifies answered,
+missing and expired requests. Restart triggers a full permission check.
+While a request is pending, unrelated Work events no longer repeat the
+detailed permission check each time.
+
+A rejection before a document write lets the model correct the path. If
+receipt delivery fails after creation, the revision remains stored and a
+retry cannot replay the write. Deep keeps its own grants.
 
 For Work, the result lists settled tools in order of first use. The count
 includes every call, including repeated uses. A later model failure preserves

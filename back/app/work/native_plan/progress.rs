@@ -351,5 +351,6 @@ async fn persist(
     if updated.rows_affected() != 1 || recorded.rows_affected() != 1 {
         return Err(PlanPublishError::Conflict);
     }
+    crate::app::work::control::publish(tx, publication.evidence.work_id).await?;
     Ok(true)
 }

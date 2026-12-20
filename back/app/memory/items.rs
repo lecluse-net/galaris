@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
+use std::{collections::BTreeMap, sync::LazyLock};
 use uuid::Uuid;
 
 use super::projection::{digest, fingerprint, snapshot_revision, stage_index};
@@ -15,6 +16,27 @@ use crate::{
     },
     core::params,
 };
+
+/// Maintenance can bypass provider probes only while both the item and all
+/// of its sources are free from live evidence requirements.
+pub(crate) async fn independent_note(
+    db: &mut PgConnection,
+    id: Uuid,
+    agent: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.memory_items m
+         WHERE m.id=$1 AND m.owner_agent_id=$2 AND m.deleted_at IS NULL
+           AND m.node_kind='memory' AND NOT m.source_managed
+           AND NOT (m.metadata ?| ARRAY['evidence_validator','source_evidence'])
+           AND NOT EXISTS (SELECT FROM public.memory_sources s
+               WHERE s.item_id=m.id AND s.metadata ?| ARRAY['evidence_validator','source_evidence']))",
+    )
+    .bind(id)
+    .bind(agent)
+    .fetch_one(db)
+    .await
+}
 
 pub(super) struct Draft {
     pub html: String,
@@ -329,11 +351,11 @@ pub(super) struct ItemScope {
 
 /// Revision metadata does not require the editable paragraph profile or
 /// loading any current content. Source-dependent rows need full admission.
-pub(super) async fn item_scope(
+pub(super) async fn item_scopes<const N: usize>(
     db: &mut PgConnection,
-    item: Uuid,
-) -> Result<Option<ItemScope>, sqlx::Error> {
-    sqlx::query_as(
+    ids: [Uuid; N],
+) -> Result<Option<[ItemScope; N]>, sqlx::Error> {
+    let scopes: Vec<ItemScope> = sqlx::query_as(
         "SELECT m.owner_agent_id, m.read_only, m.source_managed,
                 m.managed_source_kind IS NOT DISTINCT FROM 'file_catalogue' AS catalogue,
                 m.node_kind IN ('attachment','folder') AS structural,
@@ -350,28 +372,36 @@ pub(super) async fn item_scope(
                   OR coalesce(d.metadata ?| ARRAY['evidence_validator','source_evidence'],false)
                   OR EXISTS (SELECT FROM public.document_sources s WHERE s.document_id=d.id
                       AND s.metadata ?| ARRAY['evidence_validator','source_evidence']) AS live_source
-         FROM public.memory_items m
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS requested(id,ordinal)
+         JOIN public.memory_items m ON m.id=requested.id
          LEFT JOIN public.documents d ON d.id=m.id AND d.deleted_at IS NULL
-         WHERE m.id=$1 AND m.deleted_at IS NULL",
+         WHERE m.deleted_at IS NULL ORDER BY requested.ordinal",
     )
-    .bind(item)
-    .fetch_optional(db)
-    .await
+    .bind(ids.as_slice())
+    .fetch_all(db)
+    .await?;
+    // A link is visible only when both endpoint scopes are present.
+    Ok(scopes.try_into().ok())
 }
 
 pub(super) async fn document_access(
     db: &mut PgConnection,
     agent: i32,
-    item: Uuid,
-) -> Result<Option<bool>, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "SELECT can_write FROM ({}) refs WHERE refs.id=$2 AND refs.node_kind='document'",
+    items: &[Uuid],
+) -> Result<BTreeMap<Uuid, bool>, sqlx::Error> {
+    if items.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    static DOCUMENTS: LazyLock<String> = LazyLock::new(|| format!(
+        "SELECT id,can_write FROM ({}) refs WHERE refs.id=ANY($2) AND refs.node_kind='document'",
         crate::app::document::agent_graph_references_sql(),
-    ))
-    .bind(agent)
-    .bind(item)
-    .fetch_optional(db)
-    .await
+    ));
+    let rows = sqlx::query_as::<_, (Uuid, bool)>(&DOCUMENTS)
+        .bind(agent)
+        .bind(items)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 pub(super) async fn revisions(

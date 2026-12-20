@@ -23,7 +23,8 @@ pub(super) async fn synthesize(
     path: Result<Path<(Uuid, Uuid)>, PathRejection>,
     query: Result<Query<Parameters>, QueryRejection>,
 ) -> Result<Response, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &["CHAT_ACCESS"]).await?;
+    let mut db = state.pool.begin().await?;
+    super::super::access::require(&mut db, &actor, &headers, "CHAT_ACCESS", |_| denied()).await?;
     let invalid = || ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid speech request.");
     let missing = || ApiError::new(StatusCode::NOT_FOUND, "Resource not found.");
     let Path((room, message)) = path.map_err(|_| invalid())?;
@@ -32,13 +33,6 @@ pub(super) async fn synthesize(
         return Err(invalid());
     }
 
-    let mut db = state.pool.begin().await?;
-    if lock_chat_grant(&mut db, &actor, "CHAT_ACCESS")
-        .await?
-        .is_none()
-    {
-        return Err(denied());
-    }
     let member = membership(&mut db, &actor, room, params.agent_id).await?;
     let (text, author) = native_history::message_for_speech(&mut db, &member, message)
         .await?

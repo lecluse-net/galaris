@@ -157,12 +157,22 @@ impl WorkTools {
 
     async fn wait(&self, context: &Context, held: &WaitingTool) -> Result<(), InferenceError> {
         let key = self.key.as_ref();
+        // Subscribe before the first read so an answer racing with commit
+        // cannot be lost. The outer select also interrupts us on cancellation.
+        let mut decisions = crate::app::signals::APPROVAL.clock(Duration::from_secs(1));
         loop {
+            decisions.tick().await;
             let mut tx = self.pool.begin().await.map_err(|_| STORAGE)?;
-            let waiting = pending(&mut tx, held.request_id).await?;
-            if waiting {
+            if let Some(action) = crate::app::mcp::native::approval::pending_action(
+                &mut tx, held.request_id,
+            ).await? {
                 tx.commit().await.map_err(|_| STORAGE)?;
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                // Older writers and independent permission changes may not
+                // publish an approval event. The request deadline wins if nearer.
+                decisions.after(Duration::from_secs(10));
+                if let Some(at) = action.expires_at {
+                    decisions.after((at - chrono::Utc::now()).to_std().unwrap_or_default());
+                }
                 continue;
             }
             self.grant.recheck(&mut tx, context, key).await?;

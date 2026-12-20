@@ -16,6 +16,7 @@ mod identity;
 mod image;
 #[cfg(target_os = "linux")]
 mod lifecycle;
+mod registry;
 mod models;
 
 #[cfg(target_os = "linux")]
@@ -23,13 +24,24 @@ pub(crate) use disk::{bind_writable_legacy_root, remove_thumbnail, unlink_legacy
 #[cfg(target_os = "linux")]
 pub(crate) use disk::{link_anonymous, open_path, open_root};
 #[cfg(target_os = "linux")]
-pub(crate) use disk::{DiskError, DiskIdentity, StagedFile, file_key, resource_limit, read_immutable_file, read_memory_resource};
+pub(crate) use disk::{
+    DiskError, DiskIdentity, StagedFile, file_key, parse_resource_limit, read_immutable_file,
+    read_memory_resource, verify_disk_file,
+};
+#[cfg(target_os = "linux")]
+pub(crate) use registry::{
+    DerivativeWrite, FileRegistration, derivative, derivative_status, store_derivative,
+};
+pub(crate) use registry::{
+    FileLock, Manifest, add_alias, add_aliases, alias_prefixes, has_alias, lock_alias, lock_files,
+    lock_image, lock_manifest, rename_file,
+};
 #[cfg(target_os = "linux")]
 pub(crate) use image::{ImageReadError, read_immutable_image};
 #[cfg(target_os = "linux")]
 pub(crate) use lifecycle::{
     OrphanPurgePage, PurgeError, PurgeOutcome, PurgeProtection, purge_orphaned_file,
-    purge_orphaned_page, purge_retired_file, retire_file_reference, retire_file_references,
+    purge_orphaned_page, purge_retired_file, retire_aliases, retire_file_reference, retire_file_references,
 };
 
 /// A display name is mutable metadata, never a storage key or a relative path.

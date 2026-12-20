@@ -4,6 +4,7 @@ use chrono::Utc;
 use jsonwebtoken::{EncodingKey, Header, encode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use uuid::Uuid;
 use tokio_util::sync::CancellationToken;
 
 use super::*;

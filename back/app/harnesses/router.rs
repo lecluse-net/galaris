@@ -206,19 +206,14 @@ async fn read_blockers(
     headers: &HeaderMap,
 ) -> Result<work::HarnessBlockers, ApiError> {
     let mut tx = state.pool.begin().await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["WORK_EDIT"]).await? {
+    let grants = authorize::lock_granted_codes_in(
+        &mut tx, actor.user.id, actor.role_id, &["WORK_EDIT", MANAGE_ALL],
+    ).await?;
+    if !grants.contains("WORK_EDIT") {
         return Err(authorize::missing_privileges(headers, &["WORK_EDIT"]));
     }
-    let manager = sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .flatten();
-    if manager != Some(actor.user.id)
-        && !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &[MANAGE_ALL]).await?
-    {
+    let manager = crate::app::agent::lock_manager(&mut tx, id).await?;
+    if manager != Some(actor.user.id) && !grants.contains(MANAGE_ALL) {
         return Err(denied(headers));
     }
     let blockers = work::harness_blockers(&mut tx, id).await?;
@@ -238,12 +233,15 @@ async fn read_scope(
     headers: &HeaderMap,
     privileges: &[&str],
 ) -> Result<Scope, ApiError> {
-    if !authorize::lock_any(db, actor.user.id, actor.role_id, privileges).await? {
+    let mut codes = privileges.to_vec();
+    codes.push(MANAGE_ALL);
+    let grants = authorize::lock_granted_codes_in(db, actor.user.id, actor.role_id, &codes).await?;
+    if !privileges.iter().any(|code| grants.contains(*code)) {
         return Err(authorize::missing_privileges(headers, privileges));
     }
     Ok(Scope {
         user_id: actor.user.id,
-        global: authorize::lock_any(db, actor.user.id, actor.role_id, &[MANAGE_ALL]).await?,
+        global: grants.contains(MANAGE_ALL),
     })
 }
 
@@ -319,8 +317,7 @@ async fn list(
 ) -> Result<Json<Vec<Configuration>>, ApiError> {
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     authorize::require_any(&state.pool, &actor, &headers, &[ACCESS, EDIT]).await?;
-    let mut db = state.pool.acquire().await?;
-    configuration::list(&mut db).await.map(Json).map_err(|error| map_error(error, &headers))
+    configuration::list(&state.pool).await.map(Json).map_err(|error| map_error(error, &headers))
 }
 
 async fn save(
@@ -335,7 +332,7 @@ async fn save(
     let Json(update) = body.map_err(|_| map_error(Error::InvalidPolicy, &headers))?;
     let saved = configuration::save(&mut tx, &provider, update, actor.user.id)
         .await.map_err(|error| map_error(error, &headers))?;
-    tx.commit().await?;
+    crate::core::store::commit(tx, &state.pool, &["harness_execution_configurations"]).await?;
     Ok(Json(saved))
 }
 

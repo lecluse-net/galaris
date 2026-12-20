@@ -3,31 +3,42 @@ use crate::core::http::ApiError;
 use crate::core::params;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
-pub(crate) async fn settings(db: &mut PgConnection) -> Result<Value, ApiError> {
+use sqlx::{PgConnection, PgPool};
+use std::{collections::BTreeMap, time::Duration};
+
+const SETTINGS: &[&str] = &[
+    "BROWSER_SESSION_TTL_SECONDS",
+    "BROWSER_MAX_SESSIONS",
+    "BROWSER_CONTENT_MAX_CHARS",
+    "BROWSER_HTML_MAX_BYTES",
+    "BROWSER_SCREENSHOT_TILE_HEIGHT",
+    "BROWSER_SCREENSHOT_MAX_TILES",
+    "BROWSER_SCREENSHOT_MAX_TOTAL_BYTES",
+    "BROWSER_VIEWPORT_WIDTH",
+    "BROWSER_VIEWPORT_HEIGHT",
+];
+
+pub(crate) async fn settings(pool: &PgPool) -> Result<Value, ApiError> {
+    snapshot(params::stored_values(pool, SETTINGS).await?)
+}
+
+// Admission and its approval signature must see this transaction's settings.
+pub(super) async fn settings_in(db: &mut PgConnection) -> Result<Value, ApiError> {
+    snapshot(params::stored_values_in(db, SETTINGS).await?)
+}
+
+fn snapshot(values: BTreeMap<String, Option<String>>) -> Result<Value, ApiError> {
     let mut settings = json!({});
-    for key in [
-        "session_ttl_seconds",
-        "max_sessions",
-        "content_max_chars",
-        "html_max_bytes",
-        "screenshot_tile_height",
-        "screenshot_max_tiles",
-        "screenshot_max_total_bytes",
-        "viewport_width",
-        "viewport_height",
-    ] {
-        let name = format!("BROWSER_{}", key.to_ascii_uppercase());
-        let stored = params::stored_value_in(&mut *db, &name).await?;
-        let value = params::normalized_runtime_value(&name, stored.as_deref())
+    for &name in SETTINGS {
+        let key = name.trim_start_matches("BROWSER_").to_ascii_lowercase();
+        let stored = values.get(name).and_then(Option::as_deref);
+        let value = params::normalized_runtime_value(name, stored)
             .and_then(|v| v.parse::<u64>().ok())
             .ok_or_else(ApiError::internal)?;
         settings[key] = json!(value);
     }
     Ok(settings)
 }
-
-use std::time::Duration;
 
 fn failed() -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, "Browser rendering failed")

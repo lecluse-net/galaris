@@ -102,11 +102,14 @@ pub(super) struct Thresholds {
 }
 
 pub(super) async fn thresholds(db: &mut PgConnection) -> Result<Thresholds, sqlx::Error> {
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name,value FROM public.params WHERE name IN ('SKILL_LEARNING_MIN_EVIDENCE',
-            'SKILL_LEARNING_ACTIVATION_SCORE','SKILL_LEARNING_MAX_ACTIVE')",
+    let rows = crate::core::params::stored_values_in(
+        db,
+        &[
+            "SKILL_LEARNING_MIN_EVIDENCE",
+            "SKILL_LEARNING_ACTIVATION_SCORE",
+            "SKILL_LEARNING_MAX_ACTIVE",
+        ],
     )
-    .fetch_all(db)
     .await?;
     let mut settings = Thresholds {
         evidence: 3,
@@ -296,7 +299,8 @@ pub(super) async fn update(
     if let Some(enabled) = enabled {
         sqlx::query(
             "INSERT INTO public.agent_skills (agent_id,skill_id,active) VALUES($1,$2,$3)
-                     ON CONFLICT(agent_id,skill_id) DO UPDATE SET active=EXCLUDED.active",
+                     ON CONFLICT(agent_id,skill_id) DO UPDATE SET active=EXCLUDED.active
+                     WHERE agent_skills.active IS DISTINCT FROM EXCLUDED.active",
         )
         .bind(row.owner_agent_id)
         .bind(row.id)

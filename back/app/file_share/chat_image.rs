@@ -6,32 +6,35 @@ use uuid::Uuid;
 
 use crate::app::{document, harness::contracts::InferenceError, messenger::native_resources};
 
-pub(crate) async fn resolve_chat_file(
+/// Keep the input order and a denial slot for every unresolved reference.
+/// Each owner checks the whole batch under the caller's transaction.
+pub(crate) async fn resolve_chat_files(
     db: &mut Transaction<'_, Postgres>,
     room: Uuid,
     agent: i32,
     requester: i32,
     role: i32,
-    uri: &str,
-) -> Result<Option<(Uuid, bool)>, InferenceError> {
-    let Some((parent, file)) = attachment_ids(uri) else {
-        return native_resources::resolve_chat_file(db, room, agent, requester, role, uri).await;
-    };
-    if native_resources::lock_chat_target(db, room, agent, requester, role)
-        .await?
-        .is_none()
+    uris: &[String],
+) -> Result<Vec<Option<(Uuid, bool)>>, InferenceError> {
+    let mut result = native_resources::resolve_chat_files(db, room, agent, requester, role, uris).await?;
+    let (indices, attachments): (Vec<_>, Vec<_>) = uris.iter().enumerate()
+        .filter_map(|(i, uri)| attachment_ids(uri).map(|ids| (i, ids)))
+        .unzip();
+    if attachments.is_empty()
+        || native_resources::lock_chat_target(db, room, agent, requester, role).await?.is_none()
     {
-        return Ok(None);
+        return Ok(result);
     }
-    let entry = document::lock_owned_attachment(db, parent, file, agent, requester, Some(role))
+    let entries = document::lock_owned_attachments(db, &attachments, agent, requester, Some(role))
         .await
         .map_err(|_| InferenceError::Storage)?;
-    Ok(entry.map(|entry| {
-        (
+    for (index, entry) in indices.into_iter().zip(entries) {
+        result[index] = entry.map(|entry| (
             entry.id,
             matches!(entry.media_type.as_str(), "image/png" | "image/jpeg"),
-        )
-    }))
+        ));
+    }
+    Ok(result)
 }
 
 pub(crate) async fn resolve_chat_image(
@@ -75,19 +78,14 @@ pub(crate) async fn describe_chat_image(
     else {
         return Ok(None);
     };
-    let row = sqlx::query_as::<_, (String, String, i64)>(
-        "SELECT name,media_type,size_bytes FROM public.files
-         WHERE id=$1 AND media_type IN ('image/png','image/jpeg') AND size_bytes>0",
-    )
-    .bind(id)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    Ok(row.map(|(name, media_type, size)| Image {
+    let row = crate::core::storage::lock_manifest(db, id).await
+        .map_err(|_| InferenceError::Storage)?
+        .filter(|row| row.size_bytes > 0 && matches!(row.media_type.as_str(), "image/png" | "image/jpeg"));
+    Ok(row.map(|row| Image {
         id,
-        name,
-        media_type,
-        size: size as u64,
+        name: row.name,
+        media_type: row.media_type,
+        size: row.size_bytes as u64,
         subtitle: String::new(),
         metadata: json!({"is_collection":false}),
     }))
@@ -142,14 +140,13 @@ pub(crate) async fn readable_html_file(
     file: Uuid,
 ) -> Result<bool, crate::core::http::ApiError> {
     use crate::core::authorize;
-    if !authorize::lock_any(
-        db,
-        actor.user.id,
-        actor.role_id,
-        &["FILE_ACCESS", "FILE_EDIT"],
-    )
-    .await?
-        || !super::access::manages(db, actor, agent).await?
+    let grants = authorize::lock_granted_codes_in(
+        db, actor.user.id, actor.role_id, &["FILE_ACCESS", "FILE_EDIT", "AGENT_MANAGE_ALL"],
+    ).await?;
+    if !super::access::any(&grants, &["FILE_ACCESS", "FILE_EDIT"])
+        || !crate::app::agent::lock_managed(
+            db, agent, actor.user.id, grants.contains("AGENT_MANAGE_ALL"),
+        ).await?
     {
         return Ok(false);
     }

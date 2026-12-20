@@ -82,9 +82,7 @@ fn early_decision(memories: &[Value], answers: &Value) -> Option<Vec<Value>> {
 }
 
 static INSTRUCTIONS: LazyLock<String> = LazyLock::new(|| {
-    let descriptor = crate::app::lab::mcp::REGISTRY
-        .iter()
-        .find(|m| m["key"] == "memory_extraction")
+    let descriptor = crate::app::lab::catalogue::mechanism("memory_extraction")
         .expect("memory mechanism");
     let mut schema = descriptor["output_schema"].clone();
     schema["title"] = json!("MemoryExtractionDecision");

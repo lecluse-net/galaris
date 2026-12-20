@@ -18,14 +18,10 @@ pub(in crate::app::lab) async fn authorized(
     user: i32,
     id: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    let pair:Option<(i32,i32)>=sqlx::query_as("SELECT r.connection_id,r.service_id FROM service_action_authorizations r
-        JOIN agents a ON a.id=r.agent_id AND a.user_id=r.approver_user_id AND a.authorization_version=r.policy_version AND a.deleted_at IS NULL
-        JOIN connections c ON c.id=r.connection_id AND c.active AND c.agent_id=a.id AND c.service_id=r.service_id
-        JOIN services s ON s.id=r.service_id AND s.code='lab'
-        WHERE r.id=$1 AND r.agent_id=$2 AND r.approver_user_id=$3 AND r.status='executing'
-        AND r.capability_name=$4 AND r.decision_source='human' AND r.mode='ask'
-        AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) FOR SHARE OF r,a,c")
-        .bind(id).bind(agent).bind(user).bind(OP.tool().name).fetch_optional(&mut **tx).await?;
+    let pair = crate::app::services::deferred::lock_lab_approval(
+        tx, id, agent, user, OP.tool().name,
+    )
+    .await?;
     let Some((account, service)) = pair else {
         return Ok(false);
     };

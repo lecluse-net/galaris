@@ -21,7 +21,7 @@ use crate::core::{
 
 const READ: &[&str] = &["CONTACT_ACCESS", "CONTACT_EDIT"];
 const EDIT: &[&str] = &["CONTACT_EDIT"];
-const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
+const GLOBAL: &str = "AGENT_MANAGE_ALL";
 
 /// Shared with the pilot. Forgetting is composed separately with its storage roots.
 pub(crate) fn routes() -> Router<AppState> {
@@ -56,20 +56,41 @@ async fn no_storage(
     Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Contact storage is unavailable."))
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    Read,
+    Provision,
+    Edit,
+}
+
 pub(super) async fn authorized(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
-    writable: bool,
+    access: Access,
 ) -> Result<Transaction<'static, Postgres>, ApiError> {
-    let mut db = state.pool.begin().await?;
-    if !writable {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *db)
-            .await?;
+    Ok(authorize_request(state, actor, headers, access, false).await?.0)
+}
+
+async fn authorize_request(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    access: Access,
+    directory: bool,
+) -> Result<(Transaction<'static, Postgres>, bool), ApiError> {
+    let mut db = if matches!(access, Access::Read) {
+        state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?
+    } else {
+        state.pool.begin().await?
+    };
+    let required = if matches!(access, Access::Edit) { EDIT } else { READ };
+    let mut codes = required.to_vec();
+    if directory {
+        codes.push(GLOBAL);
     }
-    let privileges = if writable { EDIT } else { READ };
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, privileges).await? {
+    let grants = authorize::lock_granted_codes_in(&mut db, actor.user.id, actor.role_id, &codes).await?;
+    if !required.iter().any(|code| grants.contains(*code)) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -82,20 +103,18 @@ pub(super) async fn authorized(
             ),
         ));
     }
-    Ok(db)
+    Ok((db, grants.contains(GLOBAL)))
 }
 
 async fn require_agent(
     db: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     agent: i32,
+    global: bool,
 ) -> Result<(), ApiError> {
-    let global = authorize::lock_any(db, actor.user.id, actor.role_id, GLOBAL).await?;
-    let found = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-    ).bind(agent).bind(actor.user.id).bind(global).fetch_optional(&mut **db).await?;
-    found
-        .map(|_| ())
+    crate::app::agent::lock_managed(db, agent, actor.user.id, global)
+        .await?
+        .then_some(())
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Agent not found"))
 }
 
@@ -136,7 +155,7 @@ async fn defaults(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = authorized(&state, &actor, &headers, false).await?;
+    let mut db = authorized(&state, &actor, &headers, Access::Read).await?;
     let country = coordinates::default_country(&mut db).await?;
     db.commit().await?;
     Ok(Json(json!({"country":country})))
@@ -148,12 +167,12 @@ async fn list(
     headers: HeaderMap,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Result<Json<directory::ContactPage>, ApiError> {
-    let mut db = authorized(&state, &actor, &headers, false).await?;
+    let (mut db, global) = authorize_request(&state, &actor, &headers, Access::Read, true).await?;
     let query = PageQuery::parse(query)?;
     if query.q.chars().count() > 500 || query.q.contains('\0') {
         return Err(invalid_query());
     }
-    require_agent(&mut db, &actor, query.agent_id).await?;
+    require_agent(&mut db, &actor, query.agent_id, global).await?;
     let page =
         directory::list(&mut db, query.agent_id, &query.q, query.limit, query.offset).await?;
     db.commit().await?;
@@ -166,9 +185,9 @@ async fn discovery(
     headers: HeaderMap,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> Result<Json<Vec<directory::Discovery>>, ApiError> {
-    let mut db = authorized(&state, &actor, &headers, false).await?;
+    let (mut db, global) = authorize_request(&state, &actor, &headers, Access::Read, true).await?;
     let query = PageQuery::parse(query)?;
-    require_agent(&mut db, &actor, query.agent_id).await?;
+    require_agent(&mut db, &actor, query.agent_id, global).await?;
     let rows = directory::discovery(&mut db, query.agent_id, query.limit, query.offset).await?;
     db.commit().await?;
     Ok(Json(rows))
@@ -204,12 +223,12 @@ async fn detail(
     headers: HeaderMap,
     Path(raw): Path<String>,
 ) -> Result<Json<directory::Contact>, ApiError> {
-    let mut db = authorized(&state, &actor, &headers, false).await?;
+    let (mut db, global) = authorize_request(&state, &actor, &headers, Access::Read, true).await?;
     let id = parse_id(&raw)?;
     let agent = directory::owner(&mut db, id)
         .await?
         .ok_or_else(edits::missing)?;
-    require_agent(&mut db, &actor, agent).await?;
+    require_agent(&mut db, &actor, agent, global).await?;
     let contact = directory::get(&mut db, agent, id)
         .await?
         .ok_or_else(edits::missing)?;
@@ -223,12 +242,12 @@ async fn create(
     headers: HeaderMap,
     body: Result<Json<edits::Create>, JsonRejection>,
 ) -> Result<(StatusCode, Json<directory::Contact>), ApiError> {
-    let mut db = authorized(&state, &actor, &headers, true).await?;
+    let (mut db, global) = authorize_request(&state, &actor, &headers, Access::Edit, true).await?;
     let input = input(body)?;
     if input.agent_id <= 0 {
         return Err(ApiError::body_validation("agent_id", "greater_than", "Input should be greater than 0"));
     }
-    require_agent(&mut db, &actor, input.agent_id).await?;
+    require_agent(&mut db, &actor, input.agent_id, global).await?;
     let contact = edits::create(&mut db, Some(actor.user.id), input).await?;
     crate::core::events::Fact::ContactCreated.commit(db).await?;
     Ok((StatusCode::CREATED, Json(contact)))
@@ -241,13 +260,13 @@ async fn update(
     Path(raw): Path<String>,
     body: Result<Json<edits::Update>, JsonRejection>,
 ) -> Result<Json<directory::Contact>, ApiError> {
-    let mut db = authorized(&state, &actor, &headers, true).await?;
+    let (mut db, global) = authorize_request(&state, &actor, &headers, Access::Edit, true).await?;
     let input = input(body)?;
     let id = parse_id(&raw)?;
     let agent = directory::owner(&mut db, id)
         .await?
         .ok_or_else(edits::missing)?;
-    require_agent(&mut db, &actor, agent).await?;
+    require_agent(&mut db, &actor, agent, global).await?;
     let contact = edits::update(&mut db, Some(actor.user.id), agent, id, input).await?;
     crate::core::events::Fact::ContactUpdated.commit(db).await?;
     Ok(Json(contact))
@@ -263,7 +282,7 @@ async fn merge_contacts(
     Path(raw): Path<String>,
     body: Result<Json<merge::Merge>, JsonRejection>,
 ) -> Result<Json<merge::MergeResult>, ApiError> {
-    let mut db = authorized(&state, &actor, &headers, true).await?;
+    let (mut db, global) = authorize_request(&state, &actor, &headers, Access::Edit, true).await?;
     let input = input(body)?;
     let id = Uuid::parse_str(&raw).map_err(|_| {
         ApiError::path_validation("source_contact_item_id", "uuid_parsing", "Input should be a valid UUID")
@@ -271,7 +290,7 @@ async fn merge_contacts(
     let agent = directory::owner(&mut db, id)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Source contact not found."))?;
-    require_agent(&mut db, &actor, agent).await?;
+    require_agent(&mut db, &actor, agent, global).await?;
     let result = edits::merge(&mut db, Some(actor.user.id), agent, id, input.target_contact_item_id).await?;
     db.commit().await?;
     Ok(Json(result))

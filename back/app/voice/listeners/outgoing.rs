@@ -4,7 +4,7 @@ use super::{Account, AppState, Call, Scope, matches_protocol, profile, talk};
 use crate::{
     app::{
         harness::contracts::InferenceError,
-        messenger::remote,
+        messenger::{external_ingress::create_audio_room, remote},
         services::native_capabilities as caps,
         voice::{history_notice, ownership::Ownership},
     },
@@ -35,6 +35,11 @@ struct Target {
     signature: String,
 }
 
+enum AccountCheck<'a> {
+    Select(Option<&'a str>),
+    Current(&'a Account),
+}
+
 async fn target(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -42,7 +47,7 @@ async fn target(
     source: Uuid,
     id: Uuid,
     key: &Encryption,
-    account_email: Option<&str>,
+    check: AccountCheck<'_>,
 ) -> Result<Target, InferenceError> {
     let (connection_id,service_id,configured,room):(i32,i32,String,String)=sqlx::query_as(
         "SELECT c.id,c.service_id,s.messenger_config->>'service',r.external_id
@@ -80,6 +85,14 @@ async fn target(
         protocol,
     };
     let (values, base) = remote::binding(tx, scope).await.ok_or(DENIED)?;
+    let fingerprint = values.fingerprint(key).map_err(|_| DENIED)?;
+    // The active transport and the reservation must match this same locked
+    // account. Never resolve a second binding during a revocation check.
+    let account_email = match check {
+        AccountCheck::Select(email) => email,
+        AccountCheck::Current(account) if account.matches_binding(scope, &base, fingerprint) => None,
+        AccountCheck::Current(_) => return Err(DENIED),
+    };
     let login = values
         .value(
             if protocol == "matrix" {
@@ -128,7 +141,7 @@ async fn target(
         chat,
         &members,
         base,
-        values.fingerprint(key).map_err(|_| DENIED)?,
+        fingerprint,
     ))
     .map_err(|_| STORAGE)?;
     let signature = format!(
@@ -194,7 +207,7 @@ pub(crate) async fn reserve(
             source,
             id,
             key,
-            request.account_email.as_deref(),
+            AccountCheck::Select(request.account_email.as_deref()),
         )
         .await
         {
@@ -240,28 +253,17 @@ pub(crate) async fn reserve(
     } else {
         "Nextcloud Talk"
     };
-    let audio = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
-        VALUES($1,$2,$3,left($4,500),'direct','audio')",
+    let (audio, copied) = create_audio_room(
+        tx,
+        t.scope.connection_id,
+        &t.signature,
+        &format!("{label} audio — {room}"),
+        Some(t.source),
     )
-    .bind(audio)
-    .bind(t.scope.connection_id)
-    .bind(&t.signature)
-    .bind(format!("{label} audio — {room}"))
-    .execute(&mut **tx)
     .await
-    .map_err(|_| STORAGE)?;
-    let copied = sqlx::query(
-        "INSERT INTO messenger_room_users(room_id,user_id,role)
-        SELECT $1,user_id,'member' FROM messenger_room_users WHERE room_id=$2",
-    )
-    .bind(audio)
-    .bind(t.source)
-    .execute(&mut **tx)
-    .await
-    .map_err(|_| STORAGE)?;
-    if copied.rows_affected() != 2 {
+    .map_err(|_| STORAGE)?
+    .ok_or(STORAGE)?;
+    if copied != 2 {
         return Err(DENIED);
     }
     sqlx::query(
@@ -309,13 +311,13 @@ impl Dial {
             self.target.source,
             self.id,
             key,
-            None,
+            AccountCheck::Current(account),
         )
         .await
         else {
             return false;
         };
-        t.signature==self.target.signature && account.current(&mut tx).await &&
+        t.signature==self.target.signature &&
             sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM voice_sessions WHERE id=$1 AND status='ACTIVE' AND deleted_at IS NULL)")
                 .bind(self.id).fetch_one(&mut *tx).await.unwrap_or(false) && tx.commit().await.is_ok()
     }
@@ -346,7 +348,7 @@ async fn claim(state: &AppState, id: Uuid) -> Result<Option<(Dial, Call)>, sqlx:
         .and_then(|(id, _)| id.parse().ok());
     let dial = match (source, user, state.encryption.as_deref(), fresh) {
         (Some(source), Some(user), Some(key), true) => {
-            target(&mut tx, agent, user, source, id, key, None)
+            target(&mut tx, agent, user, source, id, key, AccountCheck::Select(None))
                 .await
                 .ok()
                 .filter(|t| t.signature == signature)
@@ -465,8 +467,9 @@ pub(crate) async fn available(
         FROM connections c JOIN services s ON s.id=c.service_id
         JOIN agents a ON a.id=c.agent_id AND a.voice IS NOT NULL
         JOIN params p ON p.name='VOICE_ENABLED' AND p.value='true'
-        JOIN messenger_rooms r ON r.connection_id=c.id AND r.kind='direct' AND r.conversation_type='text' AND r.deleted_at IS NULL
-        WHERE c.agent_id=$1 AND c.active AND s.messenger_config->>'service' IS NOT NULL AND ($2::integer IS NULL OR c.id=$2)")
+        WHERE c.agent_id=$1 AND c.active AND s.messenger_config->>'service' IS NOT NULL AND ($2::integer IS NULL OR c.id=$2)
+          AND EXISTS (SELECT FROM messenger_rooms r WHERE r.connection_id=c.id AND r.kind='direct'
+                      AND r.conversation_type='text' AND r.deleted_at IS NULL)")
         .bind(agent).bind(pinned).fetch_all(&mut **tx).await.map_err(|_|STORAGE)?;
     Ok(protocols
         .iter()

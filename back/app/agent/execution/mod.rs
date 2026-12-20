@@ -137,19 +137,9 @@ impl Intent {
     }
 
     async fn lookup(&self, tx: &mut Tx<'_>) -> Result<Option<Value>, Code> {
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtextextended('execution:'||$1::uuid::text,0))",
-        )
-        .bind(self.key)
-        .execute(&mut **tx)
-        .await
-        .map_err(storage)?;
-        let prior: Option<(String, Value)> =
-            sqlx::query_as("SELECT fingerprint,receipt FROM llm_execution_receipts WHERE id=$1")
-                .bind(self.key)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(storage)?;
+        let prior = store::observation::lock_intent(tx, self.key)
+            .await
+            .map_err(storage)?;
         match prior {
             Some((hash, receipt)) if hash == self.hash => Ok(Some(receipt)),
             Some(_) => Err("conflict"),
@@ -158,9 +148,9 @@ impl Intent {
     }
 
     async fn record(&self, tx: &mut Tx<'_>, run: Uuid, response: &Value) -> Result<(), Code> {
-        sqlx::query("INSERT INTO llm_execution_receipts(id,inference_id,fingerprint,receipt) VALUES($1,$2,$3,$4)")
-            .bind(self.key).bind(run).bind(&self.hash).bind(response).execute(&mut **tx).await.map_err(storage)?;
-        Ok(())
+        store::observation::record_intent(tx, self.key, run, &self.hash, response)
+            .await
+            .map_err(storage)
     }
 }
 

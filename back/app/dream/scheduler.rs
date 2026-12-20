@@ -1,14 +1,15 @@
 //! Standalone Dream polling. A monitoring count request never authorizes execution.
 //! Deliveries, structure repairs, Process projections and directory pages share one slot.
 use crate::{
-    app::{file_share::FileTraversal, voice, work},
+    app::{file_share::FileTraversal, signals, voice, work},
     core::{events::Fact, http::ApiError, params, params::crypto::Encryption, websocket},
 };
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 use tokio::sync::watch;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -60,8 +61,20 @@ async fn settings(tx: &mut Tx<'_>) -> Result<Settings, sqlx::Error> {
     })
 }
 
-async fn idle(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
-    Ok(!voice::has_active_voice_calls(db).await? && !work::has_active_work(db).await?)
+// Voice has priority. Check work only when needed and use a single statement
+// snapshot, including when rechecking immediately before applying an effect.
+async fn pause(db: &mut PgConnection, check_work: bool) -> Result<Option<Outcome>, sqlx::Error> {
+    static ACTIVITY: LazyLock<String> = LazyLock::new(|| format!(
+        "WITH activity AS MATERIALIZED (SELECT {} AS voice)
+         SELECT voice, CASE WHEN NOT voice AND $1 THEN {} ELSE false END FROM activity",
+        voice::HAS_ACTIVE_VOICE_CALLS, work::HAS_ACTIVE_WORK,
+    ));
+    let activity: (bool, bool) = sqlx::query_as(&ACTIVITY).bind(check_work).fetch_one(db).await?;
+    Ok(match activity {
+        (true, _) => Some(Outcome::Voice),
+        (_, true) => Some(Outcome::Work),
+        _ => None,
+    })
 }
 
 #[derive(sqlx::FromRow)]
@@ -98,21 +111,12 @@ impl Claim {
 }
 
 async fn recover(db: &mut PgConnection, attempts: i32, batch: &mut Batch) -> Result<(), sqlx::Error> {
-    queue::recover(db, attempts).await?;
-    let recovered: Vec<(Uuid, Option<Uuid>, bool)> = sqlx::query_as("WITH expired AS (
-    SELECT id,lease_token FROM public.dream_receipts WHERE (mechanism_key=ANY($1) OR
-      (mechanism_key='memory.file_catalogue' AND subject_kind='file_directory')) AND
-      ((status='running' AND lease_expires_at<=statement_timestamp()) OR (status='retry' AND attempts>=$2))
-    ORDER BY available_at,id LIMIT 100 FOR UPDATE SKIP LOCKED)
-    UPDATE public.dream_receipts AS receipt SET
-      status=CASE WHEN attempts>=$2 THEN 'error' ELSE 'retry' END,
-      available_at=statement_timestamp(),lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL,
-      updated_at=statement_timestamp(), last_error=CASE WHEN attempts>=$2
-      THEN 'Dream attempt budget exhausted after lease recovery.'
-      ELSE 'Recovered after an expired Dream lease.' END
-      FROM expired WHERE receipt.id=expired.id
-      RETURNING receipt.id,expired.lease_token,receipt.status='error'")
-    .bind(MECHANISMS.as_slice()).bind(attempts).fetch_all(&mut *db).await?;
+    let recovered: Vec<(Uuid, Option<Uuid>, bool)> =
+        sqlx::query_as(include_str!("scheduler/recover.sql"))
+            .bind(MECHANISMS.as_slice())
+            .bind(attempts)
+            .fetch_all(&mut *db)
+            .await?;
     for (id, token, failed) in recovered {
         if let Some(token) = token {
             batch.run_fact(Fact::DreamRunLeaseExpired, token, id);
@@ -124,18 +128,49 @@ async fn recover(db: &mut PgConnection, attempts: i32, batch: &mut Batch) -> Res
             batch.run_fact(Fact::DreamRunFailed, id, id);
         }
     }
-    directory::retire(db).await
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct Pending {
+    expired: bool,
+    lease: Option<DateTime<Utc>>,
+    directory_retry: bool,
+    deliveries: bool,
+    retries: bool,
+    next_retry: Option<DateTime<Utc>>,
+    scheduled: Option<DateTime<Utc>>,
+    files: bool,
+}
+
+impl Pending {
+    // Skip empty claim statements and registry expansion. Every candidate
+    // still goes through its original owner, admission and locking checks.
+    async fn read(db: &mut PgConnection, attempts: i32) -> Result<Self, sqlx::Error> {
+        static ADMISSION: LazyLock<String> = LazyLock::new(|| format!(
+            include_str!("scheduler/pending.sql"),
+            due = FileTraversal::DUE,
+        ));
+        sqlx::query_as(&ADMISSION)
+            .bind(MECHANISMS.as_slice())
+            .bind(attempts)
+            .fetch_one(db)
+            .await
+    }
 }
 
 async fn claim(
     db: &mut PgConnection,
     config: &Settings,
+    pending: &Pending,
     process_first: bool,
 ) -> Result<Option<Claim>, sqlx::Error> {
     let token = Uuid::new_v4();
     // Both legacy maintenance scans run at background priority. They only
     // discover new subjects once the explicit queue has no ready delivery.
-    if let Some(delivery) = queue::claim(db, token, config.lease).await? {
+    if pending.deliveries
+        && let Some(delivery) = queue::claim(db, token, config.lease).await?
+    {
         let id = delivery.id;
         return Ok(Some(Claim {
             id,
@@ -148,61 +183,37 @@ async fn claim(
             directory: None,
         }));
     }
-    let retry = sqlx::query_as::<_, Claim>(
-        "UPDATE public.dream_receipts SET
-     status='running',attempts=attempts+1,lease_token=$2,lease_owner='rust:dream',
-     lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),
-     updated_at=clock_timestamp(),last_error=NULL
-     WHERE id=(SELECT id FROM public.dream_receipts WHERE mechanism_key=ANY($1)
-      AND status='retry' AND attempts<$4 AND available_at<=statement_timestamp()
-      ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-     RETURNING id,lease_token,mechanism_key,subject_kind,subject_id,prepared_payload",
-    )
-    .bind(MECHANISMS.as_slice())
-    .bind(token)
-    .bind(config.lease)
-    .bind(config.attempts)
-    .fetch_optional(&mut *db)
-    .await?;
-    if retry.is_some() {
-        return Ok(retry);
+    if pending.retries
+        && let Some(row) = sqlx::query_as::<_, Claim>(
+            "UPDATE public.dream_receipts SET
+               status='running',attempts=attempts+1,lease_token=$2,lease_owner='rust:dream',
+               lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer),
+               updated_at=clock_timestamp(),last_error=NULL
+             WHERE id=(SELECT id FROM public.dream_receipts WHERE mechanism_key=ANY($1)
+               AND status='retry' AND attempts<$4 AND available_at<=statement_timestamp()
+               ORDER BY available_at,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+             RETURNING id,lease_token,mechanism_key,subject_kind,subject_id,prepared_payload",
+        )
+        .bind(MECHANISMS.as_slice())
+        .bind(token)
+        .bind(config.lease)
+        .bind(config.attempts)
+        .fetch_optional(&mut *db)
+        .await?
+    {
+        return Ok(Some(row));
     }
     if process_first && let Some(row) = process::claim(db, token, config.lease).await? {
         return Ok(Some(row));
     }
-    for (kind, table, stamp, filter) in [
-        (
-            "document",
-            "memory_items",
-            "lock_version",
-            "AND m.node_kind='document'",
-        ),
-        ("folder", "document_tags", "updated_at", ""),
-    ] {
-        // Match PostgreSQL concat in the Python selector, including nullable folder timestamps.
-        let identity = format!(
-            "concat('{kind}:',m.id,':',m.{stamp},':',to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD'))"
-        );
-        let sql=format!("WITH candidate AS (
-      SELECT m.id,{identity} AS subject FROM public.{table} m
-      WHERE m.deleted_at IS NULL {filter}
-        AND NOT EXISTS(SELECT FROM public.dream_receipts r WHERE r.mechanism_key=$1 AND r.subject_id={identity})
-      ORDER BY m.id LIMIT 1 FOR UPDATE OF m SKIP LOCKED)
-      INSERT INTO public.dream_receipts
-       (id,mechanism_key,subject_kind,subject_id,attempts,lease_token,lease_owner,lease_expires_at,prepared_payload)
-      SELECT gen_random_uuid(),$1,'{kind}',subject,1,$2,'rust:dream',
-        clock_timestamp()+make_interval(secs=>$3::integer),jsonb_build_object('identity',id)
-      FROM candidate ON CONFLICT DO NOTHING
-      RETURNING id,lease_token,mechanism_key,subject_kind,subject_id,prepared_payload");
-        if let Some(row) = sqlx::query_as::<_, Claim>(&sql)
-            .bind(KEY)
-            .bind(token)
-            .bind(config.lease)
-            .fetch_optional(&mut *db)
-            .await?
-        {
-            return Ok(Some(row));
-        }
+    if let Some(row) = sqlx::query_as::<_, Claim>(include_str!("scheduler/structure.sql"))
+        .bind(KEY)
+        .bind(token)
+        .bind(config.lease)
+        .fetch_optional(&mut *db)
+        .await?
+    {
+        return Ok(Some(row));
     }
     if process_first {
         Ok(None)
@@ -261,7 +272,7 @@ async fn apply(
     key: Option<&Encryption>,
     batch: &mut Batch,
 ) -> Result<bool, ApiError> {
-    if !settings(tx).await?.enabled || !idle(tx).await? {
+    if !settings(tx).await?.enabled || pause(tx, true).await?.is_some() {
         return Ok(false);
     }
     if let Some(delivery) = &row.delivery {
@@ -292,9 +303,7 @@ async fn apply(
         }
         _ => return Ok(false),
     };
-    if voice::has_active_voice_calls(tx).await?
-        || (row.directory.is_some() && work::has_active_work(tx).await?)
-    {
+    if pause(tx, row.directory.is_some()).await?.is_some() {
         return Ok(false);
     }
     let result = sqlx::query(
@@ -323,54 +332,84 @@ async fn select(
     config: &Settings,
     runtime: &watch::Sender<Snapshot>,
     batch: &mut Batch,
-) -> Result<(Option<Claim>, Outcome), sqlx::Error> {
+) -> Result<(Option<Claim>, Outcome, Option<DateTime<Utc>>), sqlx::Error> {
     if !sqlx::query_scalar::<_, bool>(
         "SELECT pg_try_advisory_xact_lock(hashtextextended('galaris:dream:scheduler',0))",
     )
     .fetch_one(&mut **tx)
     .await?
     {
-        return Ok((None, Outcome::Busy));
+        return Ok((None, Outcome::Busy, None));
     }
-    recover(tx, config.attempts, batch).await?;
+    let mut pending = Pending::read(tx, config.attempts).await?;
+    if pending.expired {
+        recover(tx, config.attempts, batch).await?;
+        // Recovery can make a previously leased subject eligible now.
+        pending = Pending::read(tx, config.attempts).await?;
+    }
+    if pending.directory_retry {
+        directory::retire(tx).await?;
+    }
     if !config.enabled {
-        return Ok((None, Outcome::Disabled));
+        return Ok((None, Outcome::Disabled, pending.lease));
     }
-    if voice::has_active_voice_calls(tx).await? {
-        return Ok((None, Outcome::Voice));
-    }
-    if work::has_active_work(tx).await? {
-        return Ok((None, Outcome::Work));
+    if let Some(reason) = pause(tx, true).await? {
+        return Ok((None, reason, pending.lease));
     }
     runtime.send_modify(Snapshot::claiming);
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM public.dream_receipts
-       WHERE (mechanism_key=ANY($1) OR (mechanism_key='memory.file_catalogue' AND subject_kind='file_directory'))
-         AND status='running' AND lease_expires_at>statement_timestamp())
-       OR EXISTS(SELECT FROM dream_event_deliveries
-       WHERE status='running' AND lease_expires_at>statement_timestamp())",
-    )
-    .bind(MECHANISMS.as_slice())
-    .fetch_one(&mut **tx)
-    .await?
-    {
-        return Ok((None, Outcome::Busy));
+    if pending.lease.is_some() {
+        return Ok((None, Outcome::Busy, pending.lease));
     }
     let process_first = runtime.borrow().process_first();
-    let row = match claim(tx, config, process_first).await? {
+    let row = match claim(tx, config, &pending, process_first).await? {
         Some(row) => Some(row),
-        None => directory::claim(tx, config, batch).await?,
+        None if pending.files => directory::claim(tx, config, batch).await?,
+        None => None,
     };
     // Delivering a rule must never produce a fresh run for that same rule.
     if let Some(claim) = &row && claim.delivery.is_none() {
         batch.run_fact(Fact::DreamRunClaimed, claim.lease_token, claim.id);
     }
-    let result = if row.is_none() {
-        Outcome::Empty
-    } else {
-        Outcome::Complete
+    if row.is_some() {
+        return Ok((row, Outcome::Complete, None));
+    }
+    let delivery = match pending.scheduled {
+        Some(at) => queue::next_delivery(tx, at).await?,
+        None => None,
     };
-    Ok((row, result))
+    // SKIP LOCKED is not proof of completion. Older workers can also
+    // release a row or change its deadline without publishing a notice.
+    let contended = (pending.deliveries || pending.files || pending.retries || pending.expired)
+        .then(|| Utc::now() + chrono::Duration::seconds(15));
+    let next = [pending.next_retry, delivery, contended].into_iter().flatten().min();
+    Ok((None, Outcome::Empty, next))
+}
+
+// Older producers can still change a pause flag, end a call or finish work
+// without a notice. While paused, notice this within the previous idle bound.
+// On an empty queue, use the listener's recovery scan and the daily UTC change
+// of the document/folder identity. Standalone workers keep their old backoff.
+fn next_wait(
+    outcome: Outcome,
+    poll: Duration,
+    empty_cycles: u32,
+    online: bool,
+    now: DateTime<Utc>,
+    next: Option<DateTime<Utc>>,
+) -> Duration {
+    let fallback = match outcome {
+        Outcome::Empty if online => {
+            let midnight = (now.date_naive() + chrono::Days::new(1)).and_time(chrono::NaiveTime::MIN);
+            Duration::from_secs(300).max(poll)
+                .min((midnight.and_utc() - now).to_std().unwrap_or_default())
+        }
+        Outcome::Empty => (poll * (1u32 << empty_cycles)).min(poll.max(Duration::from_secs(15))),
+        Outcome::Disabled | Outcome::Voice | Outcome::Work if online => {
+            poll.max(Duration::from_secs(8))
+        }
+        _ => poll,
+    };
+    next.map_or(fallback, |at| fallback.min((at - now).to_std().unwrap_or_default()))
 }
 
 async fn cycle(
@@ -388,7 +427,7 @@ async fn cycle(
     let config = settings(&mut tx).await?;
     let batch = || Batch::new(Some(axum::Extension(events.clone())));
     let mut admission = batch();
-    let (row, outcome) = tokio::select! {
+    let (row, outcome, deadline) = tokio::select! {
         biased;
         _=shutdown.cancelled()=>return Ok((config.poll,Outcome::Busy)),
         result=timeout(config.timeout,select(&mut tx,&config,runtime,&mut admission))=> {
@@ -401,13 +440,6 @@ async fn cycle(
             }
         }
     };
-    let mut delay = config.poll;
-    if outcome == Outcome::Empty {
-        delay = (delay * (1u32 << empty_cycles)).min(delay.max(Duration::from_secs(15)));
-        if let Some(remaining) = queue::next_retry(&mut tx, delay).await? {
-            delay = delay.min(remaining);
-        }
-    }
     admission.commit_worker(tx).await?;
     match outcome {
         Outcome::Empty | Outcome::Complete => events.observe_slot(Some(true)),
@@ -466,6 +498,7 @@ async fn cycle(
         retry.commit_worker(tx).await?;
         return Ok((config.poll, failure.map_or(Outcome::Busy, Outcome::Failed)));
     }
+    let delay = next_wait(outcome, config.poll, empty_cycles, signals::online(), Utc::now(), deadline);
     Ok((delay, outcome))
 }
 
@@ -489,6 +522,12 @@ async fn schedule(
     events: &Engine,
     key: Option<&Encryption>,
 ) {
+    // Both subscriptions must exist before discovery. The shared listener
+    // also wakes these cursors after disconnect and after LISTEN reconnects.
+    let mut changes = signals::DREAM.clock(Duration::from_secs(300));
+    let mut work = signals::WORK_RESULT.clock(Duration::from_secs(300));
+    changes.tick().await;
+    work.tick().await;
     let mut empty_cycles = 0;
     while !shutdown.is_cancelled() {
         runtime.send_modify(Snapshot::begin);
@@ -508,10 +547,16 @@ async fn schedule(
         runtime.send_modify(|s| s.finish(outcome, delay));
         // A new admission can end an idle wait. It must not bypass the
         // configured pause after an operation or the backoff after an error.
+        let interruptible = !matches!(outcome, Outcome::Complete | Outcome::Failed(_));
+        if outcome == Outcome::Work {
+            work.not_before(Instant::now() + Duration::from_secs(1));
+        }
         tokio::select! {
             _ = shutdown.cancelled() => break,
             _ = sleep(delay) => {},
-            _ = events.notified(), if !matches!(outcome, Outcome::Complete | Outcome::Failed(_)) => empty_cycles = 0,
+            _ = events.notified(), if interruptible => empty_cycles = 0,
+            _ = changes.tick(), if interruptible => empty_cycles = 0,
+            _ = work.tick(), if outcome == Outcome::Work => empty_cycles = 0,
         }
     }
     events.observe_slot(None);

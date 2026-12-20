@@ -798,7 +798,7 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
             .bind(legacy).bind(schema).execute(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
         let result =
-            super::super::store::stop_physical_call(&mut tx, physical, attempt, Some(owner))
+            super::super::store::supervision::stop(&mut tx, physical, Some(owner))
                 .await;
         if valid {
             result.unwrap();

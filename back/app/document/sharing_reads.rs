@@ -15,13 +15,12 @@ use crate::{
         share::{Kind, Policy, Principal, State},
     },
     core::{
-        authorize,
         http::{ApiError, AppState, localized},
         user::Actor,
     },
 };
 
-use super::{agent_library::read_scope, source};
+use super::agent_library::read_scope;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -58,9 +57,19 @@ async fn document(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<State>, ApiError> {
-    let (mut tx, _) = read_scope(&state, &actor, &headers).await?;
-    let (global, process_admin) = source::scope(&mut tx, &actor, None, true).await?;
-    let admin = authorize::check_any_in(&mut *tx, &actor, &["DOCUMENT_ADMIN"]).await?;
+    let (mut tx, reader) = read_scope(&state, &actor, &headers).await?;
+    let output = document_policy(&mut tx, actor.user.id, id, reader, &headers).await?;
+    tx.commit().await?;
+    Ok(Json(output))
+}
+
+async fn document_policy(
+    db: &mut PgConnection,
+    user: i32,
+    id: Uuid,
+    reader: super::live_acl::Reader,
+    headers: &HeaderMap,
+) -> Result<State, ApiError> {
     let context: Context = sqlx::query_as(concat!(
         include_str!("access.sql"),
         "SELECT a.share_id,a.owner_agent_id,a.owner_user_id,d.lock_version,
@@ -71,30 +80,55 @@ async fn document(
          FROM access a JOIN public.documents d ON d.id=a.id WHERE a.allowed"
     ))
     .bind(id)
-    .bind(actor.user.id)
+    .bind(user)
     .bind(None::<i32>)
-    .bind(process_admin)
-    .bind(global)
+    .bind(reader.process_admin)
+    .bind(reader.global)
     .bind(true)
-    .bind(admin)
-    .fetch_optional(&mut *tx)
+    .bind(reader.admin)
+    .fetch_optional(&mut *db)
     .await?
-    .ok_or_else(|| unavailable(&headers))?;
+    .ok_or_else(|| unavailable(headers))?;
     let owner = context
         .owner_agent_id
         .map(|id| (Kind::Agent, id))
         .or_else(|| context.owner_user_id.map(|id| (Kind::User, id)));
-    let output = policy(
-        &mut tx,
+    policy(
+        db,
         context.share_id,
         owner,
         context.can_manage,
         context.lock_version,
-        &headers,
+        headers,
     )
-    .await?;
-    tx.commit().await?;
-    Ok(Json(output))
+    .await
+}
+
+pub(super) struct Folder {
+    pub share: Uuid,
+    pub version: i32,
+}
+
+impl Folder {
+    /// Receiving the contents never authorizes administration of the owner's tree.
+    pub(super) async fn load(
+        db: &mut PgConnection,
+        user: i32,
+        id: Uuid,
+        lock: bool,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let mut sql = String::from(
+            "SELECT t.share_id,t.lock_version FROM public.document_tags t
+             JOIN public.share_configs s ON s.id=t.share_id AND s.resource_kind='document'
+             WHERE t.id=$1 AND t.user_id=$2 AND t.deleted_at IS NULL AND s.deleted_at IS NULL",
+        );
+        if lock {
+            sql.push_str(" FOR UPDATE OF t,s");
+        }
+        let row: Option<(Uuid, i32)> = sqlx::query_as(&sql)
+            .bind(id).bind(user).fetch_optional(db).await?;
+        Ok(row.map(|(share, version)| Self { share, version }))
+    }
 }
 
 async fn folder(
@@ -104,16 +138,8 @@ async fn folder(
     Path(id): Path<Uuid>,
 ) -> Result<Json<State>, ApiError> {
     let (mut tx, _) = read_scope(&state, &actor, &headers).await?;
-    // Sharing a collection never grants authority to administer its policy.
-    let (share, version): (Uuid, i32) = sqlx::query_as(
-        "SELECT share_id,lock_version FROM public.document_tags
-         WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL",
-    )
-    .bind(id)
-    .bind(actor.user.id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| unavailable(&headers))?;
+    let Folder { share, version } = Folder::load(&mut tx, actor.user.id, id, false)
+        .await?.ok_or_else(|| unavailable(&headers))?;
     let output = policy(
         &mut tx,
         share,

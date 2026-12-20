@@ -103,6 +103,7 @@ async fn drive(
     }
     let resumed = claim.authority.scheduled_worker.as_deref() == Some(claude_queue::RESUME_WORKER);
     let image = claim.authority.conversation_image.as_ref();
+    let mut changes = crate::app::llm::store::Changes::new(claim.lease.inference_id);
     if let Err(error) = renew_origin(
         pool,
         claim.lease.inference_id,
@@ -233,10 +234,13 @@ async fn drive(
                 interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
             heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
             loop {
-                heartbeat.tick().await;
+                tokio::select! {
+                    _ = heartbeat.tick() => {},
+                    _ = changes.changed() => {},
+                }
                 let error = match store.heartbeat(&claim.lease).await {
                     Ok(ExecutionControl::Running) => {
-                        let error = renew_origin(
+                        let renewed = renew_origin(
                             pool,
                             claim.lease.inference_id,
                             &request,
@@ -244,9 +248,8 @@ async fn drive(
                             Some(encryption),
                             true,
                         )
-                        .await
-                        .err();
-                        if error.is_none()
+                        .await;
+                        if matches!(renewed, Ok(true))
                             && !resumed
                             && image.is_none()
                             && replacement.get().is_none()
@@ -271,7 +274,7 @@ async fn drive(
                                     %error, "Could not read the pending Deep redirect"),
                             }
                         }
-                        error
+                        renewed.err()
                     }
                     Ok(ExecutionControl::Expired) => Some(InferenceError::Deadline),
                     Ok(ExecutionControl::Pause | ExecutionControl::Stop) => {

@@ -10,11 +10,10 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{external_callback, external_definitions::missing_agent, metrics, realtime};
+use super::{external_callback, external_definitions::missing_agent, metrics};
 use crate::{
     bridge::n8n,
     core::{
-        authorize,
         http::{ApiError, AppState, localized},
         params,
         user::{Actor, random_token},
@@ -63,76 +62,86 @@ async fn create(
     body: Result<Json<Request>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut tx = state.pool.begin().await?;
-    actor
-        .lock_grant(&mut tx, &headers, &["PROCESS_LAUNCH"])
-        .await?;
+    let (global, _) = super::run_access::Grants::pin(&mut tx, &actor, &headers, &["PROCESS_LAUNCH"])
+        .await?
+        .management();
     let Json(req) = body
         .map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid process launch"))?;
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let agent = req.agent_id;
-    sqlx::query(
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND ($2 OR user_id=$3) FOR SHARE"
-    ).bind(agent).bind(global).bind(actor.user.id).fetch_optional(&mut *tx).await?
-        .ok_or_else(||missing_agent(&headers))?;
-    req.validate_external()?;
-    let (definition, label) = eligible(&mut tx, agent, &req.workflow_id)
-        .await?
-        .ok_or_else(|| {
-            let prefix = localized(
-                &headers,
-                [
-                    "Workflow is not allowed for this agent: ",
-                    "Le workflow n’est pas autorisé pour cet agent : ",
-                    "此智能体无权使用工作流：",
-                ],
-            );
-            ApiError::new(
-                StatusCode::FORBIDDEN,
-                format!("{prefix}{}", req.workflow_id),
-            )
-        })?;
-    // Serialize content-window lookups too. The partial unique index only
-    // protects explicit identities, and does not cover launches without a key.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("galaris-process-admit:{agent}:{definition}"))
-        .execute(&mut *tx)
-        .await?;
-    let receipt = admit(&mut tx, &actor, &req, definition, &label, None).await?;
-    // Both deduplication paths and the unique-index race return a locked
-    // receipt. An invocation identity alone never authorizes another Work.
-    let attach = req.wait_for_completion && req.work_id.is_some() && !receipt.attached;
-    if receipt.deduplicated {
-        if receipt.requester_user_id != Some(actor.user.id)
-            || receipt.work_id != req.work_id
-            || !receipt.bound
-        {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "This invocation belongs to a different launch context.",
-            ));
-        }
-        if let Some(work) = req.work_id {
-            lock_work(&mut tx, &actor, work, agent, !attach).await?;
-            if attach
-                && validate_origin(&mut tx, work, agent).await?.map(|o| o.2)
-                    != receipt.caller_node_attempt_id
-            {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "The calling activity has changed.",
-                ));
-            }
-        }
-    }
-    if attach {
-        wait::ensure(&mut tx, receipt.id, agent, &label).await?;
-    }
+    let receipt = req.launch(&mut tx, &actor, &headers, global).await?;
     tx.commit().await?;
     if !receipt.deduplicated {
         metrics::run_started(&req.workflow_id, n8n::SERVICE_CODE);
     }
     Ok(accepted(&headers, &req, receipt))
+}
+
+impl Request {
+    async fn launch(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: &Actor,
+        headers: &HeaderMap,
+        global: bool,
+    ) -> Result<Receipt, ApiError> {
+        let agent = self.agent_id;
+        if !crate::app::agent::lock_managed(tx, agent, actor.user.id, global).await? {
+            return Err(missing_agent(headers));
+        }
+        self.validate_external()?;
+        let (definition, label) = eligible(tx, agent, &self.workflow_id)
+            .await?
+            .ok_or_else(|| {
+                let prefix = localized(
+                    headers,
+                    [
+                        "Workflow is not allowed for this agent: ",
+                        "Le workflow n’est pas autorisé pour cet agent : ",
+                        "此智能体无权使用工作流：",
+                    ],
+                );
+                ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    format!("{prefix}{}", self.workflow_id),
+                )
+            })?;
+        // Serialize content-window lookups too. The partial unique index only
+        // protects explicit identities, and does not cover launches without a key.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("galaris-process-admit:{agent}:{definition}"))
+            .execute(&mut **tx)
+            .await?;
+        let receipt = admit(tx, actor, self, definition, &label, None).await?;
+        // Both deduplication paths and the unique-index race return a locked
+        // receipt. An invocation identity alone never authorizes another Work.
+        let attach = self.wait_for_completion && self.work_id.is_some() && !receipt.attached;
+        if receipt.deduplicated {
+            if receipt.requester_user_id != Some(actor.user.id)
+                || receipt.work_id != self.work_id
+                || !receipt.bound
+            {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "This invocation belongs to a different launch context.",
+                ));
+            }
+            if let Some(work) = self.work_id {
+                lock_work(tx, actor, work, agent, !attach).await?;
+                if attach
+                    && validate_origin(tx, work, agent).await?.map(|o| o.2)
+                        != receipt.caller_node_attempt_id
+                {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "The calling activity has changed.",
+                    ));
+                }
+            }
+        }
+        if attach {
+            wait::ensure(tx, receipt.id, agent, &label).await?;
+        }
+        Ok(receipt)
+    }
 }
 
 fn accepted(headers: &HeaderMap, req: &Request, receipt: Receipt) -> (StatusCode, Json<Value>) {
@@ -309,29 +318,16 @@ async fn admit(
             )
         });
     }
-    sqlx::query("INSERT INTO public.process_start_jobs(run_id) VALUES($1)")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
-    external_callback::append(
+    let bytes = external_callback::limit(tx).await?;
+    super::scheduled_admission::queue_start(
         tx,
         id,
-        "run.created",
-        "galaris",
+        false,
+        external_callback::clean(json!({"workflow_id":req.workflow_id}), bytes)?,
+        external_callback::clean(json!({"service_code":n8n::SERVICE_CODE}), bytes)?,
         None,
-        json!({"workflow_id":req.workflow_id}),
     )
     .await?;
-    external_callback::append(
-        tx,
-        id,
-        "engine.start.requested",
-        "galaris",
-        None,
-        json!({"service_code":n8n::SERVICE_CODE}),
-    )
-    .await?;
-    realtime::created(tx, id).await?;
     Ok(Receipt {
         id,
         requester_user_id: Some(actor.user.id),

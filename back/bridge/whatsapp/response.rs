@@ -33,14 +33,14 @@ async fn account(
     peer: &str,
     bot: &str,
 ) -> Result<Account, DeliveryError> {
-    if scope.protocol != "whatsapp"
-        || !receive::allows(tx, key, scope, bot, peer)
-            .await
-            .map_err(|_| DENIED)?
-    {
+    if scope.protocol != "whatsapp" {
         return Err(DENIED);
     }
-    let request = archive::load(tx, key, scope).await?.ok_or(DENIED)?;
+    let verified = receive::allowed_values(tx, key, scope, bot, peer)
+        .await
+        .map_err(|_| DENIED)?
+        .ok_or(DENIED)?;
+    let request = archive::request(tx, key, scope, &verified).await?.ok_or(DENIED)?;
     if request.number != bot {
         return Err(DENIED);
     }
@@ -164,7 +164,7 @@ pub(crate) async fn reply_to_admitted(
         let live = account(&mut tx, scope, key, peer, bot).await?;
         if anchor.room_id() != peer
             || live.proof != expected
-            || verified.current(&mut tx, scope.agent_id, key).await? != Some(scope.connection_id)
+            || !verified.matches(&live.request.identity)
         {
             return Err(DENIED);
         }
@@ -178,11 +178,9 @@ pub(crate) async fn reply_to_admitted(
                 Claim::Attempt(attempt) => attempt,
                 Claim::NotSafeToRetry => return Err(DeliveryError::Conflict),
             };
-        let recent=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM messenger_messages WHERE connection_id=$1
-            AND service_id=$2 AND platform='whatsapp' AND direction='inbound' AND user_id=$3 AND room_id=$3
-            AND metadata->>'recipient_id'=$4 AND deleted_at IS NULL
-            AND created_at BETWEEN clock_timestamp()-interval '24 hours' AND clock_timestamp())")
-            .bind(scope.connection_id).bind(scope.service_id).bind(peer).bind(bot).fetch_one(&mut *tx).await?;
+        let recent = crate::app::messenger::external_ingress::whatsapp::recent_sender(
+            &mut tx, scope, peer, bot,
+        ).await?;
         let mut payload =
             json!({"messaging_product":"whatsapp","recipient_type":"individual","to":peer});
         if recent {

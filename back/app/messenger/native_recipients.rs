@@ -8,26 +8,21 @@ use sqlx::{FromRow, Postgres, Transaction};
 use super::native_room::next_label;
 use crate::core::editorial::fragment::{self, parse_fragment};
 
-pub(super) const AVAILABLE: &str = "FROM public.connections c
+const AVAILABLE: &str = concat!("FROM public.connections c
     JOIN public.services s ON s.id = c.service_id AND s.code = 'chat'
     JOIN public.agents a ON a.id = c.agent_id AND a.deleted_at IS NULL
     LEFT JOIN public.connection_params setting
       ON setting.connection_id = c.id AND setting.param_name = 'chat.channel_enabled'
     WHERE c.active AND a.id = ANY($1)
-      AND lower(coalesce(
-        CASE WHEN s.global_params->'chat.channel_enabled'->>'forced' = 'true'
-                  AND nullif(s.global_params->'chat.channel_enabled'->>'value', '') IS NOT NULL
-             THEN s.global_params->'chat.channel_enabled'->>'value'
-             ELSE coalesce(nullif(setting.param_value, ''),
-                           nullif(s.global_params->'chat.channel_enabled'->>'value', ''),
-                           nullif(s.connection_schema->'params'->'chat.channel_enabled'->>'default', ''))
-        END, 'true'
-      )) IN ('true', '1')
-      AND ($2 = '' OR strpos(lower(trim(concat_ws(' ', a.first_name, a.last_name))), $2) > 0
-                  OR strpos(lower(a.code), $2) > 0)";
+      AND ",
+    include_str!("channel_enabled.sql"),
+    " AND ($2 = '' OR strpos(lower(trim(concat_ws(' ', a.first_name, a.last_name))), $2) > 0
+                  OR strpos(lower(a.code), $2) > 0)");
 
 #[derive(FromRow, Serialize)]
 struct Agent {
+    #[serde(skip)]
+    total: i64,
     agent_id: i32,
     connection_id: i32,
     code: String,
@@ -63,16 +58,6 @@ fn serialize_preview<S: serde::Serializer>(
 pub(crate) struct RecipientCatalog {
     agents: Vec<Agent>,
     total: i64,
-}
-
-pub(crate) async fn chat_driver(
-    db: &mut Transaction<'_, Postgres>,
-    agent: i32,
-) -> Result<String, sqlx::Error> {
-    sqlx::query_scalar("SELECT agent_driver FROM public.agents WHERE id=$1 AND deleted_at IS NULL")
-        .bind(agent)
-        .fetch_one(&mut **db)
-        .await
 }
 
 #[derive(FromRow, Serialize)]
@@ -137,27 +122,33 @@ pub(crate) async fn list(
         });
     }
     let search = search.trim().to_lowercase();
-    let total = sqlx::query_scalar(&format!("SELECT count(*) {AVAILABLE}"))
-        .bind(agent_ids)
-        .bind(&search)
-        .fetch_one(&mut **db)
-        .await?;
+    let offset = (page - 1).saturating_mul(page_size.unwrap_or_default());
     let mut agents: Vec<Agent> = sqlx::query_as(&format!(
         "SELECT a.id AS agent_id, c.id AS connection_id, a.code, a.job_title, a.personality,
                 coalesce(nullif(trim(concat_ws(' ', a.first_name, a.last_name)), ''), a.code) AS display_name,
-                true AS active
+                true AS active,count(*) OVER () AS total
          {AVAILABLE}
          ORDER BY a.first_name, a.last_name, a.id, c.id OFFSET $3 LIMIT $4",
     ))
     .bind(agent_ids)
-    .bind(search)
-    .bind((page - 1).saturating_mul(page_size.unwrap_or_default()))
+    .bind(&search)
+    .bind(offset)
     .bind(page_size)
     .fetch_all(&mut **db)
     .await?;
-    if agents.is_empty() {
+    let Some(first) = agents.first() else {
+        let total = if offset == 0 {
+            0
+        } else {
+            sqlx::query_scalar(&format!("SELECT count(*) {AVAILABLE}"))
+                .bind(agent_ids)
+                .bind(&search)
+                .fetch_one(&mut **db)
+                .await?
+        };
         return Ok(RecipientCatalog { agents, total });
-    }
+    };
+    let total = first.total;
     let connection_ids: Vec<_> = agents.iter().map(|agent| agent.connection_id).collect();
     let known_labels: Vec<(i32, String)> = sqlx::query_as(
         "SELECT r.connection_id, coalesce(m.custom_label, r.label)

@@ -209,16 +209,11 @@ pub(super) async fn close_early(
     }
     publication.early_reports = Some(count);
     let evidence = publication.evidence;
-    for (index, step) in amended
-        .leaves
-        .iter()
-        .enumerate()
-        .skip(publication.children.len())
-    {
-        publication
-            .children
-            .push(materialize_leaf(tx, &parked.source, evidence.work_id, index, step).await?);
-    }
+    let previous = publication.children.len();
+    let new = amended.leaves.get(previous..).ok_or(PlanPublishError::Conflict)?;
+    publication.children.extend(
+        materialize_leaves(tx, &parked.source, evidence.work_id, previous, new).await?,
+    );
     if !publication.bounded(frozen_plan_limits(
         &parked.source.attempt_data["agent_run"],
     )?) {
@@ -231,6 +226,7 @@ pub(super) async fn close_early(
         .await?;
     sqlx::query("UPDATE public.work_attempts SET data=jsonb_set(data,'{native_plan_publication}',$2::jsonb) WHERE id=$1")
         .bind(evidence.attempt_id).bind(json!(publication)).execute(&mut **tx).await?;
+    crate::app::work::control::publish(tx, evidence.work_id).await?;
     Ok(true)
 }
 
@@ -351,10 +347,10 @@ pub(super) async fn publish(
         Err(PlanPublishError::Unsupported) => return Ok(Discovery::Rejected),
         Err(e) => return Err(e),
     }
-    for (index, step) in amended.leaves.iter().enumerate().skip(previous) {
-        let id = materialize_leaf(tx, source, evidence.work_id, index, step).await?;
-        publication.children.push(id);
-    }
+    let new = amended.leaves.get(previous..).ok_or(PlanPublishError::Conflict)?;
+    publication.children.extend(
+        materialize_leaves(tx, source, evidence.work_id, previous, new).await?,
+    );
     sqlx::query("UPDATE public.work SET plan=$2 WHERE id=$1")
         .bind(evidence.work_id)
         .bind(amended.plan)
@@ -362,6 +358,7 @@ pub(super) async fn publish(
         .await?;
     sqlx::query("UPDATE public.work_attempts SET data=data||jsonb_build_object('native_plan_inventory',$2::jsonb,'native_plan_publication',$3::jsonb) WHERE id=$1")
         .bind(evidence.attempt_id).bind(record).bind(json!(publication)).execute(&mut **tx).await?;
+    crate::app::work::control::publish(tx, evidence.work_id).await?;
     Ok(Discovery::Published)
 }
 

@@ -5,7 +5,7 @@ use super::{
     Tx,
 };
 use crate::{bridge::nextcloud::history, core::http::AppState};
-use crate::app::messenger::external_ingress::push::attachment;
+use crate::app::messenger::external_ingress::push::attachments;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use uuid::Uuid;
@@ -137,11 +137,11 @@ async fn persist(
     if ids.len() != rows.len() {
         return Err(sqlx::Error::RowNotFound);
     }
-    for (row, &id) in rows.iter().zip(&ids) {
-        for (position, file) in row.files.iter().enumerate() {
-            attachment(tx, scope.connection_id, token, id, position as i32, file).await?;
-        }
-    }
+    let files: Vec<_> = ids.iter().zip(rows)
+        .filter(|(_, row)| !row.files.is_empty())
+        .map(|(&id, row)| (id, row.files.as_slice()))
+        .collect();
+    attachments(tx, scope.connection_id, token, &files).await?;
     Ok(ids)
 }
 

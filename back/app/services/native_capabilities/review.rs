@@ -47,10 +47,25 @@ impl ReviewOperation {
         tx: &mut Transaction<'_, Postgres>,
         agent: i32,
     ) -> Result<(i32, i32), InferenceError> {
+        Self::require(tx, agent, &[self.tool()]).await
+    }
+
+    pub(crate) async fn cycle_account(
+        tx: &mut Transaction<'_, Postgres>,
+        agent: i32,
+    ) -> Result<(i32, i32), InferenceError> {
+        Self::require(tx, agent, &[Self::Evidence.tool(), Self::Record.tool()]).await
+    }
+
+    async fn require(
+        tx: &mut Transaction<'_, Postgres>,
+        agent: i32,
+        tools: &[&Tool],
+    ) -> Result<(i32, i32), InferenceError> {
         lock_active_manager(tx, agent).await?;
         lock_internal_execute(tx).await?;
         let (service, connection) = lock_native_account(tx, agent, "goal").await?;
-        require_enabled(tx, service, connection, self.tool()).await?;
+        require_all(tx, service, connection, tools).await?;
         Ok((service, connection))
     }
 }

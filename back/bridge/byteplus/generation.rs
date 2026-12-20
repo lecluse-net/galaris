@@ -5,7 +5,7 @@ use crate::app::multimedia::{
     provider::{Transport, identifier, public_artifact},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const TASKS: &[&str] = &["contents", "generations", "tasks"];
 

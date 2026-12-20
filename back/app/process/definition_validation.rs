@@ -2,7 +2,7 @@
 //! persisting it. The same schema and compiler guard create and update.
 use super::{
     bpmn_linear_compiler::validation::{self, authoring},
-    collaborations, definition_history, definition_write,
+    collaborations, definition_store, definition_write,
 };
 use crate::core::{
     authorize,
@@ -197,23 +197,20 @@ async fn validate(
             return Err(invalid(PROFILE));
         }
         code = name.to_owned();
-        let (mut tx, id) = definition_history::snapshot(&state, &actor, &headers, &code).await?;
-        let (revision,previous,sources):(i32,String,Option<Value>)=sqlx::query_as(
-            "SELECT d.revision,d.bpmn_xml,r.bpmn_sources FROM public.process_definitions d
-             LEFT JOIN public.process_definition_revisions r ON r.process_id=d.id AND r.revision=d.revision WHERE d.id=$1")
-            .bind(id).fetch_one(&mut *tx).await?;
+        let (mut tx, scope) = definition_store::snapshot(&state, &actor, &headers).await?;
+        let current = definition_store::Current::read(&mut tx, &code, &actor, scope, true).await?;
         tx.commit().await?;
-        if i64::from(revision) != expected {
+        if i64::from(current.revision) != expected {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "Process revision changed; reload before validating",
             ));
         }
-        if definition_write::inherit_sources(&mut body, sources.as_ref()).is_err() {
+        if definition_write::inherit_sources(&mut body, current.sources.as_ref()).is_err() {
             return Ok(rejected(PROFILE));
         }
         if !body["graph"].is_null() {
-            let Ok(saved) = definition_write::previous_namespace(&previous) else {
+            let Ok(saved) = definition_write::previous_namespace(&current.bpmn_xml) else {
                 return Ok(rejected(PROFILE));
             };
             namespace = Some(saved);

@@ -85,7 +85,7 @@ async fn load(
     scope: Scope,
     encryption: &Encryption,
 ) -> Result<(Snapshot, String), Error> {
-    external_ingress::lock_scope(db, scope)
+    let settings = external_ingress::lock_polling_scope(db, scope, &[TIMEOUT, AGE_LIMIT, FILE_LIMIT])
         .await
         .map_err(ingress_error)?;
     let account = messenger_values_in(
@@ -113,17 +113,6 @@ async fn load(
     let group_policy = value("require_group_mention")?;
     let mention = group_mention(group_policy.as_deref())?;
 
-    // Keep the accepted age/size policy stable until the observation commits.
-    // Global activation, service and account locks were taken by Messenger.
-    let settings = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT name, value FROM public.params WHERE name=ANY($1) ORDER BY name FOR SHARE",
-    )
-    .bind(&[TIMEOUT, AGE_LIMIT, FILE_LIMIT][..])
-    .fetch_all(&mut **db)
-    .await
-    .map_err(|_| Error::Journal)?
-    .into_iter()
-    .collect();
     let timeout = number(&settings, TIMEOUT, 30, 1..=50)?;
     let age = number(&settings, AGE_LIMIT, 300, 0..=u64::MAX)?;
     let maximum_bytes = number(&settings, FILE_LIMIT, 1000, 1..=1000)? * 1_000_000;
@@ -194,10 +183,7 @@ impl AccountJournal {
 
     async fn bind_bot(&self, id: &str) -> Result<Option<i64>, Error> {
         let mut db = self.fenced().await?;
-        external_ingress::bind_polling_identity(&mut db, self.scope, id)
-            .await
-            .map_err(ingress_error)?;
-        let cursor = external_ingress::fetch_cursor(&mut db, self.scope)
+        let cursor = external_ingress::bind_locked_identity(&mut db, self.scope, id)
             .await
             .map_err(ingress_error)?;
         db.commit().await.map_err(|_| Error::Journal)?;
@@ -216,6 +202,10 @@ impl Authority for AccountJournal {
 }
 
 impl Journal for AccountJournal {
+    async fn idle(&self) -> Result<(), Error> {
+        self.health(true).await
+    }
+
     async fn commit(
         &self,
         expected: Option<i64>,
@@ -249,7 +239,7 @@ impl Journal for AccountJournal {
                 Ok::<_, Error>((observed, message.files.as_slice()))
             })
             .transpose()?;
-        external_ingress::record_poll(&mut db, self.scope, expected, next, observed)
+        external_ingress::record_locked_poll(&mut db, self.scope, expected, next, observed)
             .await
             .map_err(ingress_error)?;
         db.commit().await.map_err(|_| Error::Journal)?;
@@ -343,7 +333,6 @@ async fn run(api: BotApi, journal: AccountJournal) -> Result<(), Error> {
         };
         backoff = Duration::from_secs(1);
         if next == cursor {
-            journal.health(true).await?;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         cursor = next;

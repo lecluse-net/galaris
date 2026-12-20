@@ -42,8 +42,10 @@ pub(super) async fn exercise(
         );
     }
     let (a, b) = tokio::join!(record(read, "👩‍🔬"), record(wide, "👩‍🔬"));
-    assert_eq!(a.unwrap().status(), StatusCode::OK);
-    assert_eq!(b.unwrap().status(), StatusCode::OK);
+    for response in [a.unwrap(), b.unwrap()] {
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.json::<Value>().await.unwrap()["items"], json!(["👩‍🔬"]));
+    }
     let response = record(read, "1️⃣").await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let expected = json!({"items":["👩‍🔬","1️⃣"], "limit":25});

@@ -1,4 +1,4 @@
-use std::{error::Error, time::Duration};
+use std::{error::Error, sync::Arc, time::Duration};
 
 use axum::{Extension, http::StatusCode};
 use futures_util::future::BoxFuture;
@@ -8,8 +8,8 @@ use sqlx::{PgPool, postgres::PgListener};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::routes;
-use crate::core::{http::AppState, user::UserAccessObserver};
+use super::{catalogue, routes};
+use crate::core::{http::AppState, store, user::UserAccessObserver, websocket::Wakeup};
 
 const CHANNEL: &str = "test_role_access_observer";
 const FAILURE: &str = "synthetic private observer diagnostic";
@@ -105,9 +105,75 @@ async fn postgres_role_access_hook_observes_committed_changes_without_reversing_
     let mut listener = PgListener::connect(&url).await.unwrap();
     listener.listen(CHANNEL).await.unwrap();
 
+    let Wakeup::Observer(_, connected) = store::wakeup() else { unreachable!() };
+    connected(&pool, true);
+    let get = |path: &str| client.get(format!("{origin}/{path}")).bearer_auth(&token);
+    let initial = catalogue::definitions(&pool).await.unwrap().unwrap();
+    // The flat endpoint historically returned the unsorted catalogue. A
+    // database that has initialized its lists need not scan in ID order.
+    let direct = sqlx::query_as::<_, super::Privilege>(
+        "SELECT id,code,display_name,privilege_list_id FROM public.privileges",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let flat = get("privileges")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Vec<super::Privilege>>()
+        .await
+        .unwrap();
+    assert_eq!(
+        flat.iter().map(|row| row.id).collect::<Vec<_>>(),
+        direct.iter().map(|row| row.id).collect::<Vec<_>>()
+    );
+    assert_eq!(get("privilege-lists").send().await.unwrap().status(), StatusCode::OK);
+    assert!(Arc::ptr_eq(&initial, &catalogue::definitions(&pool).await.unwrap().unwrap()));
+    let list = post("privilege-lists", json!({"display_name":code})).send().await.unwrap();
+    assert_eq!(list.status(), StatusCode::CREATED);
+    let list = response_id(list).await;
+    let empty = catalogue::definitions(&pool).await.unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&initial, &empty));
+    let permission = post("privileges", json!({"code":code,"privilege_list_id":list})).send().await.unwrap();
+    assert_eq!(permission.status(), StatusCode::CREATED);
+    let permission = response_id(permission).await;
+    let grouped = get("privilege-lists").send().await.unwrap().json::<Vec<Value>>().await.unwrap();
+    for group in &grouped {
+        let members = group["privileges"].as_array().unwrap();
+        assert!(members.iter().is_sorted_by_key(|row| row["id"].as_i64().unwrap()));
+    }
+    let item = grouped.iter().find(|row| row["id"] == list).unwrap();
+    assert_eq!(item["privileges"][0]["id"], permission);
+    let warm = catalogue::definitions(&pool).await.unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&empty, &warm));
+    let unchanged = client.put(format!("{origin}/privilege-lists/{list}"))
+        .bearer_auth(&token).json(&json!({"display_name":code})).send().await.unwrap();
+    assert_eq!(unchanged.status(), StatusCode::OK);
+    assert!(Arc::ptr_eq(&warm, &catalogue::definitions(&pool).await.unwrap().unwrap()));
+    let removed = client.delete(format!("{origin}/privilege-lists/{list}"))
+        .bearer_auth(&token).send().await.unwrap();
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let ungrouped = get("privileges").send().await.unwrap().json::<Vec<Value>>().await.unwrap();
+    assert!(ungrouped.iter().any(|row| row["id"] == permission && row["privilege_list_id"].is_null()));
+    let removed = client.delete(format!("{origin}/privileges/{permission}"))
+        .bearer_auth(&token).send().await.unwrap();
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let clean = catalogue::definitions(&pool).await.unwrap().unwrap();
+    assert!(!clean.privileges.iter().any(|row| row.id == permission));
+
     let created_role = post("roles", json!({"code": code})).send().await.unwrap();
     assert_eq!(created_role.status(), StatusCode::CREATED);
     let role = response_id(created_role).await;
+    let options = get("role-options").send().await.unwrap().json::<Vec<Value>>().await.unwrap();
+    assert!(options.iter().any(|row| row["id"] == role));
+    let editor = get("roles").send().await.unwrap().json::<Vec<Value>>().await.unwrap();
+    let unassigned = editor.iter().find(|row| row["id"] == role).unwrap();
+    assert_eq!(unassigned["privileges"], json!([]));
+    let admin = editor.iter().find(|row| row["code"] == "admin").unwrap();
+    assert!(admin["privileges"].as_array().unwrap().iter().any(|row| row["code"] == "READ_USER"));
     let data = json!({"user_id": user, "role_id": role});
     let created = post("assignments", data.clone()).send().await.unwrap();
     assert_eq!(created.status(), StatusCode::CREATED);
@@ -135,6 +201,15 @@ async fn postgres_role_access_hook_observes_committed_changes_without_reversing_
         .unwrap();
     assert_eq!(removed.status(), StatusCode::NO_CONTENT);
     assert_eq!(event(&mut listener).await, "all");
+    // A cached catalogue must never keep the rights that once opened it.
+    sqlx::query("UPDATE public.assignments SET deleted_at=now() WHERE user_id=$1")
+        .bind(user).execute(&pool).await.unwrap();
+    for path in ["privileges", "privilege-lists", "role-options"] {
+        assert_eq!(get(path).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    store::invalidate(&pool, &["privileges"]);
+    assert!(!Arc::ptr_eq(&clean, &catalogue::definitions(&pool).await.unwrap().unwrap()));
+    connected(&pool, false);
     sqlx::query("DELETE FROM public.user_tokens WHERE user_id=$1")
         .bind(user)
         .execute(&pool)

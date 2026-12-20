@@ -9,7 +9,8 @@ use sqlx::PgConnection;
 use ssh2::{ExtendedData, Session, Sftp};
 
 use crate::{
-    app::connection::runtime::values_for_active_console, core::params::crypto::Encryption,
+    app::connection::runtime::{self, ConnectionValues},
+    core::params::crypto::Encryption,
 };
 
 use super::sftp::{self, ConsoleCredentials, ReadError};
@@ -24,7 +25,8 @@ mod probe;
 pub(crate) mod fixture;
 pub(crate) use probe::Probe;
 mod repository;
-pub(crate) use receipts::{RecoveredRun, TerminalState};
+#[cfg(test)]
+use receipts::TerminalState;
 pub(crate) use repository::{RepositoryListing, RepositoryTarget};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,6 +45,40 @@ pub(crate) struct BoundConsole {
     fingerprint: String,
     connect_timeout: std::time::Duration,
     command_timeout: std::time::Duration,
+}
+
+/// One transaction-local selection for consumers that need both the owner
+/// and the effective Console parameters. Never keep this across operations.
+pub(crate) struct SelectedConsole {
+    pub(crate) id: i32,
+    pub(crate) owner: i32,
+    values: ConnectionValues,
+}
+
+impl SelectedConsole {
+    pub(crate) async fn for_agent(
+        db: &mut PgConnection,
+        agent: i32,
+        lock: bool,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        Ok(runtime::selected_console(db, agent, lock).await?
+            .map(|(id, owner, values)| Self { id, owner, values }))
+    }
+
+    pub(crate) fn bind(self, encryption: &Encryption) -> Result<BoundConsole, ConsoleError> {
+        BoundConsole::from_values(self.id, &self.values, encryption)
+    }
+
+    pub(crate) fn files(&self, encryption: Option<&Encryption>) -> Option<(super::ConsoleFiles, String)> {
+        let credentials = super::transport::credentials(&self.values, encryption).ok()?;
+        let indexing = self.values
+            .effective_value("services.fileindexing", encryption)
+            .ok()
+            .flatten()
+            .filter(|value| value == "known_uris")
+            .unwrap_or_else(|| "excluded".to_owned());
+        Some((super::ConsoleFiles(credentials), indexing))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -69,10 +105,18 @@ impl BoundConsole {
         agent: i32,
         encryption: &Encryption,
     ) -> Result<Self, ConsoleError> {
-        let params = values_for_active_console(db, connection, agent)
+        let params = runtime::values_for_active_console(db, connection, agent)
             .await
             .map_err(|_| ConsoleError::Storage)?
             .ok_or(ConsoleError::Unavailable)?;
+        Self::from_values(connection, &params, encryption)
+    }
+
+    fn from_values(
+        connection: i32,
+        params: &ConnectionValues,
+        encryption: &Encryption,
+    ) -> Result<Self, ConsoleError> {
         Self::from_parameters(connection, |name| {
             params
                 .effective_value(name, Some(encryption))
@@ -147,7 +191,11 @@ impl BoundConsole {
     }
 
     pub(crate) fn matches(&self, checkout: &CheckoutObservation) -> bool {
-        self.fingerprint == checkout.connection_fingerprint
+        self.matches_fingerprint(&checkout.connection_fingerprint)
+    }
+
+    pub(crate) fn matches_fingerprint(&self, expected: &str) -> bool {
+        self.fingerprint == expected
     }
 
     #[cfg(test)]

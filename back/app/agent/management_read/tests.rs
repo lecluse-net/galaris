@@ -88,6 +88,19 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
         sqlx::query("INSERT INTO public.agent_teams(team_id,agent_id) VALUES($1,$2)")
             .bind(team).bind(peer).execute(&mut *db).await?;
     }
+    // Background delivery can use only a role that was admitted for the
+    // originating action, in the caller's preference order.
+    use crate::app::agent::dialogue::lock_contact_role;
+    let roles = [local, global];
+    assert_eq!(lock_contact_role(&mut db, own, owner, &[]).await?, None);
+    assert_eq!(lock_contact_role(&mut db, peer, owner, &roles).await?, Some(local));
+    assert_eq!(lock_contact_role(&mut db, hidden, owner, &[local]).await?, None);
+    assert_eq!(lock_contact_role(&mut db, hidden, owner, &roles).await?, Some(global));
+    assert_eq!(lock_contact_role(&mut db, archived, owner, &roles).await?, None);
+    let subset = dialogue::human_dialogue_subset(
+        &mut db, owner, Some(local), &[peer, hidden, archived, peer],
+    ).await?;
+    assert_eq!(subset, [peer]);
     db.commit().await?;
 
     let encryption = Arc::new(Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false)?);
@@ -181,6 +194,22 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
     assert_eq!(read(&hidden_avatar, &owner_token).send().await?.status(), StatusCode::NOT_FOUND);
     assert_eq!(read(&hidden_avatar, &global_token).send().await?.status(), StatusCode::OK);
 
+    // A global caller's authority is independent of the target manager's
+    // activity. Background actions on behalf of that manager must stop.
+    let mut db = pool.begin().await?;
+    let granted = authorize::lock_any(&mut db, owner, Some(global), MANAGE_ALL).await?;
+    assert!(granted);
+    use crate::app::agent::{lock_active_profile, lock_requester_driver, lock_scheduled_requester};
+    assert_eq!(lock_scheduled_requester(&mut db, peer, None).await?.unwrap().0, other);
+    sqlx::query("UPDATE public.users SET is_active=false WHERE id=$1")
+        .bind(other).execute(&mut *db).await?;
+    assert!(lock_active_profile(&mut db, peer).await?.is_none());
+    assert!(lock_requester_driver(&mut db, peer, owner, granted).await?.is_some());
+    assert!(lock_requester_driver(&mut db, peer, other, false).await?.is_none());
+    assert!(lock_scheduled_requester(&mut db, peer, Some(owner)).await?.is_none());
+    assert!(lock_scheduled_requester(&mut db, own, Some(other)).await?.is_none());
+    db.rollback().await?;
+
     sqlx::query("DELETE FROM public.team_users WHERE team_id=$1 AND user_id=$2")
         .bind(teams[0]).bind(owner).execute(&pool).await?;
     assert_eq!(read(&format!("/{peer}"), &owner_token).send().await?.status(), StatusCode::NOT_FOUND);
@@ -194,6 +223,7 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
 
     server.abort();
     let mut db = pool.begin().await?;
+    assert_eq!(lock_contact_role(&mut db, peer, owner, &roles).await?, None);
     sqlx::query("DELETE FROM public.agents WHERE id=ANY($1)").bind(agents).execute(&mut *db).await?;
     sqlx::query("DELETE FROM public.agent_groups WHERE id=ANY($1)").bind(teams).execute(&mut *db).await?;
     sqlx::query("DELETE FROM public.titles WHERE id=$1").bind(title).execute(&mut *db).await?;

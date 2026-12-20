@@ -38,7 +38,7 @@ pub(in crate::bridge::mail) async fn save(
     settings: Settings,
     allowed: Vec<String>,
     message_id: String,
-    mime: Vec<u8>,
+    mime: axum::body::Bytes,
 ) -> Result<(), Failure> {
     #[cfg(test)]
     let trust = fixture::trust();

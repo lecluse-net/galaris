@@ -7,25 +7,14 @@ use std::{
     time::Instant,
 };
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::super::files::RunDir;
-use super::{AIMessage, BATCH, FRAMES, Frame, Key, Live, PAGE, StoreError, StreamMode};
+use super::{BATCH, FRAMES, Frame, Key, Line, Live, PAGE, StoreError};
 
 const ENTRY: u64 = 8 + 32;
 const MAX_LINE: u64 = (6 * BATCH + 256) as u64; // Escaped JSON control bytes.
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Line {
-    call: Uuid,
-    block: Uuid,
-    mode: StreamMode,
-    complete: bool,
-    text: String,
-}
 
 fn storage(_: io::Error) -> StoreError {
     StoreError::storage()
@@ -125,14 +114,7 @@ impl Journal {
             if bytes > PAGE {
                 break;
             }
-            let mut message = AIMessage::text(part.text, part.block.to_string());
-            message.stream_mode = part.mode;
-            message.stream_complete = Some(part.complete);
-            frames.push(Frame {
-                sequence,
-                call: part.call,
-                message,
-            });
+            frames.push(part.frame(sequence));
             offset = end;
         }
         Ok(frames)
@@ -207,7 +189,7 @@ pub(super) fn resume(key: Key, call: Uuid) -> Result<u64, StoreError> {
 
 pub(super) fn append(
     key: Key,
-    frames: impl AsRef<[Frame]> + IntoIterator<Item = Frame>,
+    frames: impl AsRef<[(u64, Line)]> + IntoIterator<Item = (u64, Line)>,
     live: &Live,
     deadline: Instant,
 ) -> Result<(), StoreError> {
@@ -228,23 +210,8 @@ pub(super) fn append(
     if count == 0 || count > FRAMES {
         return Err(StoreError::storage());
     }
-    for (position, frame) in frames.as_ref().iter().enumerate() {
-        serde_json::to_writer(
-            &mut data,
-            &Line {
-                call: frame.call,
-                block: frame
-                    .message
-                    .stream_id
-                    .as_deref()
-                    .and_then(|id| id.parse().ok())
-                    .ok_or_else(StoreError::storage)?,
-                mode: frame.message.stream_mode,
-                complete: frame.message.stream_complete == Some(true),
-                text: frame.message.content.clone(),
-            },
-        )
-        .map_err(|_| StoreError::storage())?;
+    for (position, (_, line)) in frames.as_ref().iter().enumerate() {
+        serde_json::to_writer(&mut data, line).map_err(|_| StoreError::storage())?;
         data.push(b'\n');
         ends[position] = data.len();
     }
@@ -260,14 +227,14 @@ pub(super) fn append(
     }
     let mut start = 0;
     let mut index = Vec::with_capacity(count * ENTRY as usize);
-    for (position, frame) in frames.as_ref().iter().enumerate() {
-        if frame.sequence != journal.count + position as u64 + 1 {
+    for (position, (sequence, _)) in frames.as_ref().iter().enumerate() {
+        if *sequence != journal.count + position as u64 + 1 {
             return Err(StoreError::LostLease);
         }
         let end = ends[position];
         index.extend_from_slice(&index_entry(
             key,
-            frame.sequence,
+            *sequence,
             offset + end as u64,
             &data[start..end],
         ));

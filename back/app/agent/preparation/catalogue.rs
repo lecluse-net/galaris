@@ -6,7 +6,7 @@ use crate::{
     core::{
         authorize,
         http::{ApiError, AppState, localized},
-        team,
+        store, team,
         user::{Actor, lock_account_sharing},
     },
 };
@@ -29,15 +29,16 @@ async fn write(
     if group {
         lock_account_sharing(&mut tx).await?;
     }
-    actor
-        .lock_grant(&mut tx, headers, if group { &["TEAM_EDIT"] } else { EDIT })
-        .await?;
-    if group
-        && !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["TEAM_ACCESS"]).await?
-    {
+    let grants = actor.lock_grants(
+        &mut tx,
+        headers,
+        if group { &["TEAM_EDIT"] } else { EDIT },
+        if group { &["TEAM_ACCESS", "AGENT_MANAGE_ALL"] } else { ALL },
+    ).await?;
+    if group && !grants.contains("TEAM_ACCESS") {
         return Err(authorize::missing_privileges(headers, &["TEAM_ACCESS"]));
     }
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, ALL).await? {
+    if !grants.contains("AGENT_MANAGE_ALL") {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Global Agent management is required",
@@ -50,7 +51,7 @@ fn invalid() -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid catalogue entry")
 }
 
-fn missing(headers: &HeaderMap, group: bool) -> ApiError {
+pub(super) fn missing(headers: &HeaderMap, group: bool) -> ApiError {
     let labels = if group {
         ["Group not found", "Groupe introuvable", "未找到团队"]
     } else {
@@ -99,8 +100,8 @@ pub(super) async fn update_title(
 ) -> Result<Json<Title>, ApiError> {
     let input = title(body)?;
     let mut tx = write(&state, &actor, &headers, false).await?;
-    let updated = persist_update_title(&mut tx, &headers, id, input).await?;
-    crate::core::events::Fact::AgentTitleUpdated.commit(tx).await?;
+    let (updated, changed) = persist_update_title(&mut tx, &headers, id, input).await?;
+    crate::core::events::Fact::AgentTitleUpdated.commit_if(tx, changed).await?;
     Ok(Json(updated))
 }
 
@@ -138,20 +139,14 @@ async fn current(
     db: &mut PgConnection,
     id: i32,
     headers: &HeaderMap,
-) -> Result<(Group, Vec<i32>), ApiError> {
-    let row = sqlx::query_as(
+) -> Result<Group, ApiError> {
+    sqlx::query_as(
         r#"SELECT id,name,"order" FROM agent_groups WHERE id=$1 AND deleted_at IS NULL FOR UPDATE"#,
     )
     .bind(id)
     .fetch_optional(&mut *db)
     .await?
-    .ok_or_else(|| missing(headers, true))?;
-    let agents =
-        sqlx::query_scalar("SELECT agent_id FROM agent_teams WHERE team_id=$1 ORDER BY agent_id")
-            .bind(id)
-            .fetch_all(db)
-            .await?;
-    Ok((row, agents))
+    .ok_or_else(|| missing(headers, true))
 }
 
 pub(super) async fn create_group(
@@ -163,7 +158,7 @@ pub(super) async fn create_group(
     let input = group(body)?;
     let mut tx = write(&state, &actor, &headers, true).await?;
     let created = persist_create_group(&mut tx, actor.user.id, input).await?;
-    tx.commit().await?;
+    store::commit(tx, &state.pool, &["agent_groups"]).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -176,8 +171,12 @@ pub(super) async fn update_group(
 ) -> Result<Json<Group>, ApiError> {
     let input = group(body)?;
     let mut tx = write(&state, &actor, &headers, true).await?;
-    let row = persist_update_group(&mut tx, actor.user.id, &headers, id, input).await?;
-    tx.commit().await?;
+    let (row, changed) = persist_update_group(&mut tx, actor.user.id, &headers, id, input).await?;
+    if changed {
+        store::commit(tx, &state.pool, &["agent_groups"]).await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(Json(row))
 }
 
@@ -189,7 +188,7 @@ pub(super) async fn delete_group(
 ) -> Result<StatusCode, ApiError> {
     let mut tx = write(&state, &actor, &headers, true).await?;
     persist_delete_group(&mut tx, actor.user.id, &headers, id).await?;
-    tx.commit().await?;
+    store::commit(tx, &state.pool, &["agent_groups", "agent_teams"]).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -212,25 +211,41 @@ async fn persist_update_title(
     headers: &HeaderMap,
     id: i32,
     input: TitleInput,
-) -> Result<Title, ApiError> {
-    let updated = sqlx::query_as(
-        "UPDATE titles SET label=coalesce($2,label),gender=coalesce($3::char(1),gender)
-         WHERE id=$1 RETURNING id,label,gender::text AS gender",
+) -> Result<(Title, bool), ApiError> {
+    // Lock before deciding whether to project this edit. A concurrent change
+    // must serialize even when this request repeats the current value.
+    let mut row = sqlx::query_as::<_, Title>(
+        "SELECT id,label,gender::text AS gender FROM public.titles WHERE id=$1 FOR UPDATE",
     )
     .bind(id)
-    .bind(input.label)
-    .bind(input.gender)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| missing(headers, false))?;
+    if input.label.as_ref().is_none_or(|value| *value == row.label)
+        && input.gender.as_ref().is_none_or(|value| *value == row.gender)
+    {
+        return Ok((row, false));
+    }
+    if let Some(label) = input.label {
+        row.label = label;
+    }
+    if let Some(gender) = input.gender {
+        row.gender = gender;
+    }
     let agents = sqlx::query_scalar(
-        "SELECT id FROM agents WHERE title_id=$1 AND deleted_at IS NULL ORDER BY id",
+        "WITH changed AS (
+           UPDATE public.titles SET label=$2,gender=$3 WHERE id=$1 RETURNING id
+         )
+         SELECT a.id FROM public.agents a JOIN changed t ON t.id=a.title_id
+         WHERE a.deleted_at IS NULL ORDER BY a.id",
     )
     .bind(id)
+    .bind(&row.label)
+    .bind(&row.gender)
     .fetch_all(&mut **tx)
     .await?;
     memory::stage_agent_profiles(tx, &agents).await?;
-    Ok(updated)
+    Ok((row, true))
 }
 
 async fn persist_delete_title(
@@ -287,8 +302,8 @@ async fn persist_update_group(
     headers: &HeaderMap,
     id: i32,
     input: GroupInput,
-) -> Result<Group, ApiError> {
-    let (mut row, agents) = current(tx, id, headers).await?;
+) -> Result<(Group, bool), ApiError> {
+    let mut row = current(tx, id, headers).await?;
     let before = fields(&row);
     if let Some(name) = input.name {
         row.name = name;
@@ -297,10 +312,25 @@ async fn persist_update_group(
         row.order = order;
     }
     let after = fields(&row);
-    if before != after {
-        sqlx::query(r#"UPDATE agent_groups SET name=$2,"order"=$3,updated_by=$4,updated_at=now() WHERE id=$1"#)
-            .bind(id).bind(&row.name).bind(row.order).bind(manager).execute(&mut **tx).await?;
-    }
+    let changed = before != after;
+    let agents = if changed {
+        sqlx::query_scalar(
+            r#"WITH changed AS (
+                 UPDATE public.agent_groups SET name=$2,"order"=$3,updated_by=$4,updated_at=now()
+                 WHERE id=$1 RETURNING id
+               )
+               SELECT m.agent_id FROM public.agent_teams m JOIN changed g ON g.id=m.team_id
+               ORDER BY m.agent_id"#,
+        )
+        .bind(id)
+        .bind(&row.name)
+        .bind(row.order)
+        .bind(manager)
+        .fetch_all(&mut **tx)
+        .await?
+    } else {
+        Vec::new()
+    };
     team::audit(
         tx,
         manager,
@@ -309,7 +339,7 @@ async fn persist_update_group(
     )
     .await?;
     memory::stage_agent_profiles(tx, &agents).await?;
-    Ok(row)
+    Ok((row, changed))
 }
 
 async fn persist_delete_group(
@@ -318,7 +348,7 @@ async fn persist_delete_group(
     headers: &HeaderMap,
     id: i32,
 ) -> Result<(), ApiError> {
-    let (row, agents) = current(tx, id, headers).await?;
+    let row = current(tx, id, headers).await?;
     team::audit(tx, manager, "team.delete", json!({"before":fields(&row)})).await?;
     sqlx::query("UPDATE agent_groups SET deleted_at=now(),deleted_by=$2 WHERE id=$1")
         .bind(id)
@@ -326,10 +356,15 @@ async fn persist_delete_group(
         .execute(&mut **tx)
         .await?;
     document::project_team_access(tx, id, None).await?;
-    sqlx::query("DELETE FROM agent_teams WHERE team_id=$1")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
+    let agents = sqlx::query_scalar(
+        "WITH detached AS (
+           DELETE FROM public.agent_teams WHERE team_id=$1 RETURNING agent_id
+         )
+         SELECT agent_id FROM detached ORDER BY agent_id",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?;
     memory::stage_agent_profiles(tx, &agents).await?;
     Ok(())
 }
@@ -366,14 +401,14 @@ pub(in crate::app::agent) async fn apply_reference(
             return Err(invalid());
         } // handled by their respective domains
         TitleCreate => json!(persist_create_title(tx, title_input()?).await?),
-        TitleUpdate => json!(persist_update_title(tx, &headers, id()?, title_input()?).await?),
+        TitleUpdate => json!(persist_update_title(tx, &headers, id()?, title_input()?).await?.0),
         TitleDelete => {
             persist_delete_title(tx, &headers, id()?).await?;
             json!({"agent_id":null,"title_id":id()?,"deleted":true})
         }
         GroupCreate => json!(persist_create_group(tx, manager, group_input()?).await?),
         GroupUpdate => {
-            json!(persist_update_group(tx, manager, &headers, id()?, group_input()?).await?)
+            json!(persist_update_group(tx, manager, &headers, id()?, group_input()?).await?.0)
         }
         GroupDelete => {
             persist_delete_group(tx, manager, &headers, id()?).await?;

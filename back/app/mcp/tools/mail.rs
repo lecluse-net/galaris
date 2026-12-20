@@ -18,17 +18,17 @@ pub(super) async fn prepare(
     let Some(key) = key.filter(|_| principal.internal_driver) else {
         return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
     };
-    let schema = op.schema();
+    let schema = Tool::Mail(op).schema();
     let Some(mut args) = call_arguments(params) else {
-        return Ok(Dispatch::Complete(invalid_arguments(&schema)));
+        return Ok(Dispatch::Complete(invalid_arguments(schema)));
     };
-    let warning = remove_extra_arguments(&mut args, &schema, op.tool().name);
+    let warning = remove_extra_arguments(&mut args, schema, op.tool().name);
     let arguments = Value::Object(args);
     let mut request =
         match Box::pin(Plan::prepare(tx, key, principal.agent_id, op, &arguments)).await {
             Ok(plan) => plan,
             Err(InferenceError::InvalidRequest(_)) => {
-                return Ok(Dispatch::Complete(invalid_arguments(&schema)));
+                return Ok(Dispatch::Complete(invalid_arguments(schema)));
             }
             Err(InferenceError::Storage) => return Err(ApiError::internal()),
             Err(_) => return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE))),
@@ -176,8 +176,8 @@ impl Pending {
         key: &Encryption,
         agent: i32,
     ) -> Result<bool, ApiError> {
-        match Plan::prepare(tx, key, agent, self.operation, &self.arguments).await {
-            Ok(grant) => Ok(grant == self.request),
+        match self.request.revalidate(tx, key, agent, &self.arguments).await {
+            Ok(current) => Ok(current),
             Err(InferenceError::Storage) => Err(ApiError::internal()),
             _ => Ok(false),
         }

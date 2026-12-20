@@ -3,6 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgConnection, Postgres, Transaction};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::{app::harness::contracts::InferenceError, core::params};
@@ -23,13 +24,7 @@ struct Limits {
 }
 
 impl Limits {
-    async fn read(db: &mut PgConnection) -> Result<Self, LaunchError> {
-        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-            "SELECT name,value FROM public.params WHERE name=ANY($1) ORDER BY name FOR SHARE",
-        )
-        .bind(params::WORK_BUDGET_NAMES)
-        .fetch_all(db)
-        .await?;
+    fn parse(rows: &BTreeMap<String, Option<String>>) -> Result<Self, LaunchError> {
         let mut limits = Self {
             tokens: 0,
             cost: 0.0,
@@ -169,7 +164,17 @@ pub(super) async fn admit(
     tx: &mut Transaction<'_, Postgres>,
     work: Uuid,
 ) -> Result<(), LaunchError> {
-    let limits = Limits::read(tx).await?;
+    let values = params::lock_stored_values(tx, params::WORK_BUDGET_NAMES).await?;
+    admit_with_values(tx, work, &values).await
+}
+
+/// Capacity and budget share the same ordered setting locks at admission.
+pub(super) async fn admit_with_values(
+    tx: &mut Transaction<'_, Postgres>,
+    work: Uuid,
+    values: &BTreeMap<String, Option<String>>,
+) -> Result<(), LaunchError> {
+    let limits = Limits::parse(values)?;
     if !limits.enabled() {
         return Ok(());
     }
@@ -211,8 +216,27 @@ pub(super) struct Snapshot {
     observed_at: DateTime<Utc>,
 }
 
-pub(super) async fn inspect(db: &mut PgConnection, work: Uuid) -> Result<Snapshot, LaunchError> {
-    let limits = Limits::read(db).await?;
+/// Pin the Work and its live manager before traversing lineage or charges.
+pub(super) async fn inspect_visible(
+    db: &mut PgConnection,
+    scope: super::native_read::Scope,
+    work: Uuid,
+) -> Result<Snapshot, LaunchError> {
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT w.id FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+         WHERE w.id=$1 AND w.deleted_at IS NULL AND (a.user_id=$2 OR $3) FOR SHARE OF w,a",
+    )
+    .bind(work)
+    .bind(scope.user)
+    .bind(scope.global)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(LaunchError::NotFound)?;
+    inspect(db, work).await
+}
+
+async fn inspect(db: &mut PgConnection, work: Uuid) -> Result<Snapshot, LaunchError> {
+    let limits = Limits::parse(&params::lock_stored_values(db, params::WORK_BUDGET_NAMES).await?)?;
     let lineage = group(db, work, limits.share_goal).await?;
     let used = usage(db, lineage, None).await?;
     let reserved_tokens = used

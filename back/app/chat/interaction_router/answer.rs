@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     app::{
-        chat::message_router::lock_chat_grant,
         messenger::{interaction_answer, native_input},
     },
     core::authorize,
@@ -37,7 +36,7 @@ pub(super) async fn capture(
     // The corresponding permission, action and mail endpoints require a live
     // interactive session. A Chat button must enforce those same constraints.
     actor.lock_web_session(&mut db, &headers).await?;
-    let language = lock_chat_grant(&mut db, &actor, "CHAT_SEND")
+    let language = authorize::lock_grant_language(&mut db, &actor, &["CHAT_SEND"])
         .await?
         .ok_or_else(denied)?;
     let agent = interaction_answer::lock_room(&mut db, room, actor.user.id)
@@ -91,7 +90,7 @@ pub(super) async fn capture(
         // The mail review crossed a transaction boundary. Recheck the
         // original sender's grant and membership before returning the result.
         let mut db = state.pool.begin().await?;
-        if lock_chat_grant(&mut db, &actor, "CHAT_SEND").await?.is_none()
+        if authorize::lock_grant_language(&mut db, &actor, &["CHAT_SEND"]).await?.is_none()
             || direct_room_agent(&mut db, room, actor.user.id).await? != Some(agent)
             || !lock_human_dialogue_for_role(&mut db, agent, actor.user.id, actor.role_id).await?
         {

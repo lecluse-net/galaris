@@ -1,4 +1,4 @@
-WITH page AS (
+, page AS (
     SELECT a.id, a.user_id, a.title_id, a.code, a.first_name, a.last_name,
            a.personality, a.job_description, a.job_title, a.updated_at,
            a.avatar IS NOT NULL AS has_avatar,
@@ -8,7 +8,7 @@ WITH page AS (
            a.voice, a.memory_item_id
     FROM public.agents a
     WHERE a.deleted_at IS NULL
-      AND ($3::integer[] IS NULL OR a.id = ANY($3))
+      AND (NOT $3::boolean OR a.id IN (SELECT id FROM contacts))
       AND ($4::text IS NULL OR a.agent_driver = $4)
       AND ($5::integer IS NULL OR a.id = $5)
       AND (NOT $6::boolean OR a.user_id = $1)

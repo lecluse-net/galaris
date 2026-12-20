@@ -13,7 +13,7 @@ use uuid::Uuid;
 mod locations;
 #[cfg(test)]
 mod tests;
-pub(crate) use locations::{detach, link, move_entry};
+pub(crate) use locations::{detach, link_paths, move_entry};
 
 #[derive(sqlx::FromRow)]
 struct Entry {
@@ -26,6 +26,7 @@ struct Entry {
     enrichment_text: String,
     file_sha256: Option<String>,
     node: Option<Uuid>,
+    linked_uri: Option<String>,
 }
 
 fn invalid() -> sqlx::Error {
@@ -36,7 +37,7 @@ impl Entry {
     async fn load(db: &mut PgConnection, id: Uuid) -> Result<Self, sqlx::Error> {
         sqlx::query_as(
             "SELECT e.id,e.agent_id AS agent,e.uri,e.generation,e.descriptor,e.notes,e.enrichment_text,
-                    e.file_sha256,u.memory_node_id AS node
+                    e.file_sha256,u.memory_node_id AS node,u.url AS linked_uri
              FROM public.file_catalog_entries e LEFT JOIN public.memory_urls u ON u.id=e.memory_url_id
              WHERE e.id=$1 AND e.present FOR UPDATE OF e"
         ).bind(id).fetch_one(db).await
@@ -53,7 +54,7 @@ impl Entry {
     async fn current(&self, db: &mut PgConnection) -> Result<Option<Item>, sqlx::Error> {
         let Some(id) = self.node else { return Ok(None) };
         let current = sqlx::query_as::<_, Item>(
-            "SELECT id,title,metadata,content_hash,keywords FROM public.memory_items
+            "SELECT id,title,metadata,content_hash,keywords,file_media_type,file_size_bytes FROM public.memory_items
              WHERE id=$1 AND owner_agent_id=$2 AND deleted_at IS NULL AND provider_code='native'
                AND managed_source_kind='file_catalogue' AND node_kind IN ('file','directory')
                AND (managed_source_ref=$3 OR (file_sha256=$4 AND node_kind='file'))
@@ -76,6 +77,8 @@ struct Item {
     metadata: Value,
     content_hash: String,
     keywords: Json<Vec<String>>,
+    file_media_type: Option<String>,
+    file_size_bytes: Option<i64>,
 }
 
 fn body(notes: &str, enrichment: &str) -> Result<(String, String), sqlx::Error> {
@@ -168,16 +171,18 @@ async fn write(
     let semantic = fingerprint(&hash, &title, keywords, "text", "text/html", "");
     let id = if let Some(item) = current {
         let changed = item.title != title || item.metadata != metadata || item.content_hash != hash;
-        sqlx::query(
-            "UPDATE public.memory_items SET file_media_type=$2,file_size_bytes=$3,
-             lock_version=lock_version+1,updated_at=clock_timestamp()
-             WHERE id=$1 AND (file_media_type,file_size_bytes) IS DISTINCT FROM ($2,$3)",
-        )
-        .bind(item.id)
-        .bind(mime)
-        .bind(size)
-        .execute(&mut *db)
-        .await?;
+        if item.file_media_type.as_deref() != mime || item.file_size_bytes != size {
+            sqlx::query(
+                "UPDATE public.memory_items SET file_media_type=$2,file_size_bytes=$3,
+                 lock_version=lock_version+1,updated_at=clock_timestamp()
+                 WHERE id=$1 AND (file_media_type,file_size_bytes) IS DISTINCT FROM ($2,$3)",
+            )
+            .bind(item.id)
+            .bind(mime)
+            .bind(size)
+            .execute(&mut *db)
+            .await?;
+        }
         if !changed {
             return Ok(item.id);
         }

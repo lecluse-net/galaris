@@ -1,7 +1,7 @@
-SELECT a.id, a.id AS agent_id, btrim(a.first_name || ' ' || a.last_name) AS label,
+SELECT a.id, a.first_name || ' ' || a.last_name AS label, a.code, a.user_id AS manager_user_id,
        a.avatar IS NOT NULL AS has_avatar,
-       CASE WHEN $3::boolean THEN a.updated_at END AS updated_at,
-       CASE WHEN $4::boolean THEN a.agent_driver END AS driver,
+       CASE WHEN $4::boolean THEN a.updated_at END AS updated_at,
+       CASE WHEN $5::boolean THEN a.agent_driver END AS driver,
        COALESCE((
            SELECT jsonb_agg(
                jsonb_build_object('id', team.id, 'name', team.name, 'order', team."order")
@@ -13,7 +13,7 @@ SELECT a.id, a.id AS agent_id, btrim(a.first_name || ' ' || a.last_name) AS labe
        ), '[]'::jsonb) AS teams
 FROM public.agents a
 WHERE a.deleted_at IS NULL
-  AND ($1::integer[] IS NULL OR a.id = ANY($1))
-  AND ($2::integer IS NULL OR a.user_id = $2)
+  AND ($1::integer IS NULL OR a.id IN (SELECT id FROM contacts))
+  AND ($3::integer IS NULL OR a.user_id = $3)
 ORDER BY lower(a.first_name) COLLATE "und-x-icu",
          lower(a.last_name) COLLATE "und-x-icu", a.id

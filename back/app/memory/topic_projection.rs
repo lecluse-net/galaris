@@ -7,6 +7,82 @@ use uuid::Uuid;
 
 use super::projection::{digest, fingerprint, snapshot_revision, stage_index, strip};
 
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub(crate) struct LinkedMemory {
+    id: Uuid,
+    title: String,
+    excerpt: String,
+    owner_agent_id: Option<i32>,
+    visibility: String,
+    #[serde(skip)]
+    total: i64,
+}
+
+pub(crate) enum MemoriesError {
+    MissingProjection,
+    Storage(sqlx::Error),
+}
+impl From<sqlx::Error> for MemoriesError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Storage(error)
+    }
+}
+
+/// Dossiers show a page and a bounded total. A full links view uses the same
+/// visibility check and historical ceiling of 5,000 linked items.
+pub(crate) async fn linked_memories(
+    db: &mut PgConnection,
+    topic: Uuid,
+    projection: Option<Uuid>,
+    user: i32,
+    global: bool,
+    visible_documents: &[Uuid],
+    limit: i64,
+) -> Result<(Vec<LinkedMemory>, i64), MemoriesError> {
+    let Some(projection) = projection else {
+        return Ok((Vec::new(), 0));
+    };
+    let ours: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM public.memory_items WHERE id=$1 AND topic_id=$2
+           AND deleted_at IS NULL AND source_managed AND managed_source_kind='topic'
+           AND managed_source_ref='topic:'||$2::uuid::text AND owner_agent_id IS NULL AND owner_user_id IS NULL)",
+    ).bind(projection).bind(topic).fetch_one(&mut *db).await?;
+    if !ours {
+        return Err(MemoriesError::MissingProjection);
+    }
+    let mut rows: Vec<LinkedMemory> = sqlx::query_as(
+        "WITH visible AS (
+         SELECT m.id, coalesce(d.title,m.title) AS title,
+                m.owner_agent_id, coalesce(d.visibility, CASE WHEN m.source_managed AND m.owner_agent_id IS NULL
+                    AND m.owner_user_id IS NULL THEN 'public' ELSE 'private' END) AS visibility
+         FROM public.memory_links link JOIN public.memory_items m ON m.id=link.target_item_id
+         LEFT JOIN public.documents d ON d.id=m.id AND m.node_kind='document'
+         WHERE link.source_item_id=$1 AND link.relation_type='topic_contains' AND link.deleted_at IS NULL
+           AND m.deleted_at IS NULL AND ($3 OR EXISTS (
+                SELECT FROM public.agents g WHERE g.id=m.owner_agent_id AND g.user_id=$2 AND g.deleted_at IS NULL
+           ))
+           AND (m.node_kind<>'document' OR d.id=ANY($4))
+         ORDER BY coalesce(d.title,m.title),m.id LIMIT 5000
+         ), page AS (
+            SELECT v.*,count(*) OVER() AS total FROM visible v ORDER BY title,id LIMIT $5
+         )
+         SELECT p.*,left(m.search_text,800) AS excerpt FROM page p
+         JOIN public.memory_items m ON m.id=p.id ORDER BY p.title,p.id",
+    )
+    .bind(projection)
+    .bind(user)
+    .bind(global)
+    .bind(visible_documents)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    for row in &mut rows {
+        row.excerpt = row.excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let total = rows.first().map_or(0, |row| row.total);
+    Ok((rows, total))
+}
+
 /// Resolve only the live projection belonging to this Topic.
 pub(super) async fn current_item(
     db: &mut PgConnection,

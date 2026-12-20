@@ -5,7 +5,7 @@ use crate::core::{
     http::ApiError,
     websocket,
 };
-use crate::app::file_share::pdf_insights;
+use crate::app::{file_share::pdf_insights, signals::Changes};
 use axum::Extension;
 use serde_json::{Value, json};
 use socketioxide::SocketIo;
@@ -202,8 +202,11 @@ impl Engine {
     }
 
     fn candidate_ready(&self) {
-        // Keep the existing wakeup even when the optional rule is absent.
-        self.0.wake.notify_one();
+        // SQL wakes all online schedulers on commit, even if this producer
+        // crashes before dispatch. Standalone workers still need a local hint.
+        if !crate::app::signals::online() {
+            self.0.wake.notify_one();
+        }
         self.signal(CANDIDATE);
     }
 
@@ -251,25 +254,11 @@ impl Publisher for Engine {
         &self, db: &'a mut sqlx::PgConnection, facts: &[Fact],
     ) -> futures_util::future::BoxFuture<'a, Result<crate::core::events::Dispatch, sqlx::Error>> {
         let mut batch = Batch::new(Some(Extension(self.clone())));
-        // The elected Messenger supervisor may run on another server.
-        // Publish one invalidation per transaction, without account details.
-        let notice = if facts.iter().any(|f| matches!(f, Fact::SettingsUpdated | Fact::SettingsReset)) {
-            Some("settings.wake")
-        } else if facts.iter().any(|f| matches!(f.source(), "connection" | "services")
-            || matches!(f, Fact::AgentCreated | Fact::AgentUpdated | Fact::AgentArchived
-                | Fact::AgentDriverChanged | Fact::AgentManagerChanged | Fact::UserActivated | Fact::UserDeactivated)) {
-            Some("listeners.wake")
-        } else {
-            None
-        };
         // A synchronization can confirm several distinct items of the same kind.
         for &fact in facts {
             batch.fact(fact, Uuid::new_v4());
         }
         Box::pin(async move {
-            if let Some(name) = notice {
-                websocket::notify(db, name, None, Value::Null).await?;
-            }
             if !batch.stage(db).await? {
                 return Err(sqlx::Error::Protocol("Event registry temporarily unavailable".into()));
             }
@@ -290,6 +279,8 @@ struct Subject<'a> {
 }
 
 pub(crate) struct Batch {
+    changes: Changes,
+    definition_changed: bool,
     #[cfg(test)]
     pub(super) staged_facts: Vec<Fact>,
     engine: Engine,
@@ -340,6 +331,13 @@ impl Batch {
     fn domain_fact(&mut self, fact: Fact, operation: Uuid, dream_receipt_id: Option<Uuid>) {
         #[cfg(test)]
         self.staged_facts.push(fact);
+        self.changes.track(fact);
+        self.definition_changed |= matches!(fact,
+            Fact::ProcessDefinitionArchived | Fact::ProcessDefinitionCreated
+            | Fact::ProcessDefinitionOwnerChanged | Fact::ProcessDefinitionRestored
+            | Fact::ProcessDefinitionRevised | Fact::ProcessDefinitionRevisionRestored
+            | Fact::ProcessDefinitionUpdated
+        );
         // Correlation is independent of the operation key. Existing occurrence
         // identities must still suppress replays after an upgrade.
         self.record_for(fact.name(), fact.source(), operation, Subject {
@@ -352,6 +350,8 @@ impl Batch {
         Self {
             #[cfg(test)]
             staged_facts: Vec::new(),
+            changes: Changes::default(),
+            definition_changed: false,
             stale: !engine.current(),
             recorded: false,
             snapshot: engine.snapshot(),
@@ -456,6 +456,7 @@ impl Batch {
     }
 
     fn dispatch(mut self) {
+        self.changes.committed();
         #[cfg(test)]
         Fact::report_committed(&self.staged_facts);
         let errors = self.direct.dispatch(|(index, action, user, source)| {
@@ -498,6 +499,8 @@ impl Batch {
         }
         if !self.deferred.is_empty() {
             self.engine.candidate_ready();
+        } else if self.definition_changed && !crate::app::signals::online() {
+            self.engine.0.wake.notify_one();
         }
     }
 
@@ -538,6 +541,7 @@ impl Batch {
         if self.recorded && (self.stale || !self.engine.current()) {
             return Ok(false);
         }
+        self.changes.stage(db).await?;
         if !self.deferred.is_empty() {
             let admitted = queue::admit(db, self.snapshot.registry.revision as i32, &self.deferred).await?;
             self.duplicates = self.deferred.len() as u64 - admitted;
@@ -545,6 +549,11 @@ impl Batch {
                 // A replay of an already admitted command created no new candidate.
                 self.deferred.clear();
             }
+        }
+        // A definition revision can need projection without a delivery rule.
+        // A nonempty admission already staged the same wakeup in its INSERT.
+        if self.definition_changed && self.deferred.is_empty() {
+            websocket::notify(db, "dream.wake", None, Value::Null).await?;
         }
         Ok(true)
     }

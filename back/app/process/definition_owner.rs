@@ -7,17 +7,15 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::definition_detail;
+use super::{definition_detail, definition_store::WRITE};
 use crate::core::{
     authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
-
-const WRITE: &[&str] = &["PROCESS_EDIT", "PROCESS_ADMIN"];
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route(
@@ -51,23 +49,7 @@ struct Current {
     lock_version: i32,
 }
 
-pub(super) async fn manages_agent(
-    db: &mut PgConnection,
-    id: i32,
-    user: i32,
-    global: bool,
-) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents
-         WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-    )
-    .bind(id)
-    .bind(user)
-    .bind(global)
-    .fetch_optional(db)
-    .await?
-    .is_some())
-}
+pub(super) use crate::app::agent::lock_managed as manages_agent;
 
 pub(super) async fn owner_principal(
     db: &mut PgConnection,
@@ -81,13 +63,7 @@ pub(super) async fn owner_principal(
         Kind::Agent if manages_agent(db, id, user, global).await? => Ok((Some(id), None)),
         Kind::User
             if (id == user || admin)
-                && sqlx::query_scalar::<_, i32>(
-                    "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
-                )
-                .bind(id)
-                .fetch_optional(&mut *db)
-                .await?
-                .is_some() =>
+                && crate::core::user::lock_active(db, id).await?.is_some() =>
         {
             Ok((None, Some(id)))
         }
@@ -117,95 +93,76 @@ async fn transfer(
         return Err(invalid());
     }
     let mut tx = state.pool.begin().await?;
-    let row: Current = sqlx::query_as(
-        "SELECT d.id,d.agent_id,d.owner_user_id,d.share_id,d.lock_version
-         FROM public.process_definitions d JOIN public.share_configs c ON c.id=d.share_id
-         WHERE d.code=$1 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL
-           AND c.resource_kind='process' AND c.deleted_at IS NULL FOR UPDATE OF d,c",
-    )
-    .bind(&code)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process not found"))?;
-    actor.lock_grant(&mut tx, &headers, WRITE).await?;
-    let user = actor.user.id;
-    let admin = authorize::lock_any(&mut tx, user, actor.role_id, &["PROCESS_ADMIN"]).await?;
-    let global = authorize::lock_any(&mut tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    // A write grant alone never delegates transfer authority.
-    let manages = if admin || row.owner_user_id == Some(user) {
-        true
-    } else if let Some(id) = row.agent_id {
-        manages_agent(&mut tx, id, user, global).await?
-    } else {
-        false
-    };
-    if !manages {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Only the Process owner can transfer ownership",
-        ));
-    }
-    if row.lock_version != input.expected_lock_version {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "Process changed; reload before transferring ownership",
-        ));
-    }
-    let target = owner_principal(&mut tx, input.kind, input.id, user, global, admin).await?;
-    let mut facts = Vec::new();
-    if target != (row.agent_id, row.owner_user_id) {
-        // Preserve the previous owner's edit grant without rewriting any other
-        // recipient or converting an inherited group policy to explicit grants.
-        if let Some(id) = row.agent_id {
-            sqlx::query(
-                "INSERT INTO public.share_grants(id,share_id,agent_id,can_write)
-                 VALUES(gen_random_uuid(),$1,$2,true)
-                 ON CONFLICT(share_id,agent_id) DO UPDATE SET can_write=true",
+    let (id, changed) = input.apply(&mut tx, &actor, &headers, &code).await?;
+    let facts = changed
+        .then_some(crate::core::events::Fact::ProcessDefinitionOwnerChanged)
+        .into_iter()
+        .collect();
+    definition_detail::finish_response(tx, id, &actor, false, facts).await
+}
+
+impl Transfer {
+    async fn apply(
+        self,
+        tx: &mut Transaction<'_, Postgres>,
+        actor: &Actor,
+        headers: &HeaderMap,
+        code: &str,
+    ) -> Result<(i32, bool), ApiError> {
+        let row: Current = sqlx::query_as(
+            "SELECT d.id,d.agent_id,d.owner_user_id,d.share_id,d.lock_version
+             FROM public.process_definitions d JOIN public.share_configs c ON c.id=d.share_id
+             WHERE d.code=$1 AND d.bpmn_xml IS NOT NULL AND d.deleted_at IS NULL
+               AND c.resource_kind='process' AND c.deleted_at IS NULL FOR UPDATE OF d,c",
+        )
+        .bind(code)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process not found"))?;
+        let user = actor.user.id;
+        let (global, admin) = super::run_access::Grants::pin(tx, actor, headers, WRITE)
+            .await?
+            .management();
+        // A write grant alone never delegates transfer authority.
+        let manages = if admin || row.owner_user_id == Some(user) {
+            true
+        } else if let Some(id) = row.agent_id {
+            manages_agent(tx, id, user, global).await?
+        } else {
+            false
+        };
+        if !manages {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Only the Process owner can transfer ownership",
+            ));
+        }
+        if row.lock_version != self.expected_lock_version {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Process changed; reload before transferring ownership",
+            ));
+        }
+        let target = owner_principal(tx, self.kind, self.id, user, global, admin).await?;
+        let changed = target != (row.agent_id, row.owner_user_id);
+        if changed {
+            crate::app::share::transfer_grants(
+                tx, row.share_id, row.agent_id, row.owner_user_id, target, user,
             )
-            .bind(row.share_id)
-            .bind(id)
-            .execute(&mut *tx)
             .await?;
-        } else if let Some(id) = row.owner_user_id {
             sqlx::query(
-                "INSERT INTO public.share_grants(id,share_id,user_id,can_write)
-                 VALUES(gen_random_uuid(),$1,$2,true)
-                 ON CONFLICT(share_id,user_id) DO UPDATE SET can_write=true",
+                "UPDATE public.process_definitions SET agent_id=$2,owner_user_id=$3,
+                 lock_version=lock_version+1,updated_at=now(),updated_by=$4 WHERE id=$1",
             )
-            .bind(row.share_id)
-            .bind(id)
-            .execute(&mut *tx)
+            .bind(row.id)
+            .bind(target.0)
+            .bind(target.1)
+            .bind(user)
+            .execute(&mut **tx)
             .await?;
         }
-        sqlx::query(
-            "DELETE FROM public.share_grants WHERE share_id=$1 AND (agent_id=$2 OR user_id=$3)",
-        )
-        .bind(row.share_id)
-        .bind(target.0)
-        .bind(target.1)
-        .execute(&mut *tx)
-        .await?;
-        // Python advances the policy once per set_grant call, including removal.
-        let steps = if row.agent_id.is_some() || row.owner_user_id.is_some() {
-            2
-        } else {
-            1
-        };
-        sqlx::query("UPDATE public.share_configs SET revision=revision+$2,updated_at=now(),updated_by=$3 WHERE id=$1")
-            .bind(row.share_id).bind(steps).bind(user).execute(&mut *tx).await?;
-        sqlx::query(
-            "UPDATE public.process_definitions SET agent_id=$2,owner_user_id=$3,
-             lock_version=lock_version+1,updated_at=now(),updated_by=$4 WHERE id=$1",
-        )
-        .bind(row.id)
-        .bind(target.0)
-        .bind(target.1)
-        .bind(user)
-        .execute(&mut *tx)
-        .await?;
-        facts.push(crate::core::events::Fact::ProcessDefinitionOwnerChanged);
+        Ok((row.id, changed))
     }
-    definition_detail::finish_response(tx, row.id, &actor, false, facts).await
 }
 
 #[cfg(test)]

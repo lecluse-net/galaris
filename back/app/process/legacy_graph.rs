@@ -384,6 +384,7 @@ async fn insert_attempt(
     .execute(&mut *db)
     .await?;
 
+    super::rest_activities::wake(db).await?;
     Ok(attempt)
 }
 

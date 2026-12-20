@@ -1,11 +1,51 @@
-//! Credential-free metadata for agent reads of galaris://calendar/<feed>.
+//! Credential-free metadata for galaris://calendar/<feed>. The console and
+//! agent directory supply their own current delegation, never a cached ACL.
 use crate::app::{
     harness::contracts::InferenceError, services::native_capabilities::resource_owners,
 };
+use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::Value;
-use sqlx::{Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
 type Tx<'a> = Transaction<'a, Postgres>;
+
+#[derive(Serialize, FromRow)]
+pub(super) struct Resource {
+    id: i32,
+    uri: String,
+    agent_id: i32,
+    label: String,
+    owner_label: Option<String>,
+    source_kind: String,
+    timezone: String,
+    active: bool,
+    writable: bool,
+    created_at: DateTime<Utc>,
+    updated_at: Option<DateTime<Utc>>,
+}
+
+const DIRECTORY: &str = "SELECT f.id, 'galaris://calendar/' || f.id AS uri, c.agent_id,
+        f.label, f.owner_label, f.source_kind, f.timezone, f.active, f.writable, f.created_at, f.updated_at
+    FROM public.calendar_feeds f
+    JOIN public.connections c ON c.id=f.connection_id AND c.active
+    JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+    WHERE f.deleted_at IS NULL";
+
+pub(super) async fn managed(
+    db: &mut PgConnection,
+    user: i32,
+    global: bool,
+    query: &str,
+    skip: i64,
+    limit: i64,
+) -> Result<Vec<Resource>, sqlx::Error> {
+    sqlx::query_as(&format!("{DIRECTORY} AND (a.user_id=$1 OR $2)
+        AND ($3::text='' OR strpos(lower(f.label),lower($3))>0
+             OR strpos(lower(f.owner_label),lower($3))>0)
+        ORDER BY f.label,f.id OFFSET $4 LIMIT $5"))
+        .bind(user).bind(global).bind(query).bind(skip).bind(limit).fetch_all(db).await
+}
 
 pub(crate) async fn fetch(tx: &mut Tx<'_>, agent: i32, id: i32) -> Result<Value, InferenceError> {
     rows(tx, agent, Some(id), "", 0, 1)
@@ -32,6 +72,24 @@ pub(crate) async fn matching(
     .await
 }
 
+pub(crate) async fn browse_files(
+    tx: &mut Tx<'_>,
+    scope: Option<&[i32]>,
+    id: Option<&str>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let id = match id {
+        Some(locator) => match locator.parse::<i32>() {
+            Ok(id) if id.to_string() == locator => Some(id),
+            _ => return Ok(Vec::new()),
+        },
+        None => None,
+    };
+    scoped(tx, scope, id, query, offset as i64, limit as i64).await
+}
+
 async fn rows(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -43,21 +101,28 @@ async fn rows(
     // Resolve delegation from Calendar, even for feeds from another provider.
     // Feed activity is descriptive; disabling the underlying account revokes access.
     let scope = resource_owners(tx, agent, "calendar").await?;
-    sqlx::query_scalar(
-        "SELECT jsonb_build_object(
-            'id',f.id,'uri','galaris://calendar/'||f.id::text,'agent_id',c.agent_id,
-            'label',f.label,'owner_label',f.owner_label,'source_kind',f.source_kind,
-            'timezone',f.timezone,'active',f.active,'writable',f.writable,
-            'created_at',f.created_at,'updated_at',f.updated_at)
-         FROM public.calendar_feeds f
-         JOIN public.connections c ON c.id=f.connection_id AND c.active
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE f.deleted_at IS NULL AND ($1::int[] IS NULL OR c.agent_id=ANY($1))
+    scoped(tx, scope.as_deref(), id, query, offset, limit)
+        .await
+        .map_err(|_| InferenceError::Storage)
+}
+
+async fn scoped(
+    tx: &mut Tx<'_>,
+    scope: Option<&[i32]>,
+    id: Option<i32>,
+    query: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(&format!(
+        "SELECT to_jsonb(resource) FROM ({DIRECTORY}
+           AND ($1::int[] IS NULL OR c.agent_id=ANY($1))
            AND ($2::int IS NULL OR f.id=$2)
            AND ($3::text='' OR strpos(lower(f.label),lower($3))>0
                 OR strpos(lower(f.owner_label),lower($3))>0)
-         ORDER BY f.label,f.id OFFSET $4 LIMIT $5 FOR SHARE OF f,c,a",
-    )
+         ORDER BY f.label,f.id OFFSET $4 LIMIT $5 FOR SHARE OF f,c,a) resource
+         ORDER BY resource.label,resource.id"
+    ))
     .bind(scope)
     .bind(id)
     .bind(query)
@@ -65,7 +130,6 @@ async fn rows(
     .bind(limit)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|_| InferenceError::Storage)
 }
 
 #[cfg(test)]
@@ -127,6 +191,13 @@ mod tests {
         assert_eq!(feed.as_object().unwrap().len(), 11);
         assert!(!feed.to_string().contains("private-"));
         assert!(feed.get("connection_id").is_none());
+        let locator = target.to_string();
+        assert_eq!(
+            browse_files(&mut tx, Some(&[owner]), Some(&locator), "", 0, 1).await?,
+            vec![feed.clone()]
+        );
+        assert!(browse_files(&mut tx, Some(&[reader]), Some(&locator), "", 0, 1)
+            .await?.is_empty());
         let team: i32 =
             sqlx::query_scalar("INSERT INTO public.agent_groups(name) VALUES($1) RETURNING id")
                 .bind(format!("Calendar {}", Uuid::new_v4()))
@@ -211,6 +282,7 @@ mod tests {
             .bind(target)
             .execute(&mut *tx)
             .await?;
+        assert!(browse_files(&mut tx, None, Some(&locator), "", 0, 1).await?.is_empty());
         assert_eq!(
             fetch(&mut tx, owner, target).await,
             Err(InferenceError::Forbidden)

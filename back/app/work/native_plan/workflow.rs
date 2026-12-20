@@ -105,19 +105,40 @@ fn read_uuid(value: &Value) -> Result<Uuid, PlanPublishError> {
         .ok_or(PlanPublishError::Forbidden)
 }
 
+// Leave space for the ten live scheduler leases before parked publications.
+const ROOTS_PER_PASS: usize = 16;
+const ROOT_SCOPE: &str =
+    "t.data IS NOT NULL AND t.requester_user_id IS NOT NULL AND t.deleted_at IS NULL
+     AND t.parent_id IS NULL AND t.goal_id IS NULL
+     AND (t.source_work_id IS NULL OR (t.data->'_replacement'->>'state'='confirmed'
+       AND EXISTS (SELECT FROM public.conversation_work_links replacement
+         WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
+         AND t.data->'_replacement'->>'action_key'=replacement.action_key)))";
+
+#[derive(Default)]
+pub(in crate::app::work) struct PlanCursor {
+    after: Option<Uuid>,
+    revisit: bool,
+}
+
 /// Each pass commits one transition per root. Publication, activation,
 /// synthesis reservation and synthesis execution can all survive a restart.
 pub(in crate::app::work) async fn reconcile_native_plans(
     pool: &PgPool,
     store: &InferenceStore,
     encryption: Option<&Encryption>,
-) -> Result<(), PlanPublishError> {
-    let roots: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT t.id FROM public.work t
-         WHERE t.lease_owner=$1 AND t.deleted_at IS NULL
+    sleeping_leases: &[Uuid],
+    cursor: &mut PlanCursor,
+) -> Result<(bool, Vec<Uuid>), PlanPublishError> {
+    let roots: Vec<(Uuid, bool)> = sqlx::query_as(&format!(
+        "SELECT t.id,t.lease_token IS NULL AS parked FROM public.work t
+         WHERE t.lease_owner=$1 AND {ROOT_SCOPE}
+           AND (t.lease_token IS NOT NULL OR $5::uuid IS NULL OR t.id>$5)
+           AND (t.lease_token IS NULL OR t.cancel_requested OR t.paused
+                OR t.lease_token<>ALL($4::uuid[]))
            AND EXISTS (SELECT FROM public.work_attempts p WHERE p.work_id=t.id
                        AND p.phase='PLAN' AND p.worker_id=$1 AND p.data->$2='true'::jsonb
-                       AND p.data#>>'{agent_run,work_step}'='planning')
+                       AND p.data#>>'{{agent_run,work_step}}'='planning')
            AND ((t.lease_token IS NOT NULL AND
                  (t.status='PLAN' OR (t.status='ERROR' AND t.cancel_requested)))
                 OR (t.status='PLAN' AND t.paused AND NOT t.cancel_requested
@@ -135,16 +156,28 @@ pub(in crate::app::work) async fn reconcile_native_plans(
                         SELECT FROM public.work child WHERE child.parent_id=t.id
                           AND child.lease_owner=$1 AND child.deleted_at IS NULL
                           AND child.status='DISPATCH' AND child.paused AND child.lease_token IS NULL)))
-         ORDER BY t.lease_expires_at NULLS LAST,t.id",
-    )
+         ORDER BY parked,(t.lease_expires_at>statement_timestamp()) DESC NULLS LAST,
+                  t.lease_expires_at NULLS LAST,t.id LIMIT $6",
+    ))
     .bind(WORKER)
     .bind(MARKER)
     .bind(json!([HOLD]))
+    .bind(sleeping_leases)
+    .bind(cursor.after)
+    .bind((ROOTS_PER_PASS + 1) as i64)
     .fetch_all(pool)
     .await?;
-    for root in roots {
-        if let Err(error) = reconcile_one(pool, store, encryption, root).await {
-            match error {
+    let more = roots.len() > ROOTS_PER_PASS;
+    let mut skipped = Vec::new();
+    let mut after = None;
+    for (root, parked) in roots.into_iter().take(ROOTS_PER_PASS) {
+        if parked {
+            after = Some(root);
+        }
+        match reconcile_one(pool, store, encryption, root).await {
+            Ok(true) => {}
+            Ok(false) => skipped.push(root),
+            Err(error) => match error {
                 PlanPublishError::Forbidden => {
                     tracing::debug!(work_id=%root, "Native plan source no longer permits reconciliation");
                 }
@@ -155,11 +188,20 @@ pub(in crate::app::work) async fn reconcile_native_plans(
                 ) => {
                     tracing::debug!(work_id=%root, "Native plan transition is not ready");
                 }
+                PlanPublishError::Database(_) | PlanPublishError::Launch(LaunchError::Storage(_)) => {
+                    skipped.push(root);
+                    tracing::warn!(work_id=%root, "Native plan transaction failed");
+                }
                 _ => tracing::warn!(work_id=%root, "Could not reconcile a native plan"),
-            }
+            },
         }
     }
-    Ok(())
+    // A row skipped on an earlier page must be retried after wrapping,
+    // even if the last page itself had no contention.
+    let revisit = cursor.revisit || !skipped.is_empty();
+    cursor.revisit = more && revisit;
+    cursor.after = if more { after } else { None };
+    Ok((more || revisit, skipped))
 }
 
 async fn reconcile_one(
@@ -167,10 +209,10 @@ async fn reconcile_one(
     store: &InferenceStore,
     encryption: Option<&Encryption>,
     root_id: Uuid,
-) -> Result<(), PlanPublishError> {
+) -> Result<bool, PlanPublishError> {
     let mut tx = pool.begin().await?;
     let Some(root) = lock_root(&mut tx, root_id).await? else {
-        return Ok(());
+        return Ok(false);
     };
     let original = lock_original(&mut tx, root.id).await?;
     let evidence = original.publication_evidence(root.id)?;
@@ -189,26 +231,20 @@ async fn reconcile_one(
         close_cancelled_suffix(&mut tx, &root, &original, evidence).await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn lock_root(tx: &mut Tx<'_>, root: Uuid) -> Result<Option<Root>, PlanPublishError> {
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_as(&format!(
         "SELECT t.id,t.status::text,t.requester_user_id AS requester,t.agent_id,t.attempt_count,
                 t.revision,t.cost,COALESCE(t.objective,'') AS objective,t.last_error,t.paused,
                 t.cancel_requested AS cancelled,t.lease_token,t.lease_expires_at AS lease_until,
                 t.plan,t.data
-         FROM public.work t WHERE t.id=$1 AND t.lease_owner=$2 AND t.data IS NOT NULL
-           AND t.requester_user_id IS NOT NULL AND t.deleted_at IS NULL
-           AND t.parent_id IS NULL AND t.goal_id IS NULL
-           AND (t.source_work_id IS NULL OR (t.data->'_replacement'->>'state'='confirmed'
-             AND EXISTS (SELECT FROM public.conversation_work_links replacement
-               WHERE replacement.work_id=t.id AND starts_with(replacement.action_key,'replace:')
-               AND t.data->'_replacement'->>'action_key'=replacement.action_key)))
+         FROM public.work t WHERE t.id=$1 AND t.lease_owner=$2 AND {ROOT_SCOPE}
            AND (t.status='PLAN' OR (t.status='ERROR' AND
                 (t.cancel_requested AND t.lease_token IS NOT NULL OR t.plan IS NOT NULL AND t.lease_token IS NULL)))
          FOR UPDATE SKIP LOCKED",
-    )
+    ))
     .bind(root)
     .bind(WORKER)
     .fetch_optional(&mut **tx)
@@ -822,6 +858,7 @@ async fn fail_active(
     if closed.rows_affected() != 1 {
         return Err(PlanPublishError::Conflict);
     }
+    crate::app::work::control::publish(tx, root.id).await?;
     Ok(())
 }
 
@@ -986,12 +1023,62 @@ pub(super) mod tests {
             .await?;
             work.push((id, enrolled, cancelled));
         }
+        // A restart can discover more unleased publications than the
+        // scheduler's concurrency limit. Hold all of them like a budget
+        // reader, including the final partial page.
+        let parked = (0..=ROOTS_PER_PASS).map(|_| Uuid::new_v4()).collect::<Vec<_>>();
+        sqlx::query(
+            "WITH roots AS (
+               INSERT INTO public.work
+                   (id,label,status,effort,ai,cost,agent_id,requester_user_id,attempt_count,
+                    lease_owner,paused,plan,data)
+               SELECT id,'Synthetic parked plan','PLAN','high',false,0,$2,$3,1,$4,true,
+                      jsonb_build_object('steps','[]'::jsonb,'cursor',0),$5::jsonb
+               FROM unnest($1::uuid[]) AS id RETURNING id
+             )
+             INSERT INTO public.work_attempts
+                 (id,work_id,attempt_number,phase,status,worker_id,lease_token,data,finished_at)
+             SELECT gen_random_uuid(),id,1,'PLAN','SUCCESS',$4,gen_random_uuid(),$6::jsonb,
+                    clock_timestamp() FROM roots",
+        )
+        .bind(&parked)
+        .bind(agent)
+        .bind(user)
+        .bind(WORKER)
+        .bind(json!({"pause_reasons":[HOLD]}))
+        .bind(json!({"native_plan_workflow":true,"agent_run":{"work_step":"planning"}}))
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
 
+        let mut left_cursor = PlanCursor::default();
+        let mut right_cursor = PlanCursor::default();
+        let mut reader = pool.begin().await?;
+        sqlx::query("SELECT id FROM public.work WHERE id=$1 OR id=ANY($2) FOR SHARE")
+            .bind(work[0].0)
+            .bind(&parked)
+            .execute(&mut *reader)
+            .await?;
+        let (retry, mut skipped) = reconcile_native_plans(
+            &pool, &store, None, &[], &mut left_cursor,
+        ).await.expect("contention schedules another pass");
+        assert!(retry && skipped.contains(&work[0].0));
+        assert!(parked.iter().any(|id| !skipped.contains(id)));
+        let (retry, last) = reconcile_native_plans(
+            &pool, &store, None, &[], &mut left_cursor,
+        ).await.expect("resume the interrupted page");
+        assert!(retry);
+        skipped.extend(last);
+        assert!(parked.iter().all(|id| skipped.contains(id)));
+        sqlx::query("DELETE FROM public.work_attempts WHERE work_id=ANY($1)")
+            .bind(&parked).execute(&mut *reader).await?;
+        sqlx::query("DELETE FROM public.work WHERE id=ANY($1)")
+            .bind(&parked).execute(&mut *reader).await?;
+        reader.commit().await?;
         for _ in 0..2 {
             let (left, right) = tokio::join!(
-                reconcile_native_plans(&pool, &store, None),
-                reconcile_native_plans(&pool, &store, None),
+                reconcile_native_plans(&pool, &store, None, &[], &mut left_cursor),
+                reconcile_native_plans(&pool, &store, None, &[], &mut right_cursor),
             );
             left.expect("reconcile marked plans");
             right.expect("replay reconciliation");

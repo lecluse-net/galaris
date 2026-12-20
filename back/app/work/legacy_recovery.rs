@@ -3,7 +3,6 @@
 //! The dispatcher independently authorizes any subsequent reservation.
 use super::{native_create, native_text::initial::coexist};
 use crate::core::{
-    authorize,
     params::{self, crypto::Encryption},
     websocket,
 };
@@ -131,21 +130,16 @@ async fn authorized(
     }
     if expected != *data
         || !matches!(data["language"].as_str(), Some("fr" | "en" | "zh"))
-        || !authorize::lock_any(tx, user, Some(role), &["WORK_EDIT"]).await?
     {
         return Ok(false);
     }
-    let global = authorize::lock_any(tx, user, Some(role), &["AGENT_MANAGE_ALL"]).await?;
-    Ok(sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL
-        AND agent_driver='internal' AND (user_id=$2 OR $3) FOR SHARE",
-    )
-    .bind(agent)
-    .bind(user)
-    .bind(global)
-    .fetch_optional(&mut **tx)
-    .await?
-    .is_some())
+    let Some(scope) = super::native_read::Scope::lock(tx, user, Some(role), &["WORK_EDIT"]).await?
+    else {
+        return Ok(false);
+    };
+    Ok(crate::app::agent::lock_managed_driver(tx, agent, user, scope.global)
+        .await?
+        .as_deref() == Some("internal"))
 }
 
 // Dropping the transaction only queues ROLLBACK. Release the locks before

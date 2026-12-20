@@ -257,6 +257,12 @@ async fn postgres_conversation_history_http_filters_inputs_and_rechecks_scope() 
         )
         .await;
     }
+    body(
+        resolve(json!({"decision":"SKIPPED","evidence":"Different verification","notification":{
+            "kind":"work","link_id":link,"attempt_number":3}})),
+        StatusCode::CONFLICT,
+    )
+    .await;
     sqlx::query("UPDATE conversation_rounds SET delivery_state='UNKNOWN' WHERE id=$1")
         .bind(turn)
         .execute(&pool)
@@ -269,6 +275,16 @@ async fn postgres_conversation_history_http_filters_inputs_and_rechecks_scope() 
     );
     assert_eq!(first["delivery_state"], "DELIVERED");
     assert_eq!(second["unknown_notifications"], json!([]));
+    let receipts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM conversation_delivery_resolutions WHERE round_id=$1),
+                (SELECT count(*) FROM conversation_notification_resolutions WHERE work_link_id=$2 AND attempt_number=3)",
+    )
+    .bind(turn)
+    .bind(link)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, (1, 1));
     body(
         resolve(json!({"decision":"SKIPPED","evidence":"Synthetic verification"})),
         StatusCode::CONFLICT,

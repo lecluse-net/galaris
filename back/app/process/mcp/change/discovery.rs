@@ -19,9 +19,7 @@ impl Discovery {
     ) -> Result<Self, InferenceError> {
         let code = args["service_code"].as_str().unwrap_or("n8n").trim();
         let service: i32 =
-            sqlx::query_scalar("SELECT id FROM public.services WHERE code=$1 FOR SHARE")
-                .bind(code)
-                .fetch_optional(&mut **tx)
+            crate::app::services::management_read::lock_by_code(tx, code)
                 .await
                 .map_err(database)?
                 .ok_or(DENIED)?;

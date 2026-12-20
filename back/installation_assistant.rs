@@ -25,7 +25,7 @@ pub(crate) const RECONCILER: ModuleReconciler = ModuleReconciler {
     key: "app.agent.initial_galaris",
     depends_on: &["app.llm", "app.services", "app.skill", "core.authorize"],
     required: true,
-    apply: |db| Box::pin(propose(db)),
+    apply: |db| Box::pin(async move { propose(db).await.map(|_| ()) }),
 };
 
 pub(crate) const OBSERVER: Extension<UserAccessObserver> =
@@ -33,23 +33,27 @@ pub(crate) const OBSERVER: Extension<UserAccessObserver> =
         Box::pin(async move { after_account_commit(&pool).await.map_err(Into::into) })
     }));
 
-async fn propose(db: &mut PgConnection) -> Result<(), DbAdminError> {
+async fn propose(db: &mut PgConnection) -> Result<bool, DbAdminError> {
     if defaults::marker(db, false).await?.is_none()
         && services::installation_assistant_ready(db).await?
     {
-        defaults::reconcile_in_connection(db, EFFECTS).await?;
+        return Ok(matches!(defaults::reconcile_in_connection(db, EFFECTS).await?, defaults::Outcome::Proposed(_)));
     }
-    Ok(())
+    Ok(false)
 }
 
 async fn after_account_commit(pool: &PgPool) -> Result<(), DbAdminError> {
-    let mut tx = pool.begin().await?;
-    if defaults::marker(&mut tx, false).await?.is_none() {
-        // Acquire the catalogue fence first. DbAdmin itself already holds it,
-        // so neither entry point can hold agent locks while waiting for the other.
-        dbadmin::lock_catalogue_for_account_observer(&mut tx).await?;
-        propose(&mut tx).await?;
+    if defaults::already_proposed(pool).await? {
+        return Ok(());
     }
-    tx.commit().await?;
+    // Acquire the catalogue fence first. DbAdmin itself already holds it,
+    // so neither entry point can hold agent locks while waiting for the other.
+    let mut tx = pool.begin().await?;
+    dbadmin::lock_catalogue_for_account_observer(&mut tx).await?;
+    if propose(&mut tx).await? {
+        crate::core::store::commit(tx, pool, &["params", "agents", "connections", "connection_params", "skills"]).await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(())
 }

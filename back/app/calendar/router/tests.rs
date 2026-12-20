@@ -140,6 +140,18 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         let response = get(path).send().await?.error_for_status()?;
         Ok(serde_json::from_slice(&response.bytes().await?)?)
     };
+    let (first, concurrent) = tokio::try_join!(read("/personal"), read("/personal"))?;
+    assert_eq!(first, concurrent);
+    assert_eq!(first.as_array().unwrap().len(), 1);
+    let personal: i32 = serde_json::from_value(first[0]["id"].clone())?;
+    let personal_account: i32 = serde_json::from_value(first[0]["connection_id"].clone())?;
+    let version = || sqlx::query_scalar::<_, String>(
+        "SELECT xmin::text FROM public.connections WHERE id=$1",
+    ).bind(personal_account).fetch_one(&pool);
+    let before = version().await?;
+    assert_eq!(first, read("/personal").await?);
+    assert_eq!(before, version().await?, "reopening must not rewrite the account");
+
     let entries = read(resources).await?;
     assert_eq!(entries[0]["uri"], format!("galaris://calendar/{feed}"));
     assert_eq!(read("/connection-options").await?[0]["id"], connection);
@@ -202,6 +214,9 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     );
     let grid = read(&format!("/events?agent_id={agent}&calendar_ids={feed}&start=2030-01-07T00:00:00Z&end=2030-01-08T00:00:00Z")).await?;
     assert_eq!(grid["items"][0]["event_id"], receipt["event_id"]);
+    let selected = format!("/events?calendar_ids={feed}&calendar_ids={personal}&start=2030-01-07T00:00:00Z&end=2030-01-08T00:00:00Z");
+    assert_eq!(read(&selected).await?["items"], grid["items"]);
+    assert_eq!(get(&format!("{selected}&calendar_ids=-1")).send().await?.status(), StatusCode::NOT_FOUND);
     let path = format!("/{feed}/events/{event}");
     assert_eq!(read(&path).await?["summary"], "Synthetic meeting");
     assert_eq!(read(&format!("{path}/history")).await?[0]["revision"], 1);
@@ -275,6 +290,42 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         .execute(&pool)
         .await?;
     request["expected_event_revision"] = json!(2);
+    // The local dispatcher may be asleep when a user relaunches an action.
+    use crate::{app::signals, core::websocket::{self, Wakeup}};
+    use std::time::Duration;
+    let shutdown = CancellationToken::new();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let (_router, _io) = websocket::attach_with_wakeups(
+        axum::Router::new(),
+        AppState { pool: pool.clone(), encryption: Some(key.clone()), secure_cookies: false, shutdown: shutdown.clone() },
+        "https://example.invalid", &crate::app::realtime::POLICIES,
+        vec![signals::wakeup(), Wakeup::Notice("test.ready", ready.clone())],
+    );
+    tokio::time::timeout(Duration::from_secs(5), ready.notified()).await?;
+    let mut synchronizations = signals::CALENDAR_SYNC.clock(Duration::from_secs(30));
+    synchronizations.tick().await;
+    let requested = write(Method::POST, &format!("/{feed}/test"), json!({}), StatusCode::OK).await?;
+    tokio::time::timeout(Duration::from_secs(3), synchronizations.tick()).await?;
+    let mut alarms = signals::CALENDAR.clock(Duration::from_secs(15));
+    alarms.tick().await;
+    // A new alarm outside the former 30-second scan still changes the
+    // deadline of a sleeping worker. Discovery must not admit it early.
+    let soon = Utc::now() + chrono::TimeDelta::minutes(2);
+    let upcoming = write(
+        Method::POST, &events,
+        json!({"summary":"Synthetic upcoming alarm","uid":"upcoming","timezone":"UTC",
+            "start":soon,"end":soon + chrono::TimeDelta::hours(1)}),
+        StatusCode::CREATED,
+    ).await?;
+    tokio::time::timeout(Duration::from_secs(3), alarms.tick()).await?;
+    let upcoming_id: Uuid = serde_json::from_value(upcoming["event_id"].clone())?;
+    let (_, _, alarm, _, delay) = dispatch::upcoming(&pool).await?.into_iter()
+        .find(|row| row.1 == upcoming_id).expect("upcoming alarm in the restart scan");
+    assert!((30_000..=120_000).contains(&delay));
+    dispatch::admit(&pool, &key, feed, upcoming_id, alarm, user).await.unwrap();
+    assert!(dispatch::upcoming(&pool).await?.iter().any(|row| row.2 == alarm));
+    write(Method::DELETE, &format!("{events}/{upcoming_id}"),
+        json!({"expected_revision":1}), StatusCode::OK).await?;
     let replay = write(
         Method::POST,
         &relaunch,
@@ -282,6 +333,8 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         StatusCode::CREATED,
     )
     .await?;
+    tokio::time::timeout(Duration::from_secs(3), alarms.tick()).await?;
+    shutdown.cancel();
     assert_eq!(
         write(Method::POST, &relaunch, request, StatusCode::CREATED).await?,
         replay
@@ -404,12 +457,26 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         .fetch_one(&pool)
         .await?;
         if expected == "cancelled" {
-            sqlx::query("UPDATE calendar_triggers SET event_revision=event_revision+1 WHERE id=$1")
-                .bind(trigger).execute(&pool).await?;
+            sqlx::query("UPDATE calendar_triggers SET event_revision=event_revision+1,
+                lease_token=$2,lease_expires_at=now()+interval '1 second' WHERE id=$1")
+                .bind(trigger).bind(Uuid::new_v4()).execute(&pool).await?;
         }
-        for _ in 0..2 {
-            dispatch::admit(&pool, &key, feed, id, trigger, user).await.unwrap();
-        }
+        // On restart a leased, overdue reminder must be retried at lease expiry
+        // without another notification or a full polling interval.
+        let stop = CancellationToken::new();
+        let worker = tokio::spawn(dispatch::serve(pool.clone(), key.clone(), stop.clone()));
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let pending: bool = sqlx::query_scalar("SELECT status='scheduled' FROM calendar_triggers WHERE id=$1")
+                    .bind(trigger).fetch_one(&pool).await?;
+                if !pending { return Ok::<(), sqlx::Error>(()); }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await;
+        stop.cancel();
+        worker.await?;
+        result??;
+        dispatch::admit(&pool, &key, feed, id, trigger, user).await.unwrap();
         let outcome: String = sqlx::query_scalar(
             "SELECT status FROM calendar_triggers WHERE id=$1 AND work_id IS NULL AND process_run_id IS NULL",
         )
@@ -419,6 +486,65 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
         assert_eq!(outcome, expected);
     }
     let feed_path = format!("/{feed}");
+    let start = Utc::now() + chrono::TimeDelta::days(5);
+    let series = write(
+        Method::POST, &events,
+        json!({"summary":"Synthetic series","uid":"synthetic-series","timezone":"UTC",
+            "start":start,"end":start + chrono::TimeDelta::hours(1),
+            "rrule":"FREQ=DAILY;COUNT=135","reminder_minutes_before":15}),
+        StatusCode::CREATED,
+    ).await?;
+    let series_id: Uuid = serde_json::from_value(series["event_id"].clone())?;
+    // Exercise a full projection batch and a partial one. Replaying identical
+    // settings must leave the projection and all existing dispatches alone.
+    let versions = || sqlx::query_as::<_, (i64, i64, Vec<String>)>(
+        "SELECT count(*),count(DISTINCT o.recurrence_key),array_agg(t.xmin::text ORDER BY t.id)
+         FROM public.calendar_occurrences o JOIN public.calendar_triggers t
+           ON t.event_id=o.event_id AND t.recurrence_key=o.recurrence_key
+         WHERE o.event_id=$1 AND t.occurrence_at=o.start_at-interval '15 minutes'
+           AND t.status='scheduled' AND t.event_revision=o.event_revision",
+    ).bind(series_id).fetch_one(&pool);
+    let projected = versions().await?;
+    assert_eq!((projected.0, projected.1), (135, 135));
+    // Two simultaneous requests for an expired window must restore it with
+    // the same occurrence IDs and leave the scheduled reminders intact.
+    sqlx::query("UPDATE calendar_projection_windows SET built_at=now()-interval '31 days' WHERE event_id=$1")
+        .bind(series_id).execute(&pool).await?;
+    let from = (start - chrono::TimeDelta::hours(1)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let to = (start + chrono::TimeDelta::hours(2)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let range = format!("/events?agent_id={agent}&calendar_ids={feed}&start={from}&end={to}");
+    let (left, right) = tokio::try_join!(read(&range), read(&range))?;
+    assert_eq!(left, right);
+    assert!(left["items"].as_array().unwrap().iter().any(|row| row["event_id"] == series["event_id"]));
+    let coverage = || sqlx::query_scalar::<_, String>(
+        "SELECT xmin::text FROM calendar_projection_windows WHERE event_id=$1
+           AND built_at>now()-interval '30 days'",
+    ).bind(series_id).fetch_all(&pool);
+    let restored = coverage().await?;
+    assert_eq!(restored.len(), 1);
+    assert_eq!(read(&range).await?, left);
+    assert_eq!(coverage().await?, restored);
+    let before = read(&feed_path).await?;
+    write(Method::PUT, &feed_path, json!({"actions_enabled":true}), StatusCode::OK).await?;
+    assert_eq!(read(&feed_path).await?["updated_at"], before["updated_at"]);
+    assert_eq!(versions().await?, projected);
+
+    let occurrence = left["items"].as_array().unwrap().iter()
+        .find(|row| row["event_id"] == series["event_id"]).unwrap();
+    write(
+        Method::PUT, &format!("{events}/{series_id}"),
+        json!({"expected_revision":1,"scope":"occurrence",
+            "recurrence_key":occurrence["recurrence_key"],"summary":"Synthetic override"}),
+        StatusCode::OK,
+    ).await?;
+    sqlx::query("UPDATE calendar_projection_windows SET built_at=now()-interval '31 days' WHERE event_id=$1")
+        .bind(series_id).execute(&pool).await?;
+    let reopened = read(&range).await?;
+    assert!(reopened["items"].as_array().unwrap().iter().any(|row|
+        row["occurrence_id"] == occurrence["occurrence_id"]
+            && row["summary"] == "Synthetic override"
+            && row["revision"] == 2));
+
     write(
         Method::POST,
         "",
@@ -436,6 +562,7 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     let test_feed = format!("{feed_path}/test");
     let run = write(Method::POST, &test_feed, json!({}), StatusCode::OK).await?;
     assert!(run["sync_run_id"].is_string());
+    assert_eq!(requested["sync_run_id"], run["sync_run_id"]);
     assert_eq!(
         write(Method::POST, &test_feed, json!({}), StatusCode::OK).await?,
         run

@@ -26,6 +26,58 @@ const INLINE_SECRET: &str = r"(bearer[[:space:]]+)[a-z0-9._~+/=-]+|((?:api[_-]?k
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+pub(crate) async fn round_in_room(
+    pool: &sqlx::PgPool,
+    round: Uuid,
+    room: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.conversation_rounds WHERE id=$1 AND room_id=$2)",
+    )
+    .bind(round)
+    .bind(room)
+    .fetch_one(pool)
+    .await
+}
+
+pub(crate) async fn active_agents(
+    db: &mut Tx<'_>,
+    user: i32,
+    role: Option<i32>,
+) -> Result<Vec<i32>, sqlx::Error> {
+    // A management grant widens dialogue scope, never personal room membership.
+    // Only the native service has a stable, locally assigned user:<id> alias.
+    let active = sqlx::query_scalar::<_, i32>(
+        "SELECT DISTINCT c.agent_id
+         FROM public.messenger_users u
+         JOIN public.messenger_room_users m ON m.user_id = u.id
+         JOIN public.messenger_rooms r ON r.id = m.room_id
+         JOIN public.connections c ON c.id = r.connection_id AND c.service_id = u.service_id
+         JOIN public.services s ON s.id = c.service_id
+         WHERE c.agent_id IS NOT NULL AND r.conversation_type = 'text' AND s.code <> 'mail'
+           AND r.deleted_at IS NULL AND u.deleted_at IS NULL AND NOT u.is_ai
+           AND (u.galaris_user_id = $1 OR (s.code = 'chat' AND u.galaris_user_id IS NULL
+                AND u.external_id = 'user:' || $1::integer::text))
+           AND r.id IN (
+             SELECT room_id FROM public.conversation_rounds
+             WHERE voice_session_id IS NULL AND status IN ('FROZEN', 'CLAIMED', 'RUNNING')
+               AND NOT contact_authorization_pending
+               AND (control_action IS NULL OR control_action = 'respond')
+             UNION ALL
+             SELECT ds.room_id FROM public.deep_sessions ds
+             JOIN public.deep_submissions sub ON sub.session_id = ds.id
+             WHERE ds.closed_at IS NULL AND sub.state IN ('queued', 'running', 'steering')
+               AND NOT sub.stop_requested
+           )",
+    )
+    .bind(user)
+    .fetch_all(&mut **db)
+    .await?;
+    let mut visible = crate::app::agent::dialogue::human_dialogue_subset(db, user, role, &active).await?;
+    visible.sort_unstable();
+    Ok(visible)
+}
+
 /// Rounds touching the room's visible message window.
 /// $1 is the authorized room, $2 the optional first message in that window.
 pub(crate) const ROOM_ROUNDS: &str = "
@@ -107,6 +159,7 @@ struct Round {
     effect_started: bool,
     execution_time: Option<Value>,
     cost: Option<Value>,
+    tools_used: Vec<String>,
     process_started: bool,
     created_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
@@ -122,6 +175,13 @@ struct Round {
 const ROUND_COLUMNS: &str = "r.id, r.topic_id, r.status, r.control_action, r.attempt_count,
     r.response_only, r.effect_started,
     r.execution_result->'execution_time' AS execution_time, r.execution_result->'cost' AS cost,
+    ARRAY(
+        SELECT left(regexp_replace(left(name#>>'{}', 400), redaction.pattern, '\\1\\2[redacted]', 'gi'), 200)
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.execution_result->'tools_used')='array'
+            THEN r.execution_result->'tools_used' ELSE '[]'::jsonb END)
+            WITH ORDINALITY AS tool(name, ordinal)
+        WHERE jsonb_typeof(name)='string' ORDER BY ordinal LIMIT 100
+    ) AS tools_used,
     EXISTS(SELECT FROM public.conversation_process_links p WHERE p.round_id=r.id) AS process_started,
     r.created_at, r.finished_at";
 
@@ -158,6 +218,10 @@ pub(crate) async fn list(
             .fetch_one(&mut **db)
             .await?;
     let offset = (page - 1).saturating_mul(page_size);
+    if offset >= total {
+        let runtime = if total > 0 && !coexist { runtime(db, room).await? } else { None };
+        return Ok(Page { items: Vec::new(), total, page, page_size, runtime });
+    }
     let rows = if coexist {
         persisted::rounds(db, room, offset, page_size).await?
     } else {
@@ -186,6 +250,7 @@ async fn native_rounds(
                      AND other.id<>r.id AND other.status IN ('FROZEN','CLAIMED','RUNNING','PAUSED','WAITING_APPROVAL')))
                  AS can_resume
          FROM public.conversation_rounds r
+         CROSS JOIN (SELECT $6::text AS pattern) redaction
          LEFT JOIN LATERAL (
              SELECT true AS bound, (a.worker_id=$3 AND NOT (i.authority ? 'conversation_image')
                  AND ({CAN_CONTINUE})) AS can_continue
@@ -199,6 +264,7 @@ async fn native_rounds(
     .bind(NATIVE_TEXT_WORKER)
     .bind(PREPARATION_WORKER)
     .bind(page_size)
+    .bind(INLINE_SECRET)
     .fetch_all(&mut **db)
     .await
 }
@@ -214,11 +280,9 @@ async fn build_page(
 ) -> Result<Page, sqlx::Error> {
     let ids = rows.iter().map(|round| round.id).collect::<Vec<_>>();
     let mut links = message_links(db, room, &ids, coexist).await?;
-    let mut tools = public_tools(db, room, &ids).await?;
     let mut items = Vec::with_capacity(rows.len());
     for round in rows {
         let links = links.remove(&round.id).unwrap_or_default();
-        let tools_used = tools.remove(&round.id).unwrap_or_default();
         let mut available_actions = Vec::new();
         if round.can_pause {
             available_actions.push("pause");
@@ -246,7 +310,7 @@ async fn build_page(
             attempt: round.attempt_count,
             response_only: round.response_only,
             effect_started: round.effect_started,
-            tools_used,
+            tools_used: round.tools_used,
             execution_time: number(round.execution_time.as_ref()),
             cost: number(round.cost.as_ref()),
             process_started: round.process_started,
@@ -314,23 +378,32 @@ pub(crate) async fn detail(
     if coexist {
         return persisted::detail(db, room, id).await;
     }
-    let row = sqlx::query_as::<_, Round>(&format!(
-        "SELECT {ROUND_COLUMNS}, false AS can_stop, false AS can_pause, false AS can_resume
-         FROM public.conversation_rounds r WHERE r.room_id=$1 AND r.id=$2",
+    #[derive(FromRow)]
+    struct NativeDetail {
+        #[sqlx(flatten)]
+        round: Round,
+        reply: Option<String>,
+    }
+    let Some(detail) = sqlx::query_as::<_, NativeDetail>(&format!(
+        "SELECT {ROUND_COLUMNS}, false AS can_stop, false AS can_pause, false AS can_resume,
+                (SELECT left(regexp_replace(left(m.text, $3+8000), redaction.pattern, '\\1\\2[redacted]', 'gi'), $3)
+                 FROM public.conversation_round_messages l {JOURNAL_LINK}
+                 WHERE l.round_id=r.id AND l.role='output' AND m.direction='outbound' AND m.status IN ('accepted','sent')
+                 ORDER BY l.response_sequence DESC NULLS FIRST, l.sequence DESC LIMIT 1) AS reply
+         FROM public.conversation_rounds r CROSS JOIN (SELECT $4::text AS pattern) redaction
+         WHERE r.room_id=$1 AND r.id=$2",
     ))
     .bind(room)
     .bind(id)
+    .bind(DETAIL_LIMIT)
+    .bind(INLINE_SECRET)
     .fetch_optional(&mut **db)
-    .await?;
-    let Some(row) = row else {
+    .await?
+    else {
         return Ok(None);
     };
-    let delivered = sqlx::query_scalar::<_, String>(&format!(
-        "SELECT left(m.text, $3+8000) FROM public.conversation_round_messages l {JOURNAL_LINK}
-         WHERE l.round_id=$2 AND l.role='output' AND m.direction='outbound' AND m.status IN ('accepted','sent')
-         ORDER BY l.response_sequence DESC NULLS FIRST, l.sequence DESC LIMIT 1",
-    )).bind(room).bind(id).bind(DETAIL_LIMIT).fetch_optional(&mut **db).await?;
-    let result = public_text(db, delivered.unwrap_or_default(), DETAIL_LIMIT).await?;
+    let row = detail.round;
+    let result = detail.reply.unwrap_or_default();
     let success = !matches!(
         row.status.as_str(),
         "FAILED" | "ERROR_RESOLVED" | "CANCELLED"
@@ -352,10 +425,7 @@ pub(crate) async fn detail(
         interactions,
         execution_time: number(row.execution_time.as_ref()),
         cost: number(row.cost.as_ref()),
-        tools_used: public_tools(db, room, &[id])
-            .await?
-            .remove(&id)
-            .unwrap_or_default(),
+        tools_used: row.tools_used,
         created_at: row.created_at,
         finished_at: row.finished_at,
     }))
@@ -613,23 +683,6 @@ fn number(value: Option<&Value>) -> f64 {
         .and_then(Value::as_f64)
         .filter(|number| number.is_finite() && *number >= 0.0)
         .unwrap_or_default()
-}
-
-async fn public_tools(
-    db: &mut Tx<'_>,
-    room: Uuid,
-    rounds: &[Uuid],
-) -> Result<HashMap<Uuid, Vec<String>>, sqlx::Error> {
-    let tools = sqlx::query_as::<_, (Uuid, Vec<String>)>(
-        "SELECT r.id, ARRAY(
-             SELECT left(regexp_replace(left(name#>>'{}', 400), $3, '\\1\\2[redacted]', 'gi'), 200)
-             FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.execution_result->'tools_used')='array'
-                 THEN r.execution_result->'tools_used' ELSE '[]'::jsonb END)
-                 WITH ORDINALITY AS tool(name, ordinal)
-             WHERE jsonb_typeof(name)='string' ORDER BY ordinal LIMIT 100
-         ) FROM public.conversation_rounds r WHERE r.room_id=$1 AND r.id=ANY($2)",
-    ).bind(room).bind(rounds).bind(INLINE_SECRET).fetch_all(&mut **db).await?;
-    Ok(tools.into_iter().collect())
 }
 
 async fn public_text(db: &mut Tx<'_>, value: String, limit: i32) -> Result<String, sqlx::Error> {

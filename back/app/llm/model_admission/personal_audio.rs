@@ -6,7 +6,7 @@ use super::{AdmissionError, ConfiguredModel, ModelAccess, TokenPricing, provider
 use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
 
 use super::super::{
-    audio_transport::TranscriptionDriver, profile_selection::CURRENT_PROFILE_PARAM,
+    audio_transport::TranscriptionDriver, profile_selection::lock_current_profile_id,
     speech_transport::SpeechDriver, worker::arbitration::Ticket,
 };
 
@@ -78,14 +78,9 @@ pub(in crate::app::llm) async fn admit_chat_dictation_in(
     agent: i32,
     encryption: Option<&Encryption>,
 ) -> Result<AdmittedAudio<TranscriptionDriver>, AdmissionError> {
-    let profile = sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT a.profile_id FROM public.agents a JOIN public.users u ON u.id=a.user_id
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND u.is_active FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(UNCONFIGURED)?;
+    let (_, profile) = crate::app::agent::lock_active_profile(tx, agent)
+        .await?
+        .ok_or(UNCONFIGURED)?;
     // Never queue a recording while retaining the Chat room locks.
     let mut pending = None;
     let mut model =
@@ -103,14 +98,7 @@ async fn admit_profile_transcription(
 ) -> Result<AdmittedAudio<TranscriptionDriver>, AdmissionError> {
     let profile = match profile {
         Some(id) => Some(id),
-        None => sqlx::query_scalar::<_, Option<String>>(
-            "SELECT value FROM public.params WHERE name=$1 FOR SHARE",
-        )
-        .bind(CURRENT_PROFILE_PARAM)
-        .fetch_optional(&mut **tx)
-        .await?
-        .flatten()
-        .and_then(|value| value.trim().parse::<i32>().ok()),
+        None => lock_current_profile_id(tx).await?,
     };
     let selected = select(
         tx,

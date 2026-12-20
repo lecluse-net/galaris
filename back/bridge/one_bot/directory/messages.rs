@@ -204,18 +204,17 @@ pub(super) async fn receive(state: &AppState, account: &Binding, event: Value) -
     if !files.is_empty() {
         archive::pin(&mut tx, account).await?;
     }
-    let id = match push::record_files(&mut tx, scope, message, &files).await {
+    let (id, inserted) = match push::record_locked_files(&mut tx, scope, message, &files).await {
         Ok(id) => id,
         Err(external_ingress::IngressError::Invalid) => return Some(()),
         Err(_) => return None,
     };
-    if files.is_empty() && !push::has_media(&mut tx, scope, id).await.ok()? {
+    if files.is_empty() && (inserted || !push::has_media(&mut tx, scope, id).await.ok()?) {
         use crate::app::conversation::external_text_admission::{Admission, admit_observed_text};
         let outcome = admit_observed_text(&mut tx, scope, id).await.ok()?;
         if matches!(kind, RoomKind::Group) && matches!(outcome, Admission::Unavailable) {
             // Another member may already own the room's frozen round.
-            sqlx::query("UPDATE messenger_messages SET metadata=metadata||jsonb_build_object('one_bot_deferred',true)
-                WHERE id=$1 AND status='received'").bind(id).execute(&mut *tx).await.ok()?;
+            push::defer_group_reply(&mut tx, scope, id).await.ok()?;
         }
     }
     tx.commit().await.ok()

@@ -101,21 +101,20 @@ async fn postgres_work_terminal_incident_is_redacted_once_and_subordinate_to_wor
                 .execute(&mut *journal_lock)
                 .await?;
         }
-        assert!(
+        assert!(matches!(
             tokio::time::timeout(
                 Duration::from_secs(8),
                 reconcile(&pool, &store, run.claim.work_id, false, None),
             )
             .await
-            .expect("incident storage cannot hold up the Work transition")?
-            .is_none()
-        );
+            .expect("incident storage cannot hold up the Work transition")?,
+            Resolution::Closed
+        ));
         journal_lock.rollback().await?;
-        assert!(
-            reconcile(&pool, &store, run.claim.work_id, false, None)
-                .await?
-                .is_none()
-        );
+        assert!(matches!(
+            reconcile(&pool, &store, run.claim.work_id, false, None).await?,
+            Resolution::Retry
+        ));
 
         let terminal: (String, String, bool, f64, Value, String, String, String) = sqlx::query_as(
             "SELECT w.status::text,a.status,w.lease_token IS NULL AND a.finished_at IS NOT NULL,

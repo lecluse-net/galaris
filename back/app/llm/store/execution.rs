@@ -284,7 +284,6 @@ pub(crate) async fn record_control(db: &mut PgConnection, run: Uuid) -> Result<(
           WHERE i.id=$1 AND i.request ? 'run_file'
             AND NOT EXISTS(SELECT FROM llm_execution_states s WHERE s.inference_id=i.id AND s.revision=i.revision)"
     ).bind(run).fetch_optional(&mut *db).await? else { return Ok(()) };
-    stream::invalidate(run, attempt);
     let boundary = if revision == 1 {
         0
     } else {
@@ -333,10 +332,13 @@ pub(crate) async fn record_control(db: &mut PgConnection, run: Uuid) -> Result<(
             );
         }
     }
+    // PostgreSQL folds an identical notification from the enclosing command
+    // and only publishes the new control boundary when both changes commit.
     sqlx::query("INSERT INTO llm_execution_states(id,inference_id,attempt_id,revision,state,boundary,evidence)
-                 VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(inference_id,revision) DO NOTHING")
+                 VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(inference_id,revision) DO NOTHING
+                 RETURNING pg_notify($8,inference_id::text)")
         .bind(Uuid::new_v4()).bind(run).bind(attempt).bind(revision).bind(projected)
-        .bind(boundary as i64).bind(evidence).execute(db).await?;
+        .bind(boundary as i64).bind(evidence).bind(CHANGES_CHANNEL).execute(db).await?;
     Ok(())
 }
 

@@ -7,15 +7,16 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::{
-    administration::{lock_account, missing},
+    administration::{account_scope, missing},
+    management_write::lock_account,
     capabilities::{self, Capability, Kind, Level, State as PolicyState},
     management_read,
 };
 use crate::{
-    app::services::native_capabilities,
+    app::services::{management_read::policy_service, native_capabilities},
     core::{
         authorize,
         events::{self, Fact},
@@ -72,38 +73,9 @@ async fn read_scope<'pool>(
     headers: &HeaderMap,
     privileges: &[&str],
 ) -> Result<(Transaction<'pool, Postgres>, bool), ApiError> {
-    authorize::require_any(&state.pool, actor, headers, privileges).await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
-    if !authorize::check_any_in(&mut *tx, actor, privileges).await? {
-        return Err(denied());
-    }
-    let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
+    let global = account_scope(&mut *tx, actor, headers, privileges).await?;
     Ok((tx, global))
-}
-
-#[derive(sqlx::FromRow)]
-struct Service {
-    code: String,
-    calendar: bool,
-    mail: bool,
-    external: bool,
-    can_disable: bool,
-    conversation_tools: Value,
-}
-
-async fn service(db: &mut PgConnection, id: i32) -> Result<Option<Service>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT code,COALESCE(calendar_config<>'null'::jsonb,false) AS calendar,
-                COALESCE(jsonb_typeof(mail_config)='object',false) AS mail,
-                COALESCE(mcp_config<>'null'::jsonb,false) AS external,can_disable,conversation_tools
-         FROM public.services WHERE id=$1",
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await
 }
 
 async fn functions(
@@ -121,7 +93,7 @@ async fn functions(
             json!({"success":false,"message":"Connection is inactive","functions":[]}),
         ));
     }
-    let service = service(&mut tx, account.service_id)
+    let service = policy_service(&mut tx, account.service_id)
         .await?
         .ok_or_else(|| missing(&headers))?;
     // A provider can take seconds to reply. Recheck ownership, activation
@@ -146,29 +118,19 @@ async fn functions(
         if super::diagnostics::saved(&mut tx, &state, &current).await? != target {
             return Err(missing(&headers));
         }
-        let latest = self::service(&mut tx, current.service_id)
+        let latest = policy_service(&mut tx, current.service_id)
             .await?
             .ok_or_else(|| missing(&headers))?;
         (tx, latest, rows)
     } else {
         (tx, service, None)
     };
-    let rows = sqlx::query_as::<_, (bool, String, String, PolicyState)>(
-        "SELECT true,capability_kind,function_name,
-            coalesce(state,case enabled when true then 'enabled' else 'disabled' end)::text
-         FROM public.connection_function_state WHERE connection_id=$1
-         UNION ALL SELECT false,capability_kind,function_name,
-            coalesce(state,case enabled when true then 'enabled' else 'disabled' end)::text
-         FROM public.service_function_state WHERE service_id=$2",
-    )
-    .bind(id)
-    .bind(account.service_id)
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows = capabilities::account_policies(&mut tx, &[(id, account.service_id)], None, None)
+        .await?;
     tx.commit().await?;
     let policies = rows
         .into_iter()
-        .map(|(local, kind, name, state)| ((local, kind, name), state))
+        .map(|(_, local, kind, name, state)| ((local, kind, name), state))
         .collect::<std::collections::BTreeMap<_, _>>();
     let project = |capability: Capability<'_>| -> Result<Value, ApiError> {
         let lookup = |local| {
@@ -364,16 +326,19 @@ async fn save(
         PolicyState::Disabled | PolicyState::Ask => &["PERMISSION_DECIDE", "PERMISSION_REVOKE"],
         _ => &["PERMISSION_DECIDE"],
     };
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, required).await? {
+    let grants = authorize::lock_granted_codes_in(
+        &mut tx, actor.user.id, actor.role_id, &[required, &["AGENT_MANAGE_ALL"]].concat(),
+    )
+    .await?;
+    if !required.iter().any(|code| grants.contains(*code)) {
         return Err(denied());
     }
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let account = lock_account(&mut tx, id, None, &actor, global, &headers).await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    let (account, _) = lock_account(&mut tx, id, &actor, global, &headers).await?;
     if matches!(level, Level::Service { .. }) && !global {
         return Err(denied());
     }
-    let service = service(&mut tx, account.service_id)
+    let service = policy_service(&mut tx, account.service_id)
         .await?
         .ok_or_else(|| missing(&headers))?;
     let native = (change.capability_kind == Kind::Tool)
@@ -389,7 +354,7 @@ async fn save(
         default: PolicyState::Enabled,
         native: false,
     });
-    let (outcome, local_change) = capabilities::write_with_local_change(
+    let (outcome, local_change) = capabilities::write_locked(
         &mut tx,
         id,
         account.service_id,

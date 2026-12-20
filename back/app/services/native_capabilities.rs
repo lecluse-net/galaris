@@ -16,6 +16,9 @@ pub(crate) mod console;
 pub(crate) mod search;
 pub(crate) mod browser;
 pub(crate) mod mail;
+mod catalogue;
+pub(crate) use catalogue::Catalogue;
+pub(super) use catalogue::manager_grants;
 mod lab;
 mod process;
 pub(crate) use process::{ProcessChange, ProcessRead};
@@ -203,7 +206,17 @@ pub(crate) async fn document_offer(
     tool: &Tool,
     approval: &mut ConversationApproval,
 ) -> Result<(i32, i32, String), InferenceError> {
-    lock_active_manager(tx, agent).await?;
+    let (service, connection, scope, _) = document_offer_with_manager(tx, agent, tool, approval).await?;
+    Ok((service, connection, scope))
+}
+
+pub(crate) async fn document_offer_with_manager(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    tool: &Tool,
+    approval: &mut ConversationApproval,
+) -> Result<(i32, i32, String, i32), InferenceError> {
+    let owner = lock_active_manager(tx, agent).await?;
     lock_internal_execute(tx).await?;
     let query = matches!(tool.name, "dataset_query" | "file_schemes" | "file_search");
     let (service, connection) = lock_native_account(tx, agent, if query { FILE_SHARING } else { "document" }).await?;
@@ -213,39 +226,56 @@ pub(crate) async fn document_offer(
         approval.check(tx,service,connection,tool).await?;
     }
     if query || tool.name == DocumentRead::Chart.tool().name {
-        return Ok((service, connection, "usage".into()));
+        return Ok((service, connection, "usage".into(), owner));
     }
     let scope = local_management_scope(tx, connection)
         .await?
         .filter(|s| matches!(s.as_str(), "personal" | "team" | "all"))
         .ok_or(InferenceError::Forbidden)?;
-    Ok((service, connection, scope))
+    Ok((service, connection, scope, owner))
 }
 pub(crate) const AUDIO_LISTEN: Tool = read("audio_listen",
     "Analyze sounds and music in a private file:// recording, up to 32 MB and 20 minutes.");
 pub(crate) const VIDEO_READ: Tool = read("video_read",
     "Analyze a private file:// video, up to 32 MB and 20 minutes. Supply an optional file:// SRT or WebVTT subtitles_uri. Check transcript status for unavailable speech.");
 
-pub(crate) async fn media_access(
-    tx:&mut Transaction<'_,Postgres>,
-    agent:i32,
-    service_code:&'static str,
-    tool:&'static Tool,
-)->Result<(i32,i32,i32),InferenceError>{
-    lock_active_manager(tx,agent).await?;
+pub(crate) struct MediaAccess {
+    pub(crate) source: (i32, i32, i32),
+    pub(crate) files: (i32, i32),
+    pub(crate) enabled: Vec<&'static str>,
+    pub(crate) can_edit: bool,
+}
+
+pub(crate) async fn media_tools(
+    tx: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    service_code: &'static str,
+    tools: &[&'static Tool],
+) -> Result<MediaAccess, InferenceError> {
+    let owner = lock_active_manager(tx, agent).await?;
     lock_internal_execute(tx).await?;
-    let (service,connection)=lock_native_account(tx,agent,service_code).await?;
-    require_enabled(tx,service,connection,tool).await?;
-    let (files,file_account)=lock_native_account(tx,agent,FILE_SHARING).await?;
-    require_enabled(tx,files,file_account,&FILE_INFO).await?;
-    require_enabled(tx,files,file_account,&FILE_READ).await?;
-    let owner=sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
-        .bind(agent).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    if !crate::core::authorize::lock_any(tx,owner,None,&["FILE_ACCESS","FILE_EDIT"])
-        .await.map_err(|_|InferenceError::Storage)? {
-        return Err(InferenceError::Forbidden)
+    let (service, connection) = lock_native_account(tx, agent, service_code).await?;
+    let grants = tool_policies(tx, service, Some(connection), tools).await?;
+    let enabled: Vec<_> = tools.iter().zip(grants).filter_map(|(tool, grant)| {
+        (grant.effective_state == State::Enabled).then_some(tool.name)
+    }).collect();
+    if enabled.is_empty() {
+        return Err(InferenceError::Forbidden);
     }
-    Ok((service,connection,owner))
+    let (files,file_account)=lock_native_account(tx,agent,FILE_SHARING).await?;
+    require_all(tx, files, file_account, &[&FILE_INFO, &FILE_READ]).await?;
+    let rights = crate::core::authorize::lock_granted_codes_in(
+        tx, owner, None, &["FILE_ACCESS", "FILE_EDIT"],
+    ).await.map_err(|_| InferenceError::Storage)?;
+    if rights.is_empty() {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(MediaAccess {
+        source: (service, connection, owner),
+        files: (files, file_account),
+        enabled,
+        can_edit: rights.contains("FILE_EDIT"),
+    })
 }
 
 pub(crate) async fn analysis_access(
@@ -255,8 +285,7 @@ pub(crate) async fn analysis_access(
 ) -> Result<(i32, i32, i32, String), InferenceError> {
     let (service, connection, scope) = document_offer(tx, agent, &ANALYSIS_GET, approval).await?;
     let (files, file_account) = lock_native_account(tx, agent, FILE_SHARING).await?;
-    require_enabled(tx, files, file_account, &FILE_INFO).await?;
-    require_enabled(tx, files, file_account, &FILE_READ).await?;
+    require_all(tx, files, file_account, &[&FILE_INFO, &FILE_READ]).await?;
     Ok((service, connection, file_account, scope))
 }
 
@@ -374,10 +403,7 @@ pub(crate) async fn room_account(
     lock_active_manager(db,agent).await?;
     lock_internal_execute(db).await?;
     let (service,connection)=lock_native_account(db,agent,"chat").await?;
-    if !crate::app::messenger::native_input::channel_enabled(db).await.map_err(|_|InferenceError::Storage)?
-        || !crate::app::messenger::native_input::connection_channel_enabled(db,service,connection).await.map_err(|_|InferenceError::Storage)?{
-        return Err(InferenceError::Forbidden)
-    }
+    catalogue::require_chat(db, (service, connection)).await?;
     if let Some(tool)=tool {require_enabled(db,service,connection,tool).await?;}
     Ok((service,connection))
 }
@@ -387,22 +413,13 @@ pub(crate) async fn dialogue_account(
     agent: i32,
     sender: bool,
 ) -> Result<(i32, i32, String), InferenceError> {
-    use crate::app::messenger::native_input;
     lock_active_manager(db, agent).await?;
     let (service, connection) = lock_native_account(db, agent, "chat").await?;
     if sender {
         lock_internal_execute(db).await?;
         require_enabled(db, service, connection, &PEER_MESSAGE).await?;
     }
-    if !native_input::channel_enabled(db)
-        .await
-        .map_err(|_| InferenceError::Storage)?
-        || !native_input::connection_channel_enabled(db, service, connection)
-            .await
-            .map_err(|_| InferenceError::Storage)?
-    {
-        return Err(InferenceError::Forbidden);
-    }
+    catalogue::require_chat(db, (service, connection)).await?;
     let scope = local_management_scope(db, connection)
         .await?
         .unwrap_or_else(|| "team".into());
@@ -673,12 +690,10 @@ pub(crate) const FILE_TO_PDF: Tool = Tool {
 };
 #[cfg(target_os="linux")]
 pub(crate) async fn pdf_access(tx:&mut Transaction<'_,Postgres>,agent:i32)->Result<(i32,i32),InferenceError>{
-    lock_active_manager(tx,agent).await?;
+    let owner = lock_active_manager(tx,agent).await?;
     lock_internal_execute(tx).await?;
-    let pair=file_delivery_access(tx,agent).await?;
-    require_enabled(tx,pair.0,pair.1,&FILE_TO_PDF).await?;
-    let owner=sqlx::query_scalar::<_,i32>("SELECT user_id FROM public.agents WHERE id=$1 FOR SHARE")
-        .bind(agent).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+    let pair = lock_native_account(tx, agent, FILE_SHARING).await?;
+    require_all(tx, pair.0, pair.1, &[&FILE_READ, &FILE_TO_PDF]).await?;
     if crate::core::storage::configured_file_root().is_none()
         || !crate::core::authorize::lock_any(tx, owner, None, &["FILE_EDIT"]).await.map_err(|_|InferenceError::Storage)? {
         return Err(InferenceError::Forbidden)
@@ -1529,14 +1544,11 @@ pub(crate) async fn enabled_project_tools(
     lock_active_manager(db, agent_id).await?;
     lock_internal_execute(db).await?;
     let (service, connection) = lock_native_account(db, agent_id, "project").await?;
-    let mut tools = Vec::new();
-    for tool in PROJECT {
-        let grant = policy(db, service, connection, tool.capability()).await?;
-        if grant.effective_state == State::Enabled {
-            tools.push(tool);
-        }
-    }
-    Ok(tools)
+    let tools: Vec<_> = PROJECT.iter().collect();
+    let policies = tool_policies(db, service, Some(connection), &tools).await?;
+    Ok(tools.into_iter().zip(policies).filter_map(|(tool, grant)| {
+        (grant.effective_state == State::Enabled).then_some(tool)
+    }).collect())
 }
 
 pub(crate) async fn project_offer(
@@ -1557,8 +1569,8 @@ pub(crate) async fn authorize_project(
     agent_id: i32,
     action: &str,
     approved_connection: Option<i32>,
-) -> Result<(i32, i32), InferenceError> {
-    lock_active_manager(db, agent_id).await?;
+) -> Result<i32, InferenceError> {
+    let manager = lock_active_manager(db, agent_id).await?;
     lock_internal_execute(db).await?;
     let tool = PROJECT
         .iter()
@@ -1567,8 +1579,8 @@ pub(crate) async fn authorize_project(
     let (service, connection) = lock_native_account(db, agent_id, "project").await?;
     let grant = policy(db, service, connection, tool.capability()).await?;
     match grant.effective_state {
-        State::Enabled => Ok((service, connection)),
-        State::Ask if approved_connection == Some(connection) => Ok((service, connection)),
+        State::Enabled => Ok(manager),
+        State::Ask if approved_connection == Some(connection) => Ok(manager),
         _ => Err(InferenceError::Forbidden),
     }
 }
@@ -1701,17 +1713,65 @@ pub(crate) fn for_service(
 
 /// Bind exactly one active account. The parent's shared lock serializes with
 /// Connection's policy writers, including insertion of a previously absent rule.
+/// A durable principal may only resume with exactly the built-in profile
+/// and no account-specific parameters. Read parameters after both parent
+/// locks have been obtained, including when a configuration writer waited.
+pub(crate) async fn lock_bare_account(
+    db: &mut PgConnection,
+    agent: i32,
+    service: Option<i32>,
+    connection: Option<i32>,
+    code: &str,
+) -> Result<Option<bool>, sqlx::Error> {
+    let Some(can_disable) = sqlx::query_scalar(
+        "SELECT s.can_disable FROM public.services s
+         JOIN public.connections c ON c.service_id=s.id AND c.id=$2 AND c.agent_id=$3 AND c.active
+         WHERE s.id=$1 AND s.code=$4
+         AND COALESCE(s.mcp_config,'null'::jsonb)='null'::jsonb
+         AND COALESCE(s.rest_config,'null'::jsonb)='null'::jsonb
+         AND COALESCE(s.file_share_config,'null'::jsonb)='null'::jsonb
+         AND COALESCE(s.messenger_config,'null'::jsonb)='null'::jsonb
+         AND COALESCE(s.mail_config,'null'::jsonb)='null'::jsonb
+         AND COALESCE(s.calendar_config,'null'::jsonb)='null'::jsonb
+         AND COALESCE(s.listener_config,'null'::jsonb)='null'::jsonb
+         AND COALESCE(s.work_config,'null'::jsonb)='null'::jsonb
+         AND s.connection_schema IN ('{}'::jsonb,'{\"params\":{}}'::jsonb)
+         AND COALESCE(s.global_params,'null'::jsonb) IN ('null'::jsonb,'{}'::jsonb)
+         FOR SHARE OF s,c",
+    )
+    .bind(service)
+    .bind(connection)
+    .bind(agent)
+    .bind(code)
+    .fetch_optional(&mut *db)
+    .await? else {
+        return Ok(None);
+    };
+    let parameter = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.connection_params WHERE connection_id=$1
+         AND param_value IS NOT NULL AND param_value<>'' LIMIT 1 FOR SHARE",
+    )
+    .bind(connection)
+    .fetch_optional(db)
+    .await?;
+    Ok(parameter.is_none().then_some(can_disable))
+}
+
 pub(super) async fn lock_native_account(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     code: &str,
 ) -> Result<(i32, i32), InferenceError> {
-    let service_id = sqlx::query_scalar("SELECT id FROM public.services WHERE code=$1 FOR SHARE")
-        .bind(code)
-        .fetch_optional(&mut **db)
+    if let Some(account) = catalogue::account(db, agent_id, code) {
+        return account.ok_or(InferenceError::Forbidden);
+    }
+    let Some(service_id) = super::management_read::lock_by_code(db, code)
         .await
         .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)?;
+    else {
+        catalogue::remember_account(db, agent_id, code, None);
+        return Err(InferenceError::Forbidden);
+    };
     let accounts: Vec<i32> = sqlx::query_scalar(
         "SELECT id FROM public.connections WHERE service_id=$1 AND agent_id=$2 AND active
          ORDER BY id LIMIT 2 FOR SHARE",
@@ -1721,10 +1781,34 @@ pub(super) async fn lock_native_account(
     .fetch_all(&mut **db)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    match accounts.as_slice() {
-        [connection] => Ok((service_id, *connection)),
-        _ => Err(InferenceError::Forbidden),
-    }
+    let account = match accounts.as_slice() {
+        [connection] => Some((service_id, *connection)),
+        _ => None,
+    };
+    catalogue::remember_account(db, agent_id, code, account);
+    account.ok_or(InferenceError::Forbidden)
+}
+
+/// Skills delegates management through a single active account. Keep the
+/// live agent, Service and matching accounts locked for the whole operation.
+pub(crate) async fn lock_skill_account(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+) -> Result<Option<i32>, sqlx::Error> {
+    let accounts: Vec<i32> = sqlx::query_scalar(
+        "SELECT c.id FROM public.agents a
+         JOIN public.connections c ON c.agent_id=a.id AND c.active
+         JOIN public.services s ON s.id=c.service_id AND s.code='skills'
+         WHERE a.id=$1 AND a.deleted_at IS NULL
+         ORDER BY c.id LIMIT 2 FOR SHARE OF a,c,s",
+    )
+    .bind(agent)
+    .fetch_all(&mut **db)
+    .await?;
+    Ok(match accounts.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    })
 }
 
 pub(crate) async fn policy<'a>(
@@ -1733,32 +1817,82 @@ pub(crate) async fn policy<'a>(
     connection_id: i32,
     capability: Capability<'a>,
 ) -> Result<capabilities::Resolution<'a>, InferenceError> {
+    if let Some(policy) = catalogue::policy(db, (service_id, connection_id), capability).await? {
+        return Ok(policy);
+    }
     capabilities::resolve(db, connection_id, service_id, capability)
         .await
-        .map_err(|error| match error {
-            capabilities::Error::Storage(_) => InferenceError::Storage,
-            capabilities::Error::Invalid | capabilities::Error::Missing => {
-                InferenceError::Forbidden
-            }
-        })
+        .map_err(policy_error)
+}
+
+fn policy_error(error: capabilities::Error) -> InferenceError {
+    match error {
+        capabilities::Error::Storage(_) => InferenceError::Storage,
+        capabilities::Error::Invalid | capabilities::Error::Missing => InferenceError::Forbidden,
+    }
+}
+
+pub(crate) async fn tool_policies(
+    db: &mut PgConnection,
+    service: i32,
+    connection: Option<i32>,
+    tools: &[&Tool],
+) -> Result<Vec<capabilities::Resolution<'static>>, InferenceError> {
+    let capabilities: Vec<_> = tools.iter().map(|tool| tool.capability()).collect();
+    capabilities::tool_policies(db, service, connection, &capabilities)
+        .await
+        .map_err(policy_error)
+}
+
+async fn require_all(
+    db: &mut PgConnection,
+    service: i32,
+    connection: i32,
+    tools: &[&Tool],
+) -> Result<(), InferenceError> {
+    let grants = tool_policies(db, service, Some(connection), tools).await?;
+    grants.iter().all(|grant| grant.effective_state == State::Enabled)
+        .then_some(()).ok_or(InferenceError::Forbidden)
+}
+
+/// Read overrides after acquiring all parent locks. A missing override on
+/// one locked account must never inherit a sibling's state.
+async fn account_states(
+    db: &mut PgConnection,
+    accounts: &[(i32, i32)],
+    tool: &Tool,
+) -> Result<std::collections::BTreeMap<i32, State>, InferenceError> {
+    let mut overrides = std::collections::BTreeMap::new();
+    for (id, local, _, _, state) in
+        capabilities::account_policies(db, accounts, Some(Kind::Tool), Some(tool.name))
+            .await
+            .map_err(|_| InferenceError::Storage)?
+    {
+        let pair = overrides.entry(id).or_insert((None, None));
+        if local {
+            pair.0 = Some(state);
+        } else {
+            pair.1 = Some(state);
+        }
+    }
+    Ok(accounts.iter().map(|&(id, _)| {
+        let (local, global) = overrides.remove(&id).unwrap_or_default();
+        (id, capabilities::project(tool.capability(), local, global, 0).effective_state)
+    }).collect())
 }
 
 pub(super) async fn lock_active_manager(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
-) -> Result<(), InferenceError> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM public.agents agent
-         JOIN public.users manager ON manager.id = agent.user_id AND manager.is_active
-         WHERE agent.id = $1 AND agent.deleted_at IS NULL
-         FOR SHARE OF agent, manager",
-    )
-    .bind(agent_id)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .map(|_| ())
-    .ok_or(InferenceError::Forbidden)
+) -> Result<i32, InferenceError> {
+    if let Some(manager) = catalogue::manager(db, agent_id) {
+        return manager.ok_or(InferenceError::Forbidden);
+    }
+    let manager = crate::app::agent::lock_active_manager(db, agent_id)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    catalogue::remember_manager(db, agent_id, manager);
+    manager.ok_or(InferenceError::Forbidden)
 }
 
 /// The internal harness reads assigned packages directly, without a
@@ -1767,25 +1901,46 @@ pub(crate) async fn skill_access(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
 ) -> Result<(), InferenceError> {
-    lock_active_manager(db, agent_id).await?;
-    lock_internal_execute(db).await
+    lock_skill_owner(db, agent_id).await.map(|_| ())
+}
+
+async fn lock_skill_owner(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+) -> Result<i32, InferenceError> {
+    let owner = lock_active_manager(db, agent).await?;
+    lock_internal_execute(db).await?;
+    Ok(owner)
 }
 
 pub(crate) async fn skill_service_access(
     db: &mut Transaction<'_, Postgres>,
     agent: i32,
     tool: &'static Tool,
-) -> Result<(i32, i32), InferenceError> {
+) -> Result<(i32, (i32, i32)), InferenceError> {
     if !matches!(tool.name, "skills_list" | "skill_read") {
         return Err(InferenceError::Forbidden);
     }
-    skill_access(db, agent).await?;
+    let owner = lock_skill_owner(db, agent).await?;
     let (service, connection) = lock_native_account(db, agent, "skills").await?;
     require_enabled(db, service, connection, tool).await?;
-    Ok((service, connection))
+    Ok((owner, (service, connection)))
 }
 
 pub(crate) async fn lock_internal_execute(
+    db: &mut Transaction<'_, Postgres>,
+) -> Result<(), InferenceError> {
+    if let Some(allowed) = catalogue::execute(db) {
+        return allowed.then_some(()).ok_or(InferenceError::Forbidden);
+    }
+    let result = check_internal_execute(db).await;
+    if matches!(result, Ok(()) | Err(InferenceError::Forbidden)) {
+        catalogue::remember_execute(db, result.is_ok());
+    }
+    result
+}
+
+async fn check_internal_execute(
     db: &mut Transaction<'_, Postgres>,
 ) -> Result<(), InferenceError> {
     // The native tool mount uses the internal execution policy independently
@@ -1868,12 +2023,57 @@ pub(crate) async fn resource_scope(
     })
 }
 
+/// The console caller already checked the target Agent. Lock the unique
+/// active account and its local delegation without assuming an agent runtime.
+pub(crate) async fn lock_local_scope(
+    db: &mut PgConnection,
+    agent: i32,
+    service: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, Option<String>>(
+        "WITH active AS MATERIALIZED (
+            SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
+            WHERE c.agent_id=$1 AND c.active AND s.code=$2 LIMIT 2 FOR SHARE OF c,s
+         )
+         SELECT p.param_value FROM active a JOIN public.connection_params p ON p.connection_id=a.id
+         WHERE (SELECT count(*) FROM active)=1 AND p.param_name=$3 FOR SHARE OF p",
+    )
+    .bind(agent)
+    .bind(service)
+    .bind(MANAGEMENT_SCOPE)
+    .fetch_optional(db)
+    .await?
+    .flatten())
+}
+
+/// A discovery hint. The write path still locks and resolves the exact scope.
+pub(crate) async fn has_management_scope(
+    db: &mut PgConnection,
+    agent: i32,
+    service: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*)=1 AND coalesce(bool_and(p.param_value IN ('personal','team','all')),false)
+         FROM public.connections c JOIN public.services s ON s.id=c.service_id
+         LEFT JOIN public.connection_params p ON p.connection_id=c.id AND p.param_name=$3
+         WHERE c.active AND c.agent_id=$1 AND s.code=$2",
+    )
+    .bind(agent)
+    .bind(service)
+    .bind(MANAGEMENT_SCOPE)
+    .fetch_one(db)
+    .await
+}
+
 /// Management delegation is connection-local. Globals are never an authority.
 pub(crate) async fn local_management_scope(
     db: &mut Transaction<'_, Postgres>,
     connection: i32,
 ) -> Result<Option<String>, InferenceError> {
-    sqlx::query_scalar::<_, Option<String>>(
+    if let Some(scope) = catalogue::scope(db, connection) {
+        return Ok(scope);
+    }
+    let scope = sqlx::query_scalar::<_, Option<String>>(
         "SELECT param_value FROM public.connection_params
          WHERE connection_id=$1 AND param_name=$2 FOR SHARE",
     )
@@ -1882,7 +2082,9 @@ pub(crate) async fn local_management_scope(
     .fetch_optional(&mut **db)
     .await
     .map(Option::flatten)
-    .map_err(|_| InferenceError::Storage)
+    .map_err(|_| InferenceError::Storage)?;
+    catalogue::remember_scope(db, connection, &scope);
+    Ok(scope)
 }
 
 /// Public native MCP has no action receipt to authorize an Ask. Recheck this
@@ -1894,7 +2096,7 @@ pub(crate) async fn documentation_access(
 ) -> Result<(), InferenceError> {
     lock_active_manager(db, agent_id).await?;
     lock_internal_execute(db).await?;
-    require_documentation_policies(db, agent_id, tool).await
+    require_documentation_policies(db, agent_id, tool).await.map(|_| ())
 }
 
 /// Read admission for an existing analysis. The Catalogue controls direct
@@ -1903,23 +2105,22 @@ pub(crate) async fn documentation_source_access(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
 ) -> Result<(), InferenceError> {
-    require_documentation_policies(db, agent_id, DocumentationTool::Catalogue).await
+    require_documentation_policies(db, agent_id, DocumentationTool::Catalogue).await.map(|_| ())
 }
 
 async fn require_documentation_policies(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
     tool: DocumentationTool,
-) -> Result<(), InferenceError> {
+) -> Result<(i32, i32), InferenceError> {
     let (service, connection) = lock_native_account(db, agent_id, GALARIS).await?;
-    let required = [
-        Some(DocumentationTool::Catalogue),
-        matches!(tool, DocumentationTool::Search).then_some(DocumentationTool::Search),
-    ];
-    for requirement in required.into_iter().flatten() {
-        require_enabled(db, service, connection, requirement.declaration()).await?;
+    let catalogue = DocumentationTool::Catalogue.declaration();
+    if matches!(tool, DocumentationTool::Search) {
+        require_all(db, service, connection, &[catalogue, tool.declaration()]).await?;
+    } else {
+        require_enabled(db, service, connection, catalogue).await?;
     }
-    Ok(())
+    Ok((service, connection))
 }
 
 /// Maintenance can use the configured VECTOR model only if there is at least
@@ -1959,7 +2160,7 @@ pub(crate) async fn documentation_file_navigation_access(
     lock_internal_execute(db).await?;
     let catalogue =
         match require_documentation_policies(db, agent_id, DocumentationTool::Catalogue).await {
-            Ok(()) => true,
+            Ok(_) => true,
             Err(InferenceError::Forbidden) => false,
             Err(error) => return Err(error),
         };
@@ -2014,25 +2215,19 @@ pub(crate) async fn documentation_accounts(
 ) -> Result<DocumentationAccounts, InferenceError> {
     lock_active_manager(db, agent).await?;
     lock_internal_execute(db).await?;
+    let required = if name == "documentation_search" {
+        DocumentationTool::Search
+    } else {
+        DocumentationTool::Catalogue
+    };
     let catalogue =
-        match require_documentation_policies(db, agent, DocumentationTool::Catalogue).await {
-            Ok(()) => Some(lock_native_account(db, agent, GALARIS).await?),
+        match require_documentation_policies(db, agent, required).await {
+            Ok(pair) => Some(pair),
             Err(InferenceError::Forbidden) => None,
             Err(error) => return Err(error),
         };
     let primary = match name {
-        "documentation_catalog" => catalogue.ok_or(InferenceError::Forbidden)?,
-        "documentation_search" => {
-            let (service, connection) = catalogue.ok_or(InferenceError::Forbidden)?;
-            require_enabled(
-                db,
-                service,
-                connection,
-                DocumentationTool::Search.declaration(),
-            )
-            .await?;
-            (service, connection)
-        }
+        "documentation_catalog" | "documentation_search" => catalogue.ok_or(InferenceError::Forbidden)?,
         "file_read" | "file_info" | "file_list" => {
             let declaration = match name {
                 "file_read" => &FILE_READ,

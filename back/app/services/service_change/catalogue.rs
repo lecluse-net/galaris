@@ -36,9 +36,7 @@ pub(super) async fn targets(
     };
     let service = if let Some(code) = code {
         Some(
-            sqlx::query_scalar::<_, i32>("SELECT id FROM public.services WHERE code=$1 FOR SHARE")
-                .bind(code)
-                .fetch_optional(&mut **tx)
+            crate::app::services::management_read::lock_by_code(tx, code)
                 .await
                 .map_err(storage)?
                 .ok_or(DENIED)?,

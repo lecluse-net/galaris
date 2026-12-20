@@ -79,20 +79,15 @@ async fn test(
         return Err(invalid(&headers));
     }
     let previous = if let Some(id) = input.service_id {
-        let record: Option<(String, bool, Option<Value>)> =
-            sqlx::query_as("SELECT code,can_disable,mcp_config FROM services WHERE id=$1")
-                .bind(id)
-                .fetch_optional(&state.pool)
-                .await?;
-        let Some((code, can_disable, saved)) = record else {
-            return Ok(Json(
-                json!({"success":false,"message":not_found(&headers,id),"tested_at":null,"duration_ms":0,"truncated":false,"failure_kind":null,"diagnostics":[],"tools":[]}),
-            ));
-        };
-        if !management_read::can_edit_service(&code, can_disable) {
-            return Err(denied());
+        match management_read::preview_configuration(&state.pool, id).await? {
+            management_read::Edit::Missing => {
+                return Ok(Json(
+                    json!({"success":false,"message":not_found(&headers,id),"tested_at":null,"duration_ms":0,"truncated":false,"failure_kind":null,"diagnostics":[],"tools":[]}),
+                ));
+            }
+            management_read::Edit::ReadOnly => return Err(denied()),
+            management_read::Edit::Allowed(config) => config,
         }
-        saved.unwrap_or(Value::Null)
     } else {
         if !management_read::can_edit_service(&input.code, true) {
             return Err(denied());

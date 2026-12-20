@@ -5,7 +5,6 @@ use axum::{
     extract::{DefaultBodyLimit, rejection::JsonRejection},
     http::header, response::{IntoResponse, Response}, routing::post,
 };
-use crate::core::storage::{configured_file_root, read_immutable_file};
 use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
@@ -40,7 +39,7 @@ async fn export(
     Path(document): Path<Uuid>, Query(scope): Query<Context>,
     body: Result<Json<Snapshot>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let (mut tx, manifest) = manifest(&state, &actor, &headers, document, scope).await?;
+    let (mut tx, manifest) = manifest(&state, &actor, &headers, document, scope, true).await?;
     if manifest.protected || matches!(manifest.document_format.as_str(), "dataset" | "process") {
         return Err(invalid("A document is required"));
     }
@@ -54,17 +53,7 @@ async fn export(
     let mut files: Vec<_> = entries(manifest.active).chain(entries(manifest.retained)
         .filter(|file| referenced.contains(file.id.to_string().as_str()))).collect();
     files.sort_by_key(|file| (file.created_at, file.id));
-    let ids: Vec<_> = files.iter().map(|file| file.id).collect();
-    let rows: Vec<(Uuid,String,i64)> = sqlx::query_as(
-        "SELECT a.id,f.name,f.size_bytes FROM public.document_attachments a
-         JOIN public.files f ON f.id=a.id AND f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL
-         WHERE a.document_id=$1 AND a.id=ANY($2)
-           AND EXISTS (SELECT FROM public.file_context_access r
-                       WHERE r.file_id=a.id AND r.in_document AND (r.user_id=$3 OR r.agent_id=$4))
-         FOR SHARE OF a,f"
-    ).bind(document).bind(&ids).bind(scope.agent_id.is_none().then_some(actor.user.id))
-    .bind(scope.agent_id).fetch_all(&mut *tx).await?;
-    let mut resolved: BTreeMap<_,_> = rows.into_iter().map(|(id,name,size)| (id,(name,size))).collect();
+    let mut resolved = stored::lock(&mut tx, document, actor.user.id, scope.agent_id, &files).await?;
     if resolved.len() != files.len() {
         return Err(missing());
     }
@@ -72,16 +61,18 @@ async fn export(
     let mut remaining = MAX_BUNDLE;
     let mut links = BTreeMap::new();
     let mut parts = Vec::new();
-    for file in files {
-        let (name, size) = resolved.remove(&file.id).ok_or_else(missing)?;
-        let size = usize::try_from(size).map_err(|_| too_large())?;
-        remaining = remaining.checked_sub(size).filter(|left| *left >= html.len()).ok_or_else(too_large)?;
-        let basename = name.rsplit(['/', '\\']).next().ok_or_else(missing)?;
-        let path = format!("attachments/{}-{basename}", file.id);
-        let root = configured_file_root().ok_or_else(unavailable)?;
-        let bytes = read_immutable_file(&mut tx, &root, file.id).await.map_err(|_| unavailable())?;
-        links.insert(file.id.to_string(), quote(&path));
-        parts.push((path, bytes));
+    if !files.is_empty() {
+        let volume = stored::Volume::select(&mut tx).await.map_err(|_| unavailable())?;
+        for file in files {
+            let item = resolved.remove(&file.id).ok_or_else(missing)?;
+            let size = usize::try_from(item.size_bytes).map_err(|_| too_large())?;
+            remaining = remaining.checked_sub(size).filter(|left| *left >= html.len()).ok_or_else(too_large)?;
+            let basename = item.name.rsplit(['/', '\\']).next().ok_or_else(missing)?;
+            let path = format!("attachments/{}-{basename}", file.id);
+            let bytes = volume.read(&item).await.map_err(|_| unavailable())?;
+            links.insert(file.id.to_string(), quote(&path));
+            parts.push((path, bytes));
+        }
     }
     tx.commit().await?;
     let bytes = tokio::task::spawn_blocking(move || {

@@ -99,9 +99,10 @@ impl Read {
         {
             return Err(InferenceError::Forbidden);
         }
-        let account = caps::skill_service_access(tx, agent, self.declaration()).await?;
+        let (manager, account) = caps::skill_service_access(tx, agent, self.declaration()).await?;
         Ok(Permit {
             account,
+            manager,
             agent,
             read: self,
             scope: None,
@@ -111,6 +112,7 @@ impl Read {
 
 pub(crate) struct Permit {
     pub(crate) account: (i32, i32),
+    manager: i32,
     agent: i32,
     read: Read,
     scope: Option<administration::Scope>,
@@ -144,7 +146,9 @@ impl Permit {
         tx: &mut Tx<'_>,
         requester: Option<i32>,
     ) -> Result<Self, InferenceError> {
-        self.scope = administration::Scope::load(tx, self.agent, self.account.1, requester).await?;
+        self.scope = administration::Scope::load(
+            tx, self.agent, self.manager, self.account.1, requester,
+        ).await?;
         Ok(self)
     }
     pub(crate) fn schema(&self) -> Value {
@@ -156,6 +160,21 @@ impl Permit {
     pub(crate) fn signature(&self) -> Option<[u8; 32]> {
         self.scope.as_ref().map(|scope| scope.signature())
     }
+
+    /// External discovery advertises the generic schema. Only a direct
+    /// internal caller requesting the management view needs that live scope.
+    pub(crate) async fn call_external(
+        mut self,
+        tx: &mut Tx<'_>,
+        args: Value,
+        direct_internal: bool,
+    ) -> Result<Value, InferenceError> {
+        if direct_internal && (args["administration"] == true || args["include_unavailable"] == true) {
+            self = self.with_scope(tx, None).await?;
+        }
+        self.call(tx, args).await
+    }
+
     pub(crate) async fn call(self, tx: &mut Tx<'_>, args: Value) -> Result<Value, InferenceError> {
         if args["administration"] == true || args["include_unavailable"] == true {
             let scope = self.scope.ok_or(InferenceError::Forbidden)?;
@@ -180,9 +199,6 @@ impl Permit {
                 Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => false,
                 Err(error) => return Err(error),
             };
-        let mut available = runtime::catalogue(tx, self.agent, docs)
-            .await
-            .map_err(|_| InferenceError::Storage)?;
         match self.read {
             Read::Guide => {
                 let args: Guide = serde_json::from_value(args).map_err(|_| INVALID)?;
@@ -192,24 +208,21 @@ impl Permit {
                 if args.skill_id.is_some() == args.skill_code.is_some() {
                     return Err(INVALID);
                 }
-                let skill = available
-                    .into_iter()
-                    .find(|skill| {
-                        let source = &skill.source;
-                        if let Some(id) = args.skill_id {
-                            return source.package_id == id
-                                && (args.owner_agent_id.is_none()
-                                    || args.owner_agent_id == source.private_owner);
-                        }
-                        args.skill_code.as_ref() == Some(&source.source_code)
-                            && args.owner_agent_id == source.private_owner
-                    })
-                    .ok_or(InferenceError::Forbidden)?;
-                runtime::read_text(tx, self.agent, docs, &skill.source, "SKILL.md")
-                    .await
-                    .map_err(|_| InferenceError::Storage)?
-                    .map(Value::String)
-                    .ok_or(InferenceError::Forbidden)
+                if args.skill_code.as_deref().is_some_and(|code| !super::storage::valid_code(code)) {
+                    return Err(InferenceError::Forbidden);
+                }
+                runtime::guide(
+                    tx,
+                    self.agent,
+                    docs,
+                    args.skill_id,
+                    args.skill_code.as_deref(),
+                    args.owner_agent_id,
+                )
+                .await
+                .map_err(|_| InferenceError::Storage)?
+                .map(Value::String)
+                .ok_or(InferenceError::Forbidden)
             }
             Read::List => {
                 let args: List = serde_json::from_value(args).map_err(|_| INVALID)?;
@@ -223,49 +236,65 @@ impl Permit {
                 if !(1..=500).contains(&limit) {
                     return Err(INVALID);
                 }
-                available.sort_by_key(|skill| skill.source.package_id);
-                let page: Vec<_> = available
-                    .into_iter()
-                    .skip(args.offset)
-                    .take(limit)
-                    .collect();
-                let ids: Vec<_> = page.iter().map(|skill| skill.source.package_id).collect();
-                let details=sqlx::query_as::<_,(i32,i32,String,bool,chrono::DateTime<chrono::Utc>)>("SELECT id,revision,label,system,COALESCE(updated_at,created_at)
-                    FROM public.skills WHERE id=ANY($1) AND deleted_at IS NULL AND enabled ORDER BY id")
-                    .bind(ids).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-                if page.len() != details.len() {
-                    return Err(InferenceError::Forbidden);
-                }
-                let mut summaries = Vec::with_capacity(page.len());
-                for (skill, (id, revision, label, system, modified)) in
-                    page.into_iter().zip(details)
-                {
-                    if (skill.source.package_id, skill.source.revision) != (id, revision) {
-                        return Err(InferenceError::Forbidden);
-                    }
-                    let code = skill.source.source_code;
-                    let owner = skill.source.private_owner;
-                    let summary = Summary {
-                        id,
-                        code,
-                        owner_agent_id: owner,
-                        revision,
-                        label,
-                        system,
-                        enabled: true,
-                        modified,
-                    };
-                    summaries.push(summary.render(Inspection {
-                        available: true,
-                        valid: true,
-                        validation_error: None,
-                        description: Some(skill.description),
-                        file_count: skill.file_count,
-                        total_size: skill.total_size,
-                    }));
-                }
-                Ok(Value::Array(summaries))
+                let visibility = runtime::Visibility::current(tx, self.agent, docs)
+                    .await
+                    .map_err(|_| InferenceError::Storage)?;
+                page(tx, visibility, args.offset, limit).await
             }
         }
     }
+}
+
+/// Missing and invalid packages do not consume a page slot. Under the
+/// catalogue read lock, advance by package ID and inspect only enough valid
+/// guides to satisfy the public offset. Never collect the entire library.
+async fn page(
+    tx: &mut Tx<'_>,
+    visibility: runtime::Visibility,
+    mut skip: usize,
+    limit: usize,
+) -> Result<Value, InferenceError> {
+    let mut page = Vec::with_capacity(limit);
+    let mut after = None;
+    while page.len() < limit {
+        let batch = skip.saturating_add(limit - page.len()).clamp(64, 500);
+        let rows = visibility
+            .query::<Summary>(concat!(
+                include_str!("eligible.sql"),
+                " SELECT * FROM eligible WHERE ($6::integer IS NULL OR id>$6)
+                  ORDER BY id LIMIT $7",
+            ))
+            .bind(after)
+            .bind(batch as i64)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        let Some(last) = rows.last() else { break };
+        after = Some(last.id);
+        let complete = rows.len() < batch;
+        let library = runtime::runtime_library();
+        (skip, page) = tokio::task::spawn_blocking(move || {
+            for row in rows {
+                let info = library.inspect(&row.code, row.owner_agent_id);
+                if !info.valid {
+                    continue;
+                }
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+                page.push(row.render(info));
+                if page.len() == limit {
+                    break;
+                }
+            }
+            (skip, page)
+        })
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+        if complete {
+            break;
+        }
+    }
+    Ok(Value::Array(page))
 }

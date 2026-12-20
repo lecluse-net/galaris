@@ -170,12 +170,9 @@ pub(super) async fn reserve_verified_in(
     let objective = native_text::plain_objective(&leaf.objective, "text/html")
         .ok_or(PlanPublishError::Unsupported)?;
     let default_language = if language == "zh" && cursor > 0 {
-        sqlx::query_scalar::<_, String>(
-            "SELECT value FROM public.params WHERE name='DEFAULT_LANGUAGE' AND value IS NOT NULL",
-        )
-        .fetch_optional(&mut **tx)
-        .await?
-        .unwrap_or_else(|| "en".into())
+        crate::core::params::stored_value_in(&mut **tx, "DEFAULT_LANGUAGE")
+            .await?
+            .unwrap_or_else(|| "en".into())
     } else {
         "en".into()
     };

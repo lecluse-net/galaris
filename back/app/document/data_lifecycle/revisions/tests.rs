@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::document::agent_library::tests::{agent, document, user};
+use serde_json::json;
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]

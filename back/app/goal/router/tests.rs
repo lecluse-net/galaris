@@ -573,6 +573,19 @@ async fn postgres_goal_categories_and_cycle_history_enforce_scope_and_preserve_r
     assert_eq!(status, StatusCode::OK, "{renamed}");
     assert_eq!(renamed["label"], "Livraison");
     assert_eq!(renamed["updated_by"], owner);
+    let version = "SELECT ctid::text FROM goal_categories WHERE id=$1";
+    let before: String = sqlx::query_scalar(version).bind(id).fetch_one(&pool).await.unwrap();
+    let (status, same) = call(
+        &client,
+        Method::PUT,
+        &category_uri,
+        Some(&editor),
+        Some(json!({"label": " Livraison "})),
+    ).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(same, renamed);
+    let after: String = sqlx::query_scalar(version).bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(before, after);
 
     let title: i32 =
         sqlx::query_scalar("INSERT INTO titles (label, gender) VALUES ('Test', 'N') RETURNING id")
@@ -667,6 +680,14 @@ async fn postgres_goal_categories_and_cycle_history_enforce_scope_and_preserve_r
     windows::update(&mut tx, json!({"goals_paused":false}))
         .await
         .unwrap();
+    // Replaying the same patch keeps the persisted row untouched.
+    let version = "SELECT ctid::text FROM params WHERE name='goal.runtime.settings'";
+    let before: String = sqlx::query_scalar(version).fetch_one(&mut *tx).await.unwrap();
+    windows::update(&mut tx, json!({"goals_paused":false}))
+        .await
+        .unwrap();
+    let after: String = sqlx::query_scalar(version).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(before, after);
     let current = windows::settings(&mut tx).await.unwrap().status(
         true,
         chrono::Utc::now(),

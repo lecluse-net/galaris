@@ -35,9 +35,11 @@ async fn lock_owned_run(
 pub(super) async fn finish_run(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
+    stop: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(include_str!("publication/finish.sql"))
         .bind(id)
+        .bind(stop)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -51,7 +53,7 @@ pub(super) async fn finish_owned_run(
     let Some(mut tx) = lock_owned_run(pool, run_id, token).await? else {
         return Ok(());
     };
-    finish_run(&mut tx, run_id).await?;
+    finish_run(&mut tx, run_id, None).await?;
     tx.commit().await
 }
 
@@ -79,7 +81,7 @@ pub(super) async fn publish_case(
         .fetch_one(&mut *tx)
         .await?;
     if cancelled {
-        finish_run(&mut tx, run_id).await?;
+        finish_run(&mut tx, run_id, None).await?;
     }
     tx.commit().await
 }
@@ -110,7 +112,7 @@ pub(super) async fn publish_judgment(
         .fetch_one(&mut *tx)
         .await?;
     if finished {
-        finish_run(&mut tx, work.run_id).await?;
+        finish_run(&mut tx, work.run_id, None).await?;
     }
     tx.commit().await
 }

@@ -3,11 +3,11 @@
 pub(super) mod render;
 use super::{
     actions::{self, Item},
-    findings::setting,
     manual,
+    receipts::{Manual, ManualState},
 };
 use crate::{
-    app::file_share,
+    app::{document::projection, file_share},
     core::{
         http::{ApiError, AppState},
         storage,
@@ -106,21 +106,17 @@ impl Request {
         snapshot: &Value,
         publishing: bool,
     ) -> Result<(String, Option<Uuid>), ApiError> {
-        let lock = if publishing { "FOR UPDATE" } else { "" };
-        let sql = format!(
-            "SELECT content_hash,thumbnail_id FROM public.documents WHERE id=$1
-           AND document_format IN ('text','html') AND deleted_at IS NULL AND revision=$2
-           AND lock_version=$3 AND (owner_agent_id=$4 OR owner_user_id=$5) {lock}"
-        );
-        Ok(sqlx::query_as(&sql)
-            .bind(self.id)
-            .bind(snapshot["revision"].as_i64())
-            .bind(snapshot["lock_version"].as_i64())
-            .bind(self.agent)
-            .bind(self.actor.user.id)
-            .fetch_optional(&mut **db)
-            .await?
-            .ok_or_else(changed)?)
+        projection::thumbnail_source(
+            db,
+            self.id,
+            snapshot["revision"].as_i64(),
+            snapshot["lock_version"].as_i64(),
+            self.agent,
+            self.actor.user.id,
+            publishing,
+        )
+        .await?
+        .ok_or_else(changed)
     }
 
     async fn document(&self, snapshot: &Value) -> Result<(), ApiError> {
@@ -137,22 +133,14 @@ impl Request {
             return Err(changed());
         }
         publish(document_path(self.id, thumbnail), image).await?;
-        sqlx::query("UPDATE public.documents SET thumbnail_id=$2 WHERE id=$1")
-            .bind(self.id)
-            .bind(thumbnail)
-            .execute(&mut *db)
-            .await?;
+        if old != Some(thumbnail) {
+            projection::set_thumbnail(&mut db, self.id, thumbnail).await?;
+        }
         db.commit().await?;
         if let Some(previous) = old.filter(|p| *p != thumbnail) {
             // A concurrent save may have selected the old thumbnail again.
             let mut db = self.state.pool.begin().await?;
-            let active: Option<Uuid> = sqlx::query_scalar(
-                "SELECT thumbnail_id FROM public.documents WHERE id=$1 FOR SHARE",
-            )
-            .bind(self.id)
-            .fetch_optional(&mut *db)
-            .await?
-            .flatten();
+            let active = projection::lock_thumbnail(&mut db, self.id).await?;
             if active != Some(previous) {
                 let _ = tokio::fs::remove_file(document_path(self.id, previous)).await;
             }
@@ -165,8 +153,8 @@ impl Request {
             serde_json::from_value(descriptor["attachment_id"].clone()).map_err(|_| changed())?;
         let parent: Uuid =
             serde_json::from_value(descriptor["document_id"].clone()).map_err(|_| changed())?;
+        let settings = render::settings(&self.state.pool).await?;
         let mut db = self.state.pool.begin().await?;
-        let settings = render::settings(&mut db).await?;
         let path = storage::configured_file_root().ok_or_else(failed)?;
         let bytes = storage::read_immutable_file(&mut db, &path, id)
             .await
@@ -183,22 +171,17 @@ impl Request {
         if current.descriptor.as_ref() != Some(descriptor) {
             return Err(changed());
         }
-        let live = sqlx::query(
-            "SELECT a.id FROM public.document_attachments a
-            JOIN public.documents d ON d.id=a.document_id JOIN public.files f ON f.id=a.id
-            WHERE a.id=$1 AND a.document_id=$2 AND a.memory_item_id=$3 AND a.active
-            AND d.deleted_at IS NULL AND (d.owner_agent_id=$4 OR d.owner_user_id=$5)
-            AND f.sha256=$6 AND f.deleted_at IS NULL AND f.purged_at IS NULL FOR SHARE",
+        if !projection::lock_thumbnail_attachment(
+            &mut db,
+            id,
+            parent,
+            self.id,
+            self.agent,
+            self.actor.user.id,
+            descriptor["sha256"].as_str(),
         )
-        .bind(id)
-        .bind(parent)
-        .bind(self.id)
-        .bind(self.agent)
-        .bind(self.actor.user.id)
-        .bind(descriptor["sha256"].as_str())
-        .fetch_optional(&mut *db)
-        .await?;
-        if live.is_none() {
+        .await?
+        {
             return Err(changed());
         }
         let key = url.unwrap_or_else(|| format!("document://{parent}/attachments/{id}"));
@@ -247,6 +230,7 @@ impl Request {
 
 pub(super) async fn run(
     request: Request,
+    reservation: Manual,
     mut db: Tx,
     node: Item,
     snapshot: Value,
@@ -269,29 +253,26 @@ pub(super) async fn run(
         "file" => {}
         _ => return Err(unavailable()),
     }
-    let id = request.id;
-    let receipt = Uuid::new_v4();
-    let budget = setting(&mut db, "DREAM_CLAIM_TIMEOUT_SECONDS")
-        .await?
-        .min((setting(&mut db, "DREAM_LEASE_SECONDS").await? - 60.0).max(5.0));
-    sqlx::query("INSERT INTO public.dream_receipts(id,mechanism_key,subject_kind,subject_id,attempts,prepared_payload,lease_expires_at)
-        VALUES($1,'manual.memory.thumbnail','memory_item',$2,1,$3,clock_timestamp()+$4 * interval '1 second')")
-        .bind(receipt).bind(format!("{id}:{}",Uuid::new_v4()))
-        .bind(json!({"item_id":id,"agent_id":request.agent,"user_id":request.actor.user.id,"action":"thumbnail"}))
-        .bind(budget+30.0).execute(&mut *db).await?;
-    manual::commit_request(db, context, receipt).await?;
+    let budget = manual::budget_seconds(&mut db).await?;
+    let receipt = reservation
+        .commit(db, context, ManualState::Thumbnail { seconds: budget })
+        .await?;
     // Complete the receipt even if the HTTP caller disconnects during capture.
-    tokio::spawn(async move{
-        let result=tokio::time::timeout(Duration::from_secs_f64(budget),request.render(node,snapshot)).await.unwrap_or_else(|_|Err(failed()));
-        let ok=result.is_ok();
-        let update=sqlx::query("UPDATE public.dream_receipts SET status=CASE WHEN $2 THEN 'success' ELSE 'error' END,
-            result_count=CASE WHEN $2 THEN 1 ELSE 0 END,last_error=CASE WHEN NOT $2 THEN 'ThumbnailError' END,
-            updated_at=clock_timestamp(),lease_expires_at=NULL WHERE id=$1 AND status='running'")
-            .bind(receipt).bind(ok).execute(&request.state.pool).await?;
-        if update.rows_affected()!=1{return Err(changed())}
+    tokio::spawn(async move {
+        let result = tokio::time::timeout(
+            Duration::from_secs_f64(budget),
+            request.render(node, snapshot),
+        )
+        .await
+        .unwrap_or_else(|_| Err(failed()));
+        if !Manual::finish_thumbnail(&request.state.pool, receipt, result.is_ok()).await? {
+            return Err(changed());
+        }
         result?;
         Ok(Json(json!({"receipt_id":receipt,"result_count":1})))
-    }).await.map_err(|_|failed())?
+    })
+    .await
+    .map_err(|_| failed())?
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 # Décisions d'architecture
 
+- [0349 — Domain facades and bounded server memory](0349-domain-entity-stores.md)
 - [0348 — Wake background workers on committed changes](0348-worker-wakeups.md)
 
 - [0346 — Pilotage de Galaris dans BMAD](0346-bmad-project-governance.md)

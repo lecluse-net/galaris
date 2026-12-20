@@ -45,6 +45,49 @@ contrat, les tests et cette documentation.
 | INV-36 | Un Param de type prompt suit son défaut tant que sa valeur durable reste `NULL`. Une personnalisation conserve l’empreinte du bundle de défauts localisés sur lequel elle repose ; DbAdmin avance les seuls followers et l’administrateur résout explicitement tout défaut plus récent sans écrasement au démarrage. | `core.params`, composant `PromptSettingEditor` et ADR 0048 |
 | INV-37 | Le domaine propriétaire délimite les transactions. Les opérations concurrentes ne partagent pas de connexion active. Les canaux longs MCP et WebSocket ne gardent aucune transaction HTTP ouverte. | SQLx et tests PostgreSQL des domaines |
 
+## Façades et mémoire du serveur
+
+La [décision 0349](../../../_bmad-output/decisions/0349-domain-entity-stores.md)
+définit le partage des données du backend. Le service propriétaire fournit les entités
+à tous ses consommateurs et centralise les accès SQL. Il charge à la demande les
+petites nomenclatures et les réglages réutilisables. Chaque cache limite le nombre
+d’entrées et leur taille. Les droits restent vérifiés dans le contexte courant.
+Les traitements actifs partagent un état compact et des signaux indépendants des
+sessions. Les transitions durables permettent la reprise après arrêt. Les listes de
+documents, de fichiers et de souvenirs, les historiques et les flux complets restent
+hors de ces caches.
+
+Dans Paramètres, un administrateur peut enregistrer une valeur puis rouvrir la page.
+La liste relit les droits et les valeurs dans la même transaction. Une modification
+validée invalide les réglages concernés en mémoire. Les autres serveurs reçoivent
+`settings.wake`. En cas de perte du canal, les lectures repassent par PostgreSQL.
+Le service peut forcer la relecture avec `core::params::invalidate` puis une nouvelle
+demande. Les lectures avec transaction et les secrets contournent le cache.
+
+Les libellés de rôles, titres, équipes, modèles et catégories ainsi que les options
+de services partagent le même cycle de vie. Un changement de libellé devient visible
+à la prochaine lecture après invalidation. Retirer un rôle bloque l’accès suivant,
+même si les libellés sont déjà en mémoire. Les signaux `listeners.wake`,
+`settings.wake` et `reference.invalidate` indiquent les tables à relire sans exposer
+les valeurs aux clients. Une synchronisation explicite de DbAdmin invalide les vues
+à la validation de la transaction. Aucun catalogue complet n’est chargé au démarrage.
+
+## Attente et reprise après coupure
+
+La [décision 0348](../../../_bmad-output/decisions/0348-worker-wakeups.md)
+s’applique à tous les traitements en arrière-plan. Un traitement abonné attend
+un événement validé, une demande d’arrêt ou sa prochaine échéance réelle.
+Un changement d’échéance réveille le traitement. Toute interrogation périodique
+doit répondre à une nécessité documentée avec sa fréquence, le délai de reprise
+et la condition qui permet de l’arrêter.
+
+Au démarrage, après une perte d’écoute ou si trop de signaux arrivent ensemble,
+le serveur retrouve les travaux en attente à partir de leur état durable. Un Work
+en pause reste en pause. Un run terminal reste terminé. La reprise vérifie les
+droits, la révision et le propriétaire de l’exécution avant d’agir. Le rejeu d’un
+signal ne doit pas répéter un effet déjà confirmé. Ces garanties restent valables
+quand aucune session utilisateur n’est ouverte.
+
 ## Persistance et concurrence
 
 Les caches, registres et listeners en mémoire accélèrent ou relient le runtime ; ils ne

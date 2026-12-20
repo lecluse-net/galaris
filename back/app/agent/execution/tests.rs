@@ -430,6 +430,31 @@ async fn verify_direct_harness(
     let queued = wire::Submit::try_from(frame).unwrap();
     let admitted = submit(other, queued.clone()).await.unwrap();
     let id = serde_json::from_value(admitted["execution_id"].clone()).unwrap();
+
+    // Keep an observer on a quiet execution. The worker's committed state
+    // change must wake it and recheck its grant before exposing any event.
+    let shutdown = CancellationToken::new();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let (_router, _io) = crate::core::websocket::attach_with_wakeups(
+        Router::new(),
+        AppState {
+            pool: other.pool.clone(),
+            encryption: None,
+            secure_cookies: false,
+            shutdown: shutdown.clone(),
+        },
+        "https://example.invalid",
+        &crate::app::realtime::POLICIES,
+        vec![
+            super::store::result_wakeup(),
+            crate::app::signals::wakeup(),
+            crate::core::websocket::Wakeup::Notice("test.ready", ready.clone()),
+        ],
+    );
+    timeout(Duration::from_secs(5), ready.notified()).await.unwrap();
+    let snapshot = get(other, read(id)).await.unwrap();
+    let mut observer = observe(other, follow(id, &snapshot["cursor"])).await.unwrap();
+    assert!(timeout(Duration::from_millis(50), observer.try_next()).await.is_err());
     let revoked = sqlx::query(
         "DELETE FROM public.role_privileges rp USING public.assignments a, public.privileges p
          WHERE a.user_id=$1 AND rp.role_id=a.role_id AND rp.privilege_id=p.id
@@ -455,6 +480,12 @@ async fn verify_direct_harness(
         "forbidden",
     );
     drive(other, id).await;
+    let denied = timeout(Duration::from_secs(3), observer.try_next())
+        .await
+        .expect("a committed transition should wake an idle observer")
+        .unwrap_err();
+    assert_eq!(denied["problem"]["code"], "forbidden");
+    shutdown.cancel();
     provider.assert_calls(3);
     let (status, count): (String, i64) = sqlx::query_as(
         "SELECT a.status::text,count(c.id) FROM llm_inference_attempts a

@@ -47,6 +47,11 @@ pub(super) async fn projection_updated(db: &mut PgConnection, id: Uuid) -> Resul
     websocket::notify(db, "memory.update", None, json!({"id": id})).await
 }
 
+pub(super) async fn projections_updated(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), sqlx::Error> {
+    let updates = ids.iter().map(|id| json!({"id": id})).collect();
+    websocket::notify_many(db, "memory.update", None, updates).await
+}
+
 pub(super) async fn contact_merged(
     db: &mut PgConnection,
     id: Uuid,
@@ -68,6 +73,14 @@ pub(crate) async fn invalidate_agent(db: &mut PgConnection, agent_id: i32) -> Re
     websocket::notify(db, "memory.invalidate", None, json!({"agent_id": agent_id})).await
 }
 
+pub(super) async fn invalidate_agents(
+    db: &mut PgConnection,
+    agents: impl IntoIterator<Item = i32>,
+) -> Result<(), sqlx::Error> {
+    let updates = agents.into_iter().map(|id| json!({"agent_id": id})).collect();
+    websocket::notify_many(db, "memory.invalidate", None, updates).await
+}
+
 fn event<'a>(
     pool: &'a PgPool,
     actor: &'a Actor,
@@ -82,14 +95,17 @@ fn event<'a>(
         let mut tx = pool
             .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await?;
-        if !authorize::check_any_in(&mut *tx, actor, READ).await? {
+        let mut codes = READ.to_vec();
+        codes.push("AGENT_MANAGE_ALL");
+        let grants = authorize::granted_codes_in(&mut *tx, actor, &codes).await?;
+        if !READ.iter().any(|code| grants.contains(*code)) {
             return Ok(None);
         }
         if action == ACTION && data == &json!({"scope":"teams"}) {
             tx.commit().await?;
             return Ok(Some(json!({})));
         }
-        let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+        let global = grants.contains("AGENT_MANAGE_ALL");
         if action != ACTION {
             let (id, survivor, personal) = match action {
                 "update" => match ProjectionUpdate::deserialize(data) {
@@ -145,15 +161,7 @@ fn event<'a>(
         };
         // The Contact may already be gone. Resolve the same live agent scope
         // as a Memory read, without exposing the internal agent reference.
-        let visible: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM public.agents
-             WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3))",
-        )
-        .bind(agent_id)
-        .bind(actor.user.id)
-        .bind(global)
-        .fetch_one(&mut *tx)
-        .await?;
+        let visible = crate::app::agent::managed(&mut *tx, agent_id, actor.user.id, global).await?;
         tx.commit().await?;
         Ok(visible.then(|| json!({})))
     })

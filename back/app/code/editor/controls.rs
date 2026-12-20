@@ -33,10 +33,6 @@ impl Request {
 }
 
 impl Lease {
-    pub(super) fn owned(&self, actor: &Actor) -> bool {
-        self.user_id == actor.user.id && actor.session_family.as_ref() == Some(&self.session_family)
-    }
-
     pub(super) fn info(&self) -> Result<Value, ApiError> {
         let label = code::repositories::label(&self.home, &self.root).ok_or_else(denied)?;
         Ok(json!({
@@ -61,7 +57,7 @@ async fn navigate(
     authorize::require_any(&state.pool, &actor, &headers, &["CODE_ACCESS"]).await?;
     body.validate()?;
     let mut tx = state.pool.begin().await?;
-    let row = live(&mut tx, id, false).await.map_err(control_error)?;
+    let row = Lease::lock(&mut tx, id, false).await.map_err(control_error)?;
     if !row.owned(&actor) {
         return Err(gone());
     }
@@ -77,33 +73,25 @@ async fn heartbeat(
 ) -> Result<Json<Value>, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, &["CODE_ACCESS"]).await?;
     let mut tx = state.pool.begin().await?;
-    // Pin the family and lease before touching the broker. A late reply cannot
-    // retire a new cookie installed by a concurrent recovery.
-    let phase: String = sqlx::query_scalar(
-        "SELECT state FROM public.code_sessions WHERE id=$1 AND user_id=$2 AND session_family=$3 FOR UPDATE",
-    ).bind(id).bind(actor.user.id).bind(&actor.session_family).fetch_optional(&mut *tx).await?
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Editor session unavailable"))?;
-    if matches!(phase.as_str(), "opening" | "closing") {
-        return Err(offline("Editor session transition in progress"));
-    }
+    let phase = sessions::heartbeat(&mut tx, id, &actor).await?;
     let checked = async {
-        let row = live(&mut tx, id, false).await.map_err(control_error)?;
+        let row = Lease::lock(&mut tx, id, false).await.map_err(control_error)?;
         let (console, _) = row.target(&state, &mut tx).await.map_err(control_error)?;
         console.editor(&mut tx, &state, id, "touch", Value::Null).await
             .map_err(|reason| if reason=="gone" { gone() } else { offline(reason) })?;
-        live(&mut tx, id, false).await.map_err(control_error)?.info()
+        let info = row.info()?;
+        sessions::renew(&mut tx, id).await.map_err(control_error)?;
+        Ok::<_, ApiError>(info)
     }.await;
     match checked {
         Ok(info) => {
-            sqlx::query("UPDATE public.code_sessions SET expires_at=clock_timestamp()+interval '10 minutes' WHERE id=$1")
-                .bind(id).execute(&mut *tx).await?;
             tx.commit().await?;
             Ok(Json(json!({"state":"ready","workspace":info})))
         }
         Err(error) => {
             if error.status() == StatusCode::GONE && phase == "ready" {
-                sqlx::query("UPDATE public.code_sessions SET state='failed' WHERE id=$1")
-                    .bind(id).execute(&mut *tx).await?;
+                sessions::failed(&mut tx, id).await?;
+                sessions::wake(&mut tx).await?;
                 tx.commit().await?;
             }
             Err(error)

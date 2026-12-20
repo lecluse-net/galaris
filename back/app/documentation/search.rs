@@ -47,25 +47,23 @@ impl From<sqlx::Error> for SearchError {
 }
 
 pub(crate) async fn synchronize(corpus: &Corpus, db: &mut PgConnection) -> Result<(), SearchError> {
-    let keys = fingerprints(corpus);
-    let existing: std::collections::HashSet<String> = sqlx::query_scalar(
-        "SELECT fingerprint FROM public.documentation_passages WHERE fingerprint = ANY($1)",
+    // Ordinals refer to this immutable manifest. A complete index returns no
+    // records instead of sending every 64-character fingerprint back to Rust.
+    let missing: Vec<i64> = sqlx::query_scalar(
+        "SELECT source.ordinal FROM unnest($1::text[]) WITH ORDINALITY AS source(key, ordinal)
+         WHERE NOT EXISTS (
+             SELECT FROM public.documentation_passages p WHERE p.fingerprint=source.key
+         ) ORDER BY source.ordinal",
     )
-    .bind(keys)
+    .bind(fingerprints(corpus))
     .fetch_all(&mut *db)
-    .await?
-    .into_iter()
-    .collect();
-    let missing = corpus
-        .passages
-        .iter()
-        .filter(|passage| !existing.contains(&passage.fingerprint))
-        .collect::<Vec<_>>();
+    .await?;
     for batch in missing.chunks(100) {
         let mut keys = Vec::with_capacity(batch.len());
         let mut titles = Vec::with_capacity(batch.len());
         let mut contents = Vec::with_capacity(batch.len());
-        for passage in batch {
+        for &position in batch {
+            let passage = &corpus.passages[(position - 1) as usize];
             let page = &corpus.pages[passage.page];
             keys.push(passage.fingerprint.as_str());
             titles.push(format!(
@@ -172,8 +170,8 @@ where
             "Invalid documentation embedding model key or batch size.",
         ));
     }
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT id, title, content FROM public.documentation_passages
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, title, content, model_key FROM public.documentation_passages
          WHERE fingerprint = ANY($1) AND (model_key IS DISTINCT FROM $2 OR embedding IS NULL)
          ORDER BY id LIMIT $3",
     )
@@ -187,7 +185,7 @@ where
     }
     let vectors = embed(
         rows.iter()
-            .map(|(_, title, content)| format!("{title}\n\n{content}"))
+            .map(|(_, title, content, _)| format!("{title}\n\n{content}"))
             .collect(),
     )
     .await?;
@@ -206,20 +204,26 @@ where
         .iter()
         .map(|vector| vector_text(vector))
         .collect::<Vec<_>>();
-    let ids = rows.iter().map(|(id, _, _)| *id).collect::<Vec<_>>();
+    let (ids, original): (Vec<_>, Vec<_>) = rows.into_iter()
+        .map(|(id, _, _, model)| (id, model)).unzip();
+    // A provider can finish after a refresh or a newer model batch. Only
+    // publish a result for a surviving row still in the state we requested.
     let updated = sqlx::query(
         "WITH surviving AS MATERIALIZED (
-           SELECT id FROM public.documentation_passages WHERE id = ANY($1) ORDER BY id FOR UPDATE
+           SELECT id,model_key,embedding IS NULL AS missing FROM public.documentation_passages
+           WHERE id = ANY($1) ORDER BY id FOR UPDATE
          )
          UPDATE public.documentation_passages AS passage
             SET embedding = item.embedding::public.vector, model_key = $3, dimensions = $4
-         FROM surviving JOIN unnest($1::bigint[], $2::text[]) AS item(id, embedding) USING (id)
-         WHERE passage.id = surviving.id",
+         FROM surviving JOIN unnest($1::bigint[], $2::text[], $5::text[]) AS item(id, embedding, previous) USING (id)
+         WHERE passage.id = surviving.id AND surviving.model_key IS NOT DISTINCT FROM item.previous
+           AND (surviving.model_key IS DISTINCT FROM $3 OR surviving.missing)",
     )
     .bind(ids)
     .bind(serialized)
     .bind(model_key)
     .bind(dimensions as i32)
+    .bind(original)
     .execute(db)
     .await?;
     Ok(updated.rows_affected())

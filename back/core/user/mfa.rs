@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{State, rejection::JsonRejection},
-    http::{HeaderMap, StatusCode, header},
+    http::{StatusCode, header},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -15,7 +15,7 @@ use sha2::Sha256;
 use sqlx::{FromRow, PgConnection, types::Json as SqlJson};
 use subtle::ConstantTimeEq;
 
-use super::{Actor, WebAccount, password, sessions};
+use super::{SigningAccount, WebAccount, password, sessions};
 use crate::core::{
     http::{ApiError, AppState},
     params::crypto::Encryption,
@@ -30,6 +30,18 @@ pub(super) struct Factor {
 }
 
 impl Factor {
+    async fn status(pool: &sqlx::PgPool, user: i32) -> Result<Value, sqlx::Error> {
+        let (enabled, pending, remaining): (bool, bool, i32) = sqlx::query_as(
+            "SELECT totp_enabled,totp_secret_encrypted IS NOT NULL AND NOT totp_enabled,
+                json_array_length(recovery_code_hashes) FROM public.users WHERE id=$1",
+        )
+        .bind(user)
+        .fetch_one(pool)
+        .await?;
+        Ok(json!({"enabled":enabled,"setup_pending":pending,
+            "recovery_codes_remaining":remaining}))
+    }
+
     fn secret(&self, encryption: &Encryption) -> Result<Option<String>, ApiError> {
         self.totp_secret_encrypted
             .as_deref()
@@ -162,11 +174,8 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/auth/mfa/recovery-codes", post(regenerate))
 }
 
-const FACTOR_SQL: &str = "SELECT totp_enabled, totp_secret_encrypted, totp_last_counter, recovery_code_hashes FROM users WHERE id=$1";
-
-async fn load(db: impl sqlx::PgExecutor<'_>, id: i32) -> Result<Factor, ApiError> {
-    Ok(sqlx::query_as(FACTOR_SQL).bind(id).fetch_one(db).await?)
-}
+const FACTOR_COLUMNS: &str =
+    "totp_enabled,totp_secret_encrypted,totp_last_counter,recovery_code_hashes";
 
 fn encryption(state: &AppState) -> Result<&Encryption, ApiError> {
     state.encryption.as_deref().ok_or_else(ApiError::internal)
@@ -180,10 +189,7 @@ async fn status(
     State(state): State<AppState>,
     WebAccount(actor, _): WebAccount,
 ) -> Result<impl IntoResponse, ApiError> {
-    let factor = load(&state.pool, actor.user.id).await?;
-    Ok(private_json(json!({"enabled": factor.totp_enabled,
-        "setup_pending": factor.totp_secret_encrypted.is_some() && !factor.totp_enabled,
-        "recovery_codes_remaining": factor.recovery_code_hashes.len()})))
+    Ok(private_json(Factor::status(&state.pool, actor.user.id).await?))
 }
 
 fn uri_component(value: &str) -> String {
@@ -203,8 +209,7 @@ async fn setup(
     WebAccount(actor, headers): WebAccount,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut tx = state.pool.begin().await?;
-    actor.lock_web_session(&mut tx, &headers).await?;
-    let mut factor = load(&mut *tx, actor.user.id).await?;
+    let mut factor: Factor = actor.pin_web_row(&mut tx, &headers, FACTOR_COLUMNS, true).await?;
     if factor.totp_enabled {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -266,33 +271,30 @@ fn bad_code() -> ApiError {
 
 async fn confirm(
     State(state): State<AppState>,
-    WebAccount(actor, headers): WebAccount,
+    account: SigningAccount,
     body: Result<Json<Code>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    codes(state, actor, headers, input(body)?.code, true).await
+    codes(state, account, input(body)?.code, true).await
 }
 
 async fn regenerate(
     State(state): State<AppState>,
-    WebAccount(actor, headers): WebAccount,
+    account: SigningAccount,
     body: Result<Json<Code>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    codes(state, actor, headers, input(body)?.code, false).await
+    codes(state, account, input(body)?.code, false).await
 }
 
 async fn codes(
     state: AppState,
-    actor: Actor,
-    headers: HeaderMap,
+    SigningAccount(actor, headers, key): SigningAccount,
     code: String,
     confirm: bool,
 ) -> Result<impl IntoResponse, ApiError> {
     validate_code(&code)?;
-    let key = sessions::signing_key(&state).await?;
     let encryption = encryption(&state)?;
     let mut tx = state.pool.begin().await?;
-    actor.lock_web_session(&mut tx, &headers).await?;
-    let mut factor = load(&mut *tx, actor.user.id).await?;
+    let mut factor: Factor = actor.pin_web_row(&mut tx, &headers, FACTOR_COLUMNS, true).await?;
     if confirm {
         let secret = factor.secret(encryption)?.ok_or_else(|| {
             ApiError::new(StatusCode::BAD_REQUEST, "MFA setup has not been started")
@@ -317,9 +319,16 @@ async fn codes(
     Ok(private_json(json!({"recovery_codes": codes})))
 }
 
+#[derive(FromRow)]
+struct Credentials {
+    #[sqlx(flatten)]
+    factor: Factor,
+    hashed_password: String,
+}
+
 async fn disable(
     State(state): State<AppState>,
-    WebAccount(actor, headers): WebAccount,
+    SigningAccount(actor, headers, key): SigningAccount,
     body: Result<Json<Disable>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Disable {
@@ -327,15 +336,14 @@ async fn disable(
         password: secret,
     } = input(body)?;
     validate_code(&code)?;
-    let key = sessions::signing_key(&state).await?;
     let mut tx = state.pool.begin().await?;
-    actor.lock_web_session(&mut tx, &headers).await?;
-    let mut factor = load(&mut *tx, actor.user.id).await?;
-    let hash: String = sqlx::query_scalar("SELECT hashed_password FROM users WHERE id=$1")
-        .bind(actor.user.id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if !password::verify(&secret, &hash).await?
+    let Credentials {mut factor, hashed_password} = actor.pin_web_row(
+        &mut tx,
+        &headers,
+        "totp_enabled,totp_secret_encrypted,totp_last_counter,recovery_code_hashes,hashed_password",
+        true,
+    ).await?;
+    if !password::verify(&secret, &hashed_password).await?
         || !factor.consume(encryption(&state)?, &key, &code)?
     {
         return Err(ApiError::new(

@@ -33,16 +33,29 @@ pub(crate) async fn link_identity(
     }
 
     // Lock both identities in a stable order even if two users try to swap.
-    sqlx::query(
-        "SELECT id FROM public.messenger_users
-         WHERE service_id=$1 AND (galaris_user_id=$2 OR external_id=$3)
-         ORDER BY id FOR UPDATE",
+    let current = sqlx::query_as::<_, IdentityMapping>(
+        "WITH linked AS MATERIALIZED (
+             SELECT service_id,external_id,display_name,galaris_user_id,is_ai,agent_id,deleted_at,deleted_by
+             FROM public.messenger_users
+             WHERE service_id=$1 AND (galaris_user_id=$2 OR external_id=$3)
+             ORDER BY id FOR UPDATE
+         )
+         SELECT s.id AS service_id, s.code AS service_code, s.label AS service_label,
+                lower(trim(coalesce(nullif(s.messenger_config->>'service',''), s.code))) AS source,
+                linked.external_id, linked.display_name
+         FROM linked JOIN public.services s ON s.id=linked.service_id
+         WHERE linked.galaris_user_id=$2 AND linked.external_id=$3
+           AND NOT linked.is_ai AND linked.agent_id IS NULL
+           AND linked.deleted_at IS NULL AND linked.deleted_by IS NULL",
     )
     .bind(service)
     .bind(user)
     .bind(external)
-    .fetch_all(&mut **db)
+    .fetch_optional(&mut **db)
     .await?;
+    if let Some(mapping) = current {
+        return Ok(Link::Linked(mapping));
+    }
     // Directory reconciliation can turn a linked identity into a bot. Only
     // the replacement must still be human. Preserve any agent association.
     sqlx::query(

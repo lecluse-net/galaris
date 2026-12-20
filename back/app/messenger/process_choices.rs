@@ -199,14 +199,7 @@ impl Recipient {
         agent: i32,
         user: i32,
     ) -> Result<Self, InferenceError> {
-        let channels = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT value FROM public.params WHERE name='MESSENGER_ENABLED_CHANNELS' FOR SHARE",
-        )
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db)?
-        .flatten();
-        if !super::native_reply::native_channel_enabled(channels.as_deref())
+        if !super::native_input::channel_enabled(tx).await.map_err(db)?
             || !crate::core::authorize::lock_any(tx, user, None, &["CHAT_SEND"])
                 .await
                 .map_err(db)?
@@ -469,6 +462,37 @@ impl Participant {
         Ok(())
     }
 }
+
+pub(crate) async fn withdraw_human(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    agent: i32,
+    attempt: Uuid,
+    run: Uuid,
+    room: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    // A Chat submission may hold this row while waiting for the run.
+    // Retry a busy or missing row on the next tick.
+    let locked: Option<bool> = sqlx::query_scalar(
+        "SELECT status='PENDING' FROM public.messenger_interactions
+         WHERE id=$1 AND agent_id=$2 AND kind='process_human_activity'
+           AND metadata->'attempt_id'=to_jsonb($3::uuid)
+           AND metadata->'run_id'=to_jsonb($4::uuid) AND room_id=$5
+         FOR UPDATE SKIP LOCKED",
+    )
+    .bind(id)
+    .bind(agent)
+    .bind(attempt)
+    .bind(run)
+    .bind(room)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if locked == Some(true) {
+        close(tx, id).await?;
+    }
+    Ok(locked.is_some())
+}
+
 pub(crate) async fn close(tx: &mut Tx<'_>, id: Uuid) -> Result<(), sqlx::Error> {
     let pending:Option<(String,Option<String>)>=sqlx::query_as("UPDATE public.messenger_interactions SET status='CANCELLED',resolved_at=clock_timestamp()
  WHERE id=$1 AND kind IN ('process_human_activity','goal_referrer_question') AND status='PENDING' RETURNING room_id,prompt_message_id")

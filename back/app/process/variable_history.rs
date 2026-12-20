@@ -14,9 +14,8 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::run_access::{NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG};
+use super::run_access::{Access, require_run};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -37,82 +36,7 @@ pub(super) async fn read_graph(
     id: Uuid,
     agent: Option<i32>,
 ) -> Result<Value, ApiError> {
-    require_run(db, actor, headers, id, agent, Access::Graph).await
-}
-
-pub(super) enum Access {
-    Graph,
-    Read,
-    Control,
-    LaunchAsAgent,
-}
-
-/// File operations require the same live policy, without fetching a launch snapshot.
-pub(super) async fn require_run(
-    db: &mut PgConnection,
-    actor: &Actor,
-    headers: &HeaderMap,
-    id: Uuid,
-    agent: Option<i32>,
-    access: Access,
-) -> Result<Value, ApiError> {
-    const READ: &[&str] = &["PROCESS_READ", "PROCESS_EDIT", "PROCESS_ADMIN"];
-    const CONTROL: &[&str] = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
-    let (privileges, acl, projection) = match access {
-        Access::Graph => (
-            READ,
-            NATIVE_ACL,
-            "coalesce(r.launch_snapshot#>'{definition,graph}','{}'::jsonb)",
-        ),
-        Access::Read => (READ, NATIVE_ACL, "'true'::jsonb"),
-        Access::Control => (CONTROL, NATIVE_WRITE_ACL, "'true'::jsonb"),
-        Access::LaunchAsAgent => (CONTROL, NATIVE_ACL, "'true'::jsonb"),
-    };
-    if !authorize::check_any_in(&mut *db, actor, privileges).await? {
-        return Err(authorize::missing_privileges(headers, privileges));
-    }
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    if let Some(agent) = agent {
-        let managed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM public.agents
-             WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3))",
-        )
-        .bind(agent)
-        .bind(actor.user.id)
-        .bind(global)
-        .fetch_one(&mut *db)
-        .await?;
-        if !managed {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "Agent not found in the current management scope.",
-            ));
-        }
-    }
-    let admin =
-        agent.is_none() && authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
-    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let delegated = crate::app::services::process_administration_sql().replace("$1", "$4");
-    let graph: Option<Value> = sqlx::query_scalar(&format!(
-        "{PRINCIPALS}
-         SELECT CASE WHEN (d.deleted_at IS NULL AND d.code IS NOT NULL AND {acl})
-                      OR ($4 IS NOT NULL AND permission.unambiguous AND permission.delegated)
-                THEN {projection} END
-         FROM public.process_runs r
-         LEFT JOIN public.process_definitions d ON d.id=r.process_id
-         {SHARE_CONFIG}
-         CROSS JOIN LATERAL ({delegated}) permission
-         WHERE r.id=$1 AND r.deleted_at IS NULL AND r.engine_code='galaris'"
-    ))
-    .bind(id)
-    .bind(actor.user.id)
-    .bind(global)
-    .bind(agent)
-    .bind(admin)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Internal run not found"))?;
-    graph.ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Run access denied"))
+    Ok(require_run(db, actor, headers, id, agent, Access::Graph).await?.graph)
 }
 
 #[derive(Deserialize)]

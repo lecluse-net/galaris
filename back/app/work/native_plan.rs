@@ -358,10 +358,7 @@ async fn publish_locked(
     if !source.cost.is_finite() || source.cost < 0.0 || !total_cost.is_finite() {
         return Err(PlanPublishError::Unsupported);
     }
-    let mut children = Vec::with_capacity(plan.leaves.len());
-    for (index, leaf) in plan.leaves.iter().enumerate() {
-        children.push(materialize_leaf(tx, &source, evidence.work_id, index, leaf).await?);
-    }
+    let children = materialize_leaves(tx, &source, evidence.work_id, 0, &plan.leaves).await?;
     let receipt = Receipt {
         early_reports: None,
         inventory_items: None,
@@ -409,61 +406,87 @@ async fn publish_locked(
     if closed.rows_affected() != 1 {
         return Err(PlanPublishError::Conflict);
     }
+    super::control::publish(tx, evidence.work_id).await?;
     Ok(receipt.children)
 }
 
-async fn materialize_leaf(
+/// Bind the inherited scope and catalogue digest once per wave. Generate
+/// identities locally so the receipt follows plan order independently of
+/// PostgreSQL's row order. All rows and the receipt commit together.
+async fn materialize_leaves(
     tx: &mut Transaction<'_, Postgres>,
     source: &Source,
     root: Uuid,
-    index: usize,
-    leaf: &PlanStep,
-) -> Result<Uuid, PlanPublishError> {
-    let scope = &source.data["execution_scope"];
+    start: usize,
+    leaves: &[PlanStep],
+) -> Result<Vec<Uuid>, PlanPublishError> {
+    if start.saturating_add(leaves.len()) > MAX_PUBLISHED_LEAVES {
+        return Err(PlanPublishError::Conflict);
+    }
+    if leaves.is_empty() {
+        return Ok(Vec::new());
+    }
     let language = source.data["language"]
         .as_str()
         .filter(|language| matches!(*language, "en" | "fr" | "zh"))
         .ok_or(PlanPublishError::Unsupported)?;
-    let id = Uuid::new_v4();
-    let mut data = json!({
+    let mut common = json!({
         "pause_reasons":["plan"],
         "plan_depth":1,
-        "plan_step":index,
         "language":language,
-        "organization":leaf.organization,
         "artifact_policy":"none",
         "delivery_policy":"forbidden",
-        "_original_demand":leaf.objective,
-        "execution_scope":scope,
+        "execution_scope":source.data["execution_scope"],
     });
     if source.data["objective_is_standalone"] == Value::Bool(true) {
-        data["objective_is_standalone"] = Value::Bool(true);
-    }
-    if !leaf.tools.is_empty() {
-        data["plan_tools"] = json!(leaf.tools);
+        common["objective_is_standalone"] = Value::Bool(true);
     }
     if let Some(version) = reads::version(&source.attempt_data)? {
-        data["tool_catalog_version"] = json!(version);
+        common["tool_catalog_version"] = json!(version);
     }
-    sqlx::query(
+    #[derive(Serialize)]
+    struct Leaf<'a> {
+        id: Uuid,
+        label: &'a str,
+        objective: &'a str,
+        effort: &'static str,
+        details: Value,
+    }
+    let mut rows = Vec::with_capacity(leaves.len());
+    for (offset, leaf) in leaves.iter().enumerate() {
+        let mut details = json!({"plan_step":start+offset, "organization":leaf.organization});
+        if !leaf.tools.is_empty() {
+            details["plan_tools"] = json!(leaf.tools);
+        }
+        rows.push(Leaf {
+            id: Uuid::new_v4(),
+            label: &leaf.label,
+            objective: &leaf.objective,
+            effort: super::native_text::effort_code(leaf.effort),
+            details,
+        });
+    }
+    let inserted = sqlx::query(
         "INSERT INTO public.work
                (id,parent_id,label,objective,objective_media_type,status,paused,ai,cost,effort,
                 agent_id,requester_user_id,created_by,updated_by,lease_owner,data,project_task_id)
-             VALUES ($1,$2,$3,$4,'text/html','DISPATCH',true,false,0,$9,
-                     $5,$6,$6,$6,$7,$8,(SELECT project_task_id FROM public.work WHERE id=$2))",
+         SELECT leaf.id,$2,leaf.label,leaf.objective,'text/html','DISPATCH',true,false,0,leaf.effort,
+                $3,$4,$4,$4,$5,$6::jsonb||leaf.details||jsonb_build_object('_original_demand',leaf.objective),
+                (SELECT project_task_id FROM public.work WHERE id=$2)
+         FROM jsonb_to_recordset($1::jsonb) AS leaf(id uuid,label text,objective text,effort text,details jsonb)",
     )
-    .bind(id)
+    .bind(sqlx::types::Json(&rows))
     .bind(root)
-    .bind(&leaf.label)
-    .bind(&leaf.objective)
     .bind(source.agent_id)
     .bind(source.requester)
     .bind(WORKER)
-    .bind(data)
-    .bind(super::native_text::effort_code(leaf.effort))
+    .bind(common)
     .execute(&mut **tx)
     .await?;
-    Ok(id)
+    if inserted.rows_affected() != rows.len() as u64 {
+        return Err(PlanPublishError::Conflict);
+    }
+    Ok(rows.into_iter().map(|leaf| leaf.id).collect())
 }
 
 async fn children(
@@ -530,7 +553,7 @@ async fn settled_plan(
             .unwrap_or(&Value::Null)
             != &json!(claim.reasoning_effort)
         || !matches!(&request.output, Output::ToolJson { name, schema }
-            if name == "final_result" && *schema == plan_schema())
+            if name == "final_result" && schema == plan_schema())
         || identity["schema_version"] != "galaris.agent-run-identity/v1"
         || identity["work_step"] != "planning"
         || identity["work_id"] != json!(claim.work_id)
@@ -606,13 +629,16 @@ fn text_result_contract() -> Value {
 pub(super) fn planning_output() -> Output {
     Output::ToolJson {
         name: "final_result".into(),
-        schema: plan_schema(),
+        schema: plan_schema().clone(),
     }
 }
 
-pub(super) fn plan_schema() -> Value {
-    serde_json::from_str(include_str!("native_plan/plan_schema.json"))
-        .expect("checked-in Pydantic Plan schema must be JSON")
+pub(super) fn plan_schema() -> &'static Value {
+    static SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("native_plan/plan_schema.json"))
+            .expect("checked-in Pydantic Plan schema must be JSON")
+    });
+    &SCHEMA
 }
 
 #[cfg(test)]

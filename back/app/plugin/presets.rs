@@ -76,33 +76,26 @@ async fn selected(
     .fetch_all(&mut *db)
     .await?;
     let index = policy.watermark().await?;
+    let candidates: Vec<_> = rows.iter().filter(|row| {
+        row.manifest().is_some_and(|manifest| {
+            (manifest.declarative()
+                || policy.allowed(&row.code) && super::registry::published(policy, &row.digest))
+                && !index.as_ref().is_some_and(|index| index.is_revoked(&row.digest))
+                && (manifest.host_supported(&policy.host_version)
+                    || policy.forced(row.forced_host.as_deref()))
+        })
+    }).collect();
     let mut contributions = ActiveContributions::default();
-    for row in rows {
-        let Some(manifest) = row.manifest() else {
-            continue;
-        };
-        if !manifest.declarative()
-            && (!policy.allowed(&row.code) || !super::registry::published(policy, &row.digest))
-            || index
-                .as_ref()
-                .is_some_and(|index| index.is_revoked(&row.digest))
-            || !manifest.host_supported(&policy.host_version)
-                && !policy.forced(row.forced_host.as_deref())
-        {
-            continue;
-        }
-        if let Some(bundle) = row.verify(db, policy, true).await?
-            && bundle.presets_supported
-        {
+    StoredMetadata::verify_selected(db, policy, true, &candidates, |_, bundle| {
+        if bundle.presets_supported {
             contributions.file_protocols.extend(
-                bundle
-                    .manifest
-                    .file_protocol_labels()
+                bundle.manifest.file_protocol_labels()
                     .map(|(code, label)| (code.to_owned(), label.to_owned())),
             );
             contributions.presets.extend(bundle.presets);
         }
-    }
+    })
+    .await?;
     if policy.is_dev {
         let disabled: Vec<String> = sqlx::query_scalar(
             "SELECT code FROM public.plugin_development_samples WHERE NOT active

@@ -10,24 +10,31 @@ pub(super) async fn assert_active_user(
     connection: &mut PgConnection,
     user_id: i32,
 ) -> Result<(), AdmissionError> {
-    let active =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id = $1 AND is_active)")
-            .bind(user_id)
-            .fetch_one(connection)
-            .await?;
-    if active {
+    if crate::core::user::is_active(connection, user_id).await? {
         Ok(())
     } else {
         Err(AdmissionError::Inference(InferenceError::Forbidden))
     }
 }
 
+/// Serialize admissions and changes to either limits or credit for one user.
+pub(in crate::app::llm) async fn lock_user(
+    connection: &mut PgConnection,
+    user_id: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
+        .bind(USER_BUDGET_LOCK)
+        .bind(user_id)
+        .execute(&mut *connection)
+        .await?;
+    Ok(())
+}
+
 pub(super) async fn check(
     connection: &mut PgConnection,
     user_id: i32,
 ) -> Result<(), AdmissionError> {
-    let now = database_now(connection).await?;
-    check_at(connection, user_id, false, now).await
+    check_windows(connection, user_id, false).await.map(|_| ())
 }
 
 pub(super) async fn admit(
@@ -37,19 +44,14 @@ pub(super) async fn admit(
 ) -> Result<DateTime<Utc>, AdmissionError> {
     let Some(user_id) = user_id else {
         if let Some(round_id) = round_id {
-            reject_shared_capped_round(connection, round_id).await?;
+            return shared_round_start(connection, round_id).await;
         }
         return database_now(connection).await;
     };
 
-    sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
-        .bind(USER_BUDGET_LOCK)
-        .bind(user_id)
-        .execute(&mut *connection)
-        .await?;
+    lock_user(connection, user_id).await?;
     assert_active_user(connection, user_id).await?;
-    let now = database_now(connection).await?;
-    check_at(connection, user_id, true, now).await?;
+    let now = check_windows(connection, user_id, true).await?;
     sqlx::query(
         "INSERT INTO llm_user_budgets (user_id, session_started_at) VALUES ($1, $2)
          ON CONFLICT (user_id) DO UPDATE SET session_started_at = excluded.session_started_at
@@ -64,12 +66,12 @@ pub(super) async fn admit(
     Ok(now)
 }
 
-async fn reject_shared_capped_round(
+async fn shared_round_start(
     connection: &mut PgConnection,
     round_id: Uuid,
-) -> Result<(), AdmissionError> {
-    let has_capped_requester = sqlx::query_scalar(
-        "SELECT EXISTS (
+) -> Result<DateTime<Utc>, AdmissionError> {
+    let (now, has_capped_requester) = sqlx::query_as(
+        "SELECT clock_timestamp(), EXISTS (
             SELECT 1 FROM conversation_round_messages r
             JOIN messenger_messages m ON m.id = r.message_id
             JOIN llm_user_budgets b ON b.user_id = m.requester_user_id
@@ -83,7 +85,7 @@ async fn reject_shared_capped_round(
     if has_capped_requester {
         Err(AdmissionError::SharedRound)
     } else {
-        Ok(())
+        Ok(now)
     }
 }
 
@@ -93,51 +95,31 @@ async fn database_now(connection: &mut PgConnection) -> Result<DateTime<Utc>, Ad
         .await?)
 }
 
-async fn check_at(
+/// Use one database instant and snapshot for all UTC windows. CASE keeps
+/// uncapped users out of the call and grant ledgers and preserves the busy
+/// response while an earlier generation may still be accruing charges.
+async fn check_windows(
     connection: &mut PgConnection,
     user_id: i32,
     reject_running: bool,
-    now: DateTime<Utc>,
-) -> Result<(), AdmissionError> {
-    let capped: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM llm_user_budgets WHERE user_id = $1
-              AND coalesce(session_limit, weekly_limit, monthly_limit) IS NOT NULL
-         )",
-    )
-    .bind(user_id)
-    .fetch_one(&mut *connection)
-    .await?;
-    if !capped {
-        return Ok(());
-    }
-
-    if reject_running {
-        let busy = sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM llm_calls WHERE user_id = $1 AND status = 'running'
-             )",
-        )
-        .bind(user_id)
-        .fetch_one(&mut *connection)
-        .await?;
-        if busy {
-            return Err(AdmissionError::BudgetBusy);
-        }
-    }
-
-    let exhausted = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM llm_user_budgets b
-            CROSS JOIN LATERAL (
+) -> Result<DateTime<Utc>, AdmissionError> {
+    let (now, outcome): (DateTime<Utc>, String) = sqlx::query_as(
+        "WITH clock AS MATERIALIZED (SELECT clock_timestamp() AS at_time)
+         SELECT at_time, CASE
+           WHEN coalesce(b.session_limit,b.weekly_limit,b.monthly_limit) IS NULL THEN 'open'
+           WHEN $2 AND EXISTS (
+             SELECT 1 FROM llm_calls c WHERE c.user_id=b.user_id AND c.status='running'
+           ) THEN 'busy'
+           WHEN EXISTS (
+            SELECT 1 FROM LATERAL (
                 SELECT
-                    CASE WHEN b.session_started_at <= $2
-                           AND $2 < b.session_started_at + interval '5 hours'
+                    CASE WHEN b.session_started_at <= at_time
+                           AND at_time < b.session_started_at + interval '5 hours'
                          THEN b.session_started_at END AS session_start,
-                    date_bin(interval '168 hours', $2,
+                    date_bin(interval '168 hours', at_time,
                         timestamptz '1970-01-05 00:00:00+00'
                         + make_interval(hours => b.weekly_reset_hour)) AS week_start,
-                    date_trunc('month', $2, 'UTC') AS month_start
+                    date_trunc('month', at_time, 'UTC') AS month_start
             ) AS windows
             CROSS JOIN LATERAL (VALUES
                 ('session', windows.session_start, windows.session_start + interval '5 hours', b.session_limit),
@@ -146,7 +128,7 @@ async fn check_at(
                     ((windows.month_start AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC',
                     b.monthly_limit)
             ) AS period(name, starts, ends, ceiling)
-            WHERE b.user_id = $1 AND period.ceiling IS NOT NULL
+            WHERE period.ceiling IS NOT NULL
               AND coalesce((
                     SELECT sum(greatest(c.cost, c.inference_cost)) FROM llm_calls c
                     WHERE c.user_id = b.user_id AND c.started_at >= period.starts AND c.started_at < period.ends
@@ -156,15 +138,18 @@ async fn check_at(
                     WHERE g.user_id = b.user_id AND g.period = period.name
                       AND g.window_start = period.starts
                   ), 0)
-         )",
+           ) THEN 'exhausted'
+           ELSE 'open'
+         END
+         FROM clock LEFT JOIN public.llm_user_budgets b ON b.user_id=$1",
     )
     .bind(user_id)
-    .bind(now)
+    .bind(reject_running)
     .fetch_one(connection)
     .await?;
-    if exhausted {
-        Err(AdmissionError::BudgetExhausted)
-    } else {
-        Ok(())
+    match outcome.as_str() {
+        "open" => Ok(now),
+        "busy" => Err(AdmissionError::BudgetBusy),
+        _ => Err(AdmissionError::BudgetExhausted),
     }
 }

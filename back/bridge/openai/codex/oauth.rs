@@ -1,4 +1,4 @@
-//! The Python bridge and Rust inference share the provider row and its encrypted credentials.
+//! Keep token exchange and account binding here. The LLM domain owns provider locks and storage.
 
 use std::time::Duration;
 
@@ -10,7 +10,10 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use url::form_urlencoded::Serializer;
 
-use crate::{app::harness::contracts::InferenceError, core::params::crypto::Encryption};
+use crate::{
+    app::{harness::contracts::InferenceError, llm::codex_accounts},
+    core::params::crypto::Encryption,
+};
 
 pub(super) const CODEX_BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
@@ -18,13 +21,6 @@ pub(super) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const REFRESH_SKEW_SECONDS: f64 = 120.0;
 const MAX_TOKEN_RESPONSE: usize = 64 * 1024;
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
-
-const SESSION_CREDENTIALS: &str = "SELECT p.base_url, p.oauth_credentials
-    FROM public.llm_providers p LEFT JOIN public.users u ON u.id = p.user_id
-    WHERE p.id = $1 AND p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
-      AND p.is_active AND p.deleted_at IS NULL AND p.subscription_acknowledged
-      AND ((u.id = $2 AND u.is_active)
-        OR ($2 IS NULL AND p.user_id IS NULL AND p.chatgpt_configured))";
 
 pub(crate) struct CodexSession {
     access_token: String,
@@ -120,10 +116,7 @@ pub(super) async fn load_with_issuer(
         owner_id,
     };
     let stored = assert_session_credentials(
-        sqlx::query_as(SESSION_CREDENTIALS)
-            .bind(provider_id)
-            .bind(owner_id)
-            .fetch_optional(pool)
+        codex_accounts::credentials(pool, provider_id, owner_id)
             .await
             .map_err(storage_error)?,
     )?;
@@ -132,7 +125,7 @@ pub(super) async fn load_with_issuer(
         return session(&credentials, &stored, scope);
     }
 
-    // Both backends lock this exact row before sending a rotating refresh token.
+    // Lock this exact row before sending a rotating refresh token.
     let mut transaction = pool.begin().await.map_err(storage_error)?;
     let stored = locked_credentials(&mut transaction, provider_id, owner_id).await?;
     let credentials = decode_credentials(encryption, &stored)?;
@@ -141,6 +134,7 @@ pub(super) async fn load_with_issuer(
         return session(&credentials, &stored, scope);
     }
     refresh_locked(
+        pool,
         transaction,
         client,
         issuer,
@@ -191,6 +185,7 @@ async fn refresh_rejected_with_issuer(
         return Ok(current);
     }
     refresh_locked(
+        pool,
         transaction,
         client,
         issuer,
@@ -203,6 +198,7 @@ async fn refresh_rejected_with_issuer(
 }
 
 async fn refresh_locked(
+    pool: &PgPool,
     mut transaction: Transaction<'_, Postgres>,
     client: &Client,
     issuer: &str,
@@ -217,8 +213,12 @@ async fn refresh_locked(
     let refreshed = match refresh_credentials(client, issuer, refresh_token).await {
         Ok(credentials) => credentials,
         Err(RefreshFailure::Rejected) => {
-            write_credentials(&mut transaction, scope.provider_id, None).await?;
-            transaction.commit().await.map_err(storage_error)?;
+            codex_accounts::write_credentials(&mut transaction, scope.provider_id, None)
+                .await
+                .map_err(storage_error)?;
+            crate::core::store::commit(transaction, pool, &["llm_providers"])
+                .await
+                .map_err(storage_error)?;
             return Err(InferenceError::Unavailable(
                 "Connect your ChatGPT account again",
             ));
@@ -234,8 +234,12 @@ async fn refresh_locked(
     if rejected.is_some_and(|binding| !session.matches_account(binding)) {
         return Err(InferenceError::Forbidden);
     }
-    write_credentials(&mut transaction, scope.provider_id, Some(&encrypted)).await?;
-    transaction.commit().await.map_err(storage_error)?;
+    codex_accounts::write_credentials(&mut transaction, scope.provider_id, Some(&encrypted))
+        .await
+        .map_err(storage_error)?;
+    crate::core::store::commit(transaction, pool, &["llm_providers"])
+        .await
+        .map_err(storage_error)?;
     if rejected.is_some_and(|binding| {
         !session.replaces_bearer(binding) || !credentials_are_fresh(&refreshed, now_seconds())
     }) {
@@ -261,10 +265,7 @@ pub(super) async fn session_revision(
     owner_id: Option<i32>,
 ) -> Result<[u8; 32], InferenceError> {
     let stored = assert_session_credentials(
-        sqlx::query_as(SESSION_CREDENTIALS)
-            .bind(provider_id)
-            .bind(owner_id)
-            .fetch_optional(connection)
+        codex_accounts::credentials_in(connection, provider_id, owner_id)
             .await
             .map_err(storage_error)?,
     )?;
@@ -276,11 +277,7 @@ async fn locked_credentials(
     provider_id: i32,
     owner_id: Option<i32>,
 ) -> Result<String, InferenceError> {
-    let query = format!("{SESSION_CREDENTIALS} FOR UPDATE OF p");
-    let row = sqlx::query_as(&query)
-        .bind(provider_id)
-        .bind(owner_id)
-        .fetch_optional(connection)
+    let row = codex_accounts::lock_credentials(connection, provider_id, owner_id)
         .await
         .map_err(storage_error)?;
     assert_session_credentials(row)
@@ -300,22 +297,6 @@ fn assert_session_credentials(
         .ok_or(InferenceError::Unavailable(
             "Connect your ChatGPT account again",
         ))
-}
-
-async fn write_credentials(
-    connection: &mut PgConnection,
-    provider_id: i32,
-    credential: Option<&str>,
-) -> Result<(), InferenceError> {
-    sqlx::query(
-        "UPDATE public.llm_providers SET oauth_credentials=$2, updated_at=clock_timestamp() WHERE id=$1",
-    )
-    .bind(provider_id)
-    .bind(credential)
-    .execute(connection)
-    .await
-    .map(|_| ())
-    .map_err(storage_error)
 }
 
 fn decode_credentials(encryption: &Encryption, stored: &str) -> Result<Value, InferenceError> {

@@ -1,7 +1,7 @@
 //! Committed response content is shared by the call receipt and the attempt.
 //! Only the enclosing transaction binds a digest to a producer.
 use super::super::{files, hydrate_input, stream};
-use super::{AIMessage, PgConnection, Postgres, StoreError, Transaction, Uuid, Value, json};
+use super::{AIMessage, PgConnection, StoreError, Uuid, Value, json};
 use crate::app::harness::contracts::StreamMode;
 
 pub(crate) async fn freeze_content(run: Uuid, result: &mut Value) -> Result<(), StoreError> {
@@ -93,32 +93,55 @@ pub(super) async fn compact_result(run: Uuid, result: Value) -> Result<Value, St
     Ok(projected)
 }
 
-/// Caller has already authorized the execution. A physical ID alone cannot
-/// select another run's content or an uncommitted file.
-pub(crate) async fn physical_result(
-    tx: &mut Transaction<'_, Postgres>,
+#[derive(sqlx::FromRow)]
+pub(crate) struct PhysicalResult {
     run: Uuid,
     call: Uuid,
-) -> Result<Option<Value>, StoreError> {
-    let Some(mut result) = sqlx::query_scalar::<_, Value>(
-        "SELECT e.payload->'result' FROM llm_call_events e
-         JOIN llm_calls c ON c.id=e.call_id
+    model: Option<i32>,
+    result: Value,
+}
+
+impl PhysicalResult {
+    /// Hydrate one committed receipt at a time after releasing the DB connection.
+    pub(crate) async fn read(mut self) -> Result<(Uuid, Option<i32>, Value), StoreError> {
+        read_content(self.run, &mut self.result).await?;
+        Ok((self.call, self.model, receipt(self.result)))
+    }
+}
+
+/// Caller has already authorized the execution. A physical ID alone cannot
+/// select another run's content or an uncommitted file.
+pub(crate) async fn physical_results(
+    db: &mut PgConnection,
+    run: Uuid,
+    calls: &[Uuid],
+) -> Result<Vec<PhysicalResult>, StoreError> {
+    if calls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query_as::<_, PhysicalResult>(
+        "SELECT e.inference_id AS run,c.id AS call,c.llm_id AS model,e.payload->'result' AS result
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS requested(id,ordinal)
+         JOIN llm_calls c ON c.id=requested.id
          JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
-         WHERE e.call_id=$1 AND e.inference_id=$2 AND a.inference_id=$2
-           AND c.status<>'running' AND e.payload->>'kind'='result'",
+         JOIN llm_call_events e ON e.call_id=c.id AND e.inference_id=$2
+         WHERE a.inference_id=$2 AND c.status<>'running' AND e.payload->>'kind'='result'
+         ORDER BY requested.ordinal",
     )
-    .bind(call)
+    .bind(calls)
     .bind(run)
-    .fetch_optional(&mut **tx)
-    .await?
-    else {
-        return Ok(None);
-    };
-    if result["metadata"]["llm_call_id"] != json!(call) || !result["success"].is_boolean() {
+    .fetch_all(db)
+    .await?;
+    if rows.len() != calls.len()
+        || rows.iter().zip(calls).any(|(row, call)| {
+            row.call != *call
+                || row.result["metadata"]["llm_call_id"] != json!(call)
+                || !row.result["success"].is_boolean()
+        })
+    {
         return Err(StoreError::storage());
     }
-    read_content(run, &mut result).await?;
-    Ok(Some(receipt(result)))
+    Ok(rows)
 }
 
 /// Only used after the caller has checked its live supervision or capture

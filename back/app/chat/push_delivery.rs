@@ -10,10 +10,10 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        agent::dialogue::lock_human_dialogue_for_role,
+        agent::dialogue::lock_role_contact,
         messenger::native_events::{self, NewMessage},
     },
-    core::{params, websocket},
+    core::{authorize, params, websocket},
 };
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -94,12 +94,18 @@ pub(super) struct Claim {
     pub locked_at: DateTime<Utc>,
 }
 
-pub(super) async fn has_due(pool: &PgPool) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(&format!(
-        "SELECT EXISTS(SELECT FROM public.chat_push_deliveries WHERE {READY})"
-    ))
+/// Inspect the queue once, including crash leases. Use the database clock
+/// for eligibility even if the worker's wall clock differs from PostgreSQL.
+pub(super) async fn next_delay(pool: &PgPool) -> Result<Option<std::time::Duration>, sqlx::Error> {
+    let (due, now) = sqlx::query_as::<_, (Option<DateTime<Utc>>, DateTime<Utc>)>(
+        "SELECT min(CASE WHEN status='pending' THEN available_at
+                    ELSE coalesce(locked_at+interval '5 minutes',statement_timestamp()) END),
+                statement_timestamp()
+         FROM public.chat_push_deliveries WHERE status IN ('pending','sending')",
+    )
     .fetch_one(pool)
-    .await
+    .await?;
+    Ok(due.map(|time| (time - now).to_std().unwrap_or_default()))
 }
 
 /// Each attempt fences stale workers using both the attempt and start time.
@@ -170,22 +176,11 @@ pub(super) async fn prepare(
 
     // The global dialogue privilege must belong to a role that can also use
     // Chat; never combine two different delegated roles to authorize a push.
-    let roles: Vec<i32> = sqlx::query_scalar(
-        "SELECT a.role_id FROM public.users u
-         JOIN public.assignments a ON a.user_id=u.id AND a.deleted_at IS NULL
-         JOIN public.role_privileges grant_chat ON grant_chat.role_id=a.role_id
-         JOIN public.privileges p ON p.id=grant_chat.privilege_id AND p.code='CHAT_ACCESS'
-         WHERE u.id=$1 AND u.is_active ORDER BY a.role_id FOR SHARE OF u,a,grant_chat,p",
-    )
-    .bind(row.user_id)
-    .fetch_all(&mut **db)
-    .await?;
-    for role in roles {
-        if lock_human_dialogue_for_role(db, row.agent_id, row.user_id, Some(role)).await? {
-            return Ok(Some(row));
-        }
+    let roles = authorize::lock_roles_for(db, row.user_id, "CHAT_ACCESS").await?;
+    if roles.is_empty() || !lock_role_contact(db, row.agent_id, row.user_id, &roles).await? {
+        return Ok(None);
     }
-    Ok(None)
+    Ok(Some(row))
 }
 
 /// Only classified outcomes are persisted. Provider bodies, destinations,

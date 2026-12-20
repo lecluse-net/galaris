@@ -9,6 +9,9 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
+use std::time::Duration;
+use tokio::time::{Instant, sleep, sleep_until};
+use tokio_util::sync::CancellationToken;
 
 pub(in crate::app::llm) struct PendingDirect {
     ticket: Ticket,
@@ -16,8 +19,28 @@ pub(in crate::app::llm) struct PendingDirect {
 }
 
 impl PendingDirect {
-    pub async fn wake(&self) {
-        self.ticket.wake().await
+    /// Tokens and grants can be revoked while a provider stays full.
+    /// Check only the caller's authority until the next admission turn.
+    pub async fn wait_for_turn<E, F: Future<Output = Result<(), E>>>(
+        &self,
+        stop: &CancellationToken,
+        deadline: Instant,
+        recheck: impl Fn() -> F,
+    ) -> Result<bool, E> {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => Ok(false),
+            _ = sleep_until(deadline) => Ok(false),
+            _ = self.ticket.wake() => Ok(true),
+            error = async {
+                loop {
+                    sleep(Duration::from_secs(3)).await;
+                    if let Err(error) = recheck().await {
+                        break error;
+                    }
+                }
+            } => Err(error),
+        }
     }
 
     pub(super) async fn admit(
@@ -61,8 +84,11 @@ impl PendingDirect {
         if !queued.ticket.try_turn() {
             return Err(AdmissionError::ProviderCapacity);
         }
-        if let Err(error) = check_provider_capacity(tx, model.provider_id, priority, limit).await {
-            queued.ticket.defer(true);
+        let shared = model.catalog_code.as_deref() == Some("openai-codex");
+        if let Err(error) = check_provider_capacity(tx, model.provider_id, priority, limit, shared).await {
+            if matches!(error, AdmissionError::ProviderCapacity) {
+                queued.ticket.defer(true);
+            }
             return Err(error);
         }
         let started_at = match budget::admit(tx, Some(requester), None).await {

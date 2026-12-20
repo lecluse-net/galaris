@@ -94,15 +94,10 @@ pub(crate) async fn bind_identity<'a>(
 ) -> Result<(), InferenceError> {
     request["direct_agent_role"] = json!(actor.role_id);
     if let Some(hash) = actor.api_token_hash.as_deref() {
-        let token = sqlx::query_scalar::<_, i32>(
-            "SELECT id FROM user_tokens WHERE user_id=$1 AND token_hash=$2 AND enabled FOR SHARE",
-        )
-        .bind(actor.user.id)
-        .bind(hash)
-        .fetch_optional(db)
-        .await
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)?;
+        let token = crate::core::user::lock_token_by_hash(db, actor.user.id, hash)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?;
         request["direct_token_ref"] = json!(token);
     }
     Ok(())
@@ -127,14 +122,9 @@ pub(crate) async fn recheck_grant(
     if let Some(token) = request.get("direct_token_ref") {
         let token =
             serde_json::from_value::<i32>(token.clone()).map_err(|_| InferenceError::Forbidden)?;
-        let valid = sqlx::query_scalar::<_, i32>(
-            "SELECT id FROM user_tokens WHERE user_id=$1 AND id=$2 AND enabled FOR SHARE",
-        )
-        .bind(owner)
-        .bind(token)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|_| InferenceError::Storage)?;
+        let valid = crate::core::user::lock_token(tx, owner, token)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
         if valid.is_none() {
             return Err(InferenceError::Forbidden);
         }

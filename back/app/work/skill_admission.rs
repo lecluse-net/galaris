@@ -182,26 +182,16 @@ pub(crate) async fn authorized(
     {
         return Err(InferenceError::Forbidden);
     }
-    for grant in REQUIRED {
-        if !authorize::lock_any(tx, requester, Some(receipt.role_id), &[grant])
-            .await
-            .map_err(|_| InferenceError::Storage)?
-        {
-            return Err(InferenceError::Forbidden);
-        }
+    let granted = authorize::lock_granted_codes_in(tx, requester, Some(receipt.role_id), &REQUIRED)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    if !REQUIRED.iter().all(|grant| granted.contains(*grant)) {
+        return Err(InferenceError::Forbidden);
     }
-    let code: String = sqlx::query_scalar(
-        "SELECT s.code FROM public.services s JOIN public.params p ON p.name='galaris.agent_id'
-         JOIN public.agents a ON p.value=a.id::text AND a.id=$2 AND a.deleted_at IS NULL
-         WHERE s.id=$1 AND jsonb_typeof(s.rest_config)='object' AND s.rest_config<>'{}'::jsonb
-           AND a.agent_driver IN ('internal','claude_embedded') FOR SHARE OF s,p,a",
-    )
-    .bind(receipt.service_id)
-    .bind(agent)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .ok_or(InferenceError::Forbidden)?;
+    let code = crate::app::services::management_read::lock_skill_target(tx, receipt.service_id, agent)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)?;
     if skill::service_skill_target(receipt.service_id, &code) != receipt.target {
         return Err(InferenceError::Forbidden);
     }

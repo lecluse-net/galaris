@@ -148,18 +148,16 @@ pub(super) async fn campaign(
     }
     let offset = (page - 1).checked_mul(limit).ok_or(INVALID)?;
     // Keep ownership, page and revision consensus in one database snapshot.
-    let mut value: Value = sqlx::query_scalar(include_str!("../process_campaign.sql"))
-        .bind(id)
-        .bind(agent)
-        .bind(limit)
-        .bind(offset)
-        .fetch_optional(&mut **tx)
+    use super::super::process_campaign::{Audience, report};
+    report(tx, id, Audience::Agent(agent), page, limit, offset)
         .await
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(INVALID)?;
-    value["page"] = json!(page);
-    value["page_size"] = json!(limit);
-    Ok(value)
+        .map_err(|error| {
+            if error.status().is_client_error() {
+                INVALID
+            } else {
+                InferenceError::Storage
+            }
+        })
 }
 
 fn storage(_: sqlx::Error) -> InferenceError {
@@ -226,8 +224,10 @@ pub(super) async fn cancellation(
     if terminal && !settled && !dispatch["authorization_permit"].is_null() {
         let permit: Uuid =
             serde_json::from_value(dispatch["authorization_permit"].clone()).map_err(|_| denied)?;
-        let context_key:String=sqlx::query_scalar("SELECT context_key FROM public.service_action_authorizations WHERE id=$1 AND agent_id=$2 AND capability_name=$3 FOR UPDATE")
-            .bind(permit).bind(owner).bind(action).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(denied)?;
+        let context_key = deferred::lock_context_key(tx, permit, owner, action)
+            .await
+            .map_err(storage)?
+            .ok_or(denied)?;
         let context = deferred::Context {
             runtime: input["runtime"].as_str().ok_or(denied)?,
             context_key: &context_key,

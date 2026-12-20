@@ -323,7 +323,17 @@ async fn postgres_services_coexist_journal_filters_and_revokes_without_reopening
     let remembered: Value = propose("next").await.unwrap().json().await.unwrap();
     assert_ne!(remembered["request_id"], pending["request_id"]);
     assert_eq!(remembered["claimed"], true);
-    for outcome in ["completed", "failed"] {
+    // A runtime receipt is scoped to this grant even when the principal
+    // also owns another operation. An uncertain outcome can be finalized
+    // once, and subsequent reports cannot replace the terminal receipt.
+    let foreign = client
+        .post(format!("{control}/receipt"))
+        .bearer_auth(&bearer)
+        .header("X-Galaris-Run-Context", &context)
+        .json(&json!({"request_id":ids[2],"outcome":"failed"}))
+        .send().await.unwrap();
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+    for outcome in ["outcome_unknown", "completed", "failed"] {
         let response = client
             .post(format!("{control}/receipt"))
             .bearer_auth(&bearer)
@@ -342,6 +352,26 @@ async fn postgres_services_coexist_journal_filters_and_revokes_without_reopening
         .await
         .unwrap();
     assert_eq!(final_state["status"], "completed");
+    let saved: String = sqlx::query_scalar(
+        "SELECT encrypted_receipt FROM public.service_action_authorizations WHERE id=$1",
+    )
+    .bind(request)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(encryption.decrypt(&saved).unwrap(), r#"{"result":"completed"}"#);
+    let (status, page) = get(client, &visible, &viewer).await;
+    assert_eq!(status, StatusCode::OK);
+    let remembered = page["items"].as_array().unwrap().iter()
+        .find(|row| row["capability_name"] == "read_file").unwrap();
+    assert_eq!(remembered["active"], true);
+    assert_eq!(remembered["can_revoke"], true);
+    let permission = remembered["id"].as_str().unwrap();
+    client.delete(format!("{permissions}/{permission}"))
+        .bearer_auth(&editor).send().await.unwrap().error_for_status().unwrap();
+    let fresh: Value = propose("after-revocation").await.unwrap().json().await.unwrap();
+    assert_eq!(fresh["status"], "pending");
+    assert_ne!(fresh["claimed"], true);
     sqlx::query("UPDATE runtime_run_grants SET active=false WHERE id=$1")
         .bind(grant)
         .execute(&pool)

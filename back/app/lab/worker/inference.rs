@@ -53,22 +53,6 @@ pub(super) fn merge_accounting(items: &[Value]) -> Value {
     cost::summary(&entries.iter().collect::<Vec<_>>())
 }
 
-async fn receipts(state: &AppState, id: Uuid) -> Result<Value, String> {
-    let rows = sqlx::query_as::<_, cost::CostRow>(
-        "SELECT c.id AS call_id,c.purpose,c.status,c.cost,c.inference_cost,
-         c.cost_estimated,c.is_subscription,c.usage->'_galaris_cost' AS evidence
-         FROM public.llm_inference_attempts a
-         JOIN public.llm_calls c ON c.inference_attempt_id=a.id
-         WHERE a.inference_id=$1 ORDER BY a.number,c.started_at,c.id",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|_| STORAGE)?;
-    let entries = rows.into_iter().filter_map(cost::call).collect::<Vec<_>>();
-    Ok(cost::summary(&entries.iter().collect::<Vec<_>>()))
-}
-
 fn request(run: &RunClaim, system: &str, prompt: &str, output: Output) -> InferenceRequest {
     let judge = run.phase == "judgment";
     let config = if judge {
@@ -150,13 +134,7 @@ async fn execute(
         execution.map_err(|_| STORAGE)?;
         let mut changes = llm::store::Changes::new(id);
         loop {
-            let status = sqlx::query_scalar::<_, InferenceState>(
-                "SELECT status::text FROM public.llm_inferences WHERE id=$1",
-            )
-            .bind(id)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(|_| STORAGE)?;
+            let status = store.status(id).await.map_err(|_| STORAGE)?;
             if status.is_terminal() {
                 return Ok::<_, &str>(status);
             }
@@ -170,7 +148,7 @@ async fn execute(
     .await
     .map_err(|_| FAILED);
     // A failed read of the accepted answer must not erase a paid attempt.
-    let summary = receipts(state, id).await?;
+    let summary = cost::inference_summary(&state.pool, id).await.map_err(|_| STORAGE)?;
     total.cost += summary["recorded_cost"].as_f64().ok_or(STORAGE)?;
     total.accounting = merge_accounting(&[total.accounting.take(), summary]);
     let status = status??;

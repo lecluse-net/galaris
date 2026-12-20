@@ -24,6 +24,15 @@ natifs d'autorisation et de fraîcheur restent appliqués.
 
 ## Préparation et reprise sous charge
 
+Le serveur suit les Works actifs indépendamment des sessions ouvertes. Le
+planificateur natif charge jusqu’à 100 candidats et garde en mémoire des
+identifiants de tentative, de bail et d’inférence, une révision, une échéance
+et des abonnements aux changements. Une demande de pause ou d’arrêt validée
+réveille la tentative concernée. Le résultat d’une inférence réveille aussi
+son consommateur. Les autres tentatives encore à jour évitent de relire leur
+journal. Les transitions vérifient le bail et les droits en base. Après un
+redémarrage, la file durable permet de reconstruire ces références.
+
 Par défaut, chaque worker exécute au plus quatre tours de conversation simultanés.
 Même lorsque ces quatre places sont occupées, il peut livrer le résultat d'une
 mission. Le total des tours et livraisons en cours est limité à cinq. Les
@@ -48,6 +57,21 @@ l’applique sans appeler le modèle de nouveau. [Contrat de reprise](../../../.
 Les discussions et les travaux disposent de files de préparation MCP indépendantes.
 La limite fournisseur est partagée en base. Le scheduler réserve la capacité
 interactive avant la prise d'un travail de fond. [Admission LLM](../../../../_bmad-output/decisions/0181-provider-llm-admission.md)
+
+Après une coupure, un appel interrompu peut encore occuper le dernier créneau
+d’un fournisseur. La passerelle Claude embarquée attend la libération du créneau
+avant tout envoi, sans conserver de connexion SQL. Le signal PostgreSQL
+`llm_provider_capacity` réveille les demandes en attente du fournisseur concerné.
+La passerelle vérifie à nouveau les droits, la demande, le budget et la configuration
+du modèle. Un changement de destination ou de clé pendant l’attente empêche l’envoi.
+Le réveil ne rejoue jamais l’appel interrompu.
+
+Après un premier refus de capacité, un Work qui utilise des outils vérifie si
+sa priorité lui permettrait de partir. Si la file reste saturée, le serveur
+contrôle la tentative, le bail et la limite de requêtes puis reprend l’attente.
+Dès qu’une place paraît disponible, il revérifie les outils et leurs droits
+avant de tenter la réservation sous verrou. Une révocation pendant l’attente
+peut donc être détectée à ce moment-là. Aucun envoi ne la précède.
 
 ## Détection de coordonnées dans le Dispatcher
 
@@ -110,12 +134,31 @@ est nécessaire uniquement pour les outils Console. La passerelle reconstruit le
 déclarations à partir du catalogue signé et vérifie chaque résultat précédent.
 Une modification des droits ou du compte invalide l'autorisation en cours.
 
+Pendant la construction d’un catalogue MCP, les outils d’un même compte
+partagent les lectures de la politique du service et des délégations. Les
+verrous restent ceux de la transaction appelante. Une nouvelle découverte,
+même dans cette transaction, relit les droits. L’approbation et l’exécution
+vérifient à nouveau le compte sélectionné.
+
 Le moteur commun à Rig et Claude traite les appels et conserve les reçus chiffrés.
-Lorsqu'une approbation est requise, Claude attend la réponse sans maintenir de
-transaction ouverte. Un refus de création avant écriture permet au modèle de
-corriger le chemin. Si la transmission du reçu échoue après création du document,
-la révision reste enregistrée et une relance ne peut pas rejouer l'écriture.
-Deep garde ses autorisations propres.
+Avec Claude, le SDK peut lancer un outil dès qu’il reçoit la fin du bloc correspondant.
+La passerelle transmet le texte au fil de l’eau. Elle retient la fin du premier bloc
+d’outil et la suite ordonnée du flux jusqu’à l’enregistrement de la proposition et
+de l’issue de l’appel. Si le fournisseur coupe le flux avant sa fin, le SDK ne reçoit
+aucun bloc d’outil complet à exécuter.
+
+Pour une approbation de Work, le serveur s’abonne avant de lire l’état durable,
+puis libère la transaction. Une décision, une annulation ou l’échéance de la
+demande interrompt l’attente. Une vérification au bout de 10 s couvre aussi
+les révocations silencieuses. Ce délai passe à 1 s si l’écoute est indisponible.
+Pour les Works déjà suspendus, la lecture commune repère les demandes
+résolues, absentes ou expirées. Le redémarrage déclenche une vérification
+complète des droits. Tant que la demande reste en attente, les événements
+d’autres Works ne déclenchent plus cette vérification détaillée à chaque fois.
+
+Un refus avant écriture permet au modèle de corriger le chemin. Si la transmission
+du reçu échoue après création du document, la révision reste enregistrée et une
+relance ne peut pas rejouer l’écriture. Deep garde ses autorisations propres.
 
 Pour un Work, le résultat énumère les outils dont l’appel a été traité,
 dans l’ordre de leur première utilisation. Le compteur inclut chaque appel,

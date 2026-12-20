@@ -70,13 +70,9 @@ pub(crate) async fn attachment(
     )).bind(room).bind(file).bind(file_key(file)).bind(uri).bind(viewer_agent.is_none().then_some(user)).bind(viewer_agent).fetch_optional(&mut **db).await? else {
         return Ok(None);
     };
-    if let Some((name, editor)) = rename {
-        sqlx::query("UPDATE public.files SET name=$2,updated_at=now(),updated_by=$3 WHERE id=$1")
-            .bind(file)
-            .bind(&name)
-            .bind(editor)
-            .execute(&mut **db)
-            .await?;
+    if let Some((name, editor)) = rename
+        && crate::core::storage::rename_file(db, file, &name, editor).await?
+    {
         item.name = name;
         super::super::notify_message(db, room, item.message_id, false).await?;
     }
@@ -98,11 +94,7 @@ pub(crate) async fn capacity(
     )
     .fetch_one(&mut **db)
     .await?;
-    let limit = limit
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|v| (1..=1000).contains(v))
-        .unwrap_or(1000)
-        * 1_000_000;
+    let limit = super::super::native_input::attachment_limit(limit.as_deref());
     let max = max
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|v| *v >= 1_000_000)

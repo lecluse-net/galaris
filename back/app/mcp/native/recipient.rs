@@ -15,18 +15,15 @@ pub(super) async fn require_send(
     tx: &mut Tx<'_>,
     claim: &WorkClaim,
     requester: i32,
-) -> Result<(), InferenceError> {
-    let role:Value=sqlx::query_scalar("SELECT coalesce(data->'native_chat_work_role_id',data#>'{native_openai,role}','null'::jsonb)
-        FROM public.work_attempts WHERE id=$1 FOR SHARE")
-        .bind(claim.attempt_id).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    let role = serde_json::from_value(role).map_err(|_| InferenceError::Forbidden)?;
+) -> Result<Option<i32>, InferenceError> {
+    let role = crate::app::work::inference::tool_effects::requester_role(tx, claim).await?;
     if !crate::core::authorize::lock_any(tx, requester, role, &["CHAT_SEND"])
         .await
         .map_err(|_| InferenceError::Storage)?
     {
         return Err(InferenceError::Forbidden);
     }
-    Ok(())
+    Ok(role)
 }
 
 pub(super) struct Grant {
@@ -43,39 +40,41 @@ pub(super) async fn personal_room(
     connection: i32,
     requester: i32,
 ) -> Result<(Uuid, Uuid), InferenceError> {
-    let rows=sqlx::query_as::<_,(Uuid,Uuid)>("SELECT r.id,u.id FROM public.messenger_rooms r
-        JOIN public.messenger_room_users m ON m.room_id=r.id AND m.role='owner'
-        JOIN public.messenger_users u ON u.id=m.user_id AND u.service_id=$3 AND u.galaris_user_id=$2
-          AND u.external_id='user:'||$2::integer::text AND NOT u.is_ai AND u.deleted_at IS NULL
-        WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text'
-          AND r.deleted_at IS NULL ORDER BY r.id LIMIT 2")
-        .bind(connection).bind(requester).bind(service).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    let [(room, sender)] = rows.as_slice() else {
-        return Err(InferenceError::Forbidden);
-    };
-    Ok((*room, *sender))
+    crate::app::messenger::personal_room(tx, service, connection, requester)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)
 }
 
 pub(super) async fn direct(
     tx: &mut Tx<'_>,
     context: &Context,
+    access: &Access,
     tool: &caps::Tool,
 ) -> Result<(i32, i32, Grant), InferenceError> {
     let (claim, _) = context.work()?;
     let agent = claim.agent_id;
-    let requester = authorize_work(tx, claim)
-        .await?
-        .requester_user_id
-        .ok_or(InferenceError::Forbidden)?;
-    service_reads::require_owner(tx, agent, Some(requester)).await?;
+    let requester = access.work_owner()?;
     let (service, connection) = caps::room_account(tx, agent, Some(tool)).await?;
     crate::app::work::inference::tool_effects::room_reader(tx, claim, requester, connection)
         .await?;
     require_send(tx, claim, requester).await?;
+    let grant = direct_recipient(tx, claim, requester, service, connection).await?;
+    Ok((service, connection, grant))
+}
+
+/// File delivery already holds the room, role and send permission locks.
+pub(super) async fn direct_recipient(
+    tx: &mut Tx<'_>,
+    claim: &WorkClaim,
+    requester: i32,
+    service: i32,
+    connection: i32,
+) -> Result<Grant, InferenceError> {
     let (room, sender) = personal_room(tx, service, connection, requester).await?;
     // Team scope is independent from direct delivery. Bind it even if an earlier
     // mutation has since made a child Work ineligible in this execution.
-    let scope = match caps::dialogue_account(tx, agent, true).await {
+    let scope = match caps::dialogue_account(tx, claim.agent_id, true).await {
         Ok((s, c, scope)) if (s, c) == (service, connection) => Some(scope),
         Err(InferenceError::Forbidden) => None,
         Err(e) => return Err(e),
@@ -86,29 +85,20 @@ pub(super) async fn direct(
         claim.attempt_id
     ))
     .into();
-    Ok((
-        service,
-        connection,
-        Grant {
-            digest,
-            requester,
-            peer: false,
-            room,
-            sender,
-        },
-    ))
+    Ok(Grant { digest, requester, peer: false, room, sender })
 }
 
 pub(super) async fn bind(
     tx: &mut Tx<'_>,
     context: &Context,
+    access: &Access,
 ) -> Result<(i32, i32, &'static str, Value, Permit), InferenceError> {
-    let peer = match delegation::source(tx, context, true).await {
+    let peer = match delegation::source(tx, context, access, true).await {
         Ok(grant) => Some(grant),
         Err(InferenceError::Forbidden) => None,
         Err(e) => return Err(e),
     };
-    let (service, connection, mut grant) = match direct(tx, context, &caps::PEER_MESSAGE).await {
+    let (service, connection, mut grant) = match direct(tx, context, access, &caps::PEER_MESSAGE).await {
         Ok(v) => v,
         Err(InferenceError::Forbidden) => {
             let (s, c, d) = peer.ok_or(InferenceError::Forbidden)?;

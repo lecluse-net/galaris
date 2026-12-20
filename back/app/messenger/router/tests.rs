@@ -148,6 +148,21 @@ async fn postgres_messenger_discovery_and_permission_scope() {
     .fetch_one(&pool)
     .await
     .unwrap();
+    // Live and revoked routes in one transaction must not leak between
+    // agents or survive a rollback. A duplicate request is one address.
+    let mut routes = pool.begin().await.unwrap();
+    let requested = [connection, -1, connection];
+    let live = directory::active_messenger_routes(&mut routes, agent, &requested).await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[&connection].1, "internal");
+    assert!(directory::active_messenger_routes(&mut routes, -1, &requested).await.unwrap().is_empty());
+    sqlx::query(
+        "INSERT INTO public.connection_params(connection_id,param_name,param_value)
+         VALUES($1,'chat.channel_enabled','false')
+         ON CONFLICT(connection_id,param_name) DO UPDATE SET param_value='false'",
+    ).bind(connection).execute(&mut *routes).await.unwrap();
+    assert!(directory::active_messenger_routes(&mut routes, agent, &requested).await.unwrap().is_empty());
+    routes.rollback().await.unwrap();
     let directory = format!("{url}/users?agent_id={agent}&query=user%3A{owner}");
     assert_eq!(
         client
@@ -415,6 +430,7 @@ async fn remote_directory(
         .unwrap();
     let directory = format!("{url}/users?agent_id={agent}&query=person");
     let mut results = Vec::new();
+    let mut observed = Vec::new();
     for _ in 0..2 {
         results.push(
             client
@@ -427,6 +443,12 @@ async fn remote_directory(
                 .await
                 .unwrap(),
         );
+        let versions: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT u.id,u.xmin::text FROM public.messenger_users u
+             JOIN public.connections c ON c.service_id=u.service_id
+             WHERE c.id=ANY($1) ORDER BY u.id",
+        ).bind(&connections).fetch_all(pool).await.unwrap();
+        observed.push(versions);
     }
     let diagnostics = client
         .post(format!("{url}/configuration/test"))
@@ -452,6 +474,8 @@ async fn remote_directory(
         std::panic::resume_unwind(failure);
     }
     assert_eq!(results[0], results[1]);
+    assert_eq!(observed[0].len(), 2);
+    assert_eq!(observed[0], observed[1], "repeated discovery rewrote unchanged identities");
     let users = results[0].as_array().unwrap();
     assert_eq!(users.len(), 2, "{users:?}");
     assert_eq!(users[0]["external_id"], "@person:example.invalid");

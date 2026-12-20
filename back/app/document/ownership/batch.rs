@@ -96,9 +96,15 @@ async fn prepare_batch(
     mut updates: BTreeMap<Uuid, Update>,
 ) -> Result<Vec<Prepared>, ApiError> {
     let user = actor.user.id;
-    let global = authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let process_admin = authorize::lock_any(tx, user, actor.role_id, &["PROCESS_ADMIN"]).await?;
-    let admin = authorize::lock_any(tx, user, actor.role_id, &["DOCUMENT_ADMIN"]).await?;
+    let grants = authorize::lock_granted_codes_in(
+        tx,
+        user,
+        actor.role_id,
+        &["AGENT_MANAGE_ALL", "PROCESS_ADMIN", "DOCUMENT_ADMIN", "DOCUMENT_ASSIGN_ALL_USERS"],
+    ).await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
+    let process_admin = grants.contains("PROCESS_ADMIN");
+    let admin = grants.contains("DOCUMENT_ADMIN");
     let ids: Vec<_> = updates.keys().copied().collect();
     let acl = live_acl::candidate_editor_subquery();
     let sql = format!(
@@ -140,7 +146,9 @@ async fn prepare_batch(
             "Only the document owner can transfer ownership.",
         ));
     }
-    let recipients = recipients(tx, actor, global, updates.values()).await?;
+    let recipients = recipients(
+        tx, actor, global, grants.contains("DOCUMENT_ASSIGN_ALL_USERS"), updates.values(),
+    ).await?;
     let mut prepared = Vec::new();
     for entry in locked {
         let update = updates.remove(&entry.head.id).ok_or_else(not_found)?;
@@ -166,6 +174,7 @@ async fn recipients<'a>(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     global: bool,
+    all_users: bool,
     updates: impl Iterator<Item = &'a Update>,
 ) -> Result<BTreeMap<i32, Option<i32>>, ApiError> {
     let mut users = BTreeSet::new();
@@ -177,18 +186,12 @@ async fn recipients<'a>(
         };
     }
     let user = actor.user.id;
-    if users.iter().any(|&id| id != user)
-        && !authorize::lock_any(tx, user, actor.role_id, &["DOCUMENT_ASSIGN_ALL_USERS"]).await?
-    {
+    if users.iter().any(|&id| id != user) && !all_users {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "User owner denied"));
     }
     if !users.is_empty() {
-        let active: Vec<i32> = sqlx::query_scalar(
-            "SELECT id FROM public.users WHERE id=ANY($1) AND is_active ORDER BY id FOR SHARE",
-        )
-        .bind(users.iter().copied().collect::<Vec<_>>())
-        .fetch_all(&mut **tx)
-        .await?;
+        let ids = users.iter().copied().collect::<Vec<_>>();
+        let active = crate::core::user::lock_active_many(tx, &ids).await?;
         if active.len() != users.len() {
             return Err(invalid("User owner not found."));
         }
@@ -196,15 +199,8 @@ async fn recipients<'a>(
     if agents.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let active: Vec<(i32, Option<i32>)> = sqlx::query_as(
-        "SELECT id,user_id FROM public.agents
-         WHERE id=ANY($1) AND deleted_at IS NULL AND ($2 OR user_id=$3) ORDER BY id FOR SHARE",
-    )
-    .bind(agents.iter().copied().collect::<Vec<_>>())
-    .bind(global)
-    .bind(user)
-    .fetch_all(&mut **tx)
-    .await?;
+    let ids = agents.iter().copied().collect::<Vec<_>>();
+    let active = crate::app::agent::lock_managed_managers(tx, &ids, user, global).await?;
     if active.len() != agents.len() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Agent not found"));
     }

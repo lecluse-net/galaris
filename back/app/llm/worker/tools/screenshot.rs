@@ -71,8 +71,7 @@ impl Pending {
         let wait = async {
             let mut beat = tokio::time::interval(WORKER_INTERVAL);
             beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            let mut poll = tokio::time::interval(Duration::from_millis(500));
-            poll.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let mut poll = crate::app::signals::DESKTOP_SCREEN.clock(Duration::from_millis(500));
             loop {
                 tokio::select! {
                     biased;
@@ -82,18 +81,18 @@ impl Pending {
                         if control!=ExecutionControl::Running{return Err(control_failure(control))}
                         check_origin(pool,Some(key),parent,request).await?;
                     }
-                    _=poll.tick()=>if let Some(image)=consent::take(pool,claim,self.id,key).await?{return Ok(image)}
+                    _=poll.tick()=>{
+                        poll.after(Duration::from_secs(2));
+                        if let Some(image) = consent::take(pool, claim, self.id, key).await? {
+                            return Ok(image);
+                        }
+                    }
                 }
             }
         };
         let response = wait.await;
         if response.is_err() {
-            sqlx::query("DELETE FROM chat_desktop_screen_requests WHERE id=$1 AND round_id=$2")
-                .bind(self.id)
-                .bind(claim.round_id)
-                .execute(pool)
-                .await
-                .map_err(|_| STORAGE)?;
+            consent::cancel(pool, claim, self.id).await?;
         }
         let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
         store

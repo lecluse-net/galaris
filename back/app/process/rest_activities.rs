@@ -1,10 +1,13 @@
 //! Resume one durable REST intent at a time per occurrence. Services owns
 //! the network operation. Only a committed transition to started may send.
 use super::{legacy_graph, scheduled_admission};
-use crate::{app::services::rest, core::params::crypto::Encryption};
+use crate::{
+    app::services::rest,
+    core::{health::rollout, params::crypto::Encryption},
+};
 use serde_json::{Value, json};
 use sqlx::{Acquire, FromRow, PgConnection, PgPool, Postgres, Transaction};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -19,92 +22,144 @@ mod tests;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+pub(super) async fn wake(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    crate::core::websocket::notify(db, "process.rest", None, Value::Null).await
+}
+
 pub(crate) async fn serve(pool: PgPool, shutdown: CancellationToken, key: Option<Arc<Encryption>>) {
-    let mut timer = crate::app::signals::PROCESS.clock(Duration::from_secs(3));
-    let mut tasks = tokio::task::JoinSet::new();
+    let mut timer = crate::app::signals::PROCESS_REST.clock(Duration::from_secs(3));
+    let mut tasks = tokio::task::JoinSet::<Result<(), sqlx::Error>>::new();
+    let mut active = HashMap::new();
     let mut cursor = None;
+    let mut scan = false;
     loop {
-        tokio::select! {
+        let reservation = tokio::select! {
             biased;
-            _ = shutdown.cancelled() => return,
-            Some(done)=tasks.join_next(),if !tasks.is_empty()=>{
-                timer.retry();
-                if !matches!(done,Ok(Ok(()))){tracing::warn!("Process REST activity interrupted");}
-                continue
+            _ = shutdown.cancelled() => break,
+            Some(done) = tasks.join_next_with_id(), if !tasks.is_empty() => {
+                let task = match done {
+                    Ok((task, Ok(()))) => task,
+                    Ok((task, Err(error))) => {
+                        tracing::warn!(%error, "Process REST activity failed");
+                        task
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Process REST activity interrupted");
+                        error.id()
+                    }
+                };
+                active.remove(&task);
+                if !scan {
+                    timer.retry();
+                }
+                continue;
             }
-            _ = timer.tick() => {}
-        }
+            // Keep the pending wake while the gate is closed, even if a
+            // completed transport wins this select and releases its receipt.
+            _ = timer.tick(), if !scan && tasks.len() < 4 => {
+                scan = true;
+                continue;
+            }
+            permit = rollout::admitted(), if scan => permit,
+        };
+        scan = false;
         let slots = 4 - tasks.len();
-        if slots == 0 {
-            continue;
-        }
-        let Ok(Ok(ids)) = timeout(Duration::from_secs(5), discover(&pool, cursor, slots)).await
-        else {
+        let owned = active.values().copied().collect::<Vec<_>>();
+        let Ok(Ok((ids, deadline))) = timeout(
+            Duration::from_secs(5), discover(&pool, cursor, slots, &owned),
+        ).await else {
             timer.retry();
             tracing::warn!("Process REST reservation recovery failed");
             continue;
         };
-        // A crash can leave an in-flight REST intent without a live task.
-        // Recover at its persisted lease boundary without resending the call.
-        timer.deadline(sqlx::query_scalar(
-            "SELECT min(greatest(
-                CASE WHEN pg_input_is_valid(a.receipt->>'lease_until','timestamptz')
-                     THEN (a.receipt->>'lease_until')::timestamptz END,
-                CASE WHEN pg_input_is_valid(r.engine_metadata#>>'{native,lease_until}','timestamptz')
-                     THEN (r.engine_metadata#>>'{native,lease_until}')::timestamptz END))
-             FROM process_node_attempts a JOIN process_node_runs n ON n.id=a.node_run_id
-             JOIN process_runs r ON r.id=n.run_id
-             WHERE r.engine_code='galaris' AND r.deleted_at IS NULL
-               AND r.status IN ('running','waiting','paused','cancelling')
-               AND n.status IN ('waiting','cancelling','cancelled')
-               AND a.status IN ('rest_ready','claiming','started')
-               AND a.work_id IS NULL AND a.child_run_id IS NULL
-               AND (a.receipt ? 'lease_until' OR r.engine_metadata#>>'{native,lease_until}' IS NOT NULL)"
-        ).fetch_one(&pool).await);
-        cursor = if ids.len() == slots {
-            ids.last().copied()
-        } else {
-            None
-        };
-        for (_, id) in ids {
-            if shutdown.is_cancelled() {
-                return;
+        drop(reservation);
+        timer.deadline(Ok(deadline));
+        let full = ids.len() == slots;
+        if !full {
+            cursor = None;
+        }
+        for position in ids {
+            if shutdown.is_cancelled() { break; }
+            // Never wait for another permit while holding one. If a drain
+            // interrupted the page, resume after the last admitted attempt.
+            let Some(permit) = rollout::enter() else {
+                scan = true;
+                break;
+            };
+            let id = position.id;
+            if full {
+                cursor = Some(position);
             }
             let pool = pool.clone();
             let key = key.clone();
-            tasks.spawn(async move { step(&pool, id, key.as_deref()).await });
+            let task = tasks.spawn(async move {
+                let _permit = permit;
+                step(&pool, id, key.as_deref()).await
+            });
+            active.insert(task.id(), id);
+        }
+    }
+    // A started request may already have reached its provider. Give its
+    // receipt the supervisor's shutdown grace period before lease recovery.
+    while let Some(done) = tasks.join_next().await {
+        if !matches!(done, Ok(Ok(()))) {
+            tracing::warn!("Process REST activity interrupted during shutdown");
         }
     }
 }
 
-type Position = (chrono::DateTime<chrono::Utc>, Uuid);
+type Deadline = Option<chrono::DateTime<chrono::Utc>>;
+
+#[derive(Clone, Copy, FromRow)]
+struct Position {
+    created_at: chrono::DateTime<chrono::Utc>,
+    id: Uuid,
+    through: chrono::DateTime<chrono::Utc>,
+}
+
 async fn discover(
     pool: &PgPool,
     cursor: Option<Position>,
     slots: usize,
-) -> Result<Vec<Position>, sqlx::Error> {
+    active: &[Uuid],
+) -> Result<(Vec<Position>, Deadline), sqlx::Error> {
     let mut db = pool.acquire().await?;
-    recover(&mut db, None).await?;
-    page(&mut db, cursor, slots, None).await
+    let (_, deadline) = recover(&mut db, None).await?;
+    let ids = page(&mut db, cursor, slots, None, active).await?;
+    Ok((ids, deadline))
 }
 
 async fn page(
     db: &mut PgConnection,
-    cursor: Option<Position>,
+    mut cursor: Option<Position>,
     slots: usize,
     run: Option<Uuid>,
+    active: &[Uuid],
 ) -> Result<Vec<Position>, sqlx::Error> {
-    sqlx::query_as(&format!(
-        "SELECT a.created_at,a.id {SCOPE}
-         AND ($1::timestamptz IS NULL OR (a.created_at,a.id)>($1,$2))
-         AND ($4::uuid IS NULL OR r.id=$4) ORDER BY a.created_at,a.id LIMIT $3"
-    ))
-    .bind(cursor.map(|v| v.0))
-    .bind(cursor.map(|v| v.1))
-    .bind(slots as i64)
-    .bind(run)
-    .fetch_all(db)
-    .await
+    // Freeze a database time boundary for each pass. New arrivals cannot
+    // keep the cursor moving forever past receipts returned behind it.
+    let sql = format!(
+        "SELECT a.created_at,a.id,coalesce($6::timestamptz,statement_timestamp()) AS through {SCOPE}
+         AND ($1::timestamptz IS NULL OR ((a.created_at,a.id)>($1,$2) AND a.created_at<=$6))
+         AND ($4::uuid IS NULL OR r.id=$4) AND NOT a.id=ANY($5::uuid[])
+         ORDER BY a.created_at,a.id LIMIT $3"
+    );
+    loop {
+        let ids = sqlx::query_as(&sql)
+            .bind(cursor.map(|v| v.created_at))
+            .bind(cursor.map(|v| v.id))
+            .bind(slots as i64)
+            .bind(run)
+            .bind(active)
+            .bind(cursor.map(|v| v.through))
+            .fetch_all(&mut *db)
+            .await?;
+        // A whole page of receipts can arrive in one wake, all at or before
+        // the cursor. Wrap once before deciding the queue is empty.
+        if !ids.is_empty() || cursor.take().is_none() {
+            return Ok(ids);
+        }
+    }
 }
 
 const SCOPE: &str = include_str!("rest_activities/scope.sql");
@@ -237,10 +292,9 @@ async fn handle(tx: &mut Tx<'_>, row: &Activity, key: Option<&Encryption>) -> Tr
 // One statement fences the Python settle_claim transition on the same run and
 // attempt. Clearing the old worker token also fences a late worker result.
 // A started attempt is an uncertainty barrier even beyond its deadline.
-async fn recover(db: &mut PgConnection, run: Option<Uuid>) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query(include_str!("rest_activities/recover.sql"))
+async fn recover(db: &mut PgConnection, run: Option<Uuid>) -> Result<(i64, Deadline), sqlx::Error> {
+    sqlx::query_as(include_str!("rest_activities/recover.sql"))
         .bind(run)
-        .execute(db)
-        .await?
-        .rows_affected())
+        .fetch_one(db)
+        .await
 }

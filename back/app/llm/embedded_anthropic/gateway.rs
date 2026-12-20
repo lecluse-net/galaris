@@ -18,7 +18,10 @@ use crate::{
         harness::contracts::{AIResult, InferenceError, InferenceOrigin, UsageQuality},
         llm::{
             embedded_limit::{self, LimitError},
-            model_admission::{AdmissionError, AdmittedModel, TokenPricing, admit_model},
+            worker::{arbitration::Ticket, call_timeout_minutes},
+            model_admission::{
+                AdmissionError, AdmittedModel, TokenPricing, admit_model, anthropic_still_saturated,
+            },
             store::{
                 CallAccounting, CallAdmission, DetachedCall, InferenceAuthority, InferenceStore,
                 StoreError, check_gateway_attempt,
@@ -27,7 +30,7 @@ use crate::{
     },
     core::{
         http::AppState,
-        params::{self, crypto::Encryption},
+        params::crypto::Encryption,
     },
 };
 
@@ -40,6 +43,7 @@ const KEEPALIVE: Duration = Duration::from_secs(30);
 const SSE: &str = "text/event-stream";
 const MAX_COUNT_REPLY: usize = 16 * 1024;
 const COUNT_TIMEOUT: Duration = Duration::from_secs(30);
+const CALL_PRIORITY: i32 = 2;
 
 use crate::app::llm::chat_proxy::anthropic;
 
@@ -137,77 +141,8 @@ async fn messages(
         .header(header::ACCEPT, SSE)
         .body(wire);
     let request = with_sdk_betas(request, &headers)?;
-    let timeout_minutes = params::stored_value(&state.pool, "LLM_CALL_TIMEOUT_MINUTES")
-        .await
-        .map_err(StoreError::from)?
-        .as_deref()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| (1..=1440).contains(value))
-        .unwrap_or(30);
-
-    let store = InferenceStore::new(state.pool.clone());
-    let (journal, result) = journal_request(&body, &authority);
-    let mut transaction = state.pool.begin().await.map_err(StoreError::from)?;
-    let live = origin
-        .authorize_provider_io(
-            &mut transaction,
-            encryption,
-            authority.requester_user_id,
-            tools.clone(),
-            &body,
-        )
-        .await?;
-    embedded_limit::enforce(
-        &mut transaction,
-        live.run_id,
-        live.agent_id,
-        live.origin,
-        live.purpose,
-        live.request_limit,
-    )
-    .await
-    .map_err(|error| match error {
-        LimitError::InvalidClaim => InferenceError::Forbidden.into(),
-        LimitError::Storage => InferenceError::Storage.into(),
-        LimitError::Exhausted => GatewayError::RequestLimit,
-    })?;
-    let (call_scope, admission) = call_admission(&model, &live);
-    let call = store
-        .start_detached_call_in(
-            &mut transaction,
-            &call_scope,
-            &journal,
-            &admission,
-            origin.claims.inference_attempt,
-        )
-        .await?;
-    origin
-        .authorize_provider_io(
-            &mut transaction,
-            encryption,
-            authority.requester_user_id,
-            tools.clone(),
-            &body,
-        )
-        .await?;
-    transaction.commit().await.map_err(StoreError::from)?;
-
-    let call_id = call.id().to_string();
-    let mut pending = PendingCall {
-        store,
-        call: Some(call),
-        tool_journal: tools
-            .requires_binding()
-            .then(|| (state.pool.clone(), encryption.clone(), live.origin)),
-        receipt: Receipt::new(result, tools),
-        pricing: model.pricing,
-        started: Instant::now(),
-        deadline: Instant::now() + Duration::from_secs(timeout_minutes * 60),
-        next_keepalive: Instant::now() + KEEPALIVE,
-        shutdown: state.shutdown,
-        settlement_cancelled: None,
-    };
-    pending.receipt.result.usage.requests = 1;
+    let (call_id, mut pending) =
+        admit_generation(state, origin, authority, model, body, tools).await?;
     let upstream = pending.await_transport(request.send()).await;
     let upstream = match upstream {
         Ok(wire)
@@ -252,6 +187,184 @@ async fn messages(
         HeaderValue::from_str(&call_id).map_err(|_| InferenceError::Storage)?,
     );
     Ok(response)
+}
+
+async fn admit_generation(
+    state: AppState,
+    origin: EmbeddedOrigin,
+    authority: EmbeddedAuthority,
+    model: AdmittedModel,
+    body: Map<String, Value>,
+    tools: super::Tools,
+) -> Result<(String, PendingCall), GatewayError> {
+    let encryption = state.encryption.as_deref().ok_or(InferenceError::Forbidden)?;
+    let timeout = Duration::from_secs(
+        u64::from(call_timeout_minutes(&state.pool).await.map_err(StoreError::from)?) * 60,
+    );
+
+    let store = InferenceStore::new(state.pool.clone());
+    let (journal, result) = journal_request(&body, &authority);
+    // The local SDK must not resend a model request after a server crash.
+    // Wait only before physical admission, while an earlier owner may still
+    // hold the provider's last permit. A refusal by any other guard is final.
+    let ticket = Ticket::embedded(authority.requester_user_id, authority.run_id, model.provider_id);
+    let mut control = match authority.origin {
+        InferenceOrigin::Work { work_id, .. } => Some(crate::app::work::Control::subscribe(&state.pool, work_id)),
+        _ => None,
+    };
+    let queue_deadline = Instant::now() + timeout;
+    let mut waited = false;
+    let mut retry_work_tools = false;
+    let (call, live, pricing) = loop {
+        if state.shutdown.is_cancelled() {
+            return Err(InferenceError::Cancelled.into());
+        }
+        if Instant::now() >= queue_deadline {
+            return Err(GatewayError::Capacity);
+        }
+        if !ticket.try_turn() {
+            waited = true;
+            tokio::select! {
+                biased;
+                _ = state.shutdown.cancelled() => return Err(InferenceError::Cancelled.into()),
+                _ = sleep_until(queue_deadline) => return Err(GatewayError::Capacity),
+                _ = async { if let Some(work) = &mut control { work.changed().await } }, if control.is_some() => {
+                    let mut tx = state.pool.begin().await.map_err(StoreError::from)?;
+                    let live = origin.authorize(&mut tx, encryption).await?;
+                    if live.requester_user_id != authority.requester_user_id {
+                        return Err(InferenceError::Forbidden.into());
+                    }
+                    tx.commit().await.map_err(StoreError::from)?;
+                }
+                _ = ticket.wake() => {}
+            }
+            continue;
+        }
+        let mut transaction = state.pool.begin().await.map_err(StoreError::from)?;
+        // After a locked refusal, a release for another priority or a recovery
+        // wake may still leave this class full. Only defer on this hint. Any
+        // chance of dispatch requires the complete grant and history again.
+        let still_full = retry_work_tools
+            && anthropic_still_saturated(
+                &mut transaction,
+                model.provider_id,
+                authority.model_id,
+                CALL_PRIORITY,
+                authority.requester_user_id,
+            )
+            .await?;
+        let live = if still_full {
+            let live = origin.authorize(&mut transaction, encryption).await?;
+            if live.requester_user_id != authority.requester_user_id {
+                return Err(InferenceError::Forbidden.into());
+            }
+            live
+        } else {
+            origin
+                .authorize_provider_io(
+                    &mut transaction,
+                    encryption,
+                    authority.requester_user_id,
+                    tools.clone(),
+                    &body,
+                )
+                .await?
+        };
+        embedded_limit::enforce(
+            &mut transaction,
+            live.run_id,
+            live.agent_id,
+            live.origin,
+            live.purpose,
+            live.request_limit,
+        )
+        .await
+        .map_err(|error| match error {
+            LimitError::InvalidClaim => InferenceError::Forbidden.into(),
+            LimitError::Storage => InferenceError::Storage.into(),
+            LimitError::Exhausted => GatewayError::RequestLimit,
+        })?;
+        let (call_scope, admission) = call_admission(&model, &live);
+        if still_full {
+            let _ = check_gateway_attempt(
+                &mut transaction,
+                origin.claims.inference_attempt,
+                live.requester_user_id,
+                &admission,
+                &journal["origin"],
+            )
+            .await?;
+            live.ensure_unexpired(&mut transaction).await?;
+            transaction.rollback().await.map_err(StoreError::from)?;
+            ticket.defer(true);
+            continue;
+        }
+        let call = match store
+            .start_detached_call_in(
+                &mut transaction,
+                &call_scope,
+                &journal,
+                &admission,
+                origin.claims.inference_attempt,
+            )
+            .await
+        {
+            Ok(call) => call,
+            Err(StoreError::Admission(AdmissionError::ProviderCapacity)) => {
+                transaction.rollback().await.map_err(StoreError::from)?;
+                ticket.defer(true);
+                waited = true;
+                retry_work_tools = origin.claims.work_tools.is_some();
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let pricing = if waited {
+            model.queued_anthropic_pricing(
+                &mut transaction,
+                encryption,
+                authority.model_id,
+                authority.requester_user_id,
+            ).await?
+        } else {
+            model.pricing
+        };
+        origin
+            .authorize_provider_io(
+                &mut transaction,
+                encryption,
+                authority.requester_user_id,
+                tools.clone(),
+                &body,
+            )
+            .await?;
+        if state.shutdown.is_cancelled() {
+            return Err(InferenceError::Cancelled.into());
+        }
+        transaction.commit().await.map_err(StoreError::from)?;
+        ticket.admitted();
+        break (call, live, pricing);
+    };
+    drop(control);
+
+    let call_id = call.id().to_string();
+    let mut pending = PendingCall {
+        _ticket: ticket,
+        store,
+        call: Some(call),
+        tool_journal: tools
+            .requires_binding()
+            .then(|| (state.pool.clone(), encryption.clone(), live.origin)),
+        receipt: Receipt::new(result, tools),
+        pricing,
+        started: Instant::now(),
+        deadline: Instant::now() + timeout,
+        next_keepalive: Instant::now() + KEEPALIVE,
+        shutdown: state.shutdown,
+        settlement_cancelled: None,
+    };
+    pending.receipt.result.usage.requests = 1;
+    Ok((call_id, pending))
 }
 
 async fn count_tokens(
@@ -449,7 +562,7 @@ fn call_admission<'a>(
         CallAdmission {
             llm_id: authority.model_id,
             provider_id: model.provider_id,
-            priority: 2,
+            priority: CALL_PRIORITY,
             provider_name: &model.provider_name,
             provider_code: model.provider_code.as_deref(),
             model: &model.model_name,
@@ -468,6 +581,11 @@ fn call_admission<'a>(
 
 fn stream_reply(mut upstream: reqwest::Response, mut pending: PendingCall) -> Response {
     let stream = async_stream::stream! {
+        // The SDK may invoke a tool as soon as its block closes. Hold that
+        // boundary and the ordered trailer until the call and its proposal
+        // are durable. Earlier text still streams as it arrives. Receipt
+        // bounds the entire upstream reply, including this trailer.
+        let mut trailer = String::new();
         let failure = 'events: loop {
             let bytes = match pending.await_transport(upstream.chunk()).await {
                 Ok(Some(bytes)) => bytes,
@@ -495,10 +613,17 @@ fn stream_reply(mut upstream: reqwest::Response, mut pending: PendingCall) -> Re
                     if let Err(error) = pending.finish(false).await {
                         break 'events error;
                     }
+                    if !trailer.is_empty() {
+                        yield Ok::<_, Infallible>(std::mem::take(&mut trailer));
+                    }
                     yield Ok::<_, Infallible>(encode_frame(&frame));
                     return;
                 }
-                yield Ok::<_, Infallible>(encode_frame(&frame));
+                if pending.tool_journal.is_some() && pending.receipt.result.usage.tool_calls > 0 {
+                    trailer.push_str(&encode_frame(&frame));
+                } else {
+                    yield Ok::<_, Infallible>(encode_frame(&frame));
+                }
             }
         };
         let error = pending.failed(failure).await.err().unwrap_or(failure);
@@ -520,6 +645,7 @@ fn stream_reply(mut upstream: reqwest::Response, mut pending: PendingCall) -> Re
 }
 
 struct PendingCall {
+    _ticket: Ticket,
     tool_journal: Option<(sqlx::PgPool, Encryption, InferenceOrigin)>,
     store: InferenceStore,
     call: Option<DetachedCall>,

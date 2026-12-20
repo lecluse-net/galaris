@@ -20,10 +20,10 @@ pub(super) async fn lock_token(
     token: i32,
     expected: Option<[u8; 32]>,
 ) -> Result<ApprovalContext, InferenceError> {
-    let hash:String=sqlx::query_scalar("SELECT t.token_hash FROM public.agent_mcp_tokens t
-        JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL AND a.agent_driver='internal'
-        WHERE t.id=$1 AND a.id=$2 AND t.enabled AND NOT t.hidden FOR SHARE OF t,a")
-        .bind(token).bind(agent).fetch_optional(&mut **db).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+    let hash = crate::app::mcp::lock_visible_token(db, agent, token)
+        .await
+        .map_err(storage)?
+        .ok_or(InferenceError::Forbidden)?;
     let mut token_hash = [0; 32];
     hex::decode_to_slice(hash, &mut token_hash).map_err(|_| InferenceError::Forbidden)?;
     if expected.is_some_and(|previous| previous != token_hash) {

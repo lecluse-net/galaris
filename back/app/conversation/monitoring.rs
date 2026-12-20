@@ -11,7 +11,6 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -57,13 +56,7 @@ async fn messages(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    if !authorize::check_any_in(
-        &mut *tx,
-        &actor,
-        &["CONVERSATION_ACCESS", "CONVERSATION_CONTROL"],
-    )
-    .await?
-    {
+    let Some(global) = super::rounds::read_scope(&mut tx, &actor).await? else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -75,8 +68,7 @@ async fn messages(
                 ],
             ),
         ));
-    }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
+    };
     let invalid = || {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,

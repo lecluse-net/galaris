@@ -94,7 +94,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         shutdown: CancellationToken::new(),
     };
     let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await?;
-    notices.listen("galaris_realtime").await?;
+    notices.listen(crate::core::websocket::CHANNEL).await?;
     let bench = routes()
         .merge(handler::routes(crate::app::memory::CleanupRoots {
             legacy: scratch.0.clone(),
@@ -130,9 +130,8 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     // Both creations commit before any deletion attempt. Check each notice
     // so an extra event from a denied or replayed deletion still fails below.
     for id in [contact, blocked] {
-        let notice = tokio::time::timeout(Duration::from_secs(3), notices.recv()).await??;
         assert_eq!(
-            serde_json::from_str::<Value>(notice.payload())?,
+            tokio::time::timeout(Duration::from_secs(3), next_memory_notice(&mut notices)).await??,
             json!({"name": "memory.update", "room": null, "data": {"id": id}})
         );
     }
@@ -350,12 +349,11 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
     assert_eq!(result["resources_deleted"], 4);
     assert_eq!(result["cleared"]["work_items"], 1);
     assert!(result["cleared"].get("tasks").is_none());
-    let notice = tokio::time::timeout(Duration::from_secs(3), notices.recv()).await??;
-    let notice: Value = serde_json::from_str(notice.payload())?;
+    let notice = tokio::time::timeout(Duration::from_secs(3), next_memory_notice(&mut notices)).await??;
     assert_eq!(notice, json!({
         "name": "memory.invalidate", "room": null, "data": {"agent_id": editor.agent}
     }));
-    assert!(tokio::time::timeout(Duration::from_millis(150), notices.recv()).await.is_err());
+    assert!(tokio::time::timeout(Duration::from_millis(150), next_memory_notice(&mut notices)).await.is_err());
     let policy = crate::app::realtime::POLICIES.events.iter()
         .find(|policy| policy.subject == "memory")
         .expect("Memory delivery registered");

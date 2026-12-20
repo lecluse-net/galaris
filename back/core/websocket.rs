@@ -36,6 +36,7 @@ pub(crate) mod tests;
 pub(crate) const CHANNEL: &str = "galaris_realtime";
 const MAX_TOKEN_LENGTH: usize = 8192;
 const MAX_NOTICE_BYTES: usize = 7900;
+const MAX_PENDING_NOTICES: usize = 64;
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_CONCURRENT_CHECKS: usize = 8;
 
@@ -135,11 +136,11 @@ struct Context {
 /// and reserved realtime notices both bypass client delivery.
 #[derive(Clone)]
 pub(crate) enum Wakeup {
-    // None marks a successful LISTEN, including after a disconnection.
+    // None marks the start or end of an uninterrupted LISTEN interval.
     Channel(&'static str, Arc<dyn Fn(Option<&str>) + Send + Sync>),
     Notice(&'static str, Arc<Notify>),
     // An observer cannot consume a client invalidation. None means resync.
-    Observer(fn(Option<(&str, &Value)>), fn(bool)),
+    Observer(fn(&PgPool, Option<(&str, &Value)>), fn(&PgPool, bool)),
 }
 
 struct Session {
@@ -195,6 +196,16 @@ pub(crate) async fn notify(
     room: Option<&str>,
     data: Value,
 ) -> Result<(), sqlx::Error> {
+    let payload = encode_notice(name, room, data)?;
+    sqlx::query("SELECT pg_catalog.pg_notify($1,$2)")
+        .bind(CHANNEL)
+        .bind(payload)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub(crate) fn encode_notice(name: &str, room: Option<&str>, data: Value) -> Result<String, sqlx::Error> {
     let payload = serde_json::to_string(&Notice {
         name: name.into(),
         room: room.map(Into::into),
@@ -207,11 +218,40 @@ pub(crate) async fn notify(
             "Realtime notice exceeds the relay limit. Publish a resource reference instead.",
         ))));
     }
-    sqlx::query("SELECT pg_catalog.pg_notify($1,$2)")
+    Ok(payload)
+}
+
+/// Batch one mutation's notices in the same transaction. The per-notice
+/// size and ordering contracts are identical to the single-resource path.
+pub(crate) async fn notify_many(
+    db: &mut PgConnection,
+    name: &str,
+    room: Option<&str>,
+    data: Vec<Value>,
+) -> Result<(), sqlx::Error> {
+    let notices = data.into_iter().map(|value| (name, room.map(str::to_owned), value)).collect();
+    notify_batch(db, notices).await
+}
+
+pub(crate) async fn notify_batch(
+    db: &mut PgConnection,
+    notices: Vec<(&str, Option<String>, Value)>,
+) -> Result<(), sqlx::Error> {
+    let mut pending = notices.into_iter();
+    while pending.len() != 0 {
+        let batch = pending.by_ref().take(256)
+            .map(|(name, room, value)| encode_notice(name, room.as_deref(), value))
+            .collect::<Result<Vec<_>, _>>()?;
+        sqlx::query(
+            "SELECT pg_catalog.pg_notify($1,payload)
+             FROM unnest($2::text[]) WITH ORDINALITY AS n(payload,position)
+             ORDER BY position",
+        )
         .bind(CHANNEL)
-        .bind(payload)
-        .execute(db)
+        .bind(batch)
+        .execute(&mut *db)
         .await?;
+    }
     Ok(())
 }
 
@@ -537,6 +577,26 @@ async fn display(
     let _ = ack.send(&success);
 }
 
+/// Credentials and grants live only for this check. Keep duplicate sessions
+/// separate even when they represent the same account with different roles.
+async fn authenticate_batch(
+    context: &Context,
+    sessions: Vec<(SocketRef, Arc<Session>)>,
+) -> Vec<(SocketRef, Arc<Session>, Actor)> {
+    let tokens: Vec<_> = sessions.iter().map(|(_, session)| session.token.as_str()).collect();
+    let actors = Actor::authenticate_many(&context.app, &tokens).await.unwrap_or_default();
+    let mut actors = actors.into_iter();
+    sessions.into_iter().filter_map(|(socket, session)| {
+        if let Some(Some(actor)) = actors.next()
+            && actor.user.id == session.user_id && socket.connected()
+        {
+            return Some((socket, session, actor));
+        }
+        let _ = socket.disconnect();
+        None
+    }).collect()
+}
+
 async fn monitor(io: SocketIo, context: Context) {
     let mut ticks = tokio::time::interval(CHECK_INTERVAL);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -545,30 +605,39 @@ async fn monitor(io: SocketIo, context: Context) {
             _ = context.app.shutdown.cancelled() => return,
             _ = ticks.tick() => {}
         }
-        let context = &context;
-        stream::iter(io.sockets())
-            .for_each_concurrent(MAX_CONCURRENT_CHECKS, |socket| async move {
-                if let Some(session) = get_session(&socket) {
-                    authenticated(&socket, context, &session).await;
-                }
-            })
-            .await;
+        let mut sessions = io.sockets().into_iter()
+            .filter_map(|socket| get_session(&socket).map(|session| (socket, session)));
+        loop {
+            let batch: Vec<_> = sessions.by_ref().take(64).collect();
+            if batch.is_empty() {
+                break;
+            }
+            authenticate_batch(&context, batch).await;
+        }
     }
 }
 
 async fn listen(io: SocketIo, context: Context) {
     loop {
         let result = tokio::select! {
-            _ = context.app.shutdown.cancelled() => return,
-            result = consume(&io, &context) => result,
+            _ = context.app.shutdown.cancelled() => None,
+            result = consume(&io, &context) => Some(result),
         };
-        if result.is_err() {
+        if matches!(result, Some(Err(_))) {
             tracing::warn!("Realtime notification connection interrupted");
         }
-        context.ready.store(false, Ordering::Release);
-        for wakeup in &context.wakeups {
-            if let Wakeup::Observer(_, connected) = wakeup {
-                connected(false);
+        if context.ready.swap(false, Ordering::AcqRel) {
+            for wakeup in &context.wakeups {
+                if let Wakeup::Observer(_, connected) = wakeup {
+                    connected(&context.app.pool, false);
+                }
+            }
+            // Stream readers and result waiters must stop trusting their
+            // in-memory cursors even if PostgreSQL stays unreachable.
+            for wakeup in &context.wakeups {
+                if let Wakeup::Channel(_, wake) = wakeup {
+                    wake(None);
+                }
             }
         }
         tokio::select! {
@@ -581,18 +650,24 @@ async fn listen(io: SocketIo, context: Context) {
 async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
     let mut listener = PgListener::connect_with(&context.app.pool).await?;
     listener.listen(CHANNEL).await?;
+    // Establish every subscription before switching any consumer online.
+    // A failure part-way through must leave all caches disabled.
+    for wakeup in &context.wakeups {
+        if let Wakeup::Channel(channel, _) = wakeup {
+            listener.listen(channel).await?;
+        }
+    }
+    for wakeup in &context.wakeups {
+        if let Wakeup::Observer(_, connected) = wakeup {
+            connected(&context.app.pool, true);
+        }
+    }
     for wakeup in &context.wakeups {
         // Catch commits between the initial read (or disconnection) and LISTEN.
         match wakeup {
-            Wakeup::Channel(channel, wake) => {
-                listener.listen(channel).await?;
-                wake(None);
-            }
+            Wakeup::Channel(_, wake) => wake(None),
             Wakeup::Notice(_, signal) => signal.notify_one(),
-            Wakeup::Observer(observe, connected) => {
-                connected(true);
-                observe(None);
-            }
+            Wakeup::Observer(observe, _) => observe(&context.app.pool, None),
         }
     }
     // Clients on the previous listener may have missed invalidations. Only
@@ -603,43 +678,70 @@ async fn consume(io: &SocketIo, context: &Context) -> Result<(), sqlx::Error> {
     for socket in stale {
         socket.close_connection();
     }
-    while let Some(published) = listener.try_recv().await? {
-        if published.channel() != CHANNEL {
-            for wakeup in &context.wakeups {
-                if let Wakeup::Channel(channel, wake) = wakeup
-                    && published.channel() == *channel
-                {
-                    wake(Some(published.payload()));
+    // Authorizing one browser event can wait for database locks. Keep
+    // receiving worker signals while a single ordered consumer checks the
+    // clients. Bound pending notices and apply backpressure on long bursts.
+    // Both futures end with this LISTEN interval, including on shutdown.
+    let (clients, mut pending) = tokio::sync::mpsc::channel::<Notice<'static>>(MAX_PENDING_NOTICES);
+    let incoming = async {
+        while let Some(published) = listener.try_recv().await? {
+            if published.channel() != CHANNEL {
+                for wakeup in &context.wakeups {
+                    if let Wakeup::Channel(channel, wake) = wakeup
+                        && published.channel() == *channel
+                    {
+                        wake(Some(published.payload()));
+                    }
                 }
+                continue;
             }
-            continue;
+            if published.payload().len() > MAX_NOTICE_BYTES {
+                continue;
+            }
+            let Ok(notice) = serde_json::from_str(published.payload()) else {
+                continue;
+            };
+            if wake_workers(context, &notice) && clients.send(notice).await.is_err() {
+                break;
+            }
         }
-        if published.payload().len() <= MAX_NOTICE_BYTES
-            && let Ok(notice) = serde_json::from_str(published.payload())
-        {
+        Ok(())
+    };
+    let outgoing = async {
+        while let Some(notice) = pending.recv().await {
             deliver(io, context, notice).await;
         }
+    };
+    tokio::select! {
+        result = incoming => result,
+        () = outgoing => Ok(()),
     }
-    Ok(())
 }
 
-async fn deliver(io: &SocketIo, context: &Context, mut notice: Notice<'_>) {
+/// Return whether the notice can also target browser subscribers.
+fn wake_workers(context: &Context, notice: &Notice<'_>) -> bool {
     for wakeup in &context.wakeups {
         if let Wakeup::Observer(observe, _) = wakeup {
-            observe(Some((&notice.name, &notice.data)));
+            observe(&context.app.pool, Some((&notice.name, &notice.data)));
         }
         if let Wakeup::Notice(name, signal) = wakeup
             && notice.name == *name
         {
             signal.notify_one();
-            return;
+            return false;
         }
     }
-    // Payload-free, roomless notices are private worker signals. Even when
-    // the subject also has a browser policy, no client needs reauthentication.
-    if notice.room.is_none() && notice.data.is_null() {
-        return;
+    // Private worker signals and table invalidations never target clients.
+    if notice.room.is_none() && (notice.data.is_null() || matches!(notice.name.as_ref(),
+        "settings.wake" | "listeners.wake" | "reference.invalidate"
+        | "process.wake" | "work_control.wake" | "task.wake" | "work.wake" | "submission.wake"))
+    {
+        return false;
     }
+    true
+}
+
+async fn deliver(io: &SocketIo, context: &Context, mut notice: Notice<'_>) {
     if let Some(name) = context.registry.public_name(&notice.name) {
         notice.name = name.into();
     }
@@ -664,54 +766,60 @@ async fn deliver(io: &SocketIo, context: &Context, mut notice: Notice<'_>) {
         .or_else(|| event.map(|event| event.privileges))
         .unwrap_or_default();
     let notice = &notice;
-    stream::iter(io.sockets())
-        .for_each_concurrent(MAX_CONCURRENT_CHECKS, |socket| async move {
-            let Some(session) = get_session(&socket) else {
-                return;
-            };
-            let accepts = |view: &View| view.accepts(notice, explicit, joined, displayed);
-            if !session.view.lock().is_ok_and(|view| accepts(&view)) {
-                return;
-            }
-            let Some(actor) = authenticated(&socket, context, &session).await else {
-                return;
-            };
-            let pool = &context.app.pool;
-            if !authorize::check_any(pool, &actor, privileges)
-                .await
-                .unwrap_or(false)
-            {
-                return;
-            }
-            if let Some((room, resource)) = room
-                && !(room.allow)(pool, &actor, resource).await.unwrap_or(false)
-            {
-                return;
-            }
-            let data = match event {
-                Some(event) => match (event.allow)(
-                    pool,
-                    &actor,
-                    action,
-                    room.map(|(_, resource)| resource),
-                    &notice.data,
-                )
-                .await
+    let pool = &context.app.pool;
+    let accepts = |view: &View| view.accepts(notice, explicit, joined, displayed);
+    let mut recipients = io.sockets().into_iter().filter_map(|socket| {
+        let session = get_session(&socket)?;
+        if !session.view.lock().is_ok_and(|view| accepts(&view)) {
+            return None;
+        }
+        Some((socket, session))
+    });
+    loop {
+        let batch: Vec<_> = recipients.by_ref().take(MAX_CONCURRENT_CHECKS).collect();
+        if batch.is_empty() {
+            break;
+        }
+        let current = authenticate_batch(context, batch).await;
+        let actors: Vec<_> = current.iter().map(|(_, _, actor)| actor).collect();
+        let Ok(allowed) = authorize::check_many(pool, &actors, privileges).await else {
+            continue;
+        };
+        stream::iter(current.into_iter().zip(allowed))
+            .for_each_concurrent(MAX_CONCURRENT_CHECKS, |((socket, session, actor), allowed)| async move {
+                if !allowed {
+                    return;
+                }
+                if let Some((room, resource)) = room
+                    && !(room.allow)(pool, &actor, resource).await.unwrap_or(false)
                 {
-                    Ok(Some(data)) => data,
-                    _ => return,
-                },
-                None => notice.data.clone(),
-            };
-            if let Ok(view) = session.view.lock()
-                && accepts(&view)
-                && socket.connected()
-                && socket
-                    .emit(notice.name.as_ref(), &json!({"data":data}))
-                    .is_err()
-            {
-                let _ = socket.clone().disconnect();
-            }
-        })
-        .await;
+                    return;
+                }
+                let data = match event {
+                    Some(event) => match (event.allow)(
+                        pool,
+                        &actor,
+                        action,
+                        room.map(|(_, resource)| resource),
+                        &notice.data,
+                    )
+                    .await
+                    {
+                        Ok(Some(data)) => data,
+                        _ => return,
+                    },
+                    None => notice.data.clone(),
+                };
+                if let Ok(view) = session.view.lock()
+                    && accepts(&view)
+                    && socket.connected()
+                    && socket
+                        .emit(notice.name.as_ref(), &json!({"data":data}))
+                        .is_err()
+                {
+                    let _ = socket.clone().disconnect();
+                }
+            })
+            .await;
+    }
 }

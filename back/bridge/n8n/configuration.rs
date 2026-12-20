@@ -144,15 +144,6 @@ async fn probe(
     Ok(Json(report))
 }
 
-pub(crate) async fn load_configuration(
-    state: &AppState,
-    app_host: &str,
-) -> Result<Configuration, ApiError> {
-    let rows = stored_values_in(&state.pool, LAUNCH_SETTINGS).await?;
-    configuration(state, &rows, app_host)
-        .map_err(|error| ApiError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, error.code))
-}
-
 /// Process owns access and the route. Discovery authenticates to the configured
 /// provider without modifying its workflows or persisting their definitions.
 pub(crate) fn discover_definitions<'a>(

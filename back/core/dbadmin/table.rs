@@ -189,6 +189,8 @@ impl Table<'_> {
         let (relation, format) = table_format(&mut transaction, self.schema, self.name).await?;
         let settings = ValueFormat::use_portable_settings(&mut transaction).await?;
         let output = format.expression("target");
+        let writes = !matches!(command, Command::Select(_));
+        let truncates = matches!(command, Command::Truncate { .. });
         let rows = match command {
             Command::Select(options) => {
                 for column in result_key {
@@ -336,6 +338,10 @@ impl Table<'_> {
             }
         };
         settings.restore(&mut transaction).await?;
+        if self.schema == "public" && writes && (truncates || !rows.is_empty()) {
+            // CLI mutations can cascade beyond the selected relation.
+            crate::core::store::stage(&mut transaction, &[]).await?;
+        }
         transaction.commit().await?;
         // Publish rows produced by writes only after the transaction commits.
         for row in rows {

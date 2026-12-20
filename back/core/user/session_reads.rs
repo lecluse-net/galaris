@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use jsonwebtoken::{EncodingKey, Header, encode};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::*;
-use crate::core::{database, params::crypto::Encryption, settings::Settings};
+use crate::core::{authorize, database, params::{self, crypto::Encryption}, settings::Settings};
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
@@ -44,6 +46,23 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
     .bind(hex::encode(Sha256::digest(api.as_bytes())))
     .execute(&pool)
     .await?;
+    let other_email = format!("other-{}@example.com", Uuid::new_v4());
+    let other: i32 = sqlx::query_scalar(
+        "INSERT INTO users(email,hashed_password,is_active)
+         VALUES($1,'unused',true) RETURNING id",
+    )
+    .bind(&other_email)
+    .fetch_one(&pool)
+    .await?;
+    let historical = Uuid::new_v4().simple().to_string();
+    sqlx::query(
+        "INSERT INTO user_tokens(user_id,token_encrypted,token_hash,enabled,label)
+         VALUES($1,'unused',$2,true,'legacy access')",
+    )
+    .bind(other)
+    .bind(hex::encode(Sha256::digest(historical.as_bytes())))
+    .execute(&pool)
+    .await?;
     let state = AppState {
         pool: pool.clone(),
         encryption: Some(encryption),
@@ -62,10 +81,13 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
     let client = reqwest::Client::builder().no_proxy().build()?;
     let status = client.get(format!("{base}/registration-status")).send().await?;
     assert_eq!(status.headers()[header::CACHE_CONTROL], "no-store");
+    let signup = params::stored_value_in(&pool, params::ALLOW_USER_REGISTRATION)
+        .await?
+        .is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on" | "y" | "t"));
     assert_eq!(
         status.error_for_status()?.json::<Value>().await?,
         json!({
-            "registration_open":accounts::public_signup(&pool).await?, "initial_admin_required":false
+            "registration_open":signup, "initial_admin_required":false
         })
     );
 
@@ -123,6 +145,61 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
     .fetch_one(&pool)
     .await?;
     let assigned = sign(json!({"role_id":role, "session_family":family}));
+    let unassigned = sign(json!({"role_id":i32::MAX, "session_family":family}));
+    let expired = sign(json!({"exp":now}));
+    let wrong_version = sign(json!({"auth_version":1}));
+    let unknown_family = sign(json!({"session_family":"missing"}));
+    let other_legacy = sign(json!({"user_id":other,"sub":other_email}));
+    let borrowed_family = sign(json!({"user_id":other,"sub":other_email,"session_family":family}));
+    let batch = Actor::authenticate_many(
+        &state,
+        &[
+            &assigned, &unassigned, &assigned, &historical, &api, &legacy,
+            "mcp_invalid", "ut_missing", &expired, &wrong_version, &unknown_family,
+            &borrowed_family, &api, &other_legacy,
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch.len(), 14);
+    assert!(batch[6..12].iter().all(Option::is_none));
+    let audience = batch[..3].iter().map(|actor| actor.as_ref().unwrap()).collect::<Vec<_>>();
+    assert_eq!(audience[0].session_family.as_ref(), Some(&family));
+    assert_eq!(audience[1].role_id, Some(i32::MAX));
+    assert_eq!(batch[3].as_ref().unwrap().api_token_label.as_deref(), Some("legacy access"));
+    assert_eq!(batch[3].as_ref().unwrap().user.id, other);
+    assert_eq!(batch[13].as_ref().unwrap().user.id, other);
+    let token = batch[4].as_ref().unwrap();
+    assert!(!token.web_session);
+    assert_eq!(token.user.id, id);
+    assert_eq!(batch[12].as_ref().unwrap().api_token_hash, token.api_token_hash);
+    assert!(batch[5].as_ref().unwrap().session_family.is_none());
+    assert_eq!(
+        authorize::check_many(&pool, &audience, &["READ_USER"]).await?,
+        [true, false, true]
+    );
+    let requested = ["READ_USER", "MANAGE_ROLE", "NO_SUCH_PRIVILEGE", "READ_USER"];
+    let mut tx = pool.begin().await?;
+    let locked = authorize::lock_granted_codes_in(&mut tx, id, Some(role), &requested).await?;
+    assert_eq!(locked.len(), 2);
+    assert!(locked.contains("READ_USER") && locked.contains("MANAGE_ROLE"));
+    assert!(authorize::lock_granted_codes_in(&mut tx, id, Some(i32::MAX), &requested).await?.is_empty());
+    let request_headers = HeaderMap::new();
+    let scoped = audience[0].lock_grants(
+        &mut tx, &request_headers, &["READ_USER"], &["MANAGE_ROLE","NO_SUCH_PRIVILEGE"],
+    ).await.unwrap();
+    assert_eq!(scoped, locked);
+    let denied = audience[0].lock_grants(
+        &mut tx, &request_headers, &["NO_SUCH_PRIVILEGE"], &["MANAGE_ROLE"],
+    ).await.unwrap_err();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE assignments SET deleted_at=now() WHERE user_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    assert!(authorize::granted_codes_in(&mut *tx, audience[0], &requested).await?.is_empty());
+    tx.rollback().await?;
+    assert_eq!(authorize::granted_codes_in(&pool, audience[0], &requested).await?, locked);
     let grants = |token: &str| client.get(&privileges).bearer_auth(token);
     for token in [&api, &legacy] {
         assert!(
@@ -159,6 +236,10 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
     assert_eq!(page[0]["id"], id);
     assert_eq!(page[0]["assignments"][0]["id"], role);
     assert_eq!(page[0]["teams"], json!([]));
+    let beyond = users(&format!("?search={email}&include_access=1&role_id={role}&skip=1"))
+        .send().await?.error_for_status()?;
+    assert_eq!(beyond.headers()["x-total-count"], "1");
+    assert_eq!(beyond.json::<Value>().await?, json!([]));
     assert_eq!(
         users(&format!("/{id}"))
             .send()
@@ -184,6 +265,10 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
         .bind(id)
         .execute(&pool)
         .await?;
+    assert_eq!(
+        authorize::check_many(&pool, &audience, &["READ_USER"]).await?,
+        [false, false, false]
+    );
     for path in [String::new(), format!("/{id}")] {
         let response = users(&path).send().await?;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -320,6 +405,11 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
         .execute(&pool)
         .await?;
     recheck(&web_actor, &browser, StatusCode::UNAUTHORIZED).await;
+    let after_logout = Actor::authenticate_many(&state, &[&browser, &api, &legacy, &assigned])
+        .await
+        .unwrap();
+    assert!(after_logout[0].is_none() && after_logout[3].is_none());
+    assert!(after_logout[1].is_some() && after_logout[2].is_some());
     sqlx::query(
         "INSERT INTO user_refresh_sessions(user_id,family_id,token_hash,expires_at)
          VALUES($1,$2,$3,now()+interval '1 hour')",
@@ -347,13 +437,31 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
         .execute(&pool)
         .await?;
     recheck(&api_actor, &api, StatusCode::UNAUTHORIZED).await;
-    server.abort();
-    sqlx::query("DELETE FROM user_tokens WHERE user_id=$1")
-        .bind(id)
+    let mixed: [&str; 6] = [&browser, &api, &legacy, &historical, &api, &other_legacy];
+    let remaining = Actor::authenticate_many(&state, &mixed)
+        .await
+        .unwrap();
+    assert_eq!(
+        remaining.iter().map(|slot| slot.as_ref().map(|a| a.user.id)).collect::<Vec<_>>(),
+        [None, None, None, Some(other), None, Some(other)]
+    );
+    sqlx::query("UPDATE users SET is_active=false WHERE id=$1")
+        .bind(other)
         .execute(&pool)
         .await?;
-    sqlx::query("DELETE FROM users WHERE id=$1")
+    let denied = Actor::authenticate_many(&state, &mixed)
+        .await
+        .unwrap();
+    assert!(denied.iter().all(Option::is_none));
+    server.abort();
+    sqlx::query("DELETE FROM user_tokens WHERE user_id IN ($1,$2)")
         .bind(id)
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM users WHERE id IN ($1,$2)")
+        .bind(id)
+        .bind(other)
         .execute(&pool)
         .await?;
     Ok(())

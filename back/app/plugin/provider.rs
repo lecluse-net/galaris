@@ -277,36 +277,62 @@ impl StoredMetadata {
         policy: &ProviderPolicy,
         active_only: bool,
     ) -> Result<Option<VerifiedArchive>, sqlx::Error> {
-        let Some(expected) = self.manifest() else {
-            return Ok(None);
-        };
-        let archive: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT archive FROM public.plugin_releases
-             WHERE id=$1 AND installed AND NOT revoked AND (NOT $2 OR
-                 (active AND 'activated' = (
-                     SELECT operation FROM public.plugin_events WHERE release_id = $1
-                         AND operation <> 'activation_error' ORDER BY id DESC LIMIT 1
-                 ))
-             ) AND octet_length(archive) <= $3",
-        )
-        .bind(self.id)
-        .bind(active_only)
-        .bind(archive::MAX_UPLOAD_BYTES as i32)
-        .fetch_optional(db)
-        .await?;
-        let Some(archive) = archive else {
-            return Ok(None);
-        };
-        let policy = policy.clone();
-        let signer = self.signer.clone();
-        let digest = self.digest.clone();
-        tokio::task::spawn_blocking(move || {
-            let bundle = archive::read(&archive, &policy.publishers).ok()?;
-            (bundle.digest == digest && bundle.signer == signer && bundle.manifest == expected)
-                .then_some(bundle)
+        let mut verified = None;
+        Self::verify_selected(db, policy, active_only, &[self], |_, bundle| {
+            verified = Some(bundle);
         })
-        .await
-        .map_err(|_| sqlx::Error::Protocol("Signed provider verification interrupted".into()))
+        .await?;
+        Ok(verified)
+    }
+
+    /// Re-read signed bytes and the latest activation event at every use.
+    /// A batch holds at most four compressed archives (8 MiB). Decode and
+    /// consume them one at a time, in the caller's original selection order.
+    pub(super) async fn verify_selected(
+        db: &mut PgConnection,
+        policy: &ProviderPolicy,
+        active_only: bool,
+        rows: &[&Self],
+        mut accept: impl FnMut(i32, VerifiedArchive) + Send,
+    ) -> Result<(), sqlx::Error> {
+        for batch in rows.chunks(4) {
+            let ids: Vec<_> = batch.iter().map(|row| row.id).collect();
+            let mut archives: Vec<(i32, Vec<u8>)> = sqlx::query_as(
+                "SELECT r.id,r.archive FROM public.plugin_releases r
+                 WHERE r.id=ANY($1) AND r.installed AND NOT r.revoked AND (NOT $2 OR
+                     (r.active AND 'activated' = (
+                         SELECT operation FROM public.plugin_events WHERE release_id = r.id
+                             AND operation <> 'activation_error' ORDER BY id DESC LIMIT 1
+                     ))
+                 ) AND octet_length(r.archive) <= $3",
+            )
+            .bind(ids)
+            .bind(active_only)
+            .bind(archive::MAX_UPLOAD_BYTES as i32)
+            .fetch_all(&mut *db)
+            .await?;
+            for row in batch {
+                let Some(index) = archives.iter().position(|(id, _)| *id == row.id) else {
+                    continue;
+                };
+                let Some(expected) = row.manifest() else {
+                    continue;
+                };
+                let (_, bytes) = archives.swap_remove(index);
+                let publishers = policy.publishers.clone();
+                let bundle = tokio::task::spawn_blocking(move || archive::read(&bytes, &publishers).ok())
+                    .await
+                    .map_err(|_| sqlx::Error::Protocol("Signed provider verification interrupted".into()))?;
+                if let Some(bundle) = bundle
+                    && bundle.digest == row.digest
+                    && bundle.signer == row.signer
+                    && bundle.manifest == expected
+                {
+                    accept(row.id, bundle);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -410,33 +436,25 @@ pub(super) async fn effective(
             return Ok(Vec::new());
         }
     };
+    let candidates: Vec<_> = selected.iter().filter(|row| {
+        row.manifest().is_some_and(|manifest| {
+            manifest.native_providers()
+                && (manifest.host_supported(&policy.host_version)
+                    || policy.forced(row.forced_host.as_deref()))
+                && !watermark.as_ref().is_some_and(|index| index.is_revoked(&row.digest))
+                && code.is_none_or(|code| {
+                    manifest.provider_members()
+                        .is_some_and(|mut members| members.any(|item| item.code == code))
+                })
+        })
+    }).collect();
     let mut profiles = Vec::new();
-    for row in selected {
-        let Some(manifest) = row.manifest() else {
-            continue;
-        };
-        if !manifest.native_providers()
-            || (!manifest.host_supported(&policy.host_version)
-                && !policy.forced(row.forced_host.as_deref()))
-            || watermark
-                .as_ref()
-                .is_some_and(|index| index.is_revoked(&row.digest))
-            || code.is_some_and(|code| {
-                !manifest
-                    .provider_members()
-                    .is_some_and(|mut members| members.any(|item| item.code == code))
-            })
-        {
-            continue;
-        }
-        if let Some(bundle) = row.verify(db, policy, true).await? {
-            profiles.extend(
-                bundle
-                    .providers
-                    .into_iter()
-                    .filter(|item| code.is_none_or(|code| item.code == code)),
-            );
-        }
+    StoredMetadata::verify_selected(db, policy, true, &candidates, |_, bundle| {
+        profiles.extend(bundle.providers);
+    })
+    .await?;
+    if let Some(code) = code {
+        profiles.retain(|item| item.code == code);
     }
     Ok(profiles)
 }

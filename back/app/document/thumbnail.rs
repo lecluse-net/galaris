@@ -177,14 +177,7 @@ impl Reader {
             .await?;
         let missing = || ApiError::new(StatusCode::NOT_FOUND, "Document not found");
         if publishing {
-            sqlx::query(
-                "SELECT d.id FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
-              WHERE d.id=$1 AND d.deleted_at IS NULL AND s.deleted_at IS NULL FOR UPDATE OF d,s",
-            )
-            .bind(self.document)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(missing)?;
+            super::managed_write::lock_head(&mut tx, self.document).await?.ok_or_else(missing)?;
         }
         let (global, process_admin) =
             source::scope(&mut tx, &self.actor, self.agent, managed).await?;
@@ -229,11 +222,7 @@ impl Reader {
         .map_err(|_| ApiError::internal())?
         .map_err(|_| ApiError::internal())?;
         let publication = async {
-            sqlx::query("UPDATE public.documents SET thumbnail_id=$2 WHERE id=$1")
-                .bind(self.document)
-                .bind(key)
-                .execute(&mut *tx)
-                .await?;
+            super::projection::set_thumbnail(&mut tx, self.document, key).await?;
             crate::core::events::Fact::DocumentThumbnailReady.commit(tx).await
         }
         .await;

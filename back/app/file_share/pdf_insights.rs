@@ -37,41 +37,44 @@ pub(crate) enum Prepared {
     Write(Value),
 }
 
-// Resolve the recipient's normal role like a fresh session. Never inherit
-// privileges from the rule publisher, project owner or an associated agent.
-async fn unavailable(tx: &mut Tx<'_>, file: Uuid, user: i32, hash: &str) -> Result<Option<&'static str>, ApiError> {
-    let role: Option<i32> = sqlx::query_scalar(
-        "SELECT role_id FROM assignments WHERE user_id=$1 AND deleted_at IS NULL
-         ORDER BY is_default DESC,id LIMIT 1 FOR SHARE"
-    ).bind(user).fetch_optional(&mut **tx).await?;
-    if role.is_none() || !super::can_reshare(tx, file, Some(user), role, None).await? {
-        return Ok(Some("access_lost"));
-    }
-    let (digest, media, size): (String, String, i64) = sqlx::query_as(
-        "SELECT sha256,media_type,size_bytes FROM files WHERE id=$1"
-    ).bind(file).fetch_one(&mut **tx).await?;
-    Ok(if digest != hash || !is_pdf(&media) {
-        Some("source_changed")
-    } else if !(1..=LIMIT).contains(&size) {
-        Some("unsupported_size")
-    } else {
-        None
-    })
+enum Availability {
+    Skip(&'static str),
+    Cached,
+    Ready,
 }
 
-async fn cached(db: &mut PgConnection, file: Uuid, hash: &str, action: &str) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT FROM file_derivatives
-        WHERE file_id=$1 AND fingerprint=$2 AND namespace=$3)")
-        .bind(file).bind(hash).bind(namespace(action)).fetch_one(db).await
+// Resolve the recipient's normal role like a fresh session. Never inherit
+// privileges from the rule publisher, project owner or an associated agent.
+async fn availability(
+    tx: &mut Tx<'_>,
+    file: Uuid,
+    user: i32,
+    hash: &str,
+    action: Option<&str>,
+) -> Result<Availability, ApiError> {
+    let role = crate::core::authorize::lock_default_role(tx, user).await?;
+    if role.is_none() || !super::can_reshare(tx, file, Some(user), role, None).await? {
+        return Ok(Availability::Skip("access_lost"));
+    }
+    let (digest, media, size, cached) =
+        storage::derivative_status(tx, file, action.map(namespace).as_deref()).await?;
+    Ok(if digest != hash || !is_pdf(&media) {
+        Availability::Skip("source_changed")
+    } else if !(1..=LIMIT).contains(&size) {
+        Availability::Skip("unsupported_size")
+    } else if cached {
+        Availability::Cached
+    } else {
+        Availability::Ready
+    })
 }
 
 pub(crate) async fn prepare(pool: &PgPool, file: Uuid, user: i32, hash: &str, action: &str) -> Result<Prepared, ApiError> {
     let mut tx = pool.begin().await?;
-    if let Some(reason) = unavailable(&mut tx, file, user, hash).await? {
-        return Ok(Prepared::Skip(reason));
-    }
-    if cached(&mut tx, file, hash, action).await? {
-        return Ok(Prepared::Cached);
+    match availability(&mut tx, file, user, hash, Some(action)).await? {
+        Availability::Skip(reason) => return Ok(Prepared::Skip(reason)),
+        Availability::Cached => return Ok(Prepared::Cached),
+        Availability::Ready => {}
     }
     let root = storage::configured_file_root().ok_or_else(ApiError::internal)?;
     let bytes = storage::read_immutable_file(&mut tx, &root, file).await.map_err(|_| ApiError::internal())?;
@@ -189,7 +192,10 @@ pub(crate) async fn revalidate(
     .bind(namespace(CLASSIFY)).bind(namespace(SUMMARIZE)).bind(namespace(THUMBNAIL))
     .fetch_optional(&mut **tx).await?;
     match file {
-        Some(file) => unavailable(tx, file, user, hash).await,
+        Some(file) => match availability(tx, file, user, hash, None).await? {
+            Availability::Skip(reason) => Ok(Some(reason)),
+            _ => Ok(None),
+        },
         None => Ok(Some("source_changed")),
     }
 }
@@ -198,22 +204,19 @@ impl Prepared {
     pub(crate) async fn publish(&self, tx: &mut Tx<'_>, file: Uuid, user: i32, hash: &str, action: &str)
         -> Result<Publication, ApiError>
     {
-        if let Some(reason) = unavailable(tx, file, user, hash).await? {
+        let probe = matches!(self, Self::Cached).then_some(action);
+        let status = availability(tx, file, user, hash, probe).await?;
+        if let Availability::Skip(reason) = status {
             return Ok(Publication::Skipped(reason));
         }
         match self {
             Self::Skip(reason) => return Ok(Publication::Skipped(reason)),
-            Self::Cached => {
-                if !cached(tx, file, hash, action).await? {
-                    return Err(ApiError::internal());
-                }
-            }
+            Self::Cached if !matches!(status, Availability::Cached) => return Err(ApiError::internal()),
+            Self::Cached => {}
             Self::Write(payload) => {
-                let written = sqlx::query_scalar("INSERT INTO file_derivatives(id,file_id,namespace,fingerprint,payload)
-                    VALUES(gen_random_uuid(),$1,$2,$3,$4) ON CONFLICT(file_id,namespace)
-                    DO UPDATE SET fingerprint=excluded.fingerprint,payload=excluded.payload
-                    WHERE file_derivatives.fingerprint<>excluded.fingerprint RETURNING id")
-                    .bind(file).bind(namespace(action)).bind(hash).bind(payload).fetch_optional(&mut **tx).await?;
+                let written = storage::store_derivative(
+                    tx, file, &namespace(action), hash, payload, storage::DerivativeWrite::NewFingerprint,
+                ).await?;
                 if let Some(id) = written {
                     return Ok(Publication::Written(id));
                 }

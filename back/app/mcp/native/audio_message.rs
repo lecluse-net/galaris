@@ -39,11 +39,7 @@ pub(crate) async fn approved(
     call: &EffectCall,
 ) -> Result<Grant, InferenceError> {
     let (claim, _) = ctx.work()?;
-    let requester = authorize_work(tx, claim)
-        .await?
-        .requester_user_id
-        .ok_or(DENY)?;
-    service_reads::require_owner(tx, claim.agent_id, Some(requester)).await?;
+    let requester = authorize_work(tx, claim).await?.owner()?;
     let permit = crate::app::services::service_change::grant(
         tx,
         claim.agent_id,
@@ -84,12 +80,14 @@ pub(crate) fn schema() -> Value {
 pub(super) async fn bind(
     tx: &mut Tx<'_>,
     ctx: &Context,
+    access: &Access,
 ) -> Result<(i32, i32, Grant), InferenceError> {
     let (claim, _) = ctx.work()?;
     if crate::core::storage::configured_file_root().is_none() {
         return Err(DENY);
     }
-    let (service, connection, recipient) = recipient::direct(tx, ctx, &caps::AUDIO_MESSAGE).await?;
+    let (service, connection, recipient) =
+        recipient::direct(tx, ctx, access, &caps::AUDIO_MESSAGE).await?;
     let selection = chat_speech::selection(tx, claim.agent_id, recipient.requester).await?;
     let signature = Sha256::digest(json!([recipient.digest, selection]).to_string()).into();
     Ok((

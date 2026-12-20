@@ -1,11 +1,14 @@
 //! File browser bound to one explicitly selected personal connection.
 use super::{
     browser::connected_descriptor,
-    connected::{Transport, load_bound},
+    connected::{Transport, transport},
     console_browser::uri,
 };
 use crate::{
-    app::connection::resources::{Reader, require, unavailable},
+    app::connection::{
+        resources::{Reader, require, unavailable},
+        runtime::{ProtocolValues, personal_file_account},
+    },
     core::{
         authorize,
         http::{ApiError, AppState},
@@ -68,14 +71,12 @@ async fn binding(
     path: &str,
     folder: bool,
     write: bool,
-) -> Result<(String, Vec<u8>), ApiError> {
+) -> Result<((String, Vec<u8>), ProtocolValues), ApiError> {
     require(db, reader, id, &targets(path, folder), write).await?;
-    sqlx::query_as("SELECT s.code,sha256(convert_to(jsonb_build_array(s.file_share_config,s.global_params,s.connection_schema,
-        (SELECT jsonb_object_agg(param_name,param_value) FROM connection_params WHERE connection_id=c.id))::text,'UTF8'))
-        FROM connections c JOIN services s ON s.id=c.service_id WHERE c.id=$1 AND c.active
-        AND s.file_share_config->>'service' IN ('nextcloud','samba') FOR SHARE OF s")
-        .bind(id).fetch_optional(db).await?.ok_or_else(unavailable)
+    let (code, stamp, values) = personal_file_account(db, id).await?.ok_or_else(unavailable)?;
+    Ok(((code, stamp), values))
 }
+
 async fn download(
     client: Transport,
     entry: &crate::bridge::nextcloud::Entry,
@@ -123,7 +124,7 @@ async fn browse(
     let path = canonical(&q.path)?;
     let encoded = uri::encode(&path, b"/");
     let mut tx = state.pool.begin().await?;
-    let proof = binding(
+    let (proof, values) = binding(
         &mut tx,
         Reader::User(actor.user.id),
         id,
@@ -132,16 +133,8 @@ async fn browse(
         false,
     )
     .await?;
-    let client = load_bound(
-        &mut tx,
-        None,
-        id,
-        &proof.0,
-        state.encryption.as_deref(),
-        false,
-    )
-    .await?
-    .ok_or_else(unavailable)?;
+    let client = transport(values, None, id, &proof.0, state.encryption.as_deref())
+        .ok_or_else(unavailable)?;
     tx.commit().await?;
     let mut rows = client
         .browse(&encoded, !q.download)
@@ -199,7 +192,7 @@ async fn browse(
             !q.download,
             false,
         )
-        .await?
+        .await?.0
     {
         return Err(unavailable());
     }
@@ -224,9 +217,8 @@ async fn remove(
     }
     let mut tx = state.pool.begin().await?;
     actor.lock_grant(&mut tx, &headers, &["FILE_EDIT"]).await?;
-    let (code, _) = binding(&mut tx, Reader::User(actor.user.id), id, &path, false, true).await?;
-    let client = load_bound(&mut tx, None, id, &code, state.encryption.as_deref(), false)
-        .await?
+    let ((code, _), values) = binding(&mut tx, Reader::User(actor.user.id), id, &path, false, true).await?;
+    let client = transport(values, None, id, &code, state.encryption.as_deref())
         .ok_or_else(unavailable)?;
     let entry = client
         .browse(&uri::encode(&path, b"/"), false)
@@ -266,9 +258,8 @@ async fn rename(
         return Err(invalid());
     }
     let parent = path.rsplit_once('/').map_or("", |p| p.0);
-    let (code, _) = binding(&mut tx, Reader::User(actor.user.id), id, parent, true, true).await?;
-    let client = load_bound(&mut tx, None, id, &code, state.encryption.as_deref(), false)
-        .await?
+    let ((code, _), values) = binding(&mut tx, Reader::User(actor.user.id), id, parent, true, true).await?;
+    let client = transport(values, None, id, &code, state.encryption.as_deref())
         .ok_or_else(unavailable)?;
     let entry = client
         .browse(&uri::encode(&path, b"/"), false)
@@ -327,7 +318,7 @@ impl Selection {
         if resource(code, id, &path, folder) != url {
             return Err(invalid());
         }
-        let (service, stamp) = binding(db, Reader::Agent(agent), id, &path, folder, false).await?;
+        let ((service, stamp), _) = binding(db, Reader::Agent(agent), id, &path, folder, false).await?;
         if code != service {
             return Err(unavailable());
         }
@@ -348,7 +339,7 @@ impl Selection {
         count: usize,
     ) -> Result<Value, ApiError> {
         let mut tx = state.pool.begin().await?;
-        let proof = binding(
+        let (proof, values) = binding(
             &mut tx,
             Reader::Agent(agent),
             self.id,
@@ -360,16 +351,8 @@ impl Selection {
         if self.code != proof.0 || self.stamp != proof.1 {
             return Err(unavailable());
         }
-        let client = load_bound(
-            &mut tx,
-            None,
-            self.id,
-            &self.code,
-            state.encryption.as_deref(),
-            false,
-        )
-        .await?
-        .ok_or_else(unavailable)?;
+        let client = transport(values, None, self.id, &self.code, state.encryption.as_deref())
+            .ok_or_else(unavailable)?;
         tx.commit().await?;
         let encoded = uri::encode(&self.path, b"/");
         let mut items = client

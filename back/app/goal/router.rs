@@ -109,18 +109,31 @@ async fn transaction(
     headers: &HeaderMap,
     privileges: &[&str],
     consistent_read: bool,
-) -> Result<Transaction<'static, Postgres>, ApiError> {
-    authorize::require_any(&state.pool, actor, headers, privileges).await?;
-    let mut db = state.pool.begin().await?;
-    if consistent_read {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *db)
-            .await?;
+) -> Result<(Transaction<'static, Postgres>, bool), ApiError> {
+    let mut db = if consistent_read {
+        state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?
+    } else {
+        state.pool.begin().await?
+    };
+    let global = lock_scope(&mut db, actor, headers, privileges).await?;
+    Ok((db, global))
+}
+
+// Global management widens agent scope only after the operation itself
+// has been authorized. Keep both decisions pinned to this transaction.
+async fn lock_scope(
+    db: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    headers: &HeaderMap,
+    privileges: &[&str],
+) -> Result<bool, ApiError> {
+    let mut codes = privileges.to_vec();
+    codes.extend_from_slice(MANAGE_ALL);
+    let grants = authorize::lock_granted_codes_in(db, actor.user.id, actor.role_id, &codes).await?;
+    if !privileges.iter().any(|code| grants.contains(*code)) {
+        return Err(authorize::missing_privileges(headers, privileges));
     }
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, privileges).await? {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Goal access denied"));
-    }
-    Ok(db)
+    Ok(MANAGE_ALL.iter().any(|code| grants.contains(*code)))
 }
 
 #[derive(Deserialize)]
@@ -136,14 +149,13 @@ async fn list_referrers(
     headers: HeaderMap,
     Query(query): Query<ReferrerQuery>,
 ) -> Result<Json<Vec<referrers::ReferrerOption>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, true).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, true).await?;
     if query.agent_id < 1 || query.q.chars().count() > 200 || query.q.contains('\0') {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid Goal referrer query",
         ));
     }
-    let global = authorize::check_any_in(&mut *db, &actor, MANAGE_ALL).await?;
     commands::lock_managed_agent(&mut db, query.agent_id, actor.user.id, global).await?;
     let options = referrers::list(&mut db, query.agent_id, actor.user.id, &query.q).await?;
     db.commit().await?;
@@ -156,8 +168,7 @@ async fn read_goal(
     headers: HeaderMap,
     Path(goal): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
-    let global = authorize::check_any_in(&mut *db, &actor, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, READ, true).await?;
     let row = read::projected_detail(&mut db, goal, actor.user.id, global)
         .await?
         .ok_or_else(commands::missing)?;
@@ -171,14 +182,13 @@ async fn read_agenda(
     headers: HeaderMap,
     Query(query): Query<agenda::Query>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, READ, true).await?;
     if !query.valid() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid Goal agenda range",
         ));
     }
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
     commands::lock_managed_agent(&mut db, query.agent_id, actor.user.id, global).await?;
     let result = agenda::view(&mut db, query, actor.user.id, global).await?;
     db.commit().await?;
@@ -191,7 +201,7 @@ async fn create_goal(
     headers: HeaderMap,
     Json(input): Json<commands::NewGoal>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, false).await?;
     if headers
         .get("x-editorial-profile-version")
         .is_none_or(|value| value != "1")
@@ -201,7 +211,6 @@ async fn create_goal(
             "Editorial HTML profile 1 is required.",
         ));
     }
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
     let goal = commands::create(&mut db, &actor, global, input).await?;
     let row = read::projected_detail(&mut db, goal, actor.user.id, global)
         .await?
@@ -266,8 +275,7 @@ async fn apply_command(
     input: commands::Revision,
     action: commands::Action,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, false).await?;
     let facts = commands::apply(
         &mut db,
         &actor,
@@ -322,7 +330,7 @@ async fn list_categories(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Vec<categories::Category>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, READ, true).await?;
     let rows = categories::list(&mut db, actor.user.id).await?;
     db.commit().await?;
     Ok(Json(rows))
@@ -334,7 +342,7 @@ async fn create_category(
     headers: HeaderMap,
     Json(payload): Json<CategoryWrite>,
 ) -> Result<(StatusCode, Json<categories::Category>), ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, EDIT, false).await?;
     let category = categories::create(&mut db, actor.user.id, category_label(&payload)?).await?;
     crate::core::events::Fact::GoalCategoryCreated.commit(db).await?;
     Ok((StatusCode::CREATED, Json(category)))
@@ -347,7 +355,7 @@ async fn rename_category(
     Path(id): Path<i32>,
     Json(payload): Json<CategoryWrite>,
 ) -> Result<Json<categories::Category>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, EDIT, false).await?;
     let category = categories::rename(&mut db, actor.user.id, id, category_label(&payload)?)
         .await?
         .ok_or_else(missing_category)?;
@@ -361,7 +369,7 @@ async fn delete_category(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<StatusCode, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, EDIT, false).await?;
     if !categories::delete(&mut db, actor.user.id, id).await? {
         return Err(missing_category());
     }
@@ -408,8 +416,7 @@ async fn list_cycles(
     Query(query): Query<CycleQuery>,
 ) -> Result<Json<cycles::CyclePage>, ApiError> {
     let offset = query.offset()?;
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
-    let global = authorize::check_any_in(&mut *db, &actor, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, READ, true).await?;
     let rows = cycles::list(
         &mut db,
         goal,
@@ -430,7 +437,7 @@ async fn runtime_status(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, READ, true).await?;
     let config = windows::settings(&mut db).await?;
     db.commit().await?;
     Ok(Json(config.status(
@@ -446,7 +453,7 @@ async fn read_settings(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let privileges = &["GOAL_CONFIG_ACCESS", "GOAL_CONFIG_EDIT"];
-    let mut db = transaction(&state, &actor, &headers, privileges, true).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, privileges, true).await?;
     let config = windows::settings(&mut db).await?;
     db.commit().await?;
     Ok(Json(config.status(
@@ -461,8 +468,7 @@ async fn read_tree(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
-    let global = authorize::check_any_in(&mut *db, &actor, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, READ, true).await?;
     let config = windows::settings(&mut db).await?;
     let tree = read::tree(&mut db, actor.user.id, global, &config).await?;
     db.commit().await?;
@@ -475,8 +481,7 @@ async fn list_goals(
     headers: HeaderMap,
     Query(query): Query<read::Filters>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
-    let global = authorize::check_any_in(&mut *db, &actor, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, READ, true).await?;
     let page = read::page(&mut db, actor.user.id, global, query).await?;
     db.commit().await?;
     Ok(Json(page))
@@ -499,8 +504,7 @@ async fn process_options(
             "Invalid agent",
         ));
     }
-    let mut db = transaction(&state, &actor, &headers, EDIT, true).await?;
-    let global = authorize::check_any_in(&mut *db, &actor, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, true).await?;
     commands::lock_managed_agent(&mut db, query.agent_id, actor.user.id, global).await?;
     if !authorize::lock_any(
         &mut db,
@@ -527,8 +531,7 @@ async fn delete_goal(
     headers: HeaderMap,
     Path(goal): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, false).await?;
     let target = commands::lock_target(&mut db, actor.user.id, global, goal)
         .await?
         .ok_or_else(commands::missing)?;
@@ -548,8 +551,8 @@ async fn write_settings(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, &["GOAL_CONFIG_EDIT"], false).await?;
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await? {
+    let (mut db, global) = transaction(&state, &actor, &headers, &["GOAL_CONFIG_EDIT"], false).await?;
+    if !global {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Global Agent management is required",
@@ -583,8 +586,7 @@ async fn shared_referrers(
         EDIT,
     )
     .await?;
-    let mut db = transaction(&state, &actor, &headers, EDIT, true).await?;
-    let global = authorize::check_any_in(&mut *db, &actor, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, true).await?;
     commands::lock_managed_agent(&mut db, query.agent_id, actor.user.id, global).await?;
     let rows = referrers::directory(&mut db, query.agent_id, actor.user.id, users).await?;
     db.commit().await?;
@@ -611,10 +613,7 @@ async fn shared_edit(
     if actor.web_session {
         actor.lock_web_session(&mut db, headers).await?;
     }
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, EDIT).await? {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Goal access denied"));
-    }
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+    let global = lock_scope(&mut db, actor, headers, EDIT).await?;
     Ok((db, global))
 }
 
@@ -676,8 +675,7 @@ async fn resume_shared(
     Path(goal): Path<Uuid>,
     Json(input): Json<commands::Revision>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, false).await?;
     commands::activate(
         &mut db,
         actor.user.id,
@@ -697,8 +695,7 @@ async fn run_shared(
     Path(goal): Path<Uuid>,
     Json(input): Json<commands::Revision>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, false).await?;
     commands::activate(
         &mut db,
         actor.user.id,

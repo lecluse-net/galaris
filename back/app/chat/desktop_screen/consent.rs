@@ -78,7 +78,26 @@ pub(crate) async fn begin_in(
     .execute(&mut **tx)
     .await
     .map_err(|_| STORAGE)?;
+    wake(tx).await.map_err(|_| STORAGE)?;
     Ok(id)
+}
+
+pub(crate) async fn cancel(
+    pool: &PgPool,
+    claim: &RoundClaim,
+    id: Uuid,
+) -> Result<(), InferenceError> {
+    let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
+    let deleted = sqlx::query("DELETE FROM chat_desktop_screen_requests WHERE id=$1 AND round_id=$2")
+        .bind(id)
+        .bind(claim.round_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| STORAGE)?;
+    if deleted.rows_affected() != 0 {
+        wake(&mut tx).await.map_err(|_| STORAGE)?;
+    }
+    tx.commit().await.map_err(|_| STORAGE)
 }
 
 pub(crate) async fn take(

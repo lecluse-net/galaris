@@ -1,10 +1,12 @@
 //! Resolve a published local image for the authenticated authors of native Chat turns.
 
+use std::collections::BTreeMap;
+
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    app::agent::dialogue::lock_human_dialogue_for_role, app::harness::contracts::InferenceError,
+    app::harness::contracts::InferenceError,
     core::authorize,
 };
 
@@ -21,6 +23,17 @@ pub(crate) async fn lock_chat_target(
     requester: i32,
     selected_role: i32,
 ) -> Result<Option<native_input::Target>, InferenceError> {
+    lock_target(db, room_id, agent_id, requester, selected_role, false).await
+}
+
+async fn lock_target(
+    db: &mut Transaction<'_, Postgres>,
+    room_id: Uuid,
+    agent_id: i32,
+    requester: i32,
+    selected_role: i32,
+    require_files: bool,
+) -> Result<Option<native_input::Target>, InferenceError> {
     if selected_role <= 0 {
         return Ok(None);
     }
@@ -28,10 +41,19 @@ pub(crate) async fn lock_chat_target(
     let Some(target) = native_input::lock_target(db, room_id, requester).await? else {
         return Ok(None);
     };
-    if target.agent_id != agent_id
-        || !authorize::lock_any(db, requester, Some(selected_role), &["CHAT_SEND"])
-            .await
-            .map_err(storage)?
+    if target.agent_id != agent_id {
+        return Ok(None);
+    }
+    let codes: &[&str] = if require_files {
+        &["CHAT_SEND", "AGENT_MANAGE_ALL", "FILE_ACCESS", "FILE_EDIT"]
+    } else {
+        &["CHAT_SEND", "AGENT_MANAGE_ALL"]
+    };
+    let grants = authorize::lock_granted_codes_in(db, requester, Some(selected_role), codes)
+        .await
+        .map_err(storage)?;
+    if !grants.contains("CHAT_SEND")
+        || (require_files && !grants.contains("FILE_ACCESS") && !grants.contains("FILE_EDIT"))
     {
         return Ok(None);
     }
@@ -53,13 +75,10 @@ pub(crate) async fn lock_chat_target(
     let Some(manager) = manager else {
         return Ok(None);
     };
-    if (manager != requester
-        && !authorize::lock_any(db, requester, Some(selected_role), &["AGENT_MANAGE_ALL"])
-            .await
-            .map_err(storage)?)
-        || !lock_human_dialogue_for_role(db, agent_id, requester, Some(selected_role))
-            .await
-            .map_err(storage)?
+    // File access requires management authority. The locks above already
+    // prove the active human and agent, plus ownership or the selected
+    // role's unrestricted dialogue grant. Team dialogue alone never suffices.
+    if manager != requester && !grants.contains("AGENT_MANAGE_ALL")
         || !native_input::channel_enabled(db).await.map_err(storage)?
         || !native_input::target_enabled(db, &target)
             .await
@@ -95,55 +114,83 @@ pub(crate) async fn resolve_chat_file(
     selected_role: i32,
     uri: &str,
 ) -> Result<Option<(Uuid, bool)>, InferenceError> {
-    let Some((locator, attachment_id)) = attachment_reference(uri) else {
-        return Ok(None);
-    };
-    let Some(target) =
-        lock_chat_target(db, room_id, agent_id, requester, selected_role).await?
-    else {
-        return Ok(None);
-    };
-    if !authorize::lock_any(
-        db,
-        requester,
-        Some(selected_role),
-        &["FILE_ACCESS", "FILE_EDIT"],
-    )
-    .await
-    .map_err(storage)?
-    {
-        return Ok(None);
-    }
+    Ok(resolve_chat_files(db, room_id, agent_id, requester, selected_role, &[uri])
+        .await?
+        .pop()
+        .flatten())
+}
 
-    // Chat registers the local Messenger attachment UUID under the exact
-    // room URI. The alias alone does not establish a published attachment.
-    sqlx::query_as(&format!(
-        "SELECT stored.id, coalesce(file.kind = 'image' AND lower(file.mime_type) LIKE 'image/%'
-                    AND lower(stored.media_type) LIKE 'image/%',false)
-         FROM public.messenger_files file
-         JOIN public.messenger_message_files attachment ON attachment.file_id = file.id
-         JOIN public.messenger_messages message ON message.id = attachment.message_id
-         JOIN public.messenger_rooms room ON room.id = message.messenger_room_id
-         JOIN public.file_agent_access rights ON rights.file_id=file.id AND rights.agent_id=$7 AND rights.in_chat
-         JOIN public.file_aliases alias ON alias.uri = $6 AND alias.file_id = file.id
-         JOIN public.files stored ON stored.id = alias.file_id AND stored.backend = 'disk'
-              AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
-         WHERE {VISIBLE_MESSAGES}
-           AND room.external_id = $5
-           AND file.id = $4 AND file.connection_id = $2 AND file.deleted_at IS NULL
-         ORDER BY message.journal_position LIMIT 1
-         FOR SHARE OF message, attachment, file, alias, stored",
+/// Share one live grant and room check across references in this operation.
+/// Unrecognized, unavailable and out-of-room URIs each keep their own empty
+/// result. Never infer access to one attachment from another one.
+pub(crate) async fn resolve_chat_files(
+    db: &mut Transaction<'_, Postgres>,
+    room_id: Uuid,
+    agent_id: i32,
+    requester: i32,
+    selected_role: i32,
+    uris: &[impl AsRef<str>],
+) -> Result<Vec<Option<(Uuid, bool)>>, InferenceError> {
+    let mut results = vec![None; uris.len()];
+    let references: Vec<_> = uris.iter().enumerate().filter_map(|(index, uri)| {
+        let uri = uri.as_ref();
+        let (locator, file) = attachment_reference(uri)?;
+        Some((index, locator, file, uri))
+    }).collect();
+    if references.is_empty() {
+        return Ok(results);
+    }
+    let Some(target) = lock_target(db, room_id, agent_id, requester, selected_role, true).await?
+    else {
+        return Ok(results);
+    };
+    let requested: BTreeMap<_, _> = references.iter()
+        .filter(|(_, locator, _, _)| *locator == target.locator)
+        .map(|&(_, _, file, uri)| (file, uri))
+        .collect();
+    if requested.is_empty() {
+        return Ok(results);
+    }
+    let (ids, aliases): (Vec<_>, Vec<_>) = requested.into_iter().unzip();
+    // Chat registers each local attachment under the exact room URI. The
+    // alias alone does not establish a published attachment.
+    let rows = sqlx::query_as::<_, (Uuid, bool)>(&format!(
+        "SELECT matched.* FROM unnest($4::uuid[], $6::text[]) AS requested(id,uri)
+         CROSS JOIN LATERAL (
+            SELECT stored.id, coalesce(file.kind = 'image' AND lower(file.mime_type) LIKE 'image/%'
+                       AND lower(stored.media_type) LIKE 'image/%',false)
+            FROM public.messenger_files file
+            JOIN public.messenger_message_files attachment ON attachment.file_id = file.id
+            JOIN public.messenger_messages message ON message.id = attachment.message_id
+            JOIN public.messenger_rooms room ON room.id = message.messenger_room_id
+            JOIN public.file_agent_access rights ON rights.file_id=file.id AND rights.agent_id=$7 AND rights.in_chat
+            JOIN public.file_aliases alias ON alias.uri = requested.uri AND alias.file_id = file.id
+            JOIN public.files stored ON stored.id = alias.file_id AND stored.backend = 'disk'
+                 AND stored.deleted_at IS NULL AND stored.purged_at IS NULL
+            WHERE {VISIBLE_MESSAGES}
+              AND room.external_id = $5
+              AND file.id = requested.id AND file.connection_id = $2 AND file.deleted_at IS NULL
+            ORDER BY message.journal_position LIMIT 1
+            FOR SHARE OF message, attachment, file, alias, stored
+         ) matched",
     ))
     .bind(room_id)
     .bind(target.connection_id)
     .bind(target.service_id)
-    .bind(attachment_id)
-    .bind(locator)
-    .bind(uri)
+    .bind(ids)
+    .bind(&target.locator)
+    .bind(aliases)
     .bind(agent_id)
-    .fetch_optional(&mut **db)
+    .fetch_all(&mut **db)
     .await
-    .map_err(storage)
+    .map_err(storage)?;
+    let resolved: BTreeMap<_, _> = rows.into_iter().collect();
+    for (index, locator, file, _) in references {
+        if locator == target.locator {
+            results[index] = resolved.get(&file).map(|&image| (file, image));
+        }
+    }
+    Ok(results)
 }
 
 /// A tool running on behalf of the managed agent has no interactive role
@@ -175,12 +222,7 @@ pub(crate) async fn published_pdf(
     else {
         return Ok(None);
     };
-    if lock_chat_target(db, room, agent, requester, role)
-        .await?
-        .is_none()
-        || !authorize::lock_any(db, requester, Some(role), &["FILE_ACCESS", "FILE_EDIT"])
-            .await
-            .map_err(storage)?
+    if lock_target(db, room, agent, requester, role, true).await?.is_none()
     {
         return Ok(None);
     }

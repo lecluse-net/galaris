@@ -1,8 +1,8 @@
 //! Read-through external books: the provider owns vCards and their ETags.
 use crate::{
     app::connection::{
-        resources::{Reader, require, unavailable},
-        runtime::ConnectionValues,
+        resources::{Reader, require_carddav, unavailable},
+        runtime::carddav_values,
     },
     bridge::calendar::{
         caldav::{self, Error, Provider, carddav},
@@ -21,7 +21,8 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection};
+use sqlx::PgConnection;
+use super::router::{Access, authorized};
 use url::Url;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -33,12 +34,6 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
-#[derive(FromRow)]
-struct Account {
-    config: Value,
-    #[sqlx(flatten)]
-    values: ConnectionValues,
-}
 #[derive(PartialEq)]
 struct Book {
     root: Url,
@@ -87,18 +82,7 @@ async fn account(
     if let Some(card) = card {
         keys.push(("contact", card.to_owned()));
     }
-    let managed = sqlx::query(
-        "SELECT c.id FROM connections c JOIN agents a ON a.id=c.agent_id
-        WHERE c.id=$1 AND c.active AND a.user_id=$2 AND a.deleted_at IS NULL FOR SHARE OF a,c",
-    )
-    .bind(id)
-    .bind(actor.user.id)
-    .fetch_optional(&mut *db)
-    .await?
-    .is_some();
-    if !managed {
-        require(db, Reader::User(actor.user.id), id, &keys, write).await?;
-    }
+    require_carddav(db, Reader::User(actor.user.id), id, &keys, write, None).await?;
     resolve(db, state.encryption.as_deref(), id).await
 }
 
@@ -107,17 +91,7 @@ async fn resolve(
     encryption: Option<&crate::core::params::crypto::Encryption>,
     id: i32,
 ) -> Result<Book, ApiError> {
-    let row = sqlx::query_as::<_, Account>(
-        "SELECT s.carddav_config AS config,s.connection_schema AS schema,
-        s.global_params AS globals,coalesce((SELECT jsonb_object_agg(param_name,param_value)
-        FROM connection_params WHERE connection_id=c.id),'{}') AS locals
-        FROM connections c JOIN services s ON s.id=c.service_id
-        WHERE c.id=$1 AND c.active AND jsonb_typeof(s.carddav_config)='object' FOR SHARE OF s",
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(unavailable)?;
+    let row = carddav_values(db, id).await?.ok_or_else(unavailable)?;
     let value = |role: &str, secret: bool| {
         let name = row.config["param_map"][role].as_str().ok_or_else(invalid)?;
         if row.values.is_secret(name) != secret {
@@ -172,13 +146,13 @@ async fn list(
     if !(1..=500).contains(&limit) {
         return Err(invalid());
     }
-    let mut tx = super::router::authorized(&state, &actor, &headers, false).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Read).await?;
     let book = account(&mut tx, &state, &actor, id, None, false).await?;
     tx.commit().await?;
     let rows = carddav::list(&book.provider(), &book.root)
         .await
         .map_err(failure)?;
-    let mut tx = super::router::authorized(&state, &actor, &headers, false).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Read).await?;
     if book != account(&mut tx, &state, &actor, id, None, false).await? {
         return Err(unavailable());
     }
@@ -194,13 +168,13 @@ async fn read(
     headers: HeaderMap,
     Path((id, key)): Path<(i32, String)>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = super::router::authorized(&state, &actor, &headers, false).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Read).await?;
     let book = account(&mut tx, &state, &actor, id, Some(&key), false).await?;
     tx.commit().await?;
     let result = carddav::read(&book.provider(), &book.card(&key)?)
         .await
         .map_err(failure)?;
-    let mut tx = super::router::authorized(&state, &actor, &headers, false).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Read).await?;
     if book != account(&mut tx, &state, &actor, id, Some(&key), false).await? {
         return Err(unavailable());
     }
@@ -221,7 +195,7 @@ async fn put(
     Json(data): Json<Write>,
 ) -> Result<Json<Value>, ApiError> {
     validate(&data.vcard)?;
-    let mut tx = super::router::authorized(&state, &actor, &headers, true).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Edit).await?;
     let book = account(
         &mut tx,
         &state,
@@ -264,7 +238,7 @@ async fn delete(
     Path((id, key)): Path<(i32, String)>,
     Query(data): Query<Delete>,
 ) -> Result<StatusCode, ApiError> {
-    let mut tx = super::router::authorized(&state, &actor, &headers, true).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Edit).await?;
     let book = account(&mut tx, &state, &actor, id, Some(&key), true).await?;
     book.provider()
         .remove(&book.card(&key)?, &data.etag)
@@ -305,24 +279,11 @@ pub(super) async fn delegated(
     let input: Selection = serde_json::from_value(fields).map_err(|_| invalid())?;
     let id = input.address_book_connection_id;
     let write = matches!(tool, Tool::Create | Tool::Update);
-    let managed: bool = sqlx::query_scalar(
-        "SELECT coalesce(c.agent_id=$2,false) FROM connections c
-        JOIN services s ON s.id=c.service_id WHERE c.id=$1 AND c.active AND s.code=$3
-        AND jsonb_typeof(s.carddav_config)='object' FOR SHARE OF c,s",
-    )
-    .bind(id)
-    .bind(agent)
-    .bind(&input.service_code)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or_else(unavailable)?;
     let mut keys = vec![("address_book", id.to_string())];
     if matches!(tool, Tool::Get | Tool::Update) {
         keys.push(("contact", input.contact_id.clone().ok_or_else(invalid)?));
     }
-    if !managed {
-        require(db, Reader::Agent(agent), id, &keys, write).await?;
-    }
+    require_carddav(db, Reader::Agent(agent), id, &keys, write, Some(&input.service_code)).await?;
     let book = resolve(db, encryption, id).await?;
     if matches!(tool, Tool::List) {
         let limit = input.limit.unwrap_or(50);

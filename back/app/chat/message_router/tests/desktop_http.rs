@@ -155,6 +155,15 @@ impl<'a> Tab<'a> {
         let refresh = format!("/poll?room={room}&agent={}", claim.agent_id);
         assert_eq!(self.post(&refresh).send().await.unwrap().status(), StatusCode::FORBIDDEN);
         assert!(consent::begin(pool, &claim, " ").await.is_err());
+        let cancelled = consent::begin(pool, &claim, "Cancelled request").await.unwrap();
+        let mut other = claim.clone();
+        other.round_id = Uuid::new_v4();
+        consent::cancel(pool, &other, cancelled).await.unwrap();
+        assert!(consent::take(pool, &claim, cancelled, encryption).await.unwrap().is_none());
+        for _ in 0..2 {
+            consent::cancel(pool, &claim, cancelled).await.unwrap();
+        }
+        assert!(consent::take(pool, &claim, cancelled, encryption).await.is_err());
         for allow in [true, false] {
             let id = consent::begin(pool, &claim, "Synthetic consent")
                 .await
@@ -352,7 +361,19 @@ impl<'a> Tab<'a> {
         let prompt: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(prompt["reason"], "Read the selected window.");
         if allow {
-            // Wait for a renewal while the local consent dialog is still open.
+            // A fresh lease does not need a write at every heartbeat.
+            // Make renewal due while the local consent dialog is still open,
+            // without reviving an expired or revoked claim.
+            let before = sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
+                "UPDATE conversation_rounds
+                 SET lease_expires_at=least(lease_expires_at,clock_timestamp()+interval '20 seconds')
+                 WHERE id=$1 AND lease_token IS NOT NULL AND lease_expires_at>clock_timestamp()
+                 RETURNING lease_expires_at",
+            )
+            .bind(round)
+            .fetch_one(pool)
+            .await
+            .unwrap();
             let expiry = || async {
                 sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
                     "SELECT lease_expires_at FROM conversation_rounds WHERE id=$1",
@@ -362,7 +383,6 @@ impl<'a> Tab<'a> {
                 .await
                 .unwrap()
             };
-            let before = expiry().await;
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while expiry().await <= before {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;

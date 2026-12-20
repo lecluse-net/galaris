@@ -240,6 +240,52 @@ pub(super) async fn exercise(
     Ok(())
 }
 
+async fn exercise_credentials(
+    pool: &PgPool,
+    client: &Client,
+    url: &str,
+    root: &str,
+    agent: i32,
+    session: &str,
+) -> Result<(), sqlx::Error> {
+    let tokens = format!("{root}/agents/{agent}/mcp-tokens");
+    let issued = response(
+        client.post(&tokens).bearer_auth(session).json(&json!({"label":"Synthetic credential"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let fresh = issued["id"].as_i64().unwrap() as i32;
+    let secret = issued["token"].as_str().unwrap();
+    assert!(secret.starts_with("mcp_"));
+    let displayed = response(client.get(&tokens).bearer_auth(session), StatusCode::OK).await;
+    let masked = displayed.as_array().unwrap().iter().find(|row| row["id"] == fresh).unwrap();
+    assert_ne!(masked["token"], secret);
+    assert!(!displayed.to_string().contains(secret));
+    let version = || sqlx::query_scalar::<_, String>(
+        "SELECT xmin::text FROM public.agent_mcp_tokens WHERE id=$1",
+    )
+    .bind(fresh)
+    .fetch_one(pool);
+    let before = version().await?;
+    let endpoint = format!("{tokens}/{fresh}");
+    let unchanged = response(
+        client.put(&endpoint).bearer_auth(session)
+            .json(&json!({"enabled":true,"label":"Synthetic credential"})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(&unchanged, masked);
+    assert_eq!(version().await?, before);
+    let removed = client.delete(&endpoint).bearer_auth(session).send().await.unwrap();
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    response(
+        legacy(client, url, secret, "tools/list", json!({})),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    Ok(())
+}
+
 async fn exercise_ask(
     pool: &PgPool,
     url: &str,
@@ -335,6 +381,7 @@ async fn exercise_ask(
     .bind(agent)
     .fetch_one(pool)
     .await?;
+    Box::pin(exercise_credentials(pool, &client, &url, root, agent, &session)).await?;
     let toggle = |enabled: bool| {
         client
             .put(format!("{root}/agents/{agent}/mcp-tokens/{token_id}"))

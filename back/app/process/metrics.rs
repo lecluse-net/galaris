@@ -16,7 +16,6 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -183,10 +182,10 @@ async fn read(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, READ).await? {
-        return Err(authorize::missing_privileges(&headers, READ));
-    }
-    if !authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await? {
+    let (global, _) = super::run_access::Grants::require(&mut tx, &actor, &headers, READ)
+        .await?
+        .management();
+    if !global {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Global Agent management is required",

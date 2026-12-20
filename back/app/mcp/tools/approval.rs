@@ -9,11 +9,17 @@ const META: &str = "galaris.authorization/v1";
 const EXECUTION: &str = "galaris.execution/v1";
 type Tx<'a> = Transaction<'a, Postgres>;
 
+#[derive(Default)]
+pub(super) struct Discovery {
+    generations: Option<Vec<crate::app::multimedia::contracts::Operation>>,
+}
+
 pub(super) async fn offered(
     tx: &mut Tx<'_>,
     principal: &Principal,
     tool: Tool,
     encryption: Option<&Encryption>,
+    discovery: Option<&mut Discovery>,
 ) -> Result<bool, ApiError> {
     let Some(key) = encryption else {
         return Ok(false);
@@ -21,13 +27,26 @@ pub(super) async fn offered(
     let Some(action) = Action::from_name(tool.name()).filter(|_| principal.internal_driver) else {
         return Ok(false);
     };
-    if let Action::Service(caps::ServiceChange::Generation(op)) = action
-        && (principal.managed || principal.task.is_some()
-            || !crate::app::multimedia::generation_available_in(
+    if let Action::Service(caps::ServiceChange::Generation(op)) = action {
+        if principal.managed || principal.task.is_some() {
+            return Ok(false);
+        }
+        let available = if let Some(discovery) = discovery {
+            let offers = match &mut discovery.generations {
+                Some(offers) => offers,
+                slot @ None => slot.insert(crate::app::multimedia::generation_offers_in(
+                    tx, key, principal.agent_id, principal.token_id,
+                ).await?),
+            };
+            offers.contains(&op)
+        } else {
+            crate::app::multimedia::generation_available_in(
                 tx, key, principal.agent_id, principal.token_id, op,
-            ).await?)
-    {
-        return Ok(false);
+            ).await?
+        };
+        if !available {
+            return Ok(false);
+        }
     }
     match ledger::principal::scope(tx, principal.agent_id, action).await {
         Ok(_) if action == ledger::dispatch::ACTION || action==Action::Service(caps::ServiceChange::GenerateImage) => {

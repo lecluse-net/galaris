@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::core::storage::{DiskError, DiskIdentity, file_key};
+use crate::core::storage::{self, DiskError, DiskIdentity, FileRegistration, file_key};
 
 const MAX_BYTES: usize = 100_000_000;
 mod passages;
@@ -45,18 +45,23 @@ pub(crate) fn file_id(uri: &str) -> Option<Uuid> {
     (locator == id.to_string()).then_some(id)
 }
 
-async fn limit(db: &mut Transaction<'_, Postgres>) -> Result<usize, ManagedError> {
-    let raw: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT value FROM public.params WHERE name='MEMORY_RESOURCE_MAX_BYTES'",
+/// Both staged HTTP uploads and agent effects create the same independent
+/// file. The owner is visible only with its canonical alias after commit.
+pub(super) async fn register(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    file: FileRegistration<'_>,
+) -> Result<(), sqlx::Error> {
+    let alias = format!("agent-file://{agent}/{}", file.id);
+    file.register(db, Some(&alias)).await?;
+    sqlx::query(
+        "INSERT INTO public.file_owners(id,file_id,agent_id) VALUES(gen_random_uuid(),$1,$2)",
     )
-    .fetch_optional(&mut **db)
+    .bind(file.id)
+    .bind(agent)
+    .execute(&mut **db)
     .await?;
-    Ok(raw
-        .flatten()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|value| *value >= 1024)
-        .unwrap_or(MAX_BYTES)
-        .min(MAX_BYTES))
+    Ok(())
 }
 
 pub(crate) struct Create<'a> {
@@ -96,19 +101,15 @@ pub(crate) async fn create(
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-/".contains(&b))
         })
-        || content.len() > limit(db).await?
+        || content.len() > MAX_BYTES
     {
         return Err(ManagedError::Invalid);
     }
-    if sqlx::query_scalar::<_, i32>(
-        "SELECT a.id FROM public.agents a JOIN public.users u ON u.id=a.user_id
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND u.is_active FOR SHARE OF a,u",
-    )
-    .bind(agent_id)
-    .fetch_optional(&mut **db)
-    .await?
-    .is_none()
-    {
+    let (disk, raw_limit) = DiskIdentity::select_with_limit(db, root).await?;
+    if content.len() as i64 > storage::parse_resource_limit(raw_limit) {
+        return Err(ManagedError::Invalid);
+    }
+    if crate::app::agent::lock_active_manager(db, agent_id).await?.is_none() {
         return Err(ManagedError::Unavailable);
     }
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -131,25 +132,16 @@ pub(crate) async fn create(
     if existing == Some(false) {
         return Err(ManagedError::Invalid);
     }
-    let disk = DiskIdentity::select(&mut *db, root).await?;
     disk.publish(id, content, digest).await?;
     if existing.is_none() {
-        sqlx::query(
-            "INSERT INTO public.files (id,name,original_name,media_type,size_bytes,sha256,backend,storage_key)
-             VALUES($1,$2,$2,$3,$4,$5,'disk',$6)"
-        ).bind(id).bind(name).bind(media_type).bind(size).bind(&encoded).bind(&key).execute(&mut **db).await?;
-        sqlx::query("INSERT INTO public.file_owners(id,file_id,agent_id) VALUES($1,$2,$3)")
-            .bind(Uuid::new_v4())
-            .bind(id)
-            .bind(agent_id)
-            .execute(&mut **db)
-            .await?;
-        sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES($1,$2,$3)")
-            .bind(Uuid::new_v4())
-            .bind(id)
-            .bind(alias)
-            .execute(&mut **db)
-            .await?;
+        register(db, agent_id, FileRegistration {
+            id,
+            name,
+            media_type,
+            size_bytes: size as u64,
+            sha256: &encoded,
+            created_by: None,
+        }).await?;
     }
     Ok(format!("file://{id}"))
 }
@@ -168,22 +160,10 @@ pub(crate) async fn prove_owned(
     if size == 0 || size > MAX_BYTES {
         return Ok(false);
     }
-    let matches: Option<bool> = sqlx::query_scalar(
-        "SELECT f.backend='disk' AND f.storage_key=$3 AND f.size_bytes=$4 AND f.sha256=$5
-         AND f.media_type=$6 FROM public.files f JOIN public.file_owners o ON o.file_id=f.id
-         JOIN public.file_agent_access access ON access.file_id=f.id AND access.agent_id=o.agent_id
-         WHERE f.id=$1 AND o.agent_id=$2 AND f.deleted_at IS NULL AND f.purged_at IS NULL
-         FOR SHARE OF f,o",
-    )
-    .bind(file)
-    .bind(agent)
-    .bind(file_key(file))
-    .bind(size as i64)
-    .bind(hex::encode(digest))
-    .bind(media)
-    .fetch_optional(&mut **db)
-    .await?;
-    if matches != Some(true) {
+    let Some(source) = owned_manifest(db, agent, file).await? else {
+        return Ok(false);
+    };
+    if source.size_bytes != size as i64 || source.sha256 != hex::encode(digest) || source.media_type != media {
         return Ok(false);
     }
     let disk = DiskIdentity::select(&mut *db, root).await?;
@@ -198,13 +178,44 @@ pub(crate) struct ManagedDownload {
     pub sha256: String,
 }
 
-#[derive(sqlx::FromRow)]
-struct DownloadManifest {
-    storage_key: String,
-    name: String,
-    media_type: String,
-    size_bytes: i64,
-    sha256: String,
+async fn owned_manifest(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    file: Uuid,
+) -> Result<Option<storage::Manifest>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT f.name,f.media_type,f.size_bytes,f.sha256
+         FROM public.file_owners o JOIN public.files f ON f.id=o.file_id
+         JOIN public.file_agent_access access ON access.file_id=f.id AND access.agent_id=o.agent_id
+         WHERE o.file_id=$1 AND o.agent_id=$2 AND f.backend='disk' AND f.storage_key=$3
+           AND f.deleted_at IS NULL AND f.purged_at IS NULL
+         FOR SHARE OF o,f",
+    )
+    .bind(file)
+    .bind(agent)
+    .bind(file_key(file))
+    .fetch_optional(&mut **db)
+    .await
+}
+
+/// Return only metadata whose bytes still match the locked immutable file.
+pub(crate) async fn verified_owned(
+    db: &mut Transaction<'_, Postgres>,
+    root: &Path,
+    agent: i32,
+    file: Uuid,
+) -> Result<(u64, String, String), ManagedError> {
+    let source = owned_manifest(db, agent, file).await?.ok_or(ManagedError::Unavailable)?;
+    let size = usize::try_from(source.size_bytes).map_err(|_| ManagedError::Invalid)?;
+    let mut digest = [0; 32];
+    if !(1..=MAX_BYTES).contains(&size)
+        || hex::decode_to_slice(&source.sha256, &mut digest).is_err()
+        || source.sha256 != hex::encode(digest)
+        || !DiskIdentity::select(db, root).await?.verify(file, size, digest).await?
+    {
+        return Err(ManagedError::Invalid);
+    }
+    Ok((size as u64, source.sha256, source.media_type))
 }
 
 /// Resolve an independent file for a caller who has already locked the right
@@ -215,23 +226,8 @@ pub(crate) async fn open_owned(
     agent_id: i32,
     id: Uuid,
 ) -> Result<ManagedDownload, ManagedError> {
-    let manifest = sqlx::query_as::<_, DownloadManifest>(
-        "SELECT f.storage_key, f.name, f.media_type, f.size_bytes, f.sha256
-         FROM public.file_owners o JOIN public.files f ON f.id=o.file_id
-         JOIN public.file_agent_access access ON access.file_id=f.id AND access.agent_id=o.agent_id
-         WHERE o.file_id=$1 AND o.agent_id=$2 AND f.backend='disk'
-           AND f.deleted_at IS NULL AND f.purged_at IS NULL
-         FOR SHARE OF o, f",
-    )
-    .bind(id)
-    .bind(agent_id)
-    .fetch_optional(&mut **db)
-    .await?
-    .ok_or(ManagedError::Unavailable)?;
+    let manifest = owned_manifest(db, agent_id, id).await?.ok_or(ManagedError::Unavailable)?;
     let size = u64::try_from(manifest.size_bytes).map_err(|_| ManagedError::Unavailable)?;
-    if manifest.storage_key != file_key(id) {
-        return Err(ManagedError::Unavailable);
-    }
     let file = DiskIdentity::select(db, root)
         .await?
         .open_for_stream(id, size)
@@ -272,17 +268,7 @@ pub(crate) async fn owned_digest(
     file: Uuid,
     max: usize,
 ) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT f.sha256 FROM public.files f JOIN public.file_owners o ON o.file_id=f.id
-         JOIN public.file_agent_access access ON access.file_id=f.id AND access.agent_id=o.agent_id
-         WHERE f.id=$1 AND o.agent_id=$2 AND f.backend='disk' AND f.storage_key=$3
-           AND f.deleted_at IS NULL AND f.purged_at IS NULL AND f.size_bytes BETWEEN 1 AND $4
-         FOR SHARE OF f,o",
-    )
-    .bind(file)
-    .bind(agent)
-    .bind(file_key(file))
-    .bind(max as i64)
-    .fetch_optional(&mut **db)
-    .await
+    Ok(owned_manifest(db, agent, file).await?
+        .filter(|file| (1..=max as i64).contains(&file.size_bytes))
+        .map(|file| file.sha256))
 }

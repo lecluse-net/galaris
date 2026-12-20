@@ -11,27 +11,30 @@ pub(super) async fn exercise(
     let other = draft_http::browser(pool, fixture).await;
     let key = Uuid::new_v4();
     let target = format!("{url}/files/{key}");
-    let upload = |token: &str, data: Vec<u8>| {
+    let upload = |key: Uuid, token: &str, data: Vec<u8>| {
         let file = Part::bytes(data)
             .mime_str("image/png")
             .unwrap()
             .file_name("sample.png");
         client
-            .post(&target)
+            .post(format!("{url}/files/{key}"))
             .bearer_auth(token)
             .multipart(Form::new().part("file", file))
             .send()
     };
     let remove = |token: &str| client.delete(&target).bearer_auth(token).send();
     assert_eq!(
-        upload(&owner, b"<svg></svg>".to_vec())
+        upload(key, &owner, b"<svg></svg>".to_vec())
             .await
             .unwrap()
             .status(),
         StatusCode::UNSUPPORTED_MEDIA_TYPE
     );
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, PNG).unwrap();
-    let (a, b) = tokio::join!(upload(&owner, bytes.clone()), upload(&owner, bytes.clone()));
+    let (a, b) = tokio::join!(
+        upload(key, &owner, bytes.clone()),
+        upload(key, &owner, bytes.clone())
+    );
     let file = json!({"name":"sample.png","key":key,"mime":"image/png","size":bytes.len(),"uploaded":true});
     for response in [a, b] {
         let response = response.unwrap();
@@ -50,15 +53,32 @@ pub(super) async fn exercise(
         .join(crate::core::storage::file_key(stored));
     assert_eq!(tokio::fs::read(&path).await.unwrap(), bytes);
     assert_eq!(
-        upload(&other, bytes).await.unwrap().status(),
+        upload(key, &other, bytes.clone()).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
         remove(&other).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
+    // Retire both aliases in one edit. They have identical bytes and names
+    // but independent client keys and immutable file identifiers.
+    let second_key = Uuid::new_v4();
+    let second = upload(second_key, &owner, bytes)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let second_id = sqlx::query_scalar::<_, Uuid>("SELECT file_id FROM chat_draft_files WHERE id=$1")
+        .bind(second_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_ne!(stored, second_id);
     let content = json!({"expected_revision":0,"mutation_key":Uuid::new_v4(),"content":{
-        "client_message_id":fixture.client_id,"text":"Fixture","files":[file]
+        "client_message_id":fixture.client_id,"text":"Fixture","files":[second,file]
     }});
     assert_eq!(
         draft_http::request(client, url, &other, Some(&content))
@@ -89,16 +109,17 @@ pub(super) async fn exercise(
         StatusCode::NO_CONTENT
     );
     assert!(!path.exists());
-    let purged = sqlx::query_scalar::<_, bool>(
-        "SELECT deleted_at IS NOT NULL AND purged_at IS NOT NULL
-           AND NOT EXISTS(SELECT FROM file_aliases WHERE file_id=$1)
-           AND NOT EXISTS(SELECT FROM chat_draft_files WHERE file_id=$1) FROM files WHERE id=$1",
+    let purged = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM files f WHERE f.id=ANY($1)
+           AND f.deleted_at IS NOT NULL AND f.purged_at IS NOT NULL
+           AND NOT EXISTS(SELECT FROM file_aliases WHERE file_id=f.id)
+           AND NOT EXISTS(SELECT FROM chat_draft_files WHERE file_id=f.id)",
     )
-    .bind(stored)
+    .bind(vec![stored, second_id])
     .fetch_one(pool)
     .await
     .unwrap();
-    assert!(purged);
+    assert_eq!(purged, 2);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -250,14 +271,13 @@ pub(super) async fn publish(
             .as_ref(),
         bytes.as_slice()
     );
-    delivered(pool, provider, &receipt).await;
+    delivered_image(pool, provider, &receipt).await;
     assert_eq!(provider.seen.lock().unwrap().len(), before + 1);
 }
 
-async fn delivered(pool: &sqlx::PgPool, provider: &Provider, receipt: &Value) {
-    let uri = receipt["files"][0]["uri"].as_str().unwrap();
+async fn delivery_ids(pool: &sqlx::PgPool, receipt: &Value) -> (Uuid, Uuid) {
     let input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
-    let (round, attempt): (Uuid, Uuid) = sqlx::query_as(
+    sqlx::query_as(
         "SELECT a.round_id,a.id FROM public.conversation_round_attempts a
          JOIN public.conversation_round_messages l ON l.round_id=a.round_id
          WHERE l.message_id=$1 AND l.role='input'",
@@ -265,23 +285,17 @@ async fn delivered(pool: &sqlx::PgPool, provider: &Provider, receipt: &Value) {
     .bind(input)
     .fetch_one(pool)
     .await
-    .unwrap();
+    .unwrap()
+}
+
+async fn delivered_image(pool: &sqlx::PgPool, provider: &Provider, receipt: &Value) {
+    assert_eq!(receipt["files"].as_array().unwrap().len(), 1);
+    let uri = receipt["files"][0]["uri"].as_str().unwrap();
+    let (round, attempt) = delivery_ids(pool, receipt).await;
     wait_fragment(pool, attempt).await;
     let sent = provider.seen.lock().unwrap().last().unwrap()["input"].to_string();
     assert!(sent.contains(uri));
-    if receipt["files"].as_array().unwrap().len() == 1 {
-        assert!(sent.contains(&format!("data:image/png;base64,{PNG}")));
-    } else {
-        for reference in receipt["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|f| &f["uri"])
-            .chain(receipt["resource_uris"].as_array().unwrap())
-        {
-            assert!(sent.contains(reference.as_str().unwrap()));
-        }
-    }
+    assert!(sent.contains(&format!("data:image/png;base64,{PNG}")));
     provider.release.notify_one();
     wait_round(pool, round, "SUCCEEDED").await;
 }
@@ -292,6 +306,7 @@ pub(super) async fn fallback(
     url: &str,
     fixture: &draft_http::Fixture<'_>,
     provider: &Provider,
+    ctx: &crate::app::agent::execution::Context<'_>,
 ) {
     let before = provider.seen.lock().unwrap().len();
     let owner = draft_http::browser(pool, fixture).await;
@@ -369,28 +384,42 @@ pub(super) async fn fallback(
         draft_http::request(client, url, &owner, None).await,
         (StatusCode::OK, json!({"revision":2,"content":null}))
     );
-    delivered(pool, provider, &receipt).await;
+    delivered_image(pool, provider, &receipt).await;
     assert_eq!(provider.seen.lock().unwrap().len(), before + 1);
 
     let reference = &receipt["files"][0]["uri"];
     let key = Uuid::new_v4();
-    let note = Part::bytes(b"Private note".to_vec())
-        .file_name("note.txt")
-        .mime_str("text/plain")
-        .unwrap();
-    client
-        .post(format!("{url}/files/{key}"))
-        .bearer_auth(&owner)
-        .multipart(Form::new().part("file", note))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    let other_key = Uuid::new_v4();
+    for (id, name) in [(key, "note.txt"), (other_key, "other.txt")] {
+        let note = Part::bytes(b"Private note".to_vec())
+            .file_name(name)
+            .mime_str("text/plain")
+            .unwrap();
+        client
+            .post(format!("{url}/files/{id}"))
+            .bearer_auth(&owner)
+            .multipart(Form::new().part("file", note))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let private_count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM chat_draft_files d JOIN file_aliases a ON a.file_id=d.file_id
+             WHERE d.id IN ($1,$2) AND a.uri LIKE 'chat-draft://%'",
+        )
+        .bind(key)
+        .bind(other_key)
+        .fetch_one(pool)
+    };
     let mixed_id = Uuid::new_v4();
     let upload_mixed = |last: &str, references: Value| {
         let form = Form::new()
             .text("client_message_id", mixed_id.to_string())
+            .text("draft_revision", "2")
+            .text("draft_file_keys", other_key.to_string())
             .text("draft_file_keys", key.to_string())
             .text("resource_uris", references.to_string())
             .part(
@@ -407,7 +436,7 @@ pub(super) async fn fallback(
             .multipart(form)
             .send()
     };
-    // A denied reference rolls back both registrations without consuming the private file.
+    // A denied reference rolls back both registrations and both private keys.
     let unavailable = format!("chat://missing/{}", Uuid::new_v4());
     assert_eq!(
         upload_mixed("second", json!([reference, unavailable]))
@@ -416,6 +445,12 @@ pub(super) async fn fallback(
             .status(),
         StatusCode::FORBIDDEN
     );
+    assert_eq!(private_count().await.unwrap(), 2);
+    // Multiple attachments are passed as references. This text turn can
+    // receive sensitive skill descriptions, in which case even the disk
+    // journal must wait for final tool authorization. Observe the provider
+    // boundary independently of whether a draft frame can be persisted.
+    let preview = provider.preview_sent.notified();
     let mixed = upload_mixed("second", json!([reference]))
         .await
         .unwrap()
@@ -430,8 +465,9 @@ pub(super) async fn fallback(
             .iter()
             .map(|f| f["name"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["note.txt", "first.txt", "last.txt"]
+        ["other.txt", "note.txt", "first.txt", "last.txt"]
     );
+    assert_eq!(private_count().await.unwrap(), 0);
     assert_eq!(mixed["resource_uris"], json!([reference]));
     let replay = upload_mixed("second", json!([reference]))
         .await
@@ -447,6 +483,68 @@ pub(super) async fn fallback(
             .status(),
         StatusCode::CONFLICT
     );
-    delivered(pool, provider, &mixed).await;
+    tokio::time::timeout(Duration::from_secs(10), preview)
+        .await
+        .expect("the provider sent a fragment for the mixed attachment turn");
+    let sent = provider.seen.lock().unwrap().last().unwrap()["input"].to_string();
+    assert!(!sent.contains("data:image/"));
+    for reference in files
+        .iter()
+        .map(|file| &file["uri"])
+        .chain(mixed["resource_uris"].as_array().unwrap())
+    {
+        assert!(sent.contains(reference.as_str().unwrap()));
+    }
+    let (round, attempt) = delivery_ids(pool, &mixed).await;
+    let snapshot =
+        Box::pin(crate::app::llm::store::approvals::tests::snapshot(ctx, attempt)).await;
+    assert!(!serde_json::to_string(&snapshot).unwrap().contains(FRAGMENT));
+    assert!(snapshot.get("latest").is_none());
+    let activity = format!("{}/activity", url.strip_suffix("/draft").unwrap());
+    let page = client
+        .get(activity)
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(page["runtime"]["round_id"], json!(round));
+    assert!(!page.to_string().contains(FRAGMENT));
+    let current = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == json!(round))
+        .unwrap();
+    assert!(current["response_message_id"].is_null());
+    let history = client
+        .get(fixture.endpoint)
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(history["items"].as_array().unwrap().iter().any(|item| item["id"] == mixed["id"]));
+    assert!(!history.to_string().contains(FRAGMENT));
+    provider.release.notify_one();
+    wait_round(pool, round, "SUCCEEDED").await;
+    let reply: String = sqlx::query_scalar(
+        "SELECT m.text FROM public.conversation_round_messages l
+         JOIN public.messenger_messages m ON m.id=l.message_id
+         WHERE l.role='output' AND l.round_id=$1",
+    )
+    .bind(round)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(reply, ANSWER);
     assert_eq!(provider.seen.lock().unwrap().len(), before + 2);
 }

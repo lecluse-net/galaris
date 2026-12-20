@@ -56,22 +56,68 @@ fn message_request(args: Value) -> Result<Value, LaunchError> {
     Ok(json!({"agent_id":target,"label":m.user,"objective":format!("<p>{text}</p>")}))
 }
 
+/// A delegation can only begin from the admitted attempt, before it takes
+/// another effect. The nullable connection belongs to that same snapshot.
+pub(crate) async fn lock_source(
+    tx: &mut Tx<'_>,
+    claim: &WorkClaim,
+    lease: Uuid,
+    catalogue: bool,
+) -> Result<Option<Option<i32>>, InferenceError> {
+    sqlx::query_scalar(
+        "SELECT w.messenger_connection_id FROM public.work_attempts a
+        JOIN public.work w ON w.id=a.work_id AND w.lease_token=a.lease_token
+        WHERE a.work_id=$1 AND a.id=$2 AND a.lease_token=$3 AND a.attempt_number=2
+        AND a.data ? 'native_text'
+        AND (a.data->'native_exec_forced'='true' OR a.data ? 'native_chat_work_link'
+          OR (NOT (a.data ?| ARRAY['native_exec_forced','native_retry_of','native_text_only'])
+           AND w.data#>'{execution_scope,grants}'='[]'
+           AND w.dispatch_result @> '{\"success\":true,\"driver_code\":\"internal\",\"decision\":{\"route\":\"EXEC\",\"organization\":\"direct\"}}'
+           AND w.dispatch_result#>'{decision,effort}'=to_jsonb(w.effort)
+           AND a.data#>'{agent_run,execution_inference_id}'=a.data#>'{native_text,inference_id}'
+           AND EXISTS (SELECT FROM public.work_attempts d WHERE d.work_id=w.id AND d.attempt_number=1
+                AND d.worker_id=a.worker_id AND d.phase='CREATE' AND d.status='SUCCESS'
+                AND d.finished_at IS NOT NULL AND NOT d.retryable
+                AND d.data#>'{native_text,inference_id}'=w.dispatch_result#>'{decision_inference,inference_id}'
+                AND to_jsonb(d.id)=w.dispatch_result#>'{decision_inference,attempt_id}'
+                AND (w.effort='high' OR d.data#>'{native_text,dispatch,executor_claim}'=a.data#>'{native_text,claim}'
+                     OR (a.data#>>'{native_text,claim,driver}'='claude_embedded'
+                          AND d.data#>>'{native_text,dispatch,executor_claim,driver}'='internal'
+                          AND jsonb_set(d.data#>'{native_text,dispatch,executor_claim}','{driver}',to_jsonb('claude_embedded'::text))
+                             =a.data#>'{native_text,claim}'))
+                FOR SHARE OF d)))
+        AND NOT(a.data ?| ARRAY['call_recovery','native_pending_effect'])
+        AND ($5 OR (NOT(a.data ?| ARRAY['native_wait','native_mutations'])
+        AND (NOT (a.data ? 'native_tools') OR (
+          jsonb_typeof(a.data#>'{native_tools,effects}')='array'
+          AND NOT EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.data#>'{native_tools,effects}')='array'
+              THEN a.data#>'{native_tools,effects}' ELSE '[]' END) e
+             WHERE NOT COALESCE(e->>'tool_name' IN ('agent_list','agent_get','team_list','team_members')
+                  AND e->>'policy'='read' AND e->>'rejected'='false' AND e->>'request_id' IS NULL,false))))))
+        AND w.data->>'organization'='direct' AND NOT w.ai AND NOT w.auto_approve
+        AND w.topic_id IS NULL AND w.contact_memory_item_id IS NULL AND w.agent_id=$4
+        AND NOT EXISTS(SELECT FROM public.work c WHERE c.parent_id=w.id OR c.source_work_id=w.id)
+        FOR SHARE OF a,w",
+    )
+    .bind(claim.work_id)
+    .bind(claim.attempt_id)
+    .bind(lease)
+    .bind(claim.agent_id)
+    .bind(catalogue)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)
+}
+
 pub(crate) async fn account(
     tx: &mut Tx<'_>,
     agent: i32,
 ) -> Result<(i32, i32, String), InferenceError> {
     let (service, connection) = caps::work_tool_access(tx, agent, &caps::WORK_RUN).await?;
-    let scope = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT param_value FROM public.connection_params
-        WHERE connection_id=$1 AND param_name=$2 FOR SHARE",
-    )
-    .bind(connection)
-    .bind(WORK_DELEGATION_SCOPE)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?
-    .flatten()
-    .unwrap_or_else(|| "team".into());
+    let scope = crate::app::connection::lock_param(tx, connection, WORK_DELEGATION_SCOPE)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .unwrap_or_else(|| "team".into());
     matches!(scope.as_str(), "all" | "team")
         .then_some((service, connection, scope))
         .ok_or(InferenceError::Forbidden)
@@ -91,35 +137,10 @@ async fn peer(
     } else {
         (account(tx, agent).await?, None)
     };
-    let owner = sqlx::query_scalar::<_, i32>(
-        "SELECT a.user_id FROM public.agents a
-        JOIN public.agents caller ON caller.id=$2 AND caller.user_id=$3 AND caller.deleted_at IS NULL
-        JOIN public.users u ON u.id=a.user_id AND u.is_active
-        WHERE a.id=$1 AND a.id<>$2 AND a.deleted_at IS NULL
-          AND NOT EXISTS (SELECT FROM public.params WHERE name='galaris.agent_id'
-             AND btrim(value) IN ($1::integer::text,$2::integer::text) FOR SHARE)
-        FOR SHARE OF a,u,caller",
-    )
-    .bind(target)
-    .bind(agent)
-    .bind(user)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
-    if scope == "team"
-        && sqlx::query_scalar::<_, bool>(
-            "SELECT true FROM public.agent_team_peers
-             WHERE agent_id=$1 AND peer_id=$2 LIMIT 1 FOR SHARE",
-        )
-        .bind(agent)
-        .bind(target)
-        .fetch_optional(&mut **tx)
+    let owner = crate::app::agent::lock_delegation_peer(tx, agent, target, user, scope == "team")
         .await
         .map_err(|_| InferenceError::Storage)?
-        .is_none()
-    {
-        return Err(InferenceError::Forbidden);
-    }
+        .ok_or(InferenceError::Forbidden)?;
     Ok((connection, owner, recipient))
 }
 
@@ -266,14 +287,10 @@ pub(crate) async fn run(
                 AND NOT(t.data ? 'native_external') AND t.attempt_number=2))
          FOR SHARE OF w,t")
         .bind(parent).bind(agent).bind(user).bind(WORKER).bind(internal_attempt).fetch_optional(&mut **tx).await?.ok_or(LaunchError::Forbidden)?;
-    let limit = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='WORK_ASK_AGENT_MAX_ROUNDS' FOR SHARE",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten()
-    .map(|s| s.trim().parse::<i32>().unwrap_or(0))
-    .unwrap_or(5);
+    let limit = crate::core::params::lock_stored_value(tx, "WORK_ASK_AGENT_MAX_ROUNDS")
+        .await?
+        .map(|s| s.trim().parse::<i32>().unwrap_or(0))
+        .unwrap_or(5);
     if !(1..=50).contains(&limit) || !(0..limit).contains(&rounds) {
         return Err(LaunchError::Forbidden);
     }

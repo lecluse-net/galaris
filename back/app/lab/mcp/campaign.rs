@@ -41,21 +41,25 @@ pub(super) async fn snapshot(
         if stamp[4] == true {
             return Err(DENIED);
         }
-        for (case, state, run) in &cases {
-            if !matches!(state.as_str(), "running" | "queued") {
-                continue;
-            }
-            if let Some(run) = run {
-                let grant =
-                    service_change::grant(tx, agent, ServiceChange::Process(ProcessChange::Cancel))
-                        .await?;
+        let pending = cases.into_iter()
+            .filter(|(_, state, _)| matches!(state.as_str(), "running" | "queued"))
+            .filter_map(|(case, _, run)| run.map(|run| (case, run)))
+            .collect::<Vec<_>>();
+        if !pending.is_empty() {
+            // The grant pins one agent, manager and service policy for
+            // this transaction. Every run still needs its own live proof.
+            let grant = service_change::grant(
+                tx, agent, ServiceChange::Process(ProcessChange::Cancel),
+            )
+            .await?;
+            for (case, run) in pending {
                 let proof = Box::pin(change::snapshot(
                     tx,
                     agent,
                     "personal",
                     ProcessChange::Cancel,
                     &json!({"run_id":run}),
-                    *case,
+                    case,
                     None,
                 ))
                 .await?;
@@ -86,43 +90,45 @@ pub(super) async fn cancel(
         .fetch_all(&mut **tx)
         .await
         .map_err(storage)?;
-        for (case, run) in runs {
-            let grant =
-                service_change::grant(tx, agent, ServiceChange::Process(ProcessChange::Cancel))
-                    .await?;
-            let input = json!({"run_id":run});
-            let proof = Box::pin(change::snapshot(
-                tx,
-                agent,
-                "personal",
-                ProcessChange::Cancel,
-                &input,
-                case,
-                None,
-            ))
+        if !runs.is_empty() {
+            let grant = service_change::grant(
+                tx, agent, ServiceChange::Process(ProcessChange::Cancel),
+            )
             .await?;
-            if proof["launcher"] != agent || proof["eligible"] != true {
-                return Err(DENIED);
-            }
-            let result = Box::pin(change::apply(
-                tx,
-                grant.manager,
-                ProcessChange::Cancel,
-                &input,
-                &proof,
-                None,
-                case,
-                None,
-            ))
-            .await?;
-            if result["status"] != "cancelled" {
-                return Err(DENIED);
+            for (case, run) in runs {
+                let input = json!({"run_id":run});
+                let proof = Box::pin(change::snapshot(
+                    tx,
+                    agent,
+                    "personal",
+                    ProcessChange::Cancel,
+                    &input,
+                    case,
+                    None,
+                ))
+                .await?;
+                if proof["launcher"] != agent || proof["eligible"] != true {
+                    return Err(DENIED);
+                }
+                let result = Box::pin(change::apply(
+                    tx,
+                    grant.manager,
+                    ProcessChange::Cancel,
+                    &input,
+                    &proof,
+                    None,
+                    case,
+                    None,
+                ))
+                .await?;
+                if result["status"] != "cancelled" {
+                    return Err(DENIED);
+                }
             }
         }
-        sqlx::query("UPDATE lab_process_cases SET status='cancelled',updated_at=now() WHERE campaign_id=$1 AND status IN ('queued','running') AND deleted_at IS NULL")
-            .bind(id).execute(&mut **tx).await.map_err(storage)?;
-        sqlx::query("UPDATE lab_process_campaigns SET status='cancelled',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE id=$1 AND owner_agent_id=$2")
-            .bind(id).bind(agent).execute(&mut **tx).await.map_err(storage)?;
+        super::super::process_campaign::finish_cancel(tx, id, agent, None)
+            .await
+            .map_err(storage)?;
     }
     operation::campaign(
         tx,

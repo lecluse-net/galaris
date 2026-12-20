@@ -7,7 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{message_router::lock_chat_grant, push_service};
+use super::push_service;
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
@@ -99,7 +99,7 @@ async fn register(
         return Err(unavailable(&headers));
     }
     let mut db = state.pool.begin().await?;
-    if lock_chat_grant(&mut db, &actor, ACCESS).await?.is_none() {
+    if authorize::lock_grant_language(&mut db, &actor, &[ACCESS]).await?.is_none() {
         return Err(forbidden(&headers));
     }
     let id = push_service::register(
@@ -134,13 +134,10 @@ async fn disable(
     LocalizedAccount(actor, headers): LocalizedAccount,
     body: Result<Json<SubscriptionEndpoint>, JsonRejection>,
 ) -> Result<Json<MutationResult>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, &[ACCESS]).await?;
+    let mut db = state.pool.begin().await?;
+    super::access::require(&mut db, &actor, &headers, ACCESS, forbidden).await?;
     let Json(input) = body.map_err(|_| invalid(&headers))?;
     let endpoint = validated_endpoint(&headers, &input.endpoint)?;
-    let mut db = state.pool.begin().await?;
-    if lock_chat_grant(&mut db, &actor, ACCESS).await?.is_none() {
-        return Err(forbidden(&headers));
-    }
     push_service::disable(&mut db, actor.user.id, endpoint).await?;
     db.commit().await?;
     Ok(Json(MutationResult { ok: true }))

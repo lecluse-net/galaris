@@ -3,44 +3,19 @@
 use super::*;
 use crate::app::messenger::external_ingress::{ObservedText, RoomKind, push};
 
-pub(super) async fn serve(state: &AppState) {
-    let mut clock = crate::app::signals::GOAL.clock(Duration::from_secs(2));
-    loop {
-        tokio::select! {
-            _=state.shutdown.cancelled()=>return,
-            result=tokio::time::timeout(Duration::from_secs(75),poll(state))=>{
-                match result{
-                    Ok(Ok(true))=>continue,
-                    Ok(Ok(false))=>{},
-                    _=>{clock.retry();tracing::warn!("Talk question poll deferred")},
-                }
-            }
-        }
-        clock.deadline(sqlx::query_scalar("SELECT min(coalesce((metadata->>'talk_poll_at')::timestamptz,now()))
-            FROM messenger_interactions WHERE kind='goal_referrer_question' AND status='PENDING'
-            AND metadata ? 'nextcloud_talk_source' AND NOT metadata ? 'nextcloud_talk_answer' AND expires_at>now()")
-            .fetch_one(&state.pool).await);
-        tokio::select! {
-            _=state.shutdown.cancelled()=>return,
-            _=clock.tick()=>{}
-        }
-    }
-}
-
-async fn poll(state: &AppState) -> Result<bool, InferenceError> {
+pub(super) async fn poll(state: &AppState) -> Result<bool, InferenceError> {
     let key = state.encryption.as_deref().ok_or(DENIED)?;
     let mut tx = state.pool.begin().await.map_err(storage)?;
-    let candidate=sqlx::query_as::<_,(Uuid,Uuid,i32,String,Value)>(
-        "SELECT i.id,w.id,i.agent_id,coalesce(i.metadata->>'talk_cursor',p.remote_message_id),i.metadata->'native_referrer'
-         FROM messenger_interactions i JOIN work w ON i.metadata->'work_id'=to_jsonb(w.id)
-         JOIN messenger_messages p ON p.id::text=i.prompt_message_id AND p.metadata->'native_goal_question'=to_jsonb(i.id)
-         WHERE i.kind='goal_referrer_question' AND i.status='PENDING' AND i.metadata ? 'nextcloud_talk_source'
-           AND NOT i.metadata ? 'nextcloud_talk_answer' AND i.expires_at>clock_timestamp()
-           AND (i.metadata->>'talk_poll_at' IS NULL OR (i.metadata->>'talk_poll_at')::timestamptz<=clock_timestamp())
-           AND w.status='DISPATCH' AND w.paused AND w.deleted_at IS NULL AND NOT w.cancel_requested
-           AND w.data#>'{input_request,key}'=to_jsonb(i.id)
-         ORDER BY i.metadata->>'talk_poll_at' NULLS FIRST,i.id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED")
-        .fetch_optional(&mut *tx).await.map_err(storage)?;
+    let candidate = sqlx::query_as::<_, (Uuid, Uuid, i32, String, Value)>(concat!(
+        "SELECT i.id,w.id,i.agent_id,coalesce(i.metadata->>'talk_cursor',p.remote_message_id),
+                i.metadata->'native_referrer' ",
+        include_str!("talk.sql"),
+        " AND (i.metadata->>'talk_poll_at' IS NULL OR (i.metadata->>'talk_poll_at')::timestamptz<=clock_timestamp())
+         ORDER BY i.metadata->>'talk_poll_at' NULLS FIRST,i.id LIMIT 1 FOR NO KEY UPDATE OF i SKIP LOCKED",
+    ))
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(storage)?;
     let Some((id, work, agent, after, signature)) = candidate else {
         return Ok(false);
     };
@@ -91,15 +66,31 @@ async fn poll(state: &AppState) -> Result<bool, InferenceError> {
     if held.rows_affected() != 1 {
         return Err(DENIED);
     }
+    if replies.is_empty() {
+        tx.commit().await.map_err(storage)?;
+        return Ok(true);
+    }
     let anchor = resolve_referrer(&mut tx, scope, route.source)
         .await
         .map_err(|_| DENIED)?;
+    let parents: Vec<_> = replies.iter().map(|item| item.parent.as_str()).collect();
+    let prompts = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT remote_message_id FROM messenger_messages
+         WHERE connection_id=$1 AND messenger_room_id=$2 AND direction='outbound' AND status='sent'
+           AND remote_message_id=ANY($3) AND metadata->'native_goal_question'=to_jsonb($4::uuid)
+           AND deleted_at IS NULL",
+    )
+    .bind(scope.connection_id)
+    .bind(route.room)
+    .bind(parents)
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(storage)?
+    .into_iter()
+    .collect::<std::collections::BTreeSet<_>>();
     for item in replies {
-        let prompt=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM messenger_messages
-            WHERE connection_id=$1 AND messenger_room_id=$2 AND direction='outbound' AND status='sent'
-              AND remote_message_id=$3 AND metadata->'native_goal_question'=to_jsonb($4::uuid) AND deleted_at IS NULL)")
-            .bind(scope.connection_id).bind(route.room).bind(&item.parent).bind(id).fetch_one(&mut *tx).await.map_err(storage)?;
-        if !prompt {
+        if !prompts.contains(&item.parent) {
             continue;
         }
         let message = push::record(

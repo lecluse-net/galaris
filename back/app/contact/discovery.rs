@@ -1,11 +1,38 @@
 //! Commit-time fencing for known-directory results. This does not claim work,
 //! start a scheduler, invoke a model or apply create/enrich decisions.
 
+use futures_util::TryStreamExt;
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
+use crate::core::params;
 
-use super::{coordinates, directory, edits, keys, phone_key::NativePhone};
+use super::{coordinates, directory, keys, phone_key::NativePhone};
+
+pub(super) const ENABLED: &str = "CONTACT_CAPTURE_ENABLED";
+const SETTINGS: &[&str] = &[ENABLED, coordinates::LOCALIZATION];
+
+pub(super) fn capture_enabled(value: Option<&str>) -> Result<bool, sqlx::Error> {
+    params::normalized_runtime_value(ENABLED, value)
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| sqlx::Error::Protocol("Invalid Contact capture setting".into()))
+}
+
+fn region(values: &std::collections::BTreeMap<String, Option<String>>) -> Result<Option<&'static str>, sqlx::Error> {
+    Ok(capture_enabled(values.get(ENABLED).and_then(Option::as_deref))?
+        .then(|| coordinates::configured_country(values)))
+}
+
+/// Disabled capture and enabled capture without a country are distinct.
+pub(super) async fn capture_region(db: &mut PgConnection) -> Result<Option<&'static str>, sqlx::Error> {
+    region(&params::stored_values_in(db, SETTINGS).await?)
+}
+
+pub(super) async fn lock_capture_region(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Option<&'static str>, sqlx::Error> {
+    region(&params::lock_stored_values(tx, SETTINGS).await?)
+}
 
 fn observation(value: Value) -> Result<keys::Key, sqlx::Error> {
     serde_json::from_value::<keys::Observation>(value)
@@ -15,7 +42,7 @@ fn observation(value: Value) -> Result<keys::Key, sqlx::Error> {
 }
 
 pub(super) fn contact_keys(
-    contact: &directory::Contact,
+    contact: &directory::Card,
     default_region: &str,
 ) -> Result<std::collections::BTreeSet<keys::Key>, sqlx::Error> {
     let fallback = (!default_region.is_empty()).then_some(default_region);
@@ -30,25 +57,25 @@ pub(super) async fn cancel_for_forgotten_contact(
     owner: i32,
     id: Uuid,
 ) -> Result<(), sqlx::Error> {
-    let contact = directory::get(db, owner, id)
-        .await?
+    let contact = directory::selected_cards(db, owner, &[id])
+        .await?.pop()
         .ok_or(sqlx::Error::RowNotFound)?;
     let default_region = coordinates::default_country(db).await?;
     let keys = contact_keys(&contact, default_region)?;
-    let candidates: Vec<(Uuid, Value)> = sqlx::query_as(
+    let mut candidates = sqlx::query_as::<_, (Uuid, Value)>(
         "SELECT id,coordinate FROM public.contact_discovery_jobs
          WHERE agent_id=$1 AND deleted_at IS NULL AND status IN ('pending','retry','running')
          ORDER BY id FOR UPDATE",
     )
     .bind(owner)
-    .fetch_all(&mut *db)
-    .await?;
+    .fetch(&mut *db);
     let mut matching = Vec::new();
-    for (candidate, coordinate) in candidates {
+    while let Some((candidate, coordinate)) = candidates.try_next().await? {
         if keys.contains(&observation(coordinate)?) {
             matching.push(candidate);
         }
     }
+    drop(candidates);
     sqlx::query(
         "UPDATE public.contact_discovery_jobs SET
              contact_item_id=CASE WHEN contact_item_id=$1 THEN NULL ELSE contact_item_id END,
@@ -64,64 +91,17 @@ pub(super) async fn cancel_for_forgotten_contact(
     Ok(())
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum KnownResult {
-    LostLease,
-    Retry,
-    Existing(Uuid),
-}
-
-/// Apply the non-creating `known` decision using the same lock as deletion.
-/// Queue status, exact token and server-time expiry are validated *after*
-/// waiting for the directory lock. Old inference results never own a write.
-pub(crate) async fn complete_recorded_known(
+/// The worker holds both the directory and live job locks. Re-evaluate the
+/// coordinate against current settings before committing a known match.
+pub(super) async fn complete_known(
     tx: &mut Transaction<'_, Postgres>,
+    owner: i32,
     job: Uuid,
-    token: Uuid,
-) -> Result<KnownResult, sqlx::Error> {
-    let Some(owner) = sqlx::query_scalar::<_, i32>(
-        "SELECT agent_id FROM public.contact_discovery_jobs WHERE id=$1 AND deleted_at IS NULL",
-    )
-    .bind(job)
-    .fetch_optional(&mut **tx)
-    .await?
-    else {
-        return Ok(KnownResult::LostLease);
-    };
-    edits::lock_directory(tx, owner).await?;
-    let Some(coordinate) = sqlx::query_scalar::<_, Value>(
-        "SELECT coordinate FROM public.contact_discovery_jobs
-         WHERE id=$1 AND agent_id=$2 AND deleted_at IS NULL AND status='running'
-           AND lease_token=$3 AND lease_expires_at>clock_timestamp() AND prepared->>'action'='known'
-         FOR UPDATE",
-    )
-    .bind(job)
-    .bind(owner)
-    .bind(token)
-    .fetch_optional(&mut **tx)
-    .await?
-    else {
-        return Ok(KnownResult::LostLease);
-    };
-
-    let value: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='CONTACT_CAPTURE_ENABLED' FOR SHARE",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten();
-    let enabled = match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
-        None | Some("true" | "1" | "yes" | "on" | "t" | "y") => true,
-        Some("false" | "0" | "no" | "off" | "f" | "n") => false,
-        Some(_) => {
-            return Err(sqlx::Error::Protocol(
-                "Invalid Contact capture setting".into(),
-            ));
-        }
-    };
-    let target = if enabled {
+    coordinate: Value,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let region = lock_capture_region(tx).await?;
+    let target = if let Some(default) = region {
         let key = observation(coordinate)?;
-        let default = coordinates::default_country(tx).await?;
         match_directory(tx, owner, key, default).await?
     } else {
         None
@@ -136,29 +116,25 @@ pub(crate) async fn complete_recorded_known(
     .bind(job)
     .bind(if target.is_some() { "success" } else { "retry" })
     .bind(target)
-    .bind(enabled)
+    .bind(region.is_some())
     .execute(&mut **tx)
     .await?;
-    Ok(target.map_or(KnownResult::Retry, KnownResult::Existing))
+    Ok(target)
 }
 
-async fn match_directory(
+pub(super) async fn match_directory(
     db: &mut PgConnection,
     owner: i32,
     key: keys::Key,
     default_region: &str,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    let mut offset = 0;
-    loop {
-        let page = directory::list(db, owner, "", 500, offset).await?;
-        for contact in page.items {
+    let mut scan = directory::scan(owner);
+    while let Some(page) = scan.next(db).await? {
+        for contact in page {
             if contact_keys(&contact, default_region)?.contains(&key) {
                 return Ok(Some(contact.memory_item_id));
             }
         }
-        if !page.has_more {
-            return Ok(None);
-        }
-        offset += 500;
     }
+    Ok(None)
 }

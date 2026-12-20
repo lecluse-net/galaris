@@ -23,7 +23,50 @@ pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>) -> Result<(), sqlx:
     Ok(())
 }
 
+/// Serialize edits with renewal and registration. A full replacement
+/// only needs the revision. A toggle also needs its exact published rules.
+pub(super) async fn locked_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    expected: i32,
+    read_rules: bool,
+) -> Result<Option<Vec<Rule>>, sqlx::Error> {
+    lock(tx).await?;
+    let latest: Option<(i32, Option<sqlx::types::Json<Vec<Rule>>>)> = sqlx::query_as(
+        "SELECT id, CASE WHEN $1 AND id=$2 THEN rules END
+         FROM dream_event_rulesets ORDER BY id DESC LIMIT 1",
+    )
+    .bind(read_rules)
+    .bind(expected)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (last, rules) = latest.unwrap_or((0, None));
+    Ok((last == expected).then(|| rules.map(|rules| rules.0).unwrap_or_default()))
+}
+
 impl Engine {
+    pub(super) async fn publish_rules(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        id: i32,
+        mut next: Registry,
+        user: i32,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO dream_event_rulesets(id,rules,published_by) VALUES($1,$2,$3)
+             RETURNING pg_notify($4,id::text)",
+        )
+        .bind(id)
+        .bind(sqlx::types::Json(next.rules()))
+        .bind(user)
+        .bind(RULES_CHANNEL)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        next.revision = i64::from(id);
+        self.install(next);
+        Ok(())
+    }
+
     pub(crate) async fn load(pool: &PgPool) -> Result<Self, sqlx::Error> {
         let engine = Self(Arc::new(Inner {
             instance: Some(Instance {
@@ -50,31 +93,30 @@ impl Engine {
         let mut tx = pool.begin().await?;
         lock(&mut tx).await?;
         let start = Instant::now();
+        // Renew and check the revision in one round trip. The acknowledgement
+        // stays invisible until the new rules compile and the transaction commits.
         let row: Option<(i32, sqlx::types::Json<Vec<Rule>>)> = sqlx::query_as(
-            "SELECT id, rules FROM dream_event_rulesets WHERE id > $1 ORDER BY id DESC LIMIT 1",
+            "WITH latest AS (
+                 SELECT id, rules FROM dream_event_rulesets WHERE id > $1 ORDER BY id DESC LIMIT 1
+             ), expired AS (
+                 DELETE FROM dream_event_instances WHERE id<>$2 AND expires_at<=statement_timestamp()
+             ), renewed AS (
+                 INSERT INTO dream_event_instances(id, revision, expires_at)
+                 SELECT $2,coalesce((SELECT id FROM latest),$1),clock_timestamp()+make_interval(secs=>$3::integer)
+                 WHERE $2::uuid IS NOT NULL
+                 ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,expires_at=excluded.expires_at
+             )
+             SELECT id, rules FROM latest",
         )
         .bind(self.snapshot().registry.revision as i32)
+        .bind(self.0.instance.as_ref().map(|instance| instance.id))
+        .bind(LEASE_SECONDS)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((id, rules)) = row {
             let registry = Registry::compile(i64::from(id), rules.0, compatible)
                 .map_err(|e| sqlx::Error::Protocol(e.into()))?;
             self.install(registry);
-        }
-        if let Some(instance) = &self.0.instance {
-            sqlx::query(
-                "WITH expired AS (
-                    DELETE FROM dream_event_instances WHERE id<>$1 AND expires_at<=statement_timestamp()
-                 )
-                 INSERT INTO dream_event_instances(id, revision, expires_at)
-                 VALUES ($1,$2,clock_timestamp()+make_interval(secs=>$3::integer))
-                 ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,expires_at=excluded.expires_at",
-            )
-            .bind(instance.id)
-            .bind(self.snapshot().registry.revision as i32)
-            .bind(LEASE_SECONDS)
-            .execute(&mut *tx)
-            .await?;
         }
         tx.commit().await?;
         if let Some(instance) = &self.0.instance {
@@ -139,12 +181,14 @@ pub(super) async fn status(pool: &PgPool, revision: i32) -> Result<Propagation, 
 }
 
 pub(super) async fn wait(pool: &PgPool, revision: i32) -> Result<Propagation, sqlx::Error> {
-    let start = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut pause = Duration::from_millis(40);
     loop {
         let result = status(pool, revision).await?;
-        if result.state != "pending" || start.elapsed() >= Duration::from_secs(1) {
+        if result.state != "pending" || Instant::now() >= deadline {
             return Ok(result);
         }
-        sleep(Duration::from_millis(40)).await;
+        sleep(pause.min(deadline.saturating_duration_since(Instant::now()))).await;
+        pause = (pause * 2).min(Duration::from_millis(250));
     }
 }

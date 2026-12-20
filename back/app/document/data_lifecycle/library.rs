@@ -141,8 +141,7 @@ pub(crate) async fn list(
             ));
         }
     }
-    let global_agents = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *tx, actor, ADMIN).await?;
+    let (global_agents, admin) = access_scope(&mut tx, actor, false).await?;
     // Only closed enum branches become SQL. Filter values are always bound.
     let sort = match input.sort_by {
         Sort::Position => "position",

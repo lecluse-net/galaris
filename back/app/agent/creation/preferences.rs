@@ -2,7 +2,10 @@ use axum::http::{HeaderMap, StatusCode};
 use sqlx::PgConnection;
 
 use super::{AgentCreate, invalid_body};
-use crate::core::http::{ApiError, localized};
+use crate::{
+    app::llm::profile_selection,
+    core::{http::{ApiError, localized}, user},
+};
 
 pub(super) async fn validate(
     db: &mut PgConnection,
@@ -10,12 +13,7 @@ pub(super) async fn validate(
     data: &AgentCreate,
     headers: &HeaderMap,
 ) -> Result<Option<String>, ApiError> {
-    let active = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
-    )
-    .bind(manager)
-    .fetch_optional(&mut *db)
-    .await?;
+    let active = user::lock_active(db, manager).await?;
     if active.is_none() {
         return Err(bad_selection(
             headers,
@@ -59,12 +57,7 @@ pub(in crate::app::agent) async fn validate_profiles(
     profiles.sort_unstable();
     profiles.dedup();
     if !profiles.is_empty() {
-        let found = sqlx::query_scalar::<_, i32>(
-            "SELECT id FROM public.llm_profiles WHERE id=ANY($1) ORDER BY id FOR SHARE",
-        )
-        .bind(&profiles)
-        .fetch_all(&mut *db)
-        .await?;
+        let found = profile_selection::lock_profiles(db, &profiles).await?;
         if found != profiles {
             return Err(bad_selection(
                 headers,
@@ -85,13 +78,7 @@ pub(in crate::app::agent) async fn validate_teams(
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
     if !team_ids.is_empty() {
-        let found = sqlx::query_scalar::<_, i32>(
-            "SELECT id FROM public.agent_groups WHERE id=ANY($1) AND deleted_at IS NULL
-             ORDER BY id FOR UPDATE",
-        )
-        .bind(team_ids)
-        .fetch_all(&mut *db)
-        .await?;
+        let found = crate::core::team::lock_active(db, team_ids).await?;
         if found != team_ids {
             return Err(bad_selection(
                 headers,
@@ -112,14 +99,7 @@ pub(in crate::app::agent) async fn validate_voice(
     };
     let (model, capability, canonical) =
         voice_selection(value).ok_or_else(|| invalid_body(headers))?;
-    let found = sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.llms WHERE id=$1 AND deleted_at IS NULL
-           AND service_capabilities ? $2 FOR SHARE",
-    )
-    .bind(model)
-    .bind(capability)
-    .fetch_optional(db)
-    .await?;
+    let found = profile_selection::lock_capability(db, model, capability).await?;
     if found.is_none() {
         return Err(bad_selection(
             headers,

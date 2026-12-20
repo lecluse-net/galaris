@@ -61,7 +61,10 @@ async fn occurrences(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    super::variable_history::read_graph(&mut tx, &actor, &headers, id, agent).await?;
+    super::run_access::require_run(
+        &mut tx, &actor, &headers, id, agent, super::run_access::Access::Read,
+    )
+    .await?;
     let (total, items): (i64, Value) = sqlx::query_as(
         "WITH matching AS (
              SELECT id, admission_order FROM public.process_node_runs

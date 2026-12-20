@@ -10,11 +10,12 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
+use std::collections::BTreeSet;
 
 use super::{
-    creation::{editorial, invalid_body, preferences, require_locked},
+    creation::{editorial, invalid_body, lock_editor, preferences, require_grants},
     management_read::profile_in,
-    manager_transfer::{ProjectTransfer, transfer_in},
+    manager_transfer::{Manager, ProjectTransfer, transfer_locked},
     team_membership,
 };
 use crate::app::dispatch::DriverPolicy;
@@ -26,7 +27,6 @@ use crate::core::{
 };
 
 const EDIT: &[&str] = &["AGENT_EDIT"];
-const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 
 pub(crate) type SkillCatalogueLock =
     fn(&mut PgConnection) -> BoxFuture<'_, Result<(), sqlx::Error>>;
@@ -95,7 +95,8 @@ struct AgentUpdate {
 
 #[derive(FromRow)]
 struct CurrentAgent {
-    user_id: i32,
+    #[sqlx(flatten)]
+    manager: Manager,
     code: String,
     agent_driver: String,
     #[sqlx(flatten)]
@@ -127,15 +128,15 @@ async fn update(
     let Json(payload) = payload.map_err(|_| invalid_body(&headers))?;
     let mut db = state.pool.begin().await?;
     lock_account_sharing(&mut db).await?;
-    actor.lock_grant(&mut db, &headers, EDIT).await?;
-    let global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, GLOBAL).await?;
+    let grants = lock_editor(&mut db, &actor, &headers, payload.get("team_ids").is_some()).await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
     // Skills owns a catalogue-before-Agent lock order, even when the Agent is
     // only locked NO KEY UPDATE here. Never wait for its catalogue afterwards.
     (project.lock_skills)(&mut db).await?;
     let (profile, facts) = apply_update(
         &mut db,
         project,
-        Editor::Web(&actor),
+        Editor::Web(actor.user.id, &grants),
         global,
         headers,
         id,
@@ -146,7 +147,7 @@ async fn update(
     Ok(Json(profile))
 }
 enum Editor<'a> {
-    Web(&'a Actor),
+    Web(i32, &'a BTreeSet<String>),
     Delegated(i32),
 }
 
@@ -193,11 +194,10 @@ async fn apply_update(
     payload: Value,
 ) -> Result<(Value, Vec<Fact>), ApiError> {
     let operator = match editor {
-        Editor::Web(actor) => actor.user.id,
-        Editor::Delegated(manager) => manager,
+        Editor::Web(operator, _) | Editor::Delegated(operator) => operator,
     };
     let current = sqlx::query_as::<_, CurrentAgent>(
-        "SELECT user_id,code,agent_driver,title_id,first_name,last_name,personality,job_description,
+        "SELECT user_id,authorization_version,code,agent_driver,title_id,first_name,last_name,personality,job_description,
                 job_title,profile_id,fallback_profile_id,voice
          FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
     )
@@ -207,7 +207,7 @@ async fn apply_update(
     if !global
         && current
             .as_ref()
-            .is_none_or(|agent| agent.user_id != operator)
+            .is_none_or(|agent| agent.manager.user_id != operator)
     {
         return Err(denied(&headers));
     }
@@ -221,13 +221,13 @@ async fn apply_update(
     }
     let teams = std::mem::take(&mut data.team_ids).required(&headers)?;
     if teams.is_some() {
-        for privilege in ["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"] {
-            match editor {
-                Editor::Web(actor) => require_locked(db, actor, &headers, &[privilege]).await?,
-                Editor::Delegated(_) => {
-                    if !authorize::lock_any(db, operator, None, &[privilege]).await? {
-                        return Err(denied(&headers));
-                    }
+        let codes = ["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"];
+        match editor {
+            Editor::Web(_, grants) => require_grants(grants, &headers, &codes)?,
+            Editor::Delegated(_) => {
+                let grants = authorize::lock_granted_codes_in(db, operator, None, &codes).await?;
+                if !codes.iter().all(|&code| grants.contains(code)) {
+                    return Err(denied(&headers));
                 }
             }
         }
@@ -253,32 +253,17 @@ async fn apply_update(
         facts.extend(replace_teams(db, project.agent_team, operator, id, teams, &headers).await?);
     }
     if let Some(manager) = manager {
-        match editor {
-            Editor::Web(actor) => {
-                transfer_in(db, actor, &headers, id, manager, project.manager_transfer).await?
-            }
-            Editor::Delegated(_) => {
-                super::manager_transfer::transfer_admitted(
-                    db,
-                    operator,
-                    global,
-                    &headers,
-                    id,
-                    manager,
-                    project.manager_transfer,
-                )
-                .await?
-            }
-        };
-        if manager != current.user_id {
+        let changed = manager != current.manager.user_id;
+        transfer_locked(db, operator, &headers, id, current.manager, manager, project.manager_transfer).await?;
+        if changed {
             facts.push(Fact::AgentManagerChanged);
         }
     }
     if changed || !facts.is_empty() {
         facts.push(Fact::AgentUpdated);
+        (project.refresh_skills)(db, id).await?;
+        crate::app::memory::stage_agent_profiles(db, &[id]).await?;
     }
-    (project.refresh_skills)(db, id).await?;
-    crate::app::memory::stage_agent_profiles(db, &[id]).await?;
     let profile = profile_in(db, operator, global, id)
         .await?
         .ok_or_else(ApiError::internal)?;
@@ -437,25 +422,24 @@ async fn replace_teams(
     preferences::validate_teams(db, &requested, headers).await?;
     let previous: Vec<i32> = sqlx::query_scalar(
         "SELECT m.team_id FROM public.agent_teams m JOIN public.agent_groups g ON g.id=m.team_id
-         WHERE m.agent_id=$1 AND g.deleted_at IS NULL ORDER BY m.team_id",
+         WHERE m.agent_id=$1 AND g.deleted_at IS NULL ORDER BY m.team_id FOR UPDATE OF g",
     )
     .bind(agent)
     .fetch_all(&mut *db)
     .await?;
-    let mut affected = previous.clone();
-    affected.extend(&requested);
-    affected.sort_unstable();
-    affected.dedup();
-    let mut facts = Vec::new();
-    for team in affected {
-        let present = requested.binary_search(&team).is_ok();
-        if present != previous.binary_search(&team).is_ok()
-            && team_membership::set_membership(db, project_team, actor, team, agent, present).await?
-        {
-            facts.push(if present { Fact::AgentTeamJoined } else { Fact::AgentTeamLeft });
-        }
+    if requested == previous {
+        return Ok(Vec::new());
     }
-    Ok(facts)
+    let add: Vec<_> = requested.iter().copied()
+        .filter(|id| previous.binary_search(id).is_err()).collect();
+    let remove: Vec<_> = previous.iter().copied()
+        .filter(|id| requested.binary_search(id).is_err()).collect();
+    // Upgrade the editor's NO KEY UPDATE lock once for all membership writes.
+    sqlx::query("SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR UPDATE")
+        .bind(agent)
+        .fetch_one(&mut *db)
+        .await?;
+    Ok(team_membership::apply_locked(db, project_team, actor, agent, &add, &remove).await?)
 }
 
 fn missing(headers: &HeaderMap) -> ApiError {

@@ -119,6 +119,25 @@ async fn postgres_voice_outbound_claim_is_single_use_and_rechecks_account() {
     let (dial, call) = a.or(b).unwrap();
     let account = Account::load(&state, dial.target.scope).await.unwrap();
     assert!(dial.current(&state, &account).await);
+    // Neither the old transport after a rotation nor a different transport
+    // after the original credentials are restored may continue this call.
+    let set_password = async |password: &str| {
+        sqlx::query(
+            "UPDATE services SET global_params=jsonb_set(global_params,
+             '{credential,value}',to_jsonb($2::text)) WHERE id=$1",
+        )
+        .bind(service)
+        .bind(key.encrypt(password))
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    set_password("rotated").await;
+    let other = Account::load(&state, dial.target.scope).await.unwrap();
+    assert!(!dial.current(&state, &account).await);
+    set_password("synthetic-test").await;
+    assert!(!dial.current(&state, &other).await);
+    assert!(dial.current(&state, &account).await);
     call.finish(false).await;
     assert!(claim(&state, id).await.unwrap().is_none());
     let mut tx = pool.begin().await.unwrap();

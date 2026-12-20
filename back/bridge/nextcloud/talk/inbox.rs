@@ -3,9 +3,8 @@
 //! after a restart. Opening history never moves the live checkpoint.
 use super::*;
 use crate::app::{
-    connection::messenger_account::matches_protocol,
     conversation::external_text_admission::admit_observed_text,
-    messenger::external_ingress::{ObservedText, RoomKind, push},
+    messenger::external_ingress::{ObservedText, RoomKind, push, talk as journal},
 };
 use futures_util::{StreamExt, stream};
 use std::time::Duration;
@@ -30,14 +29,7 @@ pub(super) async fn bound(
     base: &str,
     bot: &str,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM messenger_listener_state
-         WHERE connection_id=$1 AND protocol_cursors#>>'{talk_live,account}'=$2)",
-    )
-    .bind(scope.connection_id)
-    .bind(identity(base, bot))
-    .fetch_one(&mut **tx)
-    .await
+    journal::bound(tx, scope, &identity(base, bot)).await
 }
 
 pub(crate) async fn serve(state: AppState, shutdown: CancellationToken) {
@@ -54,7 +46,7 @@ async fn supervise(state: &AppState) {
     let mut next_poll = Instant::now();
     loop {
         tokio::select! {
-            _ = discovery.tick() => match discover(state).await {
+            _ = discovery.tick() => match journal::scopes(&state.pool, None).await {
                 Ok(found) => {
                     accounts = found;
                     discovery.scanned(false);
@@ -85,38 +77,11 @@ async fn supervise(state: &AppState) {
     }
 }
 
-async fn discover(state: &AppState) -> Result<Vec<Scope>, sqlx::Error> {
-    let accounts=sqlx::query_as::<_,(i32,i32,i32,String)>("SELECT c.id,c.service_id,c.agent_id,s.messenger_config->>'service'
-        FROM connections c JOIN services s ON s.id=c.service_id
-        JOIN agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-        WHERE c.active AND s.messenger_config->>'service' IS NOT NULL
-          AND EXISTS(SELECT FROM params WHERE name='MESSENGER_ENABLED_CHANNELS' AND value LIKE '%nextcloud_talk%')")
-        .fetch_all(&state.pool).await?;
-    let protocol = "nextcloud_talk";
-    Ok(accounts
-        .into_iter()
-        .filter_map(|(connection_id, service_id, agent_id, configured)| {
-            matches_protocol(&configured, protocol).then_some(Scope {
-                connection_id,
-                service_id,
-                agent_id,
-                protocol,
-            })
-        })
-        .collect())
-}
-
 async fn synchronize(state: &AppState, account: &Account) -> Result<(), DeliveryError> {
     let bot = account.value("login").ok_or(DENIED)?;
     let id = identity(&account.base, &bot);
     let scope = account.scope();
-    let previous: Option<Value> = sqlx::query_scalar::<_, Option<Value>>(
-        "SELECT protocol_cursors->'talk_live' FROM messenger_listener_state WHERE connection_id=$1",
-    )
-    .bind(scope.connection_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .flatten();
+    let previous = journal::checkpoint(&state.pool, scope).await?;
     if let Some(ref saved) = previous
         && saved["account"] != id
     {
@@ -169,13 +134,7 @@ async fn synchronize(state: &AppState, account: &Account) -> Result<(), Delivery
         if !account.current(&mut tx).await {
             return Err(DENIED);
         }
-        let changed=sqlx::query("INSERT INTO messenger_listener_state AS s(connection_id,platform,protocol_cursors,available)
-            VALUES($1,'nextcloud_talk',jsonb_build_object('talk_live',$2::jsonb),true)
-            ON CONFLICT(connection_id) DO UPDATE SET protocol_cursors=s.protocol_cursors||excluded.protocol_cursors,
-            updated_at=clock_timestamp(),available=true
-            WHERE s.protocol_cursors->'talk_live' IS NOT DISTINCT FROM $3::jsonb")
-            .bind(scope.connection_id).bind(&snapshot).bind(&previous).execute(&mut *tx).await?;
-        if changed.rows_affected() != 1 {
+        if !journal::reconcile_rooms(&mut tx, scope, previous.as_ref(), &snapshot).await? {
             return Err(DeliveryError::Conflict);
         }
         tx.commit().await?;
@@ -217,14 +176,8 @@ async fn receive(
     if !account.current(&mut tx).await {
         return Err(DENIED);
     }
-    let updated=sqlx::query("UPDATE messenger_listener_state SET protocol_cursors=jsonb_set(
-        protocol_cursors,ARRAY['talk_live','rooms',$2::text],to_jsonb($3::bigint)),last_event_at=clock_timestamp(),
-        updated_at=clock_timestamp(),available=true
-        WHERE connection_id=$1 AND protocol_cursors#>>'{talk_live,account}'=$4
-          AND protocol_cursors#>ARRAY['talk_live','rooms',$2::text] IS NOT DISTINCT FROM $5::jsonb")
-        .bind(scope.connection_id).bind(token).bind(i64::try_from(cursor).map_err(|_|DENIED)?)
-        .bind(identity).bind(after.map(|n|json!(n))).execute(&mut *tx).await?;
-    if updated.rows_affected() != 1 {
+    let cursor = i64::try_from(cursor).map_err(|_| DENIED)?;
+    if !journal::advance(&mut tx, scope, token, identity, after, cursor).await? {
         return Err(DeliveryError::Conflict);
     }
     for row in rows {
@@ -246,21 +199,11 @@ async fn receive(
         // A Goal can be waiting for its provider receipt. Retry the page once
         // the prompt and its remote id have been committed together.
         if parent.is_some()
-            && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT FROM messenger_interactions i
-            JOIN messenger_rooms r ON i.room_id=r.id::text AND i.connection_id=r.connection_id
-            WHERE i.connection_id=$1 AND r.external_id=$2 AND i.user_id=$3 AND i.status='PENDING'
-            AND i.expires_at>clock_timestamp() AND i.metadata ? 'nextcloud_talk_delivery')",
-            )
-            .bind(scope.connection_id)
-            .bind(token)
-            .bind(&sender)
-            .fetch_one(&mut *tx)
-            .await?
+            && journal::awaiting_receipt(&mut tx, scope, token, &sender).await?
         {
             return Err(DeliveryError::Conflict);
         }
-        let source = push::record_files(
+        let (source, inserted) = push::record_locked_files(
             &mut tx,
             scope,
             ObservedText {
@@ -280,15 +223,13 @@ async fn receive(
             &item.files,
         )
         .await?;
-        // A concurrent passive import may have inserted the same provider ID.
-        let matched=sqlx::query("UPDATE messenger_messages SET reply_to=$2,metadata=metadata||jsonb_build_object('rust_external_observation',true)
-            WHERE id=$1 AND text=$3 AND (reply_to IS NULL OR reply_to IS NOT DISTINCT FROM $2)
-            AND status='received' AND deleted_at IS NULL AND NOT metadata ? 'native_goal_reply'")
-            .bind(source).bind(parent).bind(&item.text).execute(&mut *tx).await?;
-        // Keep file-only messages and captions out of the text-only worker.
-        if matched.rows_affected() == 1 && item.files.is_empty()
-            && !push::has_media(&mut tx, scope, source).await?
-        {
+        let text_only = if inserted {
+            item.files.is_empty()
+        } else {
+            journal::observe_import(&mut tx, scope, source, parent.as_deref(), &item.text).await?
+                && item.files.is_empty()
+        };
+        if text_only {
             admit_observed_text(&mut tx, scope, source).await?;
         }
     }

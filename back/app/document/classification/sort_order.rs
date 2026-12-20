@@ -25,10 +25,10 @@ async fn sort(
 ) -> Result<StatusCode, ApiError> {
     authorize::require_any(&state.pool, &actor, &headers, ACCESS).await?;
     let Json(input) = body.map_err(|_| invalid_placement(&headers))?;
-    let mut tx = tree_write(&state, &actor, &headers).await?;
+    let (mut tx, _) = tree_write(&state, &actor, &headers).await?;
     let user = actor.user.id;
     if let Some(parent) = input.parent_id {
-        require_folder(&mut tx, user, parent, &headers).await?;
+        folder_parent(&mut tx, user, parent, &headers).await?;
     }
     sort_children(&mut tx, user, input.parent_id, input.descending).await?;
     publish_change(

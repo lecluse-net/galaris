@@ -75,8 +75,8 @@ async fn run(
     // a filesystem rename is in progress. This task owns the database lock.
     tokio::spawn(async move {
         let mut db = if matches!(data.operation, catalogue::Operation::Transfer(_)) {
-            let mut db = transaction(&state, &actor, &headers, EDIT).await?;
-            data.global = authorize::lock_any(&mut db, actor.user.id, actor.role_id, MANAGE_ALL).await?;
+            let (mut db, scope) = scoped_transaction(&state, &actor, &headers, EDIT).await?;
+            data.global = scope.global;
             service::lock_catalogue(&mut db).await?;
             db
         } else {

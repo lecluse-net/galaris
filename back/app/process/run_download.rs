@@ -56,62 +56,7 @@ async fn download(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let mut tx = state.pool.begin().await?;
-    let (agent, expected): (i32, String) = sqlx::query_as(
-        "SELECT launcher_agent_id,callback_token FROM public.process_runs
-         WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(run)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            localized(
-                &headers,
-                ["Run not found.", "Exécution introuvable.", "未找到运行。"],
-            ),
-        )
-    })?;
-    if !super::external_callback::authenticated(&mut tx, &headers, &expected).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            localized(
-                &headers,
-                [
-                    "Invalid file token.",
-                    "Jeton de fichier invalide.",
-                    "文件令牌无效。",
-                ],
-            ),
-        ));
-    }
-    let sqlx::types::Json(input): sqlx::types::Json<Input> = sqlx::query_scalar(
-        "SELECT item FROM public.process_runs r
-         CROSS JOIN LATERAL jsonb_array_elements(
-             CASE WHEN jsonb_typeof(launch_snapshot->'files')='array'
-                  THEN launch_snapshot->'files' ELSE '[]'::jsonb END
-         ) AS files(item)
-         WHERE r.id=$1 AND coalesce(launch_snapshot->>'version','1')='1'
-           AND item->>'id'=$2 AND coalesce(item->>'kind','galaris_file_ref')='galaris_file_ref'
-         LIMIT 1",
-    )
-    .bind(run)
-    .bind(file_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| {
-        ApiError::new(
-            StatusCode::FORBIDDEN,
-            localized(
-                &headers,
-                [
-                    "This file does not belong to the run.",
-                    "Ce fichier n’appartient pas à l’exécution.",
-                    "此文件不属于该运行。",
-                ],
-            ),
-        )
-    })?;
+    let (agent, input) = Input::authorized(&mut tx, run, &file_id, &headers).await?;
     let check_expiry = || {
         if input.expires_at < Utc::now() {
             Err(ApiError::new(
@@ -134,14 +79,9 @@ async fn download(
     let file = file_share::managed::file_id(&input.uri).ok_or_else(unavailable)?;
     let name = storage::display_name(&input.filename).ok_or_else(unavailable)?;
     // The launch capability never substitutes for live access to the source.
-    sqlx::query(
-        "SELECT a.id FROM public.agents a JOIN public.users u ON u.id=a.user_id
-         WHERE a.id=$1 AND a.deleted_at IS NULL AND u.is_active FOR SHARE OF a,u",
-    )
-    .bind(agent)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(unavailable)?;
+    crate::app::agent::lock_active_manager(&mut tx, agent)
+        .await?
+        .ok_or_else(unavailable)?;
     let source =
         file_share::open_managed_file(&mut tx, &root.ok_or_else(unavailable)?, agent, file).await?;
     if source.size > MAX_BYTES {
@@ -165,6 +105,62 @@ async fn download(
         &headers,
     )
     .await
+}
+
+impl Input {
+    async fn authorized(
+        db: &mut sqlx::PgConnection,
+        run: Uuid,
+        file_id: &str,
+        headers: &HeaderMap,
+    ) -> Result<(i32, Self), ApiError> {
+        let (agent, expected, raw): (i32, String, Option<serde_json::Value>) = sqlx::query_as(
+            "SELECT launcher_agent_id,callback_token,(
+                 SELECT item FROM jsonb_array_elements(
+                     CASE WHEN jsonb_typeof(launch_snapshot->'files')='array'
+                          THEN launch_snapshot->'files' ELSE '[]'::jsonb END
+                 ) AS files(item)
+                 WHERE coalesce(launch_snapshot->>'version','1')='1' AND item->>'id'=$2
+                   AND coalesce(item->>'kind','galaris_file_ref')='galaris_file_ref'
+                 LIMIT 1
+             )
+             FROM public.process_runs WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(run)
+        .bind(file_id)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                localized(headers, ["Run not found.", "Exécution introuvable.", "未找到运行。"]),
+            )
+        })?;
+        // Never disclose whether a slot exists or interpret its contents
+        // until the capability for the locked run has been verified.
+        if !super::external_callback::authenticated(db, headers, &expected).await? {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                localized(headers, [
+                    "Invalid file token.",
+                    "Jeton de fichier invalide.",
+                    "文件令牌无效。",
+                ]),
+            ));
+        }
+        let raw = raw.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::FORBIDDEN,
+                localized(headers, [
+                    "This file does not belong to the run.",
+                    "Ce fichier n’appartient pas à l’exécution.",
+                    "此文件不属于该运行。",
+                ]),
+            )
+        })?;
+        let input = serde_json::from_value(raw).map_err(|_| ApiError::internal())?;
+        Ok((agent, input))
+    }
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ use crate::{
 };
 
 use super::{
+    credentials::Releases,
     legacy,
     native::{self, Installation, StoredKey},
     sftp::{self, ConsoleCredentials, ReadError},
@@ -76,21 +77,6 @@ async fn selected<'a>(
     ))
 }
 
-async fn stored(
-    tx: &mut Transaction<'_, Postgres>,
-    id: i32,
-    phase: &str,
-) -> Result<Option<StoredKey>, ApiError> {
-    Ok(sqlx::query_as(
-        "SELECT id, connection_scope, encrypted_signing_key FROM public.console_exec_credentials
-         WHERE connection_id=$1 AND phase=$2 FOR UPDATE",
-    )
-    .bind(id)
-    .bind(phase)
-    .fetch_optional(&mut **tx)
-    .await?)
-}
-
 pub(super) async fn install(
     state: &AppState,
     actor: &Actor,
@@ -138,11 +124,12 @@ async fn install_as(
 
     let encryption = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
     let scope = native::scope(id, &ssh);
+    let releases = Releases::lock(&mut tx, id).await?;
     if let Access::Maintenance(target) = access {
         progress.stage("inspect managed editor");
         if !target
             .managed(
-                &mut tx,
+                releases.active.as_ref(),
                 &ssh,
                 &scope,
                 editor_token.as_deref(),
@@ -156,7 +143,7 @@ async fn install_as(
     }
     if editor
         && !upgrade
-        && let Some(row) = stored(&mut tx, id, "active").await?
+        && let Some(row) = releases.active
         && row.connection_scope == scope
     {
         let active = row.decrypt(encryption).ok_or_else(ApiError::internal)?;
@@ -170,7 +157,7 @@ async fn install_as(
         );
     }
     progress.stage("stage signing authorization");
-    let pending = match stored(&mut tx, id, "staged").await? {
+    let pending = match releases.staged {
         Some(row) if row.connection_scope == scope => row,
         Some(_) => {
             return Err(ApiError::new(
@@ -187,10 +174,7 @@ async fn install_as(
                 connection_scope: scope,
                 encrypted_signing_key: encryption.encrypt(&hex::encode(seed)),
             };
-            sqlx::query("INSERT INTO public.console_exec_credentials (id, connection_id, connection_scope, phase, encrypted_signing_key)
-                VALUES ($1,$2,$3,'staged',$4)")
-                .bind(row.id).bind(id).bind(&row.connection_scope).bind(&row.encrypted_signing_key)
-                .execute(&mut *tx).await?;
+            row.stage(&mut tx, id).await?;
             row
         }
     };
@@ -201,11 +185,10 @@ async fn install_as(
     tx.commit().await?;
     progress.stage("verify pending release");
     let (mut tx, current, current_token) = selected(state, access, id).await?;
+    let releases = Releases::lock(&mut tx, id).await?;
     if current != ssh
         || current_token != editor_token
-        || stored(&mut tx, id, "staged")
-            .await?
-            .is_none_or(|row| row.id != pending_id)
+        || releases.staged.is_none_or(|row| row.id != pending_id)
     {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -213,7 +196,7 @@ async fn install_as(
         ));
     }
     if let Access::Maintenance(target) = access {
-        target.recheck(&mut tx).await?;
+        target.recheck(releases.active.as_ref())?;
     }
     progress.stage("deploy and activate signed release");
     let (active, path) = sftp::with_session_for(
@@ -234,22 +217,12 @@ async fn install_as(
     })?;
     progress.stage("publish active signing authorization");
     code::invalidate_editor_sessions(&mut tx, id).await?;
-    sqlx::query(
-        "DELETE FROM public.console_exec_credentials WHERE connection_id=$1 AND phase='active'",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query("UPDATE public.console_exec_credentials SET phase='active' WHERE id=$1")
-        .bind(active.id)
-        .execute(&mut *tx)
-        .await?;
+    Releases::activate(&mut tx, id, active.id).await?;
     tx.commit().await?;
 
     progress.stage("verify active release");
-    let (tx, current, current_token) = selected(state, access, id).await?;
-    let mut tx = tx;
-    let still_active = stored(&mut tx, id, "active").await?;
+    let (mut tx, current, current_token) = selected(state, access, id).await?;
+    let still_active = Releases::lock(&mut tx, id).await?.active;
     if current != ssh
         || current_token != editor_token
         || still_active.is_none_or(|key| key.id != pending_id)
@@ -293,7 +266,7 @@ async fn install_as(
         )
     })?;
     progress.stage("retire legacy helper");
-    if !legacy::shared(&mut tx, id, &ssh, Some(encryption)).await? {
+    if !super::accounts::shares_legacy_helper(&mut tx, id, &ssh, Some(encryption)).await? {
         legacy::remove(ssh.clone(), editor_token, true)
             .await
             .map_err(|error| {
@@ -334,22 +307,21 @@ pub(super) async fn remove(
     }
     let scope = native::scope(id, &ssh);
     let mut keys = Vec::new();
-    for phase in ["active", "staged"] {
-        if let Some(row) = stored(&mut tx, id, phase).await? {
-            if row.connection_scope != scope {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "Restore the Console settings of the managed release before removing it",
-                ));
-            }
-            keys.push(
-                row.decrypt(state.encryption.as_deref().ok_or_else(ApiError::internal)?)
-                    .ok_or_else(ApiError::internal)?,
-            );
+    let releases = Releases::lock(&mut tx, id).await?;
+    for row in releases.active.into_iter().chain(releases.staged) {
+        if row.connection_scope != scope {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Restore the Console settings of the managed release before removing it",
+            ));
         }
+        keys.push(
+            row.decrypt(state.encryption.as_deref().ok_or_else(ApiError::internal)?)
+                .ok_or_else(ApiError::internal)?,
+        );
     }
     if keys.is_empty() {
-        if legacy::shared(&mut tx, id, &ssh, state.encryption.as_deref()).await? {
+        if super::accounts::shares_legacy_helper(&mut tx, id, &ssh, state.encryption.as_deref()).await? {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "Another Console connection shares this legacy SSH installation",
@@ -419,10 +391,7 @@ pub(super) async fn remove(
         )
     })?;
     code::invalidate_editor_sessions(&mut tx, id).await?;
-    sqlx::query("DELETE FROM public.console_exec_credentials WHERE connection_id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    Releases::remove(&mut tx, id).await?;
     tx.commit().await?;
     Ok(())
 }

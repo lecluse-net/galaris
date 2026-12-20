@@ -26,7 +26,6 @@ use crate::{
 mod organization;
 #[cfg(target_os = "linux")]
 mod upload;
-mod usage;
 use data::sharing_changes::{self, Change};
 
 pub(crate) fn coexist_routes() -> Router<AppState> {
@@ -36,7 +35,7 @@ pub(crate) fn coexist_routes() -> Router<AppState> {
     organization::routes()
         .route("/api/datasets", get(list).post(create))
         .route("/api/datasets/{id}", get(read).patch(patch))
-        .route("/api/datasets/{id}/usages", get(usage::list))
+        .route("/api/datasets/{id}/usages", get(usages))
         .route("/api/datasets/{id}/attachments", files)
         .route(
             "/api/datasets/{id}/attachments/{attachment}",
@@ -55,8 +54,18 @@ pub(crate) fn coexist_routes() -> Router<AppState> {
 }
 
 pub(crate) fn routes() -> Router<AppState> {
-    // Python still reconciles descendant grants and forgets resource memories on delete.
     coexist_routes().route("/api/datasets/{id}", axum::routing::delete(delete))
+}
+
+async fn usages(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    query: Result<Query<data::usage::Filters>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Query(filters) = query.map_err(|_| data::invalid("Invalid Dataset usage filter"))?;
+    data::usage::list(&state, &actor, &headers, id, filters).await.map(Json)
 }
 
 #[derive(Deserialize)]

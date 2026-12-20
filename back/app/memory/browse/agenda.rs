@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 const LIMIT: usize = 10_000;
@@ -22,6 +23,48 @@ struct Source {
     revision: i32,
     excerpt: String,
     temporal: Value,
+}
+
+#[derive(sqlx::FromRow)]
+struct Candidate {
+    #[sqlx(flatten)]
+    source: Source,
+    lock_version: i32,
+    needs_proof: bool,
+}
+
+enum Page<'a> {
+    Scan(Option<Uuid>),
+    Current(&'a [Uuid], bool),
+}
+
+/// Scan dates only. After any external checks, read the selected titles,
+/// dates, versions and permitted excerpts through the identical live scope.
+async fn candidates(
+    db: &mut PgConnection,
+    agent: i32,
+    page: Page<'_>,
+) -> Result<Vec<Candidate>, sqlx::Error> {
+    static READ: LazyLock<String> = LazyLock::new(|| {
+        include_str!("agenda/http.sql").replace(
+            "/* document rights */",
+            &crate::app::document::agent_graph_references_sql(),
+        )
+    });
+    let (after, selected, excerpt) = match page {
+        Page::Scan(after) => {
+            sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
+            (after, None, false)
+        }
+        Page::Current(ids, excerpt) => (None, Some(ids), excerpt),
+    };
+    sqlx::query_as(&READ)
+        .bind(agent)
+        .bind(after)
+        .bind(selected)
+        .bind(excerpt)
+        .fetch_all(db)
+        .await
 }
 
 type Period = (DateTime<Utc>, DateTime<Utc>);
@@ -83,13 +126,12 @@ pub(crate) async fn agenda(
         return Ok((vec![], false));
     }
     let zone = timezone_name().parse::<Tz>().unwrap_or(chrono_tz::UTC);
-    let sql = selection_with_catalogue(
-        include_str!("agenda.sql"),
-        file_share::journal_entries_sql(),
-    );
+    static AGENDA: LazyLock<String> = LazyLock::new(|| {
+        selection_with_catalogue(include_str!("agenda.sql"), file_share::journal_entries_sql())
+    });
     let accounts = messenger::archived_accounts(db, agent, Some(key), &[]).await?;
     sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
-    let rows: Vec<Source> = sqlx::query_as(&sql)
+    let rows: Vec<Source> = sqlx::query_as(&AGENDA)
         .bind(agent)
         .bind(json!({"now":Utc::now(),"kinds":[],"personal_subject":false,
           "archive_accounts":accounts,"exclude_temporal":false,"exclude_topic":false,

@@ -15,6 +15,56 @@ fn storage(_: sqlx::Error) -> InferenceError {
     InferenceError::Storage
 }
 
+/// The console browser resolves its authorized agent set in this same
+/// transaction. Its file descriptors have a smaller schema than MCP reads.
+pub(crate) async fn browse(
+    tx: &mut Tx<'_>,
+    scope: Option<&[i32]>,
+    cycle: bool,
+    id: Option<&str>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> std::result::Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(if cycle { CYCLE } else { GOAL })
+        .bind(scope)
+        .bind(id)
+        .bind(query)
+        .bind(offset as i64)
+        .bind(limit as i64)
+        .fetch_all(&mut **tx)
+        .await
+}
+
+const GOAL: &str = "
+ SELECT jsonb_build_object('id',g.id,'title',g.title,'revision',g.revision,'status',g.status,
+    'agent_id',g.agent_id,'created_at',g.created_at,'updated_at',g.updated_at,'resource_uri','galaris://goal/'||g.id)
+ || CASE WHEN $2::text IS NULL THEN '{}'::jsonb ELSE
+    jsonb_build_object('description',g.description,'tracking_document_id',g.tracking_document_id,
+        'tracking_content',d.content,'content_media_type','text/html','content_profile','rich-text',
+        'content_profile_version',1,'cycle_delay_seconds',g.cycle_delay_seconds,
+        'parent_goal_id',g.parent_goal_id,'next_cycle_at',g.next_cycle_at,'completed_at',g.completed_at,
+        'last_error',g.last_error,'pause_reason',g.pause_reason,'schedule_enabled',g.schedule_enabled,
+        'schedule',g.schedule,'recurrence',g.recurrence,'process_definition_id',g.process_definition_id)
+    END
+ FROM public.goals g LEFT JOIN public.documents d ON d.id=g.tracking_document_id
+    AND d.owner_agent_id=g.agent_id AND d.deleted_at IS NULL AND d.deletion_protected AND d.media_type='text/html'
+ WHERE g.deleted_at IS NULL AND ($1::integer[] IS NULL OR g.agent_id=ANY($1)) AND ($2::text IS NULL OR g.id=$2::text::uuid)
+    AND ($3='' OR strpos(lower(g.title),lower($3))>0 OR strpos(lower(g.description),lower($3))>0
+       OR strpos(g.id::text,lower($3))>0)
+ ORDER BY g.updated_at DESC,g.created_at DESC,g.id DESC OFFSET $4 LIMIT $5";
+
+const CYCLE: &str = "
+ SELECT jsonb_build_object('id',c.id,'goal_id',c.goal_id,'sequence',c.sequence,'status',c.status,
+    'label',lpad(c.sequence::text,greatest(4,length(c.sequence::text)),'0'),
+    'work_id',c.work_id,'trigger_kind',c.trigger_kind,'verdict',c.verdict,'reason',c.reason,
+    'progress_changed',c.progress_changed,'progress_summary',c.progress_summary,
+    'evidence',c.evidence,'work_finished_at',c.work_finished_at,'work_cost',c.work_cost,
+    'judge_cost',c.judge_cost,'created_at',c.created_at,'updated_at',c.updated_at,
+    'judge_finished_at',c.judge_finished_at,'resource_uri','galaris://goal_cycle/'||c.id)
+ FROM public.goal_cycles c JOIN public.goals g ON g.id=c.goal_id
+ WHERE g.deleted_at IS NULL AND ($1::integer[] IS NULL OR g.agent_id=ANY($1)) AND c.id=$2::text::uuid AND $3='' OFFSET $4 LIMIT $5";
+
 pub(crate) async fn fetch(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -168,8 +218,8 @@ async fn goal(
     // When the schedule is open, next_cycle_at may be the current instant.
     // Anchor that calculation to the physical model call for receipt replay.
     // Every access still rechecks the live account, owner and tracking file.
-    let (service, reference, parent_visible): (Option<String>,chrono::DateTime<chrono::Utc>,bool) = sqlx::query_as(
-        "SELECT s.code,coalesce((SELECT started_at FROM public.llm_calls
+    let (reference, parent_visible): (chrono::DateTime<chrono::Utc>, bool) = sqlx::query_as(
+        "SELECT coalesce((SELECT started_at FROM public.llm_calls
               WHERE id=$3 AND agent_id=$4),statement_timestamp()),
             g.parent_goal_id IS NULL OR EXISTS(
                 SELECT FROM public.goals p WHERE p.id=g.parent_goal_id AND p.deleted_at IS NULL
@@ -178,14 +228,12 @@ async fn goal(
          JOIN public.agents a ON a.id=g.agent_id AND a.deleted_at IS NULL
          JOIN public.documents d ON d.id=g.tracking_document_id AND d.owner_agent_id=g.agent_id
             AND d.deletion_protected AND d.deleted_at IS NULL AND d.content IS NOT NULL AND d.media_type='text/html'
-         LEFT JOIN public.connections c ON c.id=g.referrer_connection_id
-         LEFT JOIN public.services s ON s.id=c.service_id
          WHERE g.id=$1 AND g.deleted_at IS NULL AND ($2::int[] IS NULL OR g.agent_id=ANY($2))
          FOR SHARE OF g,a,d",
     )
     .bind(id).bind(scope).bind(turn).bind(agent)
     .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
-    let mut row = read::details_at(tx, &[id], -1, true, Some(reference))
+    let mut row = read::details_at(tx, &[id], -1, true, Some(reference), read::View::Resource)
         .await
         .map_err(storage)?
         .pop()
@@ -196,13 +244,6 @@ async fn goal(
     if !parent_visible {
         obj.remove("parent_goal_id");
         obj.remove("parent_title");
-    }
-    if let Some(Value::Object(reference)) = obj.get_mut("referrer")
-        && reference
-            .remove("connection_id")
-            .is_some_and(|value| !value.is_null())
-    {
-        reference.insert("service_code".into(), json!(service));
     }
     obj.insert("resource_uri".into(), json!(format!("galaris://goal/{id}")));
     Ok(row)

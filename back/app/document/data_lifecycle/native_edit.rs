@@ -25,7 +25,7 @@ use crate::core::{
 };
 
 use super::{
-    Dataset, Metadata, conflict, forbidden, invalid, replace_with_author, request_limit,
+    Author, Dataset, Metadata, conflict, forbidden, invalid, replace_with_author, request_limit,
     scoped_transaction, unavailable, validated_title, write_metadata,
 };
 
@@ -146,7 +146,8 @@ async fn save(
         }
         return Ok(Json(output));
     }
-    let format_version = lock_native_data(&mut tx, id).await?;
+    let format_version = super::super::managed_write::lock_head(&mut tx, id).await?
+        .and_then(|head| head.native_data_version).ok_or_else(unavailable)?;
     let mut row = editor.record(&mut tx, id).await?;
     if !row.can_write {
         return Err(forbidden("Document write access denied."));
@@ -198,7 +199,7 @@ async fn save(
         }
         // The existing Document HTTP contract attributes editor revisions to
         // the human acting directly, not the manager acting as an Agent.
-        replace_with_author(&mut tx, &actor, &mut row, &source, editor.author_user()).await?
+        replace_with_author(&mut tx, &actor, &mut row, &source, Author::Document(editor.author_user())).await?
     } else {
         false
     };
@@ -218,7 +219,7 @@ async fn save(
         if renamed { facts.push(Fact::DocumentRenamed); }
         if keywords { facts.push(Fact::DocumentKeywordsChanged); }
     }
-    finish(&state, tx, &editor, id, facts, saved).await
+    finish(&state, tx, &editor, id, facts).await
 }
 
 async fn restore(
@@ -233,11 +234,9 @@ async fn restore(
     if input.expected_revision < 1 || revision < 1 {
         return Err(invalid("Invalid document revision."));
     }
-    let text: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.documents WHERE id=$1
-           AND document_format='text' AND deleted_at IS NULL)"
-    ).bind(id).fetch_one(&mut *tx).await?;
-    if text {
+    let head = super::super::managed_write::lock_head(&mut tx, id).await?
+        .ok_or_else(unavailable)?;
+    if head.document_format == "text" {
         let editor = Editor::for_restore(&mut tx, &actor, id).await?;
         let source = editor.sealed_revision(&mut tx, id, revision).await?
             .into_source(1, "text/html")?;
@@ -245,7 +244,7 @@ async fn restore(
         return restore_text(&state, &actor, &headers, id, revision,
             input.expected_revision, editor, source).await;
     }
-    let format_version = lock_native_data(&mut tx, id).await?;
+    let format_version = head.native_data_version.ok_or_else(unavailable)?;
     let editor = Editor::for_restore(&mut tx, &actor, id).await?;
     let mut row = editor.record(&mut tx, id).await?;
     if row.revision != input.expected_revision {
@@ -263,10 +262,10 @@ async fn restore(
                 "The historical source contains unsupported sensitive text.",
             ));
         }
-        replace_with_author(&mut tx, &actor, &mut row, &source, editor.author_user()).await?
+        replace_with_author(&mut tx, &actor, &mut row, &source, Author::Document(editor.author_user())).await?
     };
     let facts = if changed { vec![crate::core::events::Fact::DocumentRevisionRestored] } else { vec![] };
-    finish(&state, tx, &editor, id, facts, changed).await
+    finish(&state, tx, &editor, id, facts).await
 }
 
 // Parse a sealed version outside the sharing lock, exactly as for autosave.
@@ -316,41 +315,18 @@ async fn restore_text(
     Ok(Json(output))
 }
 
-async fn lock_native_data(db: &mut PgConnection, id: Uuid) -> Result<i32, ApiError> {
-    sqlx::query_scalar(
-        "SELECT d.format_version FROM public.documents d JOIN public.share_configs s ON s.id=d.share_id
-         WHERE d.id=$1 AND d.document_format='data' AND d.provider_code='native'
-            AND d.storage_kind='text' AND d.content_type='text' AND d.media_type='application/json'
-            AND d.deleted_at IS NULL AND s.deleted_at IS NULL FOR UPDATE OF d,s",
-    )
-    .bind(id).fetch_optional(db).await?.ok_or_else(unavailable)
-}
-
 async fn finish(
     state: &AppState,
     mut tx: Transaction<'static, Postgres>,
     editor: &Editor,
     id: Uuid,
     facts: Vec<crate::core::events::Fact>,
-    saved: bool,
 ) -> Result<Json<Value>, ApiError> {
-    if saved {
-        // The Document editor indexes the visible summary alongside the
-        // original source. Dataset-specific writes have a separate contract.
-        let row = editor.record(&mut tx, id).await?;
-        let source = row.summary_content.as_deref().unwrap_or_default();
-        let summary = super::super::summary_source::editorial_text(source)
-            .map_err(invalid)?;
-        sqlx::query(
-            "UPDATE public.documents SET search_text=left(content,2000000) ||
-             CASE WHEN summary_resource_id<>'' THEN chr(10)||$2 ELSE '' END WHERE id=$1"
-        ).bind(id).bind(summary).execute(&mut *tx).await?;
-    }
     let changed = !facts.is_empty();
-    if changed {
-        super::super::realtime::publish_update(&mut tx, id).await?;
-    }
     let output = editor.public(&mut tx, id).await?;
+    if changed {
+        super::super::realtime::publish_public(&mut tx, &output).await?;
+    }
     crate::core::events::commit(tx, facts).await?;
     if changed {
         super::super::after_document_updates(&state.pool, &[id], editor.user).await;
@@ -414,21 +390,10 @@ impl Editor {
     async fn record(&self, db: &mut PgConnection, id: Uuid) -> Result<Dataset, ApiError> {
         // Unlike the Dataset compatibility list, this endpoint never borrows
         // access from another managed Agent when the actor did not select one.
-        sqlx::query_as(concat!(
-            include_str!("../access.sql"),
-            include_str!("authorized.sql"),
-            include_str!("record.sql")
-        ))
-        .bind(id)
-        .bind(self.user)
-        .bind(self.selected)
-        .bind(false)
-        .bind(self.global)
-        .bind(false)
-        .bind(false)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(|| forbidden("Document write access denied."))
+        super::access::Access::exact(self.user, self.selected, self.global)
+            .record(db, id)
+            .await?
+            .ok_or_else(|| forbidden("Document write access denied."))
     }
 
     async fn public(&self, db: &mut PgConnection, id: Uuid) -> Result<Value, ApiError> {

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::native_reply::{lock_text_room, native_channel_enabled};
+use super::{catalogue, native_reply::lock_text_room};
 use crate::app::harness::contracts::{InferenceError, PromptMessage, PromptRole};
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -45,13 +45,26 @@ impl Target {
 }
 
 pub(crate) async fn channel_enabled(db: &mut Tx<'_>) -> Result<bool, sqlx::Error> {
-    let configured = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name = 'MESSENGER_ENABLED_CHANNELS' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await?
-    .flatten();
-    Ok(native_channel_enabled(configured.as_deref()))
+    let configured = catalogue::lock_channels(db).await?;
+    Ok(catalogue::enabled(configured.as_deref()).contains(&"internal"))
+}
+
+pub(super) fn attachment_limit(raw: Option<&str>) -> u64 {
+    raw.and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (1..=1000).contains(value))
+        .unwrap_or(1000)
+        * 1_000_000
+}
+
+/// The status endpoint needs both values from its authorized Chat snapshot.
+pub(crate) async fn chat_settings(db: &mut Tx<'_>) -> Result<(bool, u64), sqlx::Error> {
+    const LIMIT: &str = "MESSENGER_CONTENT_MAX_MB";
+    let settings = crate::core::params::lock_stored_values(db, &[catalogue::CHANNELS, LIMIT]).await?;
+    let channels = settings.get(catalogue::CHANNELS).and_then(Option::as_deref);
+    Ok((
+        catalogue::enabled(channels).contains(&"internal"),
+        attachment_limit(settings.get(LIMIT).and_then(Option::as_deref)),
+    ))
 }
 
 pub(crate) async fn lock_target(
@@ -90,27 +103,50 @@ async fn lock_membership(
     user: i32,
     require_active: bool,
 ) -> Result<Option<Target>, InferenceError> {
-    sqlx::query_as::<_, Target>(
+    sqlx::query_as::<_, Target>(concat!(
         "SELECT r.id AS room_id, c.id AS connection_id, c.agent_id, s.id AS service_id,
                 r.external_id AS locator, r.topic_id, human.galaris_user_id AS requester,
                 human.id AS sender_id, human.external_id AS sender_external, human.display_name AS sender_name,
                 h.role AS sender_role, h.joined_at AS sender_joined, h.muted AS sender_muted,
-                agent.id AS agent_identity, agent.external_id AS agent_external, agent.display_name AS agent_name
-         FROM public.messenger_rooms r
-         JOIN public.connections c ON c.id = r.connection_id AND (NOT $3 OR c.active)
-         JOIN public.services s ON s.id = c.service_id AND s.code = 'chat'
-         JOIN public.messenger_room_users h ON h.room_id = r.id AND h.role = 'owner'
-         JOIN public.messenger_users human ON human.id = h.user_id AND human.service_id = s.id
-              AND human.galaris_user_id = $2 AND human.external_id = 'user:' || $2::integer::text
-              AND NOT human.is_ai AND human.deleted_at IS NULL
-         JOIN public.messenger_users agent ON agent.service_id = s.id AND agent.agent_id = c.agent_id
-              AND agent.external_id = 'agent:' || c.agent_id::text AND agent.is_ai AND agent.deleted_at IS NULL
-         JOIN public.messenger_room_users a ON a.room_id = r.id AND a.user_id = agent.id
-         WHERE r.id = $1 AND r.kind = 'direct' AND r.conversation_type = 'text' AND r.deleted_at IS NULL
-           AND NOT EXISTS (SELECT FROM public.messenger_room_users other
-                           WHERE other.room_id = r.id AND other.user_id NOT IN (h.user_id, a.user_id))
-         FOR SHARE OF c, s, h, human, agent, a",
-    ).bind(room).bind(user).bind(require_active).fetch_optional(&mut **db).await.map_err(|_| InferenceError::Storage)
+                agent.id AS agent_identity, agent.external_id AS agent_external, agent.display_name AS agent_name ",
+        include_str!("native_input/membership.sql"),
+        " FOR SHARE OF c, s, h, human, agent, a"
+    ))
+    .bind(&[room][..])
+    .bind(user)
+    .bind(require_active)
+    .fetch_optional(&mut **db)
+    .await
+    .map_err(|_| InferenceError::Storage)
+}
+
+/// The tool has locked all candidate rooms in ID order. Apply the same
+/// direct audience as a single text target, returning only qualifying IDs.
+pub(super) async fn personal_text_rooms(
+    db: &mut Tx<'_>,
+    rooms: &[Uuid],
+    user: i32,
+    connection: i32,
+    agent: i32,
+) -> Result<std::collections::HashSet<Uuid>, InferenceError> {
+    if rooms.is_empty() {
+        return Ok(Default::default());
+    }
+    let ids = sqlx::query_scalar::<_, Uuid>(concat!(
+        "SELECT r.id ",
+        include_str!("native_input/membership.sql"),
+        " AND c.id=$4 AND c.agent_id=$5
+          ORDER BY r.id FOR SHARE OF c, s, h, human, agent, a"
+    ))
+    .bind(rooms)
+    .bind(user)
+    .bind(true)
+    .bind(connection)
+    .bind(agent)
+    .fetch_all(&mut **db)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    Ok(ids.into_iter().collect())
 }
 
 /// Check whether the native composer could send a direct message in this room.
@@ -131,34 +167,55 @@ pub(crate) async fn connection_channel_enabled(
     service_id: i32,
     connection_id: i32,
 ) -> Result<bool, sqlx::Error> {
-    let (global, forced, default): (Option<String>, Option<String>, Option<String>) =
-        sqlx::query_as(
-            "SELECT global_params->'chat.channel_enabled'->>'value',
-                global_params->'chat.channel_enabled'->>'forced',
-                connection_schema->'params'->'chat.channel_enabled'->>'default'
-         FROM public.services WHERE id = $1",
-        )
-        .bind(service_id)
-        .fetch_one(&mut **db)
-        .await?;
-    let local = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT param_value FROM public.connection_params
-         WHERE connection_id = $1 AND param_name = 'chat.channel_enabled' FOR SHARE",
-    )
-    .bind(connection_id)
+    Ok(!enabled_connections(db, &[(service_id, connection_id)]).await?.is_empty())
+}
+
+/// Keep the local overrides locked through the caller's commit. The caller
+/// has already selected the live service and connection, in that lock order.
+pub(crate) async fn enabled_connections(
+    db: &mut Tx<'_>,
+    accounts: &[(i32, i32)],
+) -> Result<Vec<(i32, i32)>, sqlx::Error> {
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (services, connections): (Vec<_>, Vec<_>) = accounts.iter().copied().unzip();
+    sqlx::query_as(concat!(
+        "SELECT s.id, c.id
+         FROM unnest($1::integer[], $2::integer[]) AS requested(service, connection)
+         JOIN public.services s ON s.id=requested.service
+         JOIN public.connections c ON c.service_id=s.id AND c.id=requested.connection ",
+        include_str!("channel_setting.sql"),
+        " WHERE ",
+        include_str!("channel_enabled.sql")
+    ))
+    .bind(services)
+    .bind(connections)
+    .fetch_all(&mut **db)
+    .await
+}
+
+/// The caller has locked the direct owner. Require the exact single AI
+/// participant and its effective channel policy in this transaction.
+pub(crate) async fn voice_channel(
+    db: &mut Tx<'_>,
+    room: Uuid,
+) -> Result<Option<(i32, String)>, sqlx::Error> {
+    sqlx::query_as(concat!(
+        "SELECT c.id,r.external_id FROM public.messenger_rooms r
+         JOIN public.connections c ON c.id=r.connection_id AND c.active
+         JOIN public.services s ON s.id=c.service_id ",
+        include_str!("channel_setting.sql"),
+        " WHERE r.id=$1 AND c.agent_id=(
+           SELECT min(u.agent_id) FROM public.messenger_room_users m
+           JOIN public.messenger_users u ON u.id=m.user_id AND u.is_ai AND u.deleted_at IS NULL
+           WHERE m.room_id=r.id HAVING count(*)=1
+         ) AND ",
+        include_str!("channel_enabled.sql")
+    ))
+    .bind(room)
     .fetch_optional(&mut **db)
-    .await?
-    .flatten();
-    let global = global.filter(|value| !value.is_empty());
-    let enabled = if forced.as_deref() == Some("true") && global.is_some() {
-        global
-    } else {
-        local
-            .filter(|value| !value.is_empty())
-            .or(global)
-            .or(default.filter(|value| !value.is_empty()))
-    };
-    Ok(enabled.is_none_or(|value| value.eq_ignore_ascii_case("true") || value == "1"))
+    .await
 }
 
 #[derive(Clone, Copy)]
@@ -616,6 +673,47 @@ pub(crate) fn visible_message_text(text: &str) -> String {
     visible.trim().to_owned()
 }
 
+/// Resolve only an admitted text input owned by this requester. Deep
+/// execution cannot inherit a topic or silently drop embedded resources.
+pub(crate) async fn lock_deep_message(
+    db: &mut sqlx::PgConnection,
+    message: Uuid,
+    room: Uuid,
+    requester: i32,
+) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT text,reply_to FROM public.messenger_messages
+         WHERE id=$1 AND messenger_room_id=$2 AND requester_user_id=$3 AND text IS NOT NULL
+           AND platform='internal' AND direction='inbound' AND status='admitted' AND deleted_at IS NULL
+           AND topic_id IS NULL AND coalesce(metadata->'resource_uris','[]')='[]'
+         FOR SHARE",
+    )
+    .bind(message)
+    .bind(room)
+    .bind(requester)
+    .fetch_optional(db)
+    .await
+}
+
+/// Two results are enough to reject an ambiguous image binding. A stored
+/// descriptor still needs an exact role and current attachment grant.
+pub(crate) async fn lock_images(
+    db: &mut sqlx::PgConnection,
+    ids: &[Uuid],
+) -> Result<Vec<(Uuid, Value, Value)>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "SELECT id,metadata->'rust_native_image',coalesce(metadata->'resource_uris','[]'::jsonb)
+         FROM public.messenger_messages WHERE id=ANY($1) AND deleted_at IS NULL
+           AND metadata ? 'rust_native_image' LIMIT 2 FOR SHARE",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await
+}
+
 pub(crate) async fn history(
     db: &mut Tx<'_>,
     target: &Target,
@@ -688,25 +786,44 @@ pub(crate) async fn publish_post(
         .execute(&mut **db)
         .await?;
     }
-    for (position, file) in files.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO public.messenger_files(id,connection_id,name,mime_type,size_bytes,kind)
-             SELECT id,$2,name,media_type,size_bytes,
-               CASE WHEN media_type LIKE 'image/%' THEN 'image'
-                    WHEN media_type LIKE 'audio/%' THEN 'audio'
-                    WHEN media_type LIKE 'video/%' THEN 'video' ELSE 'other' END
-             FROM public.files WHERE id=$1 AND backend='disk' AND deleted_at IS NULL AND purged_at IS NULL",
-        ).bind(file).bind(target.connection_id).execute(&mut **db).await?;
-        sqlx::query(
-            "INSERT INTO public.messenger_message_files(message_id,position,file_id) VALUES($1,$2,$3)",
-        ).bind(message).bind(position as i32).bind(file).execute(&mut **db).await?;
-        sqlx::query(
-            "INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)",
-        )
-        .bind(file)
-        .bind(target.file_uri(*file))
-        .execute(&mut **db)
-        .await?;
+    if !files.is_empty() {
+        attach_stored_files(db, message, target.connection_id, files).await?;
+        let aliases: Vec<_> = files.iter().map(|&file| target.file_uri(file)).collect();
+        crate::core::storage::add_aliases(db, files, &aliases).await?;
     }
+    Ok(())
+}
+
+/// Publish the whole ordered selection in one statement. The left join makes
+/// any missing or retired manifest violate the required file link, aborting
+/// the entire selection instead of silently publishing a partial message.
+pub(super) async fn attach_stored_files(
+    db: &mut Tx<'_>,
+    message: Uuid,
+    connection: i32,
+    files: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH selected AS (
+            SELECT id, (ordinality-1)::integer AS position
+            FROM unnest($1::uuid[]) WITH ORDINALITY AS refs(id,ordinality)
+         ), registered AS (
+            INSERT INTO public.messenger_files(id,connection_id,name,mime_type,size_bytes,kind)
+            SELECT f.id,$2,f.name,f.media_type,f.size_bytes,
+                CASE WHEN f.media_type LIKE 'image/%' THEN 'image'
+                     WHEN f.media_type LIKE 'audio/%' THEN 'audio'
+                     WHEN f.media_type LIKE 'video/%' THEN 'video' ELSE 'other' END
+            FROM selected JOIN public.files f ON f.id=selected.id
+            WHERE f.backend='disk' AND f.deleted_at IS NULL AND f.purged_at IS NULL
+            RETURNING id
+         )
+         INSERT INTO public.messenger_message_files(message_id,position,file_id)
+         SELECT $3,selected.position,registered.id FROM selected LEFT JOIN registered USING(id)",
+    )
+    .bind(files)
+    .bind(connection)
+    .bind(message)
+    .execute(&mut **db)
+    .await?;
     Ok(())
 }

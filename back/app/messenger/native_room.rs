@@ -5,10 +5,36 @@ use std::collections::HashSet;
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::native_input::connection_channel_enabled;
+use super::native_input::enabled_connections;
 pub(crate) mod directory;
 
 type Tx<'a> = Transaction<'a, Postgres>;
+
+/// Resolve only a unique native direct room for the exact authorized owner.
+pub(crate) async fn personal_room(
+    db: &mut sqlx::PgConnection,
+    service: i32,
+    connection: i32,
+    requester: i32,
+) -> Result<Option<(Uuid, Uuid)>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT r.id,u.id FROM public.messenger_rooms r
+         JOIN public.messenger_room_users m ON m.room_id=r.id AND m.role='owner'
+         JOIN public.messenger_users u ON u.id=m.user_id AND u.service_id=$3 AND u.galaris_user_id=$2
+           AND u.external_id='user:'||$2::integer::text AND NOT u.is_ai AND u.deleted_at IS NULL
+         WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text'
+           AND r.deleted_at IS NULL ORDER BY r.id LIMIT 2",
+    )
+    .bind(connection)
+    .bind(requester)
+    .bind(service)
+    .fetch_all(db)
+    .await?;
+    Ok(match rows.as_slice() {
+        [room] => Some(*room),
+        _ => None,
+    })
+}
 
 #[derive(FromRow)]
 pub(crate) struct DirectConnection {
@@ -37,16 +63,12 @@ pub(crate) async fn lock_connection(
     .bind(agent_id)
     .fetch_all(&mut **db)
     .await?;
-    let mut admitted = None;
-    for row in rows {
-        if connection_channel_enabled(db, row.service_id, row.connection_id).await? {
-            if admitted.is_some() {
-                return Ok(None);
-            }
-            admitted = Some(row);
-        }
-    }
-    Ok(admitted)
+    let accounts: Vec<_> = rows.iter().map(|row| (row.service_id, row.connection_id)).collect();
+    let enabled = enabled_connections(db, &accounts).await?;
+    let [(_, connection)] = enabled.as_slice() else {
+        return Ok(None);
+    };
+    Ok(rows.into_iter().find(|row| row.connection_id == *connection))
 }
 
 impl DirectConnection {
@@ -139,11 +161,25 @@ async fn identity(
     } else {
         display_name
     };
-    let inserted = sqlx::query_scalar(
-        "INSERT INTO public.messenger_users
-             (id, service_id, external_id, display_name, agent_id, galaris_user_id, is_ai)
-         VALUES ($1, $2, $3, $4, $5, $6, $5::integer IS NOT NULL)
-         ON CONFLICT DO NOTHING RETURNING id",
+    // Most new rooms reuse two exact canonical actors. Lock those rows
+    // without rewriting them. A concurrent insert can still win the unique
+    // key after this snapshot, so reconcile it in the next statement.
+    let ready = sqlx::query_scalar(
+        "WITH known AS MATERIALIZED (
+             SELECT id FROM public.messenger_users
+             WHERE service_id=$2 AND external_id=$3 AND display_name=$4
+               AND agent_id IS NOT DISTINCT FROM $5::integer
+               AND galaris_user_id IS NOT DISTINCT FROM $6::integer
+               AND is_ai=($5 IS NOT NULL) AND deleted_at IS NULL AND deleted_by IS NULL
+             FOR UPDATE
+         ), inserted AS (
+             INSERT INTO public.messenger_users
+                 (id, service_id, external_id, display_name, agent_id, galaris_user_id, is_ai)
+             SELECT $1, $2, $3, $4, $5, $6, $5 IS NOT NULL
+             WHERE NOT EXISTS (SELECT FROM known)
+             ON CONFLICT DO NOTHING RETURNING id
+         )
+         SELECT id FROM known UNION ALL SELECT id FROM inserted",
     )
     .bind(Uuid::new_v4())
     .bind(service_id)
@@ -153,8 +189,8 @@ async fn identity(
     .bind(user_id)
     .fetch_optional(&mut **db)
     .await?;
-    if inserted.is_some() {
-        return Ok(inserted);
+    if ready.is_some() {
+        return Ok(ready);
     }
     // Historical observations can have a canonical locator before their link
     // is filled. A locator already linked elsewhere must stay with its owner.
@@ -222,9 +258,15 @@ pub(super) async fn insert(
     let room_id = Uuid::new_v4();
     let locator = format!("chat:direct:{}:{}:{room_id}", room.agent_id, room.requester);
     sqlx::query(
-        "INSERT INTO public.messenger_rooms (
-             id, connection_id, external_id, label, kind, conversation_type, topic_id, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, 'direct', 'text', $5, $6, $6)",
+        "WITH created AS (
+             INSERT INTO public.messenger_rooms (
+                 id, connection_id, external_id, label, kind, conversation_type, topic_id, created_by, updated_by)
+             VALUES ($1, $2, $3, $4, 'direct', 'text', $5, $6, $6)
+             RETURNING id
+         )
+         INSERT INTO public.messenger_room_users (room_id, user_id, role, show_last_message)
+         SELECT created.id, participant.* FROM created CROSS JOIN
+             (VALUES ($7::uuid, 'member', true), ($8::uuid, 'owner', $9::boolean)) participant",
     )
     .bind(room_id)
     .bind(room.connection_id)
@@ -232,13 +274,6 @@ pub(super) async fn insert(
     .bind(next_label(room.label, &labels))
     .bind(room.topic_id)
     .bind(room.requester)
-    .execute(&mut **db)
-    .await?;
-    sqlx::query(
-        "INSERT INTO public.messenger_room_users (room_id, user_id, role, show_last_message)
-         VALUES ($1, $2, 'member', true), ($1, $3, 'owner', $4)",
-    )
-    .bind(room_id)
     .bind(room.agent_identity)
     .bind(room.owner_identity)
     .bind(room.show_last_message)

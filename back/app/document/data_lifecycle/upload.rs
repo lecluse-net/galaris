@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     app::file_share,
-    core::storage::{DiskError, DiskIdentity, configured_file_root, file_key},
+    core::storage::{self, DiskError, configured_file_root},
 };
 
 async fn admit(
@@ -14,7 +14,7 @@ async fn admit(
     agent: i32,
 ) -> Result<Transaction<'static, Postgres>, ApiError> {
     let mut tx = transaction(state, actor, headers, true).await?;
-    if !record(&mut tx, actor, id, true).await?.can_write {
+    if !permissions(&mut tx, actor, id, true).await?.can_write {
         return Err(unavailable());
     }
     super::super::create::lock_managed_agent(&mut tx, actor, agent)
@@ -31,32 +31,6 @@ fn storage_error(error: DiskError) -> ApiError {
         DiskError::Database(cause) => cause.into(),
         _ => unavailable(),
     }
-}
-
-async fn verify_file(tx: &mut Transaction<'_, Postgres>, file: Uuid) -> Result<(), ApiError> {
-    let (key, size, hash): (String, i64, String) = sqlx::query_as(
-        "SELECT storage_key,size_bytes,sha256 FROM public.files
-         WHERE id=$1 AND backend='disk' AND deleted_at IS NULL AND purged_at IS NULL FOR SHARE",
-    )
-    .bind(file)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(unavailable)?;
-    let mismatch = || invalid("Managed file identity conflicts with existing bytes");
-    let mut digest = [0; 32];
-    hex::decode_to_slice(hash, &mut digest).map_err(|_| mismatch())?;
-    let root = configured_file_root().ok_or_else(unavailable)?;
-    if key != file_key(file)
-        || !DiskIdentity::select(tx, &root)
-            .await
-            .map_err(storage_error)?
-            .verify(file, size.try_into().map_err(|_| mismatch())?, digest)
-            .await
-            .map_err(storage_error)?
-    {
-        return Err(mismatch());
-    }
-    Ok(())
 }
 
 pub(crate) async fn attach(
@@ -95,16 +69,14 @@ pub(crate) async fn attach(
         };
         let item = file_share::dataset_attachment(state, actor, headers, agent, &uri).await?;
         tx = admit(state, actor, headers, id, agent).await?;
-        let file = sqlx::query_scalar::<_, Uuid>(
-            "SELECT file_id FROM public.file_aliases WHERE uri=$1 FOR SHARE",
-        )
-        .bind(&uri)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let file = storage::lock_alias(&mut tx, &uri).await?;
         (uri, item, file)
     };
     if let Some(file) = file {
-        verify_file(&mut tx, file).await?;
+        let root = configured_file_root().ok_or_else(unavailable)?;
+        if !storage::verify_disk_file(&mut tx, &root, file).await.map_err(storage_error)? {
+            return Err(invalid("Managed file identity conflicts with existing bytes"));
+        }
     }
     let name: String = name
         .filter(|s| file.is_none() && !s.is_empty())
@@ -141,13 +113,7 @@ pub(crate) async fn attach(
     .execute(&mut *tx)
     .await?;
     if let Some(file) = file {
-        sqlx::query(
-            "INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)",
-        )
-        .bind(file)
-        .bind(format!("data://{id}/attachments/{attachment}"))
-        .execute(&mut *tx)
-        .await?;
+        storage::add_alias(&mut tx, file, &format!("data://{id}/attachments/{attachment}")).await?;
     }
     tx.commit().await?;
     Ok(json!({"id":attachment,"uri":uri,"name":name}))

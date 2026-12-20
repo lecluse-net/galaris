@@ -21,8 +21,9 @@ pub(super) struct Rights {
 }
 
 pub(super) async fn rights(db: &mut PgConnection, actor: &Actor) -> Result<Rights, sqlx::Error> {
-    let decide = authorize::check_any_in(&mut *db, actor, &["PERMISSION_DECIDE"]).await?;
-    let edit_mail = decide && authorize::check_any_in(db, actor, &["MAIL_EDIT"]).await?;
+    let grants = authorize::granted_codes_in(db, actor, &["PERMISSION_DECIDE", "MAIL_EDIT"]).await?;
+    let decide = grants.contains("PERMISSION_DECIDE");
+    let edit_mail = decide && grants.contains("MAIL_EDIT");
     Ok(Rights { decide, edit_mail })
 }
 

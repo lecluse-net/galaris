@@ -14,10 +14,9 @@ async fn get_overview(
     State(state): State<AppState>,
     actor: Actor,
 ) -> Result<Json<Overview>, ApiError> {
-    let mut tx = state.pool.begin().await?;
     // Keep ownership, privileges and configuration in the same read snapshot.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = state.pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
     let response = overview::load(&mut tx, &actor).await?;
     tx.commit().await?;

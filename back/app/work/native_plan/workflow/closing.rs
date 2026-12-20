@@ -279,12 +279,9 @@ pub(super) async fn reconcile(
     let language = source.data["language"]
         .as_str()
         .ok_or(PlanPublishError::Unsupported)?;
-    let default_language = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM public.params WHERE name='DEFAULT_LANGUAGE' AND value IS NOT NULL",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .unwrap_or_else(|| "en".into());
+    let default_language = crate::core::params::stored_value_in(&mut **tx, "DEFAULT_LANGUAGE")
+        .await?
+        .unwrap_or_else(|| "en".into());
     let diagnostic = skipped_after_failure(language, &default_language, &first.label);
     let mut skipped = Vec::new();
     for (ordinal, step) in plan.leaves.iter().enumerate().skip(index + 1) {
@@ -386,5 +383,6 @@ pub(super) async fn reconcile(
     if updated.rows_affected() != 1 {
         return Err(PlanPublishError::Conflict);
     }
+    crate::app::work::control::publish(tx, root.id).await?;
     Ok(true)
 }

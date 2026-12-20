@@ -141,12 +141,6 @@ async fn config(
         super::privileges::DEFINITIONS,
     )
     .await?;
-    let mut db = state.pool.acquire().await?;
-    let profile = crate::app::llm::profile_selection::current_profile_id(&mut db).await?;
-    Ok(Json(
-        sqlx::query_scalar(include_str!("config.sql"))
-            .bind(profile)
-            .fetch_one(&mut *db)
-            .await?,
-    ))
+    let config = crate::app::llm::profile_selection::evaluation_models(&state.pool).await?;
+    Ok(Json(config))
 }

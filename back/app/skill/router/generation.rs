@@ -2,6 +2,7 @@
 //! never a source of credentials or authority for the generated instructions.
 
 use super::*;
+use crate::app::services::management_read::{SkillSource as Service, lock_skill_source};
 use crate::{
     app::work::{
         LaunchError,
@@ -32,16 +33,6 @@ struct Messages {
 static MESSAGES: LazyLock<HashMap<String, Messages>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("generation/prompts.json")).expect("Service skill prompts")
 });
-
-#[derive(sqlx::FromRow)]
-struct Service {
-    id: i32,
-    code: String,
-    label: String,
-    rest: bool,
-    base_url: Option<String>,
-    documentation: Option<String>,
-}
 
 pub(crate) fn service_skill_target(id: i32, code: &str) -> String {
     format!("galaris://skill/{}/SKILL.md", skill_code(id, code))
@@ -125,31 +116,16 @@ pub(super) async fn request(
     let messages = &MESSAGES[language];
     let mut db = state.pool.begin().await?;
     actor.lock_web_session(&mut db, &headers).await?;
-    for grant in skill_admission::REQUIRED {
-        if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, &[grant]).await? {
-            return Err(authorize::missing_privileges(&headers, &[grant]));
-        }
-    }
-    let service = sqlx::query_as::<_, Service>(
-        "SELECT id,code,label,
-                COALESCE(jsonb_typeof(rest_config)='object' AND rest_config<>'{}'::jsonb,false) AS rest,
-                CASE WHEN jsonb_typeof(rest_config->'base_url')='string' THEN rest_config->>'base_url' END AS base_url,
-                CASE WHEN jsonb_typeof(catalog->'documentation')='string' THEN catalog->>'documentation' END AS documentation
-         FROM public.services WHERE id=$1 FOR SHARE",
-    )
-    .bind(id).fetch_optional(&mut *db).await?.ok_or_else(|| {
+    authorize::lock_all(&mut db, &actor, &headers, &skill_admission::REQUIRED).await?;
+    let service = lock_skill_source(&mut db, id).await?.ok_or_else(|| {
         ApiError::new(StatusCode::NOT_FOUND,messages.tool_not_found.replace("${service_id}", &id.to_string()))
     })?;
     if !service.rest {
         return Err(conflict(&messages.skill_generation_rest_required));
     }
-    let agent = sqlx::query_scalar(
-        "SELECT a.id FROM public.params p JOIN public.agents a ON p.value=a.id::text
-         WHERE p.name='galaris.agent_id' AND a.deleted_at IS NULL FOR SHARE OF p,a",
-    )
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or_else(|| conflict(&messages.skill_generation_agent_missing))?;
+    let agent = crate::app::agent::defaults::lock_assistant(&mut db)
+        .await?
+        .ok_or_else(|| conflict(&messages.skill_generation_agent_missing))?;
     let (objective, target) = instructions(&service, messages)?;
     let draft = Draft {
         operation: body.operation_id,

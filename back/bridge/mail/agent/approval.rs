@@ -63,13 +63,13 @@ impl Proposal {
         agent: i32,
     ) -> Result<Plan, InferenceError> {
         let (_, input) = self.mutation.as_ref().ok_or(InferenceError::Forbidden)?;
-        let current = Box::pin(Plan::prepare_in(
+        let current = Box::pin(Plan::resolve(
             tx,
             key,
             agent,
             self.operation(),
             input,
-            self.attachment_work,
+            DeliveryScope { work: self.attachment_work, expected: self.delivery },
         ))
         .await?;
         if current.proposal().as_ref() != Some(self) {
@@ -129,10 +129,46 @@ impl Proposal {
         id: Option<Uuid>,
         approved: bool,
     ) -> Result<Value, InferenceError> {
+        self.decide(tx, id, approved, false).await
+    }
+
+    /// Persist the Mail side of a common human refusal in the same transaction.
+    /// A flag or folder change has no independent delivery or receipt.
+    pub(crate) async fn reject(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        approval: Uuid,
+    ) -> Result<(), InferenceError> {
+        if self.receipt.is_some() {
+            self.decide(tx, Some(approval), false, false).await?;
+        }
+        if let Some(delivery) = self.delivery {
+            sqlx::query(
+                "UPDATE public.mail_outbound_deliveries
+                 SET status='rejected',reviewed_at=now(),updated_at=now(),reviewed_by_user_id=approver_user_id
+                 WHERE id=$1 AND authorization_id=$2 AND status='claimed'",
+            )
+            .bind(delivery)
+            .bind(approval)
+            .execute(&mut **tx)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        }
+        Ok(())
+    }
+
+    async fn decide(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        id: Option<Uuid>,
+        approved: bool,
+        known: bool,
+    ) -> Result<Value, InferenceError> {
         let receipt = self.receipt.ok_or(InferenceError::Forbidden)?;
         let status: Option<String> = sqlx::query_scalar(
             "UPDATE public.mail_inbound_receipts SET
             authorized_at=CASE WHEN $4 THEN now() END,authorization_id=$3,
+            known_contact=known_contact OR $6,
             status=CASE WHEN $4 THEN 'authorized' ELSE 'rejected' END,
             error=CASE WHEN $4 THEN NULL ELSE 'denied' END,updated_at=now()
             WHERE id=$1 AND configuration_fingerprint=$2 AND authorization_generation=$5
@@ -144,6 +180,7 @@ impl Proposal {
         .bind(id)
         .bind(approved)
         .bind(self.generation)
+        .bind(known)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -229,7 +266,7 @@ impl Plan {
             sender: r.sender_address.clone(),
             subject: r.subject.clone(),
             message_id: r.message_id.clone(),
-            configuration: body.fingerprint.clone(),
+            configuration: r.configuration_fingerprint.clone(),
         })
     }
 
@@ -250,14 +287,6 @@ impl Plan {
         if grant.receipt.authorized {
             return Ok(proposal.result(&grant.receipt.status));
         }
-        let reply = proposal.apply(tx, None, true).await?;
-        if grant.known {
-            sqlx::query("UPDATE public.mail_inbound_receipts SET known_contact=true WHERE id=$1")
-                .bind(proposal.receipt)
-                .execute(&mut **tx)
-                .await
-                .map_err(|_| InferenceError::Storage)?;
-        }
-        Ok(reply)
+        proposal.decide(tx, None, true, grant.known).await
     }
 }

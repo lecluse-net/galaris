@@ -11,6 +11,7 @@ pub mod params;
 pub(crate) mod release;
 pub mod settings;
 pub(crate) mod storage;
+pub(crate) mod store;
 pub(crate) mod team;
 pub mod user;
 pub(crate) mod websocket;

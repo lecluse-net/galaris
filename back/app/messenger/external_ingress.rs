@@ -15,10 +15,12 @@ use crate::app::connection::messenger_account::matches_protocol;
 pub(crate) mod input;
 pub(crate) mod matrix;
 pub(crate) mod push;
+pub(crate) mod talk;
+pub(crate) mod whatsapp;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub connection_id: i32,
     pub service_id: i32,
@@ -100,25 +102,54 @@ impl From<sqlx::Error> for IngressError {
 /// through commit. The connection row also serializes Rust pollers of one
 /// account. The caller must commit before using any cursor returned here.
 pub(crate) async fn lock_scope(db: &mut Tx<'_>, scope: Scope) -> Result<(), IngressError> {
+    lock_configuration(db, scope).await.map(|_| ())
+}
+
+/// Return only the transport endpoint and mapping needed by directory
+/// lookups. Neither the Service credentials nor unrelated settings leave SQL.
+pub(crate) async fn lock_configuration(db: &mut Tx<'_>, scope: Scope) -> Result<Value, IngressError> {
+    let configured = super::catalogue::lock_channels(db).await?;
+    lock_account(db, scope, configured.as_deref()).await
+}
+
+/// A Telegram receiver reads all of its policy under the same ordered
+/// parameter locks, before taking the exact account lock.
+pub(crate) async fn lock_polling_scope(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    settings: &[&str],
+) -> Result<std::collections::BTreeMap<String, Option<String>>, IngressError> {
+    let mut names = Vec::with_capacity(settings.len() + 1);
+    names.push(super::catalogue::CHANNELS);
+    names.extend_from_slice(settings);
+    let params = crate::core::params::lock_stored_values(db, &names).await?;
+    lock_account(db, scope, params.get(super::catalogue::CHANNELS).and_then(Option::as_deref)).await?;
+    Ok(params)
+}
+
+async fn lock_account(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    channels: Option<&str>,
+) -> Result<Value, IngressError> {
     if !matches!(
         scope.protocol,
         "telegram" | "matrix" | "nextcloud_talk" | "one_bot" | "whatsapp"
     ) {
         return Err(IngressError::Revoked);
     }
-    let channels = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='MESSENGER_ENABLED_CHANNELS' FOR SHARE",
-    )
-    .fetch_optional(&mut **db)
-    .await?
-    .flatten()
-    .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
-    .unwrap_or_default();
-    if !channels.iter().any(|entry| entry.as_str() == Some(scope.protocol)) {
+    if !super::catalogue::enabled(channels).contains(&scope.protocol) {
         return Err(IngressError::Revoked);
     }
-    let configured = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT service.messenger_config->>'service'
+    let (configured, endpoint) = sqlx::query_as::<_, (Option<String>, Option<Value>)>(
+        "SELECT service.messenger_config->>'service',
+            CASE WHEN $4 IN ('one_bot','matrix','nextcloud_talk') THEN
+                jsonb_build_object('param_map',service.messenger_config->'param_map',
+                  'settings',jsonb_build_object(
+                    'platform',service.messenger_config#>'{settings,platform}',
+                    'base_url',service.messenger_config#>'{settings,base_url}',
+                    'homeserver',service.messenger_config#>'{settings,homeserver}'))
+            END
          FROM public.connections connection
          JOIN public.services service ON service.id=connection.service_id
          JOIN public.agents agent ON agent.id=connection.agent_id AND agent.deleted_at IS NULL
@@ -128,15 +159,46 @@ pub(crate) async fn lock_scope(db: &mut Tx<'_>, scope: Scope) -> Result<(), Ingr
     .bind(scope.connection_id)
     .bind(scope.service_id)
     .bind(scope.agent_id)
+    .bind(scope.protocol)
     .fetch_optional(&mut **db)
     .await?
-    .flatten();
+    .ok_or(IngressError::Revoked)?;
     if configured.as_deref().is_none_or(|value| !matches_protocol(value, scope.protocol)) {
         return Err(IngressError::Revoked);
     }
-    Ok(())
+    Ok(endpoint.unwrap_or_default())
 }
 
+/// Authenticate a reverse socket against one coherent set. Lock every
+/// candidate in connection order so duplicate credentials always fail closed.
+pub(crate) async fn lock_one_bot_accounts(
+    db: &mut Tx<'_>,
+    platform: &str,
+) -> Result<Vec<(i32, i32, i32)>, IngressError> {
+    let channels = super::catalogue::lock_channels(db).await?;
+    if !super::catalogue::enabled(channels.as_deref()).contains(&"one_bot") {
+        return Err(IngressError::Revoked);
+    }
+    let candidates = sqlx::query_as::<_, (i32, i32, i32, Option<String>)>(
+        "SELECT c.id,c.service_id,c.agent_id,s.messenger_config->>'service'
+         FROM public.connections c
+         JOIN public.services s ON s.id=c.service_id
+         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE c.active AND s.messenger_config#>>'{settings,platform}'=$1
+           AND coalesce(s.messenger_config#>>'{param_map,user_id}','')<>''
+         ORDER BY c.id FOR NO KEY UPDATE OF c FOR SHARE OF s,a",
+    )
+    .bind(platform)
+    .fetch_all(&mut **db)
+    .await?;
+    Ok(candidates.into_iter()
+        .filter_map(|(id, service, agent, kind)| {
+            matches_protocol(&kind?, "one_bot").then_some((id, service, agent))
+        })
+        .collect())
+}
+
+#[cfg(test)]
 pub(crate) async fn fetch_cursor(db: &mut Tx<'_>, scope: Scope) -> Result<Option<i64>, IngressError> {
     lock_scope(db, scope).await?;
     let state = listener_state(db, scope).await?;
@@ -166,20 +228,35 @@ async fn listener_state(db: &mut Tx<'_>, scope: Scope) -> Result<ListenerState, 
 /// Bind a verified getMe identity to its numeric polling cursor. A credential
 /// rotation for the same bot does not change the binding. A different bot, or
 /// a legacy unbound offset, must not be sent any acknowledgement.
+#[cfg(test)]
 pub(crate) async fn bind_polling_identity(
     db: &mut Tx<'_>,
     scope: Scope,
     bot_id: &str,
 ) -> Result<(), IngressError> {
+    lock_scope(db, scope).await?;
+    bind_locked_identity(db, scope, bot_id).await.map(|_| ())
+}
+
+/// The receiver already holds `lock_polling_scope`. Return the cursor
+/// from the row whose identity we just checked.
+pub(crate) async fn bind_locked_identity(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    bot_id: &str,
+) -> Result<Option<i64>, IngressError> {
     if scope.protocol != "telegram"
         || !bot_id.parse::<i64>().is_ok_and(|id| id > 0 && id.to_string() == bot_id)
     {
         return Err(IngressError::Invalid);
     }
-    lock_scope(db, scope).await?;
     let state = listener_state(db, scope).await?;
     if let Some(bound) = state.telegram_bot.as_deref() {
-        return if bound == bot_id { Ok(()) } else { Err(IngressError::Revoked) };
+        return if bound == bot_id {
+            parse_cursor(state.cursor.as_deref())
+        } else {
+            Err(IngressError::Revoked)
+        };
     }
     if state.cursor.is_some() {
         return Err(IngressError::Revoked);
@@ -199,7 +276,7 @@ pub(crate) async fn bind_polling_identity(
     .bind(bot_id)
     .fetch_optional(&mut **db)
     .await?;
-    bound.map(|_| ()).ok_or(IngressError::Revoked)
+    bound.map(|_| None).ok_or(IngressError::Revoked)
 }
 
 fn require_bound_recipient(
@@ -245,7 +322,20 @@ pub(crate) async fn record(
 /// A heard message remains `received`, not admitted. No Work, round, push or
 /// transport action is scheduled here. For an explicitly filtered update the
 /// transport may pass `None` to acknowledge it without creating a message.
+#[cfg(test)]
 pub(crate) async fn record_poll(
+    db: &mut Tx<'_>,
+    scope: Scope,
+    expected_offset: Option<i64>,
+    next_offset: i64,
+    input: Option<(ObservedText<'_>, &[push::ReceivedFile])>,
+) -> Result<Receipt, IngressError> {
+    lock_scope(db, scope).await?;
+    record_locked_poll(db, scope, expected_offset, next_offset, input).await
+}
+
+/// The same transaction must hold the scope checked after the network wait.
+pub(crate) async fn record_locked_poll(
     db: &mut Tx<'_>,
     scope: Scope,
     expected_offset: Option<i64>,
@@ -255,7 +345,6 @@ pub(crate) async fn record_poll(
     if next_offset <= 0 {
         return Err(IngressError::Invalid);
     }
-    lock_scope(db, scope).await?;
     let mut write = db.begin().await?;
     let state = listener_state(&mut write, scope).await?;
     require_bound_recipient(
@@ -385,48 +474,25 @@ async fn append(
     let sender_label = safe_label(message.sender_label, message.sender_id);
     let recipient_label = safe_label(message.recipient_label, message.recipient_id);
     let room_label = safe_label(message.room_label, message.room_id);
-    sqlx::query(
-        "INSERT INTO public.messenger_rooms (id,connection_id,external_id,label,kind,conversation_type)
-         VALUES(gen_random_uuid(),$1,$2,$3,$4,'text') ON CONFLICT(connection_id,external_id) DO NOTHING",
+    let room = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO public.messenger_rooms AS room (id,connection_id,external_id,label,kind,conversation_type)
+         VALUES(gen_random_uuid(),$1,$2,$3,$4,'text')
+         ON CONFLICT(connection_id,external_id) DO UPDATE SET updated_at=clock_timestamp()
+         WHERE room.kind=excluded.kind AND room.conversation_type='text' AND room.deleted_at IS NULL
+         RETURNING room.id",
     )
     .bind(scope.connection_id)
     .bind(message.room_id)
     .bind(room_label)
     .bind(message.room_kind.code())
-    .execute(&mut **db)
-    .await?;
-    let room = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM public.messenger_rooms WHERE connection_id=$1 AND external_id=$2
-         AND kind=$3 AND conversation_type='text' AND deleted_at IS NULL FOR NO KEY UPDATE",
-    )
-    .bind(scope.connection_id)
-    .bind(message.room_id)
-    .bind(message.room_kind.code())
     .fetch_optional(&mut **db)
     .await?
     .ok_or(IngressError::Invalid)?;
-    // Both participants must resolve when a reader hydrates the journal. Keep
-    // the same identity lock order even if different accounts share a Service.
-    let human = (message.sender_id, sender_label.as_str(), None);
-    let bot = (message.recipient_id, recipient_label.as_str(), Some(scope.agent_id));
-    let sender_first = human.0 < bot.0;
-    let (first, second) = if sender_first { (human, bot) } else { (bot, human) };
-    let first = resolve_identity(db, scope.service_id, first).await?;
-    let second = resolve_identity(db, scope.service_id, second).await?;
-    let ((sender, requester), (recipient, _)) = if sender_first {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    sqlx::query(
-        "INSERT INTO public.messenger_room_users(room_id,user_id,role)
-         VALUES($1,$2,'member'),($1,$3,'member') ON CONFLICT(room_id,user_id) DO NOTHING",
-    )
-    .bind(room)
-    .bind(sender)
-    .bind(recipient)
-    .execute(&mut **db)
-    .await?;
+    let users = [
+        (message.sender_id, sender_label.as_str(), None),
+        (message.recipient_id, recipient_label.as_str(), Some(scope.agent_id)),
+    ];
+    let [(sender, requester), _] = resolve_pair(db, scope.service_id, users, room).await?;
     let metadata = json!({
         "rust_external_observation":true,
         "sender_id":message.sender_id,"sender_display_name":sender_label,
@@ -459,44 +525,99 @@ async fn append(
     .fetch_one(&mut **db)
     .await?;
     crate::core::websocket::notify(db, "chat.wake", None, serde_json::Value::Null).await?;
-    sqlx::query("UPDATE public.messenger_rooms SET updated_at=clock_timestamp() WHERE id=$1")
-        .bind(room)
-        .execute(&mut **db)
-        .await?;
     Ok((id, true))
 }
 
-pub(crate) async fn resolve_identity(
+/// The caller has locked the account and, for outbound calls, the source
+/// conversation. A duplicate provider event must never reopen a closed call.
+/// Verify the copied participant count before committing an outbound call.
+pub(crate) async fn create_audio_room(
+    tx: &mut Tx<'_>,
+    connection: i32,
+    external: &str,
+    label: &str,
+    source: Option<Uuid>,
+) -> Result<Option<(Uuid, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "WITH created AS (
+            INSERT INTO public.messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
+            VALUES(gen_random_uuid(),$1,$2,left($3,500),'direct','audio')
+            ON CONFLICT(connection_id,external_id) DO NOTHING RETURNING id
+         ), linked AS (
+            INSERT INTO public.messenger_room_users(room_id,user_id,role)
+            SELECT c.id,m.user_id,'member' FROM created c
+            JOIN public.messenger_rooms r ON r.connection_id=$1 AND r.id=$4 AND r.deleted_at IS NULL
+            JOIN public.messenger_room_users m ON m.room_id=r.id
+            RETURNING user_id
+         )
+         SELECT id,(SELECT count(*) FROM linked) FROM created",
+    )
+    .bind(connection)
+    .bind(external)
+    .bind(label)
+    .bind(source)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+/// Resolve both participants in a stable lock order shared by audio and text
+/// ingress. A provider observation cannot map a local human or change a bot.
+/// Return in caller order regardless of which external ID sorted first.
+pub(crate) async fn resolve_pair(
     db: &mut Tx<'_>,
     service_id: i32,
-    (external_id, label, agent): (&str, &str, Option<i32>),
-) -> Result<(Uuid, Option<i32>), IngressError> {
+    mut users: [(&str, &str, Option<i32>); 2],
+    room: Uuid,
+) -> Result<[(Uuid, Option<i32>); 2], IngressError> {
+    let reversed = users[0].0 > users[1].0;
+    if users[0].0 == users[1].0 {
+        return Err(IngressError::Invalid);
+    }
+    if reversed {
+        users.swap(0, 1);
+    }
+    let external = users.map(|user| user.0);
+    let agents = users.map(|user| user.2);
+    // Keep the insert and lookup in separate statements. A concurrent
+    // creator can win ON CONFLICT after the insert's snapshot was taken.
     sqlx::query(
         "INSERT INTO public.messenger_users (id,service_id,external_id,display_name,agent_id,is_ai)
-         VALUES(gen_random_uuid(),$1,$2,$3,$4,$4::integer IS NOT NULL)
-         ON CONFLICT(service_id,external_id) DO NOTHING",
+         SELECT gen_random_uuid(),$1,external_id,label,agent,agent IS NOT NULL
+         FROM unnest($2::text[],$3::text[],$4::integer[]) WITH ORDINALITY AS u(external_id,label,agent,n)
+         ORDER BY n ON CONFLICT(service_id,external_id) DO NOTHING",
     )
     .bind(service_id)
-    .bind(external_id)
-    .bind(label)
-    .bind(agent)
+    .bind(&external[..])
+    .bind(&users.map(|user| user.1)[..])
+    .bind(&agents[..])
     .execute(&mut **db)
     .await?;
-    // Never turn a sender's provider profile into a local user mapping, or
-    // overwrite an existing identity belonging to a different bot or agent.
-    sqlx::query_as(
-        "SELECT id,galaris_user_id FROM public.messenger_users
-         WHERE service_id=$1 AND external_id=$2 AND deleted_at IS NULL
-           AND agent_id IS NOT DISTINCT FROM $3
-           AND is_ai=($3::integer IS NOT NULL)
-           AND ($3::integer IS NULL OR galaris_user_id IS NULL) FOR SHARE",
+    let rows = sqlx::query_as::<_, (Uuid, Option<i32>)>(
+        "WITH members AS MATERIALIZED (
+           SELECT u.id,u.galaris_user_id,p.n
+           FROM unnest($2::text[],$3::integer[]) WITH ORDINALITY AS p(external_id,agent,n)
+           JOIN public.messenger_users u ON u.external_id=p.external_id AND u.service_id=$1
+           WHERE u.deleted_at IS NULL AND u.agent_id IS NOT DISTINCT FROM p.agent
+             AND u.is_ai=(p.agent IS NOT NULL) AND (p.agent IS NULL OR u.galaris_user_id IS NULL)
+           ORDER BY p.n FOR SHARE OF u
+         ), linked AS (
+           INSERT INTO public.messenger_room_users(room_id,user_id,role)
+           SELECT $4,id,'member' FROM members WHERE (SELECT count(*) FROM members)=2 ORDER BY n
+           ON CONFLICT(room_id,user_id) DO NOTHING
+         )
+         SELECT id,galaris_user_id FROM members ORDER BY n",
     )
     .bind(service_id)
-    .bind(external_id)
-    .bind(agent)
-    .fetch_optional(&mut **db)
-    .await?
-    .ok_or(IngressError::Invalid)
+    .bind(&external[..])
+    .bind(&agents[..])
+    .bind(room)
+    .fetch_all(&mut **db)
+    .await?;
+    let mut result: [_; 2] = rows.try_into().map_err(|_| IngressError::Invalid)?;
+    if reversed {
+        result.swap(0, 1);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

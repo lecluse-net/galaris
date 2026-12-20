@@ -73,6 +73,10 @@ pub(crate) async fn accounts(
 ) -> Result<Vec<Account>, InferenceError> {
     lock_active_manager(tx, agent).await?;
     lock_internal_execute(tx).await?;
+    let candidates = catalogue::Candidates::Calendar;
+    if candidates.empty(tx, agent) {
+        return Err(InferenceError::Forbidden);
+    }
     let rows: Vec<(i32, i32, String, bool, bool)> = sqlx::query_as(
         "SELECT s.id,c.id,s.code,s.code='calendar' AND NOT s.can_disable,
           NOT s.can_disable OR coalesce((s.conversation_tools->'native') ? $2,false)
@@ -86,8 +90,14 @@ pub(crate) async fn accounts(
     .fetch_all(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?;
+    if rows.is_empty() {
+        candidates.remember_empty(tx, agent);
+        return Err(InferenceError::Forbidden);
+    }
     let single = rows.len() == 1;
     let native_count = rows.iter().filter(|row| row.3).count();
+    let pairs = rows.iter().map(|r| (r.1, r.0)).collect::<Vec<_>>();
+    let states = account_states(tx, &pairs, op.tool()).await?;
     let mut allowed = vec![];
     for (service, connection, code, native, conversation) in rows {
         if chat
@@ -96,17 +106,15 @@ pub(crate) async fn accounts(
         {
             continue;
         }
-        match require_enabled(tx, service, connection, op.tool()).await {
-            Ok(()) => allowed.push(Account {
+        if states.get(&connection) == Some(&State::Enabled) {
+            allowed.push(Account {
                 service,
                 connection,
                 code,
                 email: None,
                 native,
                 default_account: single || native && native_count == 1,
-            }),
-            Err(InferenceError::Forbidden) => continue,
-            Err(error) => return Err(error),
+            });
         }
     }
     if allowed.is_empty() {

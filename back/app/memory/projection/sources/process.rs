@@ -1,8 +1,7 @@
 //! Dream projects canonical Process rows in the receipt transaction. A change of
 //! owner retires the prior projection, including its private revision history.
 use super::{Draft, ProjectionError, Source, render};
-use crate::app::memory::link_reconciliation;
-use serde_json::Value;
+use crate::app::{memory::link_reconciliation, process};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -78,26 +77,13 @@ async fn replace(
     Ok(Some(item))
 }
 
-#[derive(sqlx::FromRow)]
-struct Definition {
-    owner: Option<i32>,
-    label: String,
-    description: Option<String>,
-}
-
 async fn definition(
     db: &mut PgConnection,
     id: i32,
 ) -> Result<(Option<String>, bool), ProjectionError> {
-    let current: Option<Definition> = sqlx::query_as(
-        "SELECT CASE WHEN code IS NULL THEN agent_id END AS owner,label,description
-         FROM public.process_definitions WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await?;
+    let current = process::memory_definition(db, id).await?;
     let draft = match &current {
-        Some(Definition {
+        Some(process::MemoryDefinition {
             owner: Some(owner),
             label,
             description,
@@ -114,24 +100,9 @@ async fn definition(
     Ok((current.map(|d| d.label), item.is_some()))
 }
 
-#[derive(sqlx::FromRow)]
-struct Run {
-    process_id: i32,
-    launcher_agent_id: i32,
-    label: Option<String>,
-    output: Value,
-}
-
 async fn run(db: &mut PgConnection, id: Uuid) -> Result<bool, ProjectionError> {
     // Read neither input nor credentials. A native run has no external result projection.
-    let current: Option<Run> = sqlx::query_as(
-        "SELECT process_id,launcher_agent_id,launch_snapshot->>'process_label' AS label,output
-         FROM public.process_runs WHERE id=$1 AND deleted_at IS NULL AND status='success'
-         AND engine_code<>'galaris' AND output IS NOT NULL AND output<>'null'::jsonb FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(&mut *db)
-    .await?;
+    let current = process::memory_run(db, id).await?;
     let reference = format!("{RUN}:{id}");
     let Some(run) = current else {
         replace(db, RUN, reference, None).await?;
@@ -159,12 +130,8 @@ async fn prune(db: &mut PgConnection, owner: i32, process: i32) -> Result<(), Pr
     // Rank canonical successes, including runs with no output. Filter by owner
     // and procedure before scanning projections so other procedures cannot
     // crowd old results out of the retention pass.
-    let stale: Vec<(Uuid, String)> = sqlx::query_as(
-        "WITH keep AS (
-            SELECT 'process_run:'||id::text AS reference FROM public.process_runs
-            WHERE launcher_agent_id=$1 AND process_id=$2 AND status='success' AND deleted_at IS NULL
-            ORDER BY finished_at DESC NULLS LAST,created_at DESC,id DESC LIMIT 20
-         )
+    let stale: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+        "WITH keep AS ({})
          SELECT id,managed_source_ref FROM public.memory_items m
          WHERE source_managed AND deleted_at IS NULL AND owner_agent_id=$1
            AND managed_source_kind='process_run'
@@ -172,7 +139,8 @@ async fn prune(db: &mut PgConnection, owner: i32, process: i32) -> Result<(), Pr
            AND managed_source_ref='process_run:'||(metadata->>'process_run_id')
            AND NOT EXISTS (SELECT FROM keep WHERE reference=m.managed_source_ref)
          ORDER BY id FOR UPDATE OF m",
-    )
+        process::RECENT_SUCCESSES,
+    ))
     .bind(owner)
     .bind(process)
     .fetch_all(&mut *db)

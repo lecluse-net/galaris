@@ -54,7 +54,7 @@ pub(crate) async fn close_cycle_after_forced_work(
         return Ok(None);
     };
     let Some(cost) =
-        release_goal_judgement_for_terminal_work(&mut tx, work_id, expected_revision).await?
+        release_goal_judgement_for_terminal_work(&mut tx, work_id, Some(expected_revision)).await?
     else {
         return Ok(None);
     };

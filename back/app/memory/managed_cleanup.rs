@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use futures_util::TryStreamExt;
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -9,7 +10,7 @@ use uuid::Uuid;
 use super::{
     cleanup_journal::{self, MANAGED},
     legacy_cleanup::canonical_ref,
-    storage_retention::archive_retains,
+    storage_retention::archive_references,
 };
 
 fn attachments(metadata: &Value) -> Option<BTreeSet<Uuid>> {
@@ -52,30 +53,41 @@ pub(super) async fn inventory(
     items: &[Uuid],
     pointers: Vec<(Uuid, Option<String>)>,
 ) -> Result<Option<Files>, sqlx::Error> {
-    let rows: Vec<(bool, Value)> = sqlx::query_as(
-        "SELECT true AS current,metadata FROM public.memory_items WHERE id=$1 OR id=ANY($2)
-         UNION ALL SELECT false AS current,metadata FROM public.memory_revisions WHERE item_id=$1 OR item_id=ANY($2)",
-    )
-    .bind(contact)
-    .bind(items)
-    .fetch_all(&mut *db)
-    .await?;
     let mut live_manifest = BTreeSet::new();
     let mut all_manifest = BTreeSet::new();
-    for (current, row) in rows {
-        let Some(ids) = attachments(&row) else {
-            return Ok(None);
-        };
-        if current {
-            live_manifest.extend(ids.iter().copied());
+    {
+        // Most historical rows have no file metadata. Still pass malformed
+        // metadata through the validator so corruption cannot authorize purge.
+        let mut rows = sqlx::query_as::<_, (bool, Value)>(
+            "WITH manifests AS (
+                 SELECT true AS current_row,metadata FROM public.memory_items WHERE id=$1 OR id=ANY($2)
+                 UNION ALL
+                 SELECT false,metadata FROM public.memory_revisions WHERE item_id=$1 OR item_id=ANY($2)
+             )
+             SELECT current_row,metadata FROM manifests WHERE jsonb_typeof(metadata) IS DISTINCT FROM 'object'
+               OR metadata ?| ARRAY['document_attachments','retained_document_attachments','content_images']",
+        )
+        .bind(contact)
+        .bind(items)
+        .fetch(&mut *db);
+        while let Some((current, row)) = rows.try_next().await? {
+            let Some(ids) = attachments(&row) else {
+                return Ok(None);
+            };
+            if current {
+                live_manifest.extend(ids.iter().copied());
+            }
+            all_manifest.extend(ids);
         }
-        all_manifest.extend(ids);
     }
     let mut bodies = BTreeMap::<Uuid, Vec<String>>::new();
     for (id, hash) in pointers {
         bodies.entry(id).or_default().extend(hash);
     }
     let ids: Vec<_> = all_manifest.iter().copied().chain(bodies.keys().copied()).collect();
+    if ids.is_empty() {
+        return Ok(Some(Files { legacy: Vec::new(), managed: Vec::new() }));
+    }
     let registered: Vec<(Uuid, bool, String)> = sqlx::query_as(
         "SELECT id,deleted_at IS NOT NULL AND purged_at IS NULL,sha256
          FROM public.files WHERE id=ANY($1) ORDER BY id FOR SHARE",
@@ -90,14 +102,16 @@ pub(super) async fn inventory(
         if hashes.iter().any(|hash| hash != &sha256) {
             return Ok(None);
         }
-        if pending_purge
-            && (!hashes.is_empty() || live_manifest.contains(&id))
-            && !archive_retains(db, id, false).await?
-        {
+        if pending_purge && (!hashes.is_empty() || live_manifest.contains(&id)) {
             managed.push(id);
         }
     }
-    Ok(all_manifest.is_empty().then(|| Files {
+    if !all_manifest.is_empty() {
+        return Ok(None);
+    }
+    let retained = archive_references(db, &managed, false).await?;
+    managed.retain(|id| !retained.contains(id));
+    Ok(Some(Files {
         legacy: bodies.into_keys().collect(),
         managed,
     }))

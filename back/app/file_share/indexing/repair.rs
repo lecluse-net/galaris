@@ -160,17 +160,19 @@ pub(super) async fn apply(db: &mut PgConnection, scope: &Scope, action: Action) 
             let name = if path == "." { "/" } else { &path };
             let directory = json!({"uri":parent,"name":name,"is_collection":true,"media_type":"inode/directory"});
             let folder = scope.observe(db, &directory, &mut facts).await?;
+            let mut links = super::projection::Links::default();
             for value in entries {
                 let uri = value["uri"].as_str().ok_or_else(invalid)?;
                 if uri.split_once("://").ok_or_else(invalid)?.0 != scope.scheme {
                     complete = false;
                     continue;
                 }
-                scope.observe(db, &value, &mut facts).await?;
+                scope.project(db, &value, &mut facts, &mut links).await?;
                 if !recursive && value["is_collection"] == true {
-                    scope.link(db, &parent, &scope.canonical(uri)?).await?;
+                    links.add(&parent, &scope.canonical(uri)?);
                 }
             }
+            links.publish(db, scope).await?;
             if complete && let Some(id) = folder {
                 facts.add(events::FOLDER_LISTED, id);
             }

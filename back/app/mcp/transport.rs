@@ -372,7 +372,7 @@ async fn handle(
                     }
                     .await
                     .map_err(|_| ApiError::internal())?;
-                    let (fresh, mut read) = authenticate(state, headers, agent_code, false).await?;
+                    let (fresh, read) = authenticate(state, headers, agent_code, false).await?;
                     if fresh.agent_id != principal.agent_id
                         || fresh.token_id != principal.token_id
                         || !fresh.internal_driver

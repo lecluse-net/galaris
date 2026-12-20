@@ -1,5 +1,18 @@
 //! Current persisted File Share bindings used to select catalogue candidates.
 
+/// A query using a single connection or just the indexing mode does not
+/// need to materialize every account's configuration digest.
+pub(super) fn targeted_sql() -> String {
+    include_str!("live_bindings.sql").replace("AS MATERIALIZED", "AS NOT MATERIALIZED")
+}
+
+/// Journal input and the known-URI worker start from a connection or
+/// catalogue row. Let PostgreSQL push that identity into the live binding
+/// before it aggregates parameters. Never index a personal account.
+pub(super) fn indexed_accounts_sql() -> String {
+    targeted_sql().replace("c.agent_id = $1", "c.agent_id IS NOT NULL")
+}
+
 fn bindings(requested_nodes: &str) -> String {
     concat!(
         include_str!("live_bindings.sql"),

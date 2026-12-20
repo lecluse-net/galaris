@@ -38,14 +38,7 @@ pub(super) async fn retire(tx: &mut Tx<'_>, actor: i32, id: i32) -> Result<(), A
 
 async fn reserve(tx: &mut Tx<'_>, user: Option<i32>) -> Result<(), ApiError> {
     let Some(user) = user else { return Ok(()) };
-    if sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.users WHERE id=$1 AND is_active FOR SHARE",
-    )
-    .bind(user)
-    .fetch_optional(&mut **tx)
-    .await?
-    .is_none()
-    {
+    if crate::core::user::lock_active(tx, user).await?.is_none() {
         return Err(invalid("The subscription owner must be an active user"));
     }
     let previous: Option<(i32,bool)> = sqlx::query_as("SELECT id,chatgpt_configured OR is_active OR subscription_acknowledged
@@ -116,7 +109,7 @@ pub(super) async fn create(
     provider.is_active =
         provider.subscription_acknowledged && owner.is_some() && data.is_active.unwrap_or(true);
     let result = insert(&mut tx, &provider, actor.user.id).await?;
-    tx.commit().await?;
+    crate::core::store::commit(tx, &state.pool, &["llm_providers"]).await?;
     Ok(result)
 }
 

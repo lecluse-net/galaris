@@ -1,13 +1,20 @@
 //! Committed invalidations and in-memory deadlines. Each consumer has its own
 //! cursor. A burst needs one scan, including when it arrives during a scan.
+mod changes;
+pub(crate) use changes::Changes;
+
 use crate::core::websocket::Wakeup;
 use std::{sync::{OnceLock, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::{sync::watch, time::Instant};
 
 static ONLINE: AtomicBool = AtomicBool::new(false);
 
+pub(crate) fn online() -> bool {
+    ONLINE.load(Ordering::Acquire)
+}
+
 pub(crate) fn fallback(offline: Duration) -> Duration {
-    if ONLINE.load(Ordering::Acquire) { Duration::from_secs(30) } else { offline }
+    if online() { Duration::from_secs(30) } else { offline }
 }
 
 pub(crate) struct Signal(OnceLock<watch::Sender<()>>);
@@ -41,6 +48,23 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
+    // A busy batch already covers all arrivals at its next scheduled check.
+    pub(crate) fn fixed_tick(&mut self, at: Instant) {
+        self.earliest = at;
+        self.due = at;
+    }
+
+    // Preserve a pending notice while a consumer is rate-limited.
+    pub(crate) fn not_before(&mut self, at: Instant) {
+        self.earliest = self.earliest.max(at);
+    }
+
+    // A scheduled job with a known next occurrence has no legacy queue
+    // to rediscover. Changes and loss of the listener still interrupt it.
+    pub(crate) fn at(&mut self, at: Instant) {
+        self.due = at;
+    }
+
     pub(crate) fn after(&mut self, delay: Duration) {
         self.due = self.due.min(Instant::now() + delay);
     }
@@ -79,7 +103,7 @@ impl Clock {
     pub(crate) async fn tick(&mut self) {
         // Persist the fallback deadline across select! cancellation. A
         // competing heartbeat must not postpone offline recovery forever.
-        if !ONLINE.load(Ordering::Acquire) {
+        if !online() {
             self.retry();
         }
         tokio::time::sleep_until(self.earliest).await;
@@ -94,40 +118,26 @@ impl Clock {
     }
 }
 
-pub(crate) static PDF_CANCEL: Signal = Signal::new();
-pub(crate) static ANALYSIS: Signal = Signal::new();
-pub(crate) static TOPICS: Signal = Signal::new();
-pub(crate) static CONVERSATION: Signal = Signal::new();
-pub(crate) static CHAT_WORK: Signal = Signal::new();
-pub(crate) static MEMORY_SOURCE: Signal = Signal::new();
-pub(crate) static MEMORY_INDEX: Signal = Signal::new();
-pub(crate) static MEMORY_CAPTURE: Signal = Signal::new();
-pub(crate) static LISTENERS: Signal = Signal::new();
-pub(crate) static DIAL: Signal = Signal::new();
-pub(crate) static VOICE_DELETE: Signal = Signal::new();
-pub(crate) static CONTACT: Signal = Signal::new();
-pub(crate) static FILE_REPAIR: Signal = Signal::new();
-pub(crate) static FILE_CHECK: Signal = Signal::new();
-pub(crate) static REVISIONS: Signal = Signal::new();
-pub(crate) static CLEANUP: Signal = Signal::new();
-pub(crate) static PUSH: Signal = Signal::new();
-pub(crate) static MONITOR: Signal = Signal::new();
-pub(crate) static PROCESS: Signal = Signal::new();
-pub(crate) static START: Signal = Signal::new();
-pub(crate) static DELIVERY: Signal = Signal::new();
-pub(crate) static HUMAN: Signal = Signal::new();
-pub(crate) static WORK: Signal = Signal::new();
-pub(crate) static SUBMISSION: Signal = Signal::new();
-pub(crate) static GOAL: Signal = Signal::new();
-pub(crate) static INFERENCE: Signal = Signal::new();
-pub(crate) static DEEP: Signal = Signal::new();
-pub(crate) static CHAT: Signal = Signal::new();
-pub(crate) static PROCESS_RESULT: Signal = Signal::new();
-pub(crate) static WORK_RESULT: Signal = Signal::new();
-pub(crate) static APPROVAL: Signal = Signal::new();
+// Declare each consumer once so listener recovery always wakes every clock.
+macro_rules! signals {
+    ($($name:ident),+ $(,)?) => {
+        $(pub(crate) static $name: Signal = Signal::new();)+
+        static ALL: &[&Signal] = &[$(&$name),+];
+    };
+}
+
+signals! {
+    PDF_CANCEL, ANALYSIS, TOPICS, CONVERSATION, CHAT_WORK, MEMORY_SOURCE, MEMORY_INDEX,
+    MEMORY_CAPTURE, MEMORY_CLEANUP, CALENDAR, CALENDAR_SYNC, EDITOR, LISTENERS, DIAL,
+    VOICE_DELETE, CONTACT,
+    FILE_REPAIR, FILE_CHECK, REVISIONS, CLEANUP, PUSH, MONITOR, PROCESS, PROCESS_REST, START,
+    DELIVERY, HUMAN, WORK, SUBMISSION, GOAL, GOAL_REFERRER, INFERENCE, DEEP, CHAT, PROCESS_RESULT,
+    WORK_RESULT, MULTIMEDIA, PRICING, DREAM, DREAM_COUNTS_REQUESTED, DREAM_COUNTS_READY, DESKTOP_SCREEN,
+    DESKTOP_MCP, BROWSER, APPROVAL,
+}
 
 pub(crate) fn wakeup() -> Wakeup {
-    Wakeup::Observer(observe, |online| {
+    Wakeup::Observer(|_, event| observe(event), |_, online| {
         ONLINE.store(online, Ordering::Release);
         if !online {
             observe(None);
@@ -136,13 +146,46 @@ pub(crate) fn wakeup() -> Wakeup {
 }
 
 fn observe(event: Option<(&str, &serde_json::Value)>) {
+    // A single commit may change several domains. A connection wakeup
+    // must not mask a newly available embedding model in the same notice.
+    if let Some((kind @ ("reference.invalidate" | "listeners.wake" | "settings.wake"), data)) = event {
+        let names = data.as_array();
+        let includes = |tables: &[&str]| names.is_some_and(|names| names.iter()
+            .filter_map(|name| name.as_str()).any(|name| tables.contains(&name)));
+        let settings = kind == "settings.wake"
+            || (kind == "reference.invalidate" && names.is_none_or(Vec::is_empty));
+        if settings || kind == "listeners.wake"
+            || includes(&["connections", "connection_params", "services", "agents"])
+        {
+            for signal in [&LISTENERS, &CALENDAR, &CALENDAR_SYNC, &BROWSER] {
+                signal.wake();
+            }
+        }
+        if settings || includes(&["params", "llm_profiles", "llms", "llm_providers"]) {
+            MEMORY_INDEX.wake();
+        }
+        if settings || includes(&["llms", "llm_providers"]) {
+            PRICING.wake();
+        }
+        if settings {
+            for signal in [&DREAM, &CONTACT, &START, &MONITOR, &MEMORY_SOURCE, &MEMORY_CAPTURE] {
+                signal.wake();
+            }
+        }
+        return;
+    }
     let targets: &[&Signal] = match event {
-        None => &[&PDF_CANCEL, &ANALYSIS, &TOPICS, &CONVERSATION, &CHAT_WORK, &MEMORY_SOURCE, &MEMORY_INDEX,
-                  &MEMORY_CAPTURE, &PUSH, &MONITOR, &PROCESS, &START, &DELIVERY, &HUMAN, &WORK, &SUBMISSION, &GOAL,
-                  &INFERENCE, &DEEP, &CHAT, &PROCESS_RESULT, &WORK_RESULT, &APPROVAL,
-                  &LISTENERS, &DIAL, &VOICE_DELETE, &CONTACT, &FILE_REPAIR, &FILE_CHECK, &REVISIONS, &CLEANUP],
-        Some(("listeners.wake", _)) => &[&LISTENERS],
-        Some(("settings.wake", _)) => &[&LISTENERS, &CONTACT, &MEMORY_SOURCE, &MEMORY_INDEX, &MEMORY_CAPTURE],
+        None => ALL,
+        Some(("multimedia.wake", _)) => &[&MULTIMEDIA],
+        Some(("dream.counts_requested", _)) => &[&DREAM_COUNTS_REQUESTED],
+        Some(("dream.counts_ready", _)) => &[&DREAM_COUNTS_READY],
+        Some(("document.create" | "document.update" | "document.delete" | "document.invalidate"
+            | "process_run.delete" | "voice_conversation.update" | "dream.wake", _)) => &[&DREAM],
+        Some(("desktop_screen.wake", _)) => &[&DESKTOP_SCREEN, &DESKTOP_MCP],
+        Some(("desktop_mcp.wake", _)) => &[&DESKTOP_MCP],
+        Some(("editor.wake", _)) => &[&EDITOR],
+        Some(("calendar.wake", _)) => &[&CALENDAR],
+        Some(("calendar.sync_wake", _)) => &[&CALENDAR_SYNC],
         Some(("analysis.cancel", _)) => &[&PDF_CANCEL, &ANALYSIS],
         Some(("analysis.wake", _)) => &[&ANALYSIS],
         Some(("topic.wake", _)) => &[&TOPICS],
@@ -150,24 +193,29 @@ fn observe(event: Option<(&str, &serde_json::Value)>) {
         Some(("chat_work.wake", _)) => &[&CHAT_WORK],
         Some(("memory.source", _)) => &[&MEMORY_SOURCE],
         Some(("memory.index", _)) => &[&MEMORY_INDEX],
+        Some(("memory.cleanup", _)) => &[&MEMORY_CLEANUP],
         Some(("voice.dial", _)) => &[&DIAL],
         Some(("voice.cleanup", _)) => &[&VOICE_DELETE],
         Some(("contact.wake", _)) => &[&CONTACT],
         Some(("file.repair", _)) => &[&FILE_REPAIR],
         Some(("document.cleanup", _)) => &[&CLEANUP],
         Some(("task.create" | "work.create" | "task.restore", _)) => &[&SUBMISSION, &WORK],
-        Some(("task.update" | "work.update" | "task.delete", _)) =>
+        // A released historical DISPATCH has no native lease to signal yet.
+        Some(("submission.wake" | "task.wake", _)) => &[&SUBMISSION],
+        Some(("task.update" | "work.update" | "task.delete" | "work.delete", _)) =>
             &[&WORK, &WORK_RESULT, &PROCESS, &GOAL],
         Some(("work.wake", _)) => &[&WORK],
         Some(("push.wake", _)) => &[&PUSH],
         Some(("process.wake", _)) => &[&PROCESS],
+        Some(("process.rest", _)) => &[&PROCESS_REST],
         Some(("process_run.create", _)) => &[&PROCESS, &START, &DELIVERY, &HUMAN, &MONITOR],
         Some(("process_run.update", data)) if matches!(data["status"].as_str(),
             Some("success" | "error" | "cancelled")) =>
-            &[&PROCESS_RESULT, &GOAL, &WORK, &HUMAN, &DELIVERY, &MONITOR],
+            &[&PROCESS_RESULT, &GOAL, &WORK, &HUMAN, &DELIVERY, &MONITOR, &DREAM],
         Some(("process_run.update", data)) if data["status"] == "queued" => &[&PROCESS, &START],
         Some(("process_run.update", _)) => &[&PROCESS, &HUMAN, &DELIVERY, &MONITOR],
-        Some(("goal.wake" | "goal.create" | "goal.update" | "goal.resume" | "goal_settings.update", _)) => &[&GOAL],
+        Some(("goal.wake" | "goal.create" | "goal.update" | "goal.resume", _)) => &[&GOAL],
+        Some(("goal.referrer" | "goal_settings.update", _)) => &[&GOAL, &GOAL_REFERRER],
         Some(("chat.activity" | "chat.create" | "chat.update" | "chat.wake", _)) => &[&CHAT],
         Some(("deep.wake", _)) => &[&DEEP],
         Some(("approval.request", _)) => &[&APPROVAL],
@@ -179,12 +227,96 @@ fn observe(event: Option<(&str, &serde_json::Value)>) {
     }
 }
 
+/// Isolated PostgreSQL scenarios run their HTTP handlers on other tasks.
+/// Install the same committed-fact publisher as main before warming a store.
+#[cfg(test)]
+pub(crate) async fn test_catalogues(pool: &sqlx::PgPool) {
+    // The test does not run the instance lease renewal worker.
+    let engine = crate::app::dream::events::Engine::default();
+    engine.refresh(pool).await.unwrap();
+    crate::core::events::install(engine).unwrap();
+    let Wakeup::Observer(_, connected) = crate::core::store::wakeup() else {
+        unreachable!()
+    };
+    connected(pool, true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{app::realtime::POLICIES, core::{http::AppState, websocket}};
     use tokio::time::timeout;
     use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    #[ignore = "requires synchronized disposable PostgreSQL"]
+    async fn postgres_catalogues_observe_local_facts_and_transactional_peer_changes()
+        -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::core::{events::{Fact, with_test_publisher}, store::{self, Store}};
+        use std::sync::Arc;
+        static NAMES: Store<i32, String> = Store::new(&["roles"], 2, 128, |_, name| {
+            size_of::<i32>() + size_of::<String>() + name.capacity()
+        });
+        let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?;
+        let pool = sqlx::PgPool::connect(&url).await?;
+        let peer = sqlx::PgPool::connect(&url).await?;
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool).await?, "rust_test");
+        let engine = crate::app::dream::events::Engine::default();
+        engine.refresh(&pool).await?;
+        let id: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES('role-first') RETURNING id")
+            .fetch_one(&pool).await?;
+        let read = || NAMES.get_or_try_init(&pool, id, || {
+            sqlx::query_scalar("SELECT code FROM roles WHERE id=$1").bind(id).fetch_one(&pool)
+        });
+
+        // Exercise the post-commit hook without relying on listener timing.
+        let Wakeup::Observer(_, connected) = store::wakeup() else { unreachable!() };
+        connected(&pool, true);
+        let first = read().await?;
+        assert!(Arc::ptr_eq(&first, &read().await?));
+        with_test_publisher(engine.clone(), Fact::RoleAssigned.commit(pool.begin().await?)).await?;
+        assert!(Arc::ptr_eq(&first, &read().await?));
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE roles SET code='role-local' WHERE id=$1")
+            .bind(id).execute(&mut *tx).await?;
+        assert!(Arc::ptr_eq(&first, &read().await?));
+        with_test_publisher(engine, Fact::RoleUpdated.commit(tx)).await?;
+        assert_eq!(*read().await?, "role-local");
+        connected(&pool, false);
+
+        let shutdown = CancellationToken::new();
+        let marker = Arc::new(tokio::sync::Notify::new());
+        let (_router, _io) = websocket::attach_with_wakeups(
+            axum::Router::new(),
+            AppState { pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: shutdown.clone() },
+            "https://example.invalid", &POLICIES,
+            vec![store::wakeup(), Wakeup::Notice("test.marker", marker.clone())],
+        );
+        timeout(Duration::from_secs(5), marker.notified()).await?;
+        let local = read().await?;
+        let mut tx = peer.begin().await?;
+        store::stage(&mut tx, &["roles"]).await?;
+        tx.rollback().await?;
+        let mut tx = peer.begin().await?;
+        store::stage(&mut tx, &["services"]).await?;
+        websocket::notify(&mut tx, "test.marker", None, serde_json::Value::Null).await?;
+        tx.commit().await?;
+        timeout(Duration::from_secs(5), marker.notified()).await?;
+        assert!(Arc::ptr_eq(&local, &read().await?));
+
+        let mut tx = peer.begin().await?;
+        sqlx::query("UPDATE roles SET code='role-peer' WHERE id=$1")
+            .bind(id).execute(&mut *tx).await?;
+        store::stage(&mut tx, &["roles"]).await?;
+        websocket::notify(&mut tx, "test.marker", None, serde_json::Value::Null).await?;
+        tx.commit().await?;
+        timeout(Duration::from_secs(5), marker.notified()).await?;
+        assert_eq!(*read().await?, "role-peer");
+        shutdown.cancel();
+        Ok(())
+    }
 
     #[tokio::test]
     #[ignore = "requires synchronized disposable PostgreSQL"]
@@ -211,10 +343,12 @@ mod tests {
         websocket::notify(&mut tx, "task.create", None, event.clone()).await?;
         tx.rollback().await?;
         assert!(timeout(Duration::from_millis(350), first.tick()).await.is_err());
-        let mut tx = pool.begin().await?;
-        websocket::notify(&mut tx, "task.create", None, event).await?;
-        tx.commit().await?;
-        timeout(Duration::from_secs(2), async { tokio::join!(first.tick(), second.tick()); }).await?;
+        for notice in ["task.create", "task.wake"] {
+            let mut tx = pool.begin().await?;
+            websocket::notify(&mut tx, notice, None, event.clone()).await?;
+            tx.commit().await?;
+            timeout(Duration::from_secs(2), async { tokio::join!(first.tick(), second.tick()); }).await?;
+        }
         assert!(timeout(Duration::from_millis(250), unrelated.tick()).await.is_err());
         unrelated.after(Duration::from_millis(50));
         timeout(Duration::from_millis(500), unrelated.tick()).await?;
@@ -246,6 +380,11 @@ mod tests {
         crate::app::memory::stage_index(&mut tx, id, "synthetic").await?;
         tx.commit().await?;
         timeout(Duration::from_secs(2), index.tick()).await?;
+        let mut tx = pool.begin().await?;
+        crate::core::store::stage(&mut tx, &["agents", "llm_profiles"]).await?;
+        tx.commit().await?;
+        timeout(Duration::from_secs(2), async { tokio::join!(incoming.tick(), index.tick()); }).await?;
+        assert!(timeout(Duration::from_millis(250), source.tick()).await.is_err());
         shutdown.cancel();
         ONLINE.store(false, Ordering::Release);
         Ok(())

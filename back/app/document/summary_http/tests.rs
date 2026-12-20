@@ -6,6 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::core::websocket;
 
 type Pending = (Value, oneshot::Sender<String>);
 

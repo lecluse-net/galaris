@@ -21,6 +21,47 @@ const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid Memory f
 const DENIED: InferenceError = InferenceError::Forbidden;
 const STORAGE: InferenceError = InferenceError::Storage;
 
+/// File Sharing console. Only independent, unsealed personal text is visible.
+/// A directory page omits item bodies. A detail read repeats the full scope.
+pub(crate) async fn browse_files(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    id: Option<&str>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',m.id,'name',coalesce(nullif(m.metadata->>'memory_filename',''),m.title),
+            'media_type',m.media_type,'size',m.size_bytes,'revision',m.revision,
+            'updated_at',m.updated_at,'checksum',m.content_hash,
+            'metadata',jsonb_build_object('temporal',m.temporal,'node_kind',m.node_kind,
+                'document_format','text','folder',coalesce(m.metadata->>'document_path',''),
+                'content_profile','rich-text','content_profile_version',m.content_profile_version,
+                'offset_unit',CASE WHEN m.media_type='text/html' THEN 'block' ELSE 'character' END),
+            'content',CASE WHEN $2::text IS NOT NULL THEN m.content END)
+         FROM public.memory_items m
+         WHERE m.owner_agent_id=$1 AND m.node_kind='memory' AND m.deleted_at IS NULL
+           AND m.provider_code='native' AND m.content_type='text' AND m.content IS NOT NULL
+           AND NOT m.source_managed AND m.metadata->>'evidence_validator' IS NULL
+           AND NOT EXISTS(SELECT FROM public.memory_sources s WHERE s.item_id=m.id AND s.metadata->>'evidence_validator' IS NOT NULL)
+           AND NOT EXISTS(SELECT FROM public.memory_contact_items c WHERE c.item_id=m.id)
+           AND NOT EXISTS(SELECT FROM public.memory_topic_contact_items c WHERE c.item_id=m.id)
+           AND (m.valid_from IS NULL OR m.valid_from<=statement_timestamp())
+           AND (m.valid_until IS NULL OR m.valid_until>statement_timestamp())
+           AND ($2::text IS NULL OR m.id=$2::text::uuid)
+           AND ($3='' OR strpos(lower(m.title),lower($3))>0 OR strpos(lower(m.metadata->>'memory_filename'),lower($3))>0)
+         ORDER BY m.updated_at DESC NULLS LAST,m.created_at DESC,m.id OFFSET $4 LIMIT $5",
+    )
+    .bind(agent)
+    .bind(id)
+    .bind(query)
+    .bind(offset as i64)
+    .bind(limit as i64)
+    .fetch_all(&mut **tx)
+    .await
+}
+
 /// The caller also checks the live File Sharing account and tool permissions.
 /// An administrator or a delegating agent cannot borrow a different agent's memories.
 pub(crate) async fn file_search_allowed(
@@ -29,16 +70,10 @@ pub(crate) async fn file_search_allowed(
     user: i32,
     work: Option<Uuid>,
 ) -> Result<bool, InferenceError> {
-    let own = sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM public.agents
-         WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .bind(user)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| STORAGE)?;
-    if own.is_none()
+    let own = crate::app::agent::lock_managed(tx, agent, user, false)
+        .await
+        .map_err(|_| STORAGE)?;
+    if !own
         || !authorize::lock_any(tx, user, None, READ)
             .await
             .map_err(|_| STORAGE)?
@@ -46,18 +81,9 @@ pub(crate) async fn file_search_allowed(
         return Ok(false);
     }
     if let Some(id) = work {
-        return sqlx::query_scalar::<_, bool>(
-            "SELECT true FROM public.work WHERE id=$3 AND agent_id=$1 AND deleted_at IS NULL
-             AND (requester_user_id IS NULL OR requester_user_id=$2)
-             AND (requester_agent_id IS NULL OR requester_agent_id=$1) FOR SHARE",
-        )
-        .bind(agent)
-        .bind(user)
-        .bind(id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map(|row| row.is_some())
-        .map_err(|_| STORAGE);
+        return crate::app::work::file_memory_allowed(tx, agent, id, user)
+            .await
+            .map_err(|_| STORAGE);
     }
     Ok(true)
 }
@@ -92,7 +118,7 @@ impl FileOrigin {
         user: i32,
     ) -> Result<Option<Uuid>, InferenceError> {
         crate::app::services::service_reads::require_owner(tx, agent, Some(user)).await?;
-        self.scope(tx, agent, user).await.map(|scope| scope.0)
+        self.scope(tx, agent, user, false).await.map(|scope| scope.0)
     }
 
     async fn scope(
@@ -100,46 +126,26 @@ impl FileOrigin {
         tx: &mut Tx<'_>,
         agent: i32,
         user: i32,
+        private_file: bool,
     ) -> Result<(Option<Uuid>, Option<Uuid>), InferenceError> {
-        let (id, sql) = match self {
+        let (contact, topic) = match self {
             Self::Personal => return Ok((None, None)),
-            Self::Work(id) => (
-                id,
-                "SELECT contact_memory_item_id,topic_id FROM public.work
-                WHERE id=$1 AND agent_id=$2 AND (requester_user_id=$3 OR
-                    (requester_user_id IS NULL AND contact_memory_item_id IS NULL))
-                AND deleted_at IS NULL FOR SHARE",
-            ),
-            Self::Deep(id) => (
-                id,
-                "SELECT m.contact_memory_item_id,
-                    CASE WHEN m.topic_overridden THEN m.topic_id ELSE coalesce(r.topic_id,m.topic_id) END
-                FROM public.deep_submissions d
-                JOIN public.deep_sessions s ON s.id=d.session_id
-                JOIN public.messenger_messages m ON m.id=d.message_id AND m.messenger_room_id=s.room_id
-                JOIN public.messenger_rooms r ON r.id=s.room_id AND r.deleted_at IS NULL
-                WHERE d.id=$1 AND s.agent_id=$2 AND s.requester_user_id=$3
-                AND m.requester_user_id=$3 AND NOT d.stop_requested AND s.closed_at IS NULL AND m.deleted_at IS NULL
-                AND m.direction='inbound' AND m.platform='internal'
-                AND m.contact_memory_item_id IS NOT NULL FOR SHARE OF d,s,m,r",
-            ),
-            Self::Round(id) => (
-                id,
-                "SELECT r.contact_memory_item_id,r.topic_id FROM public.conversation_rounds r
-                JOIN public.messenger_rooms room ON room.id=r.room_id AND room.deleted_at IS NULL
-                JOIN public.connections c ON c.id=room.connection_id AND c.active AND c.agent_id=$2
-                WHERE r.id=$1 AND r.requester_user_id=$3 AND NOT r.contact_authorization_pending
-                AND room.kind='direct' AND room.conversation_type='text' FOR SHARE OF r,room,c",
-            ),
-        };
-        let (contact, topic) = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(sql)
-            .bind(id)
-            .bind(agent)
-            .bind(user)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|_| STORAGE)?
-            .ok_or(DENIED)?;
+            Self::Work(id) => {
+                crate::app::work::file_memory_scope(tx, agent, id, user, private_file).await
+            }
+            Self::Deep(id) | Self::Round(id) => {
+                crate::app::conversation::memory_scope(
+                    tx,
+                    agent,
+                    id,
+                    user,
+                    matches!(self, Self::Deep(_)),
+                )
+                .await
+            }
+        }
+        .map_err(|_| STORAGE)?
+        .ok_or(DENIED)?;
         if let Some(id) = contact
             && !crate::app::contact::reference::matches_chat_identity(tx, agent, user, id)
                 .await
@@ -200,10 +206,10 @@ pub(crate) async fn read_file(
     }
     let origin = origin.into();
     let work = origin.work();
-    if !file_search_allowed(tx, agent, user, work).await? {
+    if !file_search_allowed(tx, agent, user, None).await? {
         return Err(DENIED);
     }
-    let (contact, _) = origin.scope(tx, agent, user).await?;
+    let (contact, _) = origin.scope(tx, agent, user, true).await?;
     let lock = if record_access && !info {
         "UPDATE"
     } else {
@@ -286,13 +292,12 @@ pub(crate) async fn read_file(
 }
 
 pub(super) fn private_template(template: &str) -> String {
-    let (begin, end) = include_str!("browse/selection.sql")
-        .split_once("/* Memory candidates */")
-        .expect("Memory selection must contain its candidate scope");
+    static SELECTION: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| super::selection(PRIVATE));
     let (prefix, suffix) = template
         .split_once("/* browse selection */")
         .expect("Memory query must contain its selection scope");
-    format!("{prefix}{begin}/* Memory candidates */\n{PRIVATE}{end}{suffix}")
+    format!("{prefix}{}{suffix}", SELECTION.as_str())
 }
 
 async fn page(
@@ -396,7 +401,7 @@ pub(crate) async fn indexed_query(
     origin: FileOrigin,
     query: &str,
 ) -> Option<(String, String)> {
-    let (contact, _) = origin.scope(tx, agent, user).await.ok()?;
+    let (contact, _) = origin.scope(tx, agent, user, false).await.ok()?;
     let scope = criteria(query.trim(), contact);
     if scope["personal_subject"] == true || !scope["exact_id"].is_null() {
         return None;
@@ -407,27 +412,7 @@ pub(crate) async fn indexed_query(
         .map(super::semantic::Prepared::into_query)
 }
 
-pub(crate) async fn ranked_files(
-    tx: &mut Tx<'_>,
-    agent: i32,
-    user: i32,
-    origin: impl Into<FileOrigin>,
-    input: &Value,
-    capabilities: &[&str],
-    embedding: Option<(String, Vec<Vec<f64>>)>,
-) -> Result<String, InferenceError> {
-    if input["uri"] != "memory://" {
-        return Err(INVALID);
-    }
-    // Even name mode performs ranked recall with excerpts.
-    let origin = origin.into();
-    let work = origin.work();
-    if !capabilities.contains(&"read")
-        || !capabilities.contains(&"search")
-        || !file_search_allowed(tx, agent, user, work).await?
-    {
-        return Err(DENIED);
-    }
+fn search_options(input: &Value) -> Result<(&str, &str, u16, u64), InferenceError> {
     let mode = input["mode"].as_str().unwrap_or("name");
     if !matches!(mode, "name" | "text" | "semantic") {
         return Err(INVALID);
@@ -452,7 +437,37 @@ pub(crate) async fn ranked_files(
         .unwrap_or(50)
         .clamp(1, 100)
         .min(u64::from(500 - offset));
-    let (contact, topic) = origin.scope(tx, agent, user).await?;
+    Ok((mode, query, offset, limit))
+}
+
+pub(crate) async fn ranked_files(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    user: i32,
+    origin: impl Into<FileOrigin>,
+    input: &Value,
+    capabilities: &[&str],
+    embedding: Option<(String, Vec<Vec<f64>>)>,
+) -> Result<String, InferenceError> {
+    if input["uri"] != "memory://" {
+        return Err(INVALID);
+    }
+    // Even name mode performs ranked recall with excerpts.
+    let origin = origin.into();
+    let work = origin.work();
+    let options = search_options(input);
+    // For a valid request the Work owner checks delegation and scope in
+    // one locked read. A malformed query must still deny a foreign Work
+    // before returning its validation error.
+    let check = if options.is_err() { work } else { None };
+    if !capabilities.contains(&"read")
+        || !capabilities.contains(&"search")
+        || !file_search_allowed(tx, agent, user, check).await?
+    {
+        return Err(DENIED);
+    }
+    let (mode, query, offset, limit) = options?;
+    let (contact, topic) = origin.scope(tx, agent, user, true).await?;
     let request = recall_input(
         json!({"agent_id":agent,"query":query,"limit":limit,"offset":offset,
         "work_id":work,"contact_item_id":contact,"node_kinds":["memory"],"exclude_source_managed":true}),
@@ -655,6 +670,24 @@ mod tests {
         sqlx::query("INSERT INTO public.memory_contact_items(id,owner_agent_id,contact_item_id,item_id,source_kind,source_ref)
             VALUES(gen_random_uuid(),$1,$2,$3,'synthetic','test')")
             .bind(agent).bind(managed).bind(scoped).execute(&mut *tx).await?;
+        let mut console = tx.begin().await?;
+        sqlx::query("UPDATE public.memory_items SET content='Private body' WHERE id=ANY($1)")
+            .bind(&[own, scoped, managed, foreign][..])
+            .execute(&mut *console)
+            .await?;
+        let page = browse_files(&mut console, agent, None, "sample", 0, 10).await?;
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0]["id"], json!(own));
+        assert!(page[0]["content"].is_null());
+        for id in [own, scoped, managed, foreign] {
+            let detail = browse_files(&mut console, agent, Some(&id.to_string()), "", 0, 1).await?;
+            if id == own {
+                assert_eq!(detail[0]["content"], "Private body");
+            } else {
+                assert!(detail.is_empty());
+            }
+        }
+        console.rollback().await?;
         let request = json!({"uri":"memory://","query":"quartzpetal","mode":"name"});
         let caps = &["search", "read"];
         assert_eq!(
@@ -692,6 +725,24 @@ mod tests {
         sqlx::query("INSERT INTO public.work(id,label,agent_id,requester_user_id,ai,cost) VALUES($1,'Synthetic search',$2,$3,false,0)")
             .bind(work).bind(agent).bind(user).execute(&mut *tx).await?;
         assert!(file_search_allowed(&mut tx, agent, user, Some(work)).await?);
+        let invalid = json!({"uri":"memory://","query":""});
+        assert_eq!(
+            file_search(&mut tx, agent, user, Some(work), &invalid, caps).await,
+            Err(INVALID)
+        );
+        let mut delegated = tx.begin().await?;
+        sqlx::query("UPDATE public.work SET requester_user_id=NULL,requester_agent_id=$2 WHERE id=$1")
+            .bind(work)
+            .bind(other)
+            .execute(&mut *delegated)
+            .await?;
+        for input in [&invalid, &request] {
+            assert_eq!(
+                file_search(&mut delegated, agent, user, Some(work), input, caps).await,
+                Err(DENIED)
+            );
+        }
+        delegated.rollback().await?;
         let mut probe = tx.begin().await?;
         let twin = Uuid::new_v4();
         sqlx::query("INSERT INTO public.memory_items(id,owner_agent_id,resource_id,title,search_text,content_hash)
@@ -821,6 +872,12 @@ mod tests {
             .execute(&mut *tx)
             .await?;
         assert!(!file_search_allowed(&mut tx, agent, user, Some(work)).await?);
+        for input in [&invalid, &request] {
+            assert_eq!(
+                file_search(&mut tx, agent, user, Some(work), input, caps).await,
+                Err(DENIED)
+            );
+        }
         sqlx::query(
             "UPDATE public.memory_items SET valid_until=now()-interval '1 hour' WHERE id=$1",
         )

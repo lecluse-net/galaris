@@ -21,7 +21,8 @@ use crate::core::{
 };
 
 use super::{ManagedDownload, access, managed};
-use crate::core::storage::{DiskError, DiskIdentity, display_name, file_key};
+use crate::app::dream::events;
+use crate::core::storage::{self, DiskError, DiskIdentity, FileLock, display_name, file_key};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 pub(super) mod thumbnail;
@@ -161,22 +162,31 @@ impl Record {
     }
 }
 
+enum Projection {
+    Metadata,
+    Capabilities,
+}
+
 async fn records(
     db: &mut sqlx::PgConnection,
     agent: i32,
     ids: Option<&[Uuid]>,
     cursor: Option<Uuid>,
     query: Option<&str>,
+    projection: Projection,
 ) -> Result<Vec<Record>, ApiError> {
     use crate::app::{messenger, process};
-    let sql = include_str!("downloads/accessible.sql")
-        .replace("/* chat */", messenger::agent_chat_attachment_sql())
-        .replace("/* process */", &process::agent_attachment_sql());
-    Ok(sqlx::query_as::<_, Record>(&sql)
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        include_str!("downloads/accessible.sql")
+            .replace("/* chat */", messenger::agent_chat_attachment_sql())
+            .replace("/* process */", &process::agent_attachment_sql())
+    });
+    Ok(sqlx::query_as::<_, Record>(&SQL)
         .bind(agent)
         .bind(ids)
         .bind(cursor)
         .bind(query)
+        .bind(matches!(projection, Projection::Capabilities))
         .fetch_all(db)
         .await?)
 }
@@ -188,15 +198,88 @@ pub(crate) async fn managed_metadata(
     agent: i32,
     ids: &[Uuid],
 ) -> Result<std::collections::HashMap<Uuid, (String, String, u64)>, ApiError> {
+    available_metadata(db, agent, ids, |row, size| (row.name, row.media_type, size)).await
+}
+
+async fn available_metadata<T>(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    ids: &[Uuid],
+    fields: impl Fn(Record, u64) -> T,
+) -> Result<std::collections::HashMap<Uuid, T>, ApiError> {
     let mut metadata = std::collections::HashMap::new();
     // The shared browser query is capped at one page plus a continuation row.
     for batch in ids.chunks(500) {
-        for row in records(db, agent, Some(batch), None, None).await? {
+        for row in records(db, agent, Some(batch), None, None, Projection::Metadata).await? {
             if row.readable && row.storage_key == file_key(row.id) {
                 let size = row.size_bytes.try_into().map_err(|_| invalid())?;
-                metadata.insert(row.id, (row.name, row.media_type, size));
+                metadata.insert(row.id, fields(row, size));
             }
         }
+    }
+    Ok(metadata)
+}
+
+/// A Document attachment grants permission to ask for a descriptor, never
+/// to bypass the referenced file's agent-specific visibility check.
+pub(super) async fn descriptors(
+    db: &mut sqlx::PgConnection,
+    agent: i32,
+    ids: &[Uuid],
+) -> Result<Vec<(Uuid, Value)>, ApiError> {
+    let mut result = Vec::new();
+    for batch in ids.chunks(500) {
+        for row in records(db, agent, Some(batch), None, None, Projection::Capabilities).await? {
+            if row.readable {
+                result.push((row.id, row.descriptor()?));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Revalidate delivery after the process has prepared its reference list.
+/// Keep owner/manifest locks, then re-read all source grants after any wait.
+/// Opening one descriptor at a time bounds the number of open files.
+pub(crate) async fn verified_manifests(
+    db: &mut Transaction<'_, Postgres>,
+    root: &std::path::Path,
+    agent: i32,
+    ids: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, (String, String, u64, String)>, ApiError> {
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    if let &[id] = ids.as_slice() {
+        let file = open(db, root, agent, id).await?;
+        return Ok(std::collections::HashMap::from([(id, (file.name, file.media_type, file.size, file.sha256))]));
+    }
+    for batch in ids.chunks(500) {
+        if !storage::lock_files(db, batch, FileLock::Share).await? {
+            return Err(unavailable(&HeaderMap::new()));
+        }
+        sqlx::query(
+            "SELECT file_id FROM public.file_owners WHERE agent_id=$1 AND file_id=ANY($2)
+             ORDER BY file_id FOR SHARE",
+        )
+        .bind(agent)
+        .bind(batch)
+        .execute(&mut **db)
+        .await?;
+    }
+    let metadata = available_metadata(db, agent, &ids, |row, size| {
+        (row.name, row.media_type, size, row.sha256)
+    }).await?;
+    if metadata.len() != ids.len() {
+        return Err(unavailable(&HeaderMap::new()));
+    }
+    let disk = DiskIdentity::select(db, root).await.map_err(storage_error)?;
+    for id in ids {
+        let size = metadata.get(&id).ok_or_else(|| unavailable(&HeaderMap::new()))?.2;
+        disk.clone().open_for_stream(id, size).await.map_err(storage_error)?;
     }
     Ok(metadata)
 }
@@ -206,7 +289,7 @@ async fn record(
     agent: i32,
     id: Uuid,
 ) -> Result<Record, ApiError> {
-    records(db, agent, Some(&[id]), None, None)
+    records(db, agent, Some(&[id]), None, None, Projection::Capabilities)
         .await?
         .pop()
         .filter(|v| v.readable)
@@ -235,8 +318,9 @@ pub(crate) async fn open(
         Err(managed::ManagedError::Invalid) => return Err(unavailable(&HeaderMap::new())),
     }
     // Serialize the read with source changes until the descriptor is open.
-    sqlx::query("SELECT id FROM public.files WHERE id=$1 FOR SHARE")
-        .bind(id).execute(&mut **db).await?;
+    if !storage::lock_files(db, &[id], FileLock::Share).await? {
+        return Err(unavailable(&HeaderMap::new()));
+    }
     let row = record(db, agent, id).await?;
     if row.storage_key != file_key(id) {
         return Err(unavailable(&HeaderMap::new()));
@@ -270,13 +354,14 @@ pub(super) async fn agent_file(
     use axum::response::IntoResponse;
     let process = uri.starts_with("galaris://processes/runs/");
     let file = if process {
-        sqlx::query_scalar::<_, Uuid>(&format!(
+        static PROCESS_FILE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(
             "SELECT p.file_id FROM public.files f
              CROSS JOIN LATERAL (SELECT $2::text AS uri, f.sha256 AS digest) source
              CROSS JOIN LATERAL ({}) p
              WHERE f.id=p.file_id AND f.id=$3",
             crate::app::process::agent_attachment_sql()
-        ))
+        ));
+        sqlx::query_scalar::<_, Uuid>(&PROCESS_FILE)
         .bind(agent)
         .bind(uri)
         .bind(uri.rsplit('/').next().and_then(|id| id.parse::<Uuid>().ok()).ok_or_else(invalid)?)
@@ -330,6 +415,30 @@ struct Rename {
     name: String,
 }
 
+/// A live grant to read a file can originate in another domain. Only the
+/// owner or a current editor of the attached Document may change its name.
+async fn change_name(
+    db: &mut Transaction<'_, Postgres>,
+    agent: i32,
+    id: Uuid,
+    editor: i32,
+    name: String,
+    batch: &mut events::Batch,
+) -> Result<Option<Record>, ApiError> {
+    if !storage::lock_files(db, &[id], FileLock::Update).await? {
+        return Ok(None);
+    }
+    let mut row = record(db, agent, id).await?;
+    if !row.can_rename {
+        return Ok(None);
+    }
+    if row.name != name && storage::rename_file(db, id, &name, editor).await? {
+        batch.record(events::FILE_RENAMED, "file_share", Uuid::new_v4(), Some(id), Some(editor));
+        row.name = name;
+    }
+    Ok(Some(row))
+}
+
 async fn rename(
     State(state): State<AppState>,
     context: crate::app::dream::events::Context,
@@ -341,27 +450,10 @@ async fn rename(
 ) -> Result<Json<Value>, ApiError> {
     let mut db = access::for_agent(&state, &actor, &headers, q.agent_id, &["FILE_EDIT"]).await?;
     let name = display_name(&input.name).ok_or_else(invalid)?;
-    sqlx::query("SELECT id FROM public.files WHERE id=$1 FOR UPDATE")
-        .bind(id)
-        .execute(&mut *db)
-        .await?;
-    let mut row = record(&mut db, q.agent_id, id).await?;
-    if !row.can_rename {
-        return Err(unavailable(&headers));
-    }
-    let mut batch = crate::app::dream::events::Batch::new(context);
-    if row.name != name {
-        batch.record(crate::app::dream::events::FILE_RENAMED, "file_share", Uuid::new_v4(), Some(id), Some(actor.user.id));
-    }
-    sqlx::query(
-        "UPDATE public.files SET name=$2,updated_at=clock_timestamp(),updated_by=$3 WHERE id=$1",
-    )
-    .bind(id)
-    .bind(&name)
-    .bind(actor.user.id)
-    .execute(&mut *db)
-    .await?;
-    row.name = name;
+    let mut batch = events::Batch::new(context);
+    let row = change_name(&mut db, q.agent_id, id, actor.user.id, name, &mut batch)
+        .await?
+        .ok_or_else(|| unavailable(&headers))?;
     let result = row.descriptor()?;
     batch.commit(db).await?;
     Ok(Json(result))
@@ -425,7 +517,7 @@ pub(super) async fn listing(
         .map(Uuid::parse_str)
         .transpose()
         .map_err(|_| invalid())?;
-    let rows = records(&mut db, agent, None, cursor, query).await?;
+    let rows = records(&mut db, agent, None, cursor, query, Projection::Capabilities).await?;
     db.commit().await?;
     let mut next = if rows.len() > 500 {
         Some(rows[499].id)

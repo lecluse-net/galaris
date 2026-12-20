@@ -13,17 +13,18 @@ use super::{
     native_text::{LaunchError, WORKER},
 };
 
-/// Called by Goal after locking its Goal and cycle. Do not retain the old
-/// outcome if a subsequent Work revision has superseded the stop.
+/// Goal already locked its Goal and cycle. Automated decisions must match
+/// their source revision. A manual stop after a failed judgement targets the
+/// latest revision, still leaving any running Work in charge of its cycle.
 pub(crate) async fn release_goal_judgement_for_terminal_work(
     db: &mut PgConnection,
     work_id: Uuid,
-    expected_revision: i32,
+    expected_revision: Option<i32>,
 ) -> Result<Option<f64>, sqlx::Error> {
-    let Some((cost, reasons)): Option<(f64, Option<Value>)> = sqlx::query_as(
-        "SELECT cost,data->'retention_reasons' FROM public.work
-         WHERE id=$1 AND revision=$2
-           AND status IN ('SUCCESS','ERROR') AND lease_token IS NULL
+    let Some((cost, reasons, true)): Option<(f64, Option<Value>, bool)> = sqlx::query_as(
+        "SELECT cost,data->'retention_reasons',
+                status IN ('SUCCESS','ERROR') AND lease_token IS NULL
+         FROM public.work WHERE id=$1 AND ($2::integer IS NULL OR revision=$2)
          FOR NO KEY UPDATE",
     )
     .bind(work_id)
@@ -149,15 +150,22 @@ pub(super) async fn restore(
     .await?
     .ok_or(LaunchError::NotFound)?;
     if restored {
-        sqlx::query(
+        let queued_chat: bool = sqlx::query_scalar(
             "UPDATE public.work SET deleted_at=NULL,deleted_by=NULL,
-            updated_at=clock_timestamp(),updated_by=$2,revision=revision+1 WHERE id=$1",
+            updated_at=clock_timestamp(),updated_by=$2,revision=revision+1 WHERE id=$1
+            RETURNING status='CREATE' AND attempt_count=0 AND NOT paused
+              AND messenger_connection_id IS NOT NULL AND lease_token IS NULL
+              AND next_attempt_at IS NULL AND NOT cancel_requested",
         )
         .bind(id)
         .bind(scope.user)
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await?;
-        websocket::notify(tx, "task.restore", None, json!({"id":id})).await?;
+        if queued_chat {
+            super::control::publish_with_wake(tx, id, "task.restore", "chat_work.wake").await?;
+        } else {
+            websocket::notify(tx, "task.restore", None, json!({"id":id})).await?;
+        }
     }
     Ok(())
 }
@@ -176,21 +184,22 @@ pub(super) async fn deletion_tree(
     let mut pending = vec![id];
     let mut descendants = Vec::new();
     let mut seen = HashSet::new();
-    while let Some(work) = pending.pop() {
-        if !seen.insert(work) {
+    while !pending.is_empty() {
+        if pending.iter().any(|work| !seen.insert(*work)) {
             return Err(LaunchError::Conflict);
         }
-        // The parent is already locked FOR UPDATE, which prevents a concurrent FK insertion.
+        // Every parent in this level is locked FOR UPDATE before looking
+        // for its children. The FK prevents insertions behind the scan.
         let children = sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM public.work
-            WHERE parent_id=$1 AND agent_id=$2 AND deleted_at IS NULL ORDER BY id FOR UPDATE",
+            WHERE parent_id=ANY($1) AND agent_id=$2 AND deleted_at IS NULL ORDER BY id FOR UPDATE",
         )
-        .bind(work)
+        .bind(&pending)
         .bind(agent)
         .fetch_all(&mut **tx)
         .await?;
-        pending.extend(children);
-        descendants.push(work);
+        descendants.extend(pending);
+        pending = children;
     }
     Ok(descendants)
 }
@@ -223,8 +232,7 @@ pub(super) async fn soft_delete(
     .bind(scope.user)
     .execute(&mut **tx)
     .await?;
-    for work in descendants.into_iter().rev() {
-        websocket::notify(tx, "task.delete", None, json!({"id":work})).await?;
-    }
+    let notices = descendants.into_iter().rev().map(|id| json!({"id":id})).collect();
+    websocket::notify_many(tx, "task.delete", None, notices).await?;
     Ok(())
 }

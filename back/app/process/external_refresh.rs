@@ -19,7 +19,6 @@ use super::{
 use crate::{
     bridge::n8n,
     core::{
-        authorize,
         http::{ApiError, AppState, localized},
         params,
         user::Actor,
@@ -87,9 +86,9 @@ pub(super) async fn load(
     headers: &HeaderMap,
     id: Uuid,
 ) -> Result<Current, ApiError> {
-    actor.lock_grant(tx, headers, CONTROL).await?;
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, _) = super::run_access::Grants::pin(tx, actor, headers, CONTROL)
+        .await?
+        .management();
     load_locked(tx, id, (!global).then_some(actor.user.id))
         .await?
         .ok_or_else(|| {
@@ -135,14 +134,7 @@ async fn load_locked(
         return Ok(None);
     };
     let keys = [n8n::API_SETTINGS, &[MAX_FAILURES, STALENESS, TIMEOUT]].concat();
-    run.settings = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT name,value FROM public.params WHERE name=ANY($1) ORDER BY name FOR SHARE",
-    )
-    .bind(keys)
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .collect();
+    run.settings = params::lock_stored_values(db, &keys).await?;
     Ok(Some(run))
 }
 
@@ -151,7 +143,7 @@ pub(super) async fn read(
     db: &mut PgConnection,
     id: Uuid,
     headers: &HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Value, ApiError> {
     let mut row: Value = sqlx::query_scalar(&format!(
         "SELECT to_jsonb(item) FROM (SELECT {RUN_FIELDS}
          FROM public.process_runs r LEFT JOIN public.process_definitions d ON d.id=r.process_id
@@ -162,7 +154,7 @@ pub(super) async fn read(
     .await?;
     row["summary"] = json!(summary(row["status"].as_str().unwrap_or_default(), headers));
     row["fresh"] = json!(true);
-    Ok(Json(row))
+    Ok(row)
 }
 
 pub(super) fn unavailable(code: &str) -> ApiError {
@@ -175,12 +167,12 @@ pub(super) async fn commit_then_resolve(
     tx: Transaction<'_, Postgres>,
     pool: &PgPool,
     id: Uuid,
-    result: Json<Value>,
-) -> Result<Json<Value>, ApiError> {
+    result: Value,
+) -> Result<Value, ApiError> {
     tx.commit().await?;
-    if result.0["await_work_id"].is_string()
+    if result["await_work_id"].is_string()
         && matches!(
-            result.0["status"].as_str(),
+            result["status"].as_str(),
             Some("success" | "error" | "cancelled")
         )
     {
@@ -201,10 +193,10 @@ async fn refresh(
     let run = load(&mut tx, &actor, &headers, id).await?;
     if run.terminal() || run.waiting() || (run.status == "queued" && run.engine_run_id.is_none()) {
         let result = read(&mut tx, id, &headers).await?;
-        return commit_then_resolve(tx, &state.pool, id, result).await;
+        return commit_then_resolve(tx, &state.pool, id, result).await.map(Json);
     }
     tx.commit().await?;
-    poll(state, actor, headers, run, None).await
+    poll(state, actor, headers, run, None).await.map(Json)
 }
 
 /// n8n uses both integer and string identifiers. The execution ID alone
@@ -252,7 +244,7 @@ pub(super) async fn poll(
     headers: HeaderMap,
     run: Current,
     scope: Option<&super::external_sync::Scope>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Value, ApiError> {
     let id = run.id;
     let observed = observe(&run, &state).await?;
     let mut tx = state.pool.begin().await?;
@@ -283,7 +275,7 @@ pub(super) async fn poll(
     callback::notify(
         &mut tx,
         id,
-        result.0["status"].as_str().ok_or_else(ApiError::internal)?,
+        result["status"].as_str().ok_or_else(ApiError::internal)?,
     )
     .await?;
     let result = commit_then_resolve(tx, &state.pool, id, result).await?;

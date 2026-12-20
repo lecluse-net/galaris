@@ -38,29 +38,57 @@ const EXECUTORS: [(&str, &str); 3] = [
     ("voice", "ai.voice-executor-system-prompt"),
 ];
 
-pub(super) async fn suffixes(db: &mut sqlx::PgConnection) -> Result<BTreeMap<&'static str, String>, ApiError> {
-    let names = [OPERATING, EXECUTORS[0].1, EXECUTORS[1].1, EXECUTORS[2].1];
-    let stored = params::stored_values_in(db, &names).await?;
-    let effective = |key: &str| {
-        stored
-            .get(key)
-            .and_then(Option::as_deref)
-            .or_else(|| params::prompt_default(key))
-            .unwrap_or_default()
-            .trim()
-    };
-    let common = effective(OPERATING);
-    Ok(EXECUTORS
+const ACTION_POLICY: &str = "ai.conversation-action-policy";
+
+fn suffix(stored: &BTreeMap<String, Option<String>>, key: &str) -> String {
+    [OPERATING, key]
         .into_iter()
-        .map(|(executor, key)| {
-            let text = [common, effective(key)]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            (executor, text)
+        .filter_map(|name| {
+            stored.get(name).and_then(Option::as_deref)
+                .or_else(|| params::prompt_default(name))
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
         })
-        .collect())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Resolve only the needed live text, in one snapshot. A frozen suffix
+/// never falls back to the current executor instructions.
+pub(super) async fn executor_settings(
+    db: &mut sqlx::PgConnection,
+    mechanism: &str,
+    saved: Option<String>,
+    include_policy: bool,
+) -> Result<(String, String), ApiError> {
+    let kind = mechanism.strip_suffix("_executor").ok_or_else(invalid)?;
+    let (_, key) = EXECUTORS.into_iter().find(|(name, _)| *name == kind).ok_or_else(invalid)?;
+    let needs_policy = include_policy && kind != "work";
+    let mut keys = Vec::with_capacity(3);
+    if saved.is_none() {
+        keys.extend([OPERATING, key]);
+    }
+    if needs_policy {
+        keys.push(ACTION_POLICY);
+    }
+    let stored = if keys.is_empty() {
+        BTreeMap::new()
+    } else {
+        params::stored_values_in(db, &keys).await?
+    };
+    let instructions = saved.map(|s| s.trim().to_owned()).unwrap_or_else(|| suffix(&stored, key));
+    let policy = if needs_policy {
+        stored.get(ACTION_POLICY).and_then(Option::as_deref)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| params::prompt_default(ACTION_POLICY))
+            .ok_or_else(ApiError::internal)?
+            .trim()
+            .to_owned()
+    } else {
+        String::new()
+    };
+    Ok((instructions, policy))
 }
 
 pub(super) async fn executor_prompts(
@@ -75,8 +103,11 @@ pub(super) async fn executor_prompts(
         })
         .collect::<Vec<_>>();
     authorize::require_any(&state.pool, &actor, &headers, &codes).await?;
-    let mut db = state.pool.acquire().await?;
-    let defaults = suffixes(&mut db).await?;
+    let names = [OPERATING, EXECUTORS[0].1, EXECUTORS[1].1, EXECUTORS[2].1];
+    let stored = params::stored_values_in(&state.pool, &names).await?;
+    let defaults = EXECUTORS.into_iter()
+        .map(|(executor, key)| (executor, suffix(&stored, key)))
+        .collect::<BTreeMap<_, _>>();
     Ok(Json(json!({"defaults":defaults})))
 }
 
@@ -130,13 +161,7 @@ pub(super) async fn preview(
             json!({"system_prompt":prompt})
         }
         key if key.ends_with("_executor") => {
-            suffix = Some(match prompt_suffix {
-                Some(text) => text.trim().to_owned(),
-                None => suffixes(tx)
-                    .await?
-                    .remove(key.trim_end_matches("_executor"))
-                    .ok_or_else(ApiError::internal)?,
-            });
+            suffix = Some(executor_settings(tx, key, prompt_suffix, false).await?.0);
             json!({})
         }
         _ => {
@@ -168,13 +193,18 @@ pub(super) async fn dataset(
     }
     let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
     let (config, suffix) = preview(&mut tx, &mechanism, input.prompt_suffix).await?;
-    let row=sqlx::query_as::<_,Dataset>(
-        "INSERT INTO lab_evaluation_datasets(id,mechanism,name,description,purpose,prompt_suffix,configuration,parameters,created_by)
-         VALUES(gen_random_uuid(),$1,$2,$3,$4,$5,$6,$7,$8)
-         RETURNING *,0::bigint AS case_count,0::bigint AS ready_case_count")
-        .bind(&mechanism).bind(input.name.trim()).bind(input.description.trim()).bind(input.purpose)
-        .bind(suffix).bind(config).bind(super::edit::defaults(&mechanism)?).bind(actor.user.id)
-        .fetch_one(&mut *tx).await?;
+    let parameters = super::edit::defaults(&mechanism)?;
+    let row = super::store::NewDataset {
+        mechanism: &mechanism,
+        name: input.name.trim(),
+        description: input.description.trim(),
+        purpose: &input.purpose,
+        suffix: suffix.as_deref(),
+        configuration: &config,
+        parameters,
+    }
+    .insert(&mut tx, Some(actor.user.id))
+    .await?;
     crate::core::events::Fact::LabDatasetCreated.commit(tx).await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
@@ -198,13 +228,16 @@ pub(super) async fn case(
     }
     let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
     let template = template(&mechanism)?;
-    let row=sqlx::query_as::<_,Case>(
-        "INSERT INTO lab_evaluation_cases(id,dataset_id,name,readiness,input_data,expected_output,created_by)
-         SELECT gen_random_uuid(),id,$3,'draft',$4,$5,$6 FROM lab_evaluation_datasets
-         WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR SHARE RETURNING *")
-        .bind(id).bind(&mechanism).bind(input.name.trim()).bind(&template.input_data)
-        .bind(&template.expected_output).bind(actor.user.id)
-        .fetch_optional(&mut *tx).await?.ok_or_else(||missing_dataset(&headers))?;
+    let row = super::store::insert_case(
+        &mut tx,
+        &mechanism,
+        id,
+        input.name.trim(),
+        template,
+        Some(actor.user.id),
+    )
+    .await?
+    .ok_or_else(|| missing_dataset(&headers))?;
     crate::core::events::Fact::LabCaseAdded.commit(tx).await?;
     Ok((StatusCode::CREATED, Json(row)))
 }

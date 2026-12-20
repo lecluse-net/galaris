@@ -1,5 +1,5 @@
 //! Native consumer for committed semantic_index intents.
-use std::{sync::Arc, time::Duration};
+use std::{sync::{Arc, LazyLock}, time::Duration};
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -39,6 +39,7 @@ struct Job {
     id: Uuid,
     locked_at: DateTime<Utc>,
     attempts: i32,
+    reclaimed: bool,
     item_id: Uuid,
     owner_agent_id: Option<i32>,
     owner_user_id: Option<i32>,
@@ -79,46 +80,35 @@ impl Job {
             return documents::current(self, db).await;
         }
         if let Some(owner) = self.owner_agent_id {
-            if sqlx::query("SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE")
-                .bind(owner)
-                .fetch_optional(&mut *db)
-                .await?
-                .is_none()
-            {
+            if crate::app::agent::lock_manager(db, owner).await?.is_none() {
                 return Ok(None);
             }
-        } else if sqlx::query(
-            "SELECT id FROM public.topics WHERE memory_item_id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(self.item_id)
-        .fetch_optional(&mut *db)
-        .await?
-        .is_none()
-        {
+        } else if !crate::app::topic::lock_projection(db, self.item_id).await? {
             return Ok(None);
         }
-        sqlx::query_scalar(&format!(
+        const CURRENT: &str = concat!(
             "SELECT (m.content_hash=$3 AND m.semantic_fingerprint=$4
                  AND m.content IS NOT DISTINCT FROM $5 AND m.title=$6 AND m.keywords=$7
                  AND m.media_type=$8 AND m.managed_source_ref IS NOT DISTINCT FROM $9
                  AND m.search_text=$10) IS TRUE
              FROM public.memory_items m
-             WHERE m.id=$1 AND m.owner_agent_id IS NOT DISTINCT FROM $2 AND ({})
-             FOR UPDATE OF m",
-            include_str!("indexing/eligible.sql")
-        ))
-        .bind(self.item_id)
-        .bind(self.owner_agent_id)
-        .bind(&self.content_hash)
-        .bind(&self.semantic_fingerprint)
-        .bind(&self.content)
-        .bind(&self.title)
-        .bind(json!(self.keywords))
-        .bind(&self.media_type)
-        .bind(&self.managed_source_ref)
-        .bind(&self.search_text)
-        .fetch_optional(db)
-        .await
+             WHERE m.id=$1 AND m.owner_agent_id IS NOT DISTINCT FROM $2 AND (",
+            include_str!("indexing/eligible.sql"),
+            ") FOR UPDATE OF m",
+        );
+        sqlx::query_scalar(CURRENT)
+            .bind(self.item_id)
+            .bind(self.owner_agent_id)
+            .bind(&self.content_hash)
+            .bind(&self.semantic_fingerprint)
+            .bind(&self.content)
+            .bind(&self.title)
+            .bind(json!(self.keywords))
+            .bind(&self.media_type)
+            .bind(&self.managed_source_ref)
+            .bind(&self.search_text)
+            .fetch_optional(db)
+            .await
     }
 
     async fn build(
@@ -264,7 +254,6 @@ impl Job {
         &self,
         pool: &PgPool,
         model: &ConfiguredEmbedding,
-        max: i32,
         mut outcome: Outcome,
     ) -> Result<(), sqlx::Error> {
         let mut db = pool.begin().await?;
@@ -285,9 +274,9 @@ impl Job {
         if current.is_none() {
             outcome = Outcome::Current;
         } else if current != Some(true)
-            || configured_embeddings::current(&mut db)
+            || configured_embeddings::current_key(&mut db)
                 .await?
-                .is_none_or(|active| active.key() != model.key())
+                .is_none_or(|active| active != model.key())
         {
             outcome = Outcome::Retry;
         }
@@ -299,7 +288,7 @@ impl Job {
             Outcome::Current => ("success", None, 0, 0),
             Outcome::Retry => ("pending", None, 0, 1),
             Outcome::Invalid => (
-                if self.attempts >= max { "error" } else { "pending" },
+                if self.attempts >= attempt_limit(&mut db).await? { "error" } else { "pending" },
                 Some("Invalid semantic source or vector"),
                 1_i32 << self.attempts.clamp(0, 8),
                 0,
@@ -315,20 +304,30 @@ impl Job {
     }
 }
 
-pub(super) async fn automation_limits(db: &mut PgConnection) -> Result<(Duration, i32), sqlx::Error> {
-    let settings = params::stored_values_in(db, &[POLL, ATTEMPTS]).await?;
-    let setting =
-        |name| params::normalized_runtime_value(name, settings.get(name).and_then(|v| v.as_deref()));
-    let poll = setting(POLL)
+fn attempts(value: Option<&str>) -> i32 {
+    params::normalized_runtime_value(ATTEMPTS, value)
+        .and_then(|value| value.parse::<i32>().ok())
+        .unwrap_or(5)
+        .max(1)
+}
+
+/// Never exhaust a retry budget or start an extra attempt using cached policy.
+pub(super) async fn attempt_limit(db: &mut PgConnection) -> Result<i32, sqlx::Error> {
+    let value = params::stored_value_in(db, ATTEMPTS).await?;
+    Ok(attempts(value.as_deref()))
+}
+
+/// Discovery shares the two small public preferences across all three queues.
+/// Read before taking a job connection, including on pools with a single slot.
+pub(super) async fn automation_limits(pool: &PgPool) -> Result<(Duration, i32), sqlx::Error> {
+    let settings = params::stored_values(pool, &[POLL, ATTEMPTS]).await?;
+    let poll = params::normalized_runtime_value(POLL, settings.get(POLL).and_then(Option::as_deref))
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|value| value.is_finite())
         .unwrap_or(5.0)
         .clamp(0.5, 300.0);
     let idle = Duration::from_secs_f64(poll);
-    let max = setting(ATTEMPTS)
-        .and_then(|value| value.parse::<i32>().ok())
-        .unwrap_or(5)
-        .max(1);
+    let max = attempts(settings.get(ATTEMPTS).and_then(Option::as_deref));
     Ok((idle, max))
 }
 
@@ -338,24 +337,31 @@ pub(super) async fn tick(
     shutdown: &CancellationToken,
     target: Option<Uuid>,
 ) -> Result<Option<Duration>, sqlx::Error> {
+    static CLAIM: LazyLock<String> = LazyLock::new(|| statement(include_str!("indexing/claim.sql")));
+    let (idle, max) = automation_limits(pool).await?;
     let mut db = pool.begin().await?;
-    let (idle, max) = automation_limits(&mut db).await?;
     let Some(model) = configured_embeddings::current(&mut db).await? else {
         db.rollback().await?;
         return Ok(Some(idle));
     };
-    let claim = statement(include_str!("indexing/claim.sql"));
-    let job = sqlx::query_as::<_, Job>(&claim)
+    let job = sqlx::query_as::<_, Job>(&CLAIM)
         .bind(max)
         .bind(i32::from(INDEX_VERSION))
         .bind(model.key())
         .bind(target)
         .fetch_optional(&mut *db)
         .await?;
-    db.commit().await?;
     let Some(job) = job else {
+        db.commit().await?;
         return Ok(Some(idle));
     };
+    // Reclaiming a timed-out lease resumes its existing attempt.
+    if !job.reclaimed && job.attempts > 1 && job.attempts > attempt_limit(&mut db).await? {
+        db.rollback().await?;
+        params::invalidate(pool);
+        return Ok(Some(Duration::ZERO));
+    }
+    db.commit().await?;
     let outcome = tokio::select! {
         biased;
         _ = shutdown.cancelled() => Outcome::Retry,
@@ -363,7 +369,7 @@ pub(super) async fn tick(
             result.unwrap_or(Outcome::ProviderUnavailable),
     };
     let backoff = matches!(outcome, Outcome::ProviderUnavailable);
-    job.finish(pool, &model, max, outcome).await?;
+    job.finish(pool, &model, outcome).await?;
     Ok((!backoff).then_some(Duration::ZERO))
 }
 

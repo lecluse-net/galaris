@@ -1,6 +1,7 @@
 //! Permanent erasure requires a live, global Process delegation. Once the row
 //! is gone, a team membership can no longer be proved on receipt replay.
 use super::*;
+use crate::app::process::run_delete;
 
 pub(super) async fn snapshot(
     tx: &mut Tx<'_>,
@@ -22,10 +23,7 @@ pub(super) async fn snapshot(
     if !terminal || !matches!(engine.as_str(), "galaris" | "n8n" | "fake") {
         return Err(DENIED);
     }
-    let isolated:bool=sqlx::query_scalar("SELECT NOT EXISTS(SELECT FROM public.process_runs WHERE parent_run_id=$1 OR root_run_id=$1)
-        AND NOT EXISTS(SELECT FROM public.process_start_jobs WHERE run_id=$1 AND status NOT IN ('done','cancelled','failed'))")
-        .bind(run).fetch_one(&mut **tx).await.map_err(database)?;
-    if !isolated {
+    if !run_delete::isolated(tx, run, true).await.map_err(database)? {
         return Err(DENIED);
     }
     Ok(json!({"eligible":true,"id":run,"engine":engine,"launcher":launcher,"digest":digest}))
@@ -55,22 +53,9 @@ pub(super) async fn apply(
         #[cfg(not(target_os = "linux"))]
         return Err(DENIED);
     }
-    sqlx::query(
-        "DELETE FROM public.process_runs WHERE id=$1 AND launcher_agent_id=$2 RETURNING id",
-    )
-    .bind(run)
-    .bind(launcher)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(database)?
-    .ok_or(DENIED)?;
-    crate::core::websocket::notify(
-        tx,
-        "process_run.delete",
-        None,
-        json!({"id":run,"launcher_agent_id":launcher}),
-    )
-    .await
-    .map_err(database)?;
+    run_delete::erase(tx, run, launcher).await.map_err(|error| match error {
+        sqlx::Error::RowNotFound => DENIED,
+        other => database(other),
+    })?;
     Ok(json!({"run_id":run,"deleted":true}))
 }

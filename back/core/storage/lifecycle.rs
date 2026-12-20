@@ -73,6 +73,61 @@ pub(crate) async fn retire_file_references(
     retire(tx, root, prefix, true, deleted_by).await
 }
 
+fn valid_reference(reference: &str, prefix: bool) -> bool {
+    reference.ends_with('/') == prefix
+        && reference
+            .split_once("://")
+            .is_some_and(|(scheme, path)| !scheme.is_empty() && !path.trim_matches('/').is_empty())
+}
+
+async fn lock_root(tx: &mut Transaction<'_, Postgres>, root: &Path) -> Result<(), PurgeError> {
+    lock_volume(tx).await?;
+    DiskIdentity::select(tx, root).await?.verify_binding().await?;
+    Ok(())
+}
+
+/// Retire an authorized set of exact file/URI pairs. Verify all pairs before
+/// the first deletion. Never lock an alias ahead of the volume and manifest.
+pub(crate) async fn retire_aliases(
+    tx: &mut Transaction<'_, Postgres>,
+    root: &Path,
+    entries: &[(Uuid, String)],
+    deleted_by: Option<i32>,
+) -> Result<Vec<Uuid>, PurgeError> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    if entries.iter().any(|(_, uri)| !valid_reference(uri, false)) {
+        return Err(PurgeError::InvalidReference);
+    }
+    let entries: std::collections::BTreeSet<_> =
+        entries.iter().map(|(file, uri)| (*file, uri.as_str())).collect();
+    let (files, uris): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+    lock_root(tx, root).await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM public.files WHERE id=ANY($1) ORDER BY id FOR UPDATE",
+    )
+    .bind(&files)
+    .fetch_all(&mut **tx)
+    .await?;
+    let matched: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (
+            SELECT a.id FROM public.file_aliases a
+            JOIN unnest($1::uuid[],$2::text[]) AS requested(file_id,uri) USING(file_id,uri)
+            WHERE a.file_id=ANY($3) ORDER BY a.id FOR UPDATE OF a
+         ) AS locked",
+    )
+    .bind(&files)
+    .bind(&uris)
+    .bind(&ids)
+    .fetch_one(&mut **tx)
+    .await?;
+    if matched != files.len() as i64 {
+        return Err(PurgeError::InvalidReference);
+    }
+    retire_locked(tx, &ids, None, &uris, deleted_by).await
+}
+
 async fn retire(
     tx: &mut Transaction<'_, Postgres>,
     root: &Path,
@@ -80,18 +135,10 @@ async fn retire(
     prefix: bool,
     deleted_by: Option<i32>,
 ) -> Result<Vec<Uuid>, PurgeError> {
-    if reference.ends_with('/') != prefix
-        || !reference
-            .split_once("://")
-            .is_some_and(|(scheme, path)| !scheme.is_empty() && !path.trim_matches('/').is_empty())
-    {
+    if !valid_reference(reference, prefix) {
         return Err(PurgeError::InvalidReference);
     }
-    lock_volume(tx).await?;
-    DiskIdentity::select(&mut *tx, root)
-        .await?
-        .verify_binding()
-        .await?;
+    lock_root(tx, root).await?;
     // Lock affected identities before aliases or derivatives. This blocks
     // the FK key-share of other live writers as well as native publication.
     let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -104,23 +151,32 @@ async fn retire(
     .bind(prefix)
     .fetch_all(&mut **tx)
     .await?;
+    retire_locked(tx, &ids, prefix.then_some(reference), &[reference], deleted_by).await
+}
+
+async fn retire_locked(
+    tx: &mut Transaction<'_, Postgres>,
+    ids: &[Uuid],
+    prefix: Option<&str>,
+    uris: &[&str],
+    deleted_by: Option<i32>,
+) -> Result<Vec<Uuid>, PurgeError> {
     let mut retired = Vec::new();
     for batch in ids.chunks(500) {
+        // Deleting aliases and derivatives is independent. Check the
+        // surviving references in a separate statement after both deletes.
         sqlx::query(
-            "DELETE FROM public.file_aliases WHERE file_id=ANY($3)
-               AND (CASE WHEN $2 THEN starts_with(uri,$1) ELSE uri=$1 END)",
+            "WITH discarded AS (
+                 DELETE FROM public.file_derivatives WHERE file_id=ANY($3)
+             )
+             DELETE FROM public.file_aliases WHERE file_id=ANY($3)
+               AND (CASE WHEN $1::text IS NULL THEN uri=ANY($2) ELSE starts_with(uri,$1) END)",
         )
-        .bind(reference)
         .bind(prefix)
+        .bind(uris)
         .bind(batch)
         .execute(&mut **tx)
         .await?;
-        // The projection can be rebuilt from a surviving alias. It must not
-        // keep indexed content from a removed reference by itself.
-        sqlx::query("DELETE FROM public.file_derivatives WHERE file_id=ANY($1)")
-            .bind(batch)
-            .execute(&mut **tx)
-            .await?;
         retired.extend(
             sqlx::query_scalar::<_, Uuid>(
                 "UPDATE public.files f SET deleted_at=now(),deleted_by=$2

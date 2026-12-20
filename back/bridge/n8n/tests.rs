@@ -530,7 +530,13 @@ async fn public_api_client_preserves_control_methods_and_classifies_safely() {
     let config = configuration(&server.url);
     let base = base_url(&config.api_base, "invalid_api_url").unwrap();
     let client = N8nClient::new(&base, KEY, config.timeout).unwrap();
-    assert_eq!(client.list_workflows(Some(false)).await.unwrap().len(), 2);
+    let mut ids = Vec::new();
+    let count = client.visit_workflows(Some(false), |mut row| {
+        ids.push(row.remove("id").unwrap());
+        Ok(())
+    }).await.unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(ids, vec![json!("first"), json!("second")]);
     assert_eq!(
         client
             .update_workflow("first", &Default::default())
@@ -560,7 +566,7 @@ async fn public_api_client_preserves_control_methods_and_classifies_safely() {
         (StatusCode::OK, "invalid_response", false), // Proxy login page, not JSON.
     ] {
         remote.lock().await.definition_status = Some(status);
-        let error = client.list_workflows(None).await.unwrap_err();
+        let error = client.visit_workflows(None, |_| Ok(())).await.unwrap_err();
         assert_eq!((error.code, error.retryable), (code, retryable));
         assert!(!error.to_string().contains(KEY));
     }

@@ -1,7 +1,7 @@
 //! Read-only identity probe for archived WhatsApp Cloud attachments.
 use crate::{
     app::{
-        connection::messenger_account::messenger_values_in,
+        connection::messenger_account::{MessengerValues, messenger_values_in},
         messenger::external_ingress::{self, Scope},
     },
     core::{
@@ -29,12 +29,7 @@ pub(super) struct Request {
     pub(super) timeout: std::time::Duration,
 }
 
-async fn setting(db: &mut PgConnection, name: &str) -> Result<Option<String>, sqlx::Error> {
-    let stored = params::stored_value_in(db, name).await?;
-    Ok(params::normalized_runtime_value(name, stored.as_deref()))
-}
-
-pub(super) async fn load(
+async fn load(
     db: &mut PgConnection,
     key: &Encryption,
     scope: Scope,
@@ -51,68 +46,122 @@ pub(super) async fn load(
     else {
         return Ok(None);
     };
-    let base = setting(db, "MESSENGER_WHATSAPP_GRAPH_URL").await?;
-    let version = setting(db, "MESSENGER_WHATSAPP_GRAPH_VERSION").await?;
-    let timeout = setting(db, "MESSENGER_WHATSAPP_HTTP_TIMEOUT_S").await?;
-    Ok((|| {
-        let token = values.value("access_token", Some(key)).ok()??;
-        let number = values.value("phone_number_id", Some(key)).ok()??;
-        let mut endpoint = Url::parse(&base?).ok()?;
-        let version = version?;
-        let version = version.trim_matches('/');
-        if !matches!(endpoint.scheme(), "https" | "http")
-            || endpoint.password().is_some()
-            || !endpoint.username().is_empty()
-            || endpoint.query().is_some()
-            || endpoint.fragment().is_some()
-            || !version.starts_with('v')
-            || !version[1..]
-                .bytes()
-                .all(|b| b.is_ascii_digit() || b == b'.')
-            || number.is_empty()
-            || !number.bytes().all(|b| b.is_ascii_digit())
-            || token.is_empty()
-        {
-            return None;
-        }
-        endpoint
-            .path_segments_mut()
-            .ok()?
-            .pop_if_empty()
-            .extend([version, number.as_str()]);
-        endpoint
-            .query_pairs_mut()
-            .append_pair("fields", "id,verified_name");
-        let fingerprint = values.fingerprint(key).ok()?;
-        Some(Request {
-            identity: VerifiedArchive {
-                scope,
-                fingerprint,
-                endpoint,
-            },
-            token,
-            number,
-            timeout: std::time::Duration::try_from_secs_f64(timeout?.parse().ok()?).ok()?,
-        })
-    })())
+    request(db, key, scope, &values).await
+}
+
+pub(super) async fn request(
+    db: &mut PgConnection,
+    key: &Encryption,
+    scope: Scope,
+    values: &MessengerValues,
+) -> Result<Option<Request>, sqlx::Error> {
+    let settings = params::stored_values_in(db, &[BASE, VERSION, TIMEOUT]).await?;
+    Ok(from_settings(&settings, key, scope, values))
+}
+
+const BASE: &str = "MESSENGER_WHATSAPP_GRAPH_URL";
+const VERSION: &str = "MESSENGER_WHATSAPP_GRAPH_VERSION";
+const TIMEOUT: &str = "MESSENGER_WHATSAPP_HTTP_TIMEOUT_S";
+
+fn from_settings(
+    settings: &std::collections::BTreeMap<String, Option<String>>,
+    key: &Encryption,
+    scope: Scope,
+    values: &MessengerValues,
+) -> Option<Request> {
+    let setting = |name| params::normalized_runtime_value(name, settings.get(name).and_then(Option::as_deref));
+    let base = setting(BASE);
+    let version = setting(VERSION);
+    let timeout = setting(TIMEOUT);
+    let token = values.value("access_token", Some(key)).ok()??;
+    let number = values.value("phone_number_id", Some(key)).ok()??;
+    let mut endpoint = Url::parse(&base?).ok()?;
+    let version = version?;
+    let version = version.trim_matches('/');
+    if !matches!(endpoint.scheme(), "https" | "http")
+        || endpoint.password().is_some()
+        || !endpoint.username().is_empty()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+        || !version.starts_with('v')
+        || !version[1..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.')
+        || number.is_empty()
+        || !number.bytes().all(|b| b.is_ascii_digit())
+        || token.is_empty()
+    {
+        return None;
+    }
+    endpoint
+        .path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .extend([version, number.as_str()]);
+    endpoint
+        .query_pairs_mut()
+        .append_pair("fields", "id,verified_name");
+    let fingerprint = values.fingerprint(key).ok()?;
+    Some(Request {
+        identity: VerifiedArchive {
+            scope,
+            fingerprint,
+            endpoint,
+        },
+        token,
+        number,
+        timeout: std::time::Duration::try_from_secs_f64(timeout?.parse().ok()?).ok()?,
+    })
 }
 
 impl VerifiedArchive {
+    pub(super) fn matches(&self, identity: &VerifiedArchive) -> bool {
+        identity.scope == self.scope && identity.endpoint == self.endpoint
+            && bool::from(self.fingerprint.ct_eq(&identity.fingerprint))
+    }
+
     pub(crate) async fn current(
         &self,
         db: &mut PgConnection,
         agent: i32,
         key: &Encryption,
     ) -> Result<Option<i32>, sqlx::Error> {
-        if self.scope.agent_id != agent {
-            return Ok(None);
+        Ok(Self::current_many(db, agent, key, &[self]).await?.pop())
+    }
+
+    pub(crate) async fn current_number(
+        &self,
+        db: &mut PgConnection,
+        scope: Scope,
+        key: &Encryption,
+    ) -> Result<Option<String>, sqlx::Error> {
+        Ok(load(db, key, scope).await?
+            .filter(|request| self.matches(&request.identity))
+            .map(|request| request.number))
+    }
+
+    pub(crate) async fn current_many(
+        db: &mut PgConnection,
+        agent: i32,
+        key: &Encryption,
+        proofs: &[&Self],
+    ) -> Result<Vec<i32>, sqlx::Error> {
+        let accounts = proofs.iter().map(|proof| proof.scope)
+            .filter(|scope| scope.agent_id == agent)
+            .map(|scope| (scope.connection_id, scope.service_id, agent))
+            .collect::<Vec<_>>();
+        if accounts.is_empty() {
+            return Ok(Vec::new());
         }
-        let Some(request) = load(db, key, self.scope).await? else {
-            return Ok(None);
-        };
-        Ok((request.identity.endpoint == self.endpoint
-            && bool::from(self.fingerprint.ct_eq(&request.identity.fingerprint)))
-        .then_some(self.scope.connection_id))
+        let values = crate::app::connection::messenger_account::messenger_values_many_in(
+            db, &accounts, "whatsapp", ROLES,
+        ).await?;
+        let settings = params::stored_values_in(db, &[BASE, VERSION, TIMEOUT]).await?;
+        Ok(proofs.iter().filter_map(|proof| {
+            let id = proof.scope.connection_id;
+            let request = from_settings(&settings, key, proof.scope, values.get(&id)?)?;
+            (proof.scope.agent_id == agent && proof.matches(&request.identity)).then_some(id)
+        }).collect())
     }
 }
 
@@ -187,9 +236,7 @@ pub(crate) async fn download(
         .ok()?;
     external_ingress::lock_scope(&mut tx, scope).await.ok()?;
     let request = load(&mut tx, key, scope).await.ok()??;
-    if request.identity.endpoint != proof.endpoint
-        || !bool::from(request.identity.fingerprint.ct_eq(&proof.fingerprint))
-    {
+    if !proof.matches(&request.identity) {
         return None;
     }
     tx.commit().await.ok()?;

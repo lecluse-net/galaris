@@ -157,10 +157,9 @@ async fn prepare(
         Some(model) => model.clone(),
         None => runs::generation_model(db, request.llm_id, headers).await?,
     };
-    let (mut config, mut suffix) = create::preview(db, mechanism, None).await?;
     let mut source = None;
     let mut fixed = None;
-    if let Some(id) = request.source_dataset_id {
+    let (config, mut suffix) = if let Some(id) = request.source_dataset_id {
         let row:Dataset=sqlx::query_as(
             "SELECT *,0::bigint AS case_count,0::bigint AS ready_case_count
              FROM lab_evaluation_datasets WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL FOR SHARE"
@@ -168,14 +167,19 @@ async fn prepare(
         if Some(row.revision) != request.source_revision {
             return Err(edit::revision_conflict(headers));
         }
-        config = row.configuration;
+        let mut config = row.configuration;
         configuration::resolve(db, mechanism, &mut config, &mut None).await?;
-        suffix = row.prompt_suffix.or(suffix);
         fixed = Some(edit::parameters(mechanism, row.parameters)?);
         source = Some(
             json!({"dataset_id":id,"revision":row.revision,"name":row.name,"description":row.description}),
         );
-    }
+        (config, row.prompt_suffix)
+    } else if mechanism.ends_with("_executor") {
+        // Resolve both live instructions and policy together below.
+        (json!({}), None)
+    } else {
+        create::preview(db, mechanism, None).await?
+    };
 
     let mut payload = contract::payload(mechanism).ok_or_else(invalid)?;
     payload["request"] = json!(request);
@@ -191,6 +195,10 @@ async fn prepare(
     payload["executor_instructions"] = json!(suffix);
     if let Some(kind) = mechanism.strip_suffix("_executor") {
         let (instructions, policy) = executor::settings(db, mechanism, suffix.clone()).await?;
+        if suffix.is_none() {
+            suffix = Some(instructions.clone());
+            payload["executor_instructions"] = json!(suffix);
+        }
         let parameters = fixed.as_ref().unwrap_or(edit::defaults(mechanism)?);
         let (_, system) =
             executor::render(kind, parameters, &instructions, &policy).map_err(|_| invalid())?;
@@ -365,8 +373,9 @@ async fn publish(
         .as_array()
         .filter(|v| v.len() == request.count as usize)
         .ok_or_else(invalid)?;
-    for item in cases {
-        case_edit::check_plan(tx, mechanism, &item["expected_output"]).await?;
+    if mechanism == "planner" {
+        let plans = cases.iter().map(|case| &case["expected_output"]).collect::<Vec<_>>();
+        case_edit::check_plans(tx, mechanism, &plans).await?;
     }
     let dataset=sqlx::query_as::<_,Dataset>(
         "INSERT INTO lab_evaluation_datasets(id,mechanism,name,description,purpose,prompt_suffix,configuration,parameters,created_by)

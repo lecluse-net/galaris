@@ -343,7 +343,7 @@ async fn postgres_skill_ownership_replays_receipts_and_revokes_earlier_owners_an
     .unwrap();
     let mut pg = pool.acquire().await.unwrap();
     let before =
-        crate::app::skill::runtime::catalogue_in(&mut pg, foreign, false, fixture.library())
+        crate::app::skill::runtime::catalogue_in(&mut pg, foreign, false, fixture.library(), None)
             .await
             .unwrap()
             .into_iter()
@@ -441,7 +441,7 @@ async fn postgres_skill_ownership_replays_receipts_and_revokes_earlier_owners_an
     );
     db.commit().await.unwrap();
     let approved =
-        crate::app::skill::runtime::catalogue_in(&mut pg, first, false, fixture.library())
+        crate::app::skill::runtime::catalogue_in(&mut pg, first, false, fixture.library(), None)
             .await
             .unwrap()
             .into_iter()
@@ -451,6 +451,16 @@ async fn postgres_skill_ownership_replays_receipts_and_revokes_earlier_owners_an
     assert_eq!(approved.source.private_owner, Some(first));
     assert_eq!(approved.source.revision, 2);
     assert!(approved.eager);
+    for (source, expected) in [(&before.source, vec![]), (&approved.source, vec![approved.clone()])] {
+        let current = crate::app::skill::runtime::catalogue_in(
+            &mut pg,
+            first,
+            false,
+            fixture.library(),
+            Some(source),
+        ).await.unwrap();
+        assert_eq!(current, expected);
+    }
     assert_eq!(
         call(&client, Method::GET, &generic, Some(&admin), None)
             .await
@@ -877,6 +887,21 @@ async fn postgres_skill_coexist_category_scope_and_restoration_do_not_restore_gr
     .await;
     assert_eq!(status, StatusCode::OK, "{assignment}");
     assert_eq!(assignment["skill"]["category_id"], id);
+    assert_eq!(assignment["skill"]["category_label"], renamed["label"]);
+    let (status, rows) = call(&client, Method::GET, &categories, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let updated = rows.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(updated["label"], renamed["label"]);
+    assert_eq!(updated["skill_count"], 1);
+    let (_, denied) = user(&pool, &["AGENT_MANAGE_ALL"]).await;
+    assert_eq!(
+        call(&client, Method::GET, &categories, Some(&denied), None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&client, Method::GET, &agents, Some(&denied), None).await.0,
+        StatusCode::FORBIDDEN
+    );
     for (actor, target, expected) in [
         (&admin, own, StatusCode::FORBIDDEN),
         (&manager, foreign, StatusCode::NOT_FOUND),
@@ -902,6 +927,23 @@ async fn postgres_skill_coexist_category_scope_and_restoration_do_not_restore_gr
         .unwrap()
     }
     assert_eq!(grants(&pool, id).await, vec![own]);
+    let grant_version = || sqlx::query_scalar::<_, String>(
+        "SELECT xmin::text FROM public.agent_skill_categories WHERE agent_id=$1 AND category_id=$2",
+    )
+    .bind(own)
+    .bind(id)
+    .fetch_one(&pool);
+    let version = grant_version().await.unwrap();
+    let (status, body) = call(
+        &client,
+        Method::PUT,
+        &format!("{url}/authorization/agents/{own}"),
+        Some(&manager),
+        Some(json!({"state":"enabled"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(grant_version().await.unwrap(), version);
     let matrix = format!("{prefix}/authorizations?category_id={id}&skill_id={skill_id}");
     let (status, data) = call(&client, Method::GET, &matrix, Some(&manager), None).await;
     assert_eq!(status, StatusCode::OK, "{data}");
@@ -954,6 +996,10 @@ async fn postgres_skill_coexist_category_scope_and_restoration_do_not_restore_gr
     let (status, body) = call(&client, Method::DELETE, &url, Some(&admin), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["affected_skill_ids"], json!([skill_id]));
+    assert_eq!(
+        call(&client, Method::DELETE, &url, Some(&admin), None).await.0,
+        StatusCode::NOT_FOUND
+    );
     let (status, restored) = call(
         &client,
         Method::POST,
@@ -964,6 +1010,10 @@ async fn postgres_skill_coexist_category_scope_and_restoration_do_not_restore_gr
     .await;
     assert_eq!(status, StatusCode::CREATED, "{restored}");
     assert_eq!(restored["category"]["id"], id);
+    let (status, rows) = call(&client, Method::GET, &categories, Some(&manager), None).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let row = rows.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(row["skill_count"], 0);
     assert!(grants(&pool, id).await.is_empty());
     server.abort();
 }

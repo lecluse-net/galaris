@@ -14,6 +14,7 @@ const FRAGMENT: &str = "Partial image analysis should remain private.";
 #[derive(Default)]
 struct Provider {
     seen: Mutex<Vec<Value>>,
+    preview_sent: Notify,
     release: Notify,
 }
 
@@ -45,6 +46,7 @@ async fn capture(State(provider): State<Arc<Provider>>, Json(input): Json<Value>
     let (preview, final_answer) = (encode(&events[..2]), encode(&events[2..]));
     let wire = Body::from_stream(async_stream::stream! {
         yield Ok::<_, Infallible>(preview);
+        provider.preview_sent.notify_waiters();
         provider.release.notified().await;
         yield Ok::<_, Infallible>(final_answer);
     });
@@ -568,7 +570,7 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
         private_files::publish(&pool, client, &draft_url, &browser, &probe, selection).await;
     }
 
-    private_files::fallback(&pool, client, &draft_url, &browser, &probe).await;
+    private_files::fallback(&pool, client, &draft_url, &browser, &probe, &ctx).await;
     cancellation.cancel();
     second_worker.await.unwrap();
     server.abort();

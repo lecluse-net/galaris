@@ -53,11 +53,7 @@ pub(crate) async fn memory_summary_request(
         .iter()
         .map(|(id, name)| json!({"ref":format!("memory://{id}"),"name":name}))
         .collect::<Vec<_>>();
-    let profile = sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT profile_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .fetch_optional(&mut **tx)
+    let profile = crate::app::agent::lock_profile_in(tx, agent, None)
     .await
     .map_err(|_| STORAGE)?
     .ok_or(DENIED)?;

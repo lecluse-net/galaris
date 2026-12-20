@@ -353,8 +353,12 @@ async fn check_sse(
                     if journal_status == "completed" {
                         assert!(row.2.is_empty());
                         let mut tx = pool.begin().await.unwrap();
-                        let receipt = crate::app::llm::store::physical_result(&mut tx, run, call)
-                            .await.unwrap().unwrap();
+                        use crate::app::llm::store::observation::physical_results;
+                        let mut receipts = physical_results(&mut tx, run, &[call]).await.unwrap();
+                        assert!(physical_results(&mut tx, Uuid::new_v4(), &[call]).await.is_err());
+                        tx.commit().await.unwrap();
+                        let (id, _, receipt) = receipts.pop().unwrap().read().await.unwrap();
+                        assert_eq!(id, call);
                         assert_eq!(receipt["result"], "Texte natif");
                         assert_eq!((row.3,row.4),(13,6));
                     }

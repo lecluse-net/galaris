@@ -55,6 +55,48 @@ pub(super) const OBJECTS: &[&Object] = &[
     &watch("agents", "UPDATE OF deleted_at"),
 ];
 
+/// Project has checked the task. Confirm this exact file is still bound to
+/// it and that the caller has task-derived access throughout the read.
+pub(crate) async fn lock_task_access(
+    db: &mut sqlx::PgConnection,
+    task: i32,
+    file: uuid::Uuid,
+    user: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.task_file_bindings b
+         JOIN public.file_user_access a USING(file_id)
+         WHERE b.task_id=$1 AND b.file_id=$2 AND a.user_id=$3 AND a.via_task FOR SHARE OF a)",
+    )
+    .bind(task)
+    .bind(file)
+    .bind(user)
+    .fetch_one(db)
+    .await
+}
+
+/// A previous gain/change event carries no grant. Delivery must consult
+/// the recipient's current projection, including private agent ownership.
+pub(crate) async fn has_event_access(
+    db: &mut sqlx::PgConnection,
+    file: uuid::Uuid,
+    user: Option<i32>,
+    agent: Option<i32>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.file_user_access WHERE file_id=$1 AND user_id=$2
+           AND (via_task OR via_document OR via_chat))
+         OR EXISTS(SELECT FROM public.file_agent_access WHERE file_id=$1 AND agent_id=$3
+           AND (via_task OR via_document OR via_chat OR EXISTS (
+             SELECT FROM public.file_owners WHERE file_id=$1 AND agent_id=$3)))",
+    )
+    .bind(file)
+    .bind(user)
+    .bind(agent)
+    .fetch_one(db)
+    .await
+}
+
 /// Check the exact principal while holding the file lock until the destination
 /// alias commits. A project permission alone cannot authorize another domain.
 pub(crate) async fn can_reshare(
@@ -64,24 +106,50 @@ pub(crate) async fn can_reshare(
     role: Option<i32>,
     agent: Option<i32>,
 ) -> Result<bool, crate::core::http::ApiError> {
-    use crate::core::authorize::lock_any;
-    if sqlx::query_scalar::<_, uuid::Uuid>(
-        "SELECT id FROM files WHERE id=$1 AND backend='disk' AND deleted_at IS NULL
-         AND purged_at IS NULL FOR NO KEY UPDATE",
-    ).bind(file).fetch_optional(&mut **db).await?.is_none() {
+    can_reshare_all(db, &[file], user, role, agent).await
+}
+
+/// Take locks in identity order before reading access projections. Waiting on
+/// a concurrent file mutation must precede the snapshot used to authorize it.
+pub(crate) async fn can_reshare_all(
+    db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    files: &[uuid::Uuid],
+    user: Option<i32>,
+    role: Option<i32>,
+    agent: Option<i32>,
+) -> Result<bool, crate::core::http::ApiError> {
+    use crate::core::authorize::lock_granted_codes_in;
+    if files.is_empty() {
+        return Ok(true);
+    }
+    let mut ids = files.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    use crate::core::storage::{FileLock, lock_files};
+    if !lock_files(db, &ids, FileLock::NoKeyUpdate).await? {
         return Ok(false);
     }
     if let (None, Some(agent)) = (user, agent) {
-        return Ok(super::managed_metadata(db, agent, &[file]).await?.contains_key(&file));
+        return Ok(super::managed_metadata(db, agent, &ids).await?.len() == ids.len());
     }
     let Some(user) = user else { return Ok(false) };
-    let grant = sqlx::query_as::<_, (bool, bool, bool)>(
-        "SELECT via_task,via_document,via_chat FROM file_user_access WHERE file_id=$1 AND user_id=$2",
-    ).bind(file).bind(user).fetch_optional(&mut **db).await?;
-    let Some((task, document, chat)) = grant else { return Ok(false) };
-    Ok(task && lock_any(db, user, role, &["PROJECT_ACCESS", "PROJECT_EDIT"]).await?
-        || document && lock_any(db, user, role, &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"]).await?
-        || chat && lock_any(db, user, role, &["CHAT_ACCESS"]).await?)
+    const TASK: &[&str] = &["PROJECT_ACCESS", "PROJECT_EDIT"];
+    const DOCUMENT: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
+    const CHAT: &[&str] = &["CHAT_ACCESS"];
+    let codes = [TASK, DOCUMENT, CHAT].concat();
+    let grants = lock_granted_codes_in(db, user, role, &codes).await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.file_user_access WHERE file_id=ANY($1) AND user_id=$2
+         AND (via_task AND $3 OR via_document AND $4 OR via_chat AND $5)",
+    )
+    .bind(&ids)
+    .bind(user)
+    .bind(super::access::any(&grants, TASK))
+    .bind(super::access::any(&grants, DOCUMENT))
+    .bind(super::access::any(&grants, CHAT))
+    .fetch_one(&mut **db)
+    .await?;
+    Ok(count == ids.len() as i64)
 }
 
 pub(super) static REBUILD: ModuleReconciler = ModuleReconciler {

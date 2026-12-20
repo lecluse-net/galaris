@@ -108,7 +108,17 @@ pub(in crate::app::messenger) async fn verify(
     assert_eq!(passive, 2);
     sqlx::query("UPDATE messenger_messages SET counts_as_unread=true WHERE messenger_room_id=$1 AND remote_message_id='94'")
         .bind(room).execute(pool).await.unwrap();
+    let versions = || async move {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT m.xmin::text,l.xmin::text,f.xmin::text FROM public.messenger_messages m
+             JOIN public.messenger_message_files l ON l.message_id=m.id
+             JOIN public.messenger_files f ON f.id=l.file_id
+             WHERE m.messenger_room_id=$1 AND m.remote_message_id='94'",
+        ).bind(room).fetch_one(pool).await.unwrap()
+    };
+    let original = versions().await;
     let repeated = get("page_size=3").await;
+    assert_eq!(versions().await, original, "reopening the same history rewrote a receipt");
     assert_eq!(repeated["total"], 2);
     assert_eq!(repeated["provider_history"], true);
     assert_eq!(repeated["items"][0]["sender"]["is_ai"], false);

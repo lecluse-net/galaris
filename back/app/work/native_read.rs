@@ -4,11 +4,42 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, QueryBuilder};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 mod activity;
+mod memory;
+mod origins;
 pub(super) use activity::activity;
 pub(crate) use activity::inspect_workflow_work_items;
+pub(crate) use memory::{
+    MemoryCapture, file_memory_allowed, file_memory_scope, memory_capture, memory_scope,
+};
+pub(crate) use origins::{
+    active_browser_owners, agent_result_language, analysis_attempts, lineage_parents, lock_agent_source,
+    lock_execution_evidence, lock_mail_work_owner, lock_managed_revision, lock_plan,
+    review_sources, source_requester,
+};
+
+/// File Sharing has authorized the Work collection. Limit rows to the
+/// executing or requesting agent and only materialize details for one URI.
+pub(crate) async fn browse_files(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent: i32,
+    id: Option<&str>,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(include_str!("native_read/browse_files.sql"))
+        .bind(agent)
+        .bind(id)
+        .bind(query)
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&mut **tx)
+        .await
+}
 
 #[derive(Serialize)]
 struct Blocker {
@@ -105,10 +136,12 @@ pub(crate) async fn room_page(
     page: i64,
     size: i64,
 ) -> Result<Value, sqlx::Error> {
-    let sql = include_str!("native_read/room_page.sql")
-        .replace("/* room tree */", &room_tree_sql())
-        .replace("/* public work */", PROJECTION);
-    let (total, rows): (i64, Value) = sqlx::query_as(&sql)
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        include_str!("native_read/room_page.sql")
+            .replace("/* room tree */", room_tree_sql())
+            .replace("/* public work */", PROJECTION)
+    });
+    let (total, rows): (i64, Value) = sqlx::query_as(&SQL)
         .bind(room)
         .bind(anchor)
         .bind(managed_agent)
@@ -130,6 +163,53 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    /// Management is additive. A global manager still needs one of the
+    /// operation's specific rights under the same selected role.
+    pub(super) async fn lock(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        user: i32,
+        role: Option<i32>,
+        rights: &[&str],
+    ) -> Result<Option<Self>, sqlx::Error> {
+        const GLOBAL: &str = "AGENT_MANAGE_ALL";
+        let mut codes = rights.to_vec();
+        codes.push(GLOBAL);
+        let grants = crate::core::authorize::lock_granted_codes_in(tx, user, role, &codes).await?;
+        Ok(rights.iter().any(|right| grants.contains(*right)).then(|| Self {
+            user,
+            global: grants.contains(GLOBAL),
+        }))
+    }
+
+    pub(super) async fn may_edit(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        user: i32,
+        role: Option<i32>,
+        manager: i32,
+    ) -> Result<bool, sqlx::Error> {
+        Ok(Self::lock(tx, user, role, &["WORK_EDIT"]).await?
+            .is_some_and(|scope| scope.global || scope.user == manager))
+    }
+
+    pub(super) async fn contains(
+        self,
+        db: &mut PgConnection,
+        id: Uuid,
+        deleted: bool,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM public.work w
+             JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
+             WHERE w.id=$1 AND ($2 OR a.user_id=$3) AND (w.deleted_at IS NOT NULL)=$4)",
+        )
+        .bind(id)
+        .bind(self.global)
+        .bind(self.user)
+        .bind(deleted)
+        .fetch_one(db)
+        .await
+    }
+
     fn visible(self, query: &mut QueryBuilder<'_, sqlx::Postgres>) {
         query
             .push(VISIBLE)
@@ -368,10 +448,8 @@ pub(super) async fn children(
         .fetch_optional(db)
         .await?;
     Ok(value.map(|rows| {
-        rows.as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
+        let Value::Array(rows) = rows else { return Vec::new() };
+        rows.into_iter()
             .map(|mut row| {
                 if summary {
                     row["outcome"] = outcome(&row).into();
@@ -508,9 +586,12 @@ pub(super) fn redact(value: &mut Value) {
 
 /// Live Work descendants and causal delegations for the current Chat window.
 /// Bind the authorized room as $1 and the first visible message as $2.
-pub(crate) fn room_tree_sql() -> String {
-    include_str!("native_read/room_tree.sql").replace(
-        "/* visible rounds */",
-        crate::app::conversation::activity::ROOM_ROUNDS,
-    )
+pub(crate) fn room_tree_sql() -> &'static str {
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        include_str!("native_read/room_tree.sql").replace(
+            "/* visible rounds */",
+            crate::app::conversation::activity::ROOM_ROUNDS,
+        )
+    });
+    SQL.as_str()
 }

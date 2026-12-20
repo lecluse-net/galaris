@@ -93,7 +93,16 @@ async fn public_text_is_batched_before_sequence_assignment_and_survives_cold_rea
         assert_eq!(*reader.borrow_and_update(), 2);
         assert_eq!(cache_size(run.0, run.1), (2, answer.len()));
         assert!(writer.push(&close).await.is_err());
+        let live = run.tail(0).await;
         drop(writer);
+        assert_eq!(cache_size(run.0, run.1), (0, 0));
+        let replay = run.tail(0).await;
+        assert_eq!(live.len(), replay.len());
+        for (frame, persisted) in live.iter().zip(replay) {
+            assert_eq!(frame.sequence, persisted.sequence);
+            assert_eq!(frame.call, persisted.call);
+            assert_eq!(frame.message, persisted.message);
+        }
         let remaining = run.tail(1).await;
         assert_eq!(remaining.len(), 1);
         let last = &remaining[0];

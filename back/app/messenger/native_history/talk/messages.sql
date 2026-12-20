@@ -29,15 +29,19 @@ WITH events AS (
     WHERE m.messenger_room_id=excluded.messenger_room_id AND m.service_id=excluded.service_id
       AND m.platform=excluded.platform AND m.deleted_at IS NULL
       AND NOT (m.metadata ?| ARRAY['rust_external_delivery/v1','native_goal_reply','rust_external_observation'])
+      AND (m.text,m.attachments,m.created_at,m.metadata,m.messenger_user_id,m.sender_messenger_user_id,m.user_id)
+          IS DISTINCT FROM (excluded.text,excluded.attachments,excluded.created_at,m.metadata || excluded.metadata,
+                            excluded.messenger_user_id,excluded.sender_messenger_user_id,excluded.user_id)
     RETURNING id,remote_message_id,direction
 ), visible AS (
     SELECT * FROM recorded
     UNION ALL
-    -- Reopening history must retain the recipient and the original delivery evidence.
+    -- Unchanged imports and protected live deliveries keep their existing IDs.
+    -- The receiver holds the exact connection and room locks through the page.
     SELECT m.id,m.remote_message_id,m.direction FROM public.messenger_messages m
     JOIN latest ON latest.remote=m.remote_message_id AND latest.direction=m.direction
     WHERE m.connection_id=$3 AND m.service_id=$4 AND m.messenger_room_id=$5 AND m.platform='nextcloud_talk'
-      AND m.deleted_at IS NULL AND m.metadata ?| ARRAY['rust_external_delivery/v1','native_goal_reply','rust_external_observation']
+      AND m.deleted_at IS NULL AND NOT EXISTS (SELECT FROM recorded WHERE recorded.id=m.id)
 )
 SELECT recorded.id FROM events JOIN visible recorded
   ON recorded.remote_message_id=events.remote AND recorded.direction=events.direction

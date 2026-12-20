@@ -11,7 +11,10 @@ use serde::Serialize;
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{app::llm::voice_turn_calls, core::http::ApiError};
+use crate::{
+    app::{harness::contracts::InferenceError, llm::voice_turn_calls},
+    core::http::ApiError,
+};
 
 use super::read::TurnDetail;
 
@@ -27,50 +30,39 @@ struct Session {
     finished_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Serialize, FromRow)]
-struct Agent {
-    id: i32,
-    code: String,
-    first_name: String,
-    last_name: String,
-    job_title: Option<String>,
-    personality: Option<String>,
-    job_description: Option<String>,
-    driver: String,
+#[derive(FromRow)]
+struct Context {
+    #[sqlx(flatten)]
+    session: Session,
+    agent: Option<serde_json::Value>,
 }
 
 pub(super) struct Dataset {
     turn: TurnDetail,
-    session: Session,
-    agent: Option<Agent>,
+    context: Context,
 }
 
 pub(super) async fn prepare(
     db: &mut PgConnection,
     turn: TurnDetail,
 ) -> Result<Option<Dataset>, sqlx::Error> {
-    let session = sqlx::query_as(
-        "SELECT id, revision, messenger_room_id, status, next_sequence, error, started_at, finished_at
-         FROM public.voice_sessions WHERE id=$1 AND deleted_at IS NULL",
+    // Keep an explicit list of exportable fields. An archived agent has no
+    // profile, but its recorded session remains readable to a global manager.
+    let context = sqlx::query_as(
+        "SELECT s.id, s.revision, s.messenger_room_id, s.status, s.next_sequence, s.error,
+                s.started_at, s.finished_at,
+                (SELECT jsonb_build_object(
+                    'id', id, 'code', code, 'first_name', first_name, 'last_name', last_name,
+                    'job_title', job_title, 'personality', personality,
+                    'job_description', job_description, 'driver', agent_driver)
+                 FROM public.agents WHERE id=$2 AND deleted_at IS NULL) AS agent
+         FROM public.voice_sessions s WHERE s.id=$1 AND s.deleted_at IS NULL",
     )
     .bind(turn.session_id)
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some(session) = session else {
-        return Ok(None);
-    };
-    let agent = sqlx::query_as(
-        "SELECT id, code, first_name, last_name, job_title, personality, job_description, agent_driver AS driver
-         FROM public.agents WHERE id=$1 AND deleted_at IS NULL",
-    )
     .bind(turn.agent_id)
     .fetch_optional(db)
     .await?;
-    Ok(Some(Dataset {
-        turn,
-        session,
-        agent,
-    }))
+    Ok(context.map(|context| Dataset { turn, context }))
 }
 
 impl Dataset {
@@ -96,9 +88,9 @@ impl Dataset {
         let mut output = b"{\"turn\":".to_vec();
         serde_json::to_writer(&mut output, &self.turn)?;
         output.extend_from_slice(b",\"session\":");
-        serde_json::to_writer(&mut output, &self.session)?;
+        serde_json::to_writer(&mut output, &self.context.session)?;
         output.extend_from_slice(b",\"agent\":");
-        serde_json::to_writer(&mut output, &self.agent)?;
+        serde_json::to_writer(&mut output, &self.context.agent)?;
         output.extend_from_slice(b",\"llm_calls\":[");
         Ok(Bytes::from(output))
     }
@@ -135,6 +127,32 @@ fn interrupted(_error: impl std::error::Error) -> io::Error {
     io::Error::other("Voice dataset stream was interrupted")
 }
 
+/// When the caller is about to persist an inspection, pin the same existing
+/// session, source room and manager through the caller's commit. Read the
+/// export in fresh statements after a possible lock wait.
+pub(crate) async fn inspect_locked_turn(
+    db: &mut PgConnection,
+    owner: Option<i32>,
+    id: Uuid,
+) -> Result<String, InferenceError> {
+    sqlx::query(
+        "SELECT t.id FROM public.conversation_rounds t
+         JOIN public.voice_sessions s ON s.id=t.voice_session_id AND s.deleted_at IS NULL
+         JOIN public.messenger_rooms r ON r.id=s.messenger_room_id AND r.id=t.room_id
+         JOIN public.connections c ON c.id=r.connection_id
+         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE t.id=$1 AND ($2::integer IS NULL OR a.user_id=$2)
+         FOR SHARE OF t,s,r,c,a",
+    )
+    .bind(id)
+    .bind(owner)
+    .fetch_optional(&mut *db)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    inspect_turn(db, owner, None, id).await
+}
+
 /// Share the history export's filters. A one-action receipt must fit in the
 /// approval ledger, so never return a truncated set of correlated calls.
 pub(crate) async fn inspect_turn(
@@ -157,7 +175,7 @@ pub(crate) async fn inspect_turn(
         .await
         .map_err(|_| Error::Storage)?
         .ok_or(Error::Forbidden)?;
-    if data.agent.is_none() {
+    if data.context.agent.is_none() {
         return Err(Error::Forbidden);
     }
     let mut bytes = data.prefix().map_err(|_| Error::Storage)?.to_vec();

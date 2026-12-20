@@ -477,46 +477,41 @@ pub(crate) async fn record_outcome(
 
     // Keep only the receipt on Work. AIResult and its messages remain in the
     // inference journal and are available even if a stale Work lease rejects it.
-    let path = [RECEIPT_KEY.to_owned(), inference_id.to_string()];
     let receipt = json!({"run_id": proof.claim.run_id, "status": state});
-    let existing = sqlx::query_scalar::<_, Option<Value>>(
-        "SELECT data #> $2::text[] FROM public.work_attempts WHERE id=$1",
-    )
-    .bind(proof.claim.attempt_id)
-    .bind(&path[..])
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    if let Some(existing) = existing {
-        return if existing == receipt {
-            Ok(Some(result))
-        } else {
-            Err(InferenceError::Protocol(
-                "A Work inference receipt is immutable.",
-            ))
-        };
-    }
-    let updated = sqlx::query(
-        "UPDATE public.work_attempts SET data = jsonb_set(
+    // Both rows are already pinned. First publication and immutable replay
+    // share one statement, without touching runtime activity on replay.
+    let (existing, recorded) = sqlx::query_as::<_, (Option<Value>, bool)>(
+        "WITH prior AS MATERIALIZED (
+           SELECT id,data #> ARRAY[$2::text,$3::text] AS receipt
+           FROM public.work_attempts WHERE id=$1
+         ), recorded AS (
+           UPDATE public.work_attempts a SET data = jsonb_set(
             CASE WHEN data#>>'{call_recovery,state}'='requested' AND data#>'{call_recovery,run_id}'=to_jsonb($5::uuid)
                  THEN jsonb_set(data,'{call_recovery,state}',to_jsonb('refused'::text)) ELSE data END,
             ARRAY[$2::text], COALESCE(data->$2, '{}'::jsonb) || jsonb_build_object($3::text,$4::jsonb)
          ) || jsonb_build_object('runtime_activity', jsonb_build_object('run_id',$5::uuid,'at',clock_timestamp()))
-         WHERE id=$1 AND lease_token=$6
-           AND $7::timestamptz > clock_timestamp()
-           AND (data->$2 IS NULL OR jsonb_typeof(data->$2)='object')",
+           FROM prior WHERE a.id=prior.id AND prior.receipt IS NULL AND a.lease_token=$6
+             AND $7::timestamptz > clock_timestamp()
+             AND (data->$2 IS NULL OR jsonb_typeof(data->$2)='object')
+           RETURNING a.id
+         )
+         SELECT prior.receipt, EXISTS(SELECT FROM recorded) FROM prior",
     )
     .bind(proof.claim.attempt_id)
     .bind(RECEIPT_KEY)
     .bind(inference_id.to_string())
-    .bind(receipt)
+    .bind(&receipt)
     .bind(proof.claim.run_id)
     .bind(proof.lease_token)
     .bind(active.lease_until)
-    .execute(&mut **transaction)
+    .fetch_one(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    if updated.rows_affected() != 1 {
+    if let Some(existing) = existing {
+        if existing != receipt {
+            return Err(InferenceError::Protocol("A Work inference receipt is immutable."));
+        }
+    } else if !recorded {
         return Err(InferenceError::Forbidden);
     }
     Ok(Some(result))
@@ -721,11 +716,15 @@ pub(crate) async fn check_generation(
 ) -> Result<bool, InferenceError> {
     let proof = bound_proof(inference, request, authority)?;
     let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
-    active_proof(&mut tx, &proof, authority, None).await?;
-    if proof.claim.driver != WorkDriver::Internal
+    // The attempt is locked by active_proof. A request committed after this
+    // heartbeat wakes the next one, so quiet streams need no UPDATE.
+    let active = active_proof(&mut tx, &proof, authority, None).await?;
+    if !active.recovery_requested
+        || proof.claim.driver != WorkDriver::Internal
         || !proof.step.is_execute()
         || !matches!(request.output, crate::app::harness::contracts::Output::Text)
     {
+        tx.commit().await.map_err(|_| InferenceError::Storage)?;
         return Ok(false);
     }
     let accepted=sqlx::query(

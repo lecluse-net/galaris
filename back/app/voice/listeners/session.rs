@@ -1,7 +1,7 @@
 use super::{Account, AppState, Scope, admitted, profile};
 use crate::app::{
     chat::incoming::{self, Audio, Peer},
-    messenger::external_ingress::resolve_identity,
+    messenger::external_ingress::{create_audio_room, resolve_pair},
     voice::{history_notice, ownership::Ownership},
 };
 use sqlx::PgPool;
@@ -72,31 +72,28 @@ impl Call {
         .ok()?;
         // A duplicate provider event must never reopen a closed call. The
         // connection and stable upstream call ID form the replay boundary.
-        let audio_room:Uuid=sqlx::query_scalar(
-            "INSERT INTO public.messenger_rooms (id,connection_id,external_id,label,kind,conversation_type)
-             VALUES(gen_random_uuid(),$1,$2,left($3,500),'direct','audio')
-             ON CONFLICT(connection_id,external_id) DO NOTHING RETURNING id")
-            .bind(scope.connection_id).bind(external)
-            .bind(format!("{} audio — {room}",scope.protocol))
-            .fetch_optional(&mut *tx).await.ok()??;
+        let (audio_room, _) = create_audio_room(
+            &mut tx,
+            scope.connection_id,
+            &external,
+            &format!("{} audio — {room}", scope.protocol),
+            None,
+        )
+        .await
+        .ok()??;
         if sqlx::query_scalar::<_,bool>(
             "SELECT EXISTS(SELECT FROM messenger_rooms source JOIN messenger_rooms audio
              ON audio.connection_id=source.connection_id AND starts_with(audio.external_id,$3||':call:out:'||source.id::text||':')
              JOIN voice_sessions v ON v.messenger_room_id=audio.id AND v.status IN ('DIALING','ACTIVE') AND v.deleted_at IS NULL
              WHERE source.connection_id=$1 AND source.external_id=$2)")
             .bind(scope.connection_id).bind(room).bind(scope.protocol).fetch_one(&mut *tx).await.ok()? {return None;}
-        let mut users = [
+        let users = [
             (local, name.as_str(), Some(scope.agent_id)),
             (remote, remote, None),
         ];
-        users.sort_by_key(|u| u.0);
-        for participant in users {
-            let (user, _) = resolve_identity(&mut tx, scope.service_id, participant)
-                .await
-                .ok()?;
-            sqlx::query("INSERT INTO public.messenger_room_users(room_id,user_id,role) VALUES($1,$2,'member')")
-                .bind(audio_room).bind(user).execute(&mut *tx).await.ok()?;
-        }
+        resolve_pair(&mut tx, scope.service_id, users, audio_room)
+            .await
+            .ok()?;
         sqlx::query("INSERT INTO public.voice_sessions(id,messenger_room_id,started_at) VALUES($1,$2,clock_timestamp())")
             .bind(id).bind(audio_room).execute(&mut *tx).await.ok()?;
         history_notice::notify_update(&mut tx, id).await.ok()?;

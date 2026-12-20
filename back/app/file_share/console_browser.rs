@@ -23,6 +23,7 @@ use crate::{
 mod chat;
 pub(super) mod content;
 mod documents;
+pub(crate) use documents::internal_descriptors;
 #[cfg(target_os = "linux")]
 pub(crate) use documents::agent_resource;
 #[cfg(target_os = "linux")]
@@ -233,27 +234,35 @@ struct Binding {
     indexing: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Read,
+    Edit,
+    Recheck,
+}
+
 async fn access<'a>(
     state: &'a AppState,
     actor: &Actor,
     headers: &HeaderMap,
     agent: i32,
-    edit: bool,
+    mode: Mode,
     access: MetadataAccess,
 ) -> Result<(Transaction<'a, Postgres>, Option<Binding>), ApiError> {
-    let mut tx = state.pool.begin().await?;
+    let edit = mode == Mode::Edit;
     let grants = if edit { EDIT } else { access.grants() };
-    if !edit {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx)
-            .await?;
-    }
-    let permitted = if edit {
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, grants).await?
+    let mut tx = if edit {
+        state.pool.begin().await?
     } else {
-        authorize::check_any_in(&mut *tx, actor, grants).await?
+        state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?
     };
-    if !permitted {
+    let codes = [grants, GLOBAL].concat();
+    let approved = if edit {
+        authorize::lock_granted_codes_in(&mut tx, actor.user.id, actor.role_id, &codes).await?
+    } else {
+        authorize::granted_codes_in(&mut *tx, actor, &codes).await?
+    };
+    if !super::access::any(&approved, grants) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -266,17 +275,13 @@ async fn access<'a>(
             ),
         ));
     }
-    let global = if edit {
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?
+    let global = approved.contains("AGENT_MANAGE_ALL");
+    let allowed = if edit {
+        crate::app::agent::lock_managed(&mut tx, agent, actor.user.id, global).await?
     } else {
-        authorize::check_any_in(&mut *tx, actor, GLOBAL).await?
+        crate::app::agent::managed(&mut *tx, agent, actor.user.id, global).await?
     };
-    let allowed: Option<i32> = sqlx::query_scalar(if edit {
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE"
-    } else {
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3)"
-    }).bind(agent).bind(actor.user.id).bind(global).fetch_optional(&mut *tx).await?;
-    if allowed.is_none() {
+    if !allowed {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
@@ -288,11 +293,21 @@ async fn access<'a>(
     let started_at = chrono::Utc::now();
     let selection =
         ConsoleFiles::open_for_agent(&mut tx, agent, state.encryption.as_deref(), edit).await?;
-    let stamp: Option<String> = if let Some((id, _, mode)) = &selection
-        && mode == "known_uris"
+    // On the return path the journal insert itself checks the original
+    // stamp. Keep the fresh role, agent and Console account checks above.
+    let stamp = if mode != Mode::Recheck
+        && let Some((id, _, indexing)) = &selection
+        && indexing == "known_uris"
     {
-        sqlx::query_scalar(concat!(include_str!("live_bindings.sql"),"SELECT binding_stamp FROM live_bindings WHERE connection_id=$2 AND indexing_mode='known_uris'"))
-            .bind(agent).bind(id).fetch_optional(&mut *tx).await?
+        static STAMP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            super::catalogue_binding::targeted_sql()
+                + "SELECT binding_stamp FROM live_bindings WHERE connection_id=$2 AND indexing_mode='known_uris'"
+        });
+        sqlx::query_scalar(&STAMP)
+            .bind(agent)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
     } else {
         None
     };
@@ -325,7 +340,7 @@ async fn read_with_access(
     reference: Reference,
     rights: MetadataAccess,
 ) -> Result<(Binding, String), ApiError> {
-    let (tx, binding) = access(state, actor, headers, reference.agent_id, false, rights).await?;
+    let (tx, binding) = access(state, actor, headers, reference.agent_id, Mode::Read, rights).await?;
     tx.commit().await?;
     Ok((
         binding.ok_or_else(|| unavailable(headers))?,
@@ -787,7 +802,7 @@ async fn rename(
         )
         .await;
     }
-    let (tx, binding) = access(&state, &actor, &headers, reference.agent_id, true, MetadataAccess::Browser).await?;
+    let (tx, binding) = access(&state, &actor, &headers, reference.agent_id, Mode::Edit, MetadataAccess::Browser).await?;
     let binding = binding.ok_or_else(|| unavailable(&headers))?;
     let path = parse(&reference.uri, &headers)?;
     let name = uri::rename_name(&request.name).ok_or_else(|| invalid(&headers))?;
@@ -857,7 +872,7 @@ async fn remove(
         )
         .await;
     }
-    let (tx, binding) = access(&state, &actor, &headers, query.agent_id, true, MetadataAccess::Browser).await?;
+    let (tx, binding) = access(&state, &actor, &headers, query.agent_id, Mode::Edit, MetadataAccess::Browser).await?;
     let binding = binding.ok_or_else(|| unavailable(&headers))?;
     let path = parse(&query.uri, &headers)?;
     let entry = binding
@@ -904,7 +919,7 @@ async fn record(
     binding: &Binding,
     result: &Value,
 ) -> Result<(), ApiError> {
-    let (tx, current) = access(state, actor, headers, agent, false, binding.access).await?;
+    let (tx, current) = access(state, actor, headers, agent, Mode::Recheck, binding.access).await?;
     if current.is_none_or(|value| {
         value.id != binding.id || value.files != binding.files || value.indexing != binding.indexing
     }) {
@@ -914,26 +929,12 @@ async fn record(
     if binding.indexing != "known_uris" {
         return Ok(());
     }
-    let payload = if let Some(hits) = result["hits"].as_array() {
-        let entries = hits.iter().map(|hit| &hit["resource"]).collect::<Vec<_>>();
-        json!({"kind":"ResourceListing","recursive":true,"result":{"uri":result["uri"],"entries":entries,"truncated":true}})
-    } else if result["entries"].is_array() {
-        json!({"kind":"ResourceListing","recursive":false,"result":result})
-    } else {
-        json!({"kind":"ResourceDescriptor","recursive":false,"result":result})
-    };
+    let Some(stamp) = binding.stamp.as_deref() else { return Ok(()) };
     let mut tx = state.pool.begin().await?;
-    let queued = sqlx::query(concat!(include_str!("live_bindings.sql"),"
-        INSERT INTO public.file_observation_repairs
-            (id,agent_id,connection_id,binding_stamp,runtime,started_at,payload,status,attempts,next_attempt_at)
-        SELECT gen_random_uuid(),agent_id,connection_id,binding_stamp,'internal',$3,$4,'pending',0,statement_timestamp()
-        FROM live_bindings WHERE connection_id=$2 AND service_code='console'
-           AND indexing_mode='known_uris' AND binding_stamp=$5
-    ")).bind(agent).bind(binding.id).bind(binding.started_at).bind(payload).bind(&binding.stamp)
-        .execute(&mut *tx).await?;
-    if queued.rows_affected() > 0 {
-        super::observations::wake_repair(&mut tx).await?;
-    }
+    use super::observations::{Browser, Observation};
+    Observation { agent, connection: binding.id, stamp, started: binding.started_at }
+        .record(&mut tx, Browser::Console, result)
+        .await?;
     tx.commit().await?;
     Ok(())
 }

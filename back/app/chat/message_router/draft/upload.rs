@@ -4,7 +4,7 @@
 use super::*;
 use crate::core::{
     http::file_response::source_code,
-    storage::{DiskError, DiskIdentity, StagedFile, configured_file_root, display_name, file_key},
+    storage::{DiskError, DiskIdentity, FileRegistration, StagedFile, configured_file_root, display_name},
 };
 use axum::{extract::Multipart, http::StatusCode};
 
@@ -129,6 +129,13 @@ async fn capacity(db: &mut Tx<'_>) -> Result<(u64, u64), Error> {
     Ok(crate::app::messenger::native_resources::files::capacity(db).await?)
 }
 
+async fn lock_capacity(db: &mut Tx<'_>) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('chat.upload.capacity',0))")
+        .execute(&mut **db)
+        .await?;
+    Ok(())
+}
+
 // Include uncommitted stages in this server's quota. The publication lock
 // below also serializes the final accounting between server instances.
 static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -186,56 +193,12 @@ pub(super) async fn receive(
         .map_err(multipart)?
         .filter(|field| field.name() == Some("file"))
         .ok_or(Rejection::Invalid("Missing attachment."))?;
-    let mut incoming = Incoming::read(field, disk, key, (limit, available)).await?;
+    let incoming = Incoming::read(field, disk, key, (limit, available)).await?;
     if input.next_field().await.map_err(multipart)?.is_some() {
         return Err(Rejection::Invalid("A single attachment is required.").into());
     }
-
-    let mut db = authorize_draft(&state, &actor, room, &headers).await?;
-    lock_draft(&mut db, scope).await?;
-    // Serialize the per-session count and key claim with Python draft uploads.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-        .bind(format!("draft-files:{}:{room}", scope.user))
-        .execute(&mut *db)
-        .await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('chat.upload.capacity',0))")
-        .execute(&mut *db)
-        .await?;
-    if let Some(item) = files::lookup(&mut db, scope, key).await? {
-        db.commit().await?;
-        return Ok(Json(item));
-    }
-    let occupied = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM public.chat_draft_files WHERE id=$1)",
-    )
-    .bind(key)
-    .fetch_one(&mut *db)
-    .await?;
-    if occupied {
-        return Err(Rejection::Denied.into());
-    }
-    let count = sqlx::query_scalar::<_,i64>("SELECT count(*) FROM public.chat_draft_files WHERE user_id=$1 AND room_id=$2 AND session_key=$3")
-        .bind(scope.user).bind(room).bind(scope.family).fetch_one(&mut *db).await?;
-    if count >= 20 {
-        return Err(Rejection::Invalid("A draft accepts at most 20 attachments").into());
-    }
-    let (id, disk) = incoming
-        .register_inner(&mut db, Some(scope.user), 0)
-        .await?;
-    sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
-        .bind(id)
-        .bind(alias(scope, key))
-        .execute(&mut *db)
-        .await?;
-    sqlx::query("INSERT INTO public.chat_draft_files(id,user_id,room_id,session_key,file_id) VALUES($1,$2,$3,$4,$5)")
-        .bind(key).bind(scope.user).bind(room).bind(scope.family).bind(id).execute(&mut *db).await?;
-    let item = incoming.item.clone();
-    if let Some(chat_root) = chat_root {
-        incoming.reserved.publication_lock =
-            Some(shared_quota::acquire(&mut db, chat_root, root, item.size).await?);
-    }
-    Incoming::commit_batch(db, vec![(incoming, id, disk)]).await?;
-    Ok(Json(item))
+    let db = authorize_draft(&state, &actor, room, &headers).await?;
+    incoming.store_private(db, scope, root, chat_root).await.map(Json)
 }
 
 pub(in crate::app::chat::message_router) struct Incoming {
@@ -245,6 +208,69 @@ pub(in crate::app::chat::message_router) struct Incoming {
 }
 
 impl Incoming {
+    async fn store_private(
+        mut self,
+        mut db: Tx<'static>,
+        scope: Scope<'_>,
+        root: std::path::PathBuf,
+        chat_root: Option<std::path::PathBuf>,
+    ) -> Result<File, Error> {
+        lock_draft(&mut db, scope).await?;
+        // Serialize the per-session count and key claim with Python draft uploads.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(format!("draft-files:{}:{}", scope.user, scope.room))
+            .execute(&mut *db)
+            .await?;
+        lock_capacity(&mut db).await?;
+        let key = self.item.key;
+        let (occupied, count) = sqlx::query_as::<_, (bool, i64)>(
+            "SELECT EXISTS(SELECT FROM public.chat_draft_files WHERE id=$1), count(*)
+             FROM public.chat_draft_files WHERE user_id=$2 AND room_id=$3 AND session_key=$4",
+        )
+        .bind(key)
+        .bind(scope.user)
+        .bind(scope.room)
+        .bind(scope.family)
+        .fetch_one(&mut *db)
+        .await?;
+        if occupied {
+            // A concurrent retry may have won while the upload was streaming.
+            // Reuse it only after verifying ownership and the exact alias.
+            let item = files::lookup(&mut db, scope, key).await?.ok_or(Rejection::Denied)?;
+            db.commit().await?;
+            return Ok(item);
+        }
+        if count >= 20 {
+            return Err(Rejection::Invalid("A draft accepts at most 20 attachments").into());
+        }
+        let mut limits = capacity(&mut db).await?;
+        let disk = DiskIdentity::select(&mut db, &root).await.map_err(disk_error)?;
+        self.charge(&mut limits)?;
+        let id = Uuid::new_v4();
+        let uri = alias(scope, key);
+        self.staged.register(
+            &mut db, id, &self.item.name, &self.item.mime, Some(scope.user), Some(&uri),
+        ).await?;
+        sqlx::query(
+            "INSERT INTO public.chat_draft_files(id,user_id,room_id,session_key,file_id)
+             VALUES($1,$2,$3,$4,$5)",
+        )
+        .bind(key)
+        .bind(scope.user)
+        .bind(scope.room)
+        .bind(scope.family)
+        .bind(id)
+        .execute(&mut *db)
+        .await?;
+        let item = self.item.clone();
+        if let Some(chat_root) = chat_root {
+            self.reserved.publication_lock =
+                Some(shared_quota::acquire(&mut db, chat_root, root, item.size).await?);
+        }
+        Self::commit_batch(db, vec![(self, id, disk)]).await?;
+        Ok(item)
+    }
+
     async fn read(
         mut field: axum::extract::multipart::Field<'_>,
         disk: DiskIdentity,
@@ -287,47 +313,51 @@ impl Incoming {
         serde_json::json!({"sha256":self.staged.sha256(),"name":self.item.name,"mime":self.item.mime,"size":self.item.size})
     }
 
-    pub(in crate::app::chat::message_router) async fn register(
-        &self,
-        db: &mut Tx<'_>,
-        total: &mut u64,
-    ) -> Result<(Uuid, DiskIdentity), Rejection> {
-        let registration = self
-            .register_inner(db, None, *total)
-            .await
-            .map_err(Rejection::from)?;
-        *total += self.item.size;
-        Ok(registration)
+    pub(super) fn mime(&self) -> &str {
+        &self.item.mime
     }
 
-    async fn register_inner(
-        &self,
+    pub(super) async fn register_batch(
         db: &mut Tx<'_>,
-        created_by: Option<i32>,
-        pending: u64,
-    ) -> Result<(Uuid, DiskIdentity), Error> {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('chat.upload.capacity',0))")
-            .execute(&mut **db)
-            .await?;
+        files: Vec<Self>,
+    ) -> Result<Vec<(Self, Uuid, DiskIdentity)>, Error> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The serialized quota includes committed aliases. Direct files get
+        // their aliases later in this transaction, so charge this batch here.
+        lock_capacity(db).await?;
         let root = configured_file_root().ok_or(Rejection::Unavailable)?;
-        let item = &self.item;
-        let (limit, available) = capacity(db).await?;
-        if item.size > limit {
-            return Err(too_large(limit));
-        }
-        if item.size > available.saturating_sub(pending) {
-            return Err(full());
-        }
-        let id = Uuid::new_v4();
+        let mut limits = capacity(db).await?;
         let disk = DiskIdentity::select(db, &root).await.map_err(disk_error)?;
-        sqlx::query(
-        "INSERT INTO public.files(id,name,original_name,media_type,size_bytes,sha256,backend,storage_key,created_by)
-         VALUES($1,$2,$2,$3,$4,$5,'disk',$6,$7)",
-    ).bind(id).bind(&item.name).bind(&item.mime).bind(item.size as i64).bind(self.staged.sha256()).bind(file_key(id))
-        .bind(created_by)
-        .execute(&mut **db).await?;
+        let mut batch = Vec::with_capacity(files.len());
+        let mut hashes = Vec::with_capacity(files.len());
+        for file in files {
+            file.charge(&mut limits)?;
+            hashes.push(file.staged.sha256());
+            batch.push((file, Uuid::new_v4(), disk.clone()));
+        }
+        let manifests: Vec<_> = batch.iter().zip(&hashes).map(|((file, id, _), sha256)| {
+            FileRegistration {
+                id: *id,
+                name: &file.item.name,
+                media_type: &file.item.mime,
+                size_bytes: file.staged.size(),
+                sha256,
+                created_by: None,
+            }
+        }).collect();
+        let entries: Vec<_> = manifests.iter().map(|file| (file, None)).collect();
+        FileRegistration::register_chunk(db, &entries).await?;
+        Ok(batch)
+    }
 
-        Ok((id, disk))
+    fn charge(&self, (limit, available): &mut (u64, u64)) -> Result<(), Error> {
+        if self.item.size > *limit {
+            return Err(too_large(*limit));
+        }
+        *available = available.checked_sub(self.item.size).ok_or_else(full)?;
+        Ok(())
     }
 
     pub(in crate::app::chat::message_router) async fn commit_batch(
@@ -372,6 +402,7 @@ pub(super) async fn direct(
     let mut db = authorize_draft(&state, &actor, room, &headers).await?;
     let root = configured_file_root().ok_or(Rejection::Unavailable)?;
     let limits = capacity(&mut db).await?;
+    let disk = DiskIdentity::select(&mut db, &root).await.map_err(disk_error)?;
     db.commit().await?;
     let mut incoming = Vec::new();
     let mut keys = Vec::new();
@@ -383,13 +414,7 @@ pub(super) async fn direct(
             if incoming.len() + keys.len() >= 20 {
                 return Err(Rejection::Invalid("A message accepts at most 20 attachments.").into());
             }
-            let disk = {
-                let mut db = state.pool.acquire().await?;
-                DiskIdentity::select(&mut db, &root)
-                    .await
-                    .map_err(disk_error)?
-            };
-            incoming.push(Incoming::read(field, disk, Uuid::new_v4(), limits).await?);
+            incoming.push(Incoming::read(field, disk.clone(), Uuid::new_v4(), limits).await?);
             continue;
         }
         if name.len() > 64 || values.len() >= 24 || field.file_name().is_some() {

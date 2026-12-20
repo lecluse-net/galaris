@@ -1,9 +1,8 @@
 //! Provisioning of a managed runtime's hidden MCP principal. Synchronisation
 //! is distinct from explicit rotation. A credential is never a per-run grant.
-use crate::core::{http::ApiError, params::crypto::Encryption, user::random_token};
-use sha2::{Digest, Sha256};
+use super::credentials;
+use crate::core::{http::ApiError, params::crypto::Encryption};
 use sqlx::{PgPool, Postgres, Transaction};
-use subtle::ConstantTimeEq;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -41,13 +40,9 @@ async fn provision(
 ) -> Result<String, ApiError> {
     let mut tx = pool.begin().await?;
     lock(&mut tx, agent).await?;
-    sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(ApiError::internal)?;
+    crate::app::agent::lock_manager(&mut tx, agent)
+        .await?
+        .ok_or_else(ApiError::internal)?;
     if !rotate {
         let tokens: Vec<(String, String)> = sqlx::query_as(
             "SELECT token_encrypted,token_hash FROM public.agent_mcp_tokens
@@ -59,16 +54,8 @@ async fn provision(
         match tokens.as_slice() {
             [] => (),
             [(encrypted, digest)] => {
-                let token = key.decrypt(encrypted).map_err(|_| ApiError::internal())?;
-                if token.is_empty()
-                    || !bool::from(
-                        hex::encode(Sha256::digest(token.as_bytes()))
-                            .as_bytes()
-                            .ct_eq(digest.as_bytes()),
-                    )
-                {
-                    return Err(ApiError::internal());
-                }
+                let token = credentials::verified(key, encrypted, digest)
+                    .ok_or_else(ApiError::internal)?;
                 tx.commit().await?;
                 return Ok(token);
             }
@@ -76,11 +63,7 @@ async fn provision(
         }
     }
     remove(&mut tx, agent).await?;
-    let token = format!("mcp_{}", random_token::<48>()?);
-    sqlx::query("INSERT INTO public.agent_mcp_tokens(agent_id,label,token_encrypted,token_hash,enabled,hidden)
-        VALUES($1,'managed runtime (system)',$2,$3,true,true)")
-        .bind(agent).bind(key.encrypt(&token)).bind(hex::encode(Sha256::digest(token.as_bytes())))
-        .execute(&mut *tx).await?;
+    let token = credentials::issue(&mut tx, key, agent, credentials::Kind::Managed).await?.token;
     tx.commit().await?;
     Ok(token)
 }
@@ -134,7 +117,7 @@ async fn managed_token(
         JOIN public.agents a ON a.id=t.agent_id AND a.deleted_at IS NULL
         WHERE t.enabled AND t.hidden AND t.token_hash=$1 FOR SHARE OF t,a",
     )
-    .bind(hex::encode(Sha256::digest(bearer.as_bytes())))
+    .bind(credentials::digest(bearer))
     .fetch_optional(tx)
     .await
 }
@@ -157,16 +140,7 @@ pub(crate) async fn identity(
     Ok(match tokens.as_slice() {
         [] => RuntimeIdentity::Direct,
         [(token, true, cipher, digest)]
-            if key
-                .and_then(|k| k.decrypt(cipher).ok())
-                .is_some_and(|secret| {
-                    !secret.is_empty()
-                        && bool::from(
-                            hex::encode(Sha256::digest(secret.as_bytes()))
-                                .as_bytes()
-                                .ct_eq(digest.as_bytes()),
-                        )
-                }) =>
+            if key.and_then(|key| credentials::verified(key, cipher, digest)).is_some() =>
         {
             RuntimeIdentity::Managed(*token)
         }

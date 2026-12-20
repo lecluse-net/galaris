@@ -2,7 +2,7 @@
 
 use std::{io, path::PathBuf, sync::Arc};
 
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
 
 use super::{Corpus, SourceError, corpus::SavedSnapshot, load};
 
@@ -15,7 +15,7 @@ struct Sources {
 }
 
 enum Policy {
-    Packaged(OnceCell<Arc<Corpus>>),
+    Packaged(Mutex<Option<Arc<Corpus>>>),
     Development(Arc<Mutex<Option<SavedSnapshot>>>),
 }
 
@@ -28,7 +28,7 @@ impl Snapshots {
         let policy = if is_dev {
             Policy::Development(Arc::default())
         } else {
-            Policy::Packaged(OnceCell::new())
+            Policy::Packaged(Mutex::default())
         };
         Self(Arc::new(Sources { root, policy }))
     }
@@ -41,14 +41,18 @@ impl Snapshots {
     pub(crate) async fn current(&self) -> Result<Arc<Corpus>, SourceError> {
         let root = self.0.root.clone();
         match &self.0.policy {
-            Policy::Packaged(snapshot) => snapshot
-                .get_or_try_init(|| async {
-                    tokio::task::spawn_blocking(move || load(root.as_deref()).map(Arc::new))
-                        .await
-                        .map_err(io::Error::other)?
-                })
-                .await
-                .cloned(),
+            Policy::Packaged(snapshot) => {
+                let mut saved = snapshot.lock().await;
+                if let Some(corpus) = saved.as_ref() {
+                    return Ok(corpus.clone());
+                }
+                let corpus = tokio::task::spawn_blocking(move || load(root.as_deref()).map(Arc::new))
+                    .await.map_err(io::Error::other)??;
+                if corpus.retainable() {
+                    *saved = Some(corpus.clone());
+                }
+                Ok(corpus)
+            }
             Policy::Development(cache) => {
                 // Queue on the async lock, not on the blocking filesystem pool.
                 // The old Arc remains readable even while new sources are checked.

@@ -1,7 +1,10 @@
 //! Reference reads under explicit Agent administration delegation. The Service
 //! limits the set of peers, and a manager's own privileges limit it again.
 use super::{Deserialize, InferenceError, Map, Postgres, Transaction, Value, json};
-use crate::{app::services::native_capabilities::AgentReference, core::authorize};
+use crate::{
+    app::services::native_capabilities::{AgentReference, Reference},
+    core::{authorize, store},
+};
 
 const INVALID: InferenceError =
     InferenceError::InvalidRequest("Invalid agent administration arguments.");
@@ -45,54 +48,47 @@ impl Permit {
         asking: bool,
     ) -> Result<(i32, i32, Self), InferenceError> {
         let (service, connection, global_delegation) = query.account(tx, caller, asking).await?;
-        let manager: i32 = sqlx::query_scalar(
-            "SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(caller)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|_| InferenceError::Storage)?
-        .ok_or(InferenceError::Forbidden)?;
-        let extra_privilege = match query {
-            AgentReference::Account(_) => has(tx, manager, "CONNECTION_EDIT").await?,
+        let manager = crate::app::agent::lock_manager(tx, caller)
+            .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?;
+        let extra: &[&str] = match query {
+            AgentReference::Account(_) => &["CONNECTION_EDIT"],
             AgentReference::Change(op) if op.account() => {
-                asking && has(tx, manager, "CONNECTION_EDIT").await?
+                if !asking {
+                    return Err(InferenceError::Forbidden);
+                }
+                &["CONNECTION_EDIT"]
             }
+            AgentReference::Change(Reference::TeamSet) => &["TEAM_ACCESS", "TEAM_MEMBERS_EDIT"],
             AgentReference::Change(
-                crate::app::services::native_capabilities::Reference::TeamSet,
-            ) => {
-                has(tx, manager, "TEAM_ACCESS").await?
-                    && has(tx, manager, "TEAM_MEMBERS_EDIT").await?
-            }
-            AgentReference::Change(
-                crate::app::services::native_capabilities::Reference::AvatarDelete
-                | crate::app::services::native_capabilities::Reference::AvatarSet
-                | crate::app::services::native_capabilities::Reference::AvatarGenerate
-                | crate::app::services::native_capabilities::Reference::ProfileUpdate
-                | crate::app::services::native_capabilities::Reference::Archive
-                | crate::app::services::native_capabilities::Reference::AgentCreate,
-            ) => true,
+                Reference::AvatarDelete | Reference::AvatarSet | Reference::AvatarGenerate
+                | Reference::ProfileUpdate | Reference::Archive | Reference::AgentCreate,
+            ) => &[],
             AgentReference::Change(op) => {
-                global_delegation
-                    && has(tx, manager, "AGENT_MANAGE_ALL").await?
-                    && (!op.group()
-                        || (has(tx, manager, "TEAM_ACCESS").await?
-                            && has(tx, manager, "TEAM_EDIT").await?))
+                if !global_delegation {
+                    return Err(InferenceError::Forbidden);
+                }
+                if op.group() {
+                    &["AGENT_MANAGE_ALL", "TEAM_ACCESS", "TEAM_EDIT"]
+                } else {
+                    &["AGENT_MANAGE_ALL"]
+                }
             }
-            AgentReference::Groups | AgentReference::Memberships => {
-                has(tx, manager, "TEAM_ACCESS").await?
-            }
-            AgentReference::Blockers => has(tx, manager, "WORK_EDIT").await?,
-            AgentReference::Options
-            | AgentReference::Titles
-            | AgentReference::Harness
-            | AgentReference::SetHarness
-            | AgentReference::ResetHarness => true,
+            AgentReference::Groups | AgentReference::Memberships => &["TEAM_ACCESS"],
+            AgentReference::Blockers => &["WORK_EDIT"],
+            AgentReference::Options | AgentReference::Titles | AgentReference::Harness
+            | AgentReference::SetHarness | AgentReference::ResetHarness => &[],
         };
-        if !extra_privilege || !has(tx, manager, "AGENT_EDIT").await? {
+        let mut codes = vec!["AGENT_EDIT", "AGENT_MANAGE_ALL"];
+        codes.extend_from_slice(extra);
+        let grants = authorize::lock_granted_codes_in(tx, manager, None, &codes)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        if !grants.contains("AGENT_EDIT") || !extra.iter().all(|&code| grants.contains(code)) {
             return Err(InferenceError::Forbidden);
         }
-        let global_manager = has(tx, manager, "AGENT_MANAGE_ALL").await?;
+        let global_manager = grants.contains("AGENT_MANAGE_ALL");
         Ok((
             service,
             connection,
@@ -225,10 +221,11 @@ impl Permit {
     }
 }
 
-async fn has(tx: &mut Tx<'_>, manager: i32, code: &str) -> Result<bool, InferenceError> {
-    authorize::lock_any(tx, manager, None, &[code])
+async fn has_all(tx: &mut Tx<'_>, manager: i32, codes: &[&str]) -> Result<bool, InferenceError> {
+    let grants = authorize::lock_granted_codes_in(tx, manager, None, codes)
         .await
-        .map_err(|_| InferenceError::Storage)
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(codes.iter().all(|&code| grants.contains(code)))
 }
 
 fn default_limit() -> i64 {
@@ -255,9 +252,22 @@ impl Permit {
         use crate::app::harnesses::{self, DriverChoice};
         let choice = match self.query {
             AgentReference::Change(change) => {
-                return self
-                    .persist_reference(tx, change, Value::Object(args), encryption)
-                    .await;
+                let result = self.persist_reference(tx, change, Value::Object(args), encryption).await?;
+                // This may still be an approval savepoint. Only the outer
+                // commit publishes the invalidation.
+                let tables: &[&str] = match change {
+                    Reference::GroupCreate | Reference::GroupUpdate => &["agent_groups"],
+                    Reference::GroupDelete => &["agent_groups", "agent_teams"],
+                    Reference::TitleCreate | Reference::TitleDelete | Reference::TitleUpdate => &["titles"],
+                    Reference::TeamSet => &["agent_teams"],
+                    Reference::AvatarDelete | Reference::AvatarSet | Reference::AvatarGenerate => &["agents"],
+                    Reference::ProfileUpdate => &["agents", "agent_teams"],
+                    Reference::AgentCreate | Reference::Archive => &["agents", "agent_teams", "connections"],
+                    Reference::AccountCreate | Reference::AccountDelete | Reference::AccountFunction
+                    | Reference::AccountRemoveParam | Reference::AccountParams | Reference::AccountUpdate => return Ok(result),
+                };
+                store::stage(tx, tables).await.map_err(|_| InferenceError::Storage)?;
+                return Ok(result);
             }
             AgentReference::SetHarness => DriverChoice::Endpoint(
                 args.get("harness_id")
@@ -283,7 +293,7 @@ impl Permit {
             .and_then(|v| i32::try_from(v).ok())
             .ok_or(INVALID)?;
         self.target(tx, id).await?;
-        harnesses::change_admin_harness(
+        let result = harnesses::change_admin_harness(
             tx,
             id,
             self.manager,
@@ -291,7 +301,9 @@ impl Permit {
             choice,
             encryption.ok_or(InferenceError::Forbidden)?,
         )
-        .await
+        .await?;
+        store::stage(tx, &["agents"]).await.map_err(|_| InferenceError::Storage)?;
+        Ok(result)
     }
 
     pub(crate) async fn verify_change(
@@ -363,15 +375,36 @@ pub(crate) async fn lock_shared_team(
     caller: i32,
     id: i32,
 ) -> Result<(), InferenceError> {
-    sqlx::query_scalar::<_, i32>(
-        "SELECT team_id FROM public.agent_team_peers
-         WHERE agent_id=$1 AND peer_id=$2 ORDER BY team_id LIMIT 1 FOR SHARE",
+    lock_shared_teams(tx, caller, &[id]).await
+}
+
+/// Pin one live common team per peer without loading the team's whole roster.
+/// The caller has already checked management of each target agent.
+pub(crate) async fn lock_shared_teams(
+    tx: &mut Tx<'_>,
+    caller: i32,
+    ids: &[i32],
+) -> Result<(), InferenceError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut ids = ids.to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    let granted = sqlx::query_scalar::<_, i32>(
+        "SELECT target.id FROM unnest($2::integer[]) target(id)
+         JOIN LATERAL (
+            SELECT team_id FROM public.agent_team_peers
+            WHERE agent_id=$1 AND peer_id=target.id ORDER BY team_id LIMIT 1 FOR SHARE
+         ) shared ON true ORDER BY target.id",
     )
     .bind(caller)
-    .bind(id)
-    .fetch_optional(&mut **tx)
+    .bind(&ids)
+    .fetch_all(&mut **tx)
     .await
-    .map_err(|_| InferenceError::Storage)?
-    .ok_or(InferenceError::Forbidden)?;
+    .map_err(|_| InferenceError::Storage)?;
+    if granted != ids {
+        return Err(InferenceError::Forbidden);
+    }
     Ok(())
 }

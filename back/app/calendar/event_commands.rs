@@ -14,22 +14,19 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    event_store::{self as store, Event, Feed, Receipt, Save},
+    event_store::{self as store, Event, EventKey, Feed, Receipt, Save},
     ical::{self, Component, Property, Temporal},
     journal::decrypt,
-    router::{begin_edit, invalid, missing},
+    router::{begin_edit, begin_execution, invalid, missing},
 };
 use crate::{
     app::{contact::reference, process::scheduled_definition},
     core::{
-        authorize,
         http::{ApiError, AppState},
         params::crypto::Encryption,
         user::Actor,
     },
 };
-
-const PROCESS: &[&str] = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
 
 fn forbidden(detail: &'static str) -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, detail)
@@ -91,16 +88,6 @@ async fn validate_contact(
         .await?
     {
         return Err(invalid("Contact not found for this calendar agent"));
-    }
-    Ok(())
-}
-
-async fn process_privilege(
-    db: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-) -> Result<(), ApiError> {
-    if !authorize::lock_any(db, actor.user.id, actor.role_id, PROCESS).await? {
-        return Err(forbidden("Process launch permission is required"));
     }
     Ok(())
 }
@@ -304,22 +291,48 @@ pub(super) async fn create(
     Json(data): Json<Create>,
 ) -> Result<(StatusCode, Json<Receipt>), ApiError> {
     let encryption = key(&state)?;
-    let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    // Contact merges lock the directory before touching Calendar references.
-    let owner = store::event_feed(&mut tx, id, actor.user.id, global, None, true, false)
-        .await?
-        .agent_id;
-    if data.process_definition_id.is_some() {
-        process_privilege(&mut tx, &actor).await?;
-    }
-    validate_contact(&mut tx, owner, data.contact_id).await?;
-    let feed = store::event_feed(&mut tx, id, actor.user.id, global, None, true, true).await?;
-    if feed.agent_id != owner {
-        return Err(conflict("Calendar ownership changed"));
-    }
+    let (mut tx, global, launch) = begin_execution(&state, &actor, &headers, true).await?;
+    let feed = edit_target(
+        &mut tx, &actor, global, id, None, data.contact_id, data.process_definition_id.is_some() && !launch,
+    ).await?;
     let (result, created) = create_in(&mut tx, &feed, encryption, data, Some(actor.user.id)).await?;
     crate::core::events::Fact::CalendarEventCreated.commit_if(tx, created).await?;
     Ok((StatusCode::CREATED, Json(result)))
+}
+
+/// Acquire the directory lock before the feed when linking a contact.
+async fn edit_target(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    global: bool,
+    id: i32,
+    event: Option<Uuid>,
+    contact: Option<Uuid>,
+    process_denied: bool,
+) -> Result<Feed, ApiError> {
+    if contact.is_none() && !process_denied {
+        return store::event_feed(tx, id, actor.user.id, global, event, true, true).await;
+    }
+    let owner = store::event_feed(tx, id, actor.user.id, global, event, true, false).await?.agent_id;
+    if process_denied {
+        return Err(forbidden("Process launch permission is required"));
+    }
+    validate_contact(tx, owner, contact).await?;
+    let feed = store::event_feed(tx, id, actor.user.id, global, event, true, true).await?;
+    if feed.agent_id != owner {
+        return Err(conflict("Calendar ownership changed"));
+    }
+    Ok(feed)
+}
+
+pub(super) async fn create_locked_for_agent(
+    db: &mut PgConnection,
+    feed: &Feed,
+    encryption: &Encryption,
+    data: Create,
+) -> Result<Receipt, ApiError> {
+    validate_contact(db, feed.agent_id, data.contact_id).await?;
+    create_in(db, feed, encryption, data, None).await.map(|(receipt, _)| receipt)
 }
 
 pub(super) async fn create_for_agent(
@@ -329,21 +342,17 @@ pub(super) async fn create_for_agent(
     encryption: &Encryption,
     data: Create,
 ) -> Result<Receipt, ApiError> {
-    let owner: i32 = sqlx::query_scalar(
-        "SELECT c.agent_id FROM public.calendar_feeds f
-        JOIN public.connections c ON c.id=f.connection_id
-        WHERE f.id=$1 AND c.id=ANY($2) AND c.active AND f.deleted_at IS NULL",
-    )
-    .bind(id)
-    .bind(connections)
-    .fetch_optional(&mut *db)
-    .await?
-    .ok_or_else(|| missing("Calendar not found"))?;
-    validate_contact(db, Some(owner), data.contact_id).await?;
+    let owner = if data.contact_id.is_some() {
+        let owner = store::delegated_owner(db, connections, id).await?;
+        validate_contact(db, Some(owner), data.contact_id).await?;
+        Some(owner)
+    } else {
+        None
+    };
     let feed = store::delegated_feed(db, connections, id, true)
         .await?
         .ok_or_else(|| missing("Calendar not found"))?;
-    if feed.agent_id != Some(owner) {
+    if owner.is_some() && feed.agent_id != owner {
         return Err(conflict("Calendar ownership changed"));
     }
     create_in(db, &feed, encryption, data, None).await.map(|(receipt, _)| receipt)
@@ -718,20 +727,11 @@ pub(super) async fn update(
 ) -> Result<Json<Receipt>, ApiError> {
     data.validate()?;
     let encryption = key(&state)?;
-    let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
-    let owner = store::event_feed(&mut tx, id, actor.user.id, global, Some(event), true, false)
-        .await?
-        .agent_id;
-    if data.process_definition_id.is_some() {
-        process_privilege(&mut tx, &actor).await?;
-    }
-    validate_contact(&mut tx, owner, data.contact_id.flatten()).await?;
-    let feed =
-        store::event_feed(&mut tx, id, actor.user.id, global, Some(event), true, true).await?;
-    if feed.agent_id != owner {
-        return Err(conflict("Calendar ownership changed"));
-    }
-    let (result, facts) = update_in(&mut tx, &feed, event, data, encryption, Some(actor.user.id)).await?;
+    let (mut tx, global, launch) = begin_execution(&state, &actor, &headers, true).await?;
+    let feed = edit_target(
+        &mut tx, &actor, global, id, Some(event), data.contact_id.flatten(), data.process_definition_id.is_some() && !launch,
+    ).await?;
+    let (result, facts) = update_in(&mut tx, &feed, EventKey::Id(event), data, encryption, Some(actor.user.id)).await?;
     crate::core::events::commit(tx, facts).await?;
     Ok(Json(result))
 }
@@ -739,18 +739,17 @@ pub(super) async fn update(
 pub(super) async fn update_in(
     tx: &mut PgConnection,
     feed: &Feed,
-    event: Uuid,
+    event: EventKey<'_>,
     mut data: Update,
     encryption: &Encryption,
     actor: Option<i32>,
 ) -> Result<(Receipt, Vec<Fact>), ApiError> {
-    let id = feed.id;
     data.validate()?;
     if actor.is_none() {
         validate_contact(tx, feed.agent_id, data.contact_id.flatten()).await?;
     }
     writable(feed)?;
-    let event = store::by_id(&mut *tx, id, event, true).await?;
+    let event = event.lock(tx, feed.id).await?;
     revision(&event, data.expected_revision)?;
     restrict_provider(feed, event.recurring || data.rrule.is_some())?;
     let contact = if data.clear_contact {
@@ -853,7 +852,7 @@ pub(super) async fn delete(
     let feed =
         store::event_feed(&mut tx, id, actor.user.id, global, Some(event), true, true).await?;
     let series = data.scope == Scope::Series;
-    let result = delete_in(&mut tx, &feed, event, data, encryption, Some(actor.user.id)).await?;
+    let result = delete_in(&mut tx, &feed, EventKey::Id(event), data, encryption, Some(actor.user.id)).await?;
     let fact = if series { Fact::CalendarEventDeleted } else { Fact::CalendarOccurrenceExcluded };
     fact.commit(tx).await?;
     Ok(Json(result))
@@ -862,14 +861,13 @@ pub(super) async fn delete(
 pub(super) async fn delete_in(
     tx: &mut PgConnection,
     feed: &Feed,
-    event: Uuid,
+    event: EventKey<'_>,
     data: Delete,
     encryption: &Encryption,
     actor: Option<i32>,
 ) -> Result<Receipt, ApiError> {
-    let id = feed.id;
     writable(feed)?;
-    let event = store::by_id(&mut *tx, id, event, true).await?;
+    let event = event.lock(tx, feed.id).await?;
     revision(&event, data.expected_revision)?;
     let result = if data.scope == Scope::Series {
         store::delete(&mut *tx, feed, &event, encryption, actor, true).await?
@@ -942,85 +940,11 @@ pub(super) async fn resolve(
     if data.expected_revision != event.revision || !event.conflict {
         return Err(conflict("Conflict version changed"));
     }
-    let result = match data.choice {
-        Choice::Local if event.deleted => {
-            writable(&feed)?;
-            store::delete(
-                &mut tx,
-                &feed,
-                &event,
-                encryption,
-                Some(actor.user.id),
-                true,
-            )
-            .await?
-        }
-        Choice::Local => {
-            writable(&feed)?;
-            let document = store::document(&mut tx, &event, encryption).await?;
-            store::save(
-                &mut tx,
-                &feed,
-                encryption,
-                Save {
-                    document: &document,
-                    existing: Some(&event),
-                    contact: event.contact_id,
-                    process: event.process_definition_id,
-                    parent: None,
-                    actor: Some(actor.user.id),
-                    local: true,
-                    scheduled_by_agent: event.process_scheduled_by_agent,
-                },
-            )
-            .await?
-        }
-        Choice::Remote => {
-            let remote = event
-                .remote_content_encrypted
-                .clone()
-                .map(|value| decrypt(value, Some(encryption)))
-                .transpose()?
-                .filter(|s| !s.is_empty());
-            if let Some(remote) = remote {
-                let document = ical::parse(&remote).map_err(invalid)?;
-                store::save(
-                    &mut tx,
-                    &feed,
-                    encryption,
-                    Save {
-                        document: &document,
-                        existing: Some(&event),
-                        // The remote calendar owns the iCalendar fields only.
-                        // Keep local references and the authority of the scheduler.
-                        contact: event.contact_id,
-                        process: event.process_definition_id,
-                        parent: None,
-                        actor: Some(actor.user.id),
-                        local: false,
-                        scheduled_by_agent: event.process_scheduled_by_agent,
-                    },
-                )
-                .await?
-            } else if !event.deleted {
-                store::delete(
-                    &mut tx,
-                    &feed,
-                    &event,
-                    encryption,
-                    Some(actor.user.id),
-                    false,
-                )
-                .await?
-            } else {
-                sqlx::query("UPDATE public.calendar_events SET conflict=false WHERE id=$1")
-                    .bind(event.id)
-                    .execute(&mut *tx)
-                    .await?;
-                store::by_id(&mut tx, id, event.id, false).await?
-            }
-        }
-    };
+    let local = matches!(data.choice, Choice::Local);
+    if local {
+        writable(&feed)?;
+    }
+    let result = store::resolve_conflict(&mut tx, &feed, &event, encryption, actor.user.id, local).await?;
     crate::core::events::Fact::CalendarSyncConflictResolved.commit(tx).await?;
     Ok(Json(store::receipt(&feed, &result, "updated")))
 }
@@ -1031,9 +955,11 @@ pub(super) async fn process_options(
     headers: HeaderMap,
     Path(id): Path<i32>,
 ) -> Result<Json<Vec<scheduled_definition::OptionView>>, ApiError> {
-    let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
+    let (mut tx, global, launch) = begin_execution(&state, &actor, &headers, true).await?;
     let feed = store::feed(&mut tx, id, actor.user.id, global, false).await?;
-    process_privilege(&mut tx, &actor).await?;
+    if !launch {
+        return Err(forbidden("Process launch permission is required"));
+    }
     writable(&feed)?;
     let result = scheduled_definition::options(
         &mut tx,
@@ -1088,7 +1014,7 @@ impl Anchor {
 #[derive(Serialize, sqlx::FromRow)]
 pub(super) struct Action {
     pub(super) id: Uuid,
-    event_id: Uuid,
+    pub(super) event_id: Uuid,
     recurrence_key: Option<String>,
     anchor: String,
     offset_minutes: i32,
@@ -1138,7 +1064,7 @@ async fn write_action(
     let (saved, changed) = write_action_in(
         &mut tx,
         &feed,
-        event,
+        EventKey::Id(event),
         action,
         data,
         key,
@@ -1153,13 +1079,12 @@ async fn write_action(
 pub(super) async fn write_action_in(
     tx: &mut PgConnection,
     feed: &Feed,
-    event: Uuid,
+    event: EventKey<'_>,
     action: Option<Uuid>,
     data: ActionWrite,
     key: &Encryption,
     actor: Option<i32>,
 ) -> Result<(Action, bool), ApiError> {
-    let id = feed.id;
     if !length(&data.instructions, 1, 20_000)
         || !(-525600..=525600).contains(&data.offset_minutes)
         || !(0..=10080).contains(&data.max_lateness_minutes)
@@ -1174,7 +1099,7 @@ pub(super) async fn write_action_in(
     if !feed.active || !feed.connection_active {
         return Err(forbidden("Calendar is unavailable"));
     }
-    let event = store::by_id(&mut *tx, id, event, true).await?;
+    let event = event.lock(tx, feed.id).await?;
     if event.deleted {
         return Err(missing("Calendar event not found"));
     }

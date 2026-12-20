@@ -47,53 +47,78 @@ pub(crate) async fn archived_accounts(
     .fetch_all(&mut *db)
     .await?;
     let mut admitted = Vec::new();
-    for (id, service, protocol, base, receiving_account) in accounts {
-        let roles = if protocol == "one_bot" {
-            ["user_id", "token"]
-        } else {
-            ["login", "password"]
-        };
-        let Some(values) =
-            messenger_account::messenger_values_in(db, id, service, agent, &protocol, &roles).await?
-        else {
+    for (protocol, roles) in [
+        ("one_bot", ["user_id", "token"]),
+        ("nextcloud_talk", ["login", "password"]),
+    ] {
+        let bindings: Vec<_> = accounts.iter()
+            .filter(|(_, _, configured, _, _)| configured == protocol)
+            .map(|(id, service, ..)| (*id, *service, agent))
+            .collect();
+        if bindings.is_empty() {
             continue;
-        };
-        if protocol == "one_bot" && let Some(received) = &receiving_account {
-            let (Some(platform), Ok(Some(user))) = (base.as_deref(), values.value("user_id", encryption)) else {
-                continue;
-            };
-            let scope = super::external_ingress::Scope {
-                connection_id: id, service_id: service, agent_id: agent, protocol: "one_bot",
-            };
-            if crate::bridge::one_bot::archive_identity(scope, platform, &user) != *received {
+        }
+        let settings = messenger_account::messenger_values_many_in(db, &bindings, protocol, &roles).await?;
+        for (id, service, configured, base, received) in &accounts {
+            if configured != protocol {
                 continue;
             }
-        }
-        if protocol == "nextcloud_talk" {
-            let (Some(base), Ok(Some(login))) = (base, values.value("login", encryption)) else {
+            let Some(values) = settings.get(id) else { continue };
+            let (Ok(Some(user)), Ok(Some(secret))) = (
+                values.value(roles[0], encryption),
+                values.value(roles[1], encryption),
+            ) else {
                 continue;
             };
-            if !crate::bridge::nextcloud::talk::archive_matches(
-                receiving_account.as_deref(), &base, &login,
-            ) {
+            if user.trim().is_empty() || secret.trim().is_empty() {
                 continue;
             }
-        }
-        if roles.iter().all(|role| {
-            values
-                .value(role, encryption)
-                .is_ok_and(|value| value.is_some_and(|text| !text.trim().is_empty()))
-        }) {
-            admitted.push(id);
+            let bound = match protocol {
+                "one_bot" => {
+                    let scope = super::external_ingress::Scope {
+                        connection_id: *id, service_id: *service, agent_id: agent, protocol,
+                    };
+                    received.as_ref().is_none_or(|identity| base.as_deref().is_some_and(|platform|
+                        crate::bridge::one_bot::archive_identity(scope, platform, &user) == *identity
+                    ))
+                }
+                _ => base.as_deref().is_some_and(|base| {
+                    crate::bridge::nextcloud::talk::archive_matches(received.as_deref(), base, &user)
+                }),
+            };
+            if bound {
+                admitted.push(*id);
+            }
         }
     }
+    admitted.extend(verified_archives(db, agent, encryption, verified).await?);
+    Ok(admitted)
+}
+
+/// Resolve remote proofs against the caller's current account snapshot.
+/// Reuse local IDs only when they were resolved in this same snapshot.
+pub(crate) async fn verified_archives(
+    db: &mut PgConnection,
+    agent: i32,
+    encryption: Option<&Encryption>,
+    verified: &[VerifiedArchive],
+) -> Result<Vec<i32>, sqlx::Error> {
+    let mut admitted = Vec::new();
     if let Some(key) = encryption {
+        let mut telegram = Vec::new();
+        let mut whatsapp = Vec::new();
         for account in verified {
-            admitted.extend(match account {
-                VerifiedArchive::Telegram(proof) => proof.current(db, agent, key).await?,
-                VerifiedArchive::WhatsApp(proof) => proof.current(db, agent, key).await?,
-            });
+            match account {
+                VerifiedArchive::Telegram(proof) => telegram.push(proof),
+                VerifiedArchive::WhatsApp(proof) => whatsapp.push(proof),
+            }
         }
+        admitted.extend(crate::bridge::telegram::live::archive::VerifiedArchive::current_many(
+            db, agent, key, &telegram,
+        ).await?);
+        admitted.extend(crate::bridge::whatsapp::archive::VerifiedArchive::current_many(
+            db, agent, key, &whatsapp,
+        ).await?);
     }
     Ok(admitted)
 }

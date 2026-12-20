@@ -55,24 +55,39 @@ pub(super) async fn apply(
     baseline: &Value,
     patch: &serde_json::Map<String, Value>,
 ) -> Result<(), sqlx::Error> {
-    let mut writers = serde_json::Map::new();
-    for (name, value) in patch {
-        writers.insert(name.clone(), serde_json::json!(node));
-        if baseline.get(name) == Some(value) {
-            continue;
-        }
-        sqlx::query("INSERT INTO public.process_variable_changes(run_id,occurrence_id,name,origin,previous,value)
-            VALUES($1,$2,$3,'run',$4,$5)").bind(run).bind(node).bind(name).bind(baseline.get(name)).bind(value)
-            .execute(&mut *db).await?;
-    }
-    sqlx::query("UPDATE public.process_runs SET data=data||$2::jsonb,data_revision=data_revision+1,
-        execution_state=jsonb_set(execution_state,'{data_writers}',COALESCE(execution_state->'data_writers','{}')||$3::jsonb)
-        WHERE id=$1").bind(run).bind(sqlx::types::Json(patch)).bind(Value::Object(writers)).execute(db).await?;
+    // Compare using the same Rust semantics as the frozen node result. The
+    // locked row supplies the previous values and all writers, including
+    // unchanged outputs, are recorded with this revision.
+    let changed: Vec<&str> = patch.iter()
+        .filter(|(name, value)| baseline.get(*name) != Some(*value))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    sqlx::query(
+        "WITH history AS (
+             INSERT INTO public.process_variable_changes(run_id,occurrence_id,name,origin,previous,value)
+             SELECT r.id,$2,key,'run',r.data->key,($3::jsonb)->key
+             FROM public.process_runs r CROSS JOIN unnest($4::text[]) AS names(key)
+             WHERE r.id=$1 ORDER BY key COLLATE \"C\"
+         )
+         UPDATE public.process_runs SET data=data||$3::jsonb,data_revision=data_revision+1,
+             execution_state=jsonb_set(execution_state,'{data_writers}',
+                 COALESCE(execution_state->'data_writers','{}') || COALESCE(
+                     (SELECT jsonb_object_agg(key,$2::uuid) FROM jsonb_object_keys($3::jsonb) AS names(key)),
+                     '{}'))
+         WHERE id=$1",
+    )
+    .bind(run)
+    .bind(node)
+    .bind(sqlx::types::Json(patch))
+    .bind(changed)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
 pub(super) enum Outcome {
     Waiting,
+    Deferred,
     Failed,
     Decided(Value),
 }
@@ -81,7 +96,7 @@ async fn defer(db: &mut PgConnection, run: uuid::Uuid) -> Result<Outcome, sqlx::
     sqlx::query("UPDATE public.process_runs SET engine_metadata=jsonb_set(engine_metadata,
         '{native,decision_poll_after}',to_jsonb(clock_timestamp()+interval '1 second')),updated_at=clock_timestamp()
         WHERE id=$1").bind(run).execute(db).await?;
-    Ok(Outcome::Waiting)
+    Ok(Outcome::Deferred)
 }
 
 pub(super) async fn advance(
@@ -99,10 +114,7 @@ pub(super) async fn advance(
     let Some((model, tier)) = spec.selector.resolve(tx).await? else {
         return Ok(Outcome::Failed);
     };
-    let owner:Option<i32>=sqlx::query_scalar("SELECT a.user_id FROM public.agents a
-        JOIN public.users u ON u.id=a.user_id WHERE a.id=$1 AND a.deleted_at IS NULL AND u.is_active FOR SHARE OF a,u")
-        .bind(agent).fetch_optional(&mut **tx).await?;
-    let Some(requester) = owner else {
+    let Some(requester) = crate::app::agent::lock_active_manager(tx, agent).await? else {
         return Ok(Outcome::Failed);
     };
     let backup = spec.selector.backup(tx, model).await?;

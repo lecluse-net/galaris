@@ -1,19 +1,28 @@
 mod account_assignments;
+mod audience;
+pub(crate) use audience::check_many;
 pub(crate) mod accessors;
 #[cfg(test)]
 mod access_observer_tests;
+mod catalogue;
 mod catalogue_admin;
 mod default_lists;
 pub(crate) mod migration;
 pub mod models;
 pub mod privileges;
 
-use std::collections::{BTreeMap, BTreeSet};
+pub(crate) use account_assignments::{
+    RoleClaim, assign_initial_roles, grant_bootstrap_role, lock_default_role, lock_role_claim,
+    role_claim, roles_for_users,
+};
+
+use std::collections::BTreeSet;
 
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde::{Deserialize, Serialize};
@@ -30,10 +39,20 @@ pub async fn seed_privileges(
     connection: &mut PgConnection,
     definitions: &BTreeSet<&str>,
 ) -> Result<(), DbAdminError> {
-    for code in definitions {
-        sqlx::query("INSERT INTO privileges (code, display_name) VALUES ($1, $2) ON CONFLICT (code) DO UPDATE SET display_name = EXCLUDED.display_name WHERE privileges.display_name IS DISTINCT FROM EXCLUDED.display_name")
-            .bind(code).bind(format!("privilege.{code}")).execute(&mut *connection).await?;
-    }
+    let codes = definitions.iter().copied().collect::<Vec<_>>();
+    sqlx::query(
+        "INSERT INTO public.privileges (code, display_name)
+         SELECT expected.code, 'privilege.' || expected.code
+         FROM unnest($1::text[]) WITH ORDINALITY AS expected(code,position)
+         LEFT JOIN public.privileges p ON p.code=expected.code
+         WHERE p.display_name IS DISTINCT FROM ('privilege.' || expected.code)
+         ORDER BY expected.position
+         ON CONFLICT (code) DO UPDATE SET display_name=EXCLUDED.display_name
+         WHERE privileges.display_name IS DISTINCT FROM EXCLUDED.display_name",
+    )
+    .bind(codes)
+    .execute(&mut *connection)
+    .await?;
     sqlx::query(
         "INSERT INTO roles(code,display_name,domain_privileges_initialized_at,functional_isolation_initialized_at)
          VALUES('admin','role.admin',now(),now()) ON CONFLICT (code) DO NOTHING",
@@ -46,8 +65,87 @@ pub async fn seed_privileges(
     Ok(())
 }
 
+// Both single and batched checks use the same live assignment predicate.
+macro_rules! actor_grants {
+    () => {
+        concat!(include_str!("grants.sql"),
+            " AND a.user_id=$1 AND ($2::integer IS NULL OR a.role_id=$2) AND p.code=ANY($3)")
+    };
+}
+
+/// The role link is unique for each privilege. Preserve its scan order for
+/// the browser, and recheck that the user can still exercise that role.
+async fn selected_codes(
+    pool: &PgPool,
+    user: i32,
+    role: i32,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT p.code FROM public.privileges p
+         JOIN public.role_privileges rp ON rp.privilege_id=p.id
+         WHERE rp.role_id=$1 AND EXISTS (
+             SELECT FROM public.assignments a JOIN public.users u ON u.id=a.user_id
+             WHERE a.role_id=rp.role_id AND a.user_id=$2 AND a.deleted_at IS NULL AND u.is_active
+         )",
+    )
+    .bind(role)
+    .bind(user)
+    .fetch_all(pool)
+    .await
+}
+
+/// Delegated operations consider all active assignments of the principal.
+pub(crate) async fn all_active_codes_in(
+    db: &mut PgConnection,
+    user: i32,
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    let codes: Vec<String> = sqlx::query_scalar(concat!(
+        "SELECT DISTINCT p.code ", include_str!("grants.sql"), " AND a.user_id=$1"
+    ))
+    .bind(user)
+    .fetch_all(db)
+    .await?;
+    Ok(codes.into_iter().collect())
+}
+
+/// Keep each granting role separate when a second access check must be
+/// satisfied by that same role. Historical admissions prefer the first
+/// eligible assignment, so the order must follow assignment IDs.
+pub(crate) async fn lock_roles_for(
+    db: &mut Transaction<'_, Postgres>,
+    user: i32,
+    code: &str,
+) -> Result<Vec<i32>, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT a.role_id ", include_str!("grants.sql"),
+        " AND a.user_id=$1 AND p.code=$2 ORDER BY a.id FOR SHARE OF u,a,rp,p"
+    ))
+    .bind(user)
+    .bind(code)
+    .fetch_all(&mut **db)
+    .await
+}
+
 pub async fn check_any(pool: &PgPool, actor: &Actor, codes: &[&str]) -> Result<bool, sqlx::Error> {
     check_any_in(pool, actor, codes).await
+}
+
+/// One statement for all the requested codes. Pass the caller's connection
+/// to use the same transaction snapshot as the protected rows.
+pub(crate) async fn granted_codes_in(
+    db: impl PgExecutor<'_>,
+    actor: &Actor,
+    codes: &[&str],
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    let rows: Vec<String> = sqlx::query_scalar(concat!(
+        "SELECT DISTINCT p.code ", actor_grants!()
+    ))
+        .bind(actor.user.id)
+        .bind(actor.role_id)
+        .bind(codes)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 pub(crate) async fn check_any_in<'e>(
@@ -58,8 +156,12 @@ pub(crate) async fn check_any_in<'e>(
     if codes.contains(&"user") {
         return Ok(true);
     }
-    sqlx::query_scalar("SELECT EXISTS (SELECT FROM assignments AS a JOIN role_privileges AS rp ON rp.role_id = a.role_id JOIN privileges AS p ON p.id = rp.privilege_id JOIN users AS u ON u.id = a.user_id WHERE a.user_id = $1 AND ($2::integer IS NULL OR a.role_id = $2) AND a.deleted_at IS NULL AND u.is_active AND p.code = ANY($3))")
-        .bind(actor.user.id).bind(actor.role_id).bind(codes).fetch_one(database).await
+    sqlx::query_scalar(concat!("SELECT EXISTS (SELECT ", actor_grants!(), ")"))
+        .bind(actor.user.id)
+        .bind(actor.role_id)
+        .bind(codes)
+        .fetch_one(database)
+        .await
 }
 
 pub(crate) async fn lock_any(
@@ -68,21 +170,95 @@ pub(crate) async fn lock_any(
     role_id: Option<i32>,
     codes: &[&str],
 ) -> Result<bool, sqlx::Error> {
-    let grant = sqlx::query_scalar::<_, i32>(
-        "SELECT a.id FROM public.assignments a
-         JOIN public.role_privileges rp ON rp.role_id = a.role_id
-         JOIN public.privileges p ON p.id = rp.privilege_id
-         JOIN public.users u ON u.id = a.user_id
-         WHERE a.user_id = $1 AND ($2::integer IS NULL OR a.role_id = $2)
-           AND a.deleted_at IS NULL AND u.is_active AND p.code = ANY($3)
-         ORDER BY a.id, p.id LIMIT 1 FOR SHARE OF a, rp, p, u",
-    )
+    let grant = sqlx::query_scalar::<_, i32>(concat!(
+        "SELECT a.id ", actor_grants!(),
+        " ORDER BY a.id, p.id LIMIT 1 FOR SHARE OF a, rp, p, u"
+    ))
     .bind(user_id)
     .bind(role_id)
     .bind(codes)
     .fetch_optional(&mut **transaction)
     .await?;
     Ok(grant.is_some())
+}
+
+/// Pin all matching grants in a stable order. No result outlives the caller's
+/// operation. In particular a subsequent transaction must resolve its own set.
+pub(crate) async fn lock_granted_codes_in(
+    db: &mut Transaction<'_, Postgres>,
+    user_id: i32,
+    role_id: Option<i32>,
+    codes: &[&str],
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    let rows: Vec<String> = sqlx::query_scalar(concat!(
+        "SELECT p.code ", actor_grants!(),
+        " ORDER BY a.id, p.id FOR SHARE OF a, rp, p, u"
+    ))
+    .bind(user_id)
+    .bind(role_id)
+    .bind(codes)
+    .fetch_all(&mut **db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Pin a grant and return the human's optional language. A missing outer
+/// value means denial. An account lock may wait for logout or rotation, so
+/// read a browser family's live session in a fresh statement after that lock.
+pub(crate) async fn lock_grant_language(
+    db: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    codes: &[&str],
+) -> Result<Option<Option<String>>, sqlx::Error> {
+    let language = sqlx::query_scalar(concat!(
+        "SELECT u.language ", actor_grants!(),
+        " AND ($4::integer IS NULL OR u.auth_version=$4)
+          ORDER BY a.id, p.id LIMIT 1 FOR SHARE OF u, a, rp, p"
+    ))
+    .bind(actor.user.id)
+    .bind(actor.role_id)
+    .bind(codes)
+    .bind(actor.web_session.then_some(actor.auth_version))
+    .fetch_optional(&mut **db)
+    .await?;
+    if language.is_some()
+        && let Some(family) = &actor.session_family
+        && !crate::core::user::lock_session_family(db, actor.user.id, family).await?
+    {
+        return Ok(None);
+    }
+    Ok(language)
+}
+
+pub(crate) fn require_all_codes(
+    granted: &BTreeSet<String>,
+    headers: &HeaderMap,
+    codes: &[&str],
+) -> Result<(), ApiError> {
+    if let Some(&missing) = codes.iter().find(|&&code| !granted.contains(code)) {
+        return Err(missing_privileges(headers, &[missing]));
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_all(
+    pool: &PgPool,
+    actor: &Actor,
+    headers: &HeaderMap,
+    codes: &[&str],
+) -> Result<(), ApiError> {
+    let granted = granted_codes_in(pool, actor, codes).await?;
+    require_all_codes(&granted, headers, codes)
+}
+
+pub(crate) async fn lock_all(
+    db: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    headers: &HeaderMap,
+    codes: &[&str],
+) -> Result<(), ApiError> {
+    let granted = lock_granted_codes_in(db, actor.user.id, actor.role_id, codes).await?;
+    require_all_codes(&granted, headers, codes)
 }
 
 pub async fn require_any(
@@ -125,6 +301,16 @@ pub(crate) async fn preserve_administrator(
     headers: &HeaderMap,
 ) -> Result<(), ApiError> {
     lock_administration(db).await?;
+    preserve_locked_administrator(db, user, assignment, headers).await
+}
+
+// admin_write already holds this lock when an assignment is removed.
+async fn preserve_locked_administrator(
+    db: &mut PgConnection,
+    user: Option<i32>,
+    assignment: Option<i32>,
+    headers: &HeaderMap,
+) -> Result<(), ApiError> {
     let would_remove_last: bool = sqlx::query_scalar("WITH admins AS (
         SELECT (a.user_id IS NOT DISTINCT FROM $1::integer OR a.id IS NOT DISTINCT FROM $2::integer) AS affected
         FROM assignments a JOIN roles r ON r.id=a.role_id JOIN users u ON u.id=a.user_id
@@ -157,9 +343,7 @@ async fn admin_write<'a>(
     let mut tx = pool.begin().await?;
     lock_administration(&mut tx).await?;
     crate::core::user::lock_account_sharing(&mut tx).await?;
-    if actor.web_session {
-        actor.lock_web_session(&mut tx, headers).await?;
-    }
+    actor.lock_identity(&mut tx, headers).await?;
     if !lock_any(&mut tx, actor.user.id, actor.role_id, &[privilege]).await? {
         return Err(missing_privileges(headers, &[privilege]));
     }
@@ -175,16 +359,18 @@ struct Privilege {
 }
 
 #[derive(FromRow, Serialize)]
-struct Role {
+pub(crate) struct Role {
     id: i32,
     code: String,
     display_name: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(FromRow, Serialize)]
 struct RoleWithPrivileges {
     #[serde(flatten)]
+    #[sqlx(flatten)]
     role: Role,
+    #[sqlx(json)]
     privileges: Vec<Privilege>,
 }
 
@@ -215,15 +401,14 @@ async fn my_privileges(
     let Some(role) = actor.role_id else {
         return Ok(Json(Vec::new()));
     };
-    let codes = sqlx::query_scalar("SELECT p.code FROM privileges AS p JOIN role_privileges AS rp ON rp.privilege_id = p.id WHERE rp.role_id = $1 AND EXISTS (SELECT FROM assignments AS a WHERE a.role_id = rp.role_id AND a.user_id = $2 AND a.deleted_at IS NULL)")
-        .bind(role).bind(actor.user.id).fetch_all(&state.pool).await?;
+    let codes = selected_codes(&state.pool, actor.user.id, role).await?;
     Ok(Json(codes))
 }
 
 async fn list_privileges(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,
-) -> Result<Json<Vec<Privilege>>, ApiError> {
+) -> Result<Response, ApiError> {
     require_any(
         &state.pool,
         &actor,
@@ -231,17 +416,14 @@ async fn list_privileges(
         &[READ_PRIVILEGE, MANAGE_PRIVILEGE, READ_ROLE, MANAGE_ROLE],
     )
     .await?;
-    Ok(Json(
-        sqlx::query_as("SELECT id, code, display_name, privilege_list_id FROM privileges")
-            .fetch_all(&state.pool)
-            .await?,
-    ))
+    let rows = catalogue::privileges(&state.pool).await?;
+    Ok(Json(rows.as_ref()).into_response())
 }
 
 async fn role_options(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,
-) -> Result<Json<Vec<Role>>, ApiError> {
+) -> Result<Response, ApiError> {
     require_any(
         &state.pool,
         &actor,
@@ -249,11 +431,8 @@ async fn role_options(
         &[READ_ASSIGNMENT, MANAGE_ASSIGNMENT],
     )
     .await?;
-    Ok(Json(
-        sqlx::query_as("SELECT id, code, display_name FROM roles ORDER BY code")
-            .fetch_all(&state.pool)
-            .await?,
-    ))
+    let roles = catalogue::roles(&state.pool).await?;
+    Ok(Json(roles.as_ref()).into_response())
 }
 
 async fn list_roles(
@@ -261,28 +440,7 @@ async fn list_roles(
     LocalizedAccount(actor, headers): LocalizedAccount,
 ) -> Result<Json<Vec<RoleWithPrivileges>>, ApiError> {
     require_any(&state.pool, &actor, &headers, &[READ_ROLE, MANAGE_ROLE]).await?;
-    let roles: Vec<Role> = sqlx::query_as("SELECT id, code, display_name FROM roles")
-        .fetch_all(&state.pool)
-        .await?;
-    let links: Vec<(i32, i32, String, Option<String>, Option<i32>)> = sqlx::query_as("SELECT rp.role_id, p.id, p.code, p.display_name, p.privilege_list_id FROM role_privileges rp JOIN privileges p ON p.id = rp.privilege_id").fetch_all(&state.pool).await?;
-    let mut by_role = BTreeMap::<i32, Vec<Privilege>>::new();
-    for (role_id, id, code, display_name, privilege_list_id) in links {
-        by_role.entry(role_id).or_default().push(Privilege {
-            id,
-            code,
-            display_name,
-            privilege_list_id,
-        });
-    }
-    Ok(Json(
-        roles
-            .into_iter()
-            .map(|role| RoleWithPrivileges {
-                privileges: by_role.remove(&role.id).unwrap_or_default(),
-                role,
-            })
-            .collect(),
-    ))
+    Ok(Json(catalogue::roles_with_privileges(&state.pool).await?))
 }
 
 async fn get_role(
@@ -299,12 +457,7 @@ async fn role_with_privileges(
     id: i32,
     headers: &HeaderMap,
 ) -> Result<RoleWithPrivileges, ApiError> {
-    let (id, code, display_name, privileges): (i32, String, Option<String>, sqlx::types::Json<Vec<Privilege>>) = sqlx::query_as(
-        "SELECT r.id, r.code, r.display_name, coalesce((SELECT json_agg(p ORDER BY p.id)
-            FROM role_privileges rp JOIN privileges p ON p.id=rp.privilege_id WHERE rp.role_id=r.id), '[]'::json)
-         FROM roles r WHERE r.id=$1")
-        .bind(id)
-        .fetch_optional(db)
+    catalogue::role_with_privileges(db, id)
         .await?
         .ok_or_else(|| {
             ApiError::new(
@@ -314,13 +467,5 @@ async fn role_with_privileges(
                     ["Role not found", "Rôle introuvable", "未找到角色"],
                 ),
             )
-        })?;
-    Ok(RoleWithPrivileges {
-        role: Role {
-            id,
-            code,
-            display_name,
-        },
-        privileges: privileges.0,
-    })
+        })
 }

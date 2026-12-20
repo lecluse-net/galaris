@@ -351,7 +351,7 @@ async fn listen(state: &AppState, scope: Scope, account: Arc<Account>) -> Result
                 else {
                     continue;
                 };
-                let id = push::record_with_size(&mut db, scope, observation, media, size).await?;
+                let id = push::record_locked_media(&mut db, scope, observation, media, size).await?;
                 if matches!(
                     Box::pin(admit_observed_text(&mut db, scope, id)).await?,
                     Admission::Unavailable

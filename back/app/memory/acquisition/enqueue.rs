@@ -2,25 +2,14 @@
 //! Python exposes enqueue_terminal_capture but does not register it on
 //! Work completion. Do not start collecting new Work histories implicitly.
 use super::{Tx, Uuid, Value, json};
-use crate::core::params;
+use crate::{
+    app::work::{MemoryCapture, memory_capture},
+    core::params,
+};
 
 const ENABLED: &str = "MEMORY_CAPTURE_ENABLED";
 const MINIMUM: &str = "MEMORY_CAPTURE_MIN_CHARS";
 const LANGUAGE: &str = "DEFAULT_LANGUAGE";
-
-#[derive(sqlx::FromRow)]
-struct Terminal {
-    agent_id: i32,
-    label: String,
-    objective: String,
-    answer: String,
-    result_ref: Option<Value>,
-    tools_used: Value,
-    message_platform: Option<String>,
-    message_group_id: Option<String>,
-    contact_memory_item_id: Option<Uuid>,
-    data: Value,
-}
 
 fn explicit(mut name: &str) -> bool {
     while let Some(shorter) = ["mcp__galaris__", "mcp_galaris_", "galaris_"]
@@ -49,53 +38,51 @@ fn clipped(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect()
 }
 
-impl Terminal {
-    fn payload(&self, work: Uuid, minimum: usize, default_language: &str) -> Option<Value> {
-        let capture = self.data["memory_capture"].as_bool();
-        let conversational = self
-            .message_platform
+fn payload(row: &MemoryCapture, work: Uuid, minimum: usize, default_language: &str) -> Option<Value> {
+    let capture = row.data["memory_capture"].as_bool();
+    let conversational = row
+        .message_platform
+        .as_ref()
+        .is_some_and(|s| !s.is_empty())
+        || row
+            .message_group_id
             .as_ref()
             .is_some_and(|s| !s.is_empty())
-            || self
-                .message_group_id
-                .as_ref()
-                .is_some_and(|s| !s.is_empty())
-            || truthy(&self.data["connection_id"])
-            || truthy(&self.data["message_id"]);
-        if capture == Some(false)
-            || (conversational && capture != Some(true))
-            || self
-                .tools_used
-                .as_array()?
-                .iter()
-                .any(|tool| tool.as_str().is_none_or(explicit))
-        {
-            return None;
-        }
-        let objective = self.objective.trim();
-        let answer = self.answer.trim();
-        if objective.chars().count() + answer.chars().count() < minimum {
-            return None;
-        }
-        let requested = self.data["language"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .split('-')
-            .next()?
-            .to_ascii_lowercase();
-        let language = [requested.as_str(), default_language]
-            .into_iter()
-            .find(|code| matches!(*code, "fr" | "en" | "zh"))
-            .unwrap_or("en");
-        super::capture::clean(&json!({
-            "work_id":work,"agent_id":self.agent_id,
-            "label":clipped(&self.label,500),"objective":clipped(objective,50_000),
-            "answer":clipped(answer,100_000),"tools_used":self.tools_used,
-            "message_platform":self.message_platform,"message_group_id":self.message_group_id,
-            "language":language,"contact_item_id":self.contact_memory_item_id
-        }))
+        || truthy(&row.data["connection_id"])
+        || truthy(&row.data["message_id"]);
+    if capture == Some(false)
+        || (conversational && capture != Some(true))
+        || row
+            .tools_used
+            .as_array()?
+            .iter()
+            .any(|tool| tool.as_str().is_none_or(explicit))
+    {
+        return None;
     }
+    let objective = row.objective.trim();
+    let answer = row.answer.trim();
+    if objective.chars().count() + answer.chars().count() < minimum {
+        return None;
+    }
+    let requested = row.data["language"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .split('-')
+        .next()?
+        .to_ascii_lowercase();
+    let language = [requested.as_str(), default_language]
+        .into_iter()
+        .find(|code| matches!(*code, "fr" | "en" | "zh"))
+        .unwrap_or("en");
+    super::capture::clean(&json!({
+        "work_id":work,"agent_id":row.agent_id,
+        "label":clipped(&row.label,500),"objective":clipped(objective,50_000),
+        "answer":clipped(answer,100_000),"tools_used":row.tools_used,
+        "message_platform":row.message_platform,"message_group_id":row.message_group_id,
+        "language":language,"contact_item_id":row.contact_memory_item_id
+    }))
 }
 
 pub(super) async fn eligible(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Value>, sqlx::Error> {
@@ -108,27 +95,9 @@ pub(super) async fn eligible(tx: &mut Tx<'_>, work: Uuid) -> Result<Option<Value
     }
     let minimum = setting(MINIMUM).and_then(|s| s.parse().ok()).unwrap_or(120);
     let default_language = setting(LANGUAGE).unwrap_or_default();
-    let mut row=sqlx::query_as::<_,Terminal>(
-        "SELECT w.agent_id,COALESCE(w.label,'') AS label,COALESCE(w.objective,'') AS objective,
-                COALESCE(w.execution_result->>'result','') AS answer,
-                w.execution_result->'native_result' AS result_ref,
-                COALESCE(w.execution_result->'tools_used','[]'::jsonb) AS tools_used,
-                w.message_platform,w.message_group_id,w.contact_memory_item_id,COALESCE(w.data,'{}'::jsonb) AS data
-         FROM public.work w JOIN public.agents a ON a.id=w.agent_id AND a.deleted_at IS NULL
-         WHERE w.id=$1 AND w.status='SUCCESS' AND w.deleted_at IS NULL
-           AND w.parent_id IS NULL AND w.goal_id IS NULL
-           AND w.execution_result->'success'='true'::jsonb
-           AND COALESCE(w.execution_result->>'disposition','completed')='completed'
-           AND COALESCE(jsonb_typeof(w.execution_result->'result'),'string')='string'
-         FOR SHARE OF w,a"
-    ).bind(work).fetch_optional(&mut **tx).await?;
-    if let Some(terminal) = &mut row
-        && let Some(reference) = &terminal.result_ref
-    {
-        (terminal.answer, terminal.tools_used) =
-            crate::app::work::result_content::answer_and_tools(tx, work, reference).await?;
-    }
-    Ok(row.and_then(|row| row.payload(work, minimum, &default_language)))
+    Ok(memory_capture(tx, work)
+        .await?
+        .and_then(|row| payload(&row, work, minimum, &default_language)))
 }
 
 #[cfg(test)]
@@ -139,7 +108,7 @@ mod tests {
     #[test]
     fn excludes_explicit_capture_tools_and_private_keys_and_requires_messenger_consent() {
         let id = Uuid::new_v4();
-        let mut row = Terminal {
+        let mut row = MemoryCapture {
             agent_id: 1,
             label: "Label".into(),
             objective: "é".repeat(12),
@@ -151,24 +120,24 @@ mod tests {
             contact_memory_item_id: None,
             data: json!({"language":"FR-ca","message_id":"example"}),
         };
-        assert!(row.payload(id, 20, "en").is_none());
+        assert!(payload(&row, id, 20, "en").is_none());
         row.data["memory_capture"] = json!(true);
-        assert!(row.payload(id, 21, "en").is_none());
-        assert_eq!(row.payload(id, 20, "en").unwrap()["language"], "fr");
+        assert!(payload(&row, id, 21, "en").is_none());
+        assert_eq!(payload(&row, id, 20, "en").unwrap()["language"], "fr");
         for name in [
             "memory_index",
             "mcp__galaris__galaris_MEMORY_REMEMBER",
             "mcp_galaris_memory_summarize",
         ] {
             row.tools_used = json!(["file_read", name]);
-            assert!(row.payload(id, 20, "en").is_none());
+            assert!(payload(&row, id, 20, "en").is_none());
         }
         row.tools_used = json!(["memory_search"]);
         row.answer = "-----BEGIN PRIVATE KEY-----".into();
-        assert!(row.payload(id, 20, "en").is_none());
+        assert!(payload(&row, id, 20, "en").is_none());
         row.data = json!({"memory_capture":false});
         row.answer = "Ordinary answer".into();
-        assert!(row.payload(id, 20, "en").is_none());
+        assert!(payload(&row, id, 20, "en").is_none());
     }
 
     #[tokio::test]

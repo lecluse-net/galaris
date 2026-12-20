@@ -29,7 +29,7 @@ use crate::{
 };
 
 const ACCESS: &[&str] = &["MAIL_ACCESS", "MAIL_EDIT"];
-const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
+const GLOBAL: &str = "AGENT_MANAGE_ALL";
 const WORK: &[&str] = &["WORK_ACCESS", "WORK_EDIT"];
 const COLUMNS: &str =
     " r.id,r.connection_id,r.agent_id,r.agent_label,r.sender_address,r.subject,r.message_ref,
@@ -182,17 +182,43 @@ struct Scope {
     include_work: bool,
 }
 
+impl Scope {
+    /// An operations lookup needs the receipt's exact identity, never its body.
+    async fn receipt(
+        &self,
+        db: &mut PgConnection,
+        id: Uuid,
+        with_content: bool,
+    ) -> Result<Option<StoredDetail>, sqlx::Error> {
+        sqlx::query_as(&format!(
+            "SELECT {COLUMNS},CASE WHEN $4 THEN r.content END AS content {SCOPE} AND r.id=$3"
+        ))
+        .bind(self.global)
+        .bind(self.viewer)
+        .bind(id)
+        .bind(with_content)
+        .fetch_optional(db)
+        .await
+    }
+}
+
 async fn scoped<'a>(
     state: &'a AppState,
     actor: &Actor,
     headers: &HeaderMap,
     project_work: bool,
 ) -> Result<(Transaction<'a, Postgres>, Scope), ApiError> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
+    let mut tx = state.pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
         .await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, ACCESS).await? {
+    let mut codes = ACCESS.to_vec();
+    codes.push(GLOBAL);
+    if project_work {
+        codes.extend_from_slice(WORK);
+    }
+    let grants = authorize::lock_granted_codes_in(&mut tx, actor.user.id, actor.role_id, &codes)
+        .await?;
+    if !ACCESS.iter().any(|code| grants.contains(*code)) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -205,9 +231,8 @@ async fn scoped<'a>(
             ),
         ));
     }
-    let global = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?;
-    let include_work =
-        project_work && authorize::lock_any(&mut tx, actor.user.id, actor.role_id, WORK).await?;
+    let global = grants.contains(GLOBAL);
+    let include_work = project_work && WORK.iter().any(|code| grants.contains(*code));
     Ok((
         tx,
         Scope {
@@ -280,18 +305,25 @@ async fn list_inbound(
     // Both the page and its count share one database snapshot. Dialogue can
     // allow targeting an agent in a filter, but never expands receipt scope.
     let pattern = filters.pattern();
-    let total = sqlx::query_scalar(&format!("SELECT count(*) {SCOPE} {FILTERS}"))
-        .bind(scope.global)
-        .bind(scope.viewer)
-        .bind(filters.agent_id)
-        .bind(&pattern)
-        .fetch_one(&mut *tx)
-        .await?;
     let receipts: Vec<Receipt> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} {SCOPE} {FILTERS} ORDER BY r.created_at DESC,r.id DESC OFFSET $5 LIMIT $6",
     ))
     .bind(scope.global).bind(scope.viewer).bind(filters.agent_id).bind(&pattern)
     .bind(filters.offset).bind(filters.limit).fetch_all(&mut *tx).await?;
+    // A short populated page proves the total. An empty page beyond the
+    // first may be past the end, so its offset is not a valid count.
+    let count = receipts.len() as i64;
+    let total = if count < filters.limit && (count > 0 || filters.offset == 0) {
+        filters.offset + count
+    } else {
+        sqlx::query_scalar(&format!("SELECT count(*) {SCOPE} {FILTERS}"))
+            .bind(scope.global)
+            .bind(scope.viewer)
+            .bind(filters.agent_id)
+            .bind(&pattern)
+            .fetch_one(&mut *tx)
+            .await?
+    };
     let items = items_for(&mut tx, &scope, receipts).await?;
     tx.commit().await?;
     Ok(Json(Page {
@@ -310,14 +342,7 @@ async fn detail(
 ) -> Result<Json<Detail>, ApiError> {
     let id = Uuid::parse_str(&identifier).map_err(|_| invalid(&headers))?;
     let (mut tx, scope) = scoped(&state, &actor, &headers, true).await?;
-    let stored: StoredDetail =
-        sqlx::query_as(&format!("SELECT {COLUMNS},r.content {SCOPE} AND r.id=$3"))
-            .bind(scope.global)
-            .bind(scope.viewer)
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or_else(|| missing(&headers))?;
+    let stored = scope.receipt(&mut tx, id, true).await?.ok_or_else(|| missing(&headers))?;
     let item = items_for(&mut tx, &scope, vec![stored.receipt])
         .await?
         .pop()

@@ -13,13 +13,31 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
+use crate::core::params::crypto::Encryption;
+
 type Session = Arc<AsyncMutex<Option<Grant>>>;
 const TTL: u64 = 600;
+const MAX_SESSIONS: usize = 128;
+const MAX_SEALED_BYTES: usize = 16 * 1024;
 static SESSIONS: LazyLock<Mutex<VecDeque<([u8; 32], Session)>>> = LazyLock::new(Default::default);
 
 struct Grant {
     until: Instant,
-    cookie: Option<Arc<HeaderValue>>,
+    sealed: Option<Arc<str>>,
+}
+
+impl Grant {
+    fn request(&self, encryption: &Encryption) -> Option<(HeaderValue, Arc<str>)> {
+        let sealed = self.sealed.as_ref()?;
+        let value = encryption.decrypt(sealed).ok()?;
+        let mut cookie = HeaderValue::from_str(&value).ok()?;
+        cookie.set_sensitive(true);
+        Some((cookie, sealed.clone()))
+    }
+
+    fn retainable(&self) -> bool {
+        self.sealed.as_ref().is_none_or(|value| value.len() <= MAX_SEALED_BYTES)
+    }
 }
 
 fn session(identity: [u8; 32]) -> Option<Session> {
@@ -27,7 +45,14 @@ fn session(identity: [u8; 32]) -> Option<Session> {
     let slot = if let Some(index) = sessions.iter().position(|(id, _)| *id == identity) {
         sessions.remove(index)?.1
     } else {
-        if sessions.len() >= 128 {
+        let now = Instant::now();
+        sessions.retain(|(_, slot)| {
+            Arc::strong_count(slot) > 1 || match slot.try_lock() {
+                Ok(state) => state.as_ref().is_some_and(|grant| grant.until > now),
+                Err(_) => true,
+            }
+        });
+        if sessions.len() >= MAX_SESSIONS {
             let pos = sessions
                 .iter()
                 .position(|(_, value)| Arc::strong_count(value) == 1)?;
@@ -40,8 +65,8 @@ fn session(identity: [u8; 32]) -> Option<Session> {
 }
 
 // Accept only cookies scoped to the fixed API origin and the whole blob path.
-// The cache never stores credentials, user data or a provider response body.
-fn cookie(headers: &HeaderMap, root: &Url) -> Option<Grant> {
+// A session retains only a sealed cookie or a bounded rate-limit deadline.
+fn cookie(headers: &HeaderMap, root: &Url, encryption: &Encryption) -> Option<Grant> {
     let mut pairs = Vec::new();
     let mut ttl = TTL;
     for raw in headers.get_all(header::SET_COOKIE) {
@@ -96,11 +121,9 @@ fn cookie(headers: &HeaderMap, root: &Url) -> Option<Grant> {
     if pairs.is_empty() {
         return None;
     }
-    let mut cookie = HeaderValue::from_str(&pairs.join("; ")).ok()?;
-    cookie.set_sensitive(true);
     Some(Grant {
         until: Instant::now() + Duration::from_secs(ttl),
-        cookie: Some(Arc::new(cookie)),
+        sealed: Some(encryption.encrypt(&pairs.join("; ")).into()),
     })
 }
 
@@ -111,6 +134,7 @@ pub(crate) struct Blobs {
     email: String,
     password: String,
     session: Session,
+    encryption: Encryption,
 }
 
 impl Blobs {
@@ -119,6 +143,7 @@ impl Blobs {
         email: String,
         password: String,
         identity: [u8; 32],
+        encryption: &Encryption,
     ) -> Option<Self> {
         let mut root = Url::parse(base).ok()?;
         if !matches!(root.scheme(), "http" | "https")
@@ -149,14 +174,16 @@ impl Blobs {
             email,
             password,
             session: session(identity)?,
+            encryption: encryption.clone(),
         })
     }
 
-    async fn authenticate(&self) -> Option<Arc<HeaderValue>> {
+    async fn authenticate(&self) -> Option<(HeaderValue, Arc<str>)> {
         let mut state = self.session.lock().await;
         if let Some(grant) = state.as_ref().filter(|g| g.until > Instant::now()) {
-            return grant.cookie.clone();
+            return grant.request(&self.encryption);
         }
+        *state = None;
         let body =
             serde_json::to_vec(&serde_json::json!({"email":self.email,"password":self.password}))
                 .ok()?;
@@ -168,9 +195,9 @@ impl Blobs {
             .send()
             .await
             .ok()?;
-        *state = match response.status() {
+        let grant = match response.status() {
             StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => {
-                cookie(response.headers(), &self.root)
+                cookie(response.headers(), &self.root, &self.encryption)
             }
             StatusCode::TOO_MANY_REQUESTS => {
                 let delay = response
@@ -181,12 +208,16 @@ impl Blobs {
                     .clamp(1, TTL);
                 Some(Grant {
                     until: Instant::now() + Duration::from_secs(delay),
-                    cookie: None,
+                    sealed: None,
                 })
             }
             _ => None,
-        };
-        state.as_ref()?.cookie.clone()
+        }?;
+        let request = grant.request(&self.encryption);
+        if grant.retainable() {
+            *state = Some(grant);
+        }
+        request
     }
 
     pub(crate) async fn readable(&self, encoded: &str) -> Option<()> {
@@ -222,11 +253,11 @@ impl Blobs {
         url.path_segments_mut()
             .ok()?
             .extend([workspace, "blobs", key]);
-        let auth = self.authenticate().await?;
+        let (cookie, issued) = self.authenticate().await?;
         let mut request = self
             .client
             .get(url)
-            .header(header::COOKIE, (*auth).clone())
+            .header(header::COOKIE, cookie)
             .header(header::ACCEPT_ENCODING, "identity");
         if let Some((first, length)) = span {
             let last = first.checked_add(length.checked_sub(1)?)?;
@@ -237,8 +268,8 @@ impl Blobs {
             let mut session = self.session.lock().await;
             if session
                 .as_ref()
-                .and_then(|g| g.cookie.as_ref())
-                .is_some_and(|active| Arc::ptr_eq(active, &auth))
+                .and_then(|g| g.sealed.as_ref())
+                .is_some_and(|active| Arc::ptr_eq(active, &issued))
             {
                 *session = None;
             }
@@ -263,4 +294,39 @@ impl Blobs {
         (attachment || !matches!(kind.as_str(), "text/html" | "application/xhtml+xml"))
             .then_some(response)
     }
+}
+
+#[test]
+fn blob_session_respects_cookie_scope_expiry_and_retained_size() {
+    let encryption = Encryption::from_master_key(
+        Some("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="), false,
+    )
+    .unwrap();
+    let root = Url::parse("https://files.example.invalid/api/workspaces").unwrap();
+    let mut headers = HeaderMap::new();
+    for rejected in [
+        "expired=value; Path=/; Max-Age=0",
+        "foreign=value; Domain=other.example.invalid; Path=/",
+        "narrow=value; Path=/api/auth",
+    ] {
+        headers.append(header::SET_COOKIE, HeaderValue::from_static(rejected));
+    }
+    assert!(cookie(&headers, &root, &encryption).is_none());
+    headers.append(header::SET_COOKIE, HeaderValue::from_static("session=fixture; Path=/api; Secure"));
+    let grant = cookie(&headers, &root, &encryption).unwrap();
+    let (header, issued) = grant.request(&encryption).unwrap();
+    assert_eq!(header, "session=fixture");
+    assert!(header.is_sensitive());
+    assert!(grant.retainable());
+    let replacement = cookie(&headers, &root, &encryption).unwrap();
+    // A late unauthorized response belongs only to its own session generation.
+    assert!(Arc::ptr_eq(&issued, &grant.request(&encryption).unwrap().1));
+    assert!(!Arc::ptr_eq(&issued, &replacement.request(&encryption).unwrap().1));
+    headers.append(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&format!("extra={}; Path=/", "x".repeat(MAX_SEALED_BYTES))).unwrap(),
+    );
+    let oversized = cookie(&headers, &root, &encryption).unwrap();
+    assert!(oversized.request(&encryption).is_some());
+    assert!(!oversized.retainable());
 }

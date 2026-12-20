@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 
 use super::commands::LockedGoal;
+use crate::core::params;
+
+const SETTINGS: &str = "goal.runtime.settings";
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -89,12 +92,7 @@ pub(super) struct Runtime {
 }
 
 async fn runtime(tx: &mut sqlx::PgConnection) -> Result<Option<Runtime>, sqlx::Error> {
-    let value = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='goal.runtime.settings' FOR SHARE",
-    )
-    .fetch_optional(&mut *tx)
-    .await?
-    .flatten();
+    let value = params::lock_stored_value(tx, SETTINGS).await?;
     Ok(value.and_then(|raw| serde_json::from_str(&raw).ok()))
 }
 
@@ -138,15 +136,18 @@ pub(super) async fn allowed(
 // Reading a legacy or missing configuration mirrors Python's display defaults.
 // Admission still requires a persisted, decodable configuration.
 pub(super) async fn settings(tx: &mut sqlx::PgConnection) -> Result<Runtime, sqlx::Error> {
-    let mut config = runtime(tx)
-        .await?
+    Ok(display(runtime(tx).await?))
+}
+
+fn display(stored: Option<Runtime>) -> Runtime {
+    let mut config = stored
         .filter(|value| valid(value.schedule_enabled, &value.schedule))
         .unwrap_or_default();
     for window in &mut config.schedule {
         window.weekdays.sort_unstable();
         window.weekdays.dedup();
     }
-    Ok(config)
+    config
 }
 
 type Interval = (DateTime<Utc>, DateTime<Utc>);
@@ -304,8 +305,7 @@ pub(super) async fn update(
         return Err(invalid());
     }
     // Serialize partial updates before reading any state, including legacy global pauses.
-    sqlx::query("SELECT name FROM public.params WHERE name='goal.runtime.settings' FOR UPDATE")
-        .fetch_optional(&mut *db)
+    let (stored, _) = params::lock_for_update(db, SETTINGS)
         .await?
         .ok_or_else(|| {
             ApiError::new(
@@ -313,7 +313,7 @@ pub(super) async fn update(
                 "Goal runtime settings are not initialized",
             )
         })?;
-    let mut current = settings(db).await?;
+    let mut current = display(stored.as_deref().and_then(|raw| serde_json::from_str(raw).ok()));
     let both = input["globally_paused"].as_bool();
     let goals = input["goals_paused"]
         .as_bool()
@@ -346,10 +346,10 @@ pub(super) async fn update(
         "self_learning_paused":learning,"schedule_enabled":current.schedule_enabled,
         "schedule":current.schedule
     });
-    sqlx::query("UPDATE public.params SET value=$1 WHERE name='goal.runtime.settings'")
-        .bind(data.to_string())
-        .execute(&mut *db)
-        .await?;
+    if stored.as_deref().and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok()).as_ref() == Some(&data) {
+        return Ok(current);
+    }
+    params::save_locked(db, SETTINGS, Some(&data.to_string()), None).await?;
     crate::core::websocket::notify(db, "goal_settings.update", None, serde_json::json!({})).await?;
     Ok(current)
 }

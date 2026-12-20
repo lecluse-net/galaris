@@ -50,9 +50,32 @@ WITH candidates AS (
       )
     ORDER BY a.created_at, a.id
     LIMIT 16 FOR UPDATE OF r,n,a SKIP LOCKED
+), recovered AS (
+    UPDATE public.process_node_attempts a
+    SET status = CASE WHEN c.stopping THEN 'cancelled' ELSE 'rest_ready' END,
+        receipt = a.receipt - 'worker_token' - 'lease_until'
+    FROM candidates c
+    WHERE a.id = c.id
+    RETURNING a.id
 )
-UPDATE public.process_node_attempts a
-SET status = CASE WHEN c.stopping THEN 'cancelled' ELSE 'rest_ready' END,
-    receipt = a.receipt - 'worker_token' - 'lease_until'
-FROM candidates c
-WHERE a.id = c.id
+-- One snapshot also covers the next lease to recover. A started request
+-- can only be settled after expiry, never dispatched again. A receipt can
+-- arrive during a legacy run lease, which must also wake its projection.
+SELECT (SELECT count(*) FROM recovered),
+       min(greatest(
+           CASE WHEN a.status IN ('claiming','started')
+                     AND pg_input_is_valid(a.receipt->>'lease_until','timestamptz')
+                THEN (a.receipt->>'lease_until')::timestamptz END,
+           CASE WHEN pg_input_is_valid(r.engine_metadata#>>'{native,lease_until}','timestamptz')
+                THEN (r.engine_metadata#>>'{native,lease_until}')::timestamptz END))
+FROM public.process_node_attempts a JOIN public.process_node_runs n ON n.id=a.node_run_id
+JOIN public.process_runs r ON r.id=n.run_id
+WHERE ($1::uuid IS NULL OR r.id=$1)
+  AND r.engine_code='galaris' AND r.deleted_at IS NULL
+  AND r.status IN ('running','waiting','paused','cancelling')
+  AND n.status IN ('waiting','cancelling','cancelled')
+  AND a.work_id IS NULL AND a.child_run_id IS NULL
+  AND ((a.status IN ('claiming','started') AND a.receipt ? 'lease_until')
+       OR (a.status IN ('rest_ready','claiming','started','returned','completed','failed','cancelled')
+           AND CASE WHEN pg_input_is_valid(r.engine_metadata#>>'{native,lease_until}','timestamptz')
+                    THEN (r.engine_metadata#>>'{native,lease_until}')::timestamptz > statement_timestamp() END))

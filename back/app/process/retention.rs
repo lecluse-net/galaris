@@ -14,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     params,
     user::Actor,
@@ -49,10 +48,10 @@ async fn preview(
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
     let admin = &["PROCESS_ADMIN"];
-    if !authorize::check_any_in(&mut *tx, &actor, admin).await? {
-        return Err(authorize::missing_privileges(&headers, admin));
-    }
-    if !authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await? {
+    let (global, _) = super::run_access::Grants::require(&mut tx, &actor, &headers, admin)
+        .await?
+        .management();
+    if !global {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Global Agent management is required",

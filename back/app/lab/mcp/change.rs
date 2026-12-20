@@ -29,8 +29,7 @@ pub(crate) fn schema(op: Op) -> Value {
         return super::source_import::schema();
     }
     if op == Op::ProcessDataset {
-        return serde_json::from_str(include_str!("process_dataset.json"))
-            .expect("Lab process dataset schema");
+        return crate::app::lab::catalogue::PROCESS_DATASET.clone();
     }
     if op == Op::GenerateDataset {
         return generation::schema();
@@ -338,28 +337,12 @@ pub(crate) async fn apply(
     } else if op == Op::CancelCampaign {
         Box::pin(super::campaign::cancel(tx, agent, args, before)).await?
     } else if op == Op::SourceImport {
-        Box::pin(super::source_import::capture(tx, agent, args, before)).await?
+        Box::pin(super::source_import::capture(tx, args, before)).await?
     } else if op == Op::TopicImport {
-        Box::pin(super::topic_range::capture(tx, agent, args, before)).await?
+        Box::pin(super::topic_range::capture(tx, args, before)).await?
     } else if op.work() {
-        let id = work_id(args)?;
-        if op == Op::WorkAdd {
-            sqlx::query("INSERT INTO lab_work_items(work_id) VALUES($1) ON CONFLICT DO NOTHING")
-                .bind(id)
-                .execute(&mut **tx)
-                .await
-                .map_err(storage)?;
-            super::super::work::agent_source(tx, manager(before)?, id, None).await?
-        } else {
-            let removed = sqlx::query("DELETE FROM lab_work_items WHERE work_id=$1")
-                .bind(id)
-                .execute(&mut **tx)
-                .await
-                .map_err(storage)?
-                .rows_affected()
-                == 1;
-            json!({"removed":removed,"work_uri":format!("galaris://work/{id}")})
-        }
+        super::super::work::change_reference(tx, manager(before)?, work_id(args)?, op == Op::WorkAdd)
+            .await?
     } else {
         commands::apply(
             tx,

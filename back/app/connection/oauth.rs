@@ -10,23 +10,21 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction};
 use url::Url;
 
 use super::{
     administration,
-    calendar_oauth::{self, Callback, browser_write, hash, read, same_value, secret, write},
+    authorization::{self, Outcome, Purpose, Reservation},
+    calendar_oauth::{self, Callback, browser_write, hash, read, secret, write},
     management_read::Metadata,
     mcp_oauth,
     runtime::ConnectionValues,
 };
-use crate::{
-    app::services::management_read::connection_configuration,
-    core::{
-        http::{ApiError, AppState},
-        params::crypto::Encryption,
-        user::Actor,
-    },
+use crate::core::{
+    http::{ApiError, AppState},
+    params::crypto::Encryption,
+    user::Actor,
 };
 
 mod discovery;
@@ -59,30 +57,42 @@ pub(super) async fn resource(
     account: &Metadata,
     key: &Encryption,
 ) -> Result<Resource, ApiError> {
-    let template = sqlx::query_scalar::<_, String>(
-        "SELECT mcp_config->>'url' FROM public.services WHERE id=$1
-           AND mcp_config->'auth'->>'type'='oauth' AND mcp_config->>'type' IS DISTINCT FROM 'stdio'
-           AND mcp_config->>'url' IS NOT NULL",
-    )
+    Ok(binding(db, account, key, false).await?.0)
+}
+
+/// Discovery alone may reuse a previous registration. Other checks only
+/// resolve the URL, without fetching a grant or unused account parameters.
+async fn binding(
+    db: &mut PgConnection,
+    account: &Metadata,
+    key: &Encryption,
+    previous: bool,
+) -> Result<(Resource, Option<Value>), ApiError> {
+    let row = sqlx::query(&format!(
+        "SELECT s.mcp_config->>'url' AS template, selected.*,
+                CASE WHEN $5 THEN (SELECT o.\"grant\" FROM public.connection_oauth o
+                                   WHERE o.connection_id=c.id) END AS previous
+         FROM public.connections c JOIN public.services s ON s.id=c.service_id
+         LEFT JOIN LATERAL (
+           SELECT {columns} WHERE strpos(s.mcp_config->>'url',$4)>0
+         ) selected ON true
+         WHERE c.id=$1 AND c.agent_id=$2 AND c.service_id=$3
+           AND s.mcp_config->'auth'->>'type'='oauth'
+           AND s.mcp_config->>'type' IS DISTINCT FROM 'stdio' AND s.mcp_config->>'url' IS NOT NULL",
+        columns = super::runtime::VALUE_COLUMNS
+    ))
+    .bind(account.id)
+    .bind(account.agent_id)
     .bind(account.service_id)
-    .fetch_optional(&mut *db)
+    .bind("${connection:")
+    .bind(previous)
+    .fetch_optional(db)
     .await?
     .ok_or_else(invalid)?;
+    let template: String = row.try_get("template")?;
     let mut address = String::new();
     if template.contains("${connection:") {
-        let values = sqlx::query_as::<_, ConnectionValues>(
-            "SELECT s.connection_schema AS schema,s.global_params AS globals,
-             COALESCE((SELECT jsonb_object_agg(p.param_name,p.param_value)
-                       FROM public.connection_params p WHERE p.connection_id=c.id),'{}') AS locals
-             FROM public.connections c JOIN public.services s ON s.id=c.service_id
-             WHERE c.id=$1 AND c.agent_id=$2 AND c.service_id=$3",
-        )
-        .bind(account.id)
-        .bind(account.agent_id)
-        .bind(account.service_id)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(invalid)?;
+        let values = ConnectionValues::from_row(&row)?;
         let mut rest = template.as_str();
         while let Some((prefix, reference)) = rest.split_once("${connection:") {
             let (field, suffix) = reference.split_once('}').ok_or_else(invalid)?;
@@ -113,7 +123,9 @@ pub(super) async fn resource(
         "{}:{}:{}",
         account.agent_id, account.service_id, address
     ));
-    Ok(Resource { address, binding })
+    let prior = row.try_get::<Option<&str>, _>("previous")?
+        .map(|value| read(value, key)).transpose()?;
+    Ok((Resource { address, binding }, prior))
 }
 
 fn endpoint(address: &str) -> Result<Url, ApiError> {
@@ -156,11 +168,10 @@ async fn checked_account<'a>(
     id: i32,
 ) -> Result<(Transaction<'a, Postgres>, Metadata), ApiError> {
     let (mut tx, global) = browser_write(state, actor, headers).await?;
-    let account = administration::lock_account(&mut tx, id, None, actor, global, headers).await?;
-    let config = connection_configuration(&mut tx, account.service_id)
-        .await?
-        .ok_or_else(|| administration::missing(headers))?;
-    administration::editable(&config, None, headers)?;
+    let (account, mutable) = super::management_write::lock_account(&mut tx, id, actor, global, headers).await?;
+    if !mutable {
+        return Err(administration::denied(headers));
+    }
     if !account.active {
         return Err(invalid());
     }
@@ -180,7 +191,7 @@ async fn response_body(mut response: reqwest::Response) -> Result<Value, ApiErro
 
 async fn store_token(
     db: &mut PgConnection,
-    id: i32,
+    reservation: Reservation,
     key: &Encryption,
     mut grant: Value,
     token: Value,
@@ -200,9 +211,7 @@ async fn store_token(
         json!(now() + token["expires_in"].as_u64().ok_or_else(invalid)? as f64)
     };
     grant["token"] = token;
-    sqlx::query(r#"UPDATE public.connection_oauth SET "grant"=$2, pending=NULL,state_hash=NULL,expires_at=NULL WHERE connection_id=$1"#)
-        .bind(id).bind(write(&grant,key)?).execute(db).await?;
-    Ok(())
+    reservation.finish(db, Outcome::Grant(write(&grant, key)?)).await
 }
 
 pub(super) async fn complete(
@@ -221,9 +230,7 @@ pub(super) async fn complete(
     let id = account.id;
     let key = secret(state)?;
     let current = resource(&mut tx, &account, key).await?;
-    let generation = format!("mcp:{state_hash:.60}");
-    sqlx::query("UPDATE public.connection_oauth SET pending=NULL,expires_at=NULL,state_hash=$2 WHERE connection_id=$1")
-        .bind(id).bind(&generation).execute(&mut *tx).await?;
+    let reservation = Reservation::callback(&mut tx, id, state_hash, Purpose::Mcp).await?;
     tx.commit().await?;
     let grant = pending["grant"].take();
     if !data.error.is_empty()
@@ -257,12 +264,10 @@ pub(super) async fn complete(
     }
     let token = response_body(response).await?;
     let (mut tx, account) = checked_account(state, actor, headers, id).await?;
-    let live=sqlx::query_scalar::<_,i32>("SELECT connection_id FROM public.connection_oauth WHERE connection_id=$1 AND state_hash=$2 AND pending IS NULL FOR UPDATE")
-        .bind(id).bind(generation).fetch_optional(&mut *tx).await?;
-    if live.is_none() || !bound(&grant, &resource(&mut tx, &account, key).await?) {
+    if !bound(&grant, &resource(&mut tx, &account, key).await?) {
         return Err(invalid());
     }
-    store_token(&mut tx, id, key, grant, token).await?;
+    store_token(&mut tx, reservation, key, grant, token).await?;
     tx.commit().await?;
     Box::pin(super::refresh::after_change(
         state,
@@ -296,14 +301,7 @@ async fn device(
     }
     let key = secret(&state)?;
     let generation = hash(&poll.state);
-    let (saved,stored_hash)=sqlx::query_as::<_,(String,String)>(
-        "SELECT pending,state_hash FROM public.connection_oauth WHERE connection_id=$1
-         AND pending IS NOT NULL AND state_hash IS NOT NULL AND expires_at>clock_timestamp() FOR UPDATE")
-        .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
-    if !same_value(&generation, &stored_hash) {
-        return Err(invalid());
-    }
-    let mut pending = read::<Value>(&saved, key)?;
+    let mut pending = authorization::pending(&mut tx, id, &generation, key).await?;
     if pending["user_id"] != actor.user.id
         || !bound(&pending["grant"], &resource(&mut tx, &account, key).await?)
     {
@@ -318,12 +316,7 @@ async fn device(
         return Ok(waiting(remaining as u64 + 1));
     }
     pending["device"]["next_poll_at"] = json!(now() + interval as f64);
-    let reservation = write(&pending, key)?;
-    sqlx::query("UPDATE public.connection_oauth SET pending=$2 WHERE connection_id=$1")
-        .bind(id)
-        .bind(&reservation)
-        .execute(&mut *tx)
-        .await?;
+    let reservation = Reservation::poll(&mut tx, id, generation, write(&pending, key)?).await?;
     tx.commit().await?;
     let reply = mcp_oauth::request_grant(
         &pending["grant"],
@@ -342,14 +335,11 @@ async fn device(
     let status = reply.status();
     let data = response_body(reply).await?;
     let (mut tx, account) = checked_account(&state, &actor, &headers, id).await?;
-    let live=sqlx::query_scalar::<_,i32>("SELECT connection_id FROM public.connection_oauth
-        WHERE connection_id=$1 AND pending=$2 AND state_hash=$3 AND expires_at>clock_timestamp() FOR UPDATE")
-        .bind(id).bind(reservation).bind(generation).fetch_optional(&mut *tx).await?;
-    if live.is_none() || !bound(&pending["grant"], &resource(&mut tx, &account, key).await?) {
+    if !bound(&pending["grant"], &resource(&mut tx, &account, key).await?) {
         return Err(invalid());
     }
     if status == StatusCode::OK {
-        store_token(&mut tx, id, key, pending["grant"].take(), data).await?;
+        store_token(&mut tx, reservation, key, pending["grant"].take(), data).await?;
         tx.commit().await?;
         Box::pin(super::refresh::after_change(
             &state,
@@ -359,23 +349,21 @@ async fn device(
         return Ok(Json(json!({"connected":true,"interval":5})));
     }
     match data["error"].as_str() {
-        Some("authorization_pending") => Ok(waiting(interval)),
+        Some("authorization_pending") => {
+            reservation.finish(&mut tx, Outcome::Waiting).await?;
+            Ok(waiting(interval))
+        }
         Some("slow_down") => {
             let interval = interval.saturating_add(5);
             pending["device"]["interval"] = json!(interval);
             pending["device"]["next_poll_at"] = json!(now() + interval as f64);
-            sqlx::query("UPDATE public.connection_oauth SET pending=$2 WHERE connection_id=$1")
-                .bind(id)
-                .bind(write(&pending, key)?)
-                .execute(&mut *tx)
-                .await?;
+            reservation.finish(&mut tx, Outcome::SlowDown(write(&pending, key)?)).await?;
             tx.commit().await?;
             Ok(waiting(interval))
         }
         _ => {
             if matches!(status.as_u16(), 400 | 401 | 403) {
-                sqlx::query("UPDATE public.connection_oauth SET pending=NULL,state_hash=NULL,expires_at=NULL WHERE connection_id=$1")
-                    .bind(id).execute(&mut *tx).await?;
+                reservation.finish(&mut tx, Outcome::Reject).await?;
                 tx.commit().await?;
             }
             Err(invalid())

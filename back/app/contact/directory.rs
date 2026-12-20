@@ -1,7 +1,7 @@
 //! The private canonical address-book view. Contact bodies are serialized from
 //! current metadata and identities instead of reading any stored Memory body.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -41,17 +41,25 @@ pub(super) struct Identity {
     pub(super) galaris_user_id: Option<i32>,
 }
 
+/// Comparison, acquisition and routing need only the live card, never an
+/// aggregation of all memories that happen to reference it.
 #[derive(Serialize)]
-pub(super) struct Contact {
+pub(super) struct Card {
     pub(super) memory_item_id: Uuid,
     pub(super) owner_agent_id: i32,
     pub(super) display_name: String,
     pub(super) memory_title: String,
     pub(super) identities: Vec<Identity>,
-    pub(super) linked_memory_count: i64,
     pub(super) created_at: DateTime<Utc>,
     pub(super) updated_at: Option<DateTime<Utc>>,
     pub(super) coordinates: Coordinates,
+}
+
+#[derive(Serialize)]
+pub(super) struct Contact {
+    #[serde(flatten)]
+    pub(super) card: Card,
+    pub(super) linked_memory_count: i64,
 }
 
 #[derive(Serialize)]
@@ -90,7 +98,7 @@ pub(super) fn coordinates_from(metadata: &Value) -> Result<Coordinates, sqlx::Er
     ))
 }
 
-fn display_name(metadata: &Value, title: &str, identities: &[Identity]) -> String {
+pub(super) fn display_name(metadata: &Value, title: &str, identities: &[Identity]) -> String {
     let name = |key| {
         metadata
             .get(key)
@@ -125,6 +133,37 @@ pub(super) async fn owner(db: &mut PgConnection, id: Uuid) -> Result<Option<i32>
     .await
 }
 
+/// A display name, another directory or an expired projection cannot authorize mail.
+pub(crate) async fn is_known_mail_contact(
+    db: &mut PgConnection,
+    agent: i32,
+    address: &str,
+) -> Result<bool, sqlx::Error> {
+    let Some(address) = super::mail_key::address_book_input(address) else {
+        return Ok(false);
+    };
+    Ok(!known_addresses(db, agent, &[address]).await?.is_empty())
+}
+
+pub(super) async fn known_addresses(
+    db: &mut PgConnection,
+    agent: i32,
+    addresses: &[String],
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT lower(i.external_id) FROM public.memory_contact_identities i
+          JOIN public.memory_items m ON m.id=i.contact_item_id AND m.owner_agent_id=i.owner_agent_id
+          WHERE i.owner_agent_id=$1 AND m.deleted_at IS NULL AND i.identity_kind='messenger'
+            AND i.namespace='mail' AND lower(i.external_id)=ANY($2)",
+    )
+    .bind(agent)
+    .bind(addresses)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .collect())
+}
+
 pub(super) async fn discovery(
     db: &mut PgConnection,
     agent: i32,
@@ -150,7 +189,8 @@ pub(super) async fn get_for_owners(
     owners: Option<&[i32]>,
     id: Uuid,
 ) -> Result<Option<Contact>, sqlx::Error> {
-    Ok(load(db, owners, Some(&[id]), None, 1, 0).await?.pop())
+    let cards = cards(db, owners, Some(&[id]), None, 1, 0).await?;
+    Ok(with_links(db, cards).await?.pop())
 }
 
 pub(super) async fn list(
@@ -179,7 +219,12 @@ pub(super) async fn list_for_owners(
         .bind(pattern.as_deref())
         .fetch_one(&mut *db)
         .await?;
-    let items = load(db, owners, None, pattern.as_deref(), limit, offset).await?;
+    let items = if offset >= total {
+        Vec::new()
+    } else {
+        let rows = cards(db, owners, None, pattern.as_deref(), limit, offset).await?;
+        with_links(db, rows).await?
+    };
     Ok(ContactPage {
         has_more: offset.saturating_add(items.len() as i64) < total,
         items,
@@ -187,6 +232,20 @@ pub(super) async fn list_for_owners(
         limit,
         offset,
     })
+}
+
+/// File listings need a single page and one optional look-ahead item, no count.
+pub(super) async fn file_page(
+    db: &mut PgConnection,
+    agent: i32,
+    query: &str,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<Contact>, sqlx::Error> {
+    let needle = clean_space(query);
+    let pattern = (!needle.is_empty()).then(|| format!("%{needle}%"));
+    let rows = cards(db, Some(&[agent]), None, pattern.as_deref(), limit, offset).await?;
+    with_links(db, rows).await
 }
 
 pub(super) async fn identities(
@@ -210,21 +269,81 @@ pub(super) async fn selected(
     agent: i32,
     contacts: &[Uuid],
 ) -> Result<Vec<Contact>, sqlx::Error> {
-    load(db, Some(&[agent]), Some(contacts), None, contacts.len() as i64, 0).await
+    let rows = selected_cards(db, agent, contacts).await?;
+    with_links(db, rows).await
 }
 
-async fn load(
+pub(super) async fn selected_cards(
+    db: &mut PgConnection,
+    agent: i32,
+    contacts: &[Uuid],
+) -> Result<Vec<Card>, sqlx::Error> {
+    if contacts.is_empty() {
+        return Ok(Vec::new());
+    }
+    cards(db, Some(&[agent]), Some(contacts), None, contacts.len() as i64, 0).await
+}
+
+const SCAN_PAGE: usize = 500;
+const CARD_FIELDS: &str = "contact.id,contact.owner_agent_id,contact.title,contact.metadata,
+                          contact.created_at,contact.updated_at";
+
+/// Follow the directory's exact PostgreSQL ordering without walking previous
+/// pages again. A scan lives only inside one owner operation.
+pub(super) struct Scan {
+    owner: i32,
+    after: Option<(String, Uuid)>,
+    done: bool,
+}
+
+pub(super) fn scan(owner: i32) -> Scan {
+    Scan { owner, after: None, done: false }
+}
+
+impl Scan {
+    pub(super) async fn next(
+        &mut self,
+        db: &mut PgConnection,
+    ) -> Result<Option<Vec<Card>>, sqlx::Error> {
+        if self.done {
+            return Ok(None);
+        }
+        let rows = sqlx::query_as::<_, ContactRow>(&format!(
+            "SELECT {CARD_FIELDS} {CONTACTS}
+             AND ($4::uuid IS NULL OR (lower(contact.title),contact.id)>(lower($5::text),$4))
+             ORDER BY lower(contact.title),contact.id LIMIT $6"
+        ))
+        .bind(&[self.owner][..])
+        .bind(None::<&[Uuid]>)
+        .bind(None::<&str>)
+        .bind(self.after.as_ref().map(|(_, id)| *id))
+        .bind(self.after.as_ref().map(|(title, _)| title.as_str()))
+        .bind(SCAN_PAGE as i64)
+        .fetch_all(&mut *db)
+        .await?;
+        self.done = rows.len() < SCAN_PAGE;
+        let Some(last) = rows.last() else { return Ok(None); };
+        self.after = Some((last.title.clone(), last.id));
+        Ok(Some(assemble(db, rows).await?))
+    }
+}
+
+async fn cards(
     db: &mut PgConnection,
     owners: Option<&[i32]>,
     contact: Option<&[Uuid]>,
     pattern: Option<&str>,
     limit: i64,
     offset: i64,
-) -> Result<Vec<Contact>, sqlx::Error> {
+) -> Result<Vec<Card>, sqlx::Error> {
     let rows = sqlx::query_as::<_, ContactRow>(&format!(
-        "SELECT contact.id,contact.owner_agent_id,contact.title,contact.metadata,contact.created_at,contact.updated_at {CONTACTS}
+        "SELECT {CARD_FIELDS} {CONTACTS}
          ORDER BY lower(contact.title),contact.id LIMIT $4 OFFSET $5",
     )).bind(owners).bind(contact).bind(pattern).bind(limit).bind(offset).fetch_all(&mut *db).await?;
+    assemble(db, rows).await
+}
+
+async fn assemble(db: &mut PgConnection, rows: Vec<ContactRow>) -> Result<Vec<Card>, sqlx::Error> {
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -241,6 +360,29 @@ async fn load(
         ).bind(&page_ids).bind(&page_owners).fetch_all(&mut *db).await? {
         identities.entry(contact_item_id).or_default().push(Identity {id,kind,namespace,external_id,display_name,galaris_user_id});
     }
+    rows.into_iter()
+        .map(|row| {
+            let identities = identities.remove(&row.id).unwrap_or_default();
+            Ok(Card {
+                memory_item_id: row.id,
+                owner_agent_id: row.owner_agent_id,
+                display_name: display_name(&row.metadata, &row.title, &identities),
+                memory_title: row.title,
+                identities,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+                coordinates: coordinates_from(&row.metadata)?,
+            })
+        })
+        .collect()
+}
+
+async fn with_links(db: &mut PgConnection, cards: Vec<Card>) -> Result<Vec<Contact>, sqlx::Error> {
+    if cards.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (page_ids, page_owners): (Vec<_>, Vec<_>) =
+        cards.iter().map(|row| (row.memory_item_id, row.owner_agent_id)).unzip();
     let counts: BTreeMap<Uuid, i64> = sqlx::query_as::<_, (Uuid,i64)>(
         "WITH page AS (SELECT * FROM unnest($1::uuid[], $2::int[]) AS contact(item,owner))
          SELECT contact_item_id,count(DISTINCT item_id) FROM (
@@ -251,21 +393,9 @@ async fn load(
             JOIN public.memory_topic_contact_items membership ON membership.scope_id=scope.id
             JOIN page ON page.item=scope.contact_item_id AND page.owner=scope.owner_agent_id
          ) links GROUP BY contact_item_id",
-    ).bind(&page_ids).bind(&page_owners).fetch_all(db).await?.into_iter().collect();
-    rows.into_iter()
-        .map(|row| {
-            let identities = identities.remove(&row.id).unwrap_or_default();
-            Ok(Contact {
-                memory_item_id: row.id,
-                owner_agent_id: row.owner_agent_id,
-                display_name: display_name(&row.metadata, &row.title, &identities),
-                memory_title: row.title,
-                identities,
-                linked_memory_count: counts.get(&row.id).copied().unwrap_or_default(),
-                created_at: row.created_at,
-                updated_at: row.updated_at,
-                coordinates: coordinates_from(&row.metadata)?,
-            })
-        })
-        .collect()
+    ).bind(page_ids).bind(page_owners).fetch_all(db).await?.into_iter().collect();
+    Ok(cards.into_iter().map(|card| Contact {
+        linked_memory_count: counts.get(&card.memory_item_id).copied().unwrap_or_default(),
+        card,
+    }).collect())
 }

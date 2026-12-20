@@ -1,50 +1,34 @@
 //! Global queue coverage only. No crawling, model calls or receipt mutations.
-use crate::{app::llm::configured_embeddings, core::params};
 use sqlx::PgConnection;
 mod discovery;
 #[cfg(test)]
 mod tests;
 
-pub(super) async fn counts(db: &mut PgConnection) -> Result<[i64; 3], sqlx::Error> {
-    let kinds = ["text", "document", "image", "video"];
-    let stored = params::stored_values_in(
-        &mut *db,
-        &[
-            "DREAM_FILE_RESCAN_SCHEDULE",
-            "DREAM_ATTACHMENT_TEXT_ENABLED",
-            "DREAM_ATTACHMENT_DOCUMENT_ENABLED",
-            "DREAM_ATTACHMENT_IMAGE_ENABLED",
-            "DREAM_ATTACHMENT_VIDEO_ENABLED",
-        ],
-    )
-    .await?;
-    let read = |name: &str| {
-        params::normalized_runtime_value(name, stored.get(name).and_then(|v| v.as_deref()))
-    };
-    let enabled = kinds
+#[cfg(test)]
+async fn counts(db: &mut PgConnection) -> Result<[i64; 3], sqlx::Error> {
+    let settings = super::settings(db).await?;
+    pending(db, &settings).await
+}
+
+pub(super) async fn pending(
+    db: &mut PgConnection,
+    settings: &super::Coverage,
+) -> Result<[i64; 3], sqlx::Error> {
+    let enabled = ["text", "document", "image", "video"]
         .into_iter()
-        .filter(|kind| {
-            read(&format!(
-                "DREAM_ATTACHMENT_{}_ENABLED",
-                kind.to_ascii_uppercase()
-            ))
-            .as_deref()
-                == Some("true")
-        })
+        .zip(settings.enabled)
+        .filter_map(|(kind, active)| active.then_some(kind))
         .collect::<Vec<_>>();
     let zone = std::env::var("TZ")
         .ok()
         .and_then(|s| s.trim().parse::<chrono_tz::Tz>().ok())
         .unwrap_or(chrono_tz::UTC);
-    let model = configured_embeddings::current(&mut *db)
-        .await?
-        .map(|m| m.key());
     let (catalogue, index, thumbnails): (i64, i64, i64) =
         sqlx::query_as(include_str!("files/counts.sql"))
-            .bind(read("DREAM_FILE_RESCAN_SCHEDULE"))
+            .bind(&settings.schedule)
             .bind(zone.name())
             .bind(&enabled)
-            .bind(model)
+            .bind(&settings.model)
             .fetch_one(&mut *db)
             .await?;
     let directories = discovery::pending(db).await?;

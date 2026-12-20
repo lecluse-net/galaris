@@ -1,6 +1,8 @@
 //! Infrastructure command only. Never creates an editor for a new account,
 //! grants a permission, or replaces an administrator's connection parameters.
 use super::*;
+use crate::app::console::accounts::editor_targets as targets;
+pub(super) use crate::app::console::accounts::EditorTarget as Target;
 use crate::core::{params::crypto::Encryption, settings::Settings};
 use sqlx::PgPool;
 use std::{panic::Location, process::ExitCode, sync::Arc};
@@ -9,14 +11,6 @@ use tokio_util::sync::CancellationToken;
 mod diagnostics;
 #[cfg(test)]
 mod tests;
-
-#[derive(sqlx::FromRow)]
-pub(super) struct Target {
-    id: i32,
-    agent: i32,
-    service: i32,
-    active: Option<Uuid>,
-}
 
 fn changed() -> ApiError {
     ApiError::new(StatusCode::CONFLICT, "Console editor configuration changed")
@@ -58,37 +52,30 @@ impl Target {
         if self.id != id || !connection::capabilities::lock_service(&mut tx, self.service).await? {
             return Err(changed());
         }
-        sqlx::query_scalar::<_,i32>("SELECT c.id FROM connections c JOIN agents a ON a.id=c.agent_id
-            WHERE c.id=$1 AND c.agent_id=$2 AND c.service_id=$3 AND c.active AND a.deleted_at IS NULL
-            FOR UPDATE OF c FOR SHARE OF a")
-            .bind(id).bind(self.agent).bind(self.service).fetch_optional(&mut *tx).await?.ok_or_else(changed)?;
-        let values = connection::runtime::values_for_active_console(&mut tx, id, self.agent)
+        let values = connection::runtime::lock_console_account(&mut tx, id, self.agent, self.service)
             .await?
             .ok_or_else(changed)?;
         Ok((tx, values))
     }
 
-    pub(super) async fn recheck(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-    ) -> Result<Option<StoredKey>, ApiError> {
-        let current = stored(tx, self.id, "active").await?;
-        if current.as_ref().map(|k| k.id) != self.active {
+    pub(super) fn recheck(&self, current: Option<&StoredKey>) -> Result<(), ApiError> {
+        if current.map(|key| key.id) != self.active {
             return Err(changed());
         }
-        Ok(current)
+        Ok(())
     }
 
     pub(super) async fn managed(
         &self,
-        tx: &mut Transaction<'_, Postgres>,
+        current: Option<&StoredKey>,
         ssh: &ConsoleCredentials,
         scope: &str,
         token: Option<&str>,
         encryption: &Encryption,
         progress: &mut Progress,
     ) -> Result<bool, ApiError> {
-        if let Some(key) = self.recheck(tx).await? {
+        self.recheck(current)?;
+        if let Some(key) = current {
             if key.connection_scope != scope || key.decrypt(encryption).is_none() {
                 progress.reason = "active authorization no longer matches the configured target";
                 return Err(changed());
@@ -217,18 +204,6 @@ pub(crate) async fn update_editors(pool: &PgPool, settings: &Settings) -> ExitCo
         shutdown: CancellationToken::new(),
     };
     maintain(&state, targets, root).await
-}
-
-async fn targets(pool: &PgPool) -> Result<Vec<Target>, sqlx::Error> {
-    sqlx::query_as::<_, Target>(
-        "SELECT c.id,c.agent_id AS agent,c.service_id AS service,k.id AS active
-        FROM public.connections c JOIN public.services s ON s.id=c.service_id
-        JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-        LEFT JOIN public.console_exec_credentials k ON k.connection_id=c.id AND k.phase='active'
-        WHERE s.code='console' AND c.active ORDER BY c.id",
-    )
-    .fetch_all(pool)
-    .await
 }
 
 async fn maintain(state: &AppState, targets: Vec<Target>, root: &Path) -> ExitCode {

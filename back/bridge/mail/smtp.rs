@@ -161,7 +161,7 @@ pub(super) async fn submit(
     settings: Settings,
     sender: String,
     recipients: Vec<String>,
-    mime: Vec<u8>,
+    mime: axum::body::Bytes,
 ) -> Submission {
     session(settings, move |wire, budget| {
         let valid = |addr: &String| {

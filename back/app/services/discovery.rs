@@ -5,7 +5,7 @@ use crate::app::{
     connection::delegated_catalogue::mail_addresses, harness::contracts::InferenceError,
 };
 use sqlx::{Postgres, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) async fn admit(
     tx: &mut Transaction<'_, Postgres>,
@@ -45,10 +45,11 @@ pub(crate) async fn render(
     let mut mail = Vec::new();
     for (connection, code, label, is_mail) in accounts {
         let mut tools = BTreeMap::new();
+        let native: BTreeSet<_> = caps::for_configuration(&code, false).map(|tool| tool.name).collect();
         for entry in entries {
             if match entry.connection {
                 Some(bound) => bound == connection,
-                None => caps::for_configuration(&code, false).any(|tool| tool.name == entry.name),
+                None => native.contains(entry.name),
             } {
                 tools.insert(entry.name, entry.description);
             }
@@ -60,6 +61,23 @@ pub(crate) async fn render(
             groups.push((connection, code, label, tools));
         }
     }
+    // Resource locators identify the grant. Credentials and unrelated account
+    // parameters never enter the tool catalogue.
+    let grants = sqlx::query_as::<_, (i32,String,String,String,bool,Option<i32>,Option<String>)>(
+        "SELECT c.id,s.code,r.resource_kind,r.locator,e.can_write,ev.calendar_id,ev.uid
+         FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
+         JOIN connections c ON c.id=r.connection_id AND c.active
+         JOIN users u ON u.id=c.user_id AND u.is_active JOIN services s ON s.id=c.service_id
+         LEFT JOIN calendar_events ev ON r.resource_kind='calendar_event' AND ev.id::text=r.locator
+           AND ev.deleted_at IS NULL AND EXISTS (SELECT FROM calendar_feeds f WHERE f.id=ev.calendar_id
+             AND f.connection_id=c.id AND f.active AND f.deleted_at IS NULL)
+         WHERE e.agent_id=$1 AND (r.resource_kind<>'calendar_event' OR ev.id IS NOT NULL)
+         ORDER BY c.id,r.resource_kind,r.locator LIMIT 500")
+        .bind(agent).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+    // Resolve only the admitted account IDs, including shared mailboxes.
+    mail.extend(grants.iter().filter(|r| r.2.starts_with("mail_")).map(|r| r.0));
+    mail.sort_unstable();
+    mail.dedup();
     let addresses = mail_addresses(tx, &mail)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -92,27 +110,6 @@ pub(crate) async fn render(
         }
         output.push('\n');
     }
-    // Resource locators identify the grant. Credentials and unrelated account
-    // parameters never enter the tool catalogue.
-    let grants = sqlx::query_as::<_, (i32,String,String,String,bool,Option<i32>,Option<String>)>(
-        "SELECT c.id,s.code,r.resource_kind,r.locator,e.can_write,ev.calendar_id,ev.uid
-         FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
-         JOIN connections c ON c.id=r.connection_id AND c.active
-         JOIN users u ON u.id=c.user_id AND u.is_active JOIN services s ON s.id=c.service_id
-         LEFT JOIN calendar_events ev ON r.resource_kind='calendar_event' AND ev.id::text=r.locator
-           AND ev.deleted_at IS NULL AND EXISTS (SELECT FROM calendar_feeds f WHERE f.id=ev.calendar_id
-             AND f.connection_id=c.id AND f.active AND f.deleted_at IS NULL)
-         WHERE e.agent_id=$1 AND (r.resource_kind<>'calendar_event' OR ev.id IS NOT NULL)
-         ORDER BY c.id,r.resource_kind,r.locator LIMIT 500")
-        .bind(agent).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    let ids = grants
-        .iter()
-        .filter(|r| r.2.starts_with("mail_"))
-        .map(|r| r.0)
-        .collect::<Vec<_>>();
-    let aliases = mail_addresses(tx, &ids)
-        .await
-        .map_err(|_| InferenceError::Storage)?;
     for (id, code, kind, key, write, feed, uid) in grants {
         let prefix = match kind.as_str() {
             "contact" | "address_book" => "contact_",
@@ -137,7 +134,7 @@ pub(crate) async fn render(
                 item["uid"] = serde_json::json!(uid);
             }
             "mail_" => {
-                let Some(email) = aliases.get(&id) else {
+                let Some(email) = addresses.get(&id) else {
                     continue;
                 };
                 item["account_email"] = serde_json::json!(email);

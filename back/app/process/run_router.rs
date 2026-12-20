@@ -1,4 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::app::llm::process::{ProcessCall, calls};
 
 use axum::{
     Json, Router,
@@ -19,7 +21,6 @@ pub(super) mod catalogue;
 mod list;
 mod room;
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
@@ -70,25 +71,6 @@ struct Event {
     created_at: DateTime<Utc>,
 }
 
-#[derive(FromRow, Serialize)]
-struct Call {
-    id: Uuid,
-    work_id: Option<Uuid>,
-    purpose: Option<String>,
-    provider_name: String,
-    requested_model: String,
-    effective_model: String,
-    status: String,
-    duration: f64,
-    input_tokens: i32,
-    cache_read_tokens: i32,
-    output_tokens: i32,
-    total_tokens: i32,
-    cost: f64,
-    error: Option<String>,
-    started_at: DateTime<Utc>,
-}
-
 #[derive(Serialize)]
 struct Detail {
     #[serde(flatten)]
@@ -96,7 +78,7 @@ struct Detail {
     summary: &'static str,
     events: Vec<Event>,
     work_ids: BTreeSet<Uuid>,
-    llm_calls: Vec<Call>,
+    llm_calls: Vec<ProcessCall>,
 }
 
 async fn detail(
@@ -109,11 +91,9 @@ async fn detail(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *db, &actor, READ).await? {
-        return Err(authorize::missing_privileges(&headers, READ));
-    }
-    let global = authorize::check_any_in(&mut *db, &actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *db, &actor, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::run_access::Grants::require(&mut db, &actor, &headers, READ)
+        .await?
+        .management();
     let mut result = read_detail(&mut db, id, actor.user.id, global, admin)
         .await?
         .ok_or_else(|| {
@@ -173,8 +153,7 @@ pub(crate) async fn work_evidence(
     actor: &Actor,
     ids: &[Uuid],
 ) -> Result<Vec<Value>, sqlx::Error> {
-    let global = authorize::check_any_in(&mut *db, actor, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::check_any_in(&mut *db, actor, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = super::run_access::Grants::read(&mut *db, actor).await?.management();
     let sql = scoped_run("r.work_id=ANY($1) OR r.await_work_id=ANY($1)");
     let runs = sqlx::query_as::<_, Run>(&format!("{sql} ORDER BY r.created_at,r.id LIMIT 100"))
         .bind(ids)
@@ -184,48 +163,71 @@ pub(crate) async fn work_evidence(
         .bind(admin)
         .fetch_all(&mut *db)
         .await?;
-    let mut details = Vec::with_capacity(runs.len());
-    for run in runs {
-        let mut detail = with_evidence(db, run).await?;
+    let mut result = Vec::with_capacity(runs.len());
+    for mut detail in evidence(db, runs).await? {
         detail.summary = summary(&detail.run.status, &HeaderMap::new());
-        details.push(serde_json::json!(detail));
+        result.push(serde_json::json!(detail));
+    }
+    Ok(result)
+}
+
+async fn with_evidence(db: &mut PgConnection, run: Run) -> Result<Detail, sqlx::Error> {
+    evidence(db, vec![run]).await?.pop().ok_or(sqlx::Error::RowNotFound)
+}
+
+// All callers supply unique, already authorized runs in display order. Load
+// both histories in two statements even for a 100-run Lab dossier. Neither
+// the linked Work nor an external run grants access to native input origins.
+async fn evidence(db: &mut PgConnection, runs: Vec<Run>) -> Result<Vec<Detail>, sqlx::Error> {
+    if runs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut details = Vec::with_capacity(runs.len());
+    let mut positions = BTreeMap::new();
+    let mut external = Vec::new();
+    for run in runs {
+        positions.insert(run.id, details.len());
+        if run.service_code != "galaris" {
+            external.push(run.id);
+        }
+        let work_ids = [run.work_id, run.await_work_id].into_iter().flatten().collect();
+        details.push(Detail {
+            run,
+            summary: "",
+            events: Vec::new(),
+            work_ids,
+            llm_calls: Vec::new(),
+        });
+    }
+    let ids = positions.keys().copied().collect::<Vec<_>>();
+    let (events, calls) = histories(db, &ids, &external).await?;
+    for event in events {
+        details[positions[&event.run_id]].events.push(event);
+    }
+    for call in calls {
+        let detail = &mut details[positions[&call.process_run_id]];
+        detail.work_ids.extend(call.work_id);
+        detail.llm_calls.push(call);
     }
     Ok(details)
 }
 
-async fn with_evidence(db: &mut PgConnection, run: Run) -> Result<Detail, sqlx::Error> {
-    let id = run.id;
-    let events = sqlx::query_as(
-        "SELECT id, run_id, event_id, source, event_type, payload, created_at
+async fn histories(
+    db: &mut PgConnection,
+    ids: &[Uuid],
+    external: &[Uuid],
+) -> Result<(Vec<Event>, Vec<ProcessCall>), sqlx::Error> {
+    let events = sqlx::query_as::<_, Event>(
+        "SELECT id,run_id,event_id,source,event_type,payload,created_at
          FROM public.process_run_events
-         WHERE run_id = $1 AND ($2 OR event_type <> 'run.inputs.provenance')
-         ORDER BY created_at, id",
+         WHERE run_id=ANY($1) AND (run_id=ANY($2) OR event_type <> 'run.inputs.provenance')
+         ORDER BY run_id,created_at,id",
     )
-    .bind(id)
-    .bind(run.service_code != "galaris")
+    .bind(ids)
+    .bind(external)
     .fetch_all(&mut *db)
     .await?;
-    let llm_calls: Vec<Call> = sqlx::query_as(
-        "SELECT id, work_id, purpose, provider_name, requested_model, effective_model,
-                status, duration, input_tokens, cache_read_tokens, output_tokens, total_tokens,
-                cost, error, started_at
-         FROM public.llm_calls WHERE process_run_id = $1 AND deleted_at IS NULL ORDER BY started_at, id",
-    )
-    .bind(id)
-    .fetch_all(db)
-    .await?;
-    let work_ids = [run.work_id, run.await_work_id]
-        .into_iter()
-        .chain(llm_calls.iter().map(|call| call.work_id))
-        .flatten()
-        .collect();
-    Ok(Detail {
-        run,
-        summary: "",
-        events,
-        work_ids,
-        llm_calls,
-    })
+    Ok((events, calls(db, ids).await?))
 }
 
 pub(super) fn summary(status: &str, headers: &HeaderMap) -> &'static str {

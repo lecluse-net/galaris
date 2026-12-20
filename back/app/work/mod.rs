@@ -1,16 +1,12 @@
 use crate::modules::Module;
 
 /// A paused Work or one waiting for its retry deadline does not block maintenance.
-pub(crate) async fn has_active_work(db: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.work WHERE deleted_at IS NULL
-         AND status IN ('CREATE','DISPATCH','EXEC','PLAN') AND NOT paused
-         AND ((lease_token IS NOT NULL AND lease_expires_at>statement_timestamp())
-              OR next_attempt_at IS NULL OR next_attempt_at<=statement_timestamp()))",
-    )
-    .fetch_one(db)
-    .await
-}
+pub(crate) const HAS_ACTIVE_WORK: &str = "EXISTS(
+    SELECT FROM public.work WHERE deleted_at IS NULL
+      AND status IN ('CREATE','DISPATCH','EXEC','PLAN') AND NOT paused
+      AND ((lease_token IS NOT NULL AND lease_expires_at>statement_timestamp())
+           OR next_attempt_at IS NULL OR next_attempt_at<=statement_timestamp())
+)";
 
 pub(crate) mod goal_outcome;
 pub(crate) mod realtime;
@@ -19,6 +15,7 @@ pub(crate) mod resources;
 pub(crate) mod result_content;
 pub(crate) mod scheduled_admission;
 pub(crate) mod scheduled_status;
+pub(crate) use native_text::lock_idle_agent;
 pub(crate) mod service_deleted;
 pub(crate) use service_deleted::{ProcessResult, resolve_process_await};
 #[cfg(test)]
@@ -28,6 +25,8 @@ pub(crate) use process_origin::lock_process_origin;
 pub(crate) mod skill_admission;
 
 mod collaboration;
+mod control;
+pub(crate) use control::{Control, control_wakeup};
 mod dbadmin;
 pub(crate) mod execution;
 pub(crate) mod file_links;
@@ -42,6 +41,7 @@ mod native_create;
 pub(crate) use native_create::admit_mail;
 pub(crate) use native_create::{admitted_scope, dispatch_process_wait};
 mod native_edit;
+pub(crate) use native_edit::{move_topic_items, reassign_retired_topic, replace_contact_reference};
 mod native_plan;
 pub(crate) use native_plan::planner_evaluation_prompt;
 mod native_read;
@@ -59,7 +59,12 @@ pub(crate) use project::{attach_project, project_report};
 
 pub(crate) use native_retention::release_goal_judgement_for_terminal_work;
 pub(crate) use native_read::{
-    HarnessBlockers, harness_blockers, inspect_workflow_work_items, room_page, room_tree_sql,
+    MemoryCapture, file_memory_allowed, file_memory_scope, memory_capture, memory_scope,
+    HarnessBlockers, active_browser_owners, agent_result_language, analysis_attempts, browse_files,
+    harness_blockers, inspect_workflow_work_items, lineage_parents, lock_agent_source,
+    lock_execution_evidence, lock_mail_work_owner, lock_managed_revision, lock_plan,
+    review_sources, room_page,
+    room_tree_sql, source_requester,
 };
 pub(crate) use native_text::{LaunchError, chat_admission};
 

@@ -2,7 +2,7 @@
 //! Modern Chat creates the input and the conversation in one transaction.
 use super::*;
 use crate::app::{
-    agent::dialogue::lock_human_dialogue_for_role,
+    agent::dialogue::lock_contact_role,
     conversation::{
         deep_text_admission as deep,
         text_admission::{self, TextRejection, Turn},
@@ -119,7 +119,7 @@ async fn retry(
         return Err(TextRejection::Unsupported);
     };
     let denied = || TextRejection::Inference(InferenceError::Forbidden);
-    let target = lock_target(db, room, requester)
+    let target = text_target(db, room, requester)
         .await
         .map_err(TextRejection::Inference)?
         .ok_or_else(denied)?;
@@ -128,19 +128,10 @@ async fn retry(
     }
     // Historical records have no session. Require one current role that
     // independently authorizes both sending and dialogue with this agent.
-    let roles=sqlx::query_scalar::<_,i32>(
-        "SELECT a.role_id FROM public.assignments a JOIN public.role_privileges rp ON rp.role_id=a.role_id
-         JOIN public.privileges p ON p.id=rp.privilege_id AND p.code='CHAT_SEND'
-         WHERE a.user_id=$1 AND a.deleted_at IS NULL ORDER BY a.id FOR SHARE OF a,rp,p")
-        .bind(requester).fetch_all(&mut **db).await?;
-    let mut granted = None;
-    for role in roles {
-        if lock_human_dialogue_for_role(db, target.agent_id, requester, Some(role)).await? {
-            granted = Some(role);
-            break;
-        }
-    }
-    let role = granted.ok_or_else(denied)?;
+    let roles = crate::core::authorize::lock_roles_for(db, requester, "CHAT_SEND").await?;
+    let role = lock_contact_role(db, target.agent_id, requester, &roles)
+        .await?
+        .ok_or_else(denied)?;
     if pending_interaction(db, &target).await?.is_some() {
         return Err(TextRejection::Busy);
     }

@@ -50,15 +50,7 @@ async fn provision(
     agent_id: i32,
     headers: &HeaderMap,
 ) -> Result<Option<Uuid>, ApiError> {
-    let owner = sqlx::query_scalar::<_, i32>(if operator.is_some() {
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE"
-    } else {
-        "SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE SKIP LOCKED"
-    })
-    .bind(agent_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if owner.is_none() {
+    if !crate::app::agent::lock_live_for_update(tx, agent_id, operator.is_none()).await? {
         if operator.is_none() {
             return Ok(None);
         }
@@ -71,9 +63,9 @@ async fn provision(
         ));
     }
 
-    let present: bool = sqlx::query_scalar(
+    let (present, now): (bool, DateTime<Utc>) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM public.goals
-         WHERE agent_id=$1 AND is_weekly_retrospective AND deleted_at IS NULL)",
+         WHERE agent_id=$1 AND is_weekly_retrospective AND deleted_at IS NULL),clock_timestamp()",
     )
     .bind(agent_id)
     .fetch_one(&mut **tx)
@@ -82,15 +74,7 @@ async fn provision(
         return Ok(None);
     }
 
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(&mut **tx)
-        .await?;
-    let language: Option<String> = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT value FROM public.params WHERE name='DEFAULT_LANGUAGE'",
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .flatten();
+    let language = crate::core::params::stored_value_in(&mut **tx, "DEFAULT_LANGUAGE").await?;
     let (title, description) = match language.as_deref() {
         Some("fr") => (TITLE_FR, DESCRIPTION_FR),
         _ => (TITLE_EN, DESCRIPTION_EN),

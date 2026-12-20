@@ -8,7 +8,7 @@ use super::{
 use crate::{
     app::{
         agent::directory::active_team_agent_ids,
-        connection::{capabilities, delegated_catalogue as accounts},
+        connection::delegated_catalogue as accounts,
         harness::contracts::InferenceError,
     },
     core::params::crypto::Encryption,
@@ -30,17 +30,11 @@ pub(crate) async fn require_owner(
     requester: Option<i32>,
 ) -> Result<(), InferenceError> {
     let owner = requester.ok_or(InferenceError::Forbidden)?;
-    sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM public.agents
-       WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .bind(owner)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(storage)?
-    .map(|_| ())
-    .ok_or(InferenceError::Forbidden)
+    crate::app::agent::lock_managed(tx, agent, owner, false)
+        .await
+        .map_err(storage)?
+        .then_some(())
+        .ok_or(InferenceError::Forbidden)
 }
 
 pub(crate) struct Permit {
@@ -117,25 +111,31 @@ impl Permit {
             }
             Some(target)
         };
-        let (service,external):(i32,bool)=sqlx::query_as("SELECT id,coalesce(jsonb_typeof(mcp_config)='object',false) FROM public.services WHERE code=$1 FOR SHARE")
-        .bind(code).fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(INVALID)?;
-        let mut account = None;
-        if let Some(target) = agent {
-            let (id, active, _) =
-                accounts::selected(tx, target, service, args["account_email"].as_str())
+        let locked = if self.op == Read::Impact {
+            None
+        } else {
+            Some(management_read::lock_configuration(tx, code).await.map_err(storage)?.ok_or(INVALID)?)
+        };
+        let service = match &locked {
+            Some(locked) => locked.id,
+            None => management_read::lock_by_code(tx, code).await.map_err(storage)?.ok_or(INVALID)?,
+        };
+        let selected = match agent {
+            Some(target) => Some(accounts::selected(tx, target, service, args["account_email"].as_str())
                     .await
                     .map_err(storage)?
-                    .ok_or(INVALID)?;
-            account = Some((id, active));
-        }
+                    .ok_or(INVALID)?),
+            None => None,
+        };
         let mut body = match self.op {
             Read::Connection => {
-                let (id, _) = account.ok_or(INVALID)?;
-                let mut row = agent_connections::read(
+                let selected = selected.ok_or(INVALID)?;
+                let id = selected.0;
+                let mut row = agent_connections::account_details(
                     tx,
-                    caps::AccountRead::Get,
                     agent.ok_or(INVALID)?,
-                    args.clone(),
+                    locked.ok_or(INVALID)?,
+                    selected,
                 )
                 .await?;
                 row.as_object_mut().ok_or(INVALID)?.remove("resource_uri");
@@ -157,21 +157,18 @@ impl Permit {
                 .await
                 .map_err(storage)?
                 .ok_or(INVALID)?;
-                let (count,agents):(i64,Vec<i32>)=sqlx::query_as("WITH agents AS (SELECT DISTINCT agent_id FROM public.connections WHERE service_id=$1 AND agent_id IS NOT NULL)
-           SELECT count(*),ARRAY(SELECT agent_id FROM agents ORDER BY agent_id OFFSET $2 LIMIT $3) FROM agents")
+                let (count,agents,personal):(i64,Vec<i32>,bool)=sqlx::query_as("WITH agents AS (SELECT DISTINCT agent_id FROM public.connections WHERE service_id=$1 AND agent_id IS NOT NULL)
+           SELECT count(*),ARRAY(SELECT agent_id FROM agents ORDER BY agent_id OFFSET $2 LIMIT $3),
+                  EXISTS(SELECT FROM public.connections WHERE service_id=$1 AND user_id IS NOT NULL) FROM agents")
             .bind(service).bind(offset).bind(limit).fetch_one(&mut **tx).await.map_err(storage)?;
-                let personal:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM connections WHERE service_id=$1 AND user_id IS NOT NULL)")
-                    .bind(service).fetch_one(&mut **tx).await.map_err(storage)?;
                 let refs = references(tx, service, None).await?;
                 json!({"connections":page,"agents":{"items":agents,"total":count,"offset":offset,"limit":limit},
            "references":{"total":refs.len(),"offset":offset,"limit":limit,"items":refs.iter().skip(offset as usize).take(limit as usize).collect::<Vec<_>>()},
            "deletion_blocked":personal||count>0||!refs.is_empty(),"version":version(tx,code,key).await?})
             }
             _ => {
-                let config = management_read::connection_configuration(tx, service)
-                    .await
-                    .map_err(storage)?
-                    .ok_or(INVALID)?;
+                let management_read::LockedConfiguration { external, config, .. } = locked.ok_or(INVALID)?;
+                let account = selected.map(|(id, active, _)| (id, active));
                 let conversation = args["conversation_only"] == true;
                 let mut tools: Vec<_> =
                     caps::for_service(code, config.calendar.is_object()).collect();
@@ -185,14 +182,10 @@ impl Permit {
                     let name = args["function_name"].as_str().ok_or(INVALID)?;
                     tools.retain(|tool| tool.name == name);
                 }
-                let mut items = Vec::new();
-                for tool in tools.into_iter().skip(offset as usize).take(limit as usize) {
-                    let policy = match account {
-                        Some((id, _)) => caps::policy(tx, service, id, tool.capability()).await?,
-                        None => capabilities::service_policy(tx, service, tool.capability())
-                            .await
-                            .map_err(|_| InferenceError::Storage)?,
-                    };
+                let page: Vec<_> = tools.into_iter().skip(offset as usize).take(limit as usize).collect();
+                let policies = caps::tool_policies(tx, service, account.map(|(id, _)| id), &page).await?;
+                let mut items = Vec::with_capacity(page.len());
+                for (tool, policy) in page.into_iter().zip(policies) {
                     let mut item =
                         serde_json::to_value(policy).map_err(|_| InferenceError::Storage)?;
                     item.as_object_mut()
@@ -247,24 +240,30 @@ pub(super) async fn references(
  FROM pg_catalog.pg_constraint f JOIN pg_catalog.pg_class r ON r.oid=f.conrelid
  JOIN pg_catalog.pg_attribute a ON a.attrelid=f.conrelid AND a.attnum=f.conkey[1]
  WHERE f.contype='f' AND f.confrelid IN ('public.services'::regclass,'public.connections'::regclass)
+   AND (NOT $1 OR f.confrelid='public.connections'::regclass)
    AND r.relnamespace='public'::regnamespace AND cardinality(f.conkey)=1
    AND r.relname NOT IN ('connections','connection_params','connection_function_state','service_function_state')
- ORDER BY r.relname,a.attname").fetch_all(&mut **tx).await.map_err(storage)?;
-    let mut refs = vec![];
-    for (table, field, global, on_delete, sql) in sources {
-        if global && account.is_some() {
-            continue;
-        }
-        let suffix = if global || account.is_some() {
+ ORDER BY r.relname,a.attname").bind(account.is_some()).fetch_all(&mut **tx).await.map_err(storage)?;
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Keep all counts in one snapshot and one round trip. Only PostgreSQL's
+    // format(%I) supplies identifiers and the sole user value remains bound.
+    let queries = sources.iter().map(|(_, _, global, _, sql)| {
+        let suffix = if *global || account.is_some() {
             "=$1"
         } else {
             " IN (SELECT id FROM public.connections WHERE service_id=$1)"
         };
-        let count: i64 = sqlx::query_scalar(&(sql + suffix))
-            .bind(account.unwrap_or(service))
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(storage)?;
+        format!("({sql}{suffix})")
+    }).collect::<Vec<_>>().join(",");
+    let counts: Vec<i64> = sqlx::query_scalar(&format!("SELECT ARRAY[{queries}]"))
+        .bind(account.unwrap_or(service))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(storage)?;
+    let mut refs = vec![];
+    for ((table, field, _, on_delete, _), count) in sources.into_iter().zip(counts) {
         if count > 0 {
             refs.push(json!({"table":table,"field":field,"count":count,"on_delete":on_delete}))
         }

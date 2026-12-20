@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::{services::native_capabilities::TopicChange, topic::change};
 use sqlx::postgres::PgPoolOptions;
 
 #[tokio::test]
@@ -103,6 +104,48 @@ async fn postgres_topic_reads_are_bounded_by_live_function_policy_and_the_exact_
         .await
         .unwrap()["items"],
         json!([])
+    );
+    let tail = execute(
+        &mut db,
+        agent,
+        Operation::List,
+        json!({"search":topic_title,"offset":1}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tail["items"], json!([]));
+    assert_eq!(tail["total"], 1);
+    assert_eq!(tail["available_months"], page["available_months"]);
+
+    let second = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.work(id,label,objective,ai,cost,topic_id,agent_id)
+         VALUES($1,'Second work','Batch transfer',true,0,$2,$3)",
+    )
+    .bind(second)
+    .bind(topic)
+    .bind(agent)
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    let request = json!({
+        "source_topic_id":topic,"title":"Synthetic split",
+        "items":[{"item_type":"work","item_id":linked},{"item_type":"work","item_id":second}]
+    });
+    let before = change::snapshot(&mut db, agent, user, TopicChange::Split, &request).await.unwrap();
+    assert_eq!(before["eligible"], true);
+    let result = change::apply(&mut db, agent, user, TopicChange::Split, &request).await.unwrap();
+    assert_eq!(result["reassigned_work_items"], 2);
+    let after = change::snapshot(&mut db, agent, user, TopicChange::Split, &request).await.unwrap();
+    assert_eq!(after["eligible"], false);
+    assert_eq!(after["destination"]["id"], result["topic"]["id"]);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.work WHERE topic_id=$1 AND agent_id IS NULL")
+            .bind(topic)
+            .fetch_one(&mut *db)
+            .await
+            .unwrap(),
+        1,
     );
     sqlx::query(
         "INSERT INTO connection_function_state(connection_id,function_name,enabled,state)

@@ -1,7 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
 use sqlx::PgPool;
-use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -86,13 +85,27 @@ impl CleanupRoots {
     }
 
     pub(crate) async fn serve(self, pool: PgPool, shutdown: CancellationToken) {
-        let mut tick = interval(Duration::from_secs(2));
-        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut clock = crate::app::signals::MEMORY_CLEANUP.clock(Duration::from_secs(2));
         loop {
             tokio::select! {
                 biased;
                 _ = shutdown.cancelled() => return,
-                _ = tick.tick() => {}
+                _ = clock.tick() => {}
+            }
+            match super::cleanup_journal::next_delay(&pool).await {
+                Ok(Some(delay)) if delay.is_zero() => clock.retry(),
+                Ok(next) => {
+                    clock.scanned(false);
+                    if let Some(delay) = next {
+                        clock.after(delay);
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Memory cleanup queue unavailable");
+                    clock.retry();
+                    continue;
+                }
             }
             for _ in 0..16 {
                 if shutdown.is_cancelled() {

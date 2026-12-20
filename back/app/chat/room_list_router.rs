@@ -7,11 +7,9 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::message_router::lock_chat_grant;
 use crate::{
     app::messenger::native_room_list::{self, RoomFilters, RoomPage, RoomParticipant},
     core::{
-        authorize,
         http::{ApiError, AppState, localized},
         user::{Actor, LocalizedAccount},
     },
@@ -141,18 +139,10 @@ async fn managed_view(
     agent: Option<i32>,
 ) -> Result<bool, ApiError> {
     let Some(agent) = agent else { return Ok(false); };
-    if lock_chat_grant(db, actor, "CHAT_IMPERSONATE").await?.is_none() {
-        return Err(forbidden(headers));
-    }
-    let global = authorize::lock_any(db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    if !global && sqlx::query(
-        "SELECT id FROM public.agents WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .bind(actor.user.id)
-    .fetch_optional(&mut **db)
-    .await?
-    .is_none() {
+    let global = super::access::viewer_scope(db, actor)
+        .await?
+        .ok_or_else(|| forbidden(headers))?;
+    if !global && !crate::app::agent::lock_managed(db, agent, actor.user.id, false).await? {
         return Err(forbidden(headers));
     }
     Ok(global)

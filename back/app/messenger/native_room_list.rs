@@ -7,14 +7,13 @@ use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 use crate::core::user::Actor;
 
-use crate::app::agent::dialogue::human_dialogue_scope;
+use crate::app::agent::dialogue::human_dialogue_subset;
 
 use super::{
     native_history::{
         Membership, PERSONAL_ROOM_COLUMNS, CHAT_MEMBERSHIP, Room, RoomActivity,
         CHAT_VISIBLE_MESSAGES, room_previews, questions, enabled_channels,
     },
-    native_recipients::AVAILABLE,
 };
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -64,6 +63,8 @@ struct Entry {
     agent_owner: i32,
     unread_count: i64,
     expected_agent: bool,
+    transport_active: bool,
+    total: i64,
 }
 
 const UNREAD: &str = "message.counts_as_unread
@@ -176,26 +177,15 @@ pub(crate) async fn list(
          )",
         memberships()
     );
-    let total = sqlx::query_scalar(&format!("{scoped} SELECT count(*) FROM candidates"))
-        .bind(viewer)
-        .bind(filters.agent)
-        .bind(filters.global)
-        .bind(filters.include_external && !filters.unread_only)
-        .bind(&search)
-        .bind(filters.include_archived)
-        .bind(filters.recent_days)
-        .bind(filters.unread_only)
-        .bind(filters.participant)
-        .bind(filters.context_agents)
-        .fetch_one(&mut **db)
-        .await?;
     let offset = (filters.page - 1).saturating_mul(filters.page_size);
+    let channel = include_str!("channel_enabled.sql");
     let entries: Vec<Entry> = sqlx::query_as(&format!(
         "{scoped}, page AS (
-           SELECT * FROM candidates
+           SELECT candidates.*,count(*) OVER () AS total FROM candidates
            ORDER BY COALESCE(last_activity, updated_at) DESC, room_id DESC OFFSET $11 LIMIT $12
          )
          SELECT scope.*,
+                scope.connection_active AND (NOT scope.native OR {channel}) AS transport_active,
                 CASE WHEN scope.archived THEN 0 ELSE (
                   SELECT count(*) FROM public.messenger_messages message
                   WHERE {CHAT_VISIBLE_MESSAGES} AND {UNREAD}
@@ -203,7 +193,11 @@ pub(crate) async fn list(
                 (SELECT count(*) = 1 AND COALESCE(bool_and(i.agent_id = scope.agent_id), false)
                  FROM public.messenger_room_users m JOIN public.messenger_users i ON i.id = m.user_id
                  WHERE m.room_id = scope.room_id AND i.is_ai AND i.deleted_at IS NULL) AS expected_agent
-         FROM page scope ORDER BY COALESCE(scope.last_activity, scope.updated_at) DESC, scope.room_id DESC"
+         FROM page scope
+         LEFT JOIN public.services s ON scope.native AND s.id=scope.service_id
+         LEFT JOIN public.connection_params setting
+            ON scope.native AND setting.connection_id=scope.connection_id AND setting.param_name='chat.channel_enabled'
+         ORDER BY COALESCE(scope.last_activity, scope.updated_at) DESC, scope.room_id DESC"
     ))
     .bind(viewer)
     .bind(filters.agent)
@@ -219,6 +213,28 @@ pub(crate) async fn list(
     .bind(filters.page_size)
     .fetch_all(&mut **db)
     .await?;
+    let Some(first) = entries.first() else {
+        // Only a page beyond the last can be empty with a nonzero count.
+        let total = if offset == 0 { 0 } else {
+            sqlx::query_scalar(&format!("{scoped} SELECT count(*) FROM candidates"))
+            .bind(viewer)
+            .bind(filters.agent)
+            .bind(filters.global)
+            .bind(filters.include_external && !filters.unread_only)
+            .bind(&search)
+            .bind(filters.include_archived)
+            .bind(filters.recent_days)
+            .bind(filters.unread_only)
+            .bind(filters.participant)
+            .bind(filters.context_agents)
+            .fetch_one(&mut **db)
+            .await?
+        };
+        return Ok(RoomPage {
+            items: Vec::new(), total, page: filters.page, page_size: filters.page_size,
+        });
+    };
+    let total = first.total;
     let memberships: Vec<_> = entries.iter().map(|entry| &entry.membership).collect();
     let mut previews = room_previews(db, &memberships).await?;
     let channels = enabled_channels(db).await?;
@@ -229,39 +245,21 @@ pub(crate) async fn list(
             db, actor,
             &memberships.iter().map(|m| m.room_id).collect::<Vec<_>>(),
             &memberships.iter().map(|m| m.identity_id).collect::<Vec<_>>(),
+            &channels,
         ).await?
     };
-    // Resolve every native connection on the selected page in one query,
-    // using the same forced/global/local defaults as the recipient catalogue.
-    let active_agents: Vec<_> = memberships.iter()
-        .filter(|m| m.source.is_none() && m.connection_active)
-        .map(|m| m.agent_id)
+    let candidates: Vec<_> = entries.iter()
+        .filter(|entry| filters.agent.is_none() && entry.agent_owner != viewer
+            && entry.membership.role == "owner" && entry.membership.source.is_none()
+            && entry.transport_active)
+        .map(|entry| entry.membership.agent_id)
         .collect();
-    let transport: HashSet<i32> = if active_agents.is_empty() {
-        HashSet::new()
-    } else {
-        sqlx::query_scalar(&format!("SELECT c.id {AVAILABLE}"))
-            .bind(active_agents)
-            .bind("")
-            .fetch_all(&mut **db)
-            .await?
-            .into_iter()
-            .collect()
-    };
-    let needs_dialogue = filters.agent.is_none() && entries.iter().any(|e| {
-        e.agent_owner != viewer && e.membership.role == "owner"
-            && transport.contains(&e.membership.connection_id)
-    });
-    let dialogue: HashSet<_> = if needs_dialogue {
-        human_dialogue_scope(db, viewer, actor.role_id).await?.into_iter().collect()
-    } else {
-        HashSet::new()
-    };
+    let dialogue: HashSet<_> = human_dialogue_subset(db, viewer, actor.role_id, &candidates)
+        .await?.into_iter().collect();
     let mut items = Vec::with_capacity(entries.len());
     for entry in entries {
         let membership = entry.membership;
-        let transport_active = membership.connection_active
-            && (membership.source.is_some() || transport.contains(&membership.connection_id));
+        let transport_active = entry.transport_active;
         let dialogue_allowed = entry.agent_owner == viewer || filters.agent.is_some()
             || dialogue.contains(&membership.agent_id);
         let activity = RoomActivity {

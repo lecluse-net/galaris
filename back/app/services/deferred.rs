@@ -10,6 +10,72 @@ use crate::core::params::crypto::Encryption;
 const DOMAIN: &[u8] = b"galaris-action-v1:";
 const LIMIT: usize = 1_048_576;
 
+/// Recover a deferred tool's context under its action lock. The caller
+/// must still validate the complete live scope before any effect.
+pub(crate) async fn lock_context_key(
+    db: &mut PgConnection,
+    id: Uuid,
+    agent: i32,
+    name: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT context_key FROM public.service_action_authorizations WHERE id=$1 AND agent_id=$2
+          AND capability_name=$3 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(agent)
+    .bind(name)
+    .fetch_optional(db)
+    .await
+}
+
+pub(crate) async fn principal_origin(
+    db: &mut PgConnection,
+    permit: Uuid,
+    agent: i32,
+    name: &str,
+) -> Result<Option<(String, Option<i32>, Option<i32>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT context_key,service_id,connection_id FROM public.service_action_authorizations
+         WHERE id=$1 AND agent_id=$2 AND source='mcp' AND capability_kind='tool'
+           AND capability_name=$3 AND runtime='internal' AND runtime_grant_id IS NULL
+           AND runtime_grant_ref IS NULL",
+    )
+    .bind(permit)
+    .bind(agent)
+    .bind(name)
+    .fetch_optional(db)
+    .await
+}
+
+/// Bind a deferred Lab effect to the human decision and to the exact
+/// current owner, agent revision and connection. Policy is checked next.
+pub(crate) async fn lock_lab_approval(
+    db: &mut PgConnection,
+    id: Uuid,
+    agent: i32,
+    user: i32,
+    name: &str,
+) -> Result<Option<(i32, i32)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT r.connection_id,r.service_id FROM public.service_action_authorizations r
+         JOIN public.agents a ON a.id=r.agent_id AND a.user_id=r.approver_user_id
+           AND a.authorization_version=r.policy_version AND a.deleted_at IS NULL
+         JOIN public.connections c ON c.id=r.connection_id AND c.active AND c.agent_id=a.id
+           AND c.service_id=r.service_id
+         JOIN public.services s ON s.id=r.service_id AND s.code='lab'
+         WHERE r.id=$1 AND r.agent_id=$2 AND r.approver_user_id=$3 AND r.status='executing'
+           AND r.capability_name=$4 AND r.decision_source='human' AND r.mode='ask'
+           AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) FOR SHARE OF r,a,c",
+    )
+    .bind(id)
+    .bind(agent)
+    .bind(user)
+    .bind(name)
+    .fetch_optional(db)
+    .await
+}
+
 #[derive(Debug)]
 pub(crate) enum Error {
     Closed,

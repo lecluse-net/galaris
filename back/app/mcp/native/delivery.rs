@@ -18,18 +18,15 @@ pub(super) struct Grant {
 pub(super) async fn bind(
     tx: &mut Tx<'_>,
     ctx: &Context,
+    access: &Access,
     direct: bool,
 ) -> Result<(i32, i32, &'static str, Value, Permit), InferenceError> {
     let (claim, _) = ctx.work()?;
-    let requester = authorize_work(tx, claim)
-        .await?
-        .requester_user_id
-        .ok_or(DENIED)?;
+    let requester = access.work_owner()?;
     if crate::core::storage::configured_file_root().is_none() {
         return Err(DENIED);
     }
     let agent = claim.agent_id;
-    service_reads::require_owner(tx, agent, Some(requester)).await?;
     let tool = if direct {
         &caps::DIRECT_FILE
     } else {
@@ -37,12 +34,12 @@ pub(super) async fn bind(
     };
     let (service, connection) = caps::room_account(tx, agent, Some(tool)).await?;
     tool_effects::room_reader(tx, claim, requester, connection).await?;
-    recipient::require_send(tx, claim, requester).await?;
+    let role = recipient::require_send(tx, claim, requester).await?;
     if !summary::available(tx, agent, requester).await? {
         return Err(DENIED);
     }
     let (recipient, schema) = if direct {
-        let (_, _, grant) = recipient::direct(tx, ctx, tool).await?;
+        let grant = recipient::direct_recipient(tx, claim, requester, service, connection).await?;
         (
             Some(grant),
             json!({"additionalProperties":false,"type":"object","properties":{
@@ -56,19 +53,15 @@ pub(super) async fn bind(
         )
     };
     let files = caps::file_delivery_access(tx, agent).await?;
-    let role:Value=sqlx::query_scalar("SELECT coalesce(data->'native_chat_work_role_id',data#>'{native_openai,role}','null'::jsonb)
-        FROM public.work_attempts WHERE id=$1 FOR SHARE").bind(claim.attempt_id).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
-    let role = serde_json::from_value(role).map_err(|_| DENIED)?;
-    for grants in [
+    let required = [
         &["FILE_ACCESS", "FILE_EDIT"][..],
         &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"][..],
-    ] {
-        if !crate::core::authorize::lock_any(tx, requester, role, grants)
-            .await
-            .map_err(|_| InferenceError::Storage)?
-        {
-            return Err(DENIED);
-        }
+    ];
+    let granted = crate::core::authorize::lock_granted_codes_in(tx, requester, role, &required.concat())
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    if !required.iter().all(|group| group.iter().any(|code| granted.contains(*code))) {
+        return Err(DENIED);
     }
     let signature = Sha256::digest(
         json!([requester, role, files, recipient.as_ref().map(|g| g.digest)]).to_string(),

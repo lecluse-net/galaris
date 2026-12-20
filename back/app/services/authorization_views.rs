@@ -8,6 +8,26 @@ use uuid::Uuid;
 
 const MAX_REVIEWS: usize = 500;
 
+/// Bind an already locked incoming message to the completed Mail action on
+/// that agent and account. A decision for another mailbox cannot be reused.
+pub(crate) async fn lock_completed_mail_processing(
+    db: &mut PgConnection,
+    approval: Uuid,
+    agent: i32,
+    account: i32,
+) -> Result<bool, sqlx::Error> {
+    let completed = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.service_action_authorizations WHERE id=$1 AND agent_id=$2
+         AND connection_id=$3 AND capability_name='mail_process' AND status='completed' FOR SHARE",
+    )
+    .bind(approval)
+    .bind(agent)
+    .bind(account)
+    .fetch_optional(db)
+    .await?;
+    Ok(completed.is_some())
+}
+
 #[derive(FromRow)]
 pub(crate) struct AuthorizationReview {
     id: Uuid,
@@ -198,6 +218,6 @@ pub(crate) async fn answer_once(
     if changed.rows_affected() != 1 {
         return Ok(false);
     }
-    crate::app::messenger::choices::sync_authorizations(tx, Some(id)).await?;
+    super::authorization_read::journal::settled(tx, id).await?;
     Ok(true)
 }

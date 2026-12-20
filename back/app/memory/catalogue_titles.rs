@@ -5,7 +5,7 @@ use sqlx::{PgConnection, types::Json};
 use uuid::Uuid;
 
 use super::{
-    projection::{fingerprint, snapshot_revision, stage_index, strip},
+    projection::{fingerprint, snapshot_revisions, stage_indexes, strip},
     realtime,
 };
 
@@ -48,9 +48,11 @@ pub(crate) async fn reconcile_service_root_titles(
         .bind(cursor)
         .fetch_all(&mut *db)
         .await?;
-        if roots.is_empty() {
-            return Ok(());
-        }
+        let done = roots.len() < 100;
+        let mut ids = Vec::new();
+        let mut titles = Vec::new();
+        let mut placeholders = Vec::new();
+        let mut indexes = Vec::new();
         for root in roots {
             cursor = Some(root.id);
             let placeholder = matches!(strip(&root.title), "" | "." | "/");
@@ -78,16 +80,32 @@ pub(crate) async fn reconcile_service_root_titles(
                 &root.media_type,
                 "",
             );
+            ids.push(root.id);
+            titles.push(title);
+            placeholders.push(placeholder);
+            indexes.push((root.id, semantic));
+        }
+        if !ids.is_empty() {
             sqlx::query(
-                "UPDATE public.memory_items SET title=$2,semantic_fingerprint=$3,
+                "UPDATE public.memory_items m SET title=r.title,semantic_fingerprint=r.semantic,
                         revision=revision+1,lock_version=lock_version+1,updated_at=clock_timestamp(),
-                        metadata=CASE WHEN $4 THEN metadata-'catalogue_manual_title' ELSE metadata END
-                 WHERE id=$1")
-                .bind(root.id).bind(title).bind(&semantic).bind(placeholder)
-                .execute(&mut *db).await?;
-            snapshot_revision(db, root.id, None).await?;
-            stage_index(db, root.id, &semantic).await?;
-            realtime::projection_updated(db, root.id).await?;
+                        metadata=CASE WHEN r.placeholder THEN metadata-'catalogue_manual_title' ELSE metadata END
+                 FROM unnest($1::uuid[],$2::text[],$3::text[],$4::boolean[])
+                     AS r(id,title,semantic,placeholder)
+                 WHERE m.id=r.id",
+            )
+            .bind(&ids)
+            .bind(titles)
+            .bind(indexes.iter().map(|(_, hash)| hash.as_str()).collect::<Vec<_>>())
+            .bind(placeholders)
+            .execute(&mut *db)
+            .await?;
+            snapshot_revisions(db, &ids, None).await?;
+            stage_indexes(db, &indexes).await?;
+            realtime::projections_updated(db, &ids).await?;
+        }
+        if done {
+            return Ok(());
         }
     }
 }

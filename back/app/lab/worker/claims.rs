@@ -1,7 +1,7 @@
 //! Reserve a single frozen candidate or judgment. The run lock serializes
 //! control, publication and recovery. No database lock survives inference.
 use super::{ClaimResult, LEASE_SECONDS, RunClaim, access, candidate, publication};
-use crate::app::lab::mcp::REGISTRY;
+use crate::app::lab::catalogue;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::sync::LazyLock;
@@ -35,7 +35,7 @@ pub(super) async fn claim_next_run(
     // If a model disappears or changes capabilities after launch, binding
     // validation must record a failed candidate so the run can terminate.
     static SUPPORTED: LazyLock<Vec<&str>> = LazyLock::new(|| {
-        REGISTRY
+        catalogue::REGISTRY
             .iter()
             .filter_map(|m| m["key"].as_str())
             .filter(|key| candidate::supports(key, false) || candidate::supports(key, true))
@@ -89,19 +89,8 @@ pub(super) async fn claim_next_run(
     } else {
         run.exhausted.then_some("budget_exhausted")
     };
-    if let Some(reason) = stop {
-        sqlx::query(
-            "UPDATE public.lab_evaluation_runs SET stop_reason=$2,
-                     cancel_requested=cancel_requested OR $3 WHERE id=$1",
-        )
-        .bind(run.id)
-        .bind(reason)
-        .bind(revoked)
-        .execute(&mut *tx)
-        .await?;
-    }
     if run.cancel_requested || stop.is_some() {
-        publication::finish_run(&mut tx, run.id).await?;
+        publication::finish_run(&mut tx, run.id, stop).await?;
         tx.commit().await?;
         return Ok(ClaimResult {
             processed: 1,
@@ -176,28 +165,33 @@ async fn judgment(
     work: &mut RunClaim,
     model: Value,
 ) -> Result<(), sqlx::Error> {
-    let campaign = sqlx::query_as::<_, (Uuid, Option<i32>, Value)>(
-        "UPDATE public.lab_judgment_campaigns SET status='running',updated_at=now()
-         WHERE id=(SELECT id FROM public.lab_judgment_campaigns
-                   WHERE run_id=$1 AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1)
-         RETURNING id,judge_llm_id,configuration",
+    // Taking over an expired lease must not rewrite a running campaign or
+    // reopen a finished one. Only the first claim changes the queued state.
+    let campaign = sqlx::query_as::<_, (Uuid, Option<i32>, Value, bool)>(
+        "WITH latest AS (
+             SELECT id,judge_llm_id,configuration,status
+             FROM public.lab_judgment_campaigns
+             WHERE run_id=$1 AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1 FOR UPDATE
+         ), started AS (
+             UPDATE public.lab_judgment_campaigns c SET status='running',updated_at=now()
+             FROM latest l WHERE c.id=l.id AND l.status='queued'
+         )
+         SELECT id,judge_llm_id,configuration,status IN ('queued','running') FROM latest",
     )
     .bind(work.run_id)
     .fetch_optional(&mut *db)
     .await?;
-    let (campaign, judge, config) = if let Some(existing) = campaign {
-        existing
+    let (campaign, judge, config) = if let Some((id, judge, config, active)) = campaign {
+        if !active {
+            return Ok(());
+        }
+        (id, judge, config)
     } else {
         let frozen = &work.configuration_snapshot;
         let rubric = frozen
             .get("rubric")
             .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
-            .or_else(|| {
-                REGISTRY
-                    .iter()
-                    .find(|m| m["key"] == work.mechanism)?
-                    .get("rubric")
-            })
+            .or_else(|| catalogue::mechanism(&work.mechanism)?.get("rubric"))
             .ok_or(sqlx::Error::RowNotFound)?;
         let config = json!({"model":model,"rubric":rubric,"pass_threshold":75,
                           "reasoning_effort":frozen["judge_reasoning_effort"]});

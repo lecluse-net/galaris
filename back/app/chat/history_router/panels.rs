@@ -19,10 +19,9 @@ pub(super) async fn panel_agent(
     actor: &Actor,
     headers: &HeaderMap,
     viewer: Option<i32>,
-    global: bool,
 ) -> Result<i32, ApiError> {
     if viewer.is_some() {
-        return super::room_agent(db, room, actor, headers, viewer, global).await;
+        return super::room_agent(db, room, actor, headers, viewer).await;
     }
     crate::app::messenger::native_preferences::conversation_agent(db, room, actor.user.id)
         .await?
@@ -51,17 +50,20 @@ pub(super) async fn work(
     if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
         return Err(invalid_filters(&headers));
     }
-    let global =
-        authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let agent = panel_agent(&mut db, room, &actor, &headers, query.agent_id, global).await?;
-    let manage = global
-        || sqlx::query_scalar::<_, bool>(
-            "SELECT user_id=$2 FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(agent)
-        .bind(actor.user.id)
-        .fetch_one(&mut *db)
-        .await?;
+    // The managed viewer and the room's recipient may differ. Only
+    // ownership of the recipient or global management exposes its work.
+    let (agent, global) = if let Some(viewer) = query.agent_id {
+        managed_room(&mut db, room, &actor, viewer)
+            .await?
+            .ok_or_else(|| forbidden(&headers))?
+    } else {
+        let global = authorize::lock_any(
+            &mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"],
+        ).await?;
+        (panel_agent(&mut db, room, &actor, &headers, None).await?, global)
+    };
+    let manage = global || crate::app::agent::lock_manager(&mut db, agent).await?
+        .ok_or(sqlx::Error::RowNotFound)? == actor.user.id;
     let result = work::room_page(
         &mut db,
         room,
@@ -98,11 +100,7 @@ pub(super) async fn processes(
     if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
         return Err(invalid_filters(&headers));
     }
-    let global = query.agent_id.is_some()
-        && authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
-            .await?;
-    panel_agent(&mut db, room, &actor, &headers, query.agent_id, global).await?;
-    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
+    panel_agent(&mut db, room, &actor, &headers, query.agent_id).await?;
     let result =
         crate::app::process::room_runs(&mut db, &actor, &headers, room, anchor, page, size).await?;
     db.commit().await?;
@@ -132,10 +130,7 @@ pub(super) async fn documents(
     if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
         return Err(invalid_filters(&headers));
     }
-    let global = query.agent_id.is_some()
-        && authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
-            .await?;
-    let agent = panel_agent(&mut db, room, &actor, &headers, query.agent_id, global).await?;
+    let agent = panel_agent(&mut db, room, &actor, &headers, query.agent_id).await?;
     let extra = crate::app::conversation::activity::unindexed_documents(
         &mut db, room, anchor, agent, state.encryption.as_deref(),
     ).await?;
@@ -168,11 +163,9 @@ pub(super) async fn create_document(
         .filter(|id| *id > 0);
     // Impersonation requires its own grant and never substitutes for personal membership.
     if viewer.is_some() {
-        let global =
-            authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-        panel_agent(&mut db, room, &actor, &headers, viewer, global).await?;
+        panel_agent(&mut db, room, &actor, &headers, viewer).await?;
     }
-    let agent = panel_agent(&mut db, room, &actor, &headers, None, false)
+    let agent = panel_agent(&mut db, room, &actor, &headers, None)
         .await
         .map_err(|error| {
             if viewer.is_some() && error.status() == StatusCode::FORBIDDEN {

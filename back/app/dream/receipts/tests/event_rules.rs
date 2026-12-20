@@ -78,7 +78,26 @@ pub(super) async fn journey(
         publish(&invalid).send().await?.status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    publish(&draft).send().await?.error_for_status()?;
+    // A malformed revision must never be acknowledged by a renewal.
+    let broken: i32 = sqlx::query_scalar(
+        "INSERT INTO dream_event_rulesets(id,rules) VALUES($1,$2) RETURNING id",
+    ).bind(revision as i32 + 1).bind(&invalid["rules"]).fetch_one(pool).await?;
+    assert!(events.refresh(pool).await.is_err());
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM dream_event_instances WHERE revision=$1)",
+    ).bind(broken).fetch_one(pool).await?);
+    sqlx::query("DELETE FROM dream_event_rulesets WHERE id=$1").bind(broken).execute(pool).await?;
+
+    // A peer that missed the notice catches up on its normal renewal.
+    let peer = Engine::load(pool).await?;
+    assert_eq!(publish(&draft).send().await?.status(), StatusCode::ACCEPTED);
+    peer.refresh(pool).await?;
+    let synced: Value = read().send().await?.error_for_status()?.json().await?;
+    assert_eq!(synced["propagation"]["state"], "active");
+    assert_eq!(synced["propagation"]["instances"], 2);
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    peer.maintain(pool.clone(), stopped).await;
     assert_eq!(publish(&draft).send().await?.status(), StatusCode::CONFLICT);
     let file = Uuid::new_v4();
     let prepare = |kind: &str| {

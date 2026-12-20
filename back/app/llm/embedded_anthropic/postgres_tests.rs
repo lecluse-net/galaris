@@ -336,6 +336,24 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
         secure_cookies: false,
         shutdown: shutdown.clone(),
     };
+    use crate::{
+        app::{llm::{model_admission, worker}, realtime::POLICIES, signals},
+        core::websocket::{self, Wakeup},
+    };
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let (_router, _io) = websocket::attach_with_wakeups(
+        Router::new(),
+        state.clone(),
+        "https://example.invalid",
+        &POLICIES,
+        vec![
+            signals::wakeup(),
+            worker::capacity_wakeup(),
+            Wakeup::Notice("test.ready", ready.clone()),
+        ],
+    );
+    tokio::time::timeout(Duration::from_secs(5), ready.notified()).await.unwrap();
+    assert!(signals::online());
     let gateway = routes().with_state(state);
     let shutdown_signal = shutdown.clone();
     let server = tokio::spawn(async move {
@@ -473,7 +491,70 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
     let discovered: Value = serde_json::from_str(&models.text().await.unwrap()).unwrap();
     assert_eq!(discovered["first_id"], WIRE_MODEL);
 
-    let reply = send("messages", &body).send().await.unwrap();
+    // A previous owner may retain the final permit after a server crash.
+    // Releasing it must wake this request, without reusing a rotated credential.
+    let mut reply = None;
+    for rotate_key in [true, false] {
+        let mut tx = pool.begin().await.unwrap();
+        let other = model_admission::running_background_call(
+            &mut tx, requester, model_id, provider_id, chrono::Utc::now(),
+        ).await;
+        tx.commit().await.unwrap();
+        if rotate_key {
+            // A retry can remain blocked even with two slots free. Preserve
+            // them for higher priorities without reserving either one.
+            let mut probe = pool.begin().await.unwrap();
+            sqlx::query("UPDATE llm_providers SET max_concurrent_calls=3 WHERE id=$1")
+                .bind(provider_id).execute(&mut *probe).await.unwrap();
+            for (priority, blocked) in [(2, true), (1, false)] {
+                assert_eq!(
+                    model_admission::anthropic_still_saturated(
+                        &mut probe, provider_id, model_id, priority, Some(requester),
+                    ).await.unwrap(),
+                    blocked,
+                );
+            }
+            let held: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT call_id FROM llm_provider_permits WHERE provider_id=$1",
+            )
+            .bind(provider_id)
+            .fetch_all(&mut *probe)
+            .await
+            .unwrap();
+            assert_eq!(held, vec![other]);
+            probe.rollback().await.unwrap();
+        }
+        let pending = send("messages", &body).send();
+        tokio::pin!(pending);
+        assert!(tokio::time::timeout(Duration::from_millis(350), pending.as_mut()).await.is_err());
+        assert_eq!(generation_requests.load(Ordering::SeqCst), 0);
+
+        let mut tx = pool.begin().await.unwrap();
+        model_admission::release_permit(&mut tx, other).await.unwrap();
+        assert!(!model_admission::anthropic_still_saturated(
+            &mut tx, provider_id, model_id, 2, Some(requester),
+        ).await.unwrap());
+        sqlx::query("DELETE FROM llm_calls WHERE id = $1")
+            .bind(other).execute(&mut *tx).await.unwrap();
+        if rotate_key {
+            sqlx::query("UPDATE llm_providers SET api_key=$1 WHERE id=$2")
+                .bind(encryption.encrypt("synthetic-key-rotated-while-waiting"))
+                .bind(provider_id).execute(&mut *tx).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), pending)
+            .await.expect("a committed release must wake the gateway before fallback").unwrap();
+        if rotate_key {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            assert_eq!(generation_requests.load(Ordering::SeqCst), 0);
+            sqlx::query("UPDATE llm_providers SET api_key=$1 WHERE id=$2")
+                .bind(encryption.encrypt(PROVIDER_KEY))
+                .bind(provider_id).execute(&pool).await.unwrap();
+        } else {
+            reply = Some(response);
+        }
+    }
+    let reply = reply.unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
     let call_id: Uuid = reply.headers()["x-galaris-llm-call-id"]
         .to_str()

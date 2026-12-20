@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use crate::core::{
-    storage::{self, DiskIdentity, StagedFile, display_name, file_key},
+    storage::{self, DiskIdentity, FileRegistration, StagedFile, display_name},
     user::Actor,
 };
 
@@ -33,12 +33,8 @@ fn caller(actor: &Actor) -> Caller {
 async fn check(db: &mut Tx<'_>, actor: &Actor, task: i32, action: &str) -> Result<()> {
     let mut a = caller(actor);
     a.authorize(db, action, action != "get").await?;
-    let editable: bool = sqlx::query_scalar(concat!(
-        include_str!("acl.sql"), " SELECT editable FROM visible WHERE id=$4"
-    ))
-    .bind(a.user).bind(a.agent).bind(a.admin).bind(task)
-    .fetch_optional(&mut **db).await?.ok_or_else(missing)?;
-    if action == "attach" && !editable { return Err(denied()); }
+    let access = read::access(db, &a, task).await?.ok_or_else(missing)?;
+    if action == "attach" && !access.editable { return Err(denied()); }
     Ok(())
 }
 
@@ -67,8 +63,9 @@ async fn upload(
     let root = storage::configured_file_root().ok_or_else(unavailable)?;
     let mut db = state.pool.begin().await?;
     check(&mut db, &actor, task, &action).await?;
-    let limit = storage::resource_limit(&mut db).await.map_err(|_| unavailable())? as u64;
-    let disk = DiskIdentity::select(&mut db, &root).await.map_err(|_| unavailable())?;
+    let (disk, raw_limit) = DiskIdentity::select_with_limit(&mut db, &root)
+        .await.map_err(|_| unavailable())?;
+    let limit = storage::parse_resource_limit(raw_limit) as u64;
     db.commit().await?;
     let mut command = form.next_field().await.map_err(|_| invalid())?
         .filter(|f| f.name() == Some("command")).ok_or_else(invalid)?;
@@ -82,19 +79,11 @@ async fn upload(
     if payload["id"] != task { return Err(invalid()); }
     let mut files = Vec::new();
     let mut remaining = limit;
-    let mut first = Some(disk);
     while let Some(mut field) = form.next_field().await.map_err(|_| invalid())? {
         if field.name() != Some("file") || files.len() >= 20 { return Err(invalid()); }
         let name = field.file_name().and_then(display_name).ok_or_else(invalid)?;
         let media = field.content_type().unwrap_or("application/octet-stream").to_owned();
         if media.len() > 255 { return Err(invalid()); }
-        let disk = match first.take() {
-            Some(disk) => disk,
-            None => {
-                let mut db = state.pool.acquire().await?;
-                DiskIdentity::select(&mut db, &root).await.map_err(|_| unavailable())?
-            }
-        };
         let mut staged = disk.stage(limit).await.map_err(|_| unavailable())?;
         while let Some(chunk) = field.chunk().await.map_err(|_| invalid())? {
             remaining = remaining.checked_sub(chunk.len() as u64)
@@ -120,24 +109,121 @@ async fn upload(
 pub(super) async fn register(db: &mut Tx<'_>, a: &Caller, task: i32, comment: Option<Uuid>, files: &mut [Upload], batch: &mut events::Batch) -> Result<()> {
     if files.is_empty() { return Ok(()); }
     let root = storage::configured_file_root().ok_or_else(unavailable)?;
-    let limit = storage::resource_limit(db).await.map_err(|_| unavailable())? as u64;
+    // Revalidate after the upload, once for this transaction's whole batch.
+    let (disk, raw_limit) = DiskIdentity::select_with_limit(db, &root)
+        .await.map_err(|_| unavailable())?;
+    let limit = storage::parse_resource_limit(raw_limit) as u64;
     if files.iter().map(|f| f.staged.size()).sum::<u64>() > limit { return Err(invalid()); }
-    for file in files {
+    let hashes: Vec<_> = files.iter().map(|file| file.staged.sha256()).collect();
+    let manifests: Vec<_> = files.iter().zip(&hashes).map(|(file, hash)| {
         let id = Uuid::new_v4();
-        let uri = format!("file://{id}");
-        let disk = DiskIdentity::select(db, &root).await.map_err(|_| unavailable())?;
-        sqlx::query("INSERT INTO files(id,name,original_name,media_type,size_bytes,sha256,backend,storage_key,created_by)
-            VALUES($1,$2,$2,$3,$4,$5,'disk',$6,$7)")
-            .bind(id).bind(&file.name).bind(&file.media).bind(file.staged.size() as i64)
-            .bind(file.staged.sha256()).bind(file_key(id)).bind(a.user).execute(&mut **db).await?;
-        sqlx::query("INSERT INTO file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
-            .bind(id).bind(&uri).execute(&mut **db).await?;
-        sqlx::query("INSERT INTO project_task_attachments(id,task_id,comment_id,resource_uri,created_by) VALUES($1,$2,$3,$4,$5)")
-            .bind(id).bind(task).bind(comment).bind(uri).bind(a.user).execute(&mut **db).await?;
-        file.destination = Some((disk, id));
+        let entry = FileRegistration {
+            id,
+            name: &file.name,
+            media_type: &file.media,
+            size_bytes: file.staged.size(),
+            sha256: hash,
+            created_by: a.user,
+        };
+        (entry, format!("file://{id}"))
+    }).collect();
+    FileRegistration::register_many(db, &manifests).await?;
+    let ids: Vec<_> = manifests.iter().map(|(file, _)| file.id).collect();
+    let uris: Vec<_> = manifests.iter().map(|(_, uri)| uri.as_str()).collect();
+    insert(db, a, task, comment, &ids, &uris).await?;
+    for (file, id) in files.iter_mut().zip(ids) {
+        file.destination = Some((disk.clone(), id));
         batch.record(events::FILE_CREATED, "project", id, Some(id), a.user);
         batch.fact(Fact::ProjectTaskAttachmentAdded, id);
         batch.record(events::ATTACHED, "project", id, Some(id), a.user);
+    }
+    Ok(())
+}
+
+async fn insert(
+    db: &mut Tx<'_>,
+    a: &Caller,
+    task: i32,
+    comment: Option<Uuid>,
+    ids: &[Uuid],
+    uris: &[&str],
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO project_task_attachments(id,task_id,comment_id,resource_uri,created_by)
+         SELECT id,$2,$3,uri,$4 FROM unnest($1::uuid[],$5::text[]) AS links(id,uri)",
+    )
+    .bind(ids)
+    .bind(task)
+    .bind(comment)
+    .bind(a.user)
+    .bind(uris)
+    .execute(&mut **db)
+    .await?;
+    Ok(())
+}
+
+/// Links keep the supplied locator. Service authorization is checked again
+/// when opening it. Local files also require the right to create a new alias.
+pub(super) async fn link(
+    db: &mut Tx<'_>,
+    a: &Caller,
+    task: i32,
+    comment: Option<Uuid>,
+    uris: &[&str],
+    batch: &mut events::Batch,
+) -> Result<()> {
+    if uris.is_empty() {
+        return Ok(());
+    }
+    let mut ids = Vec::with_capacity(uris.len());
+    let mut providers = Vec::new();
+    let mut files = Vec::new();
+    let mut aliases = Vec::new();
+    for &uri in uris {
+        let (scheme, locator) = uri.split_once("://").ok_or_else(invalid)?;
+        if uri.len() > 4096
+            || uri.chars().any(char::is_control)
+            || locator.trim_matches('/').is_empty()
+            || scheme.is_empty()
+            || scheme.bytes().any(|b| b.is_ascii_uppercase())
+            || matches!(scheme, "javascript" | "vbscript" | "blob" | "http")
+        {
+            return Err(invalid());
+        }
+        let link = Uuid::new_v4();
+        match scheme {
+            "file" => {
+                let file = crate::app::file_share::managed::file_id(uri).ok_or_else(invalid)?;
+                files.push(file);
+                aliases.push(format!("task-attachment://{link}"));
+            }
+            "document" | "data" | "memory" => {
+                let first = locator.split('/').next().ok_or_else(invalid)?;
+                Uuid::parse_str(first).map_err(|_| invalid())?;
+            }
+            "https" => {
+                let parsed = url::Url::parse(uri).map_err(|_| invalid())?;
+                if parsed.host().is_none() || !parsed.username().is_empty() || parsed.password().is_some() {
+                    return Err(invalid());
+                }
+            }
+            "galaris" | "console" | "image" => {}
+            _ => providers.push(scheme),
+        }
+        ids.push(link);
+    }
+    let available = crate::app::services::management_read::resource_providers(db, &providers).await?;
+    if providers.iter().any(|code| !available.contains(*code)) {
+        return Err(invalid());
+    }
+    if !crate::app::file_share::can_reshare_all(db, &files, a.user, a.role, a.agent).await? {
+        return Err(denied());
+    }
+    storage::add_aliases(db, &files, &aliases).await?;
+    insert(db, a, task, comment, &ids, uris).await?;
+    for link in ids {
+        batch.fact(Fact::ProjectTaskAttachmentAdded, link);
+        batch.record(events::ATTACHED, "project", link, Some(link), a.user);
     }
     Ok(())
 }
@@ -154,14 +240,7 @@ async fn owned(db: &mut Tx<'_>, task: i32, file: Uuid) -> Result<()> {
 // distinguish inaccessible task files from files outside the task domain.
 async fn resolve(State(state): State<AppState>, actor: Actor, Path(file): Path<Uuid>) -> Result<Json<Value>> {
     let mut db = state.pool.begin().await?;
-    let mut a = caller(&actor);
-    a.authorize(&mut db, "get", false).await?;
-    let source: Option<Value> = sqlx::query_scalar(concat!(
-        include_str!("acl.sql"), include_str!("attachment_sources.sql"),
-        " SELECT to_jsonb(s) FROM attachment_sources s WHERE s.id=$4"
-    ))
-    .bind(a.user).bind(a.agent).bind(a.admin).bind(file)
-    .fetch_optional(&mut *db).await?;
+    let source = read::attachment_source(&mut db, caller(&actor), file).await?;
     db.commit().await?;
     Ok(Json(source.unwrap_or(Value::Null)))
 }
@@ -169,11 +248,9 @@ async fn resolve(State(state): State<AppState>, actor: Actor, Path(file): Path<U
 async fn authorize_attachment(state: &AppState, actor: &Actor, task: i32, file: Uuid) -> Result<Tx<'static>> {
     let mut db = state.pool.begin().await?;
     check(&mut db, actor, task, "get").await?;
-    let readable: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM task_file_bindings b JOIN file_user_access a USING(file_id)
-         WHERE b.task_id=$1 AND b.file_id=$2 AND a.user_id=$3 AND a.via_task FOR SHARE OF a)",
-    ).bind(task).bind(file).bind(actor.user.id).fetch_one(&mut *db).await?;
-    if !readable { return Err(missing()); }
+    if !crate::app::file_share::lock_task_access(&mut db, task, file, actor.user.id).await? {
+        return Err(missing());
+    }
     Ok(db)
 }
 
@@ -204,9 +281,7 @@ pub(super) async fn change(
         .bind(task).bind(file).bind(a.user).execute(&mut **db).await?.rows_affected() == 1
     {
         let alias = format!("task-attachment://{file}");
-        if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT FROM file_aliases WHERE uri=$1)")
-            .bind(&alias).fetch_one(&mut **db).await?
-        {
+        if storage::has_alias(db, &alias).await? {
             retire(db, &alias, a.user, event, batch).await?;
         }
         return Ok(true);
@@ -214,8 +289,7 @@ pub(super) async fn change(
     owned(db, task, file).await?;
     if action == "rename_attachment" {
         let name = payload["name"].as_str().and_then(display_name).ok_or_else(invalid)?;
-        return Ok(sqlx::query("UPDATE files SET name=$2 WHERE id=$1 AND deleted_at IS NULL AND name IS DISTINCT FROM $2")
-            .bind(file).bind(name).execute(&mut **db).await?.rows_affected() == 1);
+        return Ok(storage::rename_file(db, file, &name, None).await?);
     } else {
         sqlx::query("UPDATE project_task_attachments SET deleted_at=now(),deleted_by=$2 WHERE id=$1")
             .bind(file).bind(a.user).execute(&mut **db).await?;

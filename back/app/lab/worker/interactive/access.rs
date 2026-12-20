@@ -205,17 +205,22 @@ impl Request {
         // Admission already owns a transaction. The savepoint lets us reuse
         // the same role lock as the HTTP editor and retain it until commit.
         let mut tx = db.begin().await?;
-        if self.expires <= chrono::Utc::now()
-            || !authorize::lock_any(&mut tx, user, self.role, &[edit]).await?
-        {
+        if self.expires <= chrono::Utc::now() {
+            return Ok(false);
+        }
+        let codes: &[&str] = match self.subject {
+            Subject::Process(_) => &[edit, "PROCESS_READ", "PROCESS_ADMIN"],
+            Subject::Work((_, _, None)) => &[edit, "AGENT_MANAGE_ALL"],
+            _ => &[edit],
+        };
+        let grants = authorize::lock_granted_codes_in(&mut tx, user, self.role, codes).await?;
+        if !grants.contains(edit) {
             return Ok(false);
         }
         if let Subject::Work((_, _, owner)) = &self.subject
             && (mechanism != "work_analysis"
                 || owner.is_some_and(|id| id != user)
-                || (owner.is_none()
-                    && !authorize::lock_any(&mut tx, user, self.role, &["AGENT_MANAGE_ALL"])
-                        .await?))
+                || (owner.is_none() && !grants.contains("AGENT_MANAGE_ALL")))
         {
             return Ok(false);
         }
@@ -223,27 +228,22 @@ impl Request {
             Identity::Operation { .. } => false,
             Identity::CampaignDataset(approval) => {
                 let Subject::Process((id, _, agent)) = self.subject else { return Ok(false); };
-                crate::app::lab::process_campaign::generate::delegated::visible(&mut tx, agent, id).await?
+                crate::app::process::agent_can_read_native(&mut tx, agent, id).await?
                     && crate::app::lab::mcp::change::generation::authorized(&mut tx, agent, user, *approval).await?
             }
-            Identity::Web{version,family}=>sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM public.users u WHERE id=$1 AND auth_version=$2
-                 AND NOT invitation_pending AND ($3::text IS NULL OR EXISTS(
-                   SELECT FROM public.user_refresh_sessions s WHERE s.user_id=u.id AND s.revoked_at IS NULL
-                   AND s.expires_at>clock_timestamp() AND encode(sha256(convert_to(s.family_id,'UTF8')),'hex')=$3)))"
-            ).bind(user).bind(version).bind(family).fetch_one(&mut *tx).await?,
-            Identity::Token(hash)=>sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM public.user_tokens t JOIN public.users u ON t.user_id=u.id
-                 WHERE t.user_id=$1 AND NOT u.invitation_pending AND t.enabled
-                 AND encode(sha256(convert_to(t.token_hash,'UTF8')),'hex')=$2 FOR SHARE OF t)"
-            ).bind(user).bind(hash).fetch_one(&mut *tx).await?,
+            Identity::Web { version, family } => {
+                crate::core::user::live_session_fingerprint(&mut tx, user, *version, family.as_deref())
+                    .await?
+            }
+            Identity::Token(hash) => {
+                crate::core::user::lock_token_fingerprint(&mut tx, user, hash).await?
+            }
         };
         if !live || !self.subject.current(&mut tx, mechanism).await? {
             return Ok(false);
         }
         if let Subject::Process(source) = self.subject {
-            if !authorize::lock_any(&mut tx, user, self.role, &["PROCESS_READ", "PROCESS_ADMIN"])
-                .await?
+            if !(grants.contains("PROCESS_READ") || grants.contains("PROCESS_ADMIN"))
                 || !crate::app::lab::process_campaign::current(
                     &mut tx, user, self.role, source, model,
                 )

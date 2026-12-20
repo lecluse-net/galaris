@@ -9,7 +9,10 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{catalogue, content, edit, read};
-use crate::app::document::list_topic_resources;
+use crate::app::{
+    document::list_topic_resources,
+    memory::topic_projection::{LinkedMemory, MemoriesError, linked_memories},
+};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
@@ -19,6 +22,7 @@ use crate::core::{
 const READ: &[&str] = &["TOPIC_ACCESS", "TOPIC_EDIT"];
 const EDIT: &[&str] = &["TOPIC_EDIT"];
 const MANAGE_ALL: &[&str] = &["AGENT_MANAGE_ALL"];
+const PROCESS_ADMIN: &[&str] = &["PROCESS_ADMIN"];
 const DOCUMENT_READ: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
 const DATA_READ: &[&str] = &["DATASET_READ", "DATASET_EDIT", "DATASET_ADMIN"];
 const MEMORY_READ: &[&str] = &["MEMORY_ACCESS", "MEMORY_EDIT", "MEMORY_ADMIN"];
@@ -107,8 +111,7 @@ async fn merge_topic(
     body: Result<Json<TopicMerge>, JsonRejection>,
 ) -> Result<Json<edit::MutationResult>, ApiError> {
     let data = input(body)?;
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    require_global(&mut db, &actor, &headers).await?;
+    let mut db = global_edit(&state, &actor, &headers).await?;
     let result = edit::merge(&mut db, id, data.target_topic_id, actor.user.id, cleanup)
         .await
         .map_err(|error| edit_error(&headers, error))?;
@@ -123,8 +126,7 @@ async fn delete_topic(
     Path(id): Path<Uuid>,
     Extension(StorageCleanup(cleanup)): Extension<StorageCleanup>,
 ) -> Result<StatusCode, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    require_global(&mut db, &actor, &headers).await?;
+    let mut db = global_edit(&state, &actor, &headers).await?;
     edit::delete(&mut db, id, actor.user.id, cleanup)
         .await
         .map_err(|error| edit_error(&headers, error))?;
@@ -151,8 +153,7 @@ async fn split_topic(
     body: Result<Json<TopicSplit>, JsonRejection>,
 ) -> Result<(StatusCode, Json<edit::MutationResult>), ApiError> {
     let split = input(body)?;
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    require_global(&mut db, &actor, &headers).await?;
+    let mut db = global_edit(&state, &actor, &headers).await?;
     let draft = edit::Draft {
         title: split.title,
         description: split.description,
@@ -172,20 +173,12 @@ async fn split_topic(
     Ok((StatusCode::CREATED, Json(result)))
 }
 
-async fn granted(
-    db: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    codes: &[&str],
-) -> Result<bool, sqlx::Error> {
-    authorize::lock_any(db, actor.user.id, actor.role_id, codes).await
-}
-
-fn memory_error(error: content::MemoriesError) -> ApiError {
+fn memory_error(error: MemoriesError) -> ApiError {
     match error {
-        content::MemoriesError::MissingProjection => {
+        MemoriesError::MissingProjection => {
             ApiError::new(StatusCode::NOT_FOUND, "Topic projection not found.")
         }
-        content::MemoriesError::Storage(error) => error.into(),
+        MemoriesError::Storage(error) => error.into(),
     }
 }
 
@@ -209,31 +202,37 @@ async fn topic_content(
             "Invalid Topic content limit.",
         ));
     }
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
+    let (mut db, grants) = transaction(
+        &state,
+        &actor,
+        &headers,
+        READ,
+        true,
+        &[MANAGE_ALL, PROCESS_ADMIN, WORK_READ, TEXT_READ, VOICE_READ, MEMORY_READ, DOCUMENT_READ, DATA_READ],
+    ).await?;
     let topic = read::detail(&mut db, id)
         .await?
         .ok_or_else(|| not_found(&headers))?;
-    let global = global_scope(&mut db, &actor).await?;
+    let global = grants.any(MANAGE_ALL);
     let scope = catalogue::Scope {
         user: actor.user.id,
         global,
     };
     let sections = content::Sections {
-        work: granted(&mut db, &actor, WORK_READ).await?,
-        text: granted(&mut db, &actor, TEXT_READ).await?,
-        voice: granted(&mut db, &actor, VOICE_READ).await?,
-        memories: granted(&mut db, &actor, MEMORY_READ).await?,
-        documents: granted(&mut db, &actor, DOCUMENT_READ).await?,
-        datasets: granted(&mut db, &actor, DATA_READ).await?,
+        work: grants.any(WORK_READ),
+        text: grants.any(TEXT_READ),
+        voice: grants.any(VOICE_READ),
+        memories: grants.any(MEMORY_READ),
+        documents: grants.any(DOCUMENT_READ),
+        datasets: grants.any(DATA_READ),
     };
     let resources = if sections.documents || sections.datasets {
-        let process_admin = granted(&mut db, &actor, &["PROCESS_ADMIN"]).await?;
         list_topic_resources(
             &mut db,
             Some(&[id]),
             actor.user.id,
             global,
-            process_admin,
+            grants.any(PROCESS_ADMIN),
             true,
         )
         .await?
@@ -255,11 +254,14 @@ async fn topic_memories(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> Result<Json<Vec<content::LinkedMemory>>, ApiError> {
+) -> Result<Json<Vec<LinkedMemory>>, ApiError> {
     // At READ COMMITTED a concurrent first opening sees the projection
     // created by the previous lock holder instead of failing serialization.
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    if !granted(&mut db, &actor, MEMORY_READ).await? {
+    let (mut db, grants) = transaction(
+        &state, &actor, &headers, EDIT, false,
+        &[MANAGE_ALL, PROCESS_ADMIN, MEMORY_READ, DOCUMENT_READ],
+    ).await?;
+    if !grants.any(MEMORY_READ) {
         db.commit().await?;
         return Ok(Json(Vec::new()));
     }
@@ -269,16 +271,15 @@ async fn topic_memories(
     edit::materialize_projection(&mut db, &mut topic, actor.user.id)
         .await
         .map_err(|error| edit_error(&headers, error))?;
-    let global = global_scope(&mut db, &actor).await?;
+    let global = grants.any(MANAGE_ALL);
     let mut documents = Vec::new();
-    if granted(&mut db, &actor, DOCUMENT_READ).await? {
-        let process_admin = granted(&mut db, &actor, &["PROCESS_ADMIN"]).await?;
+    if grants.any(DOCUMENT_READ) {
         documents = list_topic_resources(
             &mut db,
             Some(&[id]),
             actor.user.id,
             global,
-            process_admin,
+            grants.any(PROCESS_ADMIN),
             true,
         )
         .await?
@@ -287,14 +288,14 @@ async fn topic_memories(
         .map(|value| value.id)
         .collect();
     }
-    let result = content::memories(
+    let (result, _) = linked_memories(
         &mut db,
-        &topic,
-        catalogue::Scope {
-            user: actor.user.id,
-            global,
-        },
+        topic.id,
+        topic.memory_item_id,
+        actor.user.id,
+        global,
         &documents,
+        5_000,
     )
     .await
     .map_err(memory_error)?;
@@ -344,10 +345,9 @@ async fn topic_page(
         .unwrap_or(chrono_tz::UTC);
     let month = catalogue::Month::select(query.month.as_deref(), chrono::Utc::now(), timezone)
         .ok_or_else(invalid)?;
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
-    let global = global_scope(&mut db, &actor).await?;
-    let process_admin =
-        authorize::lock_any(&mut db, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?;
+    let (mut db, grants) =
+        transaction(&state, &actor, &headers, READ, true, &[MANAGE_ALL, PROCESS_ADMIN]).await?;
+    let global = grants.any(MANAGE_ALL);
     let mut page = catalogue::page(
         &mut db,
         catalogue::Scope {
@@ -366,7 +366,7 @@ async fn topic_page(
         Some(&page.topic_ids()),
         actor.user.id,
         global,
-        process_admin,
+        grants.any(PROCESS_ADMIN),
         true,
     )
     .await?;
@@ -389,8 +389,9 @@ async fn document_library(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Vec<TopicBranch>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, DOCUMENT_READ, true).await?;
-    let global = global_scope(&mut db, &actor).await?;
+    let (mut db, grants) =
+        transaction(&state, &actor, &headers, DOCUMENT_READ, true, &[MANAGE_ALL]).await?;
+    let global = grants.any(MANAGE_ALL);
     let resources =
         list_topic_resources(&mut db, None, actor.user.id, global, false, false).await?;
     #[derive(Default)]
@@ -426,13 +427,14 @@ async fn document_library(
     Ok(Json(branches))
 }
 
-async fn require_global(
-    db: &mut Transaction<'_, Postgres>,
+async fn global_edit(
+    state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
-) -> Result<(), ApiError> {
-    if global_scope(db, actor).await? {
-        return Ok(());
+) -> Result<Transaction<'static, Postgres>, ApiError> {
+    let (db, grants) = transaction(state, actor, headers, EDIT, false, &[MANAGE_ALL]).await?;
+    if grants.any(MANAGE_ALL) {
+        return Ok(db);
     }
     Err(ApiError::new(
         StatusCode::FORBIDDEN,
@@ -447,13 +449,6 @@ async fn require_global(
     ))
 }
 
-async fn global_scope(
-    db: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-) -> Result<bool, sqlx::Error> {
-    authorize::lock_any(db, actor.user.id, actor.role_id, MANAGE_ALL).await
-}
-
 async fn create_topic(
     State(state): State<AppState>,
     actor: Actor,
@@ -461,8 +456,7 @@ async fn create_topic(
     body: Result<Json<edit::Draft>, JsonRejection>,
 ) -> Result<(StatusCode, Json<read::Topic>), ApiError> {
     let draft = input(body)?;
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    require_global(&mut db, &actor, &headers).await?;
+    let mut db = global_edit(&state, &actor, &headers).await?;
     let topic = edit::create(
         &mut db,
         draft,
@@ -494,8 +488,7 @@ async fn update_topic(
     body: Result<Json<TopicUpdate>, JsonRejection>,
 ) -> Result<Json<read::Topic>, ApiError> {
     let update = input(body)?;
-    let mut db = transaction(&state, &actor, &headers, EDIT, false).await?;
-    require_global(&mut db, &actor, &headers).await?;
+    let mut db = global_edit(&state, &actor, &headers).await?;
     let draft = edit::Draft {
         title: update.title,
         description: update.description,
@@ -539,24 +532,40 @@ fn edit_error(headers: &HeaderMap, error: edit::EditError) -> ApiError {
     }
 }
 
+struct Grants(std::collections::BTreeSet<String>);
+
+impl Grants {
+    fn any(&self, codes: &[&str]) -> bool {
+        codes.iter().any(|&code| self.0.contains(code))
+    }
+}
+
+/// Lock the route grant and optional section grants in one statement. An
+/// optional grant can never substitute for the route's required privilege.
 async fn transaction(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
     privileges: &[&str],
     consistent_read: bool,
-) -> Result<Transaction<'static, Postgres>, ApiError> {
-    authorize::require_any(&state.pool, actor, headers, privileges).await?;
-    let mut db = state.pool.begin().await?;
-    if consistent_read {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-            .execute(&mut *db)
-            .await?;
+    optional: &[&[&str]],
+) -> Result<(Transaction<'static, Postgres>, Grants), ApiError> {
+    let mut db = if consistent_read {
+        state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?
+    } else {
+        state.pool.begin().await?
+    };
+    let mut requested = privileges.to_vec();
+    for group in optional {
+        requested.extend_from_slice(group);
     }
-    if !authorize::lock_any(&mut db, actor.user.id, actor.role_id, privileges).await? {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "Topic access denied"));
+    let grants = Grants(
+        authorize::lock_granted_codes_in(&mut db, actor.user.id, actor.role_id, &requested).await?,
+    );
+    if !grants.any(privileges) {
+        return Err(authorize::missing_privileges(headers, privileges));
     }
-    Ok(db)
+    Ok((db, grants))
 }
 
 async fn topic_detail(
@@ -565,7 +574,7 @@ async fn topic_detail(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<read::Topic>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ, false).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, READ, false, &[]).await?;
     let topic = read::detail(&mut db, id)
         .await?
         .ok_or_else(|| not_found(&headers))?;
@@ -578,7 +587,7 @@ async fn topic_keywords(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Vec<String>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, READ, false).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, READ, false, &[]).await?;
     let result = read::keywords(&mut db).await?;
     db.commit().await?;
     Ok(Json(result))
@@ -604,7 +613,7 @@ async fn topic_refs(
     headers: HeaderMap,
     OriginalUri(uri): OriginalUri,
 ) -> Result<Json<Vec<read::TopicRef>>, ApiError> {
-    let mut db = transaction(&state, &actor, &headers, REFS, false).await?;
+    let (mut db, _) = transaction(&state, &actor, &headers, REFS, false, &[]).await?;
     let ids = reference_ids(uri.query().unwrap_or_default()).ok_or_else(|| {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -633,7 +642,8 @@ async fn conversation_topics(
     query: Result<Query<ConversationQuery>, QueryRejection>,
 ) -> Result<Json<Vec<read::Topic>>, ApiError> {
     let Query(query) = query.map_err(invalid_query)?;
-    let mut db = transaction(&state, &actor, &headers, READ, true).await?;
+    let (mut db, grants) =
+        transaction(&state, &actor, &headers, READ, true, &[MANAGE_ALL]).await?;
     if query.connection_id <= 0
         || query.room_id.is_empty()
         || query.room_id.chars().count() > 512
@@ -644,7 +654,7 @@ async fn conversation_topics(
             "Invalid Topic conversation coordinates.",
         ));
     }
-    let global = global_scope(&mut db, &actor).await?;
+    let global = grants.any(MANAGE_ALL);
     let result = read::conversation(
         &mut db,
         query.connection_id,

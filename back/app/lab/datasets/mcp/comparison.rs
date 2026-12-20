@@ -188,26 +188,45 @@ async fn report(
         return Err(INVALID);
     }
     let storage = |_: sqlx::Error| InferenceError::Storage;
-    let mut runs = [Value::Null, Value::Null];
-    let mut judges = [None, None];
-    for (index, id) in [left, right].into_iter().enumerate() {
-        // HTTP runs in a read-only repeatable snapshot. MCP locks the parent
-        // records in the caller's transaction before persisting its receipt.
-        let lock = if include_outputs { "" } else { " FOR SHARE" };
-        let sql = format!("{} AND d.deleted_at IS NULL AND r.id=$2{lock}", include_str!("../runs.sql"));
-        let Some(run) = sqlx::query_as::<_, Run>(&sql)
+    // HTTP uses a read-only repeatable snapshot. MCP locks both parent
+    // paths in ID order, then reads the latest campaigns in a fresh
+    // statement so a concurrent rejudgment cannot hide behind an old snapshot.
+    let ids = [left, right];
+    let lock = if include_outputs { "" } else { " FOR SHARE OF r,d" };
+    let sql = format!(
+        "SELECT {} {} AND d.deleted_at IS NULL AND r.id=ANY($2) ORDER BY r.id{lock}",
+        include_str!("../run_columns.sql"),
+        include_str!("../runs.sql"),
+    );
+    let mut saved = sqlx::query_as::<_, Run>(&sql)
         .bind(mechanism)
-        .bind(id)
-        .fetch_optional(&mut **tx)
+        .bind(ids.as_slice())
+        .fetch_all(&mut **tx)
         .await
-        .map_err(storage)? else {
-            return Ok(None);
-        };
-        runs[index] = serde_json::to_value(run).map_err(|_| InferenceError::Storage)?;
-        let sql = format!("SELECT configuration FROM lab_judgment_campaigns WHERE run_id=$1 AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1{lock}");
-        judges[index]=sqlx::query_scalar(&sql)
-            .bind(id).fetch_optional(&mut **tx).await.map_err(storage)?;
+        .map_err(storage)?;
+    if saved.len() != 1 + usize::from(left != right) {
+        return Ok(None);
     }
+    if left > right {
+        saved.reverse();
+    }
+    let mut saved = saved.into_iter().map(|run| json!(run));
+    let before = saved.next().ok_or(INVALID)?;
+    let after = saved.next().unwrap_or_else(|| before.clone());
+    let runs = [before, after];
+    let lock = if include_outputs { "" } else { " FOR SHARE" };
+    let sql = format!(
+        "SELECT (SELECT configuration FROM lab_judgment_campaigns
+                 WHERE run_id=q.id AND deleted_at IS NULL ORDER BY sequence DESC LIMIT 1{lock})
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS q(id,pos) ORDER BY q.pos",
+    );
+    let judges: [Option<Value>; 2] = sqlx::query_scalar::<_, Option<Value>>(&sql)
+        .bind(ids.as_slice())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage)?
+        .try_into()
+        .map_err(|_| InferenceError::Storage)?;
     let changes = differences(
         runs.each_ref().map(|r| r["configuration_snapshot"].clone()),
         judges,
@@ -253,13 +272,7 @@ async fn report(
     } else {
         Value::Null
     };
-    let before = super::economics::report(tx, left, &runs[0])
-        .await
-        .map_err(storage)?;
-    let after = super::economics::report(tx, right, &runs[1])
-        .await
-        .map_err(storage)?;
-    report["economics"] = json!({"left":before,"right":after});
+    report["economics"] = super::economics::comparison(tx, ids, &runs).await.map_err(storage)?;
     let [a, b] = runs;
     report["left"] = a;
     report["right"] = b;

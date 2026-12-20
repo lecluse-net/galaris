@@ -1,5 +1,5 @@
 //! One ready case per non-dispatcher benchmark for the HTTP and scheduler tests.
-use crate::app::lab::mcp::REGISTRY;
+use crate::app::lab::catalogue::REGISTRY;
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;

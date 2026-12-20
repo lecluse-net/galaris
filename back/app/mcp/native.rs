@@ -13,7 +13,7 @@ use crate::app::{
     agent::directory::management as agent_management,
     contact::mcp as contact,
     conversation::inference::{
-        DeepClaim, RoundClaim, allows_deep_directory, allows_directory, authorize_round,
+        DeepClaim, RoundClaim, authorize_round, deep_directory, owns_directory_room,
     },
     harness::checkpoint::effects::{EffectCall, EffectPolicy},
     harness::contracts::InferenceError,
@@ -26,7 +26,7 @@ use crate::app::{
         team_directory::{self, DirectoryRead},
     },
     skill::mcp as packages,
-    work::inference::{WorkClaim, WorkDriver, authorize_work},
+    work::inference::{LeafTools, WorkAuthority, WorkClaim, WorkDriver, authorize_work},
 };
 
 mod approval;
@@ -68,8 +68,10 @@ pub(crate) use display::invoke as display_document;
 pub(crate) use response::invoke as respond_to_process;
 mod skills;
 mod sources;
+#[cfg(test)]
+pub(crate) use approval::catalogue_with_approval;
 pub(crate) use approval::{
-    catalogue_with_approval, catalogue_with_key, invalidate_work, invoke_with_approval, pending,
+    catalogue_with_key, invalidate_work, invoke_with_approval, pending,
     prepare_dispatch, resume, verify_approved_receipt, work_proposal,
 };
 pub(crate) use skills::{sensitive_context, verify_sensitive_context};
@@ -92,15 +94,63 @@ pub(crate) enum Context {
 /// A leaf can only use its declared tools and, when tracked,
 /// update its own progress. The same limits apply on receipt replay.
 struct Access {
+    origin: LockedOrigin,
     context_tools: std::collections::BTreeSet<&'static str>,
     service_skill: Option<String>,
     activity: bool,
     review: bool,
     identity: (i32, Uuid),
-    leaf: Option<crate::app::work::inference::LeafTools>,
+}
+
+// Only the transaction that locked the claim may use these fields. In
+// particular, the catalogue carries no authority into the next tool call.
+enum LockedOrigin {
+    Work(Box<WorkAuthority>),
+    Conversation {
+        room: Uuid,
+        until: chrono::DateTime<chrono::Utc>,
+    },
 }
 
 impl Access {
+    fn work(&self) -> Result<&WorkAuthority, InferenceError> {
+        match &self.origin {
+            LockedOrigin::Work(active) => Ok(active),
+            _ => Err(InferenceError::Forbidden),
+        }
+    }
+
+    fn leaf(&self) -> Option<&LeafTools> {
+        self.work().ok()?.leaf.as_ref()
+    }
+
+    fn work_requester(&self) -> Result<Option<i32>, InferenceError> {
+        Ok(self.work()?.requester_user_id)
+    }
+
+    fn work_owner(&self) -> Result<i32, InferenceError> {
+        self.work()?.owner()
+    }
+
+    fn room(&self) -> Result<Uuid, InferenceError> {
+        match self.origin {
+            LockedOrigin::Conversation { room, .. } => Ok(room),
+            _ => Err(InferenceError::Forbidden),
+        }
+    }
+
+    // Row locks prevent replacement, but cannot stop the database clock.
+    async fn check_lease(&self, tx: &mut Tx<'_>) -> Result<(), InferenceError> {
+        match self.origin {
+            LockedOrigin::Work(ref active) => {
+                crate::app::work::inference::check_lease(tx, active.lease_until).await
+            }
+            LockedOrigin::Conversation { until, .. } => {
+                crate::app::conversation::inference::check_lease(tx, until, None).await
+            }
+        }
+    }
+
     async fn bind(
         &self,
         tx: &mut Tx<'_>,
@@ -108,15 +158,15 @@ impl Access {
         context: &Context,
     ) -> Result<(Definition, Permit), InferenceError> {
         let contextual = self.context_tools.contains(tool.name());
-        let (definition, permit) = Box::pin(tool.bind(tx, self.identity, context, contextual)).await?;
+        let (definition, permit) = Box::pin(tool.bind(tx, self, context, contextual)).await?;
         if let Some(target) = &self.service_skill && matches!(permit, Permit::CreateFile) {
             return service_skill::bind(tx, target, definition).await;
         }
         Ok((definition, permit))
     }
 
-    fn general(self) -> Result<(i32, Uuid), InferenceError> {
-        if self.activity || self.review || self.leaf.is_some() || self.service_skill.is_some() {
+    fn general(&self) -> Result<(i32, Uuid), InferenceError> {
+        if self.activity || self.review || self.leaf().is_some() || self.service_skill.is_some() {
             Err(InferenceError::Forbidden)
         } else {
             Ok(self.identity)
@@ -137,13 +187,11 @@ impl Context {
     async fn french(&self, tx: &mut Tx<'_>) -> Result<bool, InferenceError> {
         match self {
             Self::Work { claim, .. } => crate::app::work::inference::tool_effects::french(tx, claim).await,
-            Self::Conversation { claim, .. } => sqlx::query_scalar(
-                "SELECT lower(coalesce(language,'en'))='fr' FROM public.conversation_rounds WHERE id=$1",
-            )
-            .bind(claim.round_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|_| InferenceError::Storage),
+            Self::Conversation { claim, .. } => {
+                crate::app::conversation::inference::round_french(tx, claim.round_id)
+                    .await
+                    .map_err(|_| InferenceError::Storage)
+            }
             Self::Deep { .. } => Err(InferenceError::Forbidden),
         }
     }
@@ -158,33 +206,41 @@ impl Context {
     async fn lock(&self, tx: &mut Tx<'_>) -> Result<Access, InferenceError> {
         match self {
             Self::Deep { claim, requester } => {
-                if !allows_deep_directory(tx, claim, *requester).await? {
-                    return Err(InferenceError::Forbidden);
-                }
+                let deep = deep_directory(tx, claim, *requester)
+                    .await?
+                    .ok_or(InferenceError::Forbidden)?;
                 Ok(Access {
+                    origin: LockedOrigin::Conversation {
+                        room: deep.room_id,
+                        until: deep.lease_until,
+                    },
                     context_tools: Default::default(),
                     service_skill: None,
                     identity: (claim.agent_id, claim.submission_id),
-                    leaf: None,
                     activity: false,
                     review: false,
                 })
             }
             Self::Conversation { claim, requester } => {
                 let round = authorize_round(tx, claim).await?;
+                // This locks the live agent and its owner as well as direct
+                // room membership for every binding in this transaction.
                 if round.requester_user_id != Some(*requester)
-                    || !allows_directory(tx, claim, *requester).await?
+                    || !owns_directory_room(tx, round.room_id, claim.agent_id, *requester).await?
                 {
                     return Err(InferenceError::Forbidden);
                 }
                 Ok(Access {
+                    origin: LockedOrigin::Conversation {
+                        room: round.room_id,
+                        until: round.lease_until,
+                    },
                     context_tools: round.context_service.as_deref().into_iter()
                         .flat_map(|code| caps::for_configuration(code, false))
                         .map(|tool| tool.name)
                         .collect(),
                     service_skill: None,
                     identity: (claim.agent_id, claim.round_id),
-                    leaf: None,
                     activity: false,
                     review: false,
                 })
@@ -200,9 +256,9 @@ impl Context {
                         tx, claim.agent_id, claim.work_id,
                     ).await?,
                     identity: (claim.agent_id, claim.run_id),
-                    leaf: active.leaf,
                     activity: active.process_activity,
                     review: active.goal_review,
+                    origin: LockedOrigin::Work(Box::new(active)),
                 })
             }
         }
@@ -647,10 +703,11 @@ impl Tool {
     async fn bind(
         self,
         tx: &mut Tx<'_>,
-        (agent, run): (i32, Uuid),
+        access: &Access,
         context: &Context,
         contextual: bool,
     ) -> Result<(Definition, Permit), InferenceError> {
+        let (agent, run) = access.identity;
         // Internal Deep shares only read tools with direct Chat. Its claim
         // excludes repository checkouts and is rechecked on every receipt.
         let private_read = self.policy() == EffectPolicy::Read
@@ -714,8 +771,7 @@ impl Tool {
         let (service, connection, description, schema, contacts, permit) = match self {
             Self::Package(read) => {
                 let mut permit = read.authorize(tx, agent).await?;
-                if let Context::Work { claim, .. } = context
-                    && let Some(requester) = authorize_work(tx, claim).await?.requester_user_id
+                if let Ok(Some(requester)) = access.work_requester()
                 {
                     permit = permit.with_scope(tx, Some(requester)).await?;
                 }
@@ -795,9 +851,8 @@ impl Tool {
                 )
             }
             Self::ProcessPrepare | Self::ProcessStart =>{
-                let Context::Conversation{claim,requester}=context else{return Err(InferenceError::Forbidden)};
-                let room=authorize_round(tx,claim).await?.room_id;
-                service_reads::require_owner(tx,agent,Some(*requester)).await?;
+                let Context::Conversation{requester,..}=context else{return Err(InferenceError::Forbidden)};
+                let room = access.room()?;
                 if !crate::core::authorize::lock_any(tx,*requester,None,&["PROCESS_LAUNCH","PROCESS_ADMIN"]).await.map_err(|_|InferenceError::Storage)?{return Err(InferenceError::Forbidden)}
                 let mut prepare = caps::ConversationApproval {available:true, required:false};
                 let pair=caps::process_offer(tx,agent,&caps::PROCESS_PREPARE,&mut prepare).await?;
@@ -810,16 +865,16 @@ impl Tool {
             }
             Self::Choice => {
                 let Context::Conversation { claim, requester } = context else {return Err(InferenceError::Forbidden)};
-                let room=authorize_round(tx,claim).await?.room_id;
+                let room = access.room()?;
                 let ticket=Box::pin(crate::app::messenger::choices::Ticket::bind(tx,agent,*requester,room,claim.round_id,claim.attempt_id)).await?;
                 let (service,connection)=ticket.account();
                 (service,connection,caps::CHAT_CHOICE.description,serde_json::json!({"additionalProperties":false,"properties":{"reference":{"type":"string"},"option_id":{"type":"string","enum":["allow","deny"]}},"required":["reference","option_id"],"type":"object"}),None,Permit::Choice(ticket))
             }
             Self::ProcessPending | Self::ProcessRespond => {
-                let Context::Conversation { claim, requester } = context else {
+                let Context::Conversation { requester, .. } = context else {
                     return Err(InferenceError::Forbidden);
                 };
-                let room = authorize_round(tx, claim).await?.room_id;
+                let room = access.room()?;
                 let reply = matches!(self, Self::ProcessRespond);
                 let tool = if reply {
                     &caps::PROCESS_RESPOND
@@ -853,8 +908,7 @@ impl Tool {
             }
             Self::ChatDirectory=>{
                 let (claim,_)=context.work()?;
-                let requester=authorize_work(tx,claim).await?.requester_user_id.ok_or(InferenceError::Forbidden)?;
-                service_reads::require_owner(tx,agent,Some(requester)).await?;
+                let requester = access.work_owner()?;
                 let (service,connection)=caps::room_account(tx,agent,Some(&caps::CHAT_DIRECTORY)).await?;
                 crate::app::work::inference::tool_effects::room_reader(tx,claim,requester,connection).await?;
                 (service,connection,caps::CHAT_DIRECTORY.description,
@@ -863,31 +917,28 @@ impl Tool {
             }
             #[cfg(target_os="linux")]
             Self::AudioMessage => {
-                let (s,c,grant) = Box::pin(audio_message::bind(tx,context)).await?;
+                let (s,c,grant) = Box::pin(audio_message::bind(tx,context,access)).await?;
                 (s,c,caps::AUDIO_MESSAGE.description,audio_message::schema(),None,Permit::AudioMessage(grant))
             }
             #[cfg(target_os="linux")]
             Self::SendFile(direct)=>{
-                let (s,c,description,schema,grant)=Box::pin(delivery::bind(tx,context,direct)).await?;
+                let (s,c,description,schema,grant)=Box::pin(delivery::bind(tx,context,access,direct)).await?;
                 (s,c,description,schema,None,grant)
             }
             #[cfg(target_os="linux")]
-            Self::Media(op)=> Box::pin(media::bind(tx,context,op)).await?,
+            Self::Media(op)=> Box::pin(media::bind(tx,context,access,op)).await?,
             #[cfg(target_os="linux")]
             Self::Pdf=>{
-                let (claim,_)=context.work()?;
-                let requester=authorize_work(tx,claim).await?.requester_user_id;
-                service_reads::require_owner(tx,agent,requester).await?;
+                access.work_owner()?;
                 let (service,connection)=caps::pdf_access(tx,agent).await?;
                 (service,connection,caps::FILE_TO_PDF.description,crate::app::file_share::pdf::schema(),None,Permit::Pdf)
             }
             Self::VoiceList | Self::VoiceStop | Self::VoiceStart => {
                 let requester = match context {
                     Context::Conversation { requester, .. } => *requester,
-                    Context::Work { claim, .. } => authorize_work(tx,claim).await?.requester_user_id.ok_or(InferenceError::Forbidden)?,
+                    Context::Work { .. } => access.work_owner()?,
                     _ => return Err(InferenceError::Forbidden),
                 };
-                service_reads::require_owner(tx, agent, Some(requester)).await?;
                 if !caps::voice_tools_enabled(tx).await?
                     || !crate::core::authorize::lock_any(tx, requester, None, &["CHAT_CALL"]).await.map_err(|_| InferenceError::Storage)? {
                     return Err(InferenceError::Forbidden);
@@ -897,10 +948,16 @@ impl Tool {
                 let tool = if start { &caps::VOICE_START } else if stop { &caps::VOICE_STOP } else { &caps::VOICE_LIST };
                 let (service,connection) = caps::room_account(tx,agent,Some(tool)).await?;
                 if start {
-                    let pinned = if let Context::Work{claim,..}=context {
-                        sqlx::query_scalar::<_,Option<i32>>("SELECT w.messenger_connection_id FROM work w JOIN connections c ON c.id=w.messenger_connection_id JOIN services s ON s.id=c.service_id WHERE w.id=$1 AND w.agent_id=$2 AND s.code<>'chat' FOR SHARE OF w,c,s")
-                            .bind(claim.work_id).bind(agent).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.flatten()
-                    }else{None};
+                    let pinned = match access.work().ok().and_then(|a| a.messenger_connection_id) {
+                        Some(id) => {
+                            crate::app::connection::runtime::lock_service_code(tx, id)
+                                .await
+                                .map_err(|_| InferenceError::Storage)?
+                                .filter(|code| code != "chat")
+                                .map(|_| id)
+                        }
+                        _ => None,
+                    };
                     if !crate::app::voice::listeners::outgoing::available(tx,agent,pinned).await? {return Err(InferenceError::Forbidden)}
                     (service,connection,tool.description,serde_json::json!({
                         "type":"object","additionalProperties":false,"required":["room_id"],"properties":{
@@ -909,10 +966,8 @@ impl Tool {
                     }),None,Permit::VoiceStart(requester,pinned))
                 } else {
                     let (properties,permit) = if stop {
-                        let pinned = match context {
-                            Context::Work { claim, .. } => sqlx::query_scalar::<_,Option<i32>>(
-                                "SELECT messenger_connection_id FROM work WHERE id=$1 AND agent_id=$2 FOR SHARE"
-                            ).bind(claim.work_id).bind(agent).fetch_one(&mut **tx).await.map_err(|_|InferenceError::Storage)?,
+                        let pinned = match access.origin {
+                            LockedOrigin::Work(ref active) => active.messenger_connection_id,
                             _ => Some(connection),
                         };
                         (serde_json::json!({"call_id":{"type":"string"},"room_id":{"type":"string"}}),Permit::VoiceStop(requester,pinned))
@@ -926,8 +981,7 @@ impl Tool {
             }
             Self::Rooms | Self::RoomHistory | Self::RoomMessage => {
                 let (claim,_)=context.work()?;
-                let requester=authorize_work(tx,claim).await?.requester_user_id.ok_or(InferenceError::Forbidden)?;
-                service_reads::require_owner(tx,agent,Some(requester)).await?;
+                let requester = access.work_owner()?;
                 let history=matches!(self,Self::RoomHistory);
                 let send=matches!(self,Self::RoomMessage);
                 let tool=if history{&caps::HISTORY}else if send{&caps::ROOM_MESSAGE}else{&caps::ROOMS};
@@ -951,8 +1005,7 @@ impl Tool {
             }
             Self::Remember | Self::Summarize => {
                 let (claim, _) = context.work()?;
-                let requester = authorize_work(tx, claim).await?.requester_user_id;
-                service_reads::require_owner(tx, agent, requester).await?;
+                let requester = access.work_owner()?;
                 let summary = matches!(self, Self::Summarize);
                 let tool = if summary {
                     &caps::MEMORY_SUMMARIZE
@@ -969,7 +1022,7 @@ impl Tool {
                     && !crate::app::messenger::native_history::summary::available(
                         tx,
                         agent,
-                        requester.ok_or(InferenceError::Forbidden)?,
+                        requester,
                     )
                     .await?
                 {
@@ -987,20 +1040,17 @@ impl Tool {
                     },
                     None,
                     if summary {
-                        let requester=requester.ok_or(InferenceError::Forbidden)?;
                         let (_,chat)=caps::room_account(tx,agent,None).await?;
                         let contact=crate::app::work::inference::tool_effects::room_access(
                             tx,claim.work_id,agent,requester,chat,true).await?;
                         Permit::Summarize(requester,chat,contact)
                     } else {
-                        Permit::Remember(requester.ok_or(InferenceError::Forbidden)?)
+                        Permit::Remember(requester)
                     },
                 )
             }
             Self::Forget => {
-                let (claim, _) = context.work()?;
-                let requester = authorize_work(tx, claim).await?.requester_user_id;
-                service_reads::require_owner(tx, agent, requester).await?;
+                access.work_owner()?;
                 let (service, connection) =
                     caps::memory_tool_account(tx, agent, &caps::MEMORY_FORGET)
                         .await?
@@ -1017,8 +1067,7 @@ impl Tool {
             }
             Self::Upcoming => {
                 let requester = match context {
-                    Context::Work { claim, .. } => authorize_work(tx, claim).await?
-                        .requester_user_id.ok_or(InferenceError::Forbidden)?,
+                    Context::Work { .. } => access.work_requester()?.ok_or(InferenceError::Forbidden)?,
                     Context::Conversation { requester, .. } | Context::Deep { requester, .. } => *requester,
                 };
                 let contact = context.memory_origin().contact(tx, agent, requester).await?;
@@ -1035,24 +1084,18 @@ impl Tool {
                 )
             }
             Self::Browser(tool) => {
-                let (claim, _) = context.work()?;
-                let requester = authorize_work(tx,claim).await?.requester_user_id;
-                service_reads::require_owner(tx,agent,requester).await?;
+                access.work_owner()?;
                 let (service, connection) = caps::browser::account(tx, agent, tool).await?;
                 (service, connection, tool.description, caps::browser::schema(tool.name), None, Permit::Browser)
             }
             Self::SearchWeb => {
-                let (claim, _) = context.work()?;
-                let requester = authorize_work(tx,claim).await?.requester_user_id;
-                service_reads::require_owner(tx,agent,requester).await?;
+                access.work_owner()?;
                 let (service,connection)=caps::search::enabled(tx,agent).await?;
                 (service,connection,caps::search::SEARCH_WEB.description,
                     caps::search::schema(),None,Permit::SearchWeb)
             }
             Self::ConsoleStatus => {
-                let (claim, _) = context.work()?;
-                let requester = authorize_work(tx,claim).await?.requester_user_id;
-                service_reads::require_owner(tx,agent,requester).await?;
+                access.work_owner()?;
                 let (service,connection,hash) = caps::console::binding(tx,agent).await?;
                 caps::require_enabled(tx,service,connection,&caps::console::STATUS).await?;
                 (service,connection,caps::console::STATUS.description,
@@ -1060,17 +1103,14 @@ impl Tool {
                     None,Permit::ConsoleStatus(hash))
             }
             Self::Mail(op)=>{
-                let (claim,_)=context.work()?;
-                let requester=authorize_work(tx,claim).await?.requester_user_id;
-                service_reads::require_owner(tx,agent,requester).await?;
+                access.work_owner()?;
                 let grant=op.admit(tx,agent).await?;
                 let (service,connection,hash)=grant.binding(tx).await?;
                 (service,connection,op.tool().description,op.work_schema(),None,Permit::Mail(op,hash))
             }
             Self::Calendar(op) => {
-                if let Context::Work { claim, .. } = context {
-                    let requester = authorize_work(tx, claim).await?.requester_user_id;
-                    service_reads::require_owner(tx, agent, requester).await?;
+                if matches!(context, Context::Work { .. }) {
+                    access.work_owner()?;
                 }
                 let chat = !matches!(context, Context::Work { .. });
                 let permit = crate::app::calendar::mcp::Permit::admit(tx, agent, op, chat).await?;
@@ -1086,12 +1126,11 @@ impl Tool {
             }
             Self::Process(op) => {
                 let (service, connection, level) = op.offer(tx, agent, &mut approval).await?;
-                let requester = match context {
-                    Context::Conversation { requester, .. } => Some(*requester),
-                    Context::Work { claim, .. } => authorize_work(tx, claim).await?.requester_user_id,
+                match context {
+                    Context::Conversation { .. } => {}
+                    Context::Work { .. } => { access.work_owner()?; }
                     Context::Deep { .. } => return Err(InferenceError::Forbidden),
-                };
-                service_reads::require_owner(tx, agent, requester).await?;
+                }
                 (
                     service,
                     connection,
@@ -1103,9 +1142,8 @@ impl Tool {
             }
             Self::Topic(op) => {
                 let (service, connection) = op.account(tx, agent).await?;
-                if let Context::Work { claim, .. } = context {
-                    let requester = authorize_work(tx, claim).await?.requester_user_id;
-                    service_reads::require_owner(tx, agent, requester).await?;
+                if matches!(context, Context::Work { .. }) {
+                    access.work_owner()?;
                 }
                 (
                     service,
@@ -1118,9 +1156,7 @@ impl Tool {
             }
             Self::Lab(op) => {
                 let (service, connection) = op.account(tx, agent).await?;
-                let (claim, _) = context.work()?;
-                let requester = authorize_work(tx, claim).await?.requester_user_id;
-                service_reads::require_owner(tx, agent, requester).await?;
+                access.work_owner()?;
                 (
                     service,
                     connection,
@@ -1132,9 +1168,7 @@ impl Tool {
             }
             Self::AdminRead(op) => {
                 let permit = service_reads::authorize(tx, agent, op).await?;
-                let (claim, _) = context.work()?;
-                let requester = authorize_work(tx, claim).await?.requester_user_id;
-                service_reads::require_owner(tx, agent, requester).await?;
+                access.work_owner()?;
                 (
                     permit.grant.service,
                     permit.grant.connection,
@@ -1202,9 +1236,8 @@ impl Tool {
                 )
             }
             Self::Inspect(op) => {
-                let (claim, _) = context.work()?;
                 let permit = inspection::enabled(tx, agent, op).await?;
-                if authorize_work(tx, claim).await?.requester_user_id != Some(permit.manager) {
+                if access.work_requester()? != Some(permit.manager) {
                     return Err(InferenceError::Forbidden);
                 }
                 (
@@ -1221,10 +1254,7 @@ impl Tool {
                     Context::Conversation { requester, .. } | Context::Deep { requester, .. } => {
                         *requester
                     }
-                    Context::Work { claim, .. } => authorize_work(tx, claim)
-                        .await?
-                        .requester_user_id
-                        .ok_or(InferenceError::Forbidden)?,
+                    Context::Work { .. } => access.work_requester()?.ok_or(InferenceError::Forbidden)?,
                 };
                 let mut permit = crate::app::document::mcp_reads::offer(
                     tx,
@@ -1260,8 +1290,10 @@ impl Tool {
             }
             Self::Analysis => {
                 let task = match context {
-                    Context::Work { claim, .. } => Some((claim.work_id, authorize_work(tx, claim)
-                        .await?.requester_user_id.ok_or(InferenceError::Forbidden)?)),
+                    Context::Work { claim, .. } => Some((
+                        claim.work_id,
+                        access.work_requester()?.ok_or(InferenceError::Forbidden)?,
+                    )),
                     Context::Conversation { .. } => None,
                     Context::Deep { .. } => return Err(InferenceError::Forbidden),
                 };
@@ -1301,11 +1333,7 @@ impl Tool {
                 )
             }
             Self::WorkList | Self::WorkGet if !matches!(context, Context::Work { .. }) => {
-                let room = match context {
-                    Context::Conversation { claim, .. } => authorize_round(tx, claim).await?.room_id,
-                    Context::Deep { claim, .. } => crate::app::conversation::inference::authorize_deep(tx, claim, None).await?.room_id,
-                    Context::Work { .. } => return Err(InferenceError::Forbidden),
-                };
+                let room = access.room()?;
                 let list = matches!(self, Self::WorkList);
                 let tool = if list {
                     &caps::WORK_LIST
@@ -1340,15 +1368,15 @@ impl Tool {
                 }),None,Permit::Screenshot)
             }
             Self::Repository => {
-                let scope = Box::pin(repository::scope(tx, context)).await?;
+                let scope = Box::pin(repository::scope(tx, context, access)).await?;
                 (scope.service, scope.connection, caps::REPOSITORY_SHOW.description,
                  crate::app::code::presentation::schema(), None, Permit::Repository(scope))
             }
             Self::DocumentShow => {
-                let Context::Conversation { claim, requester } = context else {
+                let Context::Conversation { requester, .. } = context else {
                     return Err(InferenceError::Forbidden);
                 };
-                let room = authorize_round(tx, claim).await?.room_id;
+                let room = access.room()?;
                 let (service, connection, scope) =
                     caps::document_offer(tx, agent, &caps::DOCUMENT_SHOW, &mut approval).await?;
                 if !crate::core::authorize::lock_any(
@@ -1373,11 +1401,11 @@ impl Tool {
             }
             Self::PeerMessage => {
                 let (service, connection, description, schema, grant) =
-                    Box::pin(recipient::bind(tx, context)).await?;
+                    Box::pin(recipient::bind(tx, context, access)).await?;
                 (service, connection, description, schema, None, grant)
             }
             Self::WorkRun if matches!(context, Context::Work { .. }) => {
-                let (service, connection, digest) = delegation::source(tx, context, false).await?;
+                let (service, connection, digest) = delegation::source(tx, context, access, false).await?;
                 (
                     service,
                     connection,
@@ -1404,10 +1432,10 @@ impl Tool {
                 )
             }
             Self::WorkControl(op) if matches!(context, Context::Conversation { .. }) => {
-                let Context::Conversation { claim, requester } = context else {
+                let Context::Conversation { requester, .. } = context else {
                     return Err(InferenceError::Forbidden);
                 };
-                let room = authorize_round(tx, claim).await?.room_id;
+                let room = access.room()?;
                 let (service, connection) = caps::work_tool_access(tx, agent, op.tool()).await?;
                 if caps::work_progress_access(tx, agent, true).await? != (service, connection) {
                     return Err(InferenceError::Forbidden);
@@ -1430,12 +1458,12 @@ impl Tool {
                 )
             }
             Self::WorkControl(op) => {
-                let (claim, lease) = context.work()?;
+                let (_, lease) = context.work()?;
                 let (service, connection) = caps::work_tool_access(tx, agent, op.tool()).await?;
                 if caps::work_progress_access(tx, agent, true).await? != (service, connection) {
                     return Err(InferenceError::Forbidden);
                 }
-                let actor = crate::app::work::progress::control::actor(tx, claim, *lease).await?;
+                let actor = crate::app::work::progress::control::locked_actor(tx, access.work()?, *lease).await?;
                 let scope =
                     crate::app::work::progress::conversation::scope(tx, agent, connection).await?;
                 let digest = Sha256::digest(format!("{actor}:{scope}").as_bytes()).into();
@@ -1451,8 +1479,11 @@ impl Tool {
             Self::WorkGet | Self::WorkUpdate => {
                 let read = matches!(self, Self::WorkGet);
                 let (service, connection) = caps::work_progress_access(tx, agent, read).await?;
-                let (claim, lease_token) = context.work()?;
-                if !crate::app::work::progress::available(tx, claim, *lease_token).await? {
+                // The catalogue holds the Work lock and checks its lease again
+                // against PostgreSQL before returning any definition.
+                let (_, lease_token) = context.work()?;
+                let active = access.work()?;
+                if active.lease_token != *lease_token || active.lease_until <= chrono::Utc::now() {
                     return Err(InferenceError::Forbidden);
                 }
                 if read {
@@ -1654,10 +1685,7 @@ impl Tool {
                 {
                     Some(*requester)
                 }
-                Permit::CreateFile | Permit::Source(_, _) => {
-                    let (claim, _) = context.work()?;
-                    authorize_work(tx, claim).await?.requester_user_id
-                }
+                Permit::CreateFile | Permit::Source(_, _) => access.work_requester()?,
                 _ => None,
             },
             documentation: match &permit {
@@ -1746,7 +1774,14 @@ pub(crate) async fn catalogue(
     tx: &mut Tx<'_>,
     context: &Context,
 ) -> Result<Vec<Definition>, InferenceError> {
-    let access = context.lock(tx).await?;
+    approval::list_catalogue(tx, context, false, None).await
+}
+
+async fn locked_catalogue(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    access: &Access,
+) -> Result<Vec<Definition>, InferenceError> {
     let identity = access.identity;
     let mut definitions = Vec::new();
     for tool in Tool::registered().chain(sources::Read::ALL.map(Tool::Source)) {
@@ -1759,7 +1794,7 @@ pub(crate) async fn catalogue(
                 definitions.push(definition)
             }
             Err(error @ (InferenceError::Forbidden | InferenceError::Unavailable(_)))
-                if access.leaf.is_some() && !matches!(tool, Tool::WorkGet | Tool::WorkUpdate) =>
+                if access.leaf().is_some() && !matches!(tool, Tool::WorkGet | Tool::WorkUpdate) =>
             {
                 return Err(error);
             }
@@ -1768,7 +1803,7 @@ pub(crate) async fn catalogue(
             Err(error) => return Err(error),
         }
     }
-    if access.activity || access.review || access.leaf.is_some() || access.service_skill.is_some() {
+    if access.activity || access.review || access.leaf().is_some() || access.service_skill.is_some() {
         return Ok(definitions);
     }
     for tool in caps::PROJECT {
@@ -1790,7 +1825,7 @@ pub(crate) async fn catalogue(
             Err(error) => return Err(error),
         }
     }
-    definitions.extend(skills::definitions(tx, identity, context).await?);
+    definitions.extend(skills::definitions(tx, identity, context, None).await?);
     Ok(definitions)
 }
 
@@ -1822,8 +1857,9 @@ pub(crate) async fn verify_task_context(
         .iter()
         .find(|t| t.name == "project_list")
         .ok_or(InferenceError::Forbidden)?;
-    let identity = context.lock(tx).await?.general()?;
-    let (fresh, _) = Tool::Project(tool).bind(tx, identity, context, false).await?;
+    let access = context.lock(tx).await?;
+    access.general()?;
+    let (fresh, _) = Tool::Project(tool).bind(tx, &access, context, false).await?;
     if fresh.binding != definition.binding
         || task_description(tx, context, tool).await? != definition.description
     {
@@ -1839,7 +1875,7 @@ async fn admit(
     call: &EffectCall,
 ) -> Result<(Definition, Permit), InferenceError> {
     let access = context.lock(tx).await?;
-    if (access.activity || access.review || access.leaf.is_some() || access.service_skill.is_some()) && binding.skill.is_some() {
+    if (access.activity || access.review || access.leaf().is_some() || access.service_skill.is_some()) && binding.skill.is_some() {
         return Err(InferenceError::Forbidden);
     }
     let identity = access.identity;
@@ -1852,11 +1888,12 @@ async fn admit(
         {
             return Err(InferenceError::Forbidden);
         }
-        let fresh = skills::definitions(tx, identity, context)
+        let fresh = skills::definitions(tx, identity, context, Some(source))
             .await?
             .into_iter()
             .find(|def| def.binding == *binding)
             .ok_or(InferenceError::Forbidden)?;
+        access.check_lease(tx).await?;
         return Ok((fresh, Permit::Skill(source.clone())));
     }
     let tool = Tool::registered()
@@ -1895,6 +1932,7 @@ async fn admit(
     if current.0.binding != *binding {
         return Err(InferenceError::Forbidden);
     }
+    access.check_lease(tx).await?;
     Ok(current)
 }
 
@@ -2500,7 +2538,7 @@ async fn dispatch_admitted(
         Permit::CreateServiceSkill(_) => return Err(InferenceError::Forbidden),
         Permit::CreateFile => {
             let (claim, _) = context.work()?;
-            if let Some(leaf) = context.lock(tx).await?.leaf
+            if let Some(leaf) = context.lock(tx).await?.leaf()
                 && !plan::inventory_creation(tx, leaf.root, claim.work_id, call).await?
             {
                 return Ok(invalid());

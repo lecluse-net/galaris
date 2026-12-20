@@ -427,7 +427,11 @@ impl Claim {
         let (_, after) = change
             .validate(&mut tx, self.proposal.agent_id, self.proposal.scope)
             .await?;
-        self.record(tx, key, value, after).await
+        // Generated portraits complete outside the usual Agent edit path.
+        // Publish the directory change only with the durable receipt.
+        self.record_in(&mut tx, key, &value, &after).await?;
+        crate::core::store::commit(tx, pool, &["agents"]).await.map_err(storage)?;
+        Ok(value)
     }
 
     async fn refresh_catalogues(

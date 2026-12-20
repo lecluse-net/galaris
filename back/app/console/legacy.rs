@@ -6,11 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sqlx::{Postgres, Transaction};
 use ssh2::{ExtendedData, OpenFlags, OpenType, Session, Sftp};
 use uuid::Uuid;
-
-use crate::{app::connection::runtime, core::params::crypto::Encryption};
 
 use super::{
     deployment::home_uid,
@@ -85,59 +82,6 @@ fn managed_marker(name: &str) -> bool {
                 && s.bytes()
                     .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
         })
-}
-
-/// The Connection owner already holds the Console Service configuration lock.
-/// Keep a helper which another account still relies on, active or inactive.
-pub(super) async fn shared(
-    tx: &mut Transaction<'_, Postgres>,
-    selected: i32,
-    ssh: &ConsoleCredentials,
-    encryption: Option<&Encryption>,
-) -> Result<bool, sqlx::Error> {
-    let accounts: Vec<(i32,i32)> = sqlx::query_as(
-        "SELECT c.id,c.agent_id FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         WHERE s.code='console' AND c.id<>$1 ORDER BY c.id",
-    ).bind(selected).fetch_all(&mut **tx).await?;
-    for (id, agent) in accounts {
-        let Some(values) = runtime::values_for_console_configuration(tx, id, agent).await? else {
-            continue;
-        };
-        let value = |name| values.effective_value(name, encryption).ok().flatten();
-        let host = value("host");
-        let matches_host = host.as_deref().is_some_and(|host| {
-            host.trim()
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(ssh.host.trim_end_matches('.'))
-        }) || value("known_host_key")
-            .is_some_and(|pin| pin.trim() == ssh.known_host_key);
-        let port = value("port")
-            .and_then(|port| port.trim().parse::<f64>().ok())
-            .unwrap_or(22.0) as u16;
-        if !matches_host
-            || port != ssh.port
-            || value("username").is_none_or(|name| name.trim() != ssh.username)
-        {
-            continue;
-        }
-        let signed: bool = if let Ok(other) = super::transport::credentials(&values, encryption) {
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM public.console_exec_credentials
-                WHERE connection_id=$1 AND phase='active' AND connection_scope=$2)",
-            )
-            .bind(id)
-            .bind(native::scope(id, &other))
-            .fetch_one(&mut **tx)
-            .await?
-        } else {
-            false
-        };
-        if !signed {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 pub(super) async fn remove(

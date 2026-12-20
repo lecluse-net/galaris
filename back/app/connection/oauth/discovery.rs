@@ -380,10 +380,7 @@ pub(in crate::app::connection) async fn start(
     }
     let id = account.id;
     let key = secret(state)?;
-    let target = resource(&mut tx, &account, key).await?;
-    let previous=sqlx::query_scalar::<_,String>(
-        r#"SELECT "grant" FROM public.connection_oauth WHERE connection_id=$1 AND "grant" IS NOT NULL"#)
-        .bind(id).fetch_optional(&mut *tx).await?.map(|v|read::<Value>(&v,key)).transpose()?;
+    let (target, previous) = binding(&mut tx, &account, key, true).await?;
     tx.commit().await?;
     let server = endpoint(&target.address)?;
     let (meta, resource_url, scope) = discover(&server).await?;
@@ -541,11 +538,7 @@ pub(in crate::app::connection) async fn start(
         if !bound(&pending["grant"], &resource(&mut tx, &account, key).await?) {
             return Err(invalid());
         }
-        sqlx::query("INSERT INTO public.connection_oauth(connection_id,pending,state_hash,expires_at)
-            VALUES($1,$2,$3,clock_timestamp()+make_interval(secs=>$4))
-            ON CONFLICT(connection_id) DO UPDATE SET pending=EXCLUDED.pending,state_hash=EXCLUDED.state_hash,expires_at=EXCLUDED.expires_at")
-            .bind(id).bind(write(&pending,key)?).bind(hash(&nonce)).bind(ttl as f64)
-            .execute(&mut *tx).await?;
+        authorization::start(&mut tx, id, key, &nonce, &pending, ttl as f64).await?;
         tx.commit().await?;
         return Ok(Json(output));
     }

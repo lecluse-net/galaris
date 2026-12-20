@@ -1,10 +1,11 @@
 //! Observations only. Each enabled attachment mechanism independently owns
 //! its receipts, even where text extraction and document analysis overlap.
-use crate::{app::contact::reconciliation, core::params};
+use crate::app::contact::reconciliation;
 use sqlx::PgConnection;
+#[cfg(test)]
 use std::collections::BTreeSet;
 
-const MECHANISMS: [(&str, &str); 4] = [
+pub(super) const MECHANISMS: [(&str, &str); 4] = [
     ("memory.attachment_text", "DREAM_ATTACHMENT_TEXT_ENABLED"),
     (
         "memory.attachment_document",
@@ -14,26 +15,27 @@ const MECHANISMS: [(&str, &str); 4] = [
     ("memory.attachment_video", "DREAM_ATTACHMENT_VIDEO_ENABLED"),
 ];
 
-pub(super) async fn counts(
+async fn count_unhandled(
     db: &mut PgConnection,
+    ids: &[String],
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM unnest($1::text[]) pair(subject)
+         WHERE NOT EXISTS (SELECT FROM public.dream_receipts
+             WHERE mechanism_key='contact.reconcile' AND subject_id=pair.subject)",
+    )
+    .bind(ids)
+    .fetch_one(db)
+    .await
+}
+
+pub(super) async fn pending(
+    db: &mut PgConnection,
+    enabled: [bool; 4],
 ) -> Result<(i64, Vec<(&'static str, i64)>), sqlx::Error> {
     // Capture controls scheduling. Monitoring still reports unresolved pairs
     // when capture is off, excluding every previously observed fingerprint.
-    let handled: BTreeSet<_> = sqlx::query_scalar::<_, String>(
-        "SELECT subject_id FROM public.dream_receipts WHERE mechanism_key='contact.reconcile'",
-    )
-    .fetch_all(&mut *db)
-    .await?
-    .into_iter()
-    .collect();
-    let contacts = i64::try_from(reconciliation::count(db, &handled).await?)
-        .map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-    let settings = params::stored_values_in(&mut *db, &MECHANISMS.map(|(_, name)| name)).await?;
-    let enabled = MECHANISMS.map(|(_, name)| {
-        params::normalized_runtime_value(name, settings.get(name).and_then(|v| v.as_deref()))
-            .as_deref()
-            == Some("true")
-    });
+    let contacts = reconciliation::count(db, |db, ids| Box::pin(count_unhandled(db, ids))).await?;
     let pending = if enabled.contains(&true) {
         sqlx::query_as::<_, (i64, i64, i64, i64)>(include_str!("attachments.sql"))
             .bind(MECHANISMS.map(|(key, _)| key).as_slice())
@@ -51,6 +53,14 @@ pub(super) async fn counts(
             .zip([pending.0, pending.1, pending.2, pending.3])
             .collect(),
     ))
+}
+
+#[cfg(test)]
+async fn counts(
+    db: &mut PgConnection,
+) -> Result<(i64, Vec<(&'static str, i64)>), sqlx::Error> {
+    let settings = super::settings(db).await?;
+    pending(db, settings.enabled).await
 }
 
 #[cfg(test)]

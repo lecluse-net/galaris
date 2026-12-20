@@ -38,21 +38,25 @@ impl Source {
         manager: i32,
     ) -> Result<String, InferenceError> {
         match self {
-            Self::Portrait(id)=>{
-                profile::resource(tx,caller,*id).await?;
-                sqlx::query_scalar("SELECT encode(sha256(avatar),'hex') FROM public.agents
-                WHERE id=$1 AND deleted_at IS NULL AND octet_length(avatar) BETWEEN 1 AND $2 FOR SHARE")
-                    .bind(id).bind(avatar::MAX_BYTES as i32).fetch_optional(&mut **tx).await
+            Self::Portrait(id) => {
+                profile::avatar_digest(tx, caller, *id, avatar::MAX_BYTES as i32).await
             }
-            Self::Attachment(doc,id)=>{
-                let entry=crate::app::document::lock_owned_image(tx,*doc,*id,caller,manager,None)
-                    .await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
-                if entry.size_bytes > avatar::MAX_BYTES as u64 {return Err(INVALID)}
-                sqlx::query_scalar("SELECT sha256 FROM public.files WHERE id=$1")
-                    .bind(id).fetch_optional(&mut **tx).await
+            Self::Attachment(doc, id) => {
+                let (entry, digest) = crate::app::document::lock_owned_image_with_digest(
+                    tx, *doc, *id, caller, manager, None,
+                )
+                .await
+                .map_err(|_| InferenceError::Storage)?
+                .ok_or(InferenceError::Forbidden)?;
+                if entry.size_bytes > avatar::MAX_BYTES as u64 {
+                    return Err(INVALID);
+                }
+                Ok(Some(digest))
             }
-            Self::File(id)=>managed::owned_digest(tx,caller,*id,avatar::MAX_BYTES).await,
-        }.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)
+            Self::File(id) => managed::owned_digest(tx, caller, *id, avatar::MAX_BYTES).await,
+        }
+        .map_err(|_| InferenceError::Storage)?
+        .ok_or(InferenceError::Forbidden)
     }
 
     pub(super) async fn normalized(

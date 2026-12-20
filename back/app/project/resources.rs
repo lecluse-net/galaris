@@ -183,6 +183,9 @@ mod tests {
         assert_eq!(page[0]["id"], ids[1]);
         assert_eq!(page[1]["id"], ids[2]);
         assert_eq!(page[1]["title"], title);
+        assert_eq!(task_label(&page[1]), format!("{title} · {title}"));
+        assert!(page[1]["status"].is_string());
+        assert!(page[1].get("description").is_none());
         let task = fetch(&mut tx, agent, id).await.unwrap();
         assert_eq!(task["id"], id);
         assert_eq!(task["title"], title);

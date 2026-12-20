@@ -508,3 +508,42 @@ pub(crate) fn validate(value: &Value) -> Result<()> {
 pub(crate) fn validate_icon(value: &Value) -> Result<()> {
     icon::validate(value)
 }
+
+/// Historic picker metadata is deliberately sparse. Unknown extensions
+/// remain readable by their caller, but must never enter shared memory.
+pub(super) fn shareable_option(value: &Value) -> Result<()> {
+    let fields = Fields::new(value)?;
+    if let Some(icon) = fields.optional("icon") {
+        validate_icon(icon)?;
+    }
+    fields.string_list("capabilities")?;
+    check(value["global_params"].as_object().is_some_and(Map::is_empty))?;
+    for kind in [
+        &value["mcp_config"]["type"],
+        &value["mcp_config"]["auth"]["type"],
+        &value["calendar_config"]["settings"]["source_kind"],
+        &value["calendar_config"]["settings"]["auth_type"],
+    ] {
+        check(kind.is_null() || kind.is_string())?;
+    }
+    let schema = Fields::new(&value["connection_schema"])?;
+    schema.only(&["params"])?;
+    connection_schema(schema)?;
+    if let Some(params) = schema.object_default("params")? {
+        for value in params.0.values() {
+            let param = Fields::new(value)?;
+            param.only(&[
+                "type", "widget", "default", "label", "description", "order", "required", "builtin", "options",
+            ])?;
+            if param.optional("type").is_some_and(|kind| kind == "password") {
+                check(param.text_default("default", "")?.is_empty())?;
+            }
+            if let Some(options) = param.optional("options") {
+                for option in options.as_array().ok_or(INVALID)? {
+                    Fields::new(option)?.only(&["label", "value"])?;
+                }
+            }
+        }
+    }
+    Ok(())
+}

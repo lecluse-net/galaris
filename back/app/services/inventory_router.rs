@@ -9,7 +9,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
@@ -138,13 +138,61 @@ struct Service {
     external: bool,
 }
 
-const SELECT: &str =
-    "SELECT id,code,label,coalesce(description,'') AS description,can_disable,conversation_tools,
+const SUMMARY: &str = "id, code, label, description, can_disable";
+const FLAGS: &str = "conversation_tools,
 coalesce(calendar_config<>'null'::jsonb,false) AS calendar,
 coalesce(mail_config<>'null'::jsonb,false) AS mail,
 coalesce(rest_config<>'null'::jsonb,false) AS rest,
 messenger_config->>'service' AS channel,
-coalesce(mcp_config<>'null'::jsonb,false) AS external FROM public.services";
+coalesce(mcp_config<>'null'::jsonb,false) AS external";
+
+/// Read the live manager's base permission and delegation in one snapshot.
+/// A global scope never grants the operation by itself.
+async fn management_access(
+    db: &mut PgConnection,
+    actor: &Actor,
+    required: &[&str],
+) -> Result<Option<bool>, sqlx::Error> {
+    let codes = [required, &["AGENT_MANAGE_ALL"]].concat();
+    let granted = authorize::granted_codes_in(db, actor, &codes).await?;
+    Ok(required.iter().any(|code| granted.contains(*code))
+        .then(|| granted.contains("AGENT_MANAGE_ALL")))
+}
+
+/// Both administrative inventories first probe the exact authorized sources
+/// outside SQL, then compare their complete bindings in a fresh transaction.
+async fn probe_targets(
+    tx: &mut PgConnection,
+    state: &AppState,
+    agent: i32,
+    connection: Option<i32>,
+) -> Result<BTreeMap<i32, Inventory>, ApiError> {
+    let accounts = account_sources(tx, agent, connection, true).await?;
+    diagnostics::saved_many(tx, state, &accounts).await
+}
+
+async fn account_sources(
+    tx: &mut PgConnection,
+    agent: i32,
+    connection: Option<i32>,
+    external_only: bool,
+) -> Result<Vec<Metadata>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (i32, i32, bool)>(
+        "SELECT c.id,c.service_id,c.active FROM public.connections c
+         JOIN public.services s ON s.id=c.service_id
+         WHERE c.agent_id=$1 AND ($2::int IS NULL OR c.id=$2)
+           AND (NOT $3 OR (s.mcp_config <> 'null'::jsonb AND (c.active OR $2::int IS NOT NULL)))
+         ORDER BY s.code,c.id",
+    )
+    .bind(agent)
+    .bind(connection)
+    .bind(external_only)
+    .fetch_all(tx)
+    .await?;
+    Ok(rows.into_iter().map(|(id, service_id, active)| Metadata {
+        id, service_id, active, agent_id: agent, managed: true,
+    }).collect())
+}
 
 impl Service {
     fn editable(&self) -> bool {
@@ -173,6 +221,51 @@ impl Service {
     }
 }
 
+struct CatalogEntry {
+    service: Service,
+    public: Value,
+    overrides: Option<Value>,
+}
+
+enum Selection<'a> {
+    Builtin(&'a [&'a str]),
+    Connected(&'a [i32]),
+}
+
+/// The developer inventory needs global tool overrides. Account inventories
+/// use their own scoped policy batch and skip that aggregate entirely.
+async fn catalog_entries(
+    db: &mut PgConnection,
+    channels: &[String],
+    selection: Selection<'_>,
+) -> Result<Vec<CatalogEntry>, sqlx::Error> {
+    let (codes, ids) = match selection {
+        Selection::Builtin(codes) => (Some(codes), None),
+        Selection::Connected([]) => return Ok(Vec::new()),
+        Selection::Connected(ids) => (None, Some(ids)),
+    };
+    sqlx::query(&format!(
+        "SELECT {}, {FLAGS}, CASE WHEN $1::text[] IS NOT NULL THEN (
+            SELECT jsonb_object_agg(p.function_name,coalesce(p.state,
+                       case p.enabled when true then 'enabled' else 'disabled' end))
+            FROM public.service_function_state p WHERE p.service_id=s.id AND p.capability_kind='tool'
+         ) END AS overrides
+         FROM public.services s WHERE s.code=ANY($1) OR s.id=ANY($2::int[]) ORDER BY s.code",
+        read::COLUMNS,
+    ))
+    .bind(codes)
+    .bind(ids)
+    .fetch_all(db)
+    .await?
+    .iter()
+    .map(|row| Ok(CatalogEntry {
+        service: Service::from_row(row)?,
+        public: read::project(row, channels)?.public,
+        overrides: row.try_get("overrides")?,
+    }))
+    .collect()
+}
+
 async fn inventory(
     State(state): State<AppState>,
     actor: Actor,
@@ -182,41 +275,15 @@ async fn inventory(
     if std::env::var("APP_ENV").as_deref() != Ok("dev") {
         return Err(missing());
     }
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *tx)
+    let mut tx = state.pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    let codes = CATALOG.defaults.keys().cloned().collect::<Vec<_>>();
+    let codes = CATALOG.defaults.keys().map(String::as_str).collect::<Vec<_>>();
     let channels = read::configured_channels(&mut tx).await?;
-    let summaries =
-        sqlx::query_as::<_, Service>(&format!("{SELECT} WHERE code=ANY($1) ORDER BY code"))
-            .bind(&codes)
-            .fetch_all(&mut *tx)
-            .await?;
-    let ids = summaries.iter().map(|s| s.id).collect::<Vec<_>>();
-    let rows = sqlx::query_as::<_, (i32, String, String)>(
-        "SELECT service_id,function_name,
-        coalesce(state,case enabled when true then 'enabled' else 'disabled' end)::text
-        FROM public.service_function_state WHERE service_id=ANY($1) AND capability_kind='tool'",
-    )
-    .bind(ids)
-    .fetch_all(&mut *tx)
-    .await?;
-    let overrides = rows
-        .into_iter()
-        .map(|(id, name, state)| ((id, name), state))
-        .collect::<BTreeMap<_, _>>();
-    let rows = sqlx::query(&format!(
-        "{} WHERE code=ANY($1) ORDER BY code",
-        read::COLUMNS
-    ))
-    .bind(&codes)
-    .fetch_all(&mut *tx)
-    .await?;
+    let catalog = catalog_entries(&mut tx, &channels, Selection::Builtin(&codes)).await?;
     tx.commit().await?;
-    let mut result = Vec::new();
-    for (row, service) in rows.iter().zip(summaries) {
-        let public = read::project(row, &channels)?.public;
+    let mut result = Vec::with_capacity(catalog.len());
+    for CatalogEntry { service, public, overrides } in catalog {
         let tools = service
             .native(&channels)
             .into_values()
@@ -224,7 +291,7 @@ async fn inventory(
                 json!({
                     "name":d.name,"description":d.description,"default_state":d.default,
                     "conversation_enabled":service.default_enabled(d),
-                    "service_override":overrides.get(&(service.id,d.name.clone()))
+                    "service_override":overrides.as_ref().and_then(|values| values.get(d.name.as_str()))
                 })
             })
             .collect::<Vec<_>>();

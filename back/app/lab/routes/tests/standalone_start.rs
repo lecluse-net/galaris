@@ -69,14 +69,29 @@ pub(super) async fn exercise(
     let admitted = inspect(id).await;
     assert_eq!(admitted["items"][0]["status"], "running", "{admitted}");
     let run: Uuid = serde_json::from_value(admitted["items"][0]["run_id"].clone()).unwrap();
-    for _ in 0..8 {
-        if !crate::app::process::advance_lab_run(pool, run)
-            .await
-            .unwrap()
-        {
-            break;
+    let versions = async || {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT c.xmin::text, t.xmin::text FROM lab_process_campaigns c
+             JOIN lab_process_cases t ON t.campaign_id=c.id WHERE c.id=$1 AND t.run_id=$2",
+        )
+        .bind(id)
+        .bind(run)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let pending = versions().await;
+    step(pool, id).await.unwrap();
+    assert_eq!(versions().await, pending);
+    assert_eq!(inspect(id).await, admitted);
+    let finish = async |run: Uuid| {
+        for _ in 0..8 {
+            if !crate::app::process::advance_lab_run(pool, run).await.unwrap() {
+                break;
+            }
         }
-    }
+    };
+    finish(run).await;
     step(pool, id).await.unwrap();
     let completed = inspect(id).await;
     assert_eq!(completed["status"], "completed", "{completed}");
@@ -125,6 +140,31 @@ pub(super) async fn exercise(
     assert_eq!(simulated["items"][0]["evidence"]["simulation"], true);
     assert!(simulated["items"][0]["run_id"].is_null());
     assert!(simulated["definition_revision"].is_number());
+
+    // A long-running first case must not delay the receipt for a later one.
+    let mut pair = source.clone();
+    pair["invocation_key"] = json!("garden-two-source");
+    pair["cases"] = json!([source["cases"][0],source["cases"][0]]);
+    let dataset = submit(owner, "/datasets", &pair, StatusCode::CREATED).await;
+    let mut paired = body.clone();
+    paired["dataset_document_id"] = dataset["dataset_id"].clone();
+    paired["invocation_key"] = json!("garden-two-runs");
+    paired["mode"] = json!("live");
+    let started = submit(owner, "", &paired, StatusCode::ACCEPTED).await;
+    let id: Uuid = serde_json::from_value(started["id"].clone()).unwrap();
+    step(pool, id).await.unwrap();
+    step(pool, id).await.unwrap();
+    let running = inspect(id).await;
+    let first = serde_json::from_value(running["items"][0]["run_id"].clone()).unwrap();
+    let second = serde_json::from_value(running["items"][1]["run_id"].clone()).unwrap();
+    finish(second).await;
+    step(pool, id).await.unwrap();
+    let waiting = inspect(id).await;
+    assert_eq!(waiting["items"][0]["status"], "running");
+    assert_eq!(waiting["items"][1]["status"], "success");
+    finish(first).await;
+    step(pool, id).await.unwrap();
+    assert_eq!(inspect(id).await["status"], "completed");
 
     // A grant removed after admission cannot authorize another live effect.
     body["mode"] = json!("live");

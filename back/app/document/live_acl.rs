@@ -1,3 +1,56 @@
+use sqlx::{PgConnection, Postgres, Transaction};
+
+use crate::core::{authorize, user::Actor};
+
+pub(super) const READ: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
+const SCOPE: &[&str] = &["AGENT_MANAGE_ALL", "PROCESS_ADMIN"];
+
+/// Request-local privileges only. The resource SQL still checks live grants
+/// and whether the caller can act for a selected Agent.
+pub(super) struct Reader {
+    pub global: bool,
+    pub admin: bool,
+    pub edit: bool,
+    pub process_admin: bool,
+}
+
+impl Reader {
+    pub(super) async fn load(
+        db: &mut PgConnection,
+        actor: &Actor,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let grants = authorize::granted_codes_in(db, actor, &[READ, SCOPE].concat()).await?;
+        Ok(Self::from_grants(grants))
+    }
+
+    pub(super) async fn lock(
+        tx: &mut Transaction<'_, Postgres>,
+        actor: &Actor,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let grants = authorize::lock_granted_codes_in(
+            tx, actor.user.id, actor.role_id, &[READ, SCOPE].concat(),
+        ).await?;
+        Ok(Self::from_grants(grants))
+    }
+
+    fn from_grants(grants: std::collections::BTreeSet<String>) -> Option<Self> {
+        READ.iter().any(|code| grants.contains(*code)).then(|| Self {
+            global: grants.contains("AGENT_MANAGE_ALL"),
+            admin: grants.contains("DOCUMENT_ADMIN"),
+            edit: grants.contains("DOCUMENT_EDIT"),
+            process_admin: grants.contains("PROCESS_ADMIN"),
+        })
+    }
+}
+
+pub(super) async fn lock_management(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+) -> Result<(bool, bool), sqlx::Error> {
+    let grants = authorize::lock_granted_codes_in(tx, actor.user.id, actor.role_id, SCOPE).await?;
+    Ok((grants.contains("AGENT_MANAGE_ALL"), grants.contains("PROCESS_ADMIN")))
+}
+
 /// Catalogue queries exclude orphan processes. Resolve the same actors as
 /// access.sql once, then use each principal's indexed share list. Detailed
 /// actor arrays are still built only for the requested page.

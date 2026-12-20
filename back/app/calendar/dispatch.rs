@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{
     event_store as store, ical,
     journal::decrypt,
-    router::{begin_edit, invalid, missing},
+    router::{begin_execution, invalid, missing},
 };
 use crate::{
     app::{
@@ -28,7 +28,6 @@ use crate::{
         },
     },
     core::{
-        authorize,
         events::Fact,
         http::{ApiError, AppState},
         params::crypto::Encryption,
@@ -49,7 +48,6 @@ struct Snapshot {
 #[derive(FromRow)]
 struct Trigger {
     id: Uuid,
-    event_id: Uuid,
     event_revision: i32,
     recurrence_key: String,
     action_key: String,
@@ -62,7 +60,7 @@ struct Trigger {
     process_run_id: Option<Uuid>,
 }
 
-const TRIGGER:&str="SELECT id,event_id,event_revision,recurrence_key,action_key,action_revision,occurrence_at,
+const TRIGGER:&str="SELECT id,event_revision,recurrence_key,action_key,action_revision,occurrence_at,
     max_lateness_minutes,dispatch_encrypted,status,work_id,process_run_id FROM public.calendar_triggers";
 
 fn local_snapshot(trigger: &Trigger, key: &Encryption) -> Result<Snapshot, ApiError> {
@@ -113,43 +111,67 @@ async fn status(
     Ok(())
 }
 
+pub(super) async fn wake(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    crate::core::websocket::notify(db, "calendar.wake", None, Value::Null).await
+}
+
+// Look ahead to the clock's five-minute reconciliation. Keep the indexed
+// occurrence range, but order by eligibility so leased rows cannot fill a
+// page ahead of an alarm that is already due. PostgreSQL supplies the delay.
+pub(super) async fn upcoming(pool: &PgPool) -> Result<Vec<(i32, Uuid, Uuid, i32, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT f.id,t.event_id,t.id,a.user_id,
+             ceil(extract(epoch FROM greatest(now(),t.occurrence_at,t.lease_expires_at)-now())*1000)::bigint
+         FROM public.calendar_triggers t
+         JOIN public.calendar_feeds f ON f.id=t.calendar_id
+         JOIN public.connections c ON c.id=f.connection_id AND c.active
+         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE f.active AND f.actions_enabled AND f.deleted_at IS NULL
+           AND t.occurrence_at<=now()+interval '5 minutes' AND t.status IN ('scheduled','pending','error')
+           AND t.completed_at IS NULL AND t.work_id IS NULL AND t.process_run_id IS NULL
+           AND (t.lease_expires_at IS NULL OR t.lease_expires_at<=now()+interval '5 minutes')
+         ORDER BY greatest(now(),t.occurrence_at,t.lease_expires_at),t.occurrence_at,t.id LIMIT 100",
+    )
+    .fetch_all(pool)
+    .await
+}
+
 pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: CancellationToken) {
-    let mut tick = tokio::time::interval(Duration::from_secs(15));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut tick = crate::app::signals::CALENDAR.clock(Duration::from_secs(15));
     let mut horizon = tokio::time::interval_at(
         tokio::time::Instant::now() + Duration::from_secs(15),
         Duration::from_secs(3600),
     );
     horizon.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        tokio::select! {
+        let maintain = tokio::select! {
             _=shutdown.cancelled()=>break,
-            _=tick.tick()=>(),
-            _=horizon.tick()=>{
-                if let Err(error)=refresh_horizon(&pool,&key,&shutdown).await {
-                    tracing::warn!(?error,"Calendar reminder horizon could not be refreshed");
-                }
-            },
-        }
-        let Some(_permit) = crate::core::health::rollout::enter() else {
-            continue;
+            _=tick.tick()=>false,
+            _=horizon.tick()=>true,
         };
-        let due = sqlx::query_as::<_, (i32, Uuid, Uuid, i32)>(
-            "SELECT f.id,t.event_id,t.id,a.user_id FROM public.calendar_triggers t
-             JOIN public.calendar_feeds f ON f.id=t.calendar_id
-             JOIN public.connections c ON c.id=f.connection_id AND c.active
-             JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-             WHERE f.active AND f.actions_enabled AND f.deleted_at IS NULL
-               AND t.occurrence_at<=now() AND t.status IN ('scheduled','pending','error')
-               AND t.completed_at IS NULL AND t.work_id IS NULL AND t.process_run_id IS NULL
-               AND (t.lease_expires_at IS NULL OR t.lease_expires_at<=now())
-             ORDER BY t.occurrence_at,t.id LIMIT 100",
-        )
-        .fetch_all(&pool)
-        .await;
-        match due {
+        let _permit = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            permit = crate::core::health::rollout::admitted() => permit,
+        };
+        if maintain {
+            if let Err(error) = refresh_horizon(&pool, &key, &shutdown).await {
+                tracing::warn!(?error,"Calendar reminder horizon could not be refreshed");
+            }
+            continue;
+        }
+        let started = tokio::time::Instant::now();
+        match upcoming(&pool).await {
             Ok(due) => {
-                for (feed, event, trigger, user) in due {
+                // Only an active batch can leave locked or retryable rows.
+                if due.first().is_some_and(|row| row.4 == 0) {
+                    tick.retry();
+                }
+                for (feed, event, trigger, user, wait_ms) in due {
+                    if wait_ms > 0 {
+                        tick.after(Duration::from_millis(wait_ms as u64).saturating_sub(started.elapsed()));
+                        break;
+                    }
                     if shutdown.is_cancelled() {
                         break;
                     }
@@ -158,7 +180,10 @@ pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: Cancella
                     }
                 }
             }
-            Err(error) => tracing::warn!(%error,"Calendar reminder scan failed"),
+            Err(error) => {
+                tick.retry();
+                tracing::warn!(%error,"Calendar reminder scan failed");
+            }
         }
     }
 }
@@ -221,6 +246,10 @@ async fn prune(pool: &PgPool) -> Result<(), ApiError> {
     )
     .fetch_all(&mut *tx)
     .await?;
+    if events.is_empty() {
+        tx.commit().await?;
+        return Ok(());
+    }
     sqlx::query(
         "DELETE FROM public.calendar_projection_windows WHERE event_id=ANY($1)
         AND built_at<now()-interval '30 days'",
@@ -345,6 +374,7 @@ pub(super) async fn admit(
                 key.encrypt(&serde_json::to_string(&snapshot).map_err(|_| ApiError::internal())?);
             sqlx::query("UPDATE public.calendar_triggers SET status='scheduled',occurrence_at=$2,dispatch_encrypted=$3,
               lease_token=NULL,lease_expires_at=NULL WHERE id=$1").bind(trigger).bind(scheduled).bind(encrypted).execute(&mut *tx).await?;
+            wake(&mut tx).await?;
             tx.commit().await?;
             return Ok(());
         }
@@ -466,7 +496,7 @@ pub(super) async fn relaunch(
         return Err(invalid("Expected a positive Calendar event revision"));
     }
     let key = state.encryption.as_deref().ok_or_else(ApiError::internal)?;
-    let (mut tx, global) = begin_edit(&state, &actor, &headers).await?;
+    let (mut tx, global, process_allowed) = begin_execution(&state, &actor, &headers, true).await?;
     let feed = store::feed(&mut tx, calendar, actor.user.id, global, true).await?;
     if !feed.active || !feed.actions_enabled || !feed.connection_active {
         return Err(ApiError::new(
@@ -474,64 +504,51 @@ pub(super) async fn relaunch(
             "Calendar actions are unavailable",
         ));
     }
-    let event_id = sqlx::query_scalar(
-        "SELECT event_id FROM public.calendar_triggers WHERE id=$1 AND calendar_id=$2",
-    )
-    .bind(trigger)
-    .bind(calendar)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing("Calendar execution not found"))?;
-    let event = store::by_id(&mut tx, calendar, event_id, true).await?;
+    let (result, created) = schedule_relaunch(
+        &mut tx, &feed, trigger, data, key, process_allowed,
+    ).await?;
+    Fact::CalendarActionRelaunched.commit_if(tx, created).await?;
+    Ok((StatusCode::CREATED, Json(result)))
+}
+
+/// Admission, edits and synchronization acquire feed, event and trigger locks
+/// in this order. A replay returns the original receipt without another wake.
+async fn schedule_relaunch(
+    db: &mut PgConnection,
+    feed: &store::Feed,
+    trigger: Uuid,
+    data: Relaunch,
+    key: &Encryption,
+    process_allowed: bool,
+) -> Result<(Value, bool), ApiError> {
+    let calendar = feed.id;
+    let event = store::lock_trigger_event(db, calendar, trigger).await?;
     if event.deleted || event.conflict || event.revision != data.expected_event_revision {
         return Err(conflict("Calendar event changed"));
     }
-    let process_allowed = authorize::lock_any(
-        &mut tx,
-        actor.user.id,
-        actor.role_id,
-        &["PROCESS_LAUNCH", "PROCESS_ADMIN"],
-    )
-    .await?;
     if event.process_definition_id.is_some() && !process_allowed {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Process launch permission is required",
-        ));
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Process launch permission is required"));
     }
-    // Admission also locks the event before recording its receipt. A trigger
-    // observed before acquiring that lock may already have been delivered.
-    let original: Trigger = sqlx::query_as(&format!(
-        "{TRIGGER} WHERE id=$1 AND event_id=$2 AND calendar_id=$3 FOR UPDATE"
-    ))
-    .bind(trigger)
-    .bind(event.id)
-    .bind(calendar)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| missing("Calendar execution not found"))?;
-    let id = Uuid::new_v5(&original.id, data.request_key.to_string().as_bytes());
-    if let Some(row) =
-        sqlx::query_as::<_, Trigger>(&format!("{TRIGGER} WHERE id=$1 AND event_id=$2"))
-            .bind(id)
-            .bind(original.event_id)
-            .fetch_optional(&mut *tx)
-            .await?
-    {
-        return Ok((
-            StatusCode::CREATED,
-            Json(
-                json!({"id":id,"work_uri":row.work_id.map(|w| format!("galaris://work/{w}")),
+    let id = Uuid::new_v5(&trigger, data.request_key.to_string().as_bytes());
+    let rows: Vec<Trigger> = sqlx::query_as(&format!(
+        "{TRIGGER} WHERE id=ANY($1) AND event_id=$2 AND calendar_id=$3 ORDER BY id FOR UPDATE"
+    )).bind(&[trigger, id][..]).bind(event.id).bind(calendar).fetch_all(&mut *db).await?;
+    let original = rows.iter().find(|row| row.id == trigger)
+        .ok_or_else(|| missing("Calendar execution not found"))?;
+    if let Some(row) = rows.iter().find(|row| row.id == id) {
+        return Ok((json!({
+            "id":id,
+            "work_uri":row.work_id.map(|w| format!("galaris://work/{w}")),
             "task_uri":row.work_id.map(|w| format!("galaris://task/{w}")),
-            "process_run_id":if process_allowed {row.process_run_id} else {None},"state":row.status}),
-            ),
-        ));
+            "process_run_id":if process_allowed {row.process_run_id} else {None},
+            "state":row.status
+        }), false));
     }
+    let agent = feed.agent_id.ok_or_else(|| conflict("Agent required for dispatch"))?;
     let previous_work = match (original.work_id, original.process_run_id) {
         (None, None) => calendar_receipts(
-            &mut tx,
-            feed.agent_id
-                .ok_or_else(|| conflict("Agent required for dispatch"))?,
+            db,
+            agent,
             &[trigger],
         )
         .await?
@@ -541,9 +558,8 @@ pub(super) async fn relaunch(
     };
     if let Some(run) = original.process_run_id {
         let states = process::inspect(
-            &mut tx,
-            feed.agent_id
-                .ok_or_else(|| conflict("Agent required for dispatch"))?,
+            db,
+            agent,
             &[run],
         )
         .await?;
@@ -555,9 +571,8 @@ pub(super) async fn relaunch(
         }
     } else if let Some(id) = previous_work {
         let states = work::inspect(
-            &mut tx,
-            feed.agent_id
-                .ok_or_else(|| conflict("Agent required for dispatch"))?,
+            db,
+            agent,
             &[id],
         )
         .await?;
@@ -570,7 +585,7 @@ pub(super) async fn relaunch(
     } else if !matches!(original.status.as_str(), "error" | "cancelled" | "skipped") {
         return Err(conflict("The original execution has not finished"));
     }
-    let root = store::document(&mut tx, &event, key).await?;
+    let root = store::document(db, &event, key).await?;
     let zone = feed.zone()?;
     let component = ical::find_occurrence(&root, zone, &original.recurrence_key)
         .map_err(invalid)?
@@ -592,7 +607,7 @@ pub(super) async fn relaunch(
         None
     } else {
         Some(
-            action(&mut tx, event.id, &original.action_key)
+            action(db, event.id, &original.action_key)
                 .await?
                 .ok_or_else(|| conflict("The calendar action no longer exists"))?
                 .revision,
@@ -605,9 +620,9 @@ pub(super) async fn relaunch(
     .bind(event.id)
     .bind(&original.recurrence_key)
     .bind(&original.action_key)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *db)
     .await?;
-    let mut snapshot = local_snapshot(&original, key)?;
+    let mut snapshot = local_snapshot(original, key)?;
     snapshot.payload["triggered_at"] = json!(Utc::now());
     let encrypted =
         key.encrypt(&serde_json::to_string(&snapshot).map_err(|_| ApiError::internal())?);
@@ -619,12 +634,7 @@ pub(super) async fn relaunch(
                 launch_number,event_revision,fingerprint,event_uid,occurrence_at,dispatch_encrypted,status)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp(),$11,'scheduled')")
         .bind(id).bind(calendar).bind(event.id).bind(&original.recurrence_key).bind(&original.action_key).bind(action_revision)
-        .bind(number).bind(event.revision).bind(fingerprint).bind(&event.uid).bind(encrypted).execute(&mut *tx).await?;
-    Fact::CalendarActionRelaunched.commit(tx).await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            json!({"id":id,"work_uri":null,"task_uri":null,"process_run_id":null,"state":"scheduled"}),
-        ),
-    ))
+        .bind(number).bind(event.revision).bind(fingerprint).bind(&event.uid).bind(encrypted).execute(&mut *db).await?;
+    wake(db).await?;
+    Ok((json!({"id":id,"work_uri":null,"task_uri":null,"process_run_id":null,"state":"scheduled"}), true))
 }

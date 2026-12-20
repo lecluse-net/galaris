@@ -49,4 +49,5 @@
  LEFT JOIN users u ON u.id=t.owner_user_id AND u.is_active
  LEFT JOIN agents a ON a.id=t.owner_agent_id AND a.deleted_at IS NULL
 )
-SELECT jsonb_build_object('items',coalesce(jsonb_agg(card ORDER BY due_date,id),'[]'),'total',(SELECT count(*) FROM filtered)) FROM cards
+SELECT jsonb_build_object('items',coalesce(jsonb_agg(card ORDER BY due_date,id),'[]'),
+    'total',CASE WHEN $5::integer IS NULL THEN (SELECT count(*) FROM filtered) END) FROM cards

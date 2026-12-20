@@ -26,7 +26,7 @@ use crate::{
             native_budget,
             native_plan::{
                 reserve::{PlanningLease, reserve_planning_in},
-                workflow::reconcile_native_plans,
+                workflow::{PlanCursor, reconcile_native_plans},
             },
         },
     },
@@ -38,6 +38,7 @@ use super::{
     check_capacity, effort_code, run_identity, text_turn,
 };
 
+mod active;
 mod deferred;
 #[cfg(test)]
 pub(in crate::app::work) mod historical;
@@ -64,6 +65,7 @@ struct OwnedWork {
     lease_until: Option<DateTime<Utc>>,
     status: String,
     expired: bool,
+    renewal_due: bool,
     paused: bool,
     pause_requested_by:Option<i32>,
     cancelled: bool,
@@ -140,6 +142,14 @@ struct ManualTurn {
     request: InferenceRequest,
 }
 
+enum Resolution {
+    Retry,
+    NeedsSlot,
+    Waiting,
+    Closed,
+    Manual(Box<ManualTurn>),
+}
+
 pub(crate) async fn serve(
     pool: PgPool,
     encryption: Option<Arc<Encryption>>,
@@ -153,32 +163,31 @@ pub(crate) async fn serve(
     let mut scheduled = HashMap::new();
     let mut clock = crate::app::signals::WORK.clock(TICK);
     let mut next_sweep = Instant::now();
-    let mut watched = Vec::<crate::app::llm::store::Changes>::new();
+    let mut watched = active::Active::default();
+    let mut plans = PlanCursor::default();
     let mut approval_cursor = None;
+    let mut approval_recheck: Option<Instant> = None;
     let mut collaboration_cursor = None;
     loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
             joined = active.join_next_with_id(), if !active.is_empty() => {
-                clock.retry();
-                match joined {
-                    Some(Ok((id, ()))) => { scheduled.remove(&id); }
+                watched.slot_available();
+                clock.after(Duration::ZERO);
+                let job = match joined {
+                    Some(Ok((id, ()))) => id,
                     Some(Err(error)) => {
-                        scheduled.remove(&error.id());
                         tracing::error!("A Work Claude worker stopped unexpectedly");
+                        error.id()
                     }
-                    None => {}
+                    None => continue,
+                };
+                if let Some(work) = scheduled.remove(&job) {
+                    watched.remove(work);
                 }
             }
-            _ = async {
-                let mut updates = watched.iter_mut().map(|change| change.changed())
-                    .collect::<futures_util::stream::FuturesUnordered<_>>();
-                updates.next().await
-            }, if !watched.is_empty() => {
-                watched.clear();
-                clock.after(Duration::ZERO);
-            }
+            _ = watched.changed() => clock.after(Duration::ZERO),
             _ = clock.tick() => {
                 if Instant::now() >= next_sweep {
                     if let Err(error) = clarification::expire(&pool,&store,encryption.as_deref()).await {
@@ -200,7 +209,7 @@ pub(crate) async fn serve(
                 } else {
                     clock.after(next_sweep.saturating_duration_since(Instant::now()));
                 }
-                let candidates = match owned_work_items(&pool).await {
+                let candidates = match active::owned_work_items(&pool).await {
                     Ok(candidates) => candidates,
                     Err(error) => {
                         clock.retry();
@@ -208,22 +217,40 @@ pub(crate) async fn serve(
                         continue;
                     }
                 };
-                // Subscribe before checking results. A late commit remains
-                // visible even if the worker is busy with another attempt.
-                watched = candidates.iter().filter_map(|row| row.2)
-                    .map(crate::app::llm::store::Changes::new).collect();
-                if !candidates.is_empty() {
-                    clock.after(Duration::from_secs(10));
-                }
-                for (work_id, is_external, _) in candidates {
+                watched.retain(&candidates);
+                let mut sleeping_plans = Vec::new();
+                let mut pending = Vec::new();
+                let mut waiting_for_slot = Vec::new();
+                for candidate in candidates {
                     if shutdown.is_cancelled() {
                         break;
                     }
+                    let work_id = candidate.id;
+                    if !watched.ready(&pool, &candidate) {
+                        if candidate.plan {
+                            sleeping_plans.push(candidate.lease);
+                        }
+                        continue;
+                    }
+                    if candidate.plan {
+                        continue;
+                    }
                     let permit = crate::core::health::rollout::enter();
-                    let may_start = permit.is_some() && active.len() < MAX_ACTIVE_CLAUDE
-                        && !scheduled.values().any(|id| *id == work_id);
-                    if is_external {
-                        if may_start {
+                    let running = scheduled.values().any(|id| *id == work_id);
+                    let may_start = permit.is_some() && active.len() < MAX_ACTIVE_CLAUDE && !running;
+                    if candidate.external {
+                        if running {
+                            continue;
+                        }
+                        if permit.is_none() {
+                            // A cancelled handover has no completion event.
+                            clock.retry();
+                        } else if candidate.retired {
+                            if let Err(error) = super::external::retire(&pool, work_id, candidate.lease).await {
+                                clock.retry();
+                                tracing::warn!(%work_id, ?error, "Could not retire an external Work attempt");
+                            }
+                        } else if may_start {
                             let pool = pool.clone();
                             let key = encryption.clone();
                             let shutdown = shutdown.child_token();
@@ -234,11 +261,15 @@ pub(crate) async fn serve(
                                 }
                             });
                             scheduled.insert(job.id(), work_id);
+                        } else if candidate.expired {
+                            waiting_for_slot.push(candidate.lease);
+                        } else if candidate.urgent {
+                            pending.push(candidate);
                         }
                         continue;
                     }
                     match reconcile(&pool, &store, work_id, may_start, encryption.as_deref()).await {
-                        Ok(Some(turn)) => {
+                        Ok(Resolution::Manual(turn)) => {
                             let executor = executor.clone();
                             let pool = pool.clone();
                             let store = store.clone();
@@ -246,74 +277,129 @@ pub(crate) async fn serve(
                             let job = active.spawn(async move {
                                 let _permit = permit;
                                 let id = turn.run.inference_id;
-                                if let Err(error) = run_manual(&pool, &store, executor.as_deref(), turn, shutdown).await {
+                                if let Err(error) = run_manual(&pool, &store, executor.as_deref(), *turn, shutdown).await {
                                     tracing::warn!(inference_id = %id, %error, "Work Claude inference awaits reconciliation");
                                 }
                             });
                             scheduled.insert(job.id(), work_id);
                         }
-                        Ok(None) => {}
-                        Err(error) => tracing::warn!(%work_id, %error, "Could not reconcile a native Work"),
+                        Ok(Resolution::Waiting) => {}
+                        Ok(Resolution::Closed) => watched.remove(work_id),
+                        Ok(Resolution::NeedsSlot) if running => {}
+                        Ok(Resolution::NeedsSlot) if permit.is_some() => watched.needs_slot(work_id),
+                        Ok(Resolution::Retry | Resolution::NeedsSlot) => {
+                            watched.remove(work_id);
+                            clock.retry();
+                        }
+                        Err(error) => {
+                            watched.remove(work_id);
+                            clock.retry();
+                            tracing::warn!(%work_id, %error, "Could not reconcile a native Work");
+                        }
                     }
                 }
-                if let Some(key)=encryption.as_deref() && let Err(error)=super::external::waiting::wake(&pool,key).await{
-                    tracing::warn!(?error,"Could not reconcile managed runtime authorizations");
+                if !pending.is_empty() {
+                    match active::renew_pending(&pool, &pending).await {
+                        Ok(count) if count == pending.len() as u64 => {}
+                        Ok(_) => clock.retry(), // A concurrent lock or a changed generation.
+                        Err(error) => {
+                            clock.retry();
+                            tracing::warn!(%error, "Could not renew pending external Work leases");
+                        }
+                    }
                 }
-                if let Err(error) = reconcile_native_plans(&pool, &store, encryption.as_deref()).await {
+                let recheck_permissions = approval_cursor.is_some()
+                    || approval_recheck.is_none_or(|at| at <= Instant::now());
+                let waiting = match active::waiting(
+                    &pool, encryption.is_some(), &sleeping_plans, &waiting_for_slot, recheck_permissions,
+                ).await {
+                    Ok(waiting) => waiting,
+                    Err(error) => {
+                        clock.retry();
+                        tracing::warn!(%error, "Could not read the parked Work queues");
+                        // A failed discovery must not suppress plan heartbeats.
+                        active::Waiting { plans: true, ..Default::default() }
+                    }
+                };
+                let reschedule = waiting.may_reschedule();
+                if waiting.children.len() == 32 || waiting.remote.len() == 32 {
                     clock.retry();
-                    tracing::warn!(?error, "Could not reconcile native Work plans");
                 }
-                if let Err(error) = deferred::reconcile(&pool, &store, encryption.as_deref()).await {
-                    clock.retry();
-                    tracing::warn!(%error, "Could not reconcile deferred Work dispatch decisions");
+                if let Some(key) = encryption.as_deref() {
+                    match super::external::waiting::wake(
+                        &pool, key, waiting.children, waiting.remote,
+                    ).await {
+                        Ok(false) => {}
+                        Ok(true) => clock.retry(),
+                        Err(error) => {
+                            clock.retry();
+                            tracing::warn!(?error, "Could not reconcile managed runtime authorizations");
+                        }
+                    }
                 }
-                if let Err(error) = super::retry::wake_approvals(&pool, &mut approval_cursor).await {
+                if waiting.plans {
+                    match reconcile_native_plans(
+                        &pool, &store, encryption.as_deref(), &sleeping_plans, &mut plans,
+                    ).await {
+                        Ok((retry, skipped)) => {
+                            for id in skipped {
+                                watched.remove(id);
+                            }
+                            if retry {
+                                clock.retry();
+                            }
+                        }
+                        Err(error) => {
+                            clock.retry();
+                            tracing::warn!(?error, "Could not reconcile native Work plans");
+                        }
+                    }
+                } else {
+                    plans = PlanCursor::default();
+                }
+                for id in waiting.deferred {
+                    if let Err(error) = deferred::process(&pool, &store, encryption.as_deref(), id).await {
+                        clock.retry();
+                        tracing::warn!(work_id=%id,%error,"Could not release a deferred Work phase");
+                    }
+                }
+                if !waiting.approvals {
+                    approval_cursor = None;
+                    if recheck_permissions {
+                        approval_recheck = None;
+                    }
+                } else if let Err(error) = super::retry::wake_approvals(&pool, &mut approval_cursor).await {
+                    approval_recheck = None;
                     clock.retry();
                     tracing::warn!(?error, "Could not reconcile pending Work approvals");
+                } else if approval_cursor.is_none() {
+                    // The completed page checked all parked grants. A decision
+                    // still wakes us immediately, even during this interval.
+                    approval_recheck = Some(Instant::now() + crate::app::signals::fallback(TICK)
+                        .min(Duration::from_secs(10)));
                 }
-                if let Err(error) = super::retry::reconcile(&pool, &store, encryption.as_deref()).await {
+                if let Some(at) = approval_recheck {
+                    clock.after(at.saturating_duration_since(Instant::now()));
+                }
+                // A just-resolved approval can be retried in this same sweep.
+                if (waiting.approvals || waiting.retries)
+                    && let Err(error) = super::retry::reconcile(&pool, &store, encryption.as_deref()).await
+                {
                     clock.retry();
                     tracing::warn!(?error, "Could not reconcile deferred Work retries");
                 }
                 if approval_cursor.is_some() { clock.retry(); }
                 if collaboration_cursor.is_some() { clock.after(CLOSED_ATTEMPT_SWEEP); }
-                clock.deadline(sqlx::query_scalar(
-                    "SELECT min(due) FROM (
-                        SELECT least(next_attempt_at, lease_expires_at - interval '15 seconds') AS due
-                        FROM public.work WHERE lease_owner=$1 AND deleted_at IS NULL
-                            AND (NOT paused OR (status='DISPATCH' AND data ? 'authorization_requests'))
-                        UNION ALL
-                        SELECT (data->>'clarification_deadline')::timestamptz FROM public.work
-                        WHERE lease_owner=$1 AND status='PLAN' AND paused AND deleted_at IS NULL
-                            AND data ? 'native_clarification'
-                            AND pg_input_is_valid(data->>'clarification_deadline','timestamp with time zone')
-                        UNION ALL
-                        SELECT expires_at FROM public.service_action_authorizations
-                        WHERE status='pending' AND expires_at>now() AND context_key LIKE 'work:%'
-                    ) pending"
-                ).bind(NATIVE_OWNER).fetch_one(&pool).await);
+                watched.schedule(&mut clock);
+                clock.deadline(if reschedule {
+                    active::deadline(&pool, &waiting_for_slot).await
+                } else {
+                    Ok(waiting.deadline)
+                });
             }
         }
     }
     while active.join_next().await.is_some() {}
-}
-
-async fn owned_work_items(pool: &PgPool) -> Result<Vec<(Uuid, bool, Option<Uuid>)>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT t.id, a.data ? 'native_external',
-            CASE WHEN pg_input_is_valid(a.data#>>'{native_text,inference_id}','uuid')
-                 THEN (a.data#>>'{native_text,inference_id}')::uuid END
-         FROM public.work t
-         JOIN public.work_attempts a ON a.work_id=t.id AND a.lease_token=t.lease_token
-         WHERE t.lease_owner=$1 AND a.worker_id=$1 AND a.status='CLAIMED'
-           AND a.finished_at IS NULL
-           AND (a.data ? 'native_text' OR (a.data ? 'native_external'
-             AND (NOT (a.data ? 'external_sent') OR a.data ? 'native_resume_pending' OR t.cancel_requested OR t.lease_expires_at<=clock_timestamp())))
-         ORDER BY t.lease_expires_at NULLS FIRST,t.id LIMIT 100",
-    )
-    .bind(NATIVE_OWNER)
-    .fetch_all(pool)
-    .await
 }
 
 async fn reconcile(
@@ -322,10 +408,10 @@ async fn reconcile(
     work_id: Uuid,
     may_start: bool,
     encryption: Option<&Encryption>,
-) -> Result<Option<ManualTurn>, InferenceError> {
+) -> Result<Resolution, InferenceError> {
     let mut tx = pool.begin().await.map_err(storage)?;
     let Some(work) = lock_owned(&mut tx, work_id).await? else {
-        return Ok(None);
+        return Ok(Resolution::Retry);
     };
     let mut run = work.run()?;
     let step = run_step(&run);
@@ -340,7 +426,7 @@ async fn reconcile(
     };
     if let Some(user)=work.pause_requested_by && pause::park(&mut tx,store,&work,&run,user).await? {
         tx.commit().await.map_err(storage)?;
-        return Ok(None);
+        return Ok(Resolution::Waiting);
     }
     let contribution_revoked = work.synthesis
         && !super::delegation::synthesis(&mut tx, work_id, work.attempt_id, work.chat_work)
@@ -367,7 +453,7 @@ async fn reconcile(
         if !stopped && let Some(result) = &terminal {
             settle(&mut tx, store, &work, &run, result, false, encryption).await?;
             tx.commit().await.map_err(storage)?;
-            return Ok(None);
+            return Ok(Resolution::Closed);
         }
         if preserve_call_accounting && terminal.is_none() {
             if !stopped {
@@ -376,17 +462,16 @@ async fn reconcile(
             if terminal.is_none()
                 && matches!(
                     store
-                        .read_in(&mut tx, run.inference_id)
+                        .status_in(&mut tx, run.inference_id)
                         .await
-                        .map_err(storage)?
-                        .status,
+                        .map_err(storage)?,
                     InferenceState::Running | InferenceState::Pausing | InferenceState::Stopping
                 )
             {
                 // The worker observes the revoked Work and finalizes provider
                 // accounting. Keep only the source receipt open until then.
                 tx.commit().await.map_err(storage)?;
-                return Ok(None);
+                return Ok(Resolution::Waiting);
             }
         }
         if run.claim.driver == WorkDriver::ClaudeEmbedded {
@@ -423,37 +508,38 @@ async fn reconcile(
                 .map_err(storage)?;
         }
         tx.commit().await.map_err(storage)?;
-        return Ok(None);
+        return Ok(Resolution::Closed);
     }
-    renew(&mut tx, &work).await?;
+    if work.renewal_due {
+        renew(&mut tx, &work).await?;
+    }
     if let Some(result) =
         execution::record_outcome(store, &mut tx, run.inference_id, work.lease_token).await?
     {
         run.restore_dispatch(&mut tx, work_id).await?;
         settle(&mut tx, store, &work, &run, &result, true, encryption).await?;
         tx.commit().await.map_err(storage)?;
-        return Ok(None);
+        return Ok(Resolution::Closed);
     }
-    let launch = if may_start && run.claim.driver == WorkDriver::ClaudeEmbedded {
-        let snapshot = store
-            .read_in(&mut tx, run.inference_id)
+    let resolution = if run.claim.driver != WorkDriver::ClaudeEmbedded {
+        Resolution::Waiting
+    } else if !may_start {
+        Resolution::NeedsSlot
+    } else if let Some(request) = store
+            .queued_request_in(&mut tx, run.inference_id)
             .await
-            .map_err(storage)?;
-        if snapshot.status == InferenceState::Queued {
-            let request = serde_json::from_value(snapshot.request).map_err(storage)?;
-            Some(ManualTurn {
-                request,
-                run,
-                lease_token: work.lease_token,
-            })
-        } else {
-            None
-        }
+            .map_err(storage)?
+    {
+        Resolution::Manual(Box::new(ManualTurn {
+            request: serde_json::from_value(request).map_err(storage)?,
+            run,
+            lease_token: work.lease_token,
+        }))
     } else {
-        None
+        Resolution::Waiting
     };
     tx.commit().await.map_err(storage)?;
-    Ok(launch)
+    Ok(resolution)
 }
 
 async fn lock_owned(tx: &mut Tx<'_>, work_id: Uuid) -> Result<Option<OwnedWork>, InferenceError> {
@@ -462,6 +548,7 @@ async fn lock_owned(tx: &mut Tx<'_>, work_id: Uuid) -> Result<Option<OwnedWork>,
         "SELECT t.id AS work_id,a.id AS attempt_id,t.agent_id,t.requester_user_id,t.lease_token,t.status::text,
                 t.lease_expires_at AS lease_until,
                 COALESCE(t.lease_expires_at<=clock_timestamp(),true) AS expired,
+                COALESCE(t.lease_expires_at<=clock_timestamp()+interval '20 seconds',false) AS renewal_due,
                 CASE WHEN t.paused AND pg_input_is_valid(a.data->>'native_pause_by','integer') THEN (a.data->>'native_pause_by')::integer END AS pause_requested_by,
                 t.paused,t.cancel_requested AS cancelled,t.deleted_at IS NOT NULL AS deleted,
                 (t.parent_id IS NOT NULL
@@ -1203,11 +1290,10 @@ async fn fail_dispatch(
     if updated.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
-    if work.deferred {
-        Ok(())
-    } else {
-        close_attempt(tx, work, "ERROR", attempt_cost, Some(error)).await
+    if !work.deferred {
+        close_attempt(tx, work, "ERROR", attempt_cost, Some(error)).await?;
     }
+    crate::app::work::control::publish(tx, work.work_id).await.map_err(storage)
 }
 
 async fn handoff_dispatch(
@@ -1429,7 +1515,7 @@ async fn complete(
         return Err(InferenceError::Forbidden);
     }
     close_attempt(tx, work, status, result.cost, error.as_deref()).await?;
-    crate::core::websocket::notify(tx, "task.update", None, json!({"id":work.work_id}))
+    crate::app::work::control::publish(tx, work.work_id)
         .await
         .map_err(storage)?;
     if result.success {
@@ -1542,7 +1628,8 @@ async fn close_revoked(
         dispatch.as_ref().map_or(0.0, |(_, cost, _)| *cost),
         Some(error),
     )
-    .await
+    .await?;
+    crate::app::work::control::publish(tx, work.work_id).await.map_err(storage)
 }
 
 async fn close_attempt(
@@ -1860,6 +1947,48 @@ mod tests {
         let (dispatched, dispatch_request) = seed_dispatch(&mut tx, &store, user, agent).await?;
         tx.commit().await?;
 
+        // A fresh worker reconstructs ownership from committed rows,
+        // without any prior listener, process-local state or session.
+        let candidates = active::owned_work_items(&pool).await?;
+        let owner = candidates.iter()
+            .find(|row| row.id == completed.claim.work_id)
+            .expect("committed attempt is recoverable");
+        assert_eq!(owner.lease, completed_lease);
+        let mut observed = active::Active::default();
+        assert!(observed.ready(&pool, owner));
+        assert!(!observed.ready(&pool, owner));
+        let held = candidates.iter()
+            .find(|row| row.id == cancelled.claim.work_id)
+            .expect("queued reservation");
+        assert!(observed.ready(&pool, held));
+        observed.needs_slot(owner.id);
+        observed.needs_slot(held.id);
+        // A legacy writer can update one generation without a notice.
+        // The quiet peer must stay asleep until its own control or deadline.
+        sqlx::query("UPDATE public.work SET revision=revision+1 WHERE id=$1")
+            .bind(held.id)
+            .execute(&pool)
+            .await?;
+        let refreshed = active::owned_work_items(&pool).await?;
+        observed.retain(&refreshed);
+        let ready: Vec<_> = refreshed.iter()
+            .filter(|row| row.id == owner.id || row.id == held.id)
+            .filter(|row| observed.ready(&pool, row))
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(ready, vec![held.id]);
+        observed.needs_slot(held.id);
+        let queue = active::waiting(&pool, true, &[], &[], false).await?;
+        assert!(!queue.deferred.contains(&owner.id));
+        assert!(!queue.remote.contains(&owner.id));
+        let renewal: DateTime<Utc> = sqlx::query_scalar(
+            "SELECT lease_expires_at - interval '15 seconds' FROM public.work WHERE id=$1",
+        )
+        .bind(owner.id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(queue.deadline.is_some_and(|due| due <= renewal));
+
         let mut result = AIResult::new(&request);
         result.result = "Synthetic answer".into();
         result.messages = vec![AIMessage::text(result.result.clone(), "synthetic")];
@@ -1910,6 +2039,14 @@ mod tests {
         .bind(cancelled.claim.work_id)
         .execute(&pool)
         .await?;
+        // Neither the silent lease expiry nor cancellation increments the
+        // revision. Both still preempt a wait for a transport slot.
+        let urgent = active::owned_work_items(&pool).await?;
+        for id in [owner.id, held.id] {
+            let current = urgent.iter().find(|row| row.id == id).expect("live owner");
+            assert!(current.urgent && observed.ready(&pool, current));
+            observed.needs_slot(id);
+        }
         let running = store
             .claim(stopped_running.inference_id)
             .await?
@@ -1928,6 +2065,7 @@ mod tests {
                 )
                 .await
                 .expect("durable stop of a queued or running embedded Claude request")
+                .is_some()
             );
         }
         tx.commit().await?;
@@ -1957,26 +2095,12 @@ mod tests {
                 Some("Synthetic force termination".into())
             )
         );
-        assert!(
-            reconcile(&pool, &store, completed.claim.work_id, false, None)
-                .await?
-                .is_none()
-        );
-        assert!(
-            reconcile(&pool, &store, cancelled.claim.work_id, false, None)
-                .await?
-                .is_none()
-        );
-        assert!(
-            reconcile(&pool, &store, unacknowledged.claim.work_id, false, None)
-                .await?
-                .is_none()
-        );
-        assert!(
-            reconcile(&pool, &store, late.claim.work_id, false, None)
-                .await?
-                .is_none()
-        );
+        for run in [&completed, &cancelled, &unacknowledged, &late] {
+            assert!(matches!(
+                reconcile(&pool, &store, run.claim.work_id, false, None).await?,
+                Resolution::Closed
+            ));
+        }
         finish_closed_attempts(&pool, &store).await?;
 
         let (status, revision, cost, result, owner): (String, i32, f64, Value, Option<String>) =
@@ -1999,11 +2123,10 @@ mod tests {
                 .await?;
         assert_eq!(attempt_status, "SUCCESS");
         assert_eq!(attempt_cost, 0.125);
-        assert!(
-            reconcile(&pool, &store, completed.claim.work_id, false, None)
-                .await?
-                .is_none()
-        );
+        assert!(matches!(
+            reconcile(&pool, &store, completed.claim.work_id, false, None).await?,
+            Resolution::Retry
+        ));
         let revision_after_replay: i32 =
             sqlx::query_scalar("SELECT revision FROM public.work WHERE id=$1")
                 .bind(completed.claim.work_id)
@@ -2067,11 +2190,10 @@ mod tests {
             .bind(dispatched.claim.work_id)
             .execute(&pool)
             .await?;
-        assert!(
-            reconcile(&pool, &store, dispatched.claim.work_id, false, None)
-                .await?
-                .is_none()
-        );
+        assert!(matches!(
+            reconcile(&pool, &store, dispatched.claim.work_id, false, None).await?,
+            Resolution::Closed
+        ));
         let projection: (String, Value, Value, f64, bool, i32, String) = sqlx::query_as(
             "SELECT status::text,dispatch_result,execution_result,cost,lease_token IS NULL,
                     attempt_count,last_error FROM public.work WHERE id=$1",
@@ -2104,6 +2226,23 @@ mod tests {
         let detached_journal = store.read(detached.inference_id).await?;
         assert_eq!(detached_journal.status, InferenceState::Stopped);
         assert!(detached_journal.attempts[0].started_at.is_none());
+        let remaining = active::owned_work_items(&pool).await?;
+        let retired = [
+            detached.claim.work_id,
+            completed.claim.work_id,
+            stopped_running.claim.work_id,
+        ];
+        assert!(!remaining.iter().any(|row| retired.contains(&row.id)));
+        observed.retain(&remaining);
+        // A late control for a silently retired Work must not wake the queue.
+        use futures_util::FutureExt;
+        let crate::core::websocket::Wakeup::Observer(notify, _) =
+            crate::app::work::control_wakeup()
+        else {
+            unreachable!()
+        };
+        notify(&pool, Some(("task.update", &json!({"id":held.id}))));
+        assert!(observed.changed().now_or_never().is_none());
         let calls: i64 =
             sqlx::query_scalar("SELECT count(*) FROM public.llm_calls WHERE work_id=ANY($1)")
                 .bind(
@@ -2119,6 +2258,124 @@ mod tests {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(calls, 0);
+        pending_transports(&pool, user, agent).await?;
+        parked_approval(&pool, user, agent).await?;
+        Ok(())
+    }
+
+    async fn parked_approval(pool: &PgPool, user: i32, agent: i32) -> Result<(), sqlx::Error> {
+        let request = Uuid::new_v4();
+        sqlx::query(
+            "WITH parked AS (
+                INSERT INTO public.work
+                    (id,label,status,paused,ai,cost,agent_id,requester_user_id,lease_owner,data)
+                VALUES ($1,'Synthetic parked tool','DISPATCH',true,false,0,$2,$3,$4,
+                        jsonb_build_object('native_retry','{}'::jsonb,
+                                           'pause_reasons',jsonb_build_array('approval'::text),
+                                           'authorization_requests',jsonb_build_array($5::uuid)))
+                RETURNING id
+             )
+             INSERT INTO public.service_action_authorizations
+                 (id,operation_key,agent_id,approver_user_id,source,capability_kind,
+                  capability_name,runtime,context_key,fingerprint,configuration_fingerprint,
+                  policy_source,mode,policy_version,preview,status,expires_at)
+             SELECT $5,$5::uuid::text,$2,$3,'mcp','tool','file_create','internal','work:'||id::text,
+                    'synthetic','synthetic','software','ask',0,'Synthetic pending tool',
+                    'pending',statement_timestamp()+interval '1 hour' FROM parked",
+        )
+        .bind(Uuid::new_v4())
+        .bind(agent)
+        .bind(user)
+        .bind(NATIVE_OWNER)
+        .bind(request)
+        .execute(pool)
+        .await?;
+
+        // Restart checks all grants. Unrelated Work traffic leaves the
+        // unanswered request asleep, but expiry or a committed answer wakes it.
+        assert!(active::waiting(pool, true, &[], &[], true).await?.approvals);
+        assert!(!active::waiting(pool, true, &[], &[], false).await?.approvals);
+        for (status, seconds) in [("pending", -1_i32), ("approved", 60)] {
+            sqlx::query("UPDATE public.service_action_authorizations SET status=$2,
+                         expires_at=statement_timestamp()+make_interval(secs=>$3) WHERE id=$1")
+                .bind(request)
+                .bind(status)
+                .bind(f64::from(seconds))
+                .execute(pool)
+                .await?;
+            assert!(active::waiting(pool, true, &[], &[], false).await?.approvals);
+        }
+        Ok(())
+    }
+
+    async fn pending_transports(
+        pool: &PgPool,
+        user: i32,
+        agent: i32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Eight sends are in progress. Both admitted reservations behind
+        // them reach their renewal deadline before any slot becomes free.
+        let ids = (0..MAX_ACTIVE_CLAUDE + 2).map(|_| Uuid::new_v4()).collect::<Vec<_>>();
+        sqlx::query(
+            "WITH jobs AS (
+               INSERT INTO public.work
+                   (id,label,status,ai,cost,agent_id,requester_user_id,attempt_count,lease_owner,
+                    lease_token,lease_expires_at)
+               SELECT id,'Synthetic pending transport','EXEC',false,0,$2,$3,2,$4,
+                      gen_random_uuid(),clock_timestamp()+interval '15 seconds'
+               FROM unnest($1::uuid[]) AS id RETURNING id,lease_token
+             )
+             INSERT INTO public.work_attempts
+                 (id,work_id,attempt_number,phase,status,worker_id,lease_token,data)
+             SELECT gen_random_uuid(),id,2,'DISPATCH','CLAIMED',$4,lease_token,
+                    jsonb_build_object('native_external','{}'::jsonb) ||
+                    CASE WHEN id=ANY($5::uuid[]) THEN jsonb_build_object('external_sent',true)
+                         ELSE '{}'::jsonb END FROM jobs",
+        )
+        .bind(&ids)
+        .bind(agent)
+        .bind(user)
+        .bind(NATIVE_OWNER)
+        .bind(&ids[..MAX_ACTIVE_CLAUDE])
+        .execute(pool)
+        .await?;
+        let pending = active::owned_work_items(pool).await?.into_iter()
+            .filter(|row| ids.contains(&row.id))
+            .collect::<Vec<_>>();
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|row| row.external && row.urgent && !row.retired));
+        let mut reader = pool.begin().await?;
+        sqlx::query("SELECT id FROM public.work WHERE id=$1 FOR SHARE")
+            .bind(pending[0].id).execute(&mut *reader).await?;
+        assert_eq!(tokio::time::timeout(
+            Duration::from_secs(3), active::renew_pending(pool, &pending),
+        ).await??, 1);
+        reader.rollback().await?;
+        // Competing schedulers cannot repeat a heartbeat or alter the durable send fence.
+        let (first, second) = tokio::try_join!(
+            active::renew_pending(pool, &pending),
+            active::renew_pending(pool, &pending),
+        )?;
+        assert_eq!(first + second, 1);
+        let renewed = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id
+             WHERE w.id=ANY($1) AND w.lease_expires_at>clock_timestamp()+interval '20 seconds'
+               AND NOT a.data ? 'external_sent' AND a.lease_token=w.lease_token",
+        ).bind(&ids).fetch_one(pool).await?;
+        assert_eq!(renewed, 2);
+        // A stale discovery must not extend an expired lease or take over
+        // the heartbeat of another worker that has committed its send.
+        sqlx::query(
+            "UPDATE public.work SET lease_expires_at=clock_timestamp()+
+             CASE WHEN id=$1 THEN interval '-1 second' ELSE interval '10 seconds' END
+             WHERE id IN ($1,$2)",
+        ).bind(pending[0].id).bind(pending[1].id).execute(pool).await?;
+        sqlx::query("UPDATE public.work_attempts SET data=data||jsonb_build_object('external_sent',true)
+                     WHERE work_id=$1").bind(pending[1].id).execute(pool).await?;
+        assert_eq!(active::renew_pending(pool, &pending).await?, 0);
+        sqlx::query("DELETE FROM public.work_attempts WHERE work_id=ANY($1)")
+            .bind(&ids).execute(pool).await?;
+        sqlx::query("DELETE FROM public.work WHERE id=ANY($1)").bind(&ids).execute(pool).await?;
         Ok(())
     }
 

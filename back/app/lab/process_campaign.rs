@@ -40,11 +40,7 @@ async fn access(
 ) -> Result<(Transaction<'static, Postgres>, Option<i32>), ApiError> {
     let lab = &["PROCESS_EVALUATION_ACCESS", "PROCESS_EVALUATION_EDIT"];
     let process = &["PROCESS_READ", "PROCESS_ADMIN"];
-    let (mut tx, owner) = super::work::read_scope(state, actor, headers, lab).await?;
-    if !authorize::check_any_in(&mut *tx, actor, process).await? {
-        return Err(authorize::missing_privileges(headers, process));
-    }
-    Ok((tx, owner))
+    super::work::read_scopes(state, actor, headers, &[lab, process]).await
 }
 
 #[derive(Deserialize)]
@@ -69,7 +65,10 @@ pub(super) async fn editor_tests(
         return Err(invalid());
     }
     let offset = (page - 1).checked_mul(limit).ok_or_else(invalid)?;
-    let id = definition(&mut tx, &actor, &params.code, owner.is_none(), false).await?;
+    let (id, _, _) = crate::app::process::lab_source(
+        &mut tx, &actor, &params.code, owner.is_none(), false, false,
+    )
+    .await?;
     let result = sqlx::query_scalar::<_, Value>(&format!(
         "WITH visible AS MATERIALIZED (
              SELECT candidate.id,candidate.title FROM (
@@ -101,68 +100,6 @@ pub(super) async fn editor_tests(
     Ok(Json(result))
 }
 
-async fn definition(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    code: &str,
-    global: bool,
-    write: bool,
-) -> Result<i32, ApiError> {
-    let admin = if write {
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?
-    } else {
-        authorize::check_any_in(&mut **tx, actor, &["PROCESS_ADMIN"]).await?
-    };
-    if write {
-        // Wait for concurrent definition and sharing changes before deciding access.
-        sqlx::query(
-            "SELECT d.id FROM public.process_definitions d
-             JOIN public.share_configs c ON c.id=d.share_id
-             WHERE d.code=$1 AND d.deleted_at IS NULL FOR SHARE OF d,c",
-        )
-        .bind(code)
-        .fetch_optional(&mut **tx)
-        .await?;
-    }
-    let (id, xml, writable): (i32, Option<String>, bool) = sqlx::query_as(&format!(
-        "SELECT d.id,v.bpmn_xml,coalesce(v.can_write,false) FROM public.process_definitions d
-         LEFT JOIN ({}) v ON v.id=d.id
-         WHERE d.code=$1 AND d.deleted_at IS NULL AND d.bpmn_xml IS NOT NULL",
-        crate::app::process::definition_read_sql()
-    ))
-    .bind(code)
-    .bind(actor.user.id)
-    .bind(global)
-    .bind(None::<i32>)
-    .bind(admin)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process not found"))?;
-    let xml =
-        xml.ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Process edit access denied"))?;
-    // Validate the envelope here. Executable graph compilation belongs to Process.
-    let ns = "http://www.omg.org/spec/BPMN/20100524/MODEL";
-    if !roxmltree::Document::parse(&xml).is_ok_and(|doc| {
-        let root = doc.root_element();
-        root.has_tag_name((ns, "definitions"))
-            && root
-                .children()
-                .any(|child| child.has_tag_name((ns, "process")))
-    }) {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid BPMN definition",
-        ));
-    }
-    if write && !writable {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Process write access is required to link a test",
-        ));
-    }
-    Ok(id)
-}
-
 #[derive(Deserialize)]
 pub(super) struct EditorTestLink {
     code: String,
@@ -186,7 +123,8 @@ pub(super) async fn link_test(
     if !(1..=255).contains(&input.code.chars().count()) {
         return Err(invalid());
     }
-    let id = definition(&mut tx, &actor, &input.code, global, true).await?;
+    let (id, _, _) =
+        crate::app::process::lab_source(&mut tx, &actor, &input.code, global, true, true).await?;
     let content = crate::app::document::data_lifecycle::source_content(
         &mut tx,
         &actor,
@@ -207,16 +145,26 @@ async fn editor_transaction(
 ) -> Result<(Transaction<'static, Postgres>, bool), ApiError> {
     let mut tx = state.pool.begin().await?;
     crate::core::user::lock_account_sharing(&mut tx).await?;
-    actor
-        .lock_grant(&mut tx, headers, &["PROCESS_EVALUATION_EDIT"])
-        .await?;
-    let process = &["PROCESS_READ", "PROCESS_ADMIN"];
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, process).await? {
-        return Err(authorize::missing_privileges(headers, process));
-    }
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let global = authorize_edit(&mut tx, actor, headers, "PROCESS_READ").await?;
     Ok((tx, global))
+}
+
+async fn authorize_edit(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    headers: &HeaderMap,
+    privilege: &str,
+) -> Result<bool, ApiError> {
+    let grants = actor
+        .lock_grants(
+            tx, headers, &["PROCESS_EVALUATION_EDIT"],
+            &[privilege, "PROCESS_ADMIN", "AGENT_MANAGE_ALL"],
+        )
+        .await?;
+    if !grants.contains(privilege) && !grants.contains("PROCESS_ADMIN") {
+        return Err(authorize::missing_privileges(headers, &[privilege, "PROCESS_ADMIN"]));
+    }
+    Ok(grants.contains("AGENT_MANAGE_ALL"))
 }
 
 async fn attach(
@@ -276,23 +224,15 @@ pub(super) async fn create_dataset(
     let content = synthetic_content(&cases);
     drop(cases);
     let (mut tx, global) = editor_transaction(&state, &actor, &headers).await?;
-    sqlx::query(
-        "SELECT id FROM public.agents
-         WHERE id=$1 AND deleted_at IS NULL AND (user_id=$2 OR $3) FOR SHARE",
-    )
-    .bind(input.agent_id)
-    .bind(actor.user.id)
-    .bind(global)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| {
-        ApiError::new(
+    if !crate::app::agent::lock_managed(&mut tx, input.agent_id, actor.user.id, global).await? {
+        return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Agent not found in the current management scope.",
-        )
-    })?;
+        ));
+    }
     let process = if let Some(code) = input.process_code {
-        let process = definition(&mut tx, &actor, &code, global, true).await?;
+        let (process, _, _) =
+            crate::app::process::lab_source(&mut tx, &actor, &code, global, true, true).await?;
         if !all_saved {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
@@ -359,44 +299,38 @@ pub(super) async fn read(
         return Err(invalid());
     }
     let offset = (page - 1).checked_mul(limit).ok_or_else(invalid)?;
-    let (agent, visible): (i32, bool) = sqlx::query_as(
-        "SELECT c.owner_agent_id, $2::integer IS NULL OR c.owner_user_id IS NOT DISTINCT FROM $2
-            OR EXISTS (SELECT FROM agents a
-                WHERE a.id=c.owner_agent_id AND a.user_id=$2 AND a.deleted_at IS NULL)
-         FROM lab_process_campaigns c WHERE c.id=$1 AND c.deleted_at IS NULL",
-    )
-    .bind(id)
-    .bind(owner)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(missing)?;
-    if !visible {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Campaign access denied",
-        ));
-    }
-    let response = report(&mut tx, id, agent, page, limit, offset).await?;
+    let response = report(&mut tx, id, Audience::Manager(owner), page, limit, offset).await?;
     tx.commit().await?;
     Ok(Json(response))
 }
 
-async fn report(
+pub(super) enum Audience {
+    Agent(i32),
+    Manager(Option<i32>),
+}
+
+pub(super) async fn report(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
-    agent: i32,
+    audience: Audience,
     page: i64,
     limit: i64,
     offset: i64,
 ) -> Result<Value, ApiError> {
-    let mut report: Value = sqlx::query_scalar(include_str!("process_campaign.sql"))
+    let (agent, manager) = match audience {
+        Audience::Agent(agent) => (Some(agent), None),
+        Audience::Manager(manager) => (None, manager),
+    };
+    let mut report = sqlx::query_scalar::<_, Option<Value>>(include_str!("process_campaign.sql"))
         .bind(id)
         .bind(agent)
         .bind(limit)
         .bind(offset)
+        .bind(manager)
         .fetch_optional(&mut **tx)
         .await?
-        .ok_or_else(missing)?;
+        .ok_or_else(missing)?
+        .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, "Campaign access denied"))?;
     report["page"] = json!(page);
     report["page_size"] = json!(limit);
     Ok(report)
@@ -409,19 +343,24 @@ pub(super) async fn cancel<const COEXIST: bool>(
     Path(identity): Path<String>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut tx = state.pool.begin().await?;
-    actor
-        .lock_grant(&mut tx, &headers, &["PROCESS_EVALUATION_EDIT"])
-        .await?;
-    let launch = &["PROCESS_LAUNCH", "PROCESS_ADMIN"];
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, launch).await? {
-        return Err(authorize::missing_privileges(&headers, launch));
-    }
+    let global = authorize_edit(&mut tx, &actor, &headers, "PROCESS_LAUNCH").await?;
     let id = identity.parse::<Uuid>().map_err(|_| {
         ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid Lab campaign identifier",
         )
     })?;
+    let response = cancel_managed::<COEXIST>(&mut tx, &actor, id, global).await?;
+    tx.commit().await?;
+    Ok((StatusCode::ACCEPTED, Json(response)))
+}
+
+async fn cancel_managed<const COEXIST: bool>(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    id: Uuid,
+    global: bool,
+) -> Result<Value, ApiError> {
     let (agent, owner, status, leased): (i32, Option<i32>, String, bool) = sqlx::query_as(
         "SELECT owner_agent_id,owner_user_id,status,
                 coalesce(lease_until>clock_timestamp(),false)
@@ -429,26 +368,14 @@ pub(super) async fn cancel<const COEXIST: bool>(
          WHERE id=$1 AND deleted_at IS NULL FOR UPDATE",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(missing)?;
     if owner != Some(actor.user.id)
-        && !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
-            .await?
+        && !global
+        && !crate::app::agent::lock_managed(tx, agent, actor.user.id, false).await?
     {
-        let managed = sqlx::query(
-            "SELECT id FROM agents WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE",
-        )
-        .bind(agent)
-        .bind(actor.user.id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if managed.is_none() {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "Campaign access denied",
-            ));
-        }
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Campaign access denied"));
     }
     if COEXIST {
         // The Python worker owns admissions and completion. Preserve its
@@ -462,16 +389,13 @@ pub(super) async fn cancel<const COEXIST: bool>(
         )
         .bind(id)
         .bind(actor.user.id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     } else if !matches!(status.as_str(), "completed" | "cancelled") {
-        cancel_local(&mut tx, &actor, id, agent, &status, leased).await?;
+        cancel_local(tx, actor, id, agent, &status, leased).await?;
     }
-    let response = report(&mut tx, id, agent, 1, 50, 0).await?;
-    tx.commit().await?;
-    Ok((StatusCode::ACCEPTED, Json(response)))
+    report(tx, id, Audience::Agent(agent), 1, 50, 0).await
 }
-
 // The standalone server has no Python campaign worker. Resolve the whole
 // cancellation under the campaign lock, including admitted Process runs.
 async fn cancel_local(
@@ -498,42 +422,55 @@ async fn cancel_local(
     if leased {
         return Err(ApiError::new(StatusCode::CONFLICT, "Campaign is still leased"));
     }
+    let mut receipts = Vec::with_capacity(cases.len());
     for (case, _, run) in cases {
         let receipt = Box::pin(crate::app::process::cancel_lab_run(tx, actor, run, agent)).await?;
-        let Some(state @ ("cancelled" | "success" | "error")) = receipt["status"].as_str() else {
+        if !matches!(receipt["status"].as_str(), Some("cancelled" | "success" | "error")) {
             return Err(ApiError::new(StatusCode::CONFLICT, "Process stop not confirmed"));
-        };
-        sqlx::query(
-            "UPDATE lab_process_cases SET status=$2,evidence=evidence || $3::jsonb,
-             updated_by=$4,updated_at=now() WHERE id=$1",
-        )
-        .bind(case)
-        .bind(state)
-        .bind(&receipt)
-        .bind(actor.user.id)
-        .execute(&mut **tx)
-        .await?;
+        }
+        receipts.push(json!({"id":case,"receipt":receipt}));
     }
+    finish_cancel(tx, id, agent, Some((actor.user.id, receipts))).await?;
+    Ok(())
+}
+
+// The campaign and its cases are locked. Native stops return one terminal
+// receipt per admitted run. Delegated stops have already confirmed every
+// cancellation through Process and leave the prior evidence intact.
+pub(super) async fn finish_cancel(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    agent: i32,
+    confirmations: Option<(i32, Vec<Value>)>,
+) -> Result<(), sqlx::Error> {
+    let (user, receipts) = match confirmations {
+        Some((user, rows)) => (Some(user), rows),
+        None => (None, Vec::new()),
+    };
     sqlx::query(
-        "UPDATE lab_process_cases SET status='cancelled',updated_by=$2,updated_at=now()
-         WHERE campaign_id=$1 AND deleted_at IS NULL AND run_id IS NULL
-           AND status IN ('queued','running')",
+        "WITH chosen AS (
+             SELECT c.id,r.receipt FROM lab_process_cases c
+             LEFT JOIN jsonb_to_recordset($4) AS r(id uuid,receipt jsonb) ON r.id=c.id
+             WHERE c.campaign_id=$1 AND c.deleted_at IS NULL AND c.status IN ('queued','running')
+               AND ($3::integer IS NULL OR c.run_id IS NULL OR r.receipt IS NOT NULL)
+         ), settled AS (
+             UPDATE lab_process_cases c SET status=coalesce(s.receipt->>'status','cancelled'),
+                 evidence=CASE WHEN s.receipt IS NULL THEN c.evidence ELSE c.evidence || s.receipt END,
+                 updated_by=coalesce($3,c.updated_by),updated_at=now()
+             FROM chosen s WHERE c.id=s.id
+         )
+         UPDATE lab_process_campaigns SET status='cancelled',lease_token=NULL,lease_until=NULL,
+             updated_at=now(),updated_by=coalesce($3,updated_by)
+         WHERE id=$1 AND owner_agent_id=$2",
     )
     .bind(id)
-    .bind(actor.user.id)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
-        "UPDATE lab_process_campaigns SET status='cancelled',lease_token=NULL,lease_until=NULL,
-         updated_at=now(),updated_by=$2 WHERE id=$1",
-    )
-    .bind(id)
-    .bind(actor.user.id)
+    .bind(agent)
+    .bind(user)
+    .bind(Value::Array(receipts))
     .execute(&mut **tx)
     .await?;
     Ok(())
 }
-
 pub(super) async fn dataset(
     State(state): State<AppState>,
     actor: Actor,
@@ -581,8 +518,7 @@ fn normalize_cases(cases: Value) -> Result<Vec<Value>, ApiError> {
     // Validate every case before filtering out non-editor inputs, including
     // nested event and file contracts shared with the synthetic dataset writer.
     static CASES: LazyLock<jsonschema::Validator> = LazyLock::new(|| {
-        let schema: Value = serde_json::from_str(include_str!("mcp/process_dataset.json"))
-            .expect("Process dataset schema");
+        let schema = &super::catalogue::PROCESS_DATASET;
         jsonschema::validator_for(&json!({
             "$defs": schema["$defs"], "type": "array", "minItems": 1,
             "items": schema["properties"]["cases"]["items"],

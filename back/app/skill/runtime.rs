@@ -3,7 +3,11 @@
 use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, Postgres, Transaction};
+use sqlx::{
+    FromRow, PgConnection, Postgres, Transaction,
+    postgres::{PgArguments, PgRow},
+    query::QueryAs,
+};
 
 use super::{
     metadata, personal,
@@ -15,8 +19,6 @@ pub(crate) struct Skill {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) eager: bool,
-    pub(crate) file_count: usize,
-    pub(crate) total_size: u64,
     pub(crate) source: Identity,
 }
 
@@ -46,10 +48,9 @@ impl EagerCatalogue {
         documentation_granted: bool,
         code: &str,
     ) -> Result<Option<String>, sqlx::Error> {
-        let Some(row) = eligible(tx, agent, documentation_granted)
+        let Some(row) = Visibility::shared(agent, documentation_granted)
+            .find(tx, None, Some(code), None)
             .await?
-            .into_iter()
-            .find(|row| row.code == code && row.owner_agent_id.is_none())
         else {
             return Ok(None);
         };
@@ -106,45 +107,110 @@ fn name(code: &str, kind: &str, identity: &str, occupied: &mut BTreeSet<String>)
     unreachable!()
 }
 
-pub(super) async fn eligible_ids(
-    db: &mut PgConnection,
+/// Parameters of eligible.sql. Keep the caller's transaction and resolve
+/// current grants in the statement that actually selects each package.
+pub(super) struct Visibility {
     agent: i32,
-    docs: bool,
-) -> Result<Vec<i32>, sqlx::Error> {
-    Ok(eligible(db, agent, docs)
-        .await?
-        .into_iter()
-        .map(|r| r.id)
-        .collect())
+    documentation: bool,
+    limits: Option<personal::Thresholds>,
 }
 
-async fn eligible(
+impl Visibility {
+    pub(super) fn shared(agent: i32, documentation: bool) -> Self {
+        Self { agent, documentation, limits: None }
+    }
+
+    pub(super) async fn current(
+        db: &mut PgConnection,
+        agent: i32,
+        documentation: bool,
+    ) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            agent,
+            documentation,
+            limits: Some(personal::thresholds(db).await?),
+        })
+    }
+
+    pub(super) fn query<T>(
+        &self,
+        statement: &'static str,
+    ) -> QueryAs<'static, Postgres, T, PgArguments>
+    where
+        T: for<'r> FromRow<'r, PgRow>,
+    {
+        sqlx::query_as(statement)
+            .bind(self.agent)
+            .bind(self.documentation)
+            .bind(self.limits.map(|limits| limits.evidence))
+            .bind(self.limits.map(|limits| limits.score))
+            .bind(self.limits.map_or(0, |limits| limits.max_active))
+    }
+
+    async fn find(
+        &self,
+        db: &mut PgConnection,
+        id: Option<i32>,
+        code: Option<&str>,
+        owner: Option<i32>,
+    ) -> Result<Option<Current>, sqlx::Error> {
+        self.query(concat!(
+            include_str!("eligible.sql"),
+            " SELECT id,code,owner_agent_id,revision FROM eligible
+              WHERE (id=$6 AND ($8::integer IS NULL OR owner_agent_id=$8))
+                 OR (code=$7 AND owner_agent_id IS NOT DISTINCT FROM $8)",
+        ))
+        .bind(id)
+        .bind(code.map(str::to_owned))
+        .bind(owner)
+        .fetch_optional(db)
+        .await
+    }
+}
+
+/// Lab describes assigned shared packages without reading private guidance.
+pub(crate) async fn active_shared_codes(
     db: &mut PgConnection,
     agent: i32,
     documentation_granted: bool,
-) -> Result<Vec<Current>, sqlx::Error> {
-    let limits = personal::thresholds(db).await?;
-    sqlx::query_as("WITH caller AS (
-           SELECT id FROM public.agents WHERE id=$1 AND deleted_at IS NULL
-         ), learned AS (
-           SELECT s.id FROM public.skills s JOIN caller a ON a.id=s.owner_agent_id
-           JOIN public.agent_skills sa ON sa.skill_id=s.id AND sa.agent_id=a.id
-           WHERE s.deleted_at IS NULL AND s.enabled AND s.learning_key IS NOT NULL AND sa.active
-             AND s.learning_evidence_count >= $3 AND s.learning_score >= $4
-           ORDER BY s.learning_score DESC,s.id LIMIT $5
-         )
-         SELECT s.id,s.code,s.owner_agent_id,s.revision FROM public.skills s CROSS JOIN caller a
-         LEFT JOIN public.skill_categories c ON c.id=s.category_id AND c.deleted_at IS NULL
-         LEFT JOIN public.agent_skill_categories sc ON sc.agent_id=a.id AND sc.category_id=c.id
-         LEFT JOIN public.agent_skills sa ON sa.agent_id=a.id AND sa.skill_id=s.id
-         WHERE s.deleted_at IS NULL AND s.enabled AND (
-           (s.owner_agent_id IS NULL AND COALESCE(sa.active,sc.active,s.global_enabled)
-               AND (s.code<>'galaris-knowledge' OR $2)) OR
-           (s.owner_agent_id=a.id AND sa.active AND (s.learning_key IS NULL OR s.id IN(SELECT id FROM learned)))
-         ) ORDER BY (s.owner_agent_id IS NOT NULL),
-              CASE WHEN s.owner_agent_id IS NULL THEN s.code END,s.id")
-        .bind(agent).bind(documentation_granted).bind(limits.evidence).bind(limits.score).bind(limits.max_active)
-        .fetch_all(db).await
+) -> Result<Vec<String>, sqlx::Error> {
+    let rows = Visibility::shared(agent, documentation_granted)
+        .query::<(String,)>(concat!(
+            include_str!("eligible.sql"),
+            " SELECT code FROM eligible ORDER BY code",
+        ))
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().map(|(code,)| code).collect())
+}
+
+/// The MCP permit already holds the catalogue lock. Resolve just the requested
+/// package, without inspecting other users' files or every assigned guide.
+pub(super) async fn guide(
+    db: &mut PgConnection,
+    agent: i32,
+    documentation: bool,
+    id: Option<i32>,
+    code: Option<&str>,
+    owner: Option<i32>,
+) -> Result<Option<String>, sqlx::Error> {
+    let visibility = if code.is_some() && owner.is_none() {
+        Visibility::shared(agent, documentation)
+    } else {
+        Visibility::current(db, agent, documentation).await?
+    };
+    let Some(row) = visibility.find(db, id, code, owner).await? else {
+        return Ok(None);
+    };
+    let library = runtime_library();
+    tokio::task::spawn_blocking(move || {
+        if !library.inspect(&row.code, row.owner_agent_id).valid {
+            return Ok(None);
+        }
+        read_package(&library, &row.identity(), "SKILL.md")
+    })
+    .await
+    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?
 }
 
 #[cfg(test)]
@@ -177,8 +243,9 @@ pub(crate) async fn catalogue(
     db: &mut PgConnection,
     agent: i32,
     documentation_granted: bool,
+    selected: Option<&Identity>,
 ) -> Result<Vec<Skill>, sqlx::Error> {
-    catalogue_in(db, agent, documentation_granted, runtime_library()).await
+    catalogue_in(db, agent, documentation_granted, runtime_library(), selected).await
 }
 
 pub(super) async fn catalogue_in(
@@ -186,8 +253,19 @@ pub(super) async fn catalogue_in(
     agent: i32,
     documentation_granted: bool,
     library: Library,
+    selected: Option<&Identity>,
 ) -> Result<Vec<Skill>, sqlx::Error> {
-    let rows = eligible(db, agent, documentation_granted).await?;
+    let rows = Visibility::current(db, agent, documentation_granted)
+        .await?
+        .query::<Current>(concat!(
+            include_str!("eligible.sql"),
+            " SELECT id,code,owner_agent_id,revision FROM eligible
+              ORDER BY (owner_agent_id IS NOT NULL),
+                  CASE WHEN owner_agent_id IS NULL THEN code END,id",
+        ))
+        .fetch_all(db)
+        .await?;
+    let selected = selected.cloned();
     tokio::task::spawn_blocking(move || {
         let mut occupied = BTreeSet::new();
         rows.into_iter()
@@ -207,6 +285,11 @@ pub(super) async fn catalogue_in(
                 } else {
                     name(code, "generic", code, &mut occupied)
                 };
+                // Reserve names in the same order as discovery, including
+                // collisions with private packages. Only open the target.
+                if selected.as_ref().is_some_and(|target| target != &source) {
+                    return None;
+                }
                 let inspection = library.inspect(code, source.private_owner);
                 if !inspection.valid {
                     return None;
@@ -222,8 +305,6 @@ pub(super) async fn catalogue_in(
                     name: runtime_name,
                     description,
                     eager,
-                    file_count: inspection.file_count,
-                    total_size: inspection.total_size,
                     source,
                 })
             })
@@ -263,45 +344,56 @@ pub(super) async fn read_text_in(
 ) -> Result<Option<String>, sqlx::Error> {
     let db = &mut **tx;
     super::service::read_catalogue(db).await?;
-    if !eligible(db, agent, documentation_granted)
+    let visibility = if source.private_owner.is_none() {
+        Visibility::shared(agent, documentation_granted)
+    } else {
+        Visibility::current(db, agent, documentation_granted).await?
+    };
+    if !visibility
+        .find(db, Some(source.package_id), None, source.private_owner)
         .await?
-        .into_iter()
-        .any(|candidate| candidate.identity() == *source)
+        .is_some_and(|candidate| candidate.identity() == *source)
     {
         return Ok(None);
     }
     let source = source.clone();
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        match library
-            .package(&source.source_code, source.private_owner)
-            .and_then(|package| {
-                if !path.is_empty() {
-                    return package.read_text(&path).map(|file| file.content);
-                }
-                Ok(package
-                    .list()?
-                    .into_iter()
-                    .map(|file| {
-                        format!(
-                            "- {} ({} bytes, {})",
-                            file.path,
-                            file.size,
-                            if file.text { "text" } else { "binary" }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"))
-            }) {
-            Ok(content) => Ok(Some(content)),
-            Err(Error::Missing | Error::Invalid(_)) => Ok(None),
-            Err(error) => Err(sqlx::Error::Protocol(format!(
-                "Skill content unavailable: {error:?}"
-            ))),
-        }
-    })
-    .await
-    .map_err(|error| sqlx::Error::Protocol(error.to_string()))?
+    tokio::task::spawn_blocking(move || read_package(&library, &source, &path))
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?
+}
+
+fn read_package(
+    library: &Library,
+    source: &Identity,
+    path: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    match library
+        .package(&source.source_code, source.private_owner)
+        .and_then(|package| {
+            if !path.is_empty() {
+                return package.read_text(path).map(|file| file.content);
+            }
+            Ok(package
+                .list()?
+                .into_iter()
+                .map(|file| {
+                    format!(
+                        "- {} ({} bytes, {})",
+                        file.path,
+                        file.size,
+                        if file.text { "text" } else { "binary" }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }) {
+        Ok(content) => Ok(Some(content)),
+        Err(Error::Missing | Error::Invalid(_)) => Ok(None),
+        Err(error) => Err(sqlx::Error::Protocol(format!(
+            "Skill content unavailable: {error:?}"
+        ))),
+    }
 }
 
 #[cfg(test)]

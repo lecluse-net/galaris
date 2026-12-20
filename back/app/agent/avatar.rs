@@ -21,7 +21,6 @@ use crate::core::{
 pub(crate) mod generation;
 
 const EDIT: &[&str] = &["AGENT_EDIT"];
-const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
 pub(super) const MAX_BYTES: usize = 15 * 1024 * 1024;
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 16_000_000;
@@ -55,16 +54,16 @@ async fn upload(
     Path(id): Path<i32>,
     body: Result<Multipart, MultipartRejection>,
 ) -> Result<StatusCode, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
     // Avoid reading and decoding an image for a target the caller cannot edit.
     // The subsequent locked check is authoritative if access changes meanwhile.
-    let global = authorize::check_any(&state.pool, &actor, GLOBAL).await?;
-    let manager: Option<i32> =
-        sqlx::query_scalar("SELECT user_id FROM public.agents WHERE id=$1 AND deleted_at IS NULL")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
-    require_target(global, manager, actor.user.id, &headers)?;
+    let grants = authorize::granted_codes_in(
+        &state.pool, &actor, &["AGENT_EDIT", "AGENT_MANAGE_ALL"],
+    ).await?;
+    if !grants.contains("AGENT_EDIT") {
+        return Err(authorize::missing_privileges(&headers, EDIT));
+    }
+    let manager = super::manager(&state.pool, id).await?;
+    require_target(grants.contains("AGENT_MANAGE_ALL"), manager, actor.user.id, &headers)?;
 
     let malformed = || {
         ApiError::new(
@@ -149,8 +148,9 @@ async fn write(
     avatar: Option<Vec<u8>>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = state.pool.begin().await?;
-    actor.lock_grant(&mut tx, &headers, EDIT).await?;
-    let global = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?;
+    let global = super::creation::lock_editor(&mut tx, &actor, &headers, false)
+        .await?
+        .contains("AGENT_MANAGE_ALL");
     let previous: Option<(i32, bool)> = sqlx::query_as(
         "SELECT user_id, sha256(avatar) IS DISTINCT FROM $2::bytea
          FROM public.agents WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",

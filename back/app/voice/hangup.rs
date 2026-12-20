@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::{
     app::{
         agent::execution::media::cancel_voice_calls_in,
+        conversation,
         llm::store::StoreError,
         services::revoke_contexts_in,
     },
@@ -21,12 +22,6 @@ use super::{history_notice, ownership::audio_stopped};
 pub(super) struct Session {
     pub id: Uuid,
     pub agent_id: i32,
-}
-
-#[derive(FromRow)]
-struct Round {
-    id: Uuid,
-    room_id: Uuid,
 }
 
 pub(super) struct Fenced {
@@ -99,14 +94,8 @@ pub(super) async fn close_locked(
     status: &str,
     error: Option<&str>,
 ) -> Result<Option<Fenced>, StoreError> {
-    let rounds = sqlx::query_as::<_, Round>(
-        "SELECT id,room_id FROM public.conversation_rounds
-         WHERE voice_session_id=$1 ORDER BY id FOR UPDATE",
-    )
-    .bind(session.id)
-    .fetch_all(&mut *db)
-    .await?;
-    if turn.is_some_and(|id| !rounds.iter().any(|round| round.id == id)) {
+    let rounds = conversation::lock_voice_rounds(db, session.id).await?;
+    if turn.is_some_and(|id| !rounds.iter().any(|&(round, _)| round == id)) {
         return Ok(None);
     }
 
@@ -126,60 +115,30 @@ pub(super) async fn close_locked(
         != 0;
     let contexts: Vec<_> = rounds
         .iter()
-        .flat_map(|round| {
+        .flat_map(|(round, _)| {
             [
-                format!("voice:{}:round:{}", session.id, round.id),
-                format!("round:{}", round.id),
+                format!("voice:{}:round:{round}", session.id),
+                format!("round:{round}"),
             ]
         })
         .collect();
     revoke_contexts_in(db, session.agent_id, &contexts).await?;
-    let interrupted = sqlx::query_scalar::<_, Uuid>(
-        "UPDATE public.conversation_rounds
-         SET status='INTERRUPTED',finished_at=statement_timestamp(),interrupted_at=statement_timestamp(),
-             last_error=$2,encrypted_checkpoint=CASE WHEN $3 AND effect_started THEN encrypted_checkpoint END,
-             lease_token=NULL,lease_owner=NULL,lease_expires_at=NULL
-         WHERE voice_session_id=$1 AND status IN ('FROZEN','CLAIMED','RUNNING','WAITING_APPROVAL')
-         RETURNING id",
-    )
-    .bind(session.id)
-    .bind(if turn.is_some() {
-        "Traitement audio révoqué par raccrochage forcé administratif."
-    } else {
-        "The voice session has ended."
-    })
-    .bind(turn.is_none())
-    .fetch_all(&mut *db)
-    .await?;
-    if !interrupted.is_empty() {
-        sqlx::query(
-            "UPDATE public.conversation_round_attempts
-             SET status='INTERRUPTED',finished_at=statement_timestamp()
-             WHERE round_id=ANY($1) AND finished_at IS NULL
-               AND status IN ('FROZEN','CLAIMED','RUNNING','WAITING_APPROVAL')",
-        )
-        .bind(&interrupted)
-        .execute(&mut *db)
-        .await?;
-    }
-    let ids: Vec<_> = rounds.iter().map(|round| round.id).collect();
+    let interrupted = conversation::interrupt_voice_rounds(db, session.id, turn.is_some()).await?;
+    let ids: Vec<_> = rounds.iter().map(|&(id, _)| id).collect();
     cancel_voice_calls_in(db, session.agent_id, session.id, &ids).await?;
 
-    // Opaque invalidations cross the committed PostgreSQL channel.
-    let mut retired = Vec::new();
-    for round in rounds
-        .iter()
-        .filter(|round| interrupted.contains(&round.id))
-    {
-        websocket::notify(
-            db,
+    // Keep the locked round order even when legacy sessions span rooms.
+    let mut retired = Vec::with_capacity(interrupted.len());
+    let mut notices = Vec::with_capacity(interrupted.len());
+    for (id, room) in rounds.into_iter().filter(|(id, _)| interrupted.contains(id)) {
+        notices.push((
             "chat.activity",
-            Some(&format!("ChatRoom:{}", round.room_id)),
-            json!({"room_id": round.room_id, "round_id": round.id}),
-        )
-        .await?;
-        retired.push(round.id);
+            Some(format!("ChatRoom:{room}")),
+            json!({"room_id": room, "round_id": id}),
+        ));
+        retired.push(id);
     }
+    websocket::notify_batch(db, notices).await?;
     if session_changed || !retired.is_empty() {
         history_notice::notify_update(db, session.id).await?;
     }

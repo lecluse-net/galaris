@@ -2,7 +2,7 @@ use serde::Serialize;
 use sqlx::{Postgres, Transaction};
 
 use crate::app::contact::reachable::{Route, list_reachable_humans};
-use crate::app::messenger::{native_input, native_room};
+use crate::app::messenger::{lock_human_binding, native_input, native_room};
 
 pub(super) const PLATFORM: &str = "internal";
 
@@ -133,15 +133,12 @@ async fn external_routes(
         .bind(terms)
         .fetch_all(&mut **tx)
         .await?;
+    let mut connections: Vec<_> = rows.iter().map(|row| row.0).collect();
+    connections.dedup(); // The query orders candidates by connection.
+    let live = crate::app::messenger::active_messenger_routes(tx, agent, &connections).await?;
     let mut routes = Vec::new();
-    let mut checked = None;
-    let mut route = None;
     for (connection_id, service_id, messenger_user_id, external_id, display_name, user) in rows {
-        if checked != Some(connection_id) {
-            route = crate::app::messenger::active_messenger_route(tx, agent, connection_id).await?;
-            checked = Some(connection_id);
-        }
-        let Some((service, platform)) = &route else { continue };
+        let Some((service, platform)) = live.get(&connection_id) else { continue };
         if *service != service_id || matches!(platform.as_str(), PLATFORM | "mail") {
             continue;
         }
@@ -182,25 +179,14 @@ pub(super) async fn lock_requester(
     if connection_id != connection.connection_id() {
         return Ok(None);
     }
-    let usable: Option<bool> = sqlx::query_scalar(
-        "SELECT NOT is_ai AND agent_id IS NULL AND deleted_at IS NULL
-             AND (galaris_user_id IS NULL OR galaris_user_id=$3)
-         FROM public.messenger_users WHERE service_id=$1 AND external_id=$2 FOR SHARE",
-    )
-    .bind(connection.service_id())
-    .bind(identity)
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if usable == Some(false) {
+    // A user may receive a first internal message before they have a
+    // Messenger identity. An existing identity must still match that user.
+    if let Some((human, bound)) = lock_human_binding(tx, connection.service_id(), identity).await?
+        && (!human || bound.is_some_and(|user| user != id))
+    {
         return Ok(None);
     }
-    sqlx::query_scalar(
-        "SELECT id FROM public.users WHERE id=$1 AND is_active AND NOT invitation_pending FOR SHARE",
-    )
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await
+    Ok(crate::core::user::lock_auth_version(tx, id).await?.map(|_| id))
 }
 
 pub(super) async fn directory(
@@ -210,13 +196,7 @@ pub(super) async fn directory(
     users: Vec<crate::app::messenger::DirectoryUser>,
 ) -> Result<Vec<ReferrerOption>, sqlx::Error> {
     let ids = users.iter().map(|user| user.id).collect::<Vec<_>>();
-    let records: Vec<(uuid::Uuid, i32, String, Option<i32>)> = sqlx::query_as(
-        "SELECT id,service_id,external_id,galaris_user_id FROM public.messenger_users
-         WHERE id=ANY($1) AND deleted_at IS NULL AND NOT is_ai AND agent_id IS NULL",
-    )
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await?;
+    let records = crate::app::messenger::human_identities(tx, &ids).await?;
     let known = records
         .into_iter()
         .map(|(id, service, key, account)| ((id, service, key), account))
@@ -276,15 +256,9 @@ pub(super) async fn resolve(
     let (service, platform) = crate::app::messenger::active_messenger_route(tx, agent, connection)
         .await?
         .ok_or_else(missing)?;
-    let account: Option<i32> = sqlx::query_scalar(
-        "SELECT galaris_user_id FROM public.messenger_users
-         WHERE service_id=$1 AND external_id=$2 AND NOT is_ai AND agent_id IS NULL
-           AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(service)
-    .bind(identity)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(missing)?;
+    let (true, account) = lock_human_binding(tx, service, identity).await?.ok_or_else(missing)?
+    else {
+        return Err(missing());
+    };
     Ok((account, platform))
 }

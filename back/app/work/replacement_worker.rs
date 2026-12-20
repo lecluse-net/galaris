@@ -41,9 +41,7 @@ impl Replacement {
         let user = self.requester;
         let Some(connection) = self.connection else {
             return Ok(self.location.is_none()
-                && authorize::lock_any(tx, user, None, &["WORK_EDIT"]).await?
-                && (self.manager == user
-                    || authorize::lock_any(tx, user, None, &["AGENT_MANAGE_ALL"]).await?));
+                && super::native_read::Scope::may_edit(tx, user, None, self.manager).await?);
         };
         let Some(room) = self
             .location

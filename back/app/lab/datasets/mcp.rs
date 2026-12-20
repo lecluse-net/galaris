@@ -3,6 +3,8 @@
 mod comparison;
 mod economics;
 mod estimate;
+mod reviews;
+mod summary;
 pub(in crate::app::lab) use comparison::compare;
 pub(super) use comparison::http as compare_http;
 use super::{
@@ -62,6 +64,14 @@ fn size(item: &Value) -> Result<usize, InferenceError> {
         .map_err(|_| InferenceError::Storage)
 }
 
+pub(in crate::app::lab) fn response(row: impl serde::Serialize) -> Result<Value, InferenceError> {
+    let value = serde_json::to_value(row).map_err(|_| InferenceError::Storage)?;
+    if size(&value)? > MAX {
+        return Err(LARGE);
+    }
+    Ok(value)
+}
+
 pub(in crate::app::lab) async fn query(
     tx: &mut Transaction<'_, Postgres>,
     key: &str,
@@ -97,6 +107,8 @@ pub(in crate::app::lab) async fn query(
         RunResults | CampaignList => Some(
             "SELECT r.id FROM lab_evaluation_runs r JOIN lab_evaluation_datasets d ON d.id=r.dataset_id WHERE d.mechanism=$1 AND r.id=$2 AND d.deleted_at IS NULL AND r.deleted_at IS NULL FOR SHARE",
         ),
+        ReviewGet => return reviews::candidate(tx, key, id, result, agent).await,
+        ReviewList => return reviews::pages(tx, key, id, &page).await,
         _ => None,
     };
     if let Some(sql) = parent {
@@ -108,48 +120,11 @@ pub(in crate::app::lab) async fn query(
             .map_err(|_| InferenceError::Storage)?
             .ok_or(INVALID)?;
     }
-    if matches!(op, CampaignGet | ReviewGet | ReviewList) {
+    if op == CampaignGet {
         campaign=Some(sqlx::query_as::<_,Campaign>("SELECT c.id,c.sequence,c.status,c.configuration,c.created_at,'[]'::jsonb AS results
            FROM lab_judgment_campaigns c JOIN lab_evaluation_runs r ON r.id=c.run_id JOIN lab_evaluation_datasets d ON d.id=r.dataset_id
            WHERE d.mechanism=$1 AND c.id=$2 AND c.deleted_at IS NULL AND r.deleted_at IS NULL AND d.deleted_at IS NULL FOR SHARE")
            .bind(key).bind(id).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(INVALID)?);
-    }
-    if op == ReviewGet {
-        return sqlx::query_scalar("SELECT jsonb_build_object('result_id',r.id,'campaign_id',c.id,'rubric',c.configuration->'rubric',
-                    'input',r.case_snapshot->'input_data','expected',r.case_snapshot->'expected_output','output',r.actual_output,
-                    'review',CASE WHEN a.id IS NOT NULL THEN jsonb_build_object('id',a.id,'author_kind','agent','agent_id',a.agent_id,
-                        'work_uri','galaris://work/'||a.work_id,'result_id',a.result_id,'campaign_id',a.campaign_id,
-                        'assessment',a.assessment,'score_percent',a.score_percent,'verdict',a.verdict) END)
-              || CASE WHEN a.id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('automatic_judgment',j.output) END
-            FROM lab_judgment_campaigns c JOIN lab_evaluation_run_cases r ON r.run_id=c.run_id
-            LEFT JOIN lab_agent_reviews a ON a.campaign_id=c.id AND a.result_id=r.id AND a.agent_id=$3 AND a.deleted_at IS NULL
-            LEFT JOIN lab_judgment_results j ON j.campaign_id=c.id AND j.result_id=r.id AND j.deleted_at IS NULL
-            WHERE c.id=$1 AND r.id=$2 AND r.deleted_at IS NULL AND c.configuration ? 'rubric' AND r.case_snapshot ? 'input_data'")
-            .bind(id).bind(result).bind(agent).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(INVALID);
-    }
-    if op == ReviewList {
-        let mut output = json!({});
-        for (kind,sql) in [
-            ("agents","SELECT jsonb_build_object('id',id,'author_kind','agent','agent_id',agent_id,'work_uri','galaris://work/'||work_id,
-                'result_id',result_id,'campaign_id',campaign_id,'assessment',assessment,'score_percent',score_percent,'verdict',verdict)
-                FROM lab_agent_reviews WHERE campaign_id=$1 AND deleted_at IS NULL ORDER BY id LIMIT $2 OFFSET $3"),
-            ("humans","SELECT jsonb_build_object('id',id,'author_kind','human','reviewer_id',reviewer_id,'result_id',result_id,
-                'assessment',assessment,'score_percent',score_percent,'verdict',verdict)
-                FROM lab_human_reviews WHERE campaign_id=$1 AND deleted_at IS NULL ORDER BY id LIMIT $2 OFFSET $3")
-        ]{
-            let mut rows=sqlx::query_scalar::<_,Value>(sql).bind(id).bind(page.limit+1).bind(page.offset).fetch(&mut **tx);
-            let mut items=Vec::new();
-            let mut next=None;
-            let mut bytes=0;
-            while let Some(row)=rows.try_next().await.map_err(|_|InferenceError::Storage)?{
-                if items.len()==page.limit as usize{next=Some(page.offset+page.limit);break}
-                bytes+=size(&row)?;
-                if bytes>MAX{return Err(LARGE)}
-                items.push(row);
-            }
-            output[kind]=json!({"items":items,"next_offset":next});
-        }
-        return Ok(output);
     }
     let mut items = Vec::new();
     let mut bytes = 0;
@@ -171,29 +146,7 @@ pub(in crate::app::lab) async fn query(
                     next = Some(page.offset + page.limit);
                     break;
                 }
-                let mut item = serde_json::to_value(row).map_err(|_| InferenceError::Storage)?;
-                if page.summary_only {
-                    item.as_object_mut()
-                        .ok_or(InferenceError::Storage)?
-                        .retain(|field, _| {
-                            matches!(
-                                field.as_str(),
-                                "id" | "revision"
-                                    | "name"
-                                    | "result_id"
-                                    | "campaign_id"
-                                    | "agent_id"
-                                    | "author_kind"
-                                    | "status"
-                                    | "readiness"
-                                    | "enabled"
-                                    | "score_percent"
-                                    | "verdict"
-                                    | "repetition"
-                                    | "created_at"
-                            )
-                        });
-                }
+                let item = serde_json::to_value(row).map_err(|_| InferenceError::Storage)?;
                 bytes += size(&item)?;
                 if bytes > MAX {
                     return Err(LARGE);
@@ -202,31 +155,88 @@ pub(in crate::app::lab) async fn query(
             }
         }};
     }
-    match op{
-        DatasetList|DatasetGet=>{
-            collect!(sqlx::query_as::<_,Dataset>("SELECT d.id,d.revision,d.mechanism,d.purpose,d.name,d.description,
-                CASE WHEN d.mechanism <> 'dispatcher' THEN d.prompt_suffix END AS prompt_suffix,
-                d.configuration,d.parameters,d.created_at,d.updated_at,count(c.id) AS case_count,
-                count(c.id) FILTER(WHERE c.enabled AND c.readiness='ready') AS ready_case_count
-                FROM lab_evaluation_datasets d LEFT JOIN lab_evaluation_cases c ON c.dataset_id=d.id AND c.deleted_at IS NULL
-                WHERE d.mechanism=$1 AND ($2::uuid IS NULL OR d.id=$2) AND d.deleted_at IS NULL
-                GROUP BY d.id ORDER BY d.created_at,d.id LIMIT $3 OFFSET $4").bind(key).bind(id));
-            if !page.summary_only {
-                let mut fallback=None;
-                for item in &mut items{
-                    configuration::resolve(tx,key,&mut item["configuration"],&mut fallback).await.map_err(|_|InferenceError::Storage)?;
-                }
+    match op {
+        DatasetList if page.summary_only => collect!(sqlx::query_as::<_, summary::Dataset>(
+            "SELECT id,revision,name,created_at FROM lab_evaluation_datasets
+             WHERE mechanism=$1 AND deleted_at IS NULL
+             ORDER BY created_at,id LIMIT $2 OFFSET $3",
+        )
+        .bind(key)),
+        // These child pages inherit the mechanism and active parent checks
+        // above. FOR SHARE keeps that path live even on empty pages.
+        CaseList if page.summary_only => collect!(sqlx::query_as::<_, summary::Case>(
+            "SELECT id,revision,name,created_at,readiness,enabled FROM lab_evaluation_cases
+             WHERE dataset_id=$1 AND deleted_at IS NULL ORDER BY created_at,id LIMIT $2 OFFSET $3",
+        )
+        .bind(id)),
+        RunList if page.summary_only => collect!(sqlx::query_as::<_, summary::Run>(
+            "SELECT id,status,created_at,score_percent FROM lab_evaluation_runs
+             WHERE dataset_id=$1 AND deleted_at IS NULL ORDER BY created_at,id LIMIT $2 OFFSET $3",
+        )
+        .bind(id)),
+        RunResults if page.summary_only => collect!(sqlx::query_as::<_, summary::ResultRow>(
+            "SELECT id,repetition,verdict,score_percent,created_at FROM lab_evaluation_run_cases
+             WHERE run_id=$1 AND deleted_at IS NULL ORDER BY created_at,id LIMIT $2 OFFSET $3",
+        )
+        .bind(id)),
+        CampaignList if page.summary_only => collect!(sqlx::query_as::<_, summary::Campaign>(
+            "SELECT id,status,created_at FROM lab_judgment_campaigns
+             WHERE run_id=$1 AND deleted_at IS NULL ORDER BY sequence LIMIT $2 OFFSET $3",
+        )
+        .bind(id)),
+        DatasetList | DatasetGet => {
+            collect!(sqlx::query_as::<_, Dataset>(concat!(
+                include_str!("datasets.sql"),
+                " ORDER BY d.created_at,d.id LIMIT $3 OFFSET $4"
+            ))
+            .bind(key)
+            .bind(id));
+            let mut fallback = None;
+            for item in &mut items {
+                configuration::resolve(tx, key, &mut item["configuration"], &mut fallback)
+                    .await
+                    .map_err(|_| InferenceError::Storage)?;
             }
         }
-        CaseList|CaseGet=>collect!(sqlx::query_as::<_,Case>("SELECT c.* FROM lab_evaluation_cases c JOIN lab_evaluation_datasets d ON d.id=c.dataset_id
-            WHERE d.mechanism=$1 AND (CASE WHEN $3 THEN c.id ELSE c.dataset_id END)=$2 AND c.deleted_at IS NULL AND d.deleted_at IS NULL ORDER BY c.created_at,c.id LIMIT $4 OFFSET $5").bind(key).bind(id).bind(op==CaseGet)),
-        RunList|RunGet=>collect!(sqlx::query_as::<_,Run>(concat!(include_str!("runs.sql"),
-            " AND d.deleted_at IS NULL AND (CASE WHEN $3 THEN r.id ELSE r.dataset_id END)=$2 ORDER BY r.created_at,r.id LIMIT $4 OFFSET $5")).bind(key).bind(id).bind(op==RunGet)),
-        RunResults=>collect!(sqlx::query_as::<_,ResultRow>("SELECT * FROM lab_evaluation_run_cases WHERE run_id=$1 AND deleted_at IS NULL ORDER BY created_at,id LIMIT $2 OFFSET $3").bind(id)),
-        CampaignList=>collect!(sqlx::query_as::<_,Campaign>("SELECT id,sequence,status,configuration,created_at,'[]'::jsonb AS results FROM lab_judgment_campaigns WHERE run_id=$1 AND deleted_at IS NULL ORDER BY sequence LIMIT $2 OFFSET $3").bind(id)),
-        CampaignGet=>collect!(sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'result_id',result_id,'status',status,'verdict',verdict,'output',output,'score_percent',score_percent,'cost',cost,'duration',duration,'error',error)
-            FROM lab_judgment_results WHERE campaign_id=$1 AND deleted_at IS NULL ORDER BY created_at,id LIMIT $2 OFFSET $3").bind(id)),
-        _=>return Err(INVALID),
+        CaseList | CaseGet => collect!(sqlx::query_as::<_, Case>(
+            "SELECT c.* FROM lab_evaluation_cases c JOIN lab_evaluation_datasets d ON d.id=c.dataset_id
+             WHERE d.mechanism=$1 AND (CASE WHEN $3 THEN c.id ELSE c.dataset_id END)=$2
+               AND c.deleted_at IS NULL AND d.deleted_at IS NULL
+             ORDER BY c.created_at,c.id LIMIT $4 OFFSET $5",
+        )
+        .bind(key)
+        .bind(id)
+        .bind(op == CaseGet)),
+        RunList | RunGet => collect!(sqlx::query_as::<_, Run>(concat!(
+            "SELECT ", include_str!("run_columns.sql"), " ", include_str!("runs.sql"),
+            " AND d.deleted_at IS NULL AND (CASE WHEN $3 THEN r.id ELSE r.dataset_id END)=$2
+              ORDER BY r.created_at,r.id LIMIT $4 OFFSET $5"
+        ))
+        .bind(key)
+        .bind(id)
+        .bind(op == RunGet)),
+        RunResults => collect!(sqlx::query_as::<_, ResultRow>(
+            "SELECT * FROM lab_evaluation_run_cases WHERE run_id=$1 AND deleted_at IS NULL
+             ORDER BY created_at,id LIMIT $2 OFFSET $3",
+        )
+        .bind(id)),
+        CampaignList => collect!(sqlx::query_as::<_, Campaign>(
+            "SELECT id,sequence,status,configuration,created_at,'[]'::jsonb AS results
+             FROM lab_judgment_campaigns WHERE run_id=$1 AND deleted_at IS NULL
+             ORDER BY sequence LIMIT $2 OFFSET $3",
+        )
+        .bind(id)),
+        CampaignGet => collect!(sqlx::query_scalar::<_, Value>(
+            "SELECT jsonb_build_object('id',id,'result_id',result_id,'status',status,'verdict',verdict,
+                         'score_percent',score_percent)
+                || CASE WHEN $2 THEN '{}'::jsonb
+                        ELSE jsonb_build_object('output',output,'cost',cost,'duration',duration,'error',error) END
+             FROM lab_judgment_results WHERE campaign_id=$1 AND deleted_at IS NULL
+             ORDER BY created_at,id LIMIT $3 OFFSET $4",
+        )
+        .bind(id)
+        .bind(page.summary_only)),
+        _ => return Err(INVALID),
     }
     let mut value = if op.paged() {
         json!({"items":items,"next_offset":next})

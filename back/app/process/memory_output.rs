@@ -2,6 +2,58 @@
 use super::export::sanitize_bounded;
 use crate::core::editorial::redact_secrets;
 use serde_json::Value;
+use sqlx::{FromRow, PgConnection};
+use uuid::Uuid;
+
+#[derive(FromRow)]
+pub(crate) struct MemoryDefinition {
+    pub(crate) owner: Option<i32>,
+    pub(crate) label: String,
+    pub(crate) description: Option<String>,
+}
+
+#[derive(FromRow)]
+pub(crate) struct MemoryRun {
+    pub(crate) process_id: i32,
+    pub(crate) launcher_agent_id: i32,
+    pub(crate) label: Option<String>,
+    pub(crate) output: Value,
+}
+
+// Hold the source lock through Dream's projection transaction. A reassignment
+// or deletion must not race publication of an obsolete private memory.
+pub(crate) async fn memory_definition(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<Option<MemoryDefinition>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT CASE WHEN code IS NULL THEN agent_id END AS owner,label,description
+         FROM public.process_definitions WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+pub(crate) async fn memory_run(
+    db: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<MemoryRun>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT process_id,launcher_agent_id,launch_snapshot->>'process_label' AS label,output
+         FROM public.process_runs WHERE id=$1 AND deleted_at IS NULL AND status='success'
+         AND engine_code<>'galaris' AND output IS NOT NULL AND output<>'null'::jsonb FOR SHARE",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+}
+
+/// Memory's retention pass ranks all successes, even those without output.
+pub(crate) const RECENT_SUCCESSES: &str =
+    "SELECT 'process_run:'||id::text AS reference FROM public.process_runs
+     WHERE launcher_agent_id=$1 AND process_id=$2 AND status='success' AND deleted_at IS NULL
+     ORDER BY finished_at DESC NULLS LAST,created_at DESC,id DESC LIMIT 20";
 
 const LIMIT: usize = 12_000;
 const OMITTED: &str = "[sensitive output omitted]";

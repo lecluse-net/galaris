@@ -143,15 +143,12 @@ pub(super) async fn stage(
         None
     };
     let redirects_submission_id = redirect.as_ref().map(|source| source.submission_id);
-    let request_limit = text_admission::request_limit(db).await?;
+    let redirect_lease = redirect.as_ref().map(|source| source.lease_token);
+    let (request_limit, tool_limit) =
+        super::embedded_limit::limits(db, image.is_none() && checkout.is_none()).await?;
     if driver == DeepDriver::Internal {
         system_prompt.push_str(text_admission::NATIVE_INSTRUCTIONS);
     }
-    let tool_limit = if image.is_none() && checkout.is_none() {
-        Some(tool_call_limit(db).await?)
-    } else {
-        None
-    };
     let id = Uuid::new_v4();
     let mut parameters = ModelParameters {
         temperature: (driver == DeepDriver::Internal).then_some(0.0),
@@ -195,12 +192,15 @@ pub(super) async fn stage(
          VALUES($1,$2,$3,'queued',0,$4,$5)",
     ).bind(id).bind(session_id).bind(message_id).bind(json!({"rust_text_queue": pending})).bind(redirects_submission_id)
      .execute(&mut **db).await?;
+    if let Some(run) = redirect_lease {
+        crate::app::llm::store::notify_changed(db, run)
+            .await
+            .map_err(|error| TextRejection::Inference(execution::store_error(error)))?;
+    }
     set_enabled(db, target.room_id, true).await?;
     crate::core::websocket::notify(db, "conversation.wake", None, Value::Null).await?;
     Ok(id)
 }
-
-pub(super) use crate::app::llm::embedded_limit::tool_call_limit;
 
 #[derive(FromRow)]
 struct PendingRoom {
@@ -399,6 +399,8 @@ async fn launch_head(
     }
     let model = Model {
         id: pending.request.llm_id,
+        input_image: pending.image.is_some()
+            && super::profile_selection::model_accepts_image(db, pending.request.llm_id).await?,
         code: pending.model_code,
         reasoning_effort: pending.reasoning_effort,
     };
@@ -428,7 +430,7 @@ async fn launch_head(
         {
             return Err(TextRejection::Unsupported);
         }
-        check_image(db, pending.driver, model.id, image).await?;
+        check_image(db, pending.driver, model.input_image, image).await?;
     }
     let session = open_session(
         db,

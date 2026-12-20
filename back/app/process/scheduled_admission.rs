@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::{execution_plan::Plan, scheduled_definition};
 use crate::app::{
-    connection::capabilities::{self, State},
+    connection::capabilities,
     services::native_capabilities::PROCESS_START,
 };
 
@@ -181,40 +181,15 @@ pub(super) async fn record(
     .bind(human.as_ref().map(|h| h.fingerprint))
     .execute(&mut *db)
     .await?;
-    sqlx::query("INSERT INTO public.process_start_jobs (run_id) VALUES ($1)")
-        .bind(run)
-        .execute(&mut *db)
-        .await?;
-    event(
+    queue_start(
         db,
         run,
-        "run:created",
-        "galaris",
-        "run.created",
+        true,
         json!({"workflow_id":definition_row.workflow}),
-    )
-    .await?;
-    event(
-        db,
-        run,
-        "engine:start:requested",
-        "galaris",
-        "engine.start.requested",
         json!({"service_code":"galaris"}),
+        (!origins.is_empty()).then(|| json!({"changes":origins})),
     )
     .await?;
-    if !origins.is_empty() {
-        event(
-            db,
-            run,
-            "run:inputs:origins",
-            "native",
-            "run.inputs.provenance",
-            json!({"changes":origins}),
-        )
-        .await?;
-    }
-    super::realtime::created(db, run).await?;
     Ok(run)
 }
 
@@ -230,25 +205,11 @@ pub(super) struct Definition {
 // No one-action approval is active in a scheduled job. The built-in
 // process_start declaration defaults to Ask, so only an Enabled policy permits it.
 async fn automatic_start(db: &mut PgConnection, agent: i32) -> Result<bool, sqlx::Error> {
-    let Some(service) = sqlx::query_scalar("SELECT id FROM public.services WHERE code='process'")
-        .fetch_optional(&mut *db)
-        .await?
-    else {
-        return Ok(false);
-    };
-    capabilities::lock_service_policy_read(db, service).await?;
-    let accounts: Vec<i32> = sqlx::query_scalar(
-        "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
-         WHERE c.agent_id=$1 AND c.active AND s.id=$2 AND s.code='process' ORDER BY c.id FOR SHARE OF c",
-    ).bind(agent).bind(service).fetch_all(&mut *db).await?;
-    for id in accounts {
-        match capabilities::resolve(db, id, service, PROCESS_START.capability()).await {
-            Ok(resolution) if resolution.effective_state == State::Enabled => return Ok(true),
-            Err(capabilities::Error::Storage(error)) => return Err(error),
-            _ => {}
-        }
+    match capabilities::lock_agent_enabled(db, agent, "process", PROCESS_START.capability()).await {
+        Ok(enabled) => Ok(enabled),
+        Err(capabilities::Error::Storage(error)) => Err(error),
+        Err(_) => Ok(false),
     }
-    Ok(false)
 }
 
 /// Bind a public process code to the agent and revision before scheduling.
@@ -297,6 +258,37 @@ pub(super) async fn visible_definition(
         return Ok(None);
     }
     Ok(row)
+}
+
+/// Queue a newly admitted run and publish the ordered journal before issuing
+/// its commit-scoped wakeup. External callbacks own their event ID namespace.
+pub(super) async fn queue_start(
+    db: &mut PgConnection,
+    run: Uuid,
+    native: bool,
+    created: Value,
+    requested: Value,
+    provenance: Option<Value>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH job AS (
+             INSERT INTO public.process_start_jobs(run_id) VALUES($1) RETURNING run_id
+         )
+         INSERT INTO public.process_run_events(run_id,event_id,source,event_type,payload)
+         SELECT job.run_id,e.key,e.source,e.kind,e.payload FROM job CROSS JOIN (VALUES
+             (1,CASE WHEN $2 THEN 'run:created' END,'galaris','run.created',$3::jsonb),
+             (2,CASE WHEN $2 THEN 'engine:start:requested' END,'galaris','engine.start.requested',$4::jsonb),
+             (3,'run:inputs:origins','native','run.inputs.provenance',$5::jsonb)
+         ) e(ordinal,key,source,kind,payload) WHERE e.payload IS NOT NULL ORDER BY e.ordinal",
+    )
+    .bind(run)
+    .bind(native)
+    .bind(created)
+    .bind(requested)
+    .bind(provenance)
+    .execute(&mut *db)
+    .await?;
+    super::realtime::created(db, run).await
 }
 
 pub(super) async fn event(

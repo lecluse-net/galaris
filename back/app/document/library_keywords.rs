@@ -14,7 +14,6 @@ use sqlx::{Postgres, Transaction, types::Json as DbJson};
 use uuid::Uuid;
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
     websocket,
@@ -181,10 +180,7 @@ async fn replace_in(
     actor: &Actor,
     batch: Batch,
 ) -> Result<Vec<Uuid>, ApiError> {
-    let global =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    let process_admin =
-        authorize::lock_any(tx, actor.user.id, actor.role_id, &["PROCESS_ADMIN"]).await?;
+    let (global, process_admin) = live_acl::lock_management(tx, actor).await?;
     let ids: Vec<_> = batch.versions.keys().copied().collect();
     let acl = live_acl::candidate_subquery();
     let sql = format!(
@@ -248,9 +244,7 @@ async fn replace_in(
     .fetch_all(&mut **tx)
     .await?;
     ids.sort_unstable();
-    for id in &ids {
-        websocket::notify(tx, "document.update", None,
-            serde_json::json!({"id":id,"node_kind":"document"})).await?;
-    }
+    let notices = ids.iter().map(|id| serde_json::json!({"id":id,"node_kind":"document"})).collect();
+    websocket::notify_many(tx, "document.update", None, notices).await?;
     Ok(ids)
 }

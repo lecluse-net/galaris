@@ -1,7 +1,7 @@
 //! An ordinary run preview uses the graph captured at admission. Its thumbnail
 //! depicts the current definition, without changing the saved run revision.
 use super::*;
-use crate::app::process::{definition_detail, variable_history};
+use crate::app::process::definition_detail;
 use serde_json::{Value, json};
 
 pub(in crate::app::process) fn routes() -> Router<AppState> {
@@ -32,9 +32,7 @@ async fn read(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, READ).await? {
-        return Err(authorize::missing_privileges(&headers, READ));
-    }
+    let grants = Grants::require(&mut tx, &actor, &headers, READ).await?;
     let Query(Preview {
         uri,
         thumbnail,
@@ -57,7 +55,7 @@ async fn read(
     let canonical = reference.uri();
     let (mut preview, xml) = match &reference {
         ProcessReference::Definition(code) => {
-            let (global, admin) = scope(&mut tx, &actor, agent_id).await?;
+            let (global, admin) = grants.acting_as(&mut tx, &actor, agent_id).await?;
             sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
             let delegation = crate::app::services::process_administration_sql().replace("$1", "$4");
             let (data,xml):(Option<Value>,Option<String>)=sqlx::query_as(&format!(
@@ -81,13 +79,13 @@ async fn read(
             (data, xml)
         }
         ProcessReference::Run(id) => {
-            variable_history::require_run(
+            grants.require_run(
                 &mut tx,
                 &actor,
                 &headers,
                 *id,
                 agent_id,
-                variable_history::Access::Read,
+                Access::Read,
             )
             .await?;
             let (mut data,code,xml):(Value,String,Option<String>)=sqlx::query_as(

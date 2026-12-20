@@ -221,18 +221,8 @@ async fn verified(
     key: &Encryption,
 ) -> Result<Vec<ToolReceipt>, InferenceError> {
     let (claim, lease) = context.work()?;
-    let proof = sqlx::query_scalar::<_, Option<Value>>(
-        "SELECT data->'native_tools' FROM public.work_attempts
-         WHERE id=$1 AND work_id=$2 AND lease_token=$3 AND status='CLAIMED' AND finished_at IS NULL
-           AND NOT data ?| ARRAY['native_wait','native_pending_effect'] FOR SHARE",
-    )
-    .bind(claim.attempt_id)
-    .bind(claim.work_id)
-    .bind(lease)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|_| STORAGE)?
-    .ok_or(DENIED)?;
+    let proof = crate::app::work::inference::tool_effects::locked_tool_proof(tx, claim, *lease)
+        .await?;
     match proof {
         None => Ok(Vec::new()),
         Some(proof) => execution::verified_tools(tx, claim, context, &proof, key).await,

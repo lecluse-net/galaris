@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::app::{file_share, process::ProcessReference};
+use crate::core::authorize;
 use axum::extract::rejection::PathRejection;
 
 const KEYS: [&str; 3] = [
@@ -179,8 +180,12 @@ async fn describe(
     headers: &HeaderMap,
     agent: i32,
     uri: &str,
+    local: &mut HashMap<String, Option<Value>>,
 ) -> Result<Value, ApiError> {
-    let mut entry = file_share::internal_attachment(state, actor, headers, agent, uri).await?;
+    let mut entry = match local.remove(uri) {
+        Some(entry) => entry.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Internal attachment unavailable"))?,
+        None => file_share::internal_attachment(state, actor, headers, agent, uri).await?,
+    };
     if !entry["uri"]
         .as_str()
         .is_some_and(|u| !u.is_empty() && u.chars().count() <= 4096)
@@ -203,9 +208,8 @@ async fn references(
     if resource_agent < 1 {
         return Err(invalid());
     }
-    let mut tx = state.pool.begin().await?;
-    let mut document = Carrier::load_scoped(
-        &mut tx,
+    let (tx, mut document, _) = Carrier::open(
+        &state,
         &actor,
         &headers,
         id,
@@ -218,7 +222,13 @@ async fn references(
         return Err(denied(&headers));
     }
     tx.commit().await?;
-    manifest(&document)?;
+    let existing = manifest(&document)?;
+    let proposed = update.as_ref().filter(|change| !change.remove)
+        .into_iter().flat_map(|change| &change.uris);
+    let requested: Vec<_> = existing.iter().chain(proposed).map(String::as_str).collect();
+    let mut local = file_share::internal_descriptors(
+        &state, &actor, &headers, resource_agent, &requested,
+    ).await?;
 
     let mut entries = HashMap::new();
     if let Some(change) = &mut update {
@@ -229,7 +239,7 @@ async fn references(
                 if !seen.insert(uri) {
                     continue;
                 }
-                let entry = describe(&state, &actor, &headers, resource_agent, uri)
+                let entry = describe(&state, &actor, &headers, resource_agent, uri, &mut local)
                     .await
                     .map_err(|error| match error.status() {
                         StatusCode::NOT_FOUND | StatusCode::FORBIDDEN => {
@@ -253,7 +263,7 @@ async fn references(
             items.push(entry);
             continue;
         }
-        match describe(&state, &actor, &headers, resource_agent, uri).await {
+        match describe(&state, &actor, &headers, resource_agent, uri, &mut local).await {
             Ok(entry) => items.push(entry),
             Err(error) if error.status() == StatusCode::INTERNAL_SERVER_ERROR => return Err(error),
             Err(_) => items.push(json!({"uri":uri,"name":null,"available":false})),
@@ -271,9 +281,8 @@ async fn references(
     if current.user.id != actor.user.id || current.role_id != actor.role_id {
         return Err(ApiError::unauthenticated(&headers));
     }
-    let mut tx = state.pool.begin().await?;
-    let mut live = Carrier::load_scoped(
-        &mut tx,
+    let (mut tx, mut live, _) = Carrier::open(
+        &state,
         &current,
         &headers,
         id,

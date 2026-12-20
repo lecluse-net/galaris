@@ -42,6 +42,15 @@ pub(crate) async fn actor(
     lease: Uuid,
 ) -> Result<i32, InferenceError> {
     let auth = authorize_work(db, claim).await?;
+    locked_actor(db, &auth, lease).await
+}
+
+/// The caller must retain the Work and attempt locks in this transaction.
+pub(crate) async fn locked_actor(
+    db: &mut Tx<'_>,
+    auth: &crate::app::work::inference::WorkAuthority,
+    lease: Uuid,
+) -> Result<i32, InferenceError> {
     if auth.leaf.is_some()
         || auth.text_only
         || auth.lease_token != lease
@@ -50,10 +59,10 @@ pub(crate) async fn actor(
         return Err(InferenceError::Forbidden);
     }
     let user = auth.requester_user_id.ok_or(InferenceError::Forbidden)?;
-    if !authorize::lock_any(db,user,None,&["WORK_EDIT"]).await.map_err(storage)?
-        || !sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM public.agents WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE)")
-            .bind(claim.agent_id).bind(user).fetch_one(&mut **db).await.map_err(storage)? {
-        return Err(InferenceError::Forbidden)
+    if auth.agent_manager != user
+        || !authorize::lock_any(db, user, None, &["WORK_EDIT"]).await.map_err(storage)?
+    {
+        return Err(InferenceError::Forbidden);
     }
     Ok(user)
 }
@@ -149,11 +158,16 @@ async fn hold(
                 .map_err(launch_error)?;
         }
     }
-    sqlx::query("UPDATE public.work SET paused=$2,revision=revision+1,updated_by=$3,updated_at=clock_timestamp(),
+    let queued_chat: Option<bool> = sqlx::query_scalar("UPDATE public.work SET paused=$2,revision=revision+1,updated_by=$3,updated_at=clock_timestamp(),
        next_attempt_at=CASE WHEN NOT $2 AND status='DISPATCH' AND (data ? 'native_retry' OR data ? 'native_dispatch_wait') THEN clock_timestamp() ELSE next_attempt_at END,
-       data=CASE WHEN $2 THEN jsonb_set(coalesce(data,'{}'),'{pause_reasons}',$4) ELSE data-'pause_reasons' END WHERE id=$1")
-        .bind(row.id).bind(!reasons.is_empty()).bind(user).bind(json!(reasons)).execute(&mut **db).await.map_err(storage)?;
-    crate::app::llm::store::profile_controls::work_changed(db, row.id).await?;
+       data=CASE WHEN $2 THEN jsonb_set(coalesce(data,'{}'),'{pause_reasons}',$4) ELSE data-'pause_reasons' END WHERE id=$1
+       RETURNING CASE WHEN status='CREATE' AND attempt_count=0 AND NOT paused
+          AND (messenger_connection_id IS NOT NULL OR data ? 'native_initial')
+          AND lease_token IS NULL AND next_attempt_at IS NULL AND NOT cancel_requested
+          THEN messenger_connection_id IS NOT NULL END")
+        .bind(row.id).bind(!reasons.is_empty()).bind(user).bind(json!(reasons)).fetch_one(&mut **db).await.map_err(storage)?;
+    let wake = queued_chat.map(|chat| if chat { "chat_work.wake" } else { "submission.wake" });
+    native_control::changed_with_wake(db, row.id, wake).await?;
     Ok(true)
 }
 

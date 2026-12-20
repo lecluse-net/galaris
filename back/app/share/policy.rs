@@ -16,6 +16,56 @@ pub(crate) enum Kind {
 
 pub(crate) type Principal = (Kind, i32);
 
+/// Called after the resource owner has authorized the transfer and locked
+/// both the resource and its policy. Preserve the old owner's edit grant and
+/// remove only the new owner's explicit grant. Group inheritance stays intact.
+pub(crate) async fn transfer_grants(
+    tx: &mut Transaction<'_, Postgres>,
+    share_id: Uuid,
+    prior_agent: Option<i32>,
+    prior_user: Option<i32>,
+    target: (Option<i32>, Option<i32>),
+    user: i32,
+) -> Result<(), sqlx::Error> {
+    if target.0.is_some() == target.1.is_some() || (prior_agent.is_some() && prior_user.is_some()) {
+        return Err(sqlx::Error::Protocol("Invalid sharing principal".into()));
+    }
+    if (prior_agent, prior_user) == target {
+        return Ok(());
+    }
+    // Keep the historical one revision per grant command, including a removal
+    // with no existing row. Suppress redundant writes to the previous grant.
+    let steps = if prior_agent.is_some() || prior_user.is_some() { 2 } else { 1 };
+    sqlx::query(
+        "UPDATE public.share_configs SET revision=revision+$2,updated_at=now(),updated_by=$3
+         WHERE id=$1 AND deleted_at IS NULL RETURNING id",
+    )
+    .bind(share_id)
+    .bind(steps)
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        "MERGE INTO public.share_grants g USING (
+             SELECT $2::integer AS agent_id,$3::integer AS user_id,true AS keep
+             WHERE $2 IS NOT NULL OR $3 IS NOT NULL
+             UNION ALL SELECT $4::integer,$5::integer,false
+         ) owners ON g.share_id=$1 AND (g.agent_id=owners.agent_id OR g.user_id=owners.user_id)
+         WHEN MATCHED AND NOT owners.keep THEN DELETE
+         WHEN MATCHED AND NOT g.can_write THEN UPDATE SET can_write=true
+         WHEN NOT MATCHED AND owners.keep THEN INSERT (id,share_id,agent_id,user_id,can_write)
+            VALUES(gen_random_uuid(),$1,owners.agent_id,owners.user_id,true)",
+    )
+    .bind(share_id)
+    .bind(prior_agent)
+    .bind(prior_user)
+    .bind(target.0)
+    .bind(target.1)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct Collaborator {
     pub(crate) kind: Kind,
@@ -174,6 +224,25 @@ impl Policy {
         self.revision
     }
 
+    /// The caller creates the owning resource in the same transaction. Read
+    /// the actual defaults from the new row before applying its first grants.
+    pub(crate) async fn create(
+        db: &mut PgConnection,
+        key: Uuid,
+        kind: &str,
+        user: i32,
+    ) -> Result<Self, sqlx::Error> {
+        sqlx::query_as(
+            "INSERT INTO public.share_configs(id,resource_kind,created_by) VALUES($1,$2,$3)
+             RETURNING id,global_access,group_access,revision,'[]'::jsonb AS grants",
+        )
+        .bind(key)
+        .bind(kind)
+        .bind(user)
+        .fetch_one(db)
+        .await
+    }
+
     pub(crate) async fn read(
         db: &mut PgConnection,
         share_id: Uuid,
@@ -189,6 +258,9 @@ impl Policy {
         share_ids: &[Uuid],
         resource_kind: &str,
     ) -> Result<BTreeMap<Uuid, Self>, sqlx::Error> {
+        if share_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let policies = sqlx::query_as::<_, Self>(
             "SELECT c.id, c.global_access, c.group_access, c.revision,
                COALESCE((SELECT jsonb_agg(jsonb_build_object(

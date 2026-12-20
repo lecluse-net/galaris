@@ -1,4 +1,5 @@
 use super::*;
+use sqlx::Acquire;
 use crate::{app::messenger::native_room, core::settings::Settings};
 
 #[test]
@@ -98,10 +99,27 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
         .create(&mut db, requester, None, None, true)
         .await?
         .unwrap();
+    let owner = native_room::personal_room(&mut db, direct.service_id(), connection, requester).await?;
+    assert_eq!(owner.map(|(id, _)| id), Some(room));
     let other = direct
         .create(&mut db, requester, None, None, true)
         .await?
         .unwrap();
+    assert!(native_room::personal_room(&mut db, direct.service_id(), connection, requester)
+        .await?.is_none());
+    // The agent-facing list must apply the same exact direct membership
+    // check to each room, even when only one participant was removed.
+    let mut partial = db.begin().await?;
+    sqlx::query("DELETE FROM public.messenger_room_users WHERE room_id=$1 AND role='member'")
+        .bind(other)
+        .execute(&mut *partial)
+        .await?;
+    let catalogue = crate::app::messenger::native_history::tools::call(
+        &mut partial, agent, requester, connection, serde_json::json!({}), false, None,
+    ).await?;
+    assert_eq!(catalogue["count"], 1);
+    assert_eq!(catalogue["rooms"][0]["id"], room.to_string());
+    partial.rollback().await?;
     let target = native_input::lock_target(&mut db, room, requester)
         .await?
         .unwrap();
@@ -126,41 +144,47 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
     .await?
     .unwrap();
     let image = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO public.messenger_files (id,connection_id,name,mime_type,kind)
-         VALUES ($1,$2,'synthetic.png','image/png','image')",
-    )
-    .bind(image)
-    .bind(connection)
-    .execute(&mut *db)
-    .await?;
-    sqlx::query("INSERT INTO public.messenger_message_files VALUES ($1,0,$2)")
-        .bind(message)
-        .bind(image)
-        .execute(&mut *db)
-        .await?;
+    let audio = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO public.files (id,name,media_type,size_bytes,sha256,backend,storage_key)
-         VALUES ($1,'synthetic.png','image/png',80,repeat('0',64),'disk',$2)",
+         VALUES ($1,'synthetic.png','image/png',80,repeat('0',64),'disk',$2),
+                ($3,'synthetic.ogg','audio/ogg',23,repeat('1',64),'disk',$4)",
     )
     .bind(image)
     .bind(format!("unopened-{image}"))
+    .bind(audio)
+    .bind(format!("unopened-{audio}"))
     .execute(&mut *db)
     .await?;
     let uri = format!("chat://chat:direct:{agent}:{requester}:{room}/{image}");
     let other_uri = format!("chat://chat:direct:{agent}:{requester}:{other}/{image}");
-    sqlx::query(
-        "INSERT INTO public.file_aliases (id,uri,file_id)
-         VALUES (gen_random_uuid(),$1,$3),(gen_random_uuid(),$2,$3)",
+    let audio_uri = target.file_uri(audio);
+    let mut broken = db.begin().await?;
+    assert!(native_input::publish_post(
+        &mut broken, &target, message, None, None, &[image, Uuid::new_v4()], &[],
+    ).await.is_err());
+    broken.rollback().await?;
+    // Neither the first file nor its alias was retained from the rejected pair.
+    native_input::publish_post(&mut db, &target, message, None, None, &[audio, image], &[]).await?;
+    let linked: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT f.id,f.kind FROM public.messenger_message_files l
+         JOIN public.messenger_files f ON f.id=l.file_id WHERE l.message_id=$1 ORDER BY l.position",
     )
-    .bind(&uri)
-    .bind(&other_uri)
-    .bind(image)
-    .execute(&mut *db)
+    .bind(message)
+    .fetch_all(&mut *db)
     .await?;
+    assert_eq!(linked, [(audio, "audio".to_owned()), (image, "image".to_owned())]);
+    crate::core::storage::add_alias(&mut db, image, &other_uri).await?;
     assert_eq!(
         resolve_chat_image(&mut db, room, agent, requester, reader, &uri).await?,
         Some(image)
+    );
+    // A forged alias for the same file must not inherit the successful
+    // lookup. Both repeated valid references keep their original positions.
+    let references = [&uri[..], &other_uri, "not-a-reference", &uri, &audio_uri];
+    assert_eq!(
+        resolve_chat_files(&mut db, room, agent, requester, reader, &references).await?,
+        [Some((image, true)), None, None, Some((image, true)), Some((audio, false))]
     );
     for (room_id, receiving_agent, user, role, reference) in [
         (room, agent, requester, admin, uri.as_str()),
@@ -227,12 +251,20 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
         resolve_chat_image(&mut db, room, agent, requester, admin, &uri).await?,
         None
     );
+    assert_eq!(
+        resolve_chat_files(&mut db, room, agent, requester, admin, &references).await?,
+        [None; 5]
+    );
     sqlx::query("UPDATE public.assignments SET deleted_at=NULL WHERE user_id=$1 AND role_id=$2")
         .bind(requester)
         .bind(admin)
         .execute(&mut *db)
         .await?;
 
+    assert_eq!(
+        native_input::voice_channel(&mut db, room).await?,
+        Some((connection, target.locator.clone()))
+    );
     sqlx::query(
         "INSERT INTO public.connection_params (connection_id,param_name,param_value)
          VALUES ($1,'chat.channel_enabled','false')",
@@ -244,6 +276,7 @@ async fn postgres_chat_image_resolution_holds_the_published_source_and_current_g
         resolve_chat_image(&mut db, room, agent, requester, admin, &uri).await?,
         None
     );
+    assert_eq!(native_input::voice_channel(&mut db, room).await?, None);
     sqlx::query("DELETE FROM public.connection_params WHERE connection_id=$1 AND param_name='chat.channel_enabled'")
         .bind(connection).execute(&mut *db).await?;
     sqlx::query("UPDATE public.messenger_messages SET metadata=metadata || '{\"conversation_output_pending\":true}' WHERE id=$1")

@@ -69,18 +69,34 @@ async fn remove(
     if !actor.web_session {
         actor.lock_identity(&mut tx, &headers).await?;
     }
-    let agent = scope.actor_agent_id;
-    let global = match agent {
+    retire(&mut tx, &actor, id, scope.actor_agent_id).await?;
+    crate::core::events::Fact::DocumentDeleted.commit(tx).await?;
+    Ok(Json(json!({"document_id":id,"resources_deleted":0})))
+}
+
+/// Authorize, revoke and retire the source under the same sharing lock.
+/// The HTTP adapter owns request validation and the final event commit.
+async fn retire(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: &Actor,
+    id: Uuid,
+    agent: Option<i32>,
+) -> Result<(), ApiError> {
+    let (global, data_admin) = match agent {
         Some(id) if id <= 0 => {
             return Err(ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Invalid agent identity",
             ));
         }
-        Some(id) => create::lock_managed_agent(&mut tx, &actor, id).await?,
+        Some(id) => (create::lock_managed_agent(tx, actor, id).await?, false),
         None => {
-            authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"])
-                .await?
+            let grants = authorize::lock_granted_codes_in(
+                tx, actor.user.id, actor.role_id,
+                &["AGENT_MANAGE_ALL", "DOCUMENT_ADMIN", "DATASET_ADMIN"],
+            ).await?;
+            (grants.contains("AGENT_MANAGE_ALL"),
+             grants.contains("DOCUMENT_ADMIN") || grants.contains("DATASET_ADMIN"))
         }
     };
     // Selecting an Agent always binds deletion to that principal, even for
@@ -100,7 +116,7 @@ async fn remove(
         .bind(false)
         .bind(global)
         .bind(false)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Document not found"))?;
     let owner = match agent {
@@ -109,15 +125,7 @@ async fn remove(
     };
     let data = target.document_format == "data" && !administrative;
     if data {
-        let admin = agent.is_none()
-            && authorize::lock_any(
-                &mut tx,
-                actor.user.id,
-                actor.role_id,
-                &["DOCUMENT_ADMIN", "DATASET_ADMIN"],
-            )
-            .await?;
-        if !(owner || admin && target.allowed) {
+        if !(owner || data_admin && target.allowed) {
             return Err(ApiError::new(
                 StatusCode::NOT_FOUND,
                 "Dataset not found or unavailable",
@@ -129,7 +137,7 @@ async fn remove(
                 "A managed Document cannot be deleted",
             ));
         }
-        data_lifecycle::retire_data(&mut tx, id, target.share_id, actor.user.id).await?;
+        data_lifecycle::retire_data(tx, id, target.share_id, actor.user.id).await?;
     } else {
         if !administrative && !target.can_write {
             return Err(ApiError::new(
@@ -149,43 +157,32 @@ async fn remove(
                 "Only the owner can delete a document",
             ));
         }
-        manager_projection::revoke_document(&mut tx, id, target.share_id).await?;
-        forget(&mut tx, id, actor.user.id).await?;
-        crate::app::memory::stage_document_structure(&mut tx, &[id], &[]).await?;
+        manager_projection::revoke_document(tx, id, target.share_id).await?;
+        forget(tx, id, actor.user.id).await?;
+        crate::app::memory::stage_document_structure(tx, &[id], &[]).await?;
     }
-    websocket::notify(&mut tx,"document.delete",None,json!({
+    websocket::notify(tx,"document.delete",None,json!({
         "id":id,"node_kind":"document","owner_agent_id":target.owner_agent_id,
         "owner_user_id":target.owner_user_id,"revision":target.revision,"lock_version":target.lock_version
     })).await?;
-    websocket::notify(&mut tx, "document.invalidate", None, json!({})).await?;
-    crate::core::events::Fact::DocumentDeleted.commit(tx).await?;
-    Ok(Json(json!({"document_id":id,"resources_deleted":0})))
+    websocket::notify(tx, "document.invalidate", None, json!({})).await?;
+    Ok(())
 }
 
 async fn forget(tx: &mut Transaction<'_, Postgres>, id: Uuid, user: i32) -> Result<(), ApiError> {
     let mut retired = Vec::new();
-    for collection in ["attachments", "content-revisions"] {
-        let prefix = format!("document://{id}/{collection}/");
-        let has_aliases: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM public.file_aliases WHERE starts_with(uri,$1))",
-        )
-        .bind(&prefix)
-        .fetch_one(&mut **tx)
-        .await?;
-        if has_aliases {
-            let root = storage::configured_file_root().ok_or_else(ApiError::internal)?;
-            retired.extend(
-                storage::retire_file_references(tx, &root, &prefix, Some(user))
-                    .await
-                    .map_err(|error| match error {
-                        storage::PurgeError::Database(cause) => ApiError::from(cause),
-                        _ => ApiError::new(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "Document storage unavailable",
-                        ),
-                    })?,
-            );
-        }
+    let prefixes = ["attachments", "content-revisions"]
+        .map(|collection| format!("document://{id}/{collection}/"));
+    for prefix in storage::alias_prefixes(tx, &prefixes).await? {
+        let root = storage::configured_file_root().ok_or_else(ApiError::internal)?;
+        retired.extend(
+            storage::retire_file_references(tx, &root, &prefix, Some(user))
+                .await
+                .map_err(|error| match error {
+                    storage::PurgeError::Database(cause) => ApiError::from(cause),
+                    _ => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "Document storage unavailable"),
+                })?,
+        );
     }
     // A provider pointer can occur in multiple revisions. Preserve one
     // durable cleanup intent per distinct pointer before erasing the rows.
@@ -218,7 +215,9 @@ async fn forget(tx: &mut Transaction<'_, Postgres>, id: Uuid, user: i32) -> Resu
         .execute(&mut **tx)
         .await?;
     let attachments: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE public.document_attachments SET active=false WHERE document_id=$1 RETURNING id",
+        "WITH retired AS (
+            UPDATE public.document_attachments SET active=false WHERE document_id=$1 AND active
+         ) SELECT id FROM public.document_attachments WHERE document_id=$1",
     )
     .bind(id)
     .fetch_all(&mut **tx)

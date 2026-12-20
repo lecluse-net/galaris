@@ -6,12 +6,12 @@ impl Inputs {
         tx: &mut Tx<'_>,
         dossier: &Value,
     ) -> Result<(), InferenceError> {
-        let count=sqlx::query("UPDATE public.conversation_rounds SET process_preparations=coalesce(process_preparations,'{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)
-   WHERE id=$1 AND room_id=$4 AND requester_user_id=$5 AND coalesce(process_preparations->$2::text,'null'::jsonb)=$6
-   AND octet_length((coalesce(process_preparations,'{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb))::text)<=2000000")
-   .bind(self.origin).bind(&self.row.workflow).bind(dossier).bind(self.room).bind(self.user).bind(&self.prior)
-   .execute(&mut **tx).await.map_err(storage)?.rows_affected();
-        if count != 1 {
+        if !crate::app::conversation::save_preparation(
+            tx, self.origin, self.room, self.user, &self.row.workflow, &self.prior, dossier,
+        )
+        .await
+        .map_err(storage)?
+        {
             return Err(DENIED);
         }
         Ok(())
@@ -56,8 +56,11 @@ impl Inputs {
       .bind(format!("{}{}",Uuid::new_v4().simple(),Uuid::new_v4().simple())).bind(&snapshot).bind(json!(self.known))
       .bind(format!("conversation-preparation:{}:{}:1",self.origin,self.definition)).bind(metadata).bind(json!(changes))
       .execute(&mut **tx).await.map_err(storage)?;
-            sqlx::query("INSERT INTO public.conversation_process_links(id,round_id,process_run_id,action_key) VALUES($1,$2,$3,$4)")
-      .bind(Uuid::new_v4()).bind(self.origin).bind(run).bind(format!("input-preparation:{}",self.definition)).execute(&mut **tx).await.map_err(storage)?;
+            crate::app::conversation::link_process(
+                tx, self.origin, run, &format!("input-preparation:{}", self.definition),
+            )
+            .await
+            .map_err(storage)?;
             admission::event(
                 tx,
                 run,

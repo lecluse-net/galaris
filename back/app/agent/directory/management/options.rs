@@ -28,11 +28,12 @@ impl Permit {
         }
         let global = self.global_manager && self.global_delegation;
         if category == "managers" {
-            let items:Vec<Value>=sqlx::query_scalar(
-                "SELECT jsonb_build_object('id',id,'agent_id',null,'label',coalesce(nullif(display_name,''),email))
-                 FROM public.users WHERE is_active AND ($1 OR id=$2)
-                 ORDER BY id OFFSET $3 LIMIT $4 FOR SHARE")
-                .bind(global).bind(self.manager).bind(skip).bind(limit).fetch_all(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
+            let labels = crate::core::user::lock_manager_labels(tx, self.manager, global, skip, limit)
+                .await
+                .map_err(|_| InferenceError::Storage)?;
+            let items: Vec<_> = labels.into_iter()
+                .map(|(id, label)| json!({"id":id,"agent_id":null,"label":label}))
+                .collect();
             let mut page = json!({"agent_id":null,"items":items,"skip":skip,"limit":limit});
             // Only the single-manager variant carries a total in the API.
             if !global {
@@ -40,24 +41,13 @@ impl Permit {
             }
             return Ok(page);
         }
-        let (source,order)=match category.as_str(){
-            "profiles"=>("SELECT id,jsonb_build_object('id',id,'label',label,'agent_id',null) AS item FROM public.llm_profiles","id"),
-            "harnesses"=>("SELECT id,name,jsonb_build_object('id',id,'agent_id',null,'name',name,'provider_code',provider_code,
-                'driver_code',driver_code,'enabled',enabled) AS item FROM public.harnesses
-                WHERE provider_code='openai_messages' AND enabled AND deleted_at IS NULL","lower(name),name,id"),
-            "voices"=>("SELECT m.id,m.label,jsonb_build_object('value','tts:'||m.id::text,'label',m.label,'agent_id',null) AS item
-                FROM public.llms m JOIN public.llm_providers p ON p.id=m.llm_provider_id
-                WHERE m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active AND m.service_capabilities ? 'speech'","label,id"),
-            _=>return Err(INVALID),
-        };
-        let sql=format!("WITH choices AS ({source}), page AS (SELECT * FROM choices ORDER BY {order} OFFSET $1 LIMIT $2)
-            SELECT coalesce(jsonb_agg(item ORDER BY {order}),'[]'::jsonb),(SELECT count(*) FROM choices) FROM page");
-        let (items, total): (Value, i64) = sqlx::query_as(&sql)
-            .bind(skip)
-            .bind(limit)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|_| InferenceError::Storage)?;
+        use crate::app::{harnesses::external, llm::profile_selection};
+        let (items, total) = match category.as_str() {
+            "profiles" => profile_selection::profile_options(tx, skip, limit).await,
+            "harnesses" => external::options(tx, skip, limit).await,
+            "voices" => profile_selection::speech_options(tx, skip, limit).await,
+            _ => return Err(INVALID),
+        }.map_err(|_| InferenceError::Storage)?;
         Ok(json!({"agent_id":null,"items":items,"total":total,"skip":skip,"limit":limit}))
     }
 }

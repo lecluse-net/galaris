@@ -2,14 +2,15 @@
 
 use axum::http::StatusCode;
 use chrono::{DateTime, TimeDelta, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{FromRow, PgConnection};
 use url::{Position, Url};
+use uuid::Uuid;
 
 use crate::{
     app::services::{calendar, management_read::is_sealed_connection_value},
     bridge::calendar::transport::parse_https,
-    core::{http::ApiError, params::crypto::Encryption},
+    core::{events::Fact, http::ApiError, params::crypto::Encryption},
 };
 
 #[derive(FromRow)]
@@ -136,6 +137,63 @@ impl Feed {
     }
 }
 
+/// Service admission already pinned the primary account. The Calendar
+/// connection's management scope can include other agents' provider feeds.
+pub(super) async fn delegated_connections(
+    db: &mut PgConnection,
+    connection: i32,
+    agent: i32,
+    delegated: Option<&[i32]>,
+) -> Result<Vec<i32>, sqlx::Error> {
+    sqlx::query_scalar("SELECT c.id FROM public.connections c
+        JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
+        JOIN public.services s ON s.id=c.service_id
+        WHERE c.active AND (s.code='calendar' AND NOT s.can_disable OR jsonb_typeof(s.calendar_config)='object')
+        AND (c.id=$1 OR c.agent_id<>$2 AND ($3::integer[] IS NULL OR c.agent_id=ANY($3)))
+        ORDER BY c.id FOR SHARE OF c,a,s")
+        .bind(connection).bind(agent).bind(delegated)
+        .fetch_all(db).await
+}
+
+/// Native calendars have no credentials to resolve. Lock only missing
+/// accounts and recheck them in the statement following lock acquisition.
+pub(super) async fn ensure_delegated(
+    db: &mut PgConnection,
+    ids: &[i32],
+    service: i32,
+    native: bool,
+    key: &Encryption,
+) -> Result<(), ApiError> {
+    let missing: Vec<i32> = sqlx::query_scalar(
+        "SELECT c.id FROM public.connections c
+         WHERE c.id=ANY($1) AND c.service_id=$2 AND c.active AND NOT EXISTS
+           (SELECT FROM public.calendar_feeds f WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
+         ORDER BY c.id FOR UPDATE OF c NOWAIT",
+    ).bind(ids).bind(service).fetch_all(&mut *db).await?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    if native {
+        sqlx::query(
+            "INSERT INTO public.calendar_feeds
+                (connection_id,label,source_kind,is_default,writable,initialized,sync_requested,actions_enabled)
+             SELECT c.id,'Personal agenda','internal',true,true,true,false,true
+             FROM public.connections c
+             JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
+             WHERE c.id=ANY($1) AND c.active AND NOT EXISTS (
+                 SELECT FROM public.calendar_feeds f WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
+             ORDER BY c.id",
+        ).bind(missing).execute(db).await?;
+    } else {
+        for id in missing {
+            let held = lock_account(db, id, 0, true).await?
+                .ok_or_else(|| super::router::missing("Calendar connection not found"))?;
+            ensure(db, id, &held, Some(key)).await?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn list(
     db: &mut PgConnection,
     user: i32,
@@ -178,6 +236,108 @@ pub(super) async fn scoped(
     .fetch_all(db).await
 }
 
+fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Ok(Some(Option::deserialize(d)?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Changes {
+    pub(super) label: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub(super) owner_label: Option<Option<String>>,
+    active: Option<bool>,
+    actions_enabled: Option<bool>,
+}
+
+/// Serialize feed changes with provisioning and scheduling. Unchanged settings
+/// do not replace trigger snapshots or emit a change notification.
+pub(super) async fn update(
+    db: &mut PgConnection,
+    id: i32,
+    user: i32,
+    global: bool,
+    data: Changes,
+    key: Option<&Encryption>,
+) -> Result<Vec<Fact>, ApiError> {
+    let before = super::event_store::feed(db, id, user, global, true).await?;
+    if !before.connection_active {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Calendar connection is inactive"));
+    }
+    if data.active == Some(false) && before.personal_default() {
+        return Err(super::router::invalid("The default personal agenda cannot be disabled"));
+    }
+    let mut facts = Vec::new();
+    if let Some(active) = data.active && active != before.active {
+        facts.push(if active { Fact::CalendarEnabled } else { Fact::CalendarDisabled });
+    }
+    if facts.is_empty()
+        && data.label.as_ref().is_none_or(|label| label == &before.label)
+        && data.owner_label.as_ref().is_none_or(|owner| owner == &before.owner_label)
+        && data.actions_enabled.is_none_or(|enabled| enabled == before.configured_actions)
+    {
+        return Ok(facts);
+    }
+    facts.push(Fact::CalendarUpdated);
+    sqlx::query(
+        "UPDATE public.calendar_feeds SET label=COALESCE($2,label),
+             owner_label=CASE WHEN $3 THEN $4 ELSE owner_label END, active=COALESCE($5,active),
+             actions_enabled=COALESCE($6,actions_enabled),updated_at=clock_timestamp(),updated_by=$7
+         WHERE id=$1",
+    )
+    .bind(id).bind(data.label).bind(data.owner_label.is_some()).bind(data.owner_label.flatten())
+    .bind(data.active).bind(data.actions_enabled).bind(user).execute(&mut *db).await?;
+    if data.active == Some(true) && !before.active {
+        super::dispatch::wake(db).await?;
+        if before.source_kind != "internal" {
+            super::sync::wake(db).await?;
+        }
+    }
+    if data.actions_enabled.is_some() {
+        let feed = super::event_store::feed(db, id, user, global, false).await?;
+        super::event_store::replan_feed(db, &feed, key.ok_or_else(ApiError::internal)?).await?;
+    }
+    Ok(facts)
+}
+
+pub(super) async fn delete(db: &mut PgConnection, id: i32, user: i32) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE public.calendar_feeds SET deleted_at=clock_timestamp(),deleted_by=$2,
+          lease_token=NULL,lease_expires_at=NULL WHERE id=$1",
+    )
+    .bind(id).bind(user).execute(&mut *db).await?;
+    crate::app::connection::resources::forget_calendar(db, id, None).await?;
+    Ok(())
+}
+
+pub(super) async fn request_sync(
+    db: &mut PgConnection,
+    feed: &super::event_store::Feed,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let run = sqlx::query_scalar(
+        "WITH pending AS (
+            SELECT id FROM public.calendar_sync_runs
+            WHERE calendar_id=$1 AND state IN ('queued','running') ORDER BY started_at DESC LIMIT 1
+         ), queued AS (
+            INSERT INTO public.calendar_sync_runs(id,calendar_id,source_revision,stage,state)
+            SELECT gen_random_uuid(),id,source_revision,'queued','queued' FROM public.calendar_feeds
+            WHERE id=$1 AND source_kind<>'internal' AND NOT EXISTS (SELECT FROM pending)
+            RETURNING id
+         ) SELECT id FROM pending UNION ALL SELECT id FROM queued",
+    )
+    .bind(feed.id).fetch_optional(&mut *db).await?;
+    sqlx::query(
+        "UPDATE public.calendar_feeds SET sync_requested=true,next_sync_at=NULL
+         WHERE id=$1 AND (NOT sync_requested OR next_sync_at IS NOT NULL)",
+    ).bind(feed.id).execute(&mut *db).await?;
+    if run.is_some() {
+        super::sync::wake(db).await?;
+    }
+    Ok(run)
+}
+
 #[derive(FromRow)]
 pub(super) struct Account {
     pub(super) agent_id: Option<i32>,
@@ -213,6 +373,15 @@ fn invalid(detail: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail)
 }
 
+pub(super) fn provider_root(kind: &str) -> Option<&'static str> {
+    match kind {
+        "google" => Some("https://www.googleapis.com/calendar/v3/users/me/calendarList"),
+        "microsoft" => Some("https://graph.microsoft.com/v1.0/me/calendars"),
+        "icloud" => Some("https://caldav.icloud.com/"),
+        _ => None,
+    }
+}
+
 fn provider_error(error: calendar::CalendarConnectionError) -> ApiError {
     match error {
         calendar::CalendarConnectionError::Database(cause) => cause.into(),
@@ -223,6 +392,36 @@ fn provider_error(error: calendar::CalendarConnectionError) -> ApiError {
 
 /// Caller holds the connection row lock so GETs and configuration writes cannot
 /// create competing defaults. Provisioning never contacts a remote provider.
+async fn insert_default(
+    db: &mut PgConnection,
+    connection: i32,
+    actions: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO public.calendar_feeds
+            (connection_id,label,source_kind,is_default,writable,initialized,sync_requested,actions_enabled)
+         VALUES ($1,'Personal agenda','internal',true,true,true,false,$2)",
+    )
+    .bind(connection).bind(actions).execute(db).await?;
+    Ok(())
+}
+
+/// The connection facade serializes first opens. An existing list already
+/// proves that no default needs provisioning in this transaction.
+pub(super) async fn personal(
+    db: &mut PgConnection,
+    user: i32,
+) -> Result<(Vec<Feed>, bool), sqlx::Error> {
+    let (connection, changed) =
+        crate::app::connection::ensure_personal(db, user, "calendar").await?;
+    let mut feeds = list(db, user, false, Some(connection), None, None).await?;
+    if feeds.is_empty() {
+        insert_default(db, connection, false).await?;
+        feeds = list(db, user, false, Some(connection), None, None).await?;
+    }
+    Ok((feeds, changed))
+}
+
 pub(super) async fn ensure(
     db: &mut PgConnection,
     connection: i32,
@@ -240,15 +439,7 @@ pub(super) async fn ensure(
         return Ok(());
     }
     if account.native {
-        sqlx::query(
-            "INSERT INTO public.calendar_feeds
-                (connection_id,label,source_kind,is_default,writable,initialized,sync_requested,actions_enabled)
-             VALUES ($1,'Personal agenda','internal',true,true,true,false,$2)",
-        )
-        .bind(connection).bind(account.agent_id.is_some())
-        .execute(db)
-        .await?;
-        return Ok(());
+        return insert_default(db, connection, account.agent_id.is_some()).await.map_err(Into::into);
     }
     if !account.external {
         return Err(invalid("Connection is not a Calendar connection"));
@@ -284,11 +475,9 @@ pub(super) async fn ensure(
         )
         .await
         .map_err(provider_error)?;
-    let root = match kind {
-        "google" => "https://www.googleapis.com/calendar/v3/users/me/calendarList",
-        "microsoft" => "https://graph.microsoft.com/v1.0/me/calendars",
-        "icloud" => "https://caldav.icloud.com/",
-        "ical" | "caldav" => {
+    let root = match provider_root(kind) {
+        Some(root) => root,
+        None if matches!(kind, "ical" | "caldav") => {
             let Some(url) = credentials.get("url") else {
                 return if binding.maps("url") {
                     Err(invalid("Invalid Calendar connection parameters"))
@@ -302,6 +491,8 @@ pub(super) async fn ensure(
     };
     let root = parse_https(root).map_err(|_| invalid("Invalid Calendar connection parameters"))?;
     let timezone = binding.setting("timezone").unwrap_or("Europe/Paris");
+    // Provisioning historically accepts aliases from the current database.
+    // This check runs only on first creation of an external feed.
     let known: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_timezone_names WHERE name=$1)")
             .bind(timezone)
@@ -347,7 +538,8 @@ pub(super) async fn ensure(
     .bind(secret("username"))
     .bind(secret("password"))
     .bind(interval)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
+    super::sync::wake(db).await?;
     Ok(())
 }

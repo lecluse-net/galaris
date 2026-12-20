@@ -20,6 +20,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -133,31 +134,43 @@ pub(crate) async fn forget(
     Ok(())
 }
 
-async fn current(
+/// The connection remains locked through this lookup. Opening a sharing
+/// preview must never create a policy or confer a grant.
+async fn sharing_policy(
     db: &mut PgConnection,
     id: i32,
     target: &Target,
-    user: i32,
-) -> Result<(Option<Policy>, Sharing), ApiError> {
-    let recipients = directory(db).await?;
-    let owner = (Kind::User, user);
+    create_for: Option<i32>,
+) -> Result<Option<(Uuid, Policy)>, ApiError> {
     let key = sqlx::query_scalar::<_, Uuid>(
-        "SELECT share_id FROM connection_resource_shares
-        WHERE connection_id=$1 AND resource_kind=$2 AND locator=$3",
+        "SELECT share_id FROM public.connection_resource_shares
+         WHERE connection_id=$1 AND resource_kind=$2 AND locator=$3",
     )
     .bind(id)
     .bind(&target.kind)
     .bind(&target.locator)
     .fetch_optional(&mut *db)
     .await?;
-    let Some(key) = key else {
-        return Ok((None, Sharing::preview(&recipients, owner)));
+    if let Some(key) = key {
+        let policy = Policy::read(db, key, &target.kind).await?.ok_or_else(unavailable)?;
+        return Ok(Some((key, policy)));
+    }
+    let Some(user) = create_for else {
+        return Ok(None);
     };
-    let policy = Policy::read(db, key, &target.kind)
-        .await?
-        .ok_or_else(unavailable)?;
-    let view = policy.state(&recipients, Some(owner), true, policy.revision());
-    Ok((Some(policy), view))
+    let key = Uuid::new_v4();
+    let policy = Policy::create(db, key, &target.kind, user).await?;
+    sqlx::query(
+        "INSERT INTO public.connection_resource_shares(share_id,connection_id,resource_kind,locator)
+         VALUES($1,$2,$3,$4)",
+    )
+    .bind(key)
+    .bind(id)
+    .bind(&target.kind)
+    .bind(&target.locator)
+    .execute(db)
+    .await?;
+    Ok(Some((key, policy)))
 }
 
 async fn inspect(
@@ -168,7 +181,12 @@ async fn inspect(
     Query(target): Query<Target>,
 ) -> Result<Json<Sharing>, ApiError> {
     let mut tx = owner(&state, &actor, &headers, id, &target).await?;
-    let (_, view) = current(&mut tx, id, &target, actor.user.id).await?;
+    let recipients = directory(&mut tx).await?;
+    let owner = (Kind::User, actor.user.id);
+    let view = match sharing_policy(&mut tx, id, &target, None).await? {
+        Some((_, policy)) => policy.state(&recipients, Some(owner), true, policy.revision()),
+        None => Sharing::preview(&recipients, owner),
+    };
     tx.commit().await?;
     Ok(Json(view))
 }
@@ -182,31 +200,12 @@ async fn replace(
     Json(update): Json<Update>,
 ) -> Result<Json<Sharing>, ApiError> {
     let mut tx = owner(&state, &actor, &headers, id, &target).await?;
-    let (policy, view) = current(&mut tx, id, &target, actor.user.id).await?;
-    let policy = if let Some(policy) = policy {
-        policy
-    } else {
-        let key = Uuid::new_v4();
-        sqlx::query("INSERT INTO share_configs(id,resource_kind,created_by) VALUES($1,$2,$3)")
-            .bind(key)
-            .bind(&target.kind)
-            .bind(actor.user.id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT INTO connection_resource_shares(share_id,connection_id,resource_kind,locator)
-                    VALUES($1,$2,$3,$4)",
-        )
-        .bind(key)
-        .bind(id)
-        .bind(&target.kind)
-        .bind(&target.locator)
-        .execute(&mut *tx)
-        .await?;
-        Policy::read(&mut tx, key, &target.kind)
-            .await?
-            .ok_or_else(unavailable)?
-    };
+    let recipients = directory(&mut tx).await?;
+    let owner = (Kind::User, actor.user.id);
+    let (key, policy) = sharing_policy(&mut tx, id, &target, Some(actor.user.id))
+        .await?
+        .ok_or_else(unavailable)?;
+    let view = policy.state(&recipients, Some(owner), true, policy.revision());
     policy
         .replace(&mut tx, &view, &update)
         .await
@@ -217,7 +216,8 @@ async fn replace(
             UpdateError::UnknownRecipient => invalid("Unknown recipient"),
             UpdateError::Database(e) => e.into(),
         })?;
-    let (_, view) = current(&mut tx, id, &target, actor.user.id).await?;
+    let updated = Policy::read(&mut tx, key, &target.kind).await?.ok_or_else(unavailable)?;
+    let view = updated.state(&recipients, Some(owner), true, updated.revision());
     tx.commit().await?;
     Ok(Json(view))
 }
@@ -245,9 +245,11 @@ async fn shared(
     if query.skip < 0 || !(1..=500).contains(&limit) {
         return Err(invalid("Invalid page"));
     }
-    authorize::require_any(&state.pool, &actor, &headers, &[read, edit]).await?;
-    let mut tx = state.pool.begin().await?;
-    let editable = authorize::check_any_in(&mut *tx, &actor, &[edit]).await?;
+    let grants = authorize::granted_codes_in(&state.pool, &actor, &[read, edit]).await?;
+    let editable = grants.contains(edit);
+    if !editable && !grants.contains(read) {
+        return Err(authorize::missing_privileges(&headers, &[read, edit]));
+    }
     let entries = sqlx::query_as::<_, (i32, String, String, bool, Option<i32>)>(
         "SELECT c.id,s.code,r.locator,e.can_write,ev.calendar_id FROM connection_resource_shares r
          JOIN share_effective_access e ON e.share_id=r.share_id
@@ -264,9 +266,8 @@ async fn shared(
     .bind(&target.kind)
     .bind(query.skip)
     .bind(limit)
-    .fetch_all(&mut *tx)
+    .fetch_all(&state.pool)
     .await?;
-    tx.commit().await?;
     Ok(Json(entries.into_iter().map(|(id,code,locator,write,calendar)|json!({
         "calendar_id":calendar,
         "connection_id":id,"service_code":code,"locator":locator,"can_write":editable && write
@@ -279,6 +280,130 @@ pub(crate) enum Reader {
     Agent(i32),
 }
 
+/// Read access to every requested personal calendar is mandatory. Lock the
+/// live owners first, then check only the non-owned calendars. Sharing one
+/// event does not grant visibility of the calendar that contains it.
+pub(crate) async fn require_calendars(
+    db: &mut PgConnection,
+    user: i32,
+    calendars: &[(i32, i32)],
+) -> Result<(), ApiError> {
+    if calendars.is_empty() {
+        return Ok(());
+    }
+    let ids = calendars.iter().map(|&(account, _)| account).collect::<Vec<_>>();
+    let owners = sqlx::query_as::<_, (i32, i32)>(
+        "SELECT c.id,c.user_id FROM public.connections c
+         JOIN public.users u ON u.id=c.user_id AND u.is_active
+         WHERE c.id=ANY($1) AND c.active ORDER BY c.id FOR SHARE OF c,u",
+    )
+    .bind(ids)
+    .fetch_all(&mut *db)
+    .await?
+    .into_iter()
+    .collect::<std::collections::BTreeMap<_, _>>();
+    let mut shared = std::collections::BTreeSet::new();
+    for &(account, calendar) in calendars {
+        if *owners.get(&account).ok_or_else(unavailable)? != user {
+            shared.insert((account, calendar.to_string()));
+        }
+    }
+    if shared.is_empty() {
+        return Ok(());
+    }
+    let (accounts, locators): (Vec<_>, Vec<_>) = shared.into_iter().unzip();
+    let allowed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM unnest($1::int[],$2::text[]) t(account,locator)
+         CROSS JOIN LATERAL (
+            SELECT e.id FROM public.connection_resource_shares r
+            JOIN public.share_effective_access e ON e.share_id=r.share_id
+            WHERE r.connection_id=t.account AND r.resource_kind='calendar'
+              AND r.locator=t.locator AND e.user_id=$3
+            ORDER BY e.id LIMIT 1 FOR SHARE OF e,r
+         ) access",
+    )
+    .bind(&accounts)
+    .bind(locators)
+    .bind(user)
+    .fetch_one(db)
+    .await?;
+    if allowed != accounts.len() as i64 {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+/// An account selector can locate a potentially shared mailbox. The provider
+/// must still check the requested resource or folder before returning data.
+pub(crate) async fn has_mail_share(
+    db: &mut PgConnection,
+    id: i32,
+    user: i32,
+    write: bool,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.connection_resource_shares r
+            JOIN public.share_effective_access e ON e.share_id=r.share_id
+            WHERE r.connection_id=$1 AND e.user_id=$2 AND r.resource_kind IN ('mail_folder','mail_message')
+              AND (NOT $3 OR e.can_write))",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(write)
+    .fetch_one(db)
+    .await
+}
+
+/// Keep the folder grants stable after rechecking the loaded mailbox.
+pub(crate) async fn mail_folder_grants(
+    db: &mut PgConnection,
+    id: i32,
+    user: i32,
+) -> Result<BTreeMap<String, bool>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, bool)>(
+        "SELECT r.locator,e.can_write FROM public.connection_resource_shares r
+         JOIN public.share_effective_access e ON e.share_id=r.share_id
+         WHERE r.connection_id=$1 AND r.resource_kind='mail_folder' AND e.user_id=$2
+         ORDER BY r.locator FOR SHARE OF r,e",
+    )
+    .bind(id)
+    .bind(user)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Prefixes are only candidates. The Mail provider must confirm the remote
+/// hierarchy delimiter before using an inherited folder grant.
+pub(crate) async fn mail_folder_candidates(
+    db: &mut PgConnection,
+    reader: Reader,
+    account: i32,
+    folder: &str,
+    write: bool,
+) -> Result<Vec<String>, sqlx::Error> {
+    let (user, agent) = match reader {
+        Reader::User(id) => (Some(id), None),
+        Reader::Agent(id) => (None, Some(id)),
+    };
+    sqlx::query_scalar(
+        "SELECT r.locator FROM public.connection_resource_shares r
+         JOIN public.share_effective_access e ON e.share_id=r.share_id
+         JOIN public.connections c ON c.id=r.connection_id AND c.active
+         JOIN public.users u ON u.id=c.user_id AND u.is_active
+         WHERE r.connection_id=$1 AND (e.user_id=$2 OR e.agent_id=$3)
+           AND r.resource_kind='mail_folder' AND starts_with($4,r.locator)
+           AND (NOT $5 OR e.can_write) ORDER BY r.locator FOR SHARE OF r,e,c,u",
+    )
+    .bind(account)
+    .bind(user)
+    .bind(agent)
+    .bind(folder)
+    .bind(write)
+    .fetch_all(db)
+    .await
+}
+
 /// Lock both the source and a sufficient effective grant through a mutation.
 /// For external reads, call again before returning the provider response.
 pub(crate) async fn require(
@@ -288,16 +413,80 @@ pub(crate) async fn require(
     targets: &[(&str, String)],
     write: bool,
 ) -> Result<(), ApiError> {
+    require_personal(db, reader, id, targets, write, false).await
+}
+
+pub(crate) async fn require_address_book(
+    db: &mut PgConnection,
+    reader: Reader,
+    book: i32,
+    keys: &[(&str, String)],
+    write: bool,
+) -> Result<(), ApiError> {
+    require_personal(db, reader, book, keys, write, true).await
+}
+
+/// A human can use a managed agent's active CardDAV connection directly.
+/// A delegated operation must supply the exact Service selected by the tool.
+/// Other readers need a grant from a live personal account.
+pub(crate) async fn require_carddav(
+    db: &mut PgConnection,
+    reader: Reader,
+    book: i32,
+    keys: &[(&str, String)],
+    write: bool,
+    service_code: Option<&str>,
+) -> Result<(), ApiError> {
+    let managed = match (reader, service_code) {
+        (Reader::User(user), None) => sqlx::query(
+            "SELECT c.id FROM public.connections c JOIN public.agents a ON a.id=c.agent_id
+             WHERE c.id=$1 AND c.active AND a.user_id=$2 AND a.deleted_at IS NULL FOR SHARE OF a,c",
+        )
+        .bind(book)
+        .bind(user)
+        .fetch_optional(&mut *db)
+        .await?
+        .is_some(),
+        (Reader::Agent(agent), Some(code)) => sqlx::query_scalar::<_, bool>(
+            "SELECT coalesce(c.agent_id=$2,false) FROM public.connections c
+             JOIN public.services s ON s.id=c.service_id WHERE c.id=$1 AND c.active AND s.code=$3
+             AND jsonb_typeof(s.carddav_config)='object' FOR SHARE OF c,s",
+        )
+        .bind(book)
+        .bind(agent)
+        .bind(code)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or_else(unavailable)?,
+        _ => return Err(unavailable()),
+    };
+    if managed {
+        return Ok(());
+    }
+    require(db, reader, book, keys, write).await
+}
+
+async fn require_personal(
+    db: &mut PgConnection,
+    reader: Reader,
+    id: i32,
+    targets: &[(&str, String)],
+    write: bool,
+    native_contacts: bool,
+) -> Result<(), ApiError> {
     let (user, agent) = match reader {
         Reader::User(id) => (Some(id), None),
         Reader::Agent(id) => (None, Some(id)),
     };
     let owner: i32 = sqlx::query_scalar(
-        "SELECT c.user_id FROM connections c
-        JOIN users u ON u.id=c.user_id AND u.is_active
-        WHERE c.id=$1 AND c.active FOR SHARE OF c,u",
+        "SELECT c.user_id FROM public.connections c
+         JOIN public.users u ON u.id=c.user_id AND u.is_active
+         WHERE c.id=$1 AND c.active AND (NOT $2 OR EXISTS (
+            SELECT FROM public.services s WHERE s.id=c.service_id AND s.code='contact' AND NOT s.can_disable
+         )) FOR SHARE OF c,u",
     )
     .bind(id)
+    .bind(native_contacts)
     .fetch_optional(&mut *db)
     .await?
     .ok_or_else(unavailable)?;

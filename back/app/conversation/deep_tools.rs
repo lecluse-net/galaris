@@ -636,14 +636,10 @@ pub(super) async fn member_receipt_visible(
     if arguments.get("team_id").and_then(Value::as_i64) != Some(i64::from(team_id)) {
         return Ok(false);
     }
-    let team = sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM public.agent_groups WHERE id=$1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(team_id)
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    if team.is_none() {
+    if crate::core::team::lock_active_groups(db, &[team_id])
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .is_empty() {
         return Ok(false);
     }
     let mut agents = Vec::new();
@@ -654,27 +650,21 @@ pub(super) async fn member_receipt_visible(
             MemberIdentity::User { id } => users.push(id),
         }
     }
-    let visible_agents = sqlx::query_scalar::<_, i32>(
-        "SELECT agent.id FROM public.agent_teams membership
-         JOIN public.agents agent ON agent.id=membership.agent_id AND agent.deleted_at IS NULL
-         WHERE membership.team_id=$1 AND agent.id=ANY($2) ORDER BY agent.id FOR SHARE OF membership, agent",
-    )
-    .bind(team_id)
-    .bind(&agents)
-    .fetch_all(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    let visible_users = sqlx::query_scalar::<_, i32>(
-        "SELECT account.id FROM public.team_users membership
-         JOIN public.users account ON account.id=membership.user_id AND account.is_active
-         WHERE membership.team_id=$1 AND account.id=ANY($2) ORDER BY account.id FOR SHARE OF membership, account",
-    )
-    .bind(team_id)
-    .bind(&users)
-    .fetch_all(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
-    Ok(visible_agents.len() == agents.len() && visible_users.len() == users.len())
+    if !agents.is_empty() {
+        let visible = crate::app::agent::lock_team_members(db, team_id, &agents)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+        if visible.len() != agents.len() {
+            return Ok(false);
+        }
+    }
+    if users.is_empty() {
+        return Ok(true);
+    }
+    let visible = crate::core::team::lock_member_users(db, team_id, &users)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    Ok(visible.len() == users.len())
 }
 
 /// Read old evidence without executing the tool or spending the current turn's budget.
@@ -777,14 +767,12 @@ async fn current_list_visible(
         return Ok(false);
     };
     ids.retain(|id| !reported_missing.contains(&i64::from(*id)));
-    let visible: Vec<i32> = sqlx::query_scalar(
-        "SELECT id FROM public.agent_groups WHERE id = ANY($1) AND deleted_at IS NULL
-         ORDER BY id FOR SHARE",
-    )
-    .bind(&ids)
-    .fetch_all(&mut **db)
-    .await
-    .map_err(|_| InferenceError::Storage)?;
+    if ids.is_empty() {
+        return Ok(true);
+    }
+    let visible = crate::core::team::lock_active_groups(db, &ids)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
     Ok(ids.len() == visible.len())
 }
 

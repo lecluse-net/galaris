@@ -81,7 +81,7 @@ pub(crate) async fn call(
         let [(id, external, _)] = rows.as_slice() else {
             return Err(DENIED);
         };
-        let target = native_input::lock_target(tx, *id, requester)
+        let target = native_input::text_target(tx, *id, requester)
             .await?
             .filter(|t| {
                 t.agent_id == agent && t.connection_id == connection
@@ -89,14 +89,11 @@ pub(crate) async fn call(
             .ok_or(DENIED)?;
         return page(tx, &target, external, request, replay).await;
     }
+    let ids: Vec<_> = rows.iter().map(|(id, _, _)| *id).collect();
+    let allowed = native_input::personal_text_rooms(tx, &ids, requester, connection, agent).await?;
     let mut rooms = Vec::new();
     for (id, external, label) in rows {
-        if native_input::lock_target(tx, id, requester)
-            .await?
-            .is_some_and(|t| {
-                t.agent_id == agent && t.connection_id == connection
-            })
-        {
+        if allowed.contains(&id) {
             rooms.push(json!({"id":id,"external_id":external,"label":label,"kind":"direct","conversation_type":"text"}));
         }
     }

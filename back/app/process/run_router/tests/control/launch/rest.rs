@@ -322,9 +322,27 @@ async fn postgres_process_http_launch_rest_sends_once_and_replays_terminal_recei
     assert_eq!(continued["status"], "running", "{continued}");
     let final_run: Uuid = serde_json::from_value(continued["run_id"].clone())?;
     let last = pending(final_run).await?;
-    for _ in 0..3 {
-        rest_activities::step(&pool, last, None).await?;
-    }
+    // The provider receipt commits while the background worker is offline.
+    // A replacement worker must apply it without another HTTP request.
+    rest_activities::step(&pool, last, None).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM process_node_attempts WHERE id=$1")
+            .bind(last).fetch_one(&pool).await?,
+        "returned",
+    );
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(rest_activities::serve(pool.clone(), stop.clone(), None));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while sqlx::query_scalar::<_, bool>("SELECT status='running' FROM process_runs WHERE id=$1")
+            .bind(final_run).fetch_one(&pool).await?
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<_, sqlx::Error>(())
+    }).await??;
+    stop.cancel();
+    worker.await?;
+    rest_activities::step(&pool, last, None).await?;
     let output: Value =
         sqlx::query_scalar("SELECT output FROM process_runs WHERE id=$1 AND status='success'")
             .bind(final_run)

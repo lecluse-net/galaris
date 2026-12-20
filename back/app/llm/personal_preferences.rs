@@ -11,11 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection, PgExecutor};
 
-use super::{profile_selection::CURRENT_PROFILE_PARAM, provider_admin, provider_resources};
+use super::{discovery, provider_admin, provider_resources};
 use crate::core::{
     authorize,
     http::{ApiError, AppState, localized},
-    params,
     user::{Actor, lock_account_sharing, profile},
 };
 
@@ -153,7 +152,10 @@ async fn write(
     }
     sqlx::query("INSERT INTO user_llm_preferences(user_id,profile_id,voice_llm_id,voice_mode,voice_code) VALUES($1,$2,$3,$4,$5)
         ON CONFLICT (user_id) DO UPDATE SET profile_id=excluded.profile_id,voice_llm_id=excluded.voice_llm_id,
-        voice_mode=excluded.voice_mode,voice_code=excluded.voice_code")
+        voice_mode=excluded.voice_mode,voice_code=excluded.voice_code
+        WHERE (user_llm_preferences.profile_id,user_llm_preferences.voice_llm_id,
+               user_llm_preferences.voice_mode,user_llm_preferences.voice_code)
+          IS DISTINCT FROM (excluded.profile_id,excluded.voice_llm_id,excluded.voice_mode,excluded.voice_code)")
         .bind(id).bind(values.profile_id).bind(values.voice_llm_id).bind(values.voice_mode.code()).bind(&values.voice_code).execute(db).await?;
     Ok(())
 }
@@ -258,9 +260,7 @@ async fn save(
                 "Missing privilege: ['UPDATE_USER']",
             ));
         }
-        sqlx::query_scalar::<_, i32>("SELECT id FROM users WHERE id=$1 FOR KEY SHARE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
+        crate::core::user::lock_reference(&mut tx, id)
             .await?
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "User not found"))?;
     }
@@ -317,27 +317,28 @@ async fn options(
     actor.require_web_session(&headers)?;
     let include_native =
         crate::core::http::query_flag(query.include_native_voices.as_deref())?.unwrap_or(true);
-    let resources = voice_resources(&state.pool, true, include_native).await?;
+    let (voices, native) = if include_native {
+        let resources = voice_resources(&state.pool, true, true).await?;
+        let voices = resources.iter().filter(|v| v.speech).map(|v| Choice {
+            id: v.id,
+            label: format!("{} — {}", v.provider_name, v.label),
+        }).collect();
+        (voices, discover_native(&state, &resources).await)
+    } else {
+        let models = discovery::models(&state.pool).await?;
+        let voices = models.iter().filter(|m| m.speech && m.active).filter_map(|m| Some(Choice {
+            id: m.id,
+            label: format!("{} — {}", m.provider.as_ref()?, m.label),
+        })).collect();
+        (voices, NativeOptions::default())
+    };
     let result = Options {
-        profiles: sqlx::query_as("SELECT id,label FROM llm_profiles ORDER BY id")
-            .fetch_all(&state.pool)
-            .await?,
-        current_profile_id: params::stored_value(&state.pool, CURRENT_PROFILE_PARAM)
-            .await?
-            .and_then(|raw| raw.trim().parse().ok()),
-        voices: resources
-            .iter()
-            .filter(|voice| voice.speech)
-            .map(|voice| Choice {
-                id: voice.id,
-                label: format!("{} — {}", voice.provider_name, voice.label),
-            })
+        profiles: discovery::profiles(&state.pool).await?.iter()
+            .map(|p| Choice { id: p.id, label: p.label.clone() })
             .collect(),
-        native: if include_native {
-            discover_native(&state, &resources).await
-        } else {
-            NativeOptions::default()
-        },
+        current_profile_id: discovery::current(&state.pool).await?,
+        voices,
+        native,
     };
     Ok(Json(result))
 }
@@ -379,6 +380,14 @@ async fn discover_native(state: &AppState, resources: &[Voice]) -> NativeOptions
     for voice in resources.iter().filter(|resource| resource.realtime) {
         providers.entry(voice.provider_id).or_default().push(voice);
     }
+    if providers.is_empty() {
+        return result;
+    }
+    let ids = providers.keys().copied().collect::<Vec<_>>();
+    let Ok(mut connections) = provider_admin::active_for_discovery(&state.pool, &ids).await else {
+        result.native_voices_error = true;
+        return result;
+    };
     // Group discovery calls while preserving the database's label ordering.
     for provider in resources
         .iter()
@@ -388,7 +397,7 @@ async fn discover_native(state: &AppState, resources: &[Voice]) -> NativeOptions
         let Some(models) = providers.remove(&provider) else {
             continue;
         };
-        let Ok(provider) = provider_admin::read(&state.pool, provider).await else {
+        let Some(provider) = connections.remove(&provider) else {
             result.native_voices_error = true;
             continue;
         };

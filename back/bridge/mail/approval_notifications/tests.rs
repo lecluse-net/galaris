@@ -45,6 +45,7 @@ async fn postgres_mail_approval_notifications_retry_once_and_repair_without_smtp
          .bind(delivery).bind(agent).bind(user).bind(delivery.to_string()).execute(&pool).await
     };
     seed(id).await?;
+    assert!(due(&pool).await?.pending.contains(&id));
     let count = async || {
         sqlx::query_scalar::<_,i64>(
         "SELECT count(*) FROM messenger_interactions WHERE agent_id=$1 AND kind='mail_approval'"
@@ -52,6 +53,7 @@ async fn postgres_mail_approval_notifications_retry_once_and_repair_without_smtp
     };
     attempt(&pool, id).await?;
     assert_eq!(count().await?, 0);
+    assert!(!due(&pool).await?.pending.contains(&id));
     sqlx::query(
         "INSERT INTO role_privileges(role_id,privilege_id)
         SELECT $1,id FROM privileges WHERE code='PERMISSION_DECIDE'",
@@ -122,6 +124,8 @@ async fn postgres_mail_approval_notifications_retry_once_and_repair_without_smtp
     )
     .execute(&pool)
     .await?;
+    let active = due(&pool).await?;
+    assert!(active.pending.contains(&other));
     attempt(&pool, other).await?;
     assert_eq!(count().await?, 2);
     assert!(sqlx::query_scalar::<_,bool>(
@@ -132,7 +136,10 @@ async fn postgres_mail_approval_notifications_retry_once_and_repair_without_smtp
         .bind(id)
         .execute(&pool)
         .await?;
+    assert!(active.withdrawals(&pool).await?.contains(&id));
+    assert!(due(&pool).await?.withdrawals(&pool).await?.contains(&id));
     withdraw(&pool, id).await?;
+    assert!(!due(&pool).await?.withdrawals(&pool).await?.contains(&id));
     assert!(sqlx::query_scalar::<_,bool>(
         "SELECT i.expires_at<=clock_timestamp() AND d.approval_notification_after IS NULL
           AND d.status='rejected' FROM messenger_interactions i CROSS JOIN mail_outbound_deliveries d

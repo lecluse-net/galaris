@@ -21,8 +21,7 @@ use crate::{
     },
 };
 
-const EDIT: &[&str] = &["CONNECTION_EDIT"];
-const GLOBAL: &[&str] = &["AGENT_MANAGE_ALL"];
+const GLOBAL: &str = "AGENT_MANAGE_ALL";
 
 #[cfg(test)]
 mod tests;
@@ -77,21 +76,18 @@ async fn snapshot(
 ) -> Result<Snapshot, ApiError> {
     actor.require_web_session(headers)?;
     let mut tx = state.pool.begin().await?;
-    actor.lock_web_session(&mut tx, headers).await?;
-    if !authorize::lock_any(&mut tx, actor.user.id, actor.role_id, EDIT).await? {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            localized(
-                headers,
-                [
-                    "Missing privilege: ['CONNECTION_EDIT']",
-                    "Privilège manquant : ['CONNECTION_EDIT']",
-                    "缺少权限：['CONNECTION_EDIT']",
-                ],
-            ),
-        ));
+    actor.lock_shared_identity(&mut tx, headers).await?;
+    let grants = authorize::lock_granted_codes_in(
+        &mut tx,
+        actor.user.id,
+        actor.role_id,
+        &["CONNECTION_EDIT", GLOBAL],
+    )
+    .await?;
+    if !grants.contains("CONNECTION_EDIT") {
+        return Err(authorize::missing_privileges(headers, &["CONNECTION_EDIT"]));
     }
-    let global = authorize::lock_any(&mut tx, actor.user.id, actor.role_id, GLOBAL).await?;
+    let global = grants.contains(GLOBAL);
     let account = runtime::managed_mail_account(&mut tx, connection, actor, global, headers)
         .await?
         .ok_or_else(|| provider_error(headers, Failure::Configuration))?;

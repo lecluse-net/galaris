@@ -21,6 +21,9 @@ use sha2::{Digest, Sha256};
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CORPUS_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PASSAGES: usize = 20_000;
+// In addition to the shipped source byte limit, bound the retained manifest
+// (including dev stamps, empty files and repeated hierarchical headings).
+const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 const PASSAGE_CHARS: usize = 6000;
 const PACKAGED_ROOT: &str = "/opt/galaris-documentation";
 const ALLOWED_ROOTS: &[&[&CStr]] = &[
@@ -136,7 +139,7 @@ pub(crate) struct Page {
     pub kind: &'static str,
     pub status: String,
     pub checksum: String,
-    content: String,
+    content: Arc<str>,
 }
 
 impl Page {
@@ -205,6 +208,32 @@ pub(crate) struct Corpus {
 }
 
 impl Corpus {
+    pub(super) fn retainable(&self) -> bool {
+        if self.pages.len() > MAX_PASSAGES || self.passages.len() > MAX_PASSAGES {
+            return false;
+        }
+        let mut bytes = self.build_version.capacity()
+            .saturating_add(self.revision.capacity())
+            .saturating_add(self.pages.capacity().saturating_mul(size_of::<Page>()))
+            .saturating_add(self.passages.capacity().saturating_mul(size_of::<Passage>()));
+        for page in &self.pages {
+            // Count paths twice and allow for Arc and development stamp map
+            // allocations. Original file bytes have a separate 64 MiB bound.
+            bytes = bytes.saturating_add(256)
+                .saturating_add(page.path.capacity().saturating_mul(2))
+                .saturating_add(page.title.capacity())
+                .saturating_add(page.language.capacity())
+                .saturating_add(page.domain.capacity())
+                .saturating_add(page.status.capacity())
+                .saturating_add(page.checksum.capacity());
+        }
+        for passage in &self.passages {
+            bytes = bytes.saturating_add(passage.heading.capacity())
+                .saturating_add(passage.fingerprint.capacity());
+        }
+        bytes <= MAX_MANIFEST_BYTES
+    }
+
     pub fn page_at(&self, path: &str) -> Result<&Page, SourceError> {
         // A manifest lookup, not a filesystem resolution of caller input.
         self.pages
@@ -292,7 +321,7 @@ pub(super) fn reload(
         .map(|file| (file.path.clone(), file.stamp))
         .collect();
     let corpus = Arc::new(build(contents(files, previous)?, version)?);
-    *saved = Some(SavedSnapshot {
+    *saved = corpus.retainable().then(|| SavedSnapshot {
         corpus: corpus.clone(),
         files: stamps,
     });
@@ -302,12 +331,12 @@ pub(super) fn reload(
 fn contents(
     files: Vec<FileContent>,
     previous: Option<&Corpus>,
-) -> Result<Vec<(String, String)>, SourceError> {
+) -> Result<Vec<(String, Arc<str>)>, SourceError> {
     files
         .into_iter()
         .map(|file| {
             let text = match file.text {
-                Some(text) => text,
+                Some(text) => Arc::from(text),
                 None => previous
                     .ok_or(SourceError::Missing)?
                     .page_at(&file.path)?
@@ -462,7 +491,7 @@ fn collect_sources(
     Ok(())
 }
 
-fn build(files: Vec<(String, String)>, version: String) -> Result<Corpus, SourceError> {
+fn build(files: Vec<(String, Arc<str>)>, version: String) -> Result<Corpus, SourceError> {
     if files.is_empty() {
         return Err(SourceError::Missing);
     }
@@ -522,7 +551,7 @@ fn build(files: Vec<(String, String)>, version: String) -> Result<Corpus, Source
 fn sections(page: &Page, index: usize, passages: &mut Vec<Passage>) -> Result<(), SourceError> {
     // Frontmatter is metadata, not a Markdown heading or a search passage.
     // Keep offsets relative to the complete document returned by read().
-    let mut body = page.content.as_str();
+    let mut body = page.content.as_ref();
     if page.kind == "plan"
         && page.path.ends_with(".md")
         && let Some((_, markdown)) = body.split_once("\n---\n")

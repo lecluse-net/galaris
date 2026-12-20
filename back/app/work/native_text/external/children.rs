@@ -68,12 +68,12 @@ struct Ready {
     valid: bool,
 }
 
-pub(super) async fn wake(pool: &PgPool, key: &Encryption) -> Result<(), LaunchError> {
-    let candidates=sqlx::query_scalar::<_,Uuid>("SELECT w.id FROM public.work w JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
-      WHERE w.status='DISPATCH' AND NOT w.paused AND w.lease_owner=$1 AND w.lease_token IS NULL
-      AND NOT w.cancel_requested AND w.deleted_at IS NULL AND a.status='WAITING_CHILDREN' AND a.data ? 'native_children' AND a.data ? 'native_external'
-      AND (w.next_attempt_at IS NULL OR w.next_attempt_at<=clock_timestamp())
-      ORDER BY w.updated_at,w.id LIMIT 32").bind(WORKER).fetch_all(pool).await?;
+pub(super) async fn wake(
+    pool: &PgPool,
+    key: &Encryption,
+    candidates: Vec<Uuid>,
+) -> Result<bool, LaunchError> {
+    let mut skipped = false;
     for work in candidates {
         let mut tx = pool.begin().await?;
         let Some(old)=sqlx::query_as::<_,Ready>("SELECT a.id,a.attempt_number AS number,a.data->'native_external' AS held,a.data,
@@ -89,7 +89,10 @@ pub(super) async fn wake(pool: &PgPool, key: &Encryption) -> Result<(), LaunchEr
           WHERE w.id=$1 AND w.status='DISPATCH' AND NOT w.paused AND w.lease_owner=$2 AND w.lease_token IS NULL
           AND NOT w.cancel_requested AND w.deleted_at IS NULL AND a.worker_id=$2 AND a.status='WAITING_CHILDREN'
           AND a.finished_at IS NOT NULL AND a.data ? 'native_children' AND a.data ? 'native_external'
-          FOR NO KEY UPDATE OF w,a SKIP LOCKED").bind(work).bind(WORKER).fetch_optional(&mut *tx).await? else{continue};
+          FOR NO KEY UPDATE OF w,a SKIP LOCKED").bind(work).bind(WORKER).fetch_optional(&mut *tx).await? else {
+            skipped = true;
+            continue;
+        };
         let agent = old.held.context.agent;
         match check_capacity(&mut tx, work, agent, old.held.context.owner, Some(1)).await {
             Err(LaunchError::Conflict) => {
@@ -191,5 +194,5 @@ pub(super) async fn wake(pool: &PgPool, key: &Encryption) -> Result<(), LaunchEr
         }
         tx.commit().await?;
     }
-    Ok(())
+    Ok(skipped)
 }

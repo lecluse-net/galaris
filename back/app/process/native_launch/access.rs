@@ -2,8 +2,8 @@ use super::*;
 use crate::app::process::{
     definition_owner::manages_agent,
     mcp,
-    run_access::{NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
-    sharing_router::definition_access,
+    run_access::{Grants, NATIVE_ACL, NATIVE_WRITE_ACL, PRINCIPALS, SHARE_CONFIG},
+    definition_store,
 };
 use sqlx::{Acquire, PgConnection};
 
@@ -21,10 +21,11 @@ pub(in crate::app::process) async fn authorize_launch(
     agent: i32,
 ) -> Result<(i32, Definition, bool), ApiError> {
     let user = actor.user.id;
-    if !authorize::lock_any(tx, user, actor.role_id, LAUNCH).await? {
+    let grants = Grants::lock_execution(tx, user, actor.role_id).await?;
+    if !grants.any(LAUNCH) {
         return Err(authorize::missing_privileges(headers, LAUNCH));
     }
-    let global = authorize::lock_any(tx, user, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
+    let (global, _) = grants.management();
     if !manages_agent(tx, agent, user, global).await? {
         return Err(denied());
     }
@@ -36,7 +37,7 @@ pub(in crate::app::process) async fn authorize_launch(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Process not found"))?;
-    let id = definition_access(tx, code, actor, NATIVE_ACL).await?.id;
+    let id = definition_store::Definition::read(tx, code, actor, grants.management()).await?.id;
     let row:Definition=sqlx::query_as(
         "SELECT d.engine_process_id AS workflow,d.label,d.bpmn_xml AS xml,d.revision,s.code AS engine
          FROM public.process_definitions d JOIN public.services s ON s.id=d.service_id
@@ -105,11 +106,11 @@ pub(in crate::app::process) async fn still_allowed(
     let Ok(role) = serde_json::from_value::<Option<i32>>(snapshot["http_role_id"].clone()) else {
         return Ok(false);
     };
-    if !authorize::lock_any(&mut tx, user, role, LAUNCH).await? {
+    let grants = Grants::lock_execution(&mut tx, user, role).await?;
+    if !grants.any(LAUNCH) {
         return Ok(false);
     }
-    let global = authorize::lock_any(&mut tx, user, role, &["AGENT_MANAGE_ALL"]).await?;
-    let admin = authorize::lock_any(&mut tx, user, role, &["PROCESS_ADMIN"]).await?;
+    let (global, admin) = grants.management();
     if !manages_agent(&mut tx, agent, user, global && !owner_required).await? {
         return Ok(false);
     }

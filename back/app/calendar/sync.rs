@@ -19,7 +19,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{
-    event_store::{self as store, EVENT_FIELDS, Event, Feed, Save},
+    event_store::{self as store, Feed, Save},
     ical::{self, Component},
     journal::decrypt,
 };
@@ -158,31 +158,32 @@ async fn claim(pool: &PgPool, id: i32) -> Result<Option<Job>, SyncError> {
     Ok(Some(Job { source, run, lease }))
 }
 
-async fn fence(db: &mut PgConnection, job: &Job) -> Result<Feed, SyncError> {
-    let owner: Option<i32> = sqlx::query_scalar(
-        "SELECT coalesce(a.user_id,c.user_id) FROM public.calendar_feeds f
-       JOIN public.connections c ON c.id=f.connection_id AND c.active
-       LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-       WHERE f.id=$1 AND f.active AND f.deleted_at IS NULL AND f.lease_token=$2
-         AND f.source_revision=$3 AND c.agent_id IS NOT DISTINCT FROM $4 AND c.user_id IS NOT DISTINCT FROM $5 AND f.lease_expires_at>clock_timestamp()
-       AND (EXISTS (SELECT FROM users WHERE id=c.user_id AND is_active FOR SHARE)
-         OR EXISTS (SELECT FROM agents WHERE id=a.id AND deleted_at IS NULL FOR SHARE)) FOR SHARE OF c",
+/// Lock the live account and owner before renewing the lease. A stale
+/// worker cannot extend a replacement lease or publish network progress.
+async fn renew(db: &mut PgConnection, job: &Job) -> Result<i32, SyncError> {
+    let owner = sqlx::query_scalar(
+        "WITH owner AS MATERIALIZED (
+           SELECT c.id,coalesce(a.user_id,c.user_id) AS manager FROM public.connections c
+           LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+           WHERE c.id=$1 AND c.active AND c.agent_id IS NOT DISTINCT FROM $2
+             AND c.user_id IS NOT DISTINCT FROM $3
+             AND (EXISTS (SELECT FROM users WHERE id=c.user_id AND is_active FOR SHARE)
+               OR EXISTS (SELECT FROM agents WHERE id=a.id AND deleted_at IS NULL FOR SHARE))
+           FOR SHARE OF c
+         )
+         UPDATE public.calendar_feeds f SET lease_expires_at=clock_timestamp()+interval '5 minutes'
+         FROM owner WHERE f.id=$4 AND f.connection_id=owner.id AND f.lease_token=$5
+           AND f.source_revision=$6 AND f.lease_expires_at>clock_timestamp()
+           AND f.active AND f.deleted_at IS NULL RETURNING owner.manager",
     )
-    .bind(job.source.id)
-    .bind(job.lease)
-    .bind(job.source.source_revision)
-    .bind(job.source.agent_id).bind(job.source.user_id)
-    .fetch_optional(&mut *db)
-    .await?;
-    let Some(owner) = owner else {
-        return Err(SyncError::Stale);
-    };
-    let fenced=sqlx::query("UPDATE public.calendar_feeds SET lease_expires_at=clock_timestamp()+interval '5 minutes'
-        WHERE id=$1 AND lease_token=$2 AND source_revision=$3 AND lease_expires_at>clock_timestamp() AND active AND deleted_at IS NULL")
-        .bind(job.source.id).bind(job.lease).bind(job.source.source_revision).execute(&mut *db).await?;
-    if fenced.rows_affected() != 1 {
-        return Err(SyncError::Stale);
-    }
+    .bind(job.source.connection_id).bind(job.source.agent_id).bind(job.source.user_id)
+    .bind(job.source.id).bind(job.lease).bind(job.source.source_revision)
+    .fetch_optional(db).await?;
+    owner.ok_or(SyncError::Stale)
+}
+
+async fn fence(db: &mut PgConnection, job: &Job) -> Result<Feed, SyncError> {
+    let owner = renew(db, job).await?;
     Ok(store::feed(db, job.source.id, owner, false, false).await?)
 }
 
@@ -254,28 +255,46 @@ async fn discover(
         .bind(job.source.connection_id)
         .fetch_all(&mut *tx)
         .await?;
-        let known = rows
-            .into_iter()
-            .map(|value| secret(value, key))
-            .collect::<Result<Vec<_>, _>>()?;
-        for calendar in &calendars {
-            if calendar.href == selected.href
-                || known.iter().flatten().any(|value| {
-                    value.trim_end_matches('/') == calendar.href.as_str().trim_end_matches('/')
-                })
-            {
+        let mut known = BTreeSet::new();
+        for row in rows {
+            if let Some(href) = secret(row, key)? {
+                known.insert(ical::digest(href.trim_end_matches('/')));
+            }
+        }
+        for page in calendars.chunks(100) {
+            let mut labels = Vec::new();
+            let mut hrefs = Vec::new();
+            let mut writable = Vec::new();
+            for calendar in page {
+                let href = calendar.href.as_str();
+                if !known.insert(ical::digest(href.trim_end_matches('/'))) {
+                    continue;
+                }
+                labels.push(calendar.label.chars().take(200).collect::<String>());
+                hrefs.push(key.encrypt(href));
+                writable.push(calendar.writable);
+            }
+            if labels.is_empty() {
                 continue;
             }
-            sqlx::query("INSERT INTO public.calendar_feeds(connection_id,label,source_kind,source_root_encrypted,url_encrypted,
-                username_encrypted,password_encrypted,timezone,sync_interval_hours,writable)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
-                .bind(job.source.connection_id).bind(calendar.label.chars().take(200).collect::<String>()).bind(&job.source.source_kind)
-                .bind(&job.source.source_root_encrypted).bind(key.encrypt(calendar.href.as_str())).bind(&job.source.username_encrypted)
-                .bind(&job.source.password_encrypted).bind(&job.source.timezone).bind(job.source.sync_interval_hours)
-                .bind(calendar.writable).execute(&mut *tx).await?;
-            created.push(crate::core::events::Fact::CalendarCreated);
-            progress.calendar_changed = true;
+            let inserted = sqlx::query(
+                "INSERT INTO public.calendar_feeds
+                    (connection_id,label,source_kind,source_root_encrypted,url_encrypted,
+                     username_encrypted,password_encrypted,timezone,sync_interval_hours,writable)
+                 SELECT $1,s.label,$2,$3,s.href,$4,$5,$6,$7,s.writable
+                 FROM unnest($8::text[],$9::text[],$10::boolean[]) s(label,href,writable)",
+            )
+            .bind(job.source.connection_id).bind(&job.source.source_kind)
+            .bind(&job.source.source_root_encrypted).bind(&job.source.username_encrypted)
+            .bind(&job.source.password_encrypted).bind(&job.source.timezone)
+            .bind(job.source.sync_interval_hours).bind(labels).bind(hrefs).bind(writable)
+            .execute(&mut *tx).await?.rows_affected();
+            created.extend(std::iter::repeat_n(crate::core::events::Fact::CalendarCreated, inserted as usize));
+            progress.calendar_changed |= inserted > 0;
         }
+    }
+    if !created.is_empty() {
+        wake(&mut tx).await?;
     }
     crate::core::events::commit(tx, created).await?;
     Ok(selected.href.clone())
@@ -349,135 +368,167 @@ async fn set_conflict(
     Ok(())
 }
 
+async fn apply_remote(
+    db: &mut PgConnection,
+    feed: &Feed,
+    key: &Encryption,
+    remote: Remote,
+    previous: Option<&store::Replica>,
+    progress: &mut Progress,
+    facts: &mut Vec<crate::core::events::Fact>,
+) -> Result<(), SyncError> {
+    use crate::core::events::Fact;
+    let old = previous.map(|row| &row.event);
+    let content = remote.document.encode();
+    let hash = ical::content_hash(&remote.document);
+    let mut saved = None;
+    if let Some(previous) = previous {
+        let event = &previous.event;
+        let pending = event.revision > event.synced_revision;
+        let same = event.content_hash == hash
+            || ical::content_hash(&store::document(db, event, key).await?) == hash;
+        if same && !event.deleted {
+            if event.conflict { facts.push(Fact::CalendarSyncConflictResolved); }
+            if event.conflict || event.revision != event.synced_revision {
+                sqlx::query("UPDATE public.calendar_events SET synced_revision=revision,conflict=false WHERE id=$1")
+                    .bind(event.id).execute(&mut *db).await?;
+            }
+            if pending {
+                sqlx::query("UPDATE public.calendar_sync_operations SET state='success',completed_at=clock_timestamp()
+                    WHERE event_id=$1 AND revision<=$2 AND state IN ('pending','error')")
+                    .bind(event.id).bind(event.revision).execute(&mut *db).await?;
+                progress.calendar_changed = true;
+            }
+            // The provider may replay a page. A changed ETag, a different
+            // href or any change to the original wire document still wins.
+            if previous.remote_etag == remote.etag && (!feed.remote() || (
+                previous.remote_href_hash.as_deref() == Some(ical::digest(remote.href.as_str()).as_str())
+                && previous.remote_href_encrypted.as_deref().is_some_and(|value|
+                    key.decrypt(value).is_ok_and(|value| value == remote.href.as_str()))
+                && event.remote_content_encrypted.as_deref().is_some_and(|value|
+                    key.decrypt(value).is_ok_and(|value| value == content))
+            )) {
+                progress.applied += 1;
+                return Ok(());
+            }
+            saved = Some(event.id);
+        } else if pending {
+            let unchanged_remote = secret(event.remote_content_encrypted.clone(), key)?
+                .and_then(|value| ical::parse(&value).ok())
+                .is_some_and(|root| ical::content_hash(&root) == hash);
+            if unchanged_remote {
+                if previous.remote_etag != remote.etag {
+                    sqlx::query("UPDATE public.calendar_events SET remote_etag=$2 WHERE id=$1")
+                        .bind(event.id).bind(&remote.etag).execute(&mut *db).await?;
+                }
+                return Ok(());
+            }
+            if !event.conflict { facts.push(Fact::CalendarSyncConflictDetected); }
+            set_conflict(
+                db,
+                event.id,
+                Some(key.encrypt(&content)),
+                remote.etag.as_deref(),
+            )
+            .await?;
+            progress.calendar_changed = true;
+            return Ok(());
+        }
+    }
+    let id = if let Some(id) = saved {
+        id
+    } else {
+        let saved = store::save(
+            db,
+            feed,
+            key,
+            Save {
+                document: &remote.document,
+                existing: old,
+                contact: old.and_then(|event| event.contact_id),
+                process: old.and_then(|event| event.process_definition_id),
+                parent: None,
+                actor: None,
+                local: false,
+                scheduled_by_agent: old
+                    .is_some_and(|event| event.process_scheduled_by_agent),
+            },
+        )
+        .await?;
+        if old.is_some_and(|event| event.conflict) {
+            facts.push(Fact::CalendarSyncConflictResolved);
+        }
+        facts.push(if old.is_some() { Fact::CalendarEventUpdated } else { Fact::CalendarEventCreated });
+        progress.calendar_changed = true;
+        saved.id
+    };
+    if feed.remote() {
+        sqlx::query(
+            "UPDATE public.calendar_events SET remote_href_encrypted=$2,remote_href_hash=$3,
+            remote_etag=$4,remote_content_encrypted=$5 WHERE id=$1",
+        )
+        .bind(id)
+        .bind(key.encrypt(remote.href.as_str()))
+        .bind(ical::digest(remote.href.as_str()))
+        .bind(remote.etag)
+        .bind(key.encrypt(&content))
+        .execute(&mut *db)
+        .await?;
+    } else {
+        sqlx::query("UPDATE public.calendar_events SET remote_etag=$2 WHERE id=$1")
+            .bind(id)
+            .bind(remote.etag)
+            .execute(&mut *db)
+            .await?;
+    }
+    progress.applied += 1;
+    Ok(())
+}
+
 async fn apply(
     pool: &PgPool,
     job: &Job,
     key: &Encryption,
-    batch: Prepared,
+    mut batch: Prepared,
     progress: &mut Progress,
 ) -> Result<(), SyncError> {
     let mut tx = pool.begin().await?;
     let feed = fence(&mut tx, job).await?;
     use crate::core::events::Fact;
     let mut facts = Vec::new();
-    let seen: BTreeSet<_> = batch.present.keys().cloned().collect();
-    for (uid, remote) in batch.present {
-        let old = store::by_uid(&mut tx, feed.id, &uid).await?;
-        let content = remote.document.encode();
-        let hash = ical::content_hash(&remote.document);
-        let mut saved = None;
-        if let Some(event) = old.as_ref() {
-            let pending = event.revision > event.synced_revision;
-            let same = event.content_hash == hash
-                || ical::content_hash(&store::document(&mut tx, event, key).await?) == hash;
-            if same && !event.deleted {
-                if event.conflict { facts.push(Fact::CalendarSyncConflictResolved); }
-                sqlx::query("UPDATE public.calendar_events SET synced_revision=revision,conflict=false WHERE id=$1")
-                    .bind(event.id).execute(&mut *tx).await?;
-                if pending {
-                    sqlx::query("UPDATE public.calendar_sync_operations SET state='success',completed_at=clock_timestamp()
-                        WHERE event_id=$1 AND revision<=$2 AND state IN ('pending','error')")
-                        .bind(event.id).bind(event.revision).execute(&mut *tx).await?;
-                    progress.calendar_changed = true;
-                }
-                saved = Some(event.id);
-            } else if pending {
-                let unchanged_remote = secret(event.remote_content_encrypted.clone(), key)?
-                    .and_then(|value| ical::parse(&value).ok())
-                    .is_some_and(|root| ical::content_hash(&root) == hash);
-                if unchanged_remote {
-                    sqlx::query("UPDATE public.calendar_events SET remote_etag=$2 WHERE id=$1")
-                        .bind(event.id)
-                        .bind(&remote.etag)
-                        .execute(&mut *tx)
-                        .await?;
-                    continue;
-                }
-                if !event.conflict { facts.push(Fact::CalendarSyncConflictDetected); }
-                set_conflict(
-                    &mut tx,
-                    event.id,
-                    Some(key.encrypt(&content)),
-                    remote.etag.as_deref(),
-                )
-                .await?;
-                progress.calendar_changed = true;
-                continue;
-            }
+    let seen: Vec<_> = batch.present.keys().cloned().collect();
+    for page in seen.chunks(store::SERIES_PAGE as usize) {
+        let previous = store::lock_replicas(&mut tx, feed.id, page).await?;
+        for uid in page {
+            let remote = batch.present.remove(uid).ok_or(SyncError::Provider)?;
+            apply_remote(&mut tx, &feed, key, remote, previous.get(uid), progress, &mut facts).await?;
         }
-        let id = if let Some(id) = saved {
-            id
-        } else {
-            let saved = store::save(
-                &mut tx,
-                &feed,
-                key,
-                Save {
-                    document: &remote.document,
-                    existing: old.as_ref(),
-                    contact: old.as_ref().and_then(|event| event.contact_id),
-                    process: old.as_ref().and_then(|event| event.process_definition_id),
-                    parent: None,
-                    actor: None,
-                    local: false,
-                    scheduled_by_agent: old
-                        .as_ref()
-                        .is_some_and(|event| event.process_scheduled_by_agent),
-                },
-            )
-            .await?;
-            if old.as_ref().is_some_and(|event| event.conflict) {
-                facts.push(Fact::CalendarSyncConflictResolved);
-            }
-            facts.push(if old.is_some() { Fact::CalendarEventUpdated } else { Fact::CalendarEventCreated });
-            progress.calendar_changed = true;
-            saved.id
-        };
-        if feed.remote() {
-            sqlx::query(
-                "UPDATE public.calendar_events SET remote_href_encrypted=$2,remote_href_hash=$3,
-                remote_etag=$4,remote_content_encrypted=$5 WHERE id=$1",
-            )
-            .bind(id)
-            .bind(key.encrypt(remote.href.as_str()))
-            .bind(ical::digest(remote.href.as_str()))
-            .bind(remote.etag)
-            .bind(key.encrypt(&content))
-            .execute(&mut *tx)
-            .await?;
-        } else {
-            sqlx::query("UPDATE public.calendar_events SET remote_etag=$2 WHERE id=$1")
-                .bind(id)
-                .bind(remote.etag)
-                .execute(&mut *tx)
-                .await?;
-        }
-        progress.applied += 1;
     }
     let deleted: Vec<_> = batch.deleted.into_iter().collect();
-    let seen: Vec<_> = seen.into_iter().collect();
-    let missing: Vec<Event> = sqlx::query_as(&format!(
-        "SELECT {EVENT_FIELDS} FROM public.calendar_events
-        WHERE calendar_id=$1 AND deleted_at IS NULL AND
-           (($2 AND synced_revision>0 AND NOT(uid=ANY($3))) OR remote_href_hash=ANY($4))
-        ORDER BY id FOR UPDATE"
-    ))
-    .bind(feed.id)
-    .bind(batch.full)
-    .bind(seen)
-    .bind(deleted)
-    .fetch_all(&mut *tx)
-    .await?;
-    for event in missing {
-        if event.revision > event.synced_revision {
-            set_conflict(&mut tx, event.id, None, None).await?;
-            if !event.conflict { facts.push(Fact::CalendarSyncConflictDetected); }
-        } else {
-            store::delete(&mut tx, &feed, &event, key, None, false).await?;
-            progress.deleted += 1;
-            facts.push(Fact::CalendarEventDeleted);
+    if batch.full || !deleted.is_empty() {
+        // Only a fully validated snapshot, or an explicit provider tombstone,
+        // identifies deletions. Hold IDs until their document page is needed.
+        let missing: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM public.calendar_events
+             WHERE calendar_id=$1 AND deleted_at IS NULL AND
+                (($2 AND synced_revision>0 AND NOT(uid=ANY($3))) OR remote_href_hash=ANY($4))
+             ORDER BY id FOR UPDATE",
+        )
+        .bind(feed.id).bind(batch.full).bind(seen).bind(deleted)
+        .fetch_all(&mut *tx).await?;
+        for page in missing.chunks(store::SERIES_PAGE as usize) {
+            for event in store::missing_replicas(&mut tx, feed.id, page).await? {
+                if event.revision > event.synced_revision {
+                    set_conflict(&mut tx, event.id, None, None).await?;
+                    if !event.conflict { facts.push(Fact::CalendarSyncConflictDetected); }
+                } else {
+                    store::delete(&mut tx, &feed, &event, key, None, false).await?;
+                    progress.deleted += 1;
+                    facts.push(Fact::CalendarEventDeleted);
+                }
+                progress.calendar_changed = true;
+            }
         }
-        progress.calendar_changed = true;
     }
     sqlx::query(
         "UPDATE public.calendar_feeds SET sync_token_encrypted=$2,
@@ -917,9 +968,17 @@ async fn record(
     if let Some(stage) = &stage
         && !interrupted
     {
-        sqlx::query("UPDATE public.calendar_feeds SET last_error=$4,sync_requested=true,failure_count=failure_count+1,
-           lease_token=NULL,lease_expires_at=NULL WHERE id=$1 AND lease_token=$2 AND source_revision=$3")
-           .bind(job.source.id).bind(job.lease).bind(job.source.source_revision).bind(format!("{stage}: {category}")).execute(&mut *tx).await?;
+        let requested = sqlx::query_scalar::<_, bool>(
+            "UPDATE public.calendar_feeds SET last_error=$4,sync_requested=true,failure_count=failure_count+1,
+             lease_token=NULL,lease_expires_at=NULL WHERE id=$1 AND lease_token=$2 AND source_revision=$3
+             RETURNING next_sync_at IS NULL",
+        )
+        .bind(job.source.id).bind(job.lease).bind(job.source.source_revision)
+        .bind(format!("{stage}: {category}")).fetch_optional(&mut *tx).await?;
+        if requested == Some(true) {
+            // A manual request arrived while the failed operation held the lease.
+            wake(&mut tx).await?;
+        }
     }
     crate::core::events::Fact::CalendarSyncFailed.commit_if(tx, !interrupted && stage.is_some()).await?;
     match error {
@@ -980,29 +1039,68 @@ async fn run_job(
     }
 }
 
+pub(super) async fn wake(db: &mut PgConnection) -> Result<(), sqlx::Error> {
+    crate::core::websocket::notify(db, "calendar.sync_wake", None, serde_json::Value::Null).await
+}
+
+pub(crate) async fn authorization_changed(
+    db: &mut PgConnection,
+    connection: i32,
+) -> Result<(), sqlx::Error> {
+    let changed = sqlx::query(
+        "UPDATE public.calendar_feeds SET source_revision=source_revision+1,lease_token=NULL,
+         lease_expires_at=NULL,next_sync_at=NULL,sync_requested=true
+         WHERE connection_id=$1 AND deleted_at IS NULL",
+    ).bind(connection).execute(&mut *db).await?;
+    if changed.rows_affected() != 0 {
+        wake(db).await?;
+    }
+    Ok(())
+}
+
+// The database clock defines the earliest possible claim, including a
+// previous worker's lease and the configured minimum sync interval.
+async fn upcoming(pool: &PgPool) -> Result<Vec<(i32, i64)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT f.id, ceil(extract(epoch FROM greatest(now(), f.lease_expires_at,
+            CASE WHEN f.next_sync_at IS NOT NULL THEN greatest(f.next_sync_at,
+                 coalesce(f.last_checked_at,f.last_synced_at)+make_interval(hours=>f.sync_interval_hours))
+            END)-now())*1000)::bigint AS wait_ms
+         FROM public.calendar_feeds f
+         JOIN public.connections c ON c.id=f.connection_id AND c.active
+         LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE (a.id IS NOT NULL OR EXISTS (SELECT FROM users WHERE id=c.user_id AND is_active))
+           AND f.active AND f.deleted_at IS NULL AND f.source_kind<>'internal'
+           AND (f.lease_expires_at IS NULL OR f.lease_expires_at<=now()+interval '5 minutes')
+           AND (f.next_sync_at IS NULL OR f.next_sync_at<=now()+interval '5 minutes')
+         ORDER BY wait_ms,f.next_sync_at NULLS FIRST,f.id LIMIT 20",
+    ).fetch_all(pool).await
+}
+
 pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: CancellationToken) {
-    let mut tick = tokio::time::interval(Duration::from_secs(30));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut tick = crate::app::signals::CALENDAR_SYNC.clock(Duration::from_secs(30));
     loop {
         tokio::select! { _=shutdown.cancelled()=>break, _=tick.tick()=>() }
-        let Some(_permit) = crate::core::health::rollout::enter() else {
-            continue;
+        let _permit = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            permit = crate::core::health::rollout::admitted() => permit,
         };
-        let due = sqlx::query_scalar::<_, i32>(
-            "SELECT f.id FROM public.calendar_feeds f
-           JOIN public.connections c ON c.id=f.connection_id AND c.active
-           LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-           WHERE (a.id IS NOT NULL OR EXISTS (SELECT FROM users WHERE id=c.user_id AND is_active)) AND f.active AND f.deleted_at IS NULL AND f.source_kind<>'internal'
-             AND (f.lease_expires_at IS NULL OR f.lease_expires_at<=now())
-             AND (f.next_sync_at IS NULL OR f.next_sync_at<=now())
-           ORDER BY f.next_sync_at NULLS FIRST,f.id LIMIT 20",
-        )
-        .fetch_all(&pool)
-        .await;
-        match due {
-            Err(error) => tracing::warn!(%error,"Calendar synchronization scan failed"),
+        let started = tokio::time::Instant::now();
+        match upcoming(&pool).await {
+            Err(error) => {
+                tick.retry();
+                tracing::warn!(%error,"Calendar synchronization scan failed");
+            }
             Ok(due) => {
-                for id in due {
+                if due.len() == 20 && due.last().is_some_and(|(_, delay)| *delay == 0) {
+                    tick.retry();
+                }
+                for (id, delay) in due {
+                    if delay > 0 {
+                        tick.after(Duration::from_millis(delay as u64).saturating_sub(started.elapsed()));
+                        break;
+                    }
                     if shutdown.is_cancelled() {
                         break;
                     }
@@ -1010,6 +1108,7 @@ pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: Cancella
                         Ok(Some(job)) => job,
                         Ok(None) => continue,
                         Err(error) => {
+                            tick.retry();
                             tracing::warn!(
                                 calendar = id,
                                 category = error.category(),
@@ -1023,6 +1122,7 @@ pub(crate) async fn serve(pool: PgPool, key: Arc<Encryption>, shutdown: Cancella
                     if let Err(error) = result
                         && let Err(storage) = record(&pool, &job, error, &progress).await
                     {
+                        tick.retry();
                         tracing::warn!(calendar=id,run=%job.run,%storage,"Calendar synchronization evidence could not be stored");
                     }
                 }

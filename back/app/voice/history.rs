@@ -24,10 +24,13 @@ use crate::{
     },
 };
 
-use super::{deletion as removal, hangup, history_notice::ACCESS as HISTORY};
+use super::{
+    deletion as removal, hangup,
+    history_notice::{CONTROL, MANAGE_ALL, global_scope},
+};
 
 mod export;
-pub(crate) use export::inspect_turn;
+pub(crate) use export::{inspect_locked_turn, inspect_turn};
 mod read;
 mod topic_assignment;
 
@@ -338,14 +341,14 @@ async fn control_scope(
     if actor.web_session {
         actor.lock_web_session(&mut tx, headers).await?;
     }
-    if !authorize::lock_any(
+    let grants = authorize::lock_granted_codes_in(
         &mut tx,
         actor.user.id,
         actor.role_id,
-        &["VOICE_HISTORY_CONTROL"],
+        &[CONTROL, MANAGE_ALL],
     )
-    .await?
-    {
+    .await?;
+    if !grants.contains(CONTROL) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -358,9 +361,7 @@ async fn control_scope(
             ),
         ));
     }
-    let global =
-        authorize::lock_any(&mut tx, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"]).await?;
-    Ok((tx, global))
+    Ok((tx, grants.contains(MANAGE_ALL)))
 }
 
 async fn scope(
@@ -372,7 +373,7 @@ async fn scope(
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, actor, HISTORY).await? {
+    let Some(global) = global_scope(&mut tx, actor).await? else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -384,8 +385,7 @@ async fn scope(
                 ],
             ),
         ));
-    }
-    let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+    };
     Ok((tx, (!global).then_some(actor.user.id)))
 }
 

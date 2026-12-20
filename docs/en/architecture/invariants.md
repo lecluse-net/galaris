@@ -43,6 +43,43 @@ These invariants reduce the ambiguities that are most costly during diagnosis or
 | INV-36 | A prompt-type Param follows its default while its durable value remains `NULL`. A customization retains the fingerprint of the localized default bundle on which it is based; DbAdmin advances only followers, and the administrator explicitly resolves any newer default without overwriting at startup. | `core.params`, `PromptSettingEditor` component, and ADR 0048 |
 | INV-37 | The owning domain defines transaction boundaries. Concurrent operations do not share an active connection. Long-lived MCP and WebSocket channels hold no HTTP transaction open. | SQLx and domain PostgreSQL tests |
 
+## Domain facades and server memory
+
+[Decision 0349](../../../_bmad-output/decisions/0349-domain-entity-stores.md)
+defines how the backend shares data. The owning service supplies entities to all
+consumers and centralizes SQL access. It loads small catalogues and reusable settings
+on demand. Each cache bounds both entry count and size. Access checks retain the
+current caller's scope. Active executions share compact state and signals independent
+of browser sessions. Durable transitions support recovery after shutdown. Document,
+file and memory item lists, histories and complete streams stay outside these caches.
+
+In Settings, an administrator can save a value and reopen the page. The list reads
+current grants and values in the same transaction. Committed changes invalidate
+cached settings. Other servers receive `settings.wake`. Reads revert to PostgreSQL
+if the listener disconnects. The service can force a reload by calling
+`core::params::invalidate` before the next request. Transactional reads and secrets
+bypass the cache.
+
+Role labels, titles, teams, models, categories and service options share this lifecycle.
+The next read after invalidation sees an edited label. Removing a role blocks the next
+unauthorized read even when the labels are already in memory. The `listeners.wake`,
+`settings.wake` and `reference.invalidate` signals identify affected tables without
+exposing values to clients. An explicit DbAdmin synchronization invalidates views at
+commit. Startup does not preload these catalogues.
+
+## Waiting and recovery after interruption
+
+[Decision 0348](../../../_bmad-output/decisions/0348-worker-wakeups.md) applies to
+all background work. A subscriber waits for a committed event, shutdown or its
+next real deadline. A changed deadline wakes the subscriber. Any periodic query
+needs a documented reason, interval, recovery bound and exit condition.
+
+At startup, after listener loss or when too many signals arrive together, the
+server recovers pending work from durable state. Paused Works stay paused and
+terminal runs stay finished. Recovery checks permission, revision and execution
+ownership before acting. Replaying a signal must preserve confirmed effects
+without repeating them. These guarantees hold even with no signed-in users.
+
 ## Persistence and concurrency
 
 In-memory caches, registries, and listeners accelerate or connect the runtime; they do not replace durable rows. Recovery after a crash relies on statuses, leases, attempts, cursors, idempotency keys, and events recorded in PostgreSQL.

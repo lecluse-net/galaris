@@ -131,16 +131,14 @@ async fn handle(
         return Err(runtime_required(&headers));
     }
     if models {
-        let mut tx = profile_admin::catalogue::scope(&state, &headers, Some(token)).await?;
+        let scope = profile_admin::catalogue::scope(&state, &headers, Some(token)).await?;
         if profile {
-            let selectors = profile_admin::anthropic_selectors(&mut tx).await?;
-            tx.commit().await?;
+            let selectors = profile_admin::anthropic_selectors(scope).await?;
             return Ok(selectors.into_response());
         }
-        let rows = profile_admin::catalogue::models(&mut tx).await?;
-        tx.commit().await?;
+        let rows = scope.models().await?;
         let data=rows.into_iter().map(|(id,label,context,provider)|json!({
-            "type":"model","id":id,"display_name":label.as_deref().filter(|s|!s.is_empty()).unwrap_or(&id),
+            "type":"model","id":id,"display_name":if label.is_empty() {&id} else {&label},
             "object":"model","created":0,"owned_by":provider,"context_length":context,
         })).collect::<Vec<_>>();
         return Ok(Json(

@@ -39,7 +39,7 @@ async fn postgres_runtime_progress_separates_queue_age_unobserved_runs_and_uncer
         .await
         .unwrap();
     // Check actual column names and types against DbAdmin's current schema.
-    for query in [PROCESS, WORK, NOTIFICATION] {
+    for query in [PROGRESS, PROCESS, WORK, NOTIFICATION] {
         sqlx::query(&format!("EXPLAIN {query}"))
             .execute(&mut *tx)
             .await
@@ -105,6 +105,13 @@ async fn postgres_runtime_progress_separates_queue_age_unobserved_runs_and_uncer
             },
         ]
     );
+    let sample = sqlx::query_as::<_, Progress>(&PROGRESS.replace("public.", "pg_temp."))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(sample.work, work);
+    assert_eq!(sample.processes, processes);
+    assert_eq!(sample.notifications, notifications);
     tx.rollback().await.unwrap();
 }
 

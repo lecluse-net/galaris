@@ -50,15 +50,9 @@ pub(crate) async fn text_source(
         });
     }
     let id = super::file_id(uri).ok_or(DENIED)?;
-    if sqlx::query_scalar::<_, i32>(
-        "SELECT id FROM agents WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(agent)
-    .bind(user)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(storage_error)?
-    .is_none()
+    if !crate::app::agent::lock_managed(tx, agent, user, false)
+        .await
+        .map_err(storage_error)?
     {
         return Err(DENIED);
     }
@@ -106,16 +100,9 @@ pub(crate) async fn search(
     let cache: Option<Value> = if input["refresh"] == true {
         None
     } else {
-        sqlx::query_scalar(
-            "SELECT payload FROM file_derivatives WHERE file_id=$1 AND namespace=$2
-           AND fingerprint=$3 AND octet_length(payload::text)<6000000",
-        )
-        .bind(id)
-        .bind(NAMESPACE)
-        .bind(&manifest.sha256)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(storage_error)?
+        storage::derivative(tx, id, NAMESPACE, &manifest.sha256, 6_000_000)
+            .await
+            .map_err(storage_error)?
     };
     let limit = input["max_results"].as_u64().unwrap_or(5) as usize;
     let (passages, updated) = tokio::task::spawn_blocking({
@@ -125,11 +112,11 @@ pub(crate) async fn search(
     .await
     .map_err(|_| InferenceError::Storage)?;
     if let Some(payload) = updated {
-        sqlx::query("INSERT INTO file_derivatives(id,file_id,namespace,fingerprint,payload)
-            VALUES(gen_random_uuid(),$1,$2,$3,$4) ON CONFLICT(file_id,namespace)
-            DO UPDATE SET fingerprint=excluded.fingerprint,payload=excluded.payload
-            WHERE file_derivatives.fingerprint<>excluded.fingerprint OR file_derivatives.payload<>excluded.payload")
-            .bind(id).bind(NAMESPACE).bind(&manifest.sha256).bind(payload).execute(&mut **tx).await.map_err(storage_error)?;
+        storage::store_derivative(
+            tx, id, NAMESPACE, &manifest.sha256, &payload, storage::DerivativeWrite::ChangedPayload,
+        )
+            .await
+            .map_err(storage_error)?;
     }
     Ok(render(input, &manifest, passages, false))
 }

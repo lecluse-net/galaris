@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use super::{live_acl, source};
 use crate::core::{
-    authorize,
     http::{ApiError, AppState},
     user::Actor,
 };
@@ -55,13 +54,13 @@ async fn page(
     {
         return Err(invalid());
     }
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx).await?;
-    if !authorize::check_any_in(&mut *tx, &actor, &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"]).await? {
-        return Err(super::classification::denied(&headers));
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    let reader = live_acl::Reader::load(&mut tx, &actor).await?
+        .ok_or_else(|| super::classification::denied(&headers))?;
+    let global = filters.agent_id.is_some() && reader.global;
+    if let Some(agent) = filters.agent_id {
+        source::require_agent(&mut tx, &actor, agent, global).await?;
     }
-    let (global, _) = source::scope(&mut tx, &actor, filters.agent_id, false).await?;
     let sql = include_str!("folder_collections.sql")
         .replace("/* catalogue rights */", &live_acl::catalogue_rights());
     let row: Option<(Value, Value, i64)> = sqlx::query_as(&sql)

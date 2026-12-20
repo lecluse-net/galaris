@@ -222,7 +222,7 @@ async fn browse(
     headers: HeaderMap,
     body: Result<Json<Filters>, JsonRejection>,
 ) -> Result<Json<Page>, ApiError> {
-    let (mut tx, global) = super::agent_library::read_scope(&state, &actor, &headers).await?;
+    let (mut tx, reader) = super::agent_library::read_scope(&state, &actor, &headers).await?;
     let Json(mut filters) = body.map_err(|_| invalid(&headers))?;
     filters.validate(&headers)?;
     // Closed sort enums and existing SQL fragments form the query. Every
@@ -246,7 +246,7 @@ async fn browse(
         .bind(actor.user.id)
         .bind(None::<i32>)
         .bind(false)
-        .bind(global)
+        .bind(reader.global)
         .bind(true)
         .bind(DbJson(&filters))
         .fetch_one(&mut *tx)

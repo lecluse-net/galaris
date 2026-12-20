@@ -12,18 +12,111 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, deco
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use super::{WebAccount, account_language, password::random_token};
+use super::{PROFILE_COLUMNS, Profile, SigningAccount, account_language, password::random_token};
 use crate::core::{
+    authorize::{self, RoleClaim},
     http::{ApiError, AppState, localized},
     params,
 };
 
 const COOKIE_NAME: &str = "galaris_refresh";
 const SECONDS_IN_30_DAYS: u64 = 30 * 24 * 60 * 60;
+
+/// Read a bearer subject and its optional browser family in the same snapshot.
+/// A session-bound media grant carries a family and version but no email.
+pub(super) async fn session_profile(
+    db: impl PgExecutor<'_>,
+    user: i32,
+    version: i32,
+    email: Option<&str>,
+    family: Option<&str>,
+) -> Result<Option<Profile>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT {PROFILE_COLUMNS} FROM public.users
+         WHERE users.id=$1 AND users.is_active AND NOT users.invitation_pending AND users.auth_version=$2
+         AND ($3::text IS NULL OR users.email=$3)
+         AND ($4::text IS NULL OR EXISTS(
+             SELECT FROM public.user_refresh_sessions s WHERE s.user_id=users.id
+             AND s.family_id=$4 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()))"
+    ))
+    .bind(user)
+    .bind(version)
+    .bind(email)
+    .bind(family)
+    .fetch_optional(db)
+    .await
+}
+
+pub(crate) async fn live_session_profile(
+    db: impl PgExecutor<'_>,
+    user: i32,
+    auth_version: i32,
+    family: &str,
+) -> Result<Option<Profile>, sqlx::Error> {
+    session_profile(db, user, auth_version, None, Some(family)).await
+}
+
+pub(crate) async fn lock_live_session(
+    db: &mut PgConnection,
+    user: i32,
+    auth_version: i32,
+    family: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, i32>(
+        "SELECT u.id FROM public.users u JOIN public.user_refresh_sessions s ON s.user_id=u.id
+         WHERE u.id=$1 AND u.is_active AND NOT u.invitation_pending AND u.auth_version=$2
+         AND s.family_id=$3 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()
+         LIMIT 1 FOR SHARE OF u,s",
+    )
+    .bind(user)
+    .bind(auth_version)
+    .bind(family)
+    .fetch_optional(db)
+    .await?
+    .is_some())
+}
+
+pub(crate) async fn lock_session_family(
+    db: &mut PgConnection,
+    user_id: i32,
+    family: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM public.user_refresh_sessions WHERE user_id=$1 AND family_id=$2
+         AND revoked_at IS NULL AND expires_at>clock_timestamp() LIMIT 1 FOR SHARE",
+    )
+    .bind(user_id)
+    .bind(family)
+    .fetch_optional(db)
+    .await?
+    .is_some())
+}
+
+/// A deferred operation stores only a fingerprint. Its grant check already
+/// holds the owner lock. Historical web credentials can omit the family.
+pub(crate) async fn live_session_fingerprint(
+    db: &mut PgConnection,
+    user: i32,
+    version: i32,
+    family: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.users u
+         WHERE id=$1 AND auth_version=$2 AND u.is_active AND NOT invitation_pending
+           AND ($3::text IS NULL OR EXISTS(
+               SELECT FROM public.user_refresh_sessions s WHERE s.user_id=u.id AND s.revoked_at IS NULL
+               AND s.expires_at>clock_timestamp() AND encode(sha256(convert_to(s.family_id,'UTF8')),'hex')=$3)))",
+    )
+    .bind(user)
+    .bind(version)
+    .bind(family)
+    .fetch_one(db)
+    .await
+}
 
 pub(crate) async fn serve_retention(pool: PgPool, shutdown: CancellationToken) {
     let mut ticks = tokio::time::interval(std::time::Duration::from_secs(3600));
@@ -71,14 +164,6 @@ pub(super) struct SessionUser {
     pub display_name: Option<String>,
     pub auth_version: i32,
     pub is_active: bool,
-}
-
-#[derive(FromRow, Serialize)]
-struct RoleClaim {
-    role_id: i32,
-    role_code: String,
-    role_name: Option<String>,
-    assignment_id: i32,
 }
 
 #[derive(Serialize)]
@@ -362,8 +447,7 @@ async fn access_token(
     family: Option<&str>,
     key: &str,
 ) -> Result<String, ApiError> {
-    let role = sqlx::query_as("SELECT r.id AS role_id, r.code AS role_code, r.display_name AS role_name, a.id AS assignment_id FROM roles r JOIN assignments a ON a.role_id = r.id WHERE a.user_id = $1 AND a.deleted_at IS NULL AND ($2::integer IS NULL OR r.id = $2) ORDER BY a.is_default DESC, a.id LIMIT 1")
-        .bind(user.id).bind(role).fetch_optional(database).await?;
+    let role = authorize::role_claim(database, user.id, role).await?;
     signed_access(user, role, family, key)
 }
 
@@ -440,9 +524,8 @@ async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
 
 async fn keep_alive(
     State(state): State<AppState>,
-    WebAccount(actor, headers): WebAccount,
+    SigningAccount(actor, headers, key): SigningAccount,
 ) -> Result<Response, ApiError> {
-    let key = signing_key(&state).await?;
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;
     let user = SessionUser {
@@ -471,15 +554,13 @@ struct SwitchRole {
 
 async fn switch_role(
     State(state): State<AppState>,
-    WebAccount(actor, headers): WebAccount,
+    SigningAccount(actor, headers, key): SigningAccount,
     body: Result<Json<SwitchRole>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Response, ApiError> {
     let SwitchRole { role_id } = super::accounts::input(body)?;
-    let key = signing_key(&state).await?;
     let mut tx = state.pool.begin().await?;
     actor.lock_web_session(&mut tx, &headers).await?;
-    let role: RoleClaim = sqlx::query_as("SELECT r.id AS role_id, r.code AS role_code, r.display_name AS role_name, a.id AS assignment_id FROM roles r JOIN assignments a ON a.role_id=r.id WHERE a.user_id=$1 AND a.role_id=$2 AND a.deleted_at IS NULL FOR SHARE OF a")
-        .bind(actor.user.id).bind(role_id).fetch_optional(&mut *tx).await?
+    let role = authorize::lock_role_claim(&mut tx, actor.user.id, role_id).await?
         .ok_or_else(|| ApiError::new(StatusCode::FORBIDDEN, localized(&headers,
             ["You do not have this role", "Ce rôle ne vous est pas attribué", "您没有此角色"])))?;
     let user = SessionUser {

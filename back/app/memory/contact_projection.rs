@@ -7,6 +7,46 @@ use uuid::Uuid;
 use crate::core::editorial::fragment::{Profile, parse_fragment};
 use super::projection::{digest, fingerprint, snapshot_revision, stage_index};
 
+/// The Contact owner holds both identities and their agent lock. Preserve
+/// historical association counts but report only live graph edges moved.
+pub(crate) async fn merge_contact_links(db: &mut PgConnection, from: Uuid, to: Uuid) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM public.memory_links edge WHERE (edge.source_item_id=$1 OR edge.target_item_id=$1)
+         AND (edge.deleted_at IS NOT NULL OR (edge.source_item_id=$2 OR edge.target_item_id=$2) OR EXISTS (
+            SELECT FROM public.memory_links kept WHERE kept.id<>edge.id AND kept.relation_type=edge.relation_type
+              AND kept.source_item_id=(CASE WHEN edge.source_item_id=$1 THEN $2 ELSE edge.source_item_id END)
+              AND kept.target_item_id=(CASE WHEN edge.target_item_id=$1 THEN $2 ELSE edge.target_item_id END)
+         ))",
+    ).bind(from).bind(to).execute(&mut *db).await?;
+    let moved = sqlx::query(
+        "UPDATE public.memory_links SET source_item_id=CASE WHEN source_item_id=$1 THEN $2 ELSE source_item_id END,
+             target_item_id=CASE WHEN target_item_id=$1 THEN $2 ELSE target_item_id END
+         WHERE source_item_id=$1 OR target_item_id=$1",
+    ).bind(from).bind(to).execute(&mut *db).await?.rows_affected();
+
+    sqlx::query("DELETE FROM public.memory_associations WHERE (item_a_id=$1 AND item_b_id=$2) OR (item_b_id=$1 AND item_a_id=$2)")
+        .bind(from).bind(to).execute(&mut *db).await?;
+    sqlx::query(
+        "WITH duplicates AS (
+            SELECT old.id AS drop_id, kept.id AS keep_id, old.score,old.observations,old.last_observed_at
+            FROM public.memory_associations old JOIN public.memory_associations kept ON kept.id<>old.id
+              AND kept.item_a_id=(CASE WHEN old.item_a_id=$1 THEN $2 ELSE old.item_a_id END)
+              AND kept.item_b_id=(CASE WHEN old.item_b_id=$1 THEN $2 ELSE old.item_b_id END)
+            WHERE old.item_a_id=$1 OR old.item_b_id=$1
+         ), combined AS (
+            UPDATE public.memory_associations kept SET score=greatest(kept.score,duplicates.score),
+              observations=kept.observations+duplicates.observations,
+              last_observed_at=greatest(kept.last_observed_at,duplicates.last_observed_at)
+            FROM duplicates WHERE kept.id=duplicates.keep_id RETURNING duplicates.drop_id
+         ) DELETE FROM public.memory_associations WHERE id IN (SELECT drop_id FROM combined)",
+    ).bind(from).bind(to).execute(&mut *db).await?;
+    sqlx::query(
+        "UPDATE public.memory_associations SET item_a_id=CASE WHEN item_a_id=$1 THEN $2 ELSE item_a_id END,
+            item_b_id=CASE WHEN item_b_id=$1 THEN $2 ELSE item_b_id END WHERE item_a_id=$1 OR item_b_id=$1",
+    ).bind(from).bind(to).execute(db).await?;
+    Ok(moved)
+}
+
 pub(crate) struct ContactProjection<'a> {
     /// Only authenticated human edits carry an audit user.
     pub(crate) user: Option<i32>,

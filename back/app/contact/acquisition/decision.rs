@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::super::{
     comparison::{directory_fingerprint, fingerprint, name_key, similarity, snapshot},
-    directory::Contact,
+    directory,
     keys::{Kind, Observation},
 };
 use super::{Failure, Job};
@@ -131,54 +131,56 @@ impl Plan {
     }
 }
 
-pub(super) struct Proposal<'a> {
+pub(super) struct Proposal {
     pub(super) prompt: Value,
     pub(super) choices: Vec<String>,
-    contacts: &'a [Contact],
-    selected: Vec<&'a Contact>,
+    directory_hash: String,
+    selected: Vec<(Uuid, String)>,
     omitted: bool,
     unsupported: bool,
 }
 
-impl<'a> Proposal<'a> {
-    pub(super) fn new(
+impl Proposal {
+    /// Rank bounded pages after attribution. The model call retains only
+    /// the selected prompt, its witnesses and one directory fingerprint.
+    pub(super) async fn load(
+        db: &mut sqlx::PgConnection,
         job: &Job,
         info: &Observation,
         owner: &Owner,
-        contacts: &'a [Contact],
-    ) -> Self {
+    ) -> Result<Self, Failure> {
         let name = name_key(&owner.display_name);
-        let mut ranked = contacts
-            .iter()
-            .map(|contact| {
-                let key = name_key(&contact.display_name);
-                (contact, similarity(&name, &key), key)
-            })
-            .collect::<Vec<_>>();
-        ranked.sort_by(|a, b| {
-            b.1.total_cmp(&a.1)
-                .then(a.0.memory_item_id.cmp(&b.0.memory_item_id))
-        });
-        let omitted = ranked.iter().skip(40).any(|(_, _, key)| *key == name);
-        let selected = ranked
-            .into_iter()
-            .take(40)
-            .map(|(item, _, _)| item)
-            .collect::<Vec<_>>();
+        let mut hashes = Vec::new();
+        let mut ranked = Vec::new();
+        let mut omitted = false;
+        let mut scan = directory::scan(job.agent_id);
+        while let Some(page) = scan.next(db).await? {
+            for card in page {
+                let key = name_key(&card.display_name);
+                let hash = fingerprint(&card);
+                hashes.push(hash.clone());
+                ranked.push((card, similarity(&name, &key), key == name, hash));
+            }
+            ranked.sort_by(|a, b| {
+                b.1.total_cmp(&a.1).then(a.0.memory_item_id.cmp(&b.0.memory_item_id))
+            });
+            omitted |= ranked.iter().skip(40).any(|entry| entry.2);
+            ranked.truncate(40);
+        }
         let mut choices = vec!["ignore".into(), "unresolved".into(), "create".into()];
-        choices.extend(selected.iter().map(|item| item.memory_item_id.to_string()));
+        choices.extend(ranked.iter().map(|entry| entry.0.memory_item_id.to_string()));
         let messaging = info.kind == Kind::InstantMessaging;
         let prompt = json!({"observation":job.prompt(),"proposed_owner":owner,
             "requires_messaging_platform":messaging,
-            "contacts":selected.iter().map(|c| snapshot(c)).collect::<Vec<_>>()});
-        Self {
+            "contacts":ranked.iter().map(|entry| snapshot(&entry.0)).collect::<Vec<_>>()});
+        Ok(Self {
             prompt,
             choices,
-            contacts,
-            selected,
+            directory_hash: directory_fingerprint(hashes),
+            selected: ranked.into_iter().map(|(card, _, _, hash)| (card.memory_item_id, hash)).collect(),
             omitted,
             unsupported: messaging && info.platform.is_none() && owner.messaging_platform.is_none(),
-        }
+        })
     }
 
     pub(super) fn resolve(self, owner: Owner, choice: &str, trace: Value) -> Result<Plan, Failure> {
@@ -201,17 +203,15 @@ impl<'a> Proposal<'a> {
                 if !self.omitted {
                     plan.action = Action::Create;
                     plan.expected_directory_fingerprint =
-                        Some(directory_fingerprint(self.contacts));
+                        Some(self.directory_hash);
                 }
             } else {
-                let item = self
-                    .selected
-                    .iter()
-                    .find(|c| c.memory_item_id.to_string() == choice)
+                let (id, hash) = self.selected.into_iter()
+                    .find(|(id, _)| id.to_string() == choice)
                     .ok_or(Failure::Invalid)?;
                 plan.action = Action::Enrich;
-                plan.contact_item_id = Some(item.memory_item_id);
-                plan.expected_contact_fingerprint = Some(fingerprint(item));
+                plan.contact_item_id = Some(id);
+                plan.expected_contact_fingerprint = Some(hash);
             }
         }
         plan.owner = Some(owner);

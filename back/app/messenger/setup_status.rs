@@ -1,20 +1,16 @@
 //! Configuration-only projection; no authentication or transport is attempted.
 
-use serde_json::Value;
 use sqlx::PgConnection;
 
+use super::catalogue;
 use crate::core::params;
 
 pub(crate) async fn has_configured_messaging(
     db: &mut PgConnection,
     owner: Option<i32>,
 ) -> Result<bool, sqlx::Error> {
-    let channels = params::stored_value_in(&mut *db, "MESSENGER_ENABLED_CHANNELS")
-        .await?
-        .map_or_else(
-            || vec![Value::from("internal")],
-            |raw| serde_json::from_str::<Vec<Value>>(&raw).unwrap_or_default(),
-        );
+    let raw = params::stored_value_in(&mut *db, catalogue::CHANNELS).await?;
+    let channels = catalogue::enabled(raw.as_deref());
     let configured: Vec<(Option<String>, bool)> = sqlx::query_as(
         "SELECT DISTINCT service.messenger_config->>'service',
                 COALESCE(service.mail_config <> 'null'::jsonb, false)
@@ -35,27 +31,13 @@ pub(crate) async fn has_configured_messaging(
         .any(|(service, has_mail)| bridge_configured(service.as_deref(), *has_mail, &channels)))
 }
 
-fn bridge_configured(service: Option<&str>, has_mail: bool, channels: &[Value]) -> bool {
+fn bridge_configured(service: Option<&str>, has_mail: bool, channels: &[&str]) -> bool {
     // Historical Service records can use the same aliases as the canonical
     // Python resolver; the instance setting itself stores canonical names.
     let Some(service) = service.filter(|service| !service.is_empty()) else {
         return has_mail;
     };
-    let kind = service.trim().to_lowercase().replace(['-', ' '], "_");
-    let kind = kind.strip_prefix("messenger.").unwrap_or(&kind);
-    let kind = match kind {
-        "nextcloud" | "talk" => "nextcloud_talk",
-        "wa" => "whatsapp",
-        "onebot" => "one_bot",
-        _ => kind,
-    };
-    kind == "mail"
-        || matches!(
-            kind,
-            "internal" | "matrix" | "nextcloud_talk" | "one_bot" | "telegram" | "whatsapp"
-        ) && channels
-            .iter()
-            .any(|channel| channel.as_str() == Some(kind))
+    catalogue::protocol(service).is_some_and(|kind| kind == "mail" || channels.contains(&kind))
 }
 
 #[cfg(test)]
@@ -64,7 +46,7 @@ mod tests {
 
     #[test]
     fn configured_channels_preserve_aliases_and_the_independent_mail_protocol() {
-        let channels = vec![Value::from("nextcloud_talk"), Value::from("unknown")];
+        let channels = ["nextcloud_talk", "unknown"];
         assert!(bridge_configured(
             Some("Messenger.Nextcloud-Talk"),
             false,

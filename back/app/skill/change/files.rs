@@ -59,9 +59,11 @@ impl Pending {
         }
     }
 
-    pub(crate) async fn commit(self, tx: Tx<'_>, pool: &PgPool) -> Result<(), InferenceError> {
+    pub(crate) async fn commit(self, mut tx: Tx<'_>, pool: &PgPool) -> Result<(), InferenceError> {
+        crate::core::store::stage(&mut tx, &["skills"]).await.map_err(db)?;
         match tx.commit().await {
             Ok(()) => {
+                crate::core::store::invalidate(pool, &["skills"]);
                 if let Some(change) = self.removal {
                     change.commit();
                 }

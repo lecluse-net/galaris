@@ -1,13 +1,9 @@
 //! Mechanism metadata follows the public Lab contracts (including rubric and example)
 //! exported from the ten registered evaluators. Model choices are read live.
+use super::catalogue::{self, REGISTRY};
 use crate::app::{harness::contracts::InferenceError, services::native_capabilities::LabRead};
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
-use std::sync::LazyLock;
-
-pub(super) static REGISTRY: LazyLock<Vec<Value>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("mechanisms.json")).expect("Lab mechanisms")
-});
 
 pub(crate) fn schema(op: LabRead) -> Value {
     if op == LabRead::InputPreview { return super::datasets::preview::schema(); }
@@ -165,7 +161,7 @@ async fn read_inner(
     let Some(key) = args.get("mechanism").and_then(Value::as_str) else {
         return Err(invalid);
     };
-    let item = REGISTRY.iter().find(|m| m["key"] == key).ok_or(invalid)?;
+    let item = catalogue::mechanism(key).ok_or(invalid)?;
     if op == LabRead::Get {
         return Ok(item.clone());
     }
@@ -192,12 +188,7 @@ async fn read_inner(
         return super::datasets::mcp::query(tx, key, op, id, args.get("pagination"), agent, result)
             .await;
     }
-    let profile = crate::app::llm::profile_selection::current_profile_id(&mut **tx)
-        .await
-        .map_err(|_| InferenceError::Storage)?;
-    let config: Value = sqlx::query_scalar(include_str!("config.sql"))
-        .bind(profile)
-        .fetch_one(&mut **tx)
+    let config = crate::app::llm::profile_selection::evaluation_models_in(tx)
         .await
         .map_err(|_| InferenceError::Storage)?;
     let mut candidates = config["llms"]

@@ -1,18 +1,25 @@
 use super::*;
 use crate::app::llm::model_admission::AdmissionError;
+use chrono::{DateTime, Utc};
+
+type Advance = (bool, Option<DateTime<Utc>>);
 
 pub(crate) async fn tick(
     pool: &PgPool,
     store: &InferenceStore,
     key: Option<&Encryption>,
-) -> Result<bool, StoreError> {
+) -> Result<Advance, StoreError> {
     let mut tx = pool.begin().await?;
     let projected = project(&mut tx, store, key).await?;
+    // A settled result must survive a later reservation failure. An empty
+    // projection has no effects to publish and needs no second transaction.
+    if projected {
+        tx.commit().await?;
+        tx = pool.begin().await?;
+    }
+    let (reserved, deadline) = reserve(&mut tx, store, key).await?;
     tx.commit().await?;
-    let mut tx = pool.begin().await?;
-    let reserved = reserve(&mut tx, store, key).await?;
-    tx.commit().await?;
-    Ok(projected || reserved)
+    Ok((projected || reserved, deadline))
 }
 
 fn admission(error: InferenceError) -> StoreError {
@@ -23,9 +30,12 @@ async fn reserve(
     tx: &mut Tx<'_>,
     store: &InferenceStore,
     key: Option<&Encryption>,
-) -> Result<bool, StoreError> {
-    let candidates:Vec<(Uuid,Uuid,Option<Uuid>,i32,i32,i32)>=sqlx::query_as(
-        concat!("SELECT m.id,r.id,previous.topic_id,a.id,a.user_id,role.role_id
+) -> Result<Advance, StoreError> {
+    // Keep eligible rooms first. If a previous classifier blocks the next
+    // message, its expiry is a real wakeup even when no result ever arrives.
+    type Candidate = (Uuid, Uuid, Option<Uuid>, i32, i32, i32, Option<DateTime<Utc>>);
+    let candidates = sqlx::query_as::<_, Candidate>(
+        concat!("SELECT m.id,r.id,previous.topic_id,a.id,a.user_id,role.role_id,busy.until_at
         FROM messenger_messages m
         JOIN messenger_rooms r ON r.id=m.messenger_room_id AND r.topic_id IS NULL AND r.deleted_at IS NULL
         JOIN connections c ON c.id=r.connection_id AND c.active
@@ -35,22 +45,33 @@ async fn reserve(
                 THEN btrim(value)::integer END FROM params WHERE name='llm_profile_id'))
              AND p.decision_llm_id IS NOT NULL AND p.text_ultra_low_llm_id IS NOT NULL
              AND coalesce(p.updated_at,p.created_at)<=m.created_at
+        LEFT JOIN (
+            SELECT h.messenger_room_id,max(d.lease_expires_at) AS until_at
+            FROM dream_receipts d JOIN messenger_messages h ON h.id::text=d.subject_id
+            WHERE d.mechanism_key='topic.classify_message' AND d.subject_kind='message'
+              AND d.status='running' AND d.lease_expires_at>statement_timestamp()
+            GROUP BY h.messenger_room_id
+        ) busy ON busy.messenger_room_id=r.id
         LEFT JOIN LATERAL (SELECT h.topic_id FROM messenger_messages h WHERE h.messenger_room_id=r.id
                    AND h.deleted_at IS NULL AND btrim(h.text)<>'' AND (h.created_at,h.id)<(m.created_at,m.id)
                    ORDER BY h.created_at DESC,h.id DESC LIMIT 1) previous ON true
-        WHERE m.created_at>now()-interval '10 minutes' AND m.direction='inbound' AND m.platform='internal'
+        WHERE m.created_at>statement_timestamp()-interval '10 minutes' AND m.direction='inbound' AND m.platform='internal'
           AND EXISTS(SELECT FROM topics WHERE deleted_at IS NULL)
           AND m.status='admitted' AND m.metadata->>'native_topic'='live' AND m.topic_id IS NULL
           AND NOT m.topic_overridden AND m.deleted_at IS NULL AND btrim(m.text)<>''",
           include_str!("eligible.sql"),"
           AND NOT EXISTS(SELECT FROM dream_receipts d WHERE d.mechanism_key='topic.classify_message'
                 AND d.subject_kind='message' AND d.subject_id=m.id::text)
-          AND NOT EXISTS(SELECT FROM dream_receipts d JOIN messenger_messages h ON h.id::text=d.subject_id
-                WHERE d.mechanism_key='topic.classify_message' AND d.subject_kind='message'
-                AND d.status='running' AND h.messenger_room_id=r.id AND d.lease_expires_at>now())
-        ORDER BY m.created_at,m.id LIMIT 8 FOR UPDATE OF r SKIP LOCKED"))
+        ORDER BY busy.until_at NULLS FIRST,m.created_at,m.id LIMIT 8 FOR UPDATE OF r SKIP LOCKED"))
         .fetch_all(&mut **tx).await?;
-    for (message, room, topic, agent, requester, role) in candidates {
+    let mut retry = None;
+    for (message, room, topic, agent, requester, role, blocked) in candidates {
+        if let Some(deadline) = blocked {
+            return Ok((false, Some(retry.map_or(deadline, |at| deadline.min(at)))));
+        }
+        // A temporary budget or model refusal has no dedicated wakeup.
+        // Retry only while there is still a recent eligible input.
+        retry.get_or_insert_with(|| Utc::now() + chrono::Duration::seconds(30));
         let s = Source {
             receipt: Uuid::new_v4(),
             message,
@@ -86,9 +107,9 @@ async fn reserve(
             continue;
         }
         enqueue(tx, store, &s, &request, &binding).await?;
-        return Ok(true);
+        return Ok((true, None));
     }
-    Ok(false)
+    Ok((false, retry))
 }
 
 async fn enqueue(
@@ -121,13 +142,7 @@ async fn project(
             AND i.status IN ('completed','failed','interrupted','stopped')
           ORDER BY d.created_at LIMIT 1 FOR UPDATE OF d SKIP LOCKED")
         .fetch_optional(&mut **tx).await? else{return Ok(false)};
-    let cost: f64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(c.cost),0)::float8 FROM llm_calls c
-        JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id WHERE a.inference_id=$1",
-    )
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let (_, cost) = llm::store::inference_cost(tx, id).await?;
     // The operation has settled. A lost or corrupt private transcript can
     // neither authorize a topic assignment nor hold the live queue forever.
     let (saved, auth, status, result) = match store.terminal_in(tx, id).await {
@@ -220,26 +235,8 @@ async fn settle(
 }
 
 async fn apply(tx: &mut Tx<'_>, s: &Source) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE messenger_messages SET topic_id=$2 WHERE id=$1 AND NOT topic_overridden AND topic_id IS NULL")
-        .bind(s.message).bind(s.topic).execute(&mut **tx).await?;
-    let rounds: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE conversation_rounds r SET topic_id=$2 FROM conversation_round_messages m
-         WHERE m.round_id=r.id AND m.role='input' AND m.message_id=$1 AND r.topic_id IS NULL
-           AND NOT EXISTS(SELECT FROM conversation_round_messages newer WHERE newer.round_id=r.id
-            AND newer.role='input' AND newer.sequence>m.sequence) RETURNING r.id",
-    )
-    .bind(s.message)
-    .bind(s.topic)
-    .fetch_all(&mut **tx)
-    .await?;
-    sqlx::query(
-        "UPDATE messenger_messages m SET topic_id=$2 FROM conversation_round_messages link
-        WHERE link.message_id=m.id AND link.role='output' AND link.round_id=ANY($1)
-           AND NOT m.topic_overridden AND m.topic_id IS NULL AND m.deleted_at IS NULL",
-    )
-    .bind(&rounds)
-    .bind(s.topic)
-    .execute(&mut **tx)
-    .await?;
+    messenger::apply_live_topic(tx, s.message, s.topic).await?;
+    let rounds = crate::app::conversation::apply_live_topic(tx, s.message, s.topic).await?;
+    messenger::apply_round_output_topic(tx, &rounds, s.topic).await?;
     messenger::notify_message(tx, s.room, s.message, false).await
 }

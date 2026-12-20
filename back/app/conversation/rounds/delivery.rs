@@ -9,9 +9,16 @@ pub(super) struct Resolution {
 
 #[derive(Deserialize)]
 struct Notification {
-    kind: String,
+    kind: NotificationKind,
     link_id: Uuid,
     attempt_number: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum NotificationKind {
+    Work,
+    Process,
 }
 
 pub(super) async fn resolve(
@@ -26,9 +33,7 @@ pub(super) async fn resolve(
     if !matches!(update.decision.as_str(), "DELIVERED" | "SKIPPED")
         || !(10..=2000).contains(&update.evidence.chars().count())
         || update.evidence.contains('\0')
-        || update.notification.as_ref().is_some_and(|target| {
-            target.attempt_number < 0 || !matches!(target.kind.as_str(), "work" | "process")
-        })
+        || update.notification.as_ref().is_some_and(|target| target.attempt_number < 0)
     {
         return Err(invalid(&headers));
     }
@@ -46,72 +51,73 @@ pub(super) async fn resolve(
             ),
         )
     };
-    let evidence = update.evidence.trim();
-    if evidence.chars().count() < 10 {
+    if !update.record(&mut tx, id, actor.user.id).await? {
         return Err(conflict());
     }
-    let decision = &update.decision;
-    let user = actor.user.id;
-    if let Some(notice) = update.notification {
-        // Only these two domain-owned tables are valid notification targets.
-        let (table, column) = match notice.kind.as_str() {
-            "work" => ("conversation_work_links", "work_link_id"),
-            _ => ("conversation_process_links", "process_link_id"),
-        };
-        let open=sqlx::query_scalar::<_,bool>(&format!("SELECT notification_state='UNKNOWN' AND notification_lease_token IS NULL
-            FROM public.{table} WHERE id=$1 AND round_id=$2 AND notification_attempt_count=$3 FOR UPDATE"))
-            .bind(notice.link_id).bind(id).bind(notice.attempt_number).fetch_optional(&mut *tx).await?.ok_or_else(conflict)?;
-        let replay=sqlx::query_scalar::<_,bool>(&format!("SELECT actor_user_id IS NOT DISTINCT FROM $3 AND decision=$4 AND evidence=$5
-            FROM public.conversation_notification_resolutions WHERE {column}=$1 AND attempt_number=$2"))
-            .bind(notice.link_id).bind(notice.attempt_number).bind(user).bind(decision).bind(evidence).fetch_optional(&mut *tx).await?;
-        match replay {
-            Some(true) => {}
-            None if open => {
-                sqlx::query(&format!("INSERT INTO public.conversation_notification_resolutions (id,{column},attempt_number,actor_user_id,decision,evidence)
-                    VALUES(gen_random_uuid(),$1,$2,$3,$4,$5)")).bind(notice.link_id).bind(notice.attempt_number)
-                    .bind(user).bind(decision).bind(evidence).execute(&mut *tx).await?;
-                sqlx::query(&format!(
-                    "UPDATE public.{table} SET notification_state=$2 WHERE id=$1"
-                ))
-                .bind(notice.link_id)
-                .bind(decision)
-                .execute(&mut *tx)
-                .await?;
-            }
-            _ => return Err(conflict()),
-        }
-    } else {
-        let replay = sqlx::query_scalar::<_, bool>(
-            "SELECT actor_user_id IS NOT DISTINCT FROM $2 AND decision=$3 AND evidence=$4
-            FROM public.conversation_delivery_resolutions WHERE round_id=$1",
-        )
-        .bind(id)
-        .bind(user)
-        .bind(decision)
-        .bind(evidence)
-        .fetch_optional(&mut *tx)
-        .await?;
-        match replay {
-            Some(true) => {}
-            Some(false) => return Err(conflict()),
-            None => {
-                if sqlx::query(
-                    "UPDATE public.conversation_rounds SET delivery_state=$2
-                    WHERE id=$1 AND delivery_state='UNKNOWN' AND lease_token IS NULL",
-                )
-                .bind(id)
-                .bind(decision)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                    != 1
-                {
-                    return Err(conflict());
-                }
-                sqlx::query("INSERT INTO public.conversation_delivery_resolutions (id,round_id,actor_user_id,decision,evidence)
-                    VALUES(gen_random_uuid(),$1,$2,$3,$4)").bind(id).bind(user).bind(decision).bind(evidence).execute(&mut *tx).await?;
-            }
-        }
-    }
     detail(tx, id, owner, &headers).await
+}
+
+impl Resolution {
+    /// The caller holds the round lock. A retry is valid only for the same
+    /// human, evidence, decision and, for notifications, the same attempt.
+    async fn record(&self, db: &mut PgConnection, round: Uuid, user: i32) -> Result<bool, sqlx::Error> {
+        let evidence = self.evidence.trim();
+        if evidence.chars().count() < 10 {
+            return Ok(false);
+        }
+        let Some(notice) = &self.notification else {
+            return sqlx::query_scalar(
+                "WITH prior AS (
+                   SELECT actor_user_id IS NOT DISTINCT FROM $2 AND decision=$3 AND evidence=$4 AS same
+                   FROM public.conversation_delivery_resolutions WHERE round_id=$1
+                 ), changed AS (
+                   UPDATE public.conversation_rounds SET delivery_state=$3
+                   WHERE id=$1 AND delivery_state='UNKNOWN' AND lease_token IS NULL
+                     AND NOT EXISTS(SELECT FROM prior) RETURNING id
+                 ), saved AS (
+                   INSERT INTO public.conversation_delivery_resolutions (id,round_id,actor_user_id,decision,evidence)
+                   SELECT gen_random_uuid(),id,$2,$3,$4 FROM changed RETURNING id
+                 )
+                 SELECT coalesce((SELECT same FROM prior), EXISTS(SELECT FROM saved))",
+            )
+            .bind(round)
+            .bind(user)
+            .bind(&self.decision)
+            .bind(evidence)
+            .fetch_one(db)
+            .await;
+        };
+        let (table, column) = match notice.kind {
+            NotificationKind::Work => ("conversation_work_links", "work_link_id"),
+            NotificationKind::Process => ("conversation_process_links", "process_link_id"),
+        };
+        // A notifier can advance the attempt independently. Lock its exact
+        // link before accepting even an otherwise identical replay.
+        sqlx::query_scalar(&format!(
+            "WITH target AS MATERIALIZED (
+               SELECT id, notification_state='UNKNOWN' AND notification_lease_token IS NULL AS available
+               FROM public.{table} WHERE id=$1 AND round_id=$2 AND notification_attempt_count=$3 FOR UPDATE
+             ), prior AS (
+               SELECT actor_user_id IS NOT DISTINCT FROM $4 AND decision=$5 AND evidence=$6 AS same
+               FROM public.conversation_notification_resolutions
+               WHERE {column}=(SELECT id FROM target) AND attempt_number=$3
+             ), changed AS (
+               UPDATE public.{table} SET notification_state=$5
+               WHERE id=(SELECT id FROM target WHERE available) AND NOT EXISTS(SELECT FROM prior)
+               RETURNING id
+             ), saved AS (
+               INSERT INTO public.conversation_notification_resolutions ({column},id,attempt_number,actor_user_id,decision,evidence)
+               SELECT id,gen_random_uuid(),$3,$4,$5,$6 FROM changed RETURNING id
+             )
+             SELECT coalesce((SELECT same FROM prior), EXISTS(SELECT FROM saved))"
+        ))
+        .bind(notice.link_id)
+        .bind(round)
+        .bind(notice.attempt_number)
+        .bind(user)
+        .bind(&self.decision)
+        .bind(evidence)
+        .fetch_one(db)
+        .await
+    }
 }

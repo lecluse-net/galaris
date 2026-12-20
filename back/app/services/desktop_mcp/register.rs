@@ -89,12 +89,11 @@ pub(super) async fn register_device(
             .bind(relay)
             .fetch_optional(&mut *tx)
             .await?;
-    let id = if let Some((id, stored)) = existing {
+    let (id, changed) = if let Some((id, stored)) = existing {
         if !matches_digest(&stored, &token) || !lock_service(&mut tx, id).await? {
             return Err(denied());
         }
-        rename_legacy(&mut tx, id, &data, &url).await?;
-        id
+        (id, rename_legacy(&mut tx, id, &data, &url).await?)
     } else {
         let code = service_code(&data.label).ok_or_else(invalid)?;
         let mut bytes = [0u8; 32];
@@ -118,9 +117,13 @@ pub(super) async fn register_device(
         };
         sqlx::query("INSERT INTO desktop_mcp_relays(id,service_id,desktop_digest,service_digest) VALUES($1,$2,$3,$4)")
             .bind(relay).bind(id).bind(token).bind(digest(&access)).execute(&mut *tx).await?;
-        id
+        (id, true)
     };
-    tx.commit().await?;
+    if changed {
+        crate::core::store::commit(tx, &state.pool, &["services"]).await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(Json(json!({"service_id":id})))
 }
 
@@ -129,9 +132,9 @@ async fn rename_legacy(
     id: i32,
     data: &Registration,
     url: &str,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let Some(code) = service_code(&data.label) else {
-        return Ok(());
+        return Ok(false);
     };
     let legacy = format!("desk_{}", &data.relay.simple().to_string()[..16]);
     // A code collision must not prevent a previously registered desktop reconnecting.
@@ -141,11 +144,14 @@ async fn rename_legacy(
         AND NULLIF(mail_config::jsonb,'null'::jsonb) IS NULL AND NULLIF(messenger_config::jsonb,'null'::jsonb) IS NULL")
         .bind(code).bind(id).bind(legacy).bind(url).execute(&mut *savepoint).await;
     match result {
-        Ok(_) => savepoint.commit().await?,
-        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
-            savepoint.rollback().await?
+        Ok(result) => {
+            savepoint.commit().await?;
+            Ok(result.rows_affected() != 0)
         }
-        Err(error) => return Err(error.into()),
+        Err(sqlx::Error::Database(error)) if error.is_unique_violation() => {
+            savepoint.rollback().await?;
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
     }
-    Ok(())
 }

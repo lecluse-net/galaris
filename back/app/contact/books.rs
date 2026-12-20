@@ -1,12 +1,12 @@
 //! Personal contacts do not convey Messenger identity or Mail admission.
 use super::{
-    coordinates::{Coordinates, default_country},
+    coordinates::Coordinates,
     mail_key,
     mcp::Tool,
-    router::authorized,
+    router::{Access, authorized},
 };
 use crate::{
-    app::connection::resources::{Reader, require, unavailable},
+    app::connection::resources::{Reader, require_address_book, unavailable},
     core::{
         http::{ApiError, AppState},
         user::Actor,
@@ -41,16 +41,15 @@ async fn personal(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = authorized(&state, &actor, &headers, false).await?;
-    let id: i32 = sqlx::query_scalar(
-        "INSERT INTO connections(service_id,user_id,active,singleton_key)
-         SELECT id,$1,true,0 FROM services WHERE code='contact' AND NOT can_disable
-         ON CONFLICT(service_id,user_id,singleton_key) DO UPDATE SET active=true RETURNING id",
-    )
-    .bind(actor.user.id)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
+    // A concurrent first open must observe the winner's singleton after waiting.
+    let mut tx = authorized(&state, &actor, &headers, Access::Provision).await?;
+    let (id, changed) =
+        crate::app::connection::ensure_personal(&mut tx, actor.user.id, "contact").await?;
+    if changed {
+        crate::core::store::commit(tx, &state.pool, &["connections"]).await?;
+    } else {
+        tx.commit().await?;
+    }
     Ok(Json(json!({"connection_id":id,"locator":id.to_string()})))
 }
 
@@ -92,16 +91,7 @@ async fn access(
     if let Some(id) = contact {
         keys.push(("contact", id.to_string()));
     }
-    require(db, reader, book, &keys, write).await?;
-    sqlx::query(
-        "SELECT c.id FROM connections c JOIN services s ON s.id=c.service_id
-                WHERE c.id=$1 AND s.code='contact' AND NOT s.can_disable",
-    )
-    .bind(book)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(unavailable)?;
-    Ok(())
+    require_address_book(db, reader, book, &keys, write).await
 }
 
 async fn read(
@@ -170,20 +160,26 @@ async fn save(
         .coordinates
         .or_else(|| prior.map(|p| p.1.0))
         .unwrap_or_default();
-    if !coords.normalize(&default_country(db).await?) || (email.is_none() && coords.is_empty()) {
+    if !coords.normalize_input(db).await? || (email.is_none() && coords.is_empty()) {
         return Err(invalid());
     }
-    let id = if let Some(id) = id {
-        sqlx::query("UPDATE address_book_contacts SET display_name=$2,email=$3,coordinates=$4,revision=revision+1 WHERE id=$1")
-            .bind(id).bind(name).bind(email).bind(sqlx::types::Json(coords)).execute(&mut *db).await?;
-        id
+    // The write grant and connection are held until commit. Return the exact
+    // stored revision from the mutation, including database defaults.
+    let row = if let Some(id) = id {
+        sqlx::query_scalar(
+            "UPDATE address_book_contacts AS c SET display_name=$2,email=$3,coordinates=$4,
+                    revision=revision+1 WHERE id=$1 RETURNING to_jsonb(c)",
+        )
+        .bind(id).bind(name).bind(email).bind(sqlx::types::Json(coords)).fetch_one(db).await?
     } else {
-        let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO address_book_contacts(id,connection_id,display_name,email,coordinates) VALUES($1,$2,$3,$4,$5)")
-            .bind(id).bind(book).bind(name).bind(email).bind(sqlx::types::Json(coords)).execute(&mut *db).await?;
-        id
+        sqlx::query_scalar(
+            "INSERT INTO address_book_contacts AS c(id,connection_id,display_name,email,coordinates)
+             VALUES($1,$2,$3,$4,$5) RETURNING to_jsonb(c)",
+        )
+        .bind(Uuid::new_v4()).bind(book).bind(name).bind(email)
+        .bind(sqlx::types::Json(coords)).fetch_one(db).await?
     };
-    read(db, reader, book, Some(id), Search::default()).await
+    Ok(row)
 }
 
 pub(super) async fn delegated(
@@ -235,7 +231,7 @@ async fn list(
     Path(book): Path<i32>,
     Query(q): Query<Search>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = authorized(&state, &actor, &headers, false).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Read).await?;
     let page = read(&mut tx, Reader::User(actor.user.id), book, None, q).await?;
     tx.commit().await?;
     Ok(Json(page))
@@ -247,7 +243,7 @@ async fn detail(
     headers: HeaderMap,
     Path((book, id)): Path<(i32, Uuid)>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = authorized(&state, &actor, &headers, false).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Read).await?;
     let row = read(
         &mut tx,
         Reader::User(actor.user.id),
@@ -267,7 +263,7 @@ async fn create(
     Path(book): Path<i32>,
     Json(data): Json<Input>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = authorized(&state, &actor, &headers, true).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Edit).await?;
     let row = save(&mut tx, Reader::User(actor.user.id), book, None, data).await?;
     tx.commit().await?;
     Ok(Json(row))
@@ -280,10 +276,29 @@ async fn update(
     Path((book, id)): Path<(i32, Uuid)>,
     Json(data): Json<Input>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = authorized(&state, &actor, &headers, true).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Edit).await?;
     let row = save(&mut tx, Reader::User(actor.user.id), book, Some(id), data).await?;
     tx.commit().await?;
     Ok(Json(row))
+}
+
+/// A stale revision must preserve both the entry and its shares.
+async fn remove_entry(
+    db: &mut PgConnection,
+    reader: Reader,
+    book: i32,
+    id: Uuid,
+    revision: i32,
+) -> Result<(), ApiError> {
+    access(db, reader, book, Some(id), true).await?;
+    let deleted = sqlx::query(
+        "DELETE FROM address_book_contacts WHERE id=$1 AND connection_id=$2 AND revision=$3",
+    ).bind(id).bind(book).bind(revision).execute(&mut *db).await?;
+    if deleted.rows_affected() != 1 {
+        return Err(conflict());
+    }
+    crate::app::connection::resources::forget(db, book, "contact", &id.to_string()).await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -297,22 +312,8 @@ async fn remove(
     Path((book, id)): Path<(i32, Uuid)>,
     Query(q): Query<Revision>,
 ) -> Result<StatusCode, ApiError> {
-    let mut tx = authorized(&state, &actor, &headers, true).await?;
-    access(&mut tx, Reader::User(actor.user.id), book, Some(id), true).await?;
-    if sqlx::query(
-        "DELETE FROM address_book_contacts WHERE id=$1 AND connection_id=$2 AND revision=$3",
-    )
-    .bind(id)
-    .bind(book)
-    .bind(q.expected_revision)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        != 1
-    {
-        return Err(conflict());
-    }
-    crate::app::connection::resources::forget(&mut tx, book, "contact", &id.to_string()).await?;
+    let mut tx = authorized(&state, &actor, &headers, Access::Edit).await?;
+    remove_entry(&mut tx, Reader::User(actor.user.id), book, id, q.expected_revision).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

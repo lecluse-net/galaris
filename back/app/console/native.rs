@@ -57,15 +57,9 @@ pub(super) async fn active_in(
     ssh: &ConsoleCredentials,
     key: Option<&Encryption>,
 ) -> Result<Option<Installation>, ApiError> {
-    let result = sqlx::query_as::<_, StoredKey>(
-        "SELECT id, connection_scope, encrypted_signing_key FROM public.console_exec_credentials
-         WHERE connection_id=$1 AND phase='active' AND connection_scope=$2",
-    )
-    .bind(id)
-    .bind(scope(id, ssh))
-    .fetch_optional(db)
-    .await?;
-    result
+    StoredKey::active(db, id)
+        .await?
+        .filter(|row| row.connection_scope == scope(id, ssh))
         .map(|row| {
             row.decrypt(key.ok_or_else(ApiError::internal)?)
                 .ok_or_else(ApiError::internal)
@@ -97,8 +91,8 @@ pub(super) fn verify_active(
 }
 
 impl StoredKey {
-    pub fn decrypt(self, key: &Encryption) -> Option<Installation> {
-        let scope = hex::decode(self.connection_scope).ok()?.try_into().ok()?;
+    pub fn decrypt(&self, key: &Encryption) -> Option<Installation> {
+        let scope = hex::decode(&self.connection_scope).ok()?.try_into().ok()?;
         let seed: [u8; 32] = hex::decode(key.decrypt(&self.encrypted_signing_key).ok()?)
             .ok()?
             .try_into()

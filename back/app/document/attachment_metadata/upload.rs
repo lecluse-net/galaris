@@ -8,8 +8,7 @@ use super::{
 use crate::core::{
     events::{self, Fact},
     http::file_response::source_code,
-    params::stored_value_in,
-    storage::{DiskError, DiskIdentity, StagedFile, configured_file_root, display_name, file_key},
+    storage::{DiskError, DiskIdentity, StagedFile, configured_file_root, display_name},
 };
 use axum::extract::{DefaultBodyLimit, Multipart};
 use image::{ImageFormat, ImageReader, Limits};
@@ -90,24 +89,7 @@ impl Destination<'_> {
         if !actor.web_session {
             actor.lock_identity(&mut tx, headers).await?;
         }
-        if let Some(agent) = agent.filter(|id| *id > 0) {
-            super::super::create::lock_managed_agent(&mut tx, actor, agent).await?;
-        }
-        let mut metadata = writable(&mut tx, actor, document, agent).await?;
-        if pasted
-            && !sqlx::query_scalar::<_, bool>(
-                "SELECT NOT deletion_protected AND document_format NOT IN ('dataset','process')
-         FROM public.documents WHERE id=$1",
-            )
-            .bind(document)
-            .fetch_one(&mut *tx)
-            .await?
-        {
-            return Err(ApiError::new(
-                StatusCode::FORBIDDEN,
-                "Document edit access required",
-            ));
-        }
+        let mut metadata = writable(&mut tx, actor, document, agent, pasted).await?;
         let manifest = metadata
             .as_object_mut()
             .ok_or_else(manifest_error)?
@@ -119,12 +101,10 @@ impl Destination<'_> {
             return Err(invalid("A document accepts at most 50 attachments."));
         }
         let root = configured_file_root().ok_or_else(|| storage_error(DiskError::Unavailable))?;
-        let disk = DiskIdentity::select(&mut tx, &root)
+        let (disk, quota) = DiskIdentity::select_with_limit(&mut tx, &root)
             .await
             .map_err(storage_error)?;
-        let limit = super::super::data_lifecycle::source_limit(
-            stored_value_in(&mut *tx, "MEMORY_RESOURCE_MAX_BYTES").await?,
-        );
+        let limit = super::super::data_lifecycle::source_limit(quota);
         Ok((tx, metadata, disk, limit as u64))
     }
 
@@ -137,7 +117,7 @@ impl Destination<'_> {
             .as_array_mut()
             .ok_or_else(manifest_error)?
             .push(json!(&entry));
-        register(&mut tx, self.document, &entry, &staged).await?;
+        register(&mut tx, self.document, [(&entry, &staged)]).await?;
         changes::save(&mut tx, self.document, metadata, self.actor.user.id).await?;
         let mut facts = vec![Fact::DocumentAttachmentAdded];
         if self.pasted {
@@ -224,48 +204,59 @@ async fn add(
     ))
 }
 
-async fn register(
+pub(in crate::app::document) async fn register<'a>(
     tx: &mut Transaction<'_, Postgres>,
     document: Uuid,
-    entry: &Entry,
-    staged: &StagedFile,
+    uploads: impl IntoIterator<Item = (&'a Entry, &'a StagedFile)>,
 ) -> Result<(), ApiError> {
-    let id = entry.id;
+    use crate::core::storage::FileRegistration;
+
+    let manifests: Vec<_> = uploads.into_iter()
+        .map(|(entry, staged)| (entry, staged.size(), staged.sha256()))
+        .collect();
+    let files: Vec<_> = manifests.iter().map(|(entry, size, hash)| {
+        let id = entry.id;
+        let file = FileRegistration {
+            id,
+            name: &entry.name,
+            media_type: &entry.media_type,
+            size_bytes: *size,
+            sha256: hash,
+            created_by: None,
+        };
+        (file, format!("document://{document}/attachments/{id}"))
+    }).collect();
+    FileRegistration::register_many(tx, &files).await?;
+    let ids: Vec<_> = files.iter().map(|(file, _)| file.id).collect();
     sqlx::query(
-        "INSERT INTO public.files(id,name,original_name,media_type,size_bytes,sha256,backend,storage_key)
-         VALUES($1,$2,$2,$3,$4,$5,'disk',$6)"
-    ).bind(id).bind(&entry.name).bind(&entry.media_type).bind(entry.size_bytes as i64)
-        .bind(staged.sha256()).bind(file_key(id)).execute(&mut **tx).await?;
-    sqlx::query("INSERT INTO public.file_aliases(id,file_id,uri) VALUES(gen_random_uuid(),$1,$2)")
-        .bind(id).bind(format!("document://{document}/attachments/{id}")).execute(&mut **tx).await?;
-    sqlx::query("INSERT INTO public.document_attachments(id,document_id,active) VALUES($1,$2,true)")
-        .bind(id).bind(document).execute(&mut **tx).await?;
+        "INSERT INTO public.document_attachments(id,document_id,active)
+         SELECT id,$2,true FROM unnest($1::uuid[]) AS items(id)",
+    )
+    .bind(ids)
+    .bind(document)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
 /// Keep the imported original in revision one. A subsequent attachment edit
 /// would leave a window in which the source document exists without its bytes.
-pub(in crate::app::document) async fn attach_original(
-    tx: &mut Transaction<'_, Postgres>,
-    document: Uuid,
+pub(in crate::app::document) async fn stage_original(
+    disk: &DiskIdentity,
     id: Uuid,
     name: String,
     mime: String,
     bytes: Vec<u8>,
     limit: u64,
-) -> Result<(Entry, StagedFile, DiskIdentity), ApiError> {
+) -> Result<(Entry, StagedFile), ApiError> {
     let name = display_name(&name).ok_or_else(|| invalid("Invalid file name."))?;
-    let root = configured_file_root().ok_or_else(|| storage_error(DiskError::Unavailable))?;
-    let disk = DiskIdentity::select(tx, &root).await.map_err(storage_error)?;
     let mut staged = disk.stage(limit).await.map_err(storage_error)?;
     staged.write(&bytes).await.map_err(storage_error)?;
     let media_type = media(&name, &mime, &bytes[..bytes.len().min(8192)], &mut staged).await?;
     let entry = Entry {
         id, memory_item_id: None, name, media_type, size_bytes: staged.size(), created_at: Utc::now(),
     };
-    register(tx, document, &entry, &staged).await?;
-    let disk = DiskIdentity::select(tx, &root).await.map_err(storage_error)?;
-    Ok((entry, staged, disk))
+    Ok((entry, staged))
 }
 
 pub(crate) async fn media(name: &str, declared: &str, prefix: &[u8], staged: &mut StagedFile) -> Result<String, ApiError> {

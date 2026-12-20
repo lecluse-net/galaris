@@ -127,6 +127,19 @@ async fn postgres_messenger_account_fences_token_mapping_and_policy_before_ack()
     );
     assert_eq!(bound.value("unrequested", Some(&key)).unwrap(), None);
     let original = bound.fingerprint(&key).unwrap();
+    // Each dimension appears in the set. Mixing them across different
+    // bindings must never yield a credential for an unselected account.
+    let mismatched = [(connection, service, -1), (-1, service, agent)];
+    let values = messenger_values_many_in(&mut db, &mismatched, "telegram", ROLES)
+        .await
+        .unwrap();
+    assert!(values.is_empty());
+    let mixed = [mismatched[0], (connection, service, agent), mismatched[1]];
+    let values = messenger_values_many_in(&mut db, &mixed, "telegram", ROLES)
+        .await
+        .unwrap();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[&connection].fingerprint(&key).unwrap(), original);
     for (selected_service, selected_agent, protocol) in [
         (0, agent, "telegram"),
         (service, 0, "telegram"),

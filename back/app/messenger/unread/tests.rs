@@ -77,10 +77,10 @@ impl Talk {
             .bind(connection).execute(pool).await.unwrap();
         let base = url.strip_suffix("/messenger").unwrap();
         history::verify(pool, connection, token, base, client).await;
-        let page = || async {
+        let page = |number: usize| async move {
             client
                 .get(format!(
-                    "{base}/chat/rooms?include_external=true&include_archived=true&search=Unread"
+                    "{base}/chat/rooms?include_external=true&include_archived=true&search=Unread&page={number}"
                 ))
                 .bearer_auth(token)
                 .send()
@@ -93,11 +93,15 @@ impl Talk {
                 .unwrap()
         };
         let before = self.calls.load(SeqCst);
+        let empty = page(2).await;
+        assert_eq!(empty["total"], 3);
+        assert_eq!(empty["items"], json!([]));
+        assert_eq!(self.calls.load(SeqCst), before);
         for (request, expected) in [(1, 7), (2, 0)] {
             if request == 2 {
                 self.rotate.store(connection, SeqCst);
             }
-            let response = page().await;
+            let response = page(1).await;
             assert_eq!(self.calls.load(SeqCst), before + request, "{response}");
             assert_eq!(response["total"], 3, "{response}");
             for (id, count) in [("demo", expected), ("local", 1), ("archived", 0)] {

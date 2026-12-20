@@ -55,34 +55,29 @@ pub(super) async fn detach_documents(
     user: i32,
     selection: &[Uuid],
     to_list: bool,
-) -> Result<(Vec<Uuid>, Vec<Uuid>), sqlx::Error> {
-    let changed_tags = sqlx::query_scalar(
-        "DELETE FROM public.document_tag_assignments a USING public.document_tags t
-         WHERE a.tag_id=t.id AND t.user_id=$1 AND a.document_id=ANY($2) RETURNING a.tag_id",
+) -> Result<(Vec<Uuid>, Vec<Uuid>, bool), sqlx::Error> {
+    // Data-changing CTEs share one snapshot. The final EXISTS observes
+    // the previous root assignment even when the update clears it.
+    sqlx::query_as(
+        "WITH folders AS (
+            DELETE FROM public.document_tag_assignments a USING public.document_tags t
+            WHERE a.tag_id=t.id AND t.user_id=$1 AND a.document_id=ANY($2) RETURNING a.tag_id
+         ), nesting AS (
+            DELETE FROM public.document_nesting
+            WHERE user_id=$1 AND document_id=ANY($2) RETURNING parent_document_id
+         ), positions AS (
+            UPDATE public.document_list_positions SET at_root=false
+            WHERE NOT $3 AND user_id=$1 AND document_id=ANY($2) AND at_root
+         )
+         SELECT ARRAY(SELECT tag_id FROM folders),ARRAY(SELECT parent_document_id FROM nesting),
+                EXISTS(SELECT FROM public.document_list_positions
+                       WHERE user_id=$1 AND document_id=ANY($2) AND at_root)",
     )
     .bind(user)
     .bind(selection)
-    .fetch_all(&mut *db)
-    .await?;
-    let old_parents: Vec<Uuid> = sqlx::query_scalar(
-        "DELETE FROM public.document_nesting
-         WHERE user_id=$1 AND document_id=ANY($2) RETURNING parent_document_id",
-    )
-    .bind(user)
-    .bind(selection)
-    .fetch_all(&mut *db)
-    .await?;
-    if !to_list {
-        sqlx::query(
-            "UPDATE public.document_list_positions SET at_root=false
-             WHERE user_id=$1 AND document_id=ANY($2) AND at_root",
-        )
-        .bind(user)
-        .bind(selection)
-        .execute(db)
-        .await?;
-    }
-    Ok((changed_tags, old_parents))
+    .bind(to_list)
+    .fetch_one(db)
+    .await
 }
 
 pub(super) async fn visible(

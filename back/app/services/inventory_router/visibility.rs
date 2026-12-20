@@ -40,18 +40,7 @@ impl Visibility {
         .fetch_one(&mut **tx)
         .await?;
         // Check all active assignments of the delegated manager.
-        let privileges = sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT p.code FROM public.users u
-             JOIN public.assignments a ON a.user_id=u.id AND a.deleted_at IS NULL
-             JOIN public.role_privileges rp ON rp.role_id=a.role_id
-             JOIN public.privileges p ON p.id=rp.privilege_id
-             WHERE u.id=$1 AND u.is_active",
-        )
-        .bind(owner)
-        .fetch_all(&mut **tx)
-        .await?
-        .into_iter()
-        .collect();
+        let privileges = crate::core::authorize::all_active_codes_in(tx, owner).await?;
         let scopes = sqlx::query_as::<_, (String, String)>(
             "SELECT s.code,p.param_value FROM public.connections c
              JOIN public.services s ON s.id=c.service_id

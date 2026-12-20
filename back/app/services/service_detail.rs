@@ -59,7 +59,7 @@ impl Permit {
             return Err(ReadError::InvalidArguments);
         }
         let sql = format!(
-            "WITH projection AS ({COLUMNS} WHERE code=$1) {}",
+            "WITH projection AS (SELECT {COLUMNS} FROM public.services WHERE code=$1) {}",
             include_str!("service_detail_snapshot.sql")
         );
         let row = sqlx::query(&sql)

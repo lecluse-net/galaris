@@ -27,14 +27,14 @@ WITH candidates AS MATERIALIZED (
     WHERE source.uri LIKE 'galaris://processes/runs/%/attachments/%'
 )
 SELECT c.*, c.owned OR c.shared OR EXISTS(SELECT FROM proofs p WHERE p.id=c.id) AS readable,
-       c.owned OR (coalesce(c.via_document,false) AND EXISTS (
+       CASE WHEN $5 THEN c.owned OR (coalesce(c.via_document,false) AND EXISTS (
            SELECT FROM public.document_attachments a
            JOIN public.documents d ON d.id=a.document_id AND d.deleted_at IS NULL AND NOT d.read_only
            JOIN public.share_effective_access e ON e.share_id=d.share_id AND e.agent_id=$1 AND e.can_write
            JOIN public.file_aliases x ON x.file_id=a.id AND x.uri='document://'||d.id||'/attachments/'||a.id
            WHERE a.id=c.id AND a.active AND NOT (d.metadata ?| ARRAY['evidence_validator','source_evidence'])
              AND d.metadata->'document_attachments' @> jsonb_build_array(jsonb_build_object('id',a.id))
-       )) AS can_rename,
-       c.owned AND (SELECT count(*)=1 AND bool_and(a.uri='agent-file://'||$1::int::text||'/'||c.id::text)
-                    FROM public.file_aliases a WHERE a.file_id=c.id) AS can_delete
+       )) ELSE false END AS can_rename,
+       CASE WHEN $5 THEN c.owned AND (SELECT count(*)=1 AND bool_and(a.uri='agent-file://'||$1::int::text||'/'||c.id::text)
+                    FROM public.file_aliases a WHERE a.file_id=c.id) ELSE false END AS can_delete
 FROM candidates c ORDER BY c.id

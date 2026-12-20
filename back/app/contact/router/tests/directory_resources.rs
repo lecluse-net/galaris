@@ -28,8 +28,12 @@ async fn postgres_contact_directory_rechecks_owner_service_and_receipts()
         let contact = edits::create(&mut tx, None, input)
             .await
             .expect("valid contact");
-        ids.push(contact.memory_item_id);
+        ids.push(contact.card.memory_item_id);
     }
+    let matches = crate::app::contact::resources::memories_containing_fact(
+        &mut tx, agent, &ids, "synthetic",
+    ).await?;
+    assert_eq!(matches, std::collections::BTreeSet::from([ids[0], ids[1]]));
     let id = ids[0];
     assert_eq!(
         fetch(&mut tx, agent, id).await,
@@ -141,6 +145,30 @@ async fn postgres_contact_directory_rechecks_owner_service_and_receipts()
         .execute(&mut *tx)
         .await?;
     assert_eq!(fetch(&mut tx, agent, remaining).await?, page[1]);
+    // A title spanning a full page must not hide another contact with the
+    // same title. Check the look-ahead row and the private capture scan.
+    sqlx::query(
+        "INSERT INTO public.memory_items
+           (id,owner_agent_id,resource_id,title,content_hash,read_only,source_managed,
+            managed_source_kind,managed_source_ref)
+         SELECT gen_random_uuid(),$1,gen_random_uuid()::text,'Duplicate title',repeat('0',64),
+                true,true,'messenger_contact',gen_random_uuid()::text
+         FROM generate_series(1,501)",
+    ).bind(agent).execute(&mut *tx).await?;
+    let full = matching(&mut tx, agent, "Duplicate title", 0, 501).await?;
+    assert_eq!(full.len(), 501);
+    assert_eq!(matching(&mut tx, agent, "Duplicate title", 500, 1).await?, full[500..]);
+    let mut scan = crate::app::contact::directory::scan(agent);
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(cards) = scan.next(&mut tx).await? {
+        for card in cards {
+            assert!(seen.insert(card.memory_item_id));
+        }
+    }
+    assert_eq!(seen.len(), 502);
+    assert!(seen.contains(&remaining));
+    assert!(!seen.contains(&ids[0]) && !seen.contains(&ids[2]));
+
     sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
         .bind(connection)
         .execute(&mut *tx)

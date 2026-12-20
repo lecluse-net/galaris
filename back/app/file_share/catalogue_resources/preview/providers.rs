@@ -94,25 +94,11 @@ pub(super) async fn source(
             source,
         ));
     }
-    let sql = format!(
-        "SELECT EXISTS(SELECT FROM (SELECT $2::text AS uri,$3::text AS scheme) source
-        CROSS JOIN LATERAL ({}) binding WHERE binding.connection_id=$4 AND binding.stamp=$5)",
-        include_str!("../../connected_binding.sql").replace("/* metadata only */", ",'affine'")
-    );
-    if !sqlx::query_scalar::<_, bool>(&sql)
-        .bind(request.agent)
-        .bind(&l.uri)
-        .bind(scheme)
-        .bind(l.connection_id)
-        .bind(&l.binding_stamp)
-        .fetch_one(&mut *db)
-        .await?
-    {
-        return Err(unavailable());
-    }
-    let transport = connected::account(&mut db, request.agent, l.connection_id, scheme, encryption)
-        .await?
-        .ok_or_else(unavailable)?;
+    let (_, transport) = connected::bound_account(
+        &mut db, request.agent, &l.uri, Some((l.connection_id, &l.binding_stamp)), encryption,
+    )
+    .await?
+    .ok_or_else(unavailable)?;
     db.commit().await?;
     use connected::Transport;
     let entry = match &transport {
@@ -186,18 +172,7 @@ async fn attachment(
     limit: u64,
 ) -> Result<Source, ApiError> {
     let chat = l.uri.starts_with("chat://");
-    let id = if chat {
-        let sql = format!(
-            "WITH requested AS MATERIALIZED (SELECT $2::text AS uri) SELECT p.file_id FROM requested source CROSS JOIN LATERAL ({}) p",
-            messenger::agent_chat_attachment_sql()
-        );
-        sqlx::query_scalar::<_, Uuid>(&sql)
-            .bind(request.agent)
-            .bind(&l.uri)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or_else(unavailable)?
-    } else {
+    if !chat {
         let protocol = l.protocol.as_deref().ok_or_else(unavailable)?;
         let mut verified = vec![];
         if matches!(protocol, "telegram" | "whatsapp") {
@@ -231,14 +206,11 @@ async fn attachment(
         {
             return Err(unavailable());
         }
-        Uuid::parse_str(l.uri.rsplit('/').next().ok_or_else(unavailable)?)
-            .map_err(|_| unavailable())?
-    };
-    let (name,mime,size):(String,String,Option<i64>)=sqlx::query_as(
-        "SELECT coalesce(f.name,m.name),coalesce(nullif(m.mime_type,''),'application/octet-stream'),m.size_bytes::bigint
-         FROM public.messenger_files m LEFT JOIN public.files f ON f.id=m.id AND f.deleted_at IS NULL
-         WHERE m.id=$1 AND m.connection_id=$2 AND m.deleted_at IS NULL")
-        .bind(id).bind(l.connection_id).fetch_optional(&mut *db).await?.ok_or_else(unavailable)?;
+    }
+    let messenger::file_browser::Attachment { id, name, media_type: mime, size } =
+        messenger::file_browser::metadata(&mut db, request.agent, l.connection_id, &l.uri)
+            .await?
+            .ok_or_else(unavailable)?;
     if size.is_some_and(|n| n < 0 || n as u64 > limit) {
         return Err(unavailable());
     }
@@ -285,24 +257,16 @@ async fn mail(
     limit: u64,
 ) -> Result<Source, ApiError> {
     let uri = l.uri.replacen("://mail/account/", "://account/", 1);
-    let probe = crate::bridge::mail::indexed::prepare(
+    let (probe, content) = crate::bridge::mail::indexed::prepare_with_content(
         &mut db,
         request.agent,
         l.connection_id,
         &uri,
-        request
-            .state
-            .encryption
-            .as_deref()
-            .ok_or_else(unavailable)?,
+        request.state.encryption.as_deref().ok_or_else(unavailable)?,
+        false,
     )
     .await?
     .ok_or_else(unavailable)?;
-    let content=sqlx::query_scalar::<_,Value>(
-        "SELECT content FROM public.mail_inbound_receipts
-         WHERE agent_id=$1 AND connection_id=$2 AND message_ref=split_part($3,'/',6)
-           AND authorization_generation::text=split_part($3,'/',7) AND authorized_at IS NOT NULL AND content IS NOT NULL")
-        .bind(request.agent).bind(l.connection_id).bind(&uri).fetch_optional(&mut *db).await?.ok_or_else(unavailable)?;
     db.commit().await?;
     let part = uri.rsplit('/').next().ok_or_else(unavailable)?;
     let (name, metadata, body) = mail_descriptor(&content, part).ok_or_else(unavailable)?;

@@ -1,7 +1,11 @@
 //! Reconstruct provenance from direct and inherited classifications, including
 //! explicit human choices. A topic privilege never bypasses subject visibility.
 use crate::{
-    app::document::{self, TopicResourceKind},
+    app::{
+        conversation,
+        document::{self, TopicResourceKind},
+        work,
+    },
     core::{
         authorize,
         http::{ApiError, AppState, optional_timestamp},
@@ -17,7 +21,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{FromRow, PgConnection};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 const LIMIT: usize = 200;
@@ -78,12 +82,13 @@ pub(super) async fn audit(
         .pool
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await?;
-    if !authorize::check_any_in(&mut *tx, &actor, privileges).await?
-        && !authorize::check_any_in(&mut *tx, &actor, &["TOPIC_ACCESS", "TOPIC_EDIT"]).await?
-    {
+    let mut required = privileges.to_vec();
+    required.extend(["TOPIC_ACCESS", "TOPIC_EDIT", "AGENT_MANAGE_ALL"]);
+    let grants = authorize::granted_codes_in(&mut *tx, &actor, &required).await?;
+    if !grants.iter().any(|code| code != "AGENT_MANAGE_ALL") {
         return Err(denied());
     }
-    let global = authorize::check_any_in(&mut *tx, &actor, &["AGENT_MANAGE_ALL"]).await?;
+    let global = grants.contains("AGENT_MANAGE_ALL");
     let refs = subjects(&mut tx, &subject, actor.user.id, global).await?;
     let result = explain(&mut tx, subject, refs).await?;
     tx.commit().await?;
@@ -127,55 +132,64 @@ async fn subjects(
         return Err(missing());
     }
     let mut refs = Subjects::new();
-    let mut rounds = VecDeque::new();
-    match kind {
+    let mut rounds = match kind {
         "work" => {
-            let mut work = VecDeque::from([id]);
-            while let Some(next) = work.pop_front() {
-                if refs.len() >= LIMIT {
-                    break;
+            // Evidence order is significant. Walk one breadth at a time,
+            // keeping both parents in their original discovery order.
+            let mut layer = vec![id];
+            let mut works = Vec::new();
+            while !layer.is_empty() && refs.len() < LIMIT {
+                layer.retain(|id| refs.len() < LIMIT && append(&mut refs, "work", *id));
+                if refs.len() == LIMIT {
+                    return Ok(refs);
                 }
-                if !append(&mut refs, "work", next) {
-                    continue;
-                }
-                let parents:Option<(Option<Uuid>,Option<Uuid>)>=sqlx::query_as("SELECT parent_id,source_work_id FROM public.work WHERE id=$1 AND deleted_at IS NULL").bind(next).fetch_optional(&mut *db).await?;
-                if let Some((parent, source)) = parents {
-                    work.extend([parent, source].into_iter().flatten());
-                }
-                let links:Vec<Uuid>=sqlx::query_scalar("SELECT round_id FROM public.conversation_work_links WHERE work_id=$1 LIMIT 200").bind(next).fetch_all(&mut *db).await?;
-                rounds.extend(links);
+                works.extend_from_slice(&layer);
+                let parents: BTreeMap<_, _> = work::lineage_parents(db, &layer)
+                    .await?
+                    .into_iter()
+                    .map(|(id, parent, source)| (id, [parent, source]))
+                    .collect();
+                layer = layer
+                    .into_iter()
+                    .filter_map(|id| parents.get(&id))
+                    .flat_map(|pair| pair.iter().flatten().copied())
+                    .collect();
             }
+            conversation::work_rounds(db, &works).await?
         }
-        "conversation_round" => rounds.push_back(id),
+        "conversation_round" => vec![id],
+        "message" => {
+            append(&mut refs, kind, id);
+            conversation::message_rounds(db, id).await?
+        }
         _ => {
             append(&mut refs, kind, id);
-            let sql = if kind == "message" {
-                "SELECT round_id FROM public.conversation_round_messages WHERE message_id=$1 LIMIT 200"
-            } else {
-                "SELECT id FROM public.conversation_rounds WHERE voice_session_id=$1 LIMIT 200"
-            };
-            let ids: Vec<Uuid> = sqlx::query_scalar(sql).bind(id).fetch_all(&mut *db).await?;
-            rounds.extend(ids);
+            conversation::voice_rounds(db, id).await?
         }
-    }
-    while let Some(round) = rounds.pop_front() {
-        if refs.len() >= LIMIT {
-            break;
-        }
-        if !append(&mut refs, "conversation_round", round) {
-            continue;
-        }
-        let (source,messages):(Option<Uuid>,Vec<Uuid>)=sqlx::query_as("SELECT
-            (SELECT source_round_id FROM public.conversation_rounds WHERE id=$1),
-            ARRAY(SELECT message_id FROM public.conversation_round_messages WHERE round_id=$1 ORDER BY sequence LIMIT 200)")
-            .bind(round).fetch_one(&mut *db).await?;
-        rounds.extend(source);
-        for message in messages {
-            if refs.len() >= LIMIT {
-                break;
+    };
+    let mut seen = BTreeSet::new();
+    while !rounds.is_empty() && refs.len() < LIMIT {
+        rounds.retain(|id| seen.insert(*id));
+        rounds.truncate(LIMIT - refs.len());
+        let mut next = Vec::new();
+        // Keep transfer bounded even if every round has 200 messages.
+        for batch in rounds.chunks(16) {
+            let rows = conversation::round_sources(db, batch).await?;
+            for (&round, (source, messages)) in batch.iter().zip(rows) {
+                append(&mut refs, "conversation_round", round);
+                next.extend(source);
+                for message in messages {
+                    if refs.len() == LIMIT {
+                        return Ok(refs);
+                    }
+                    append(&mut refs, "message", message);
+                }
+                if refs.len() == LIMIT {
+                    return Ok(refs);
+                }
             }
-            append(&mut refs, "message", message);
         }
+        rounds = next;
     }
     Ok(refs)
 }

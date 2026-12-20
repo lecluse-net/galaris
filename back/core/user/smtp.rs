@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     fs::File,
     io::{BufRead, BufReader, Read, Seek, Write},
     os::fd::FromRawFd,
@@ -14,7 +13,7 @@ use uuid::Uuid;
 use super::normalized_email;
 use crate::core::{
     http::{ApiError, AppState},
-    params::reveal_managed_secret,
+    params::{reveal_managed_secret, stored_values_in},
 };
 
 mod kerberos;
@@ -60,12 +59,7 @@ const NAMES: &[&str] = &[
 
 impl Transport {
     pub(super) async fn load(state: &AppState) -> Result<Option<Self>, ApiError> {
-        let rows: Vec<(String, Option<String>)> =
-            sqlx::query_as("SELECT name,value FROM params WHERE name=ANY($1)")
-                .bind(NAMES)
-                .fetch_all(&state.pool)
-                .await?;
-        let settings: BTreeMap<_, _> = rows.into_iter().collect();
+        let settings = stored_values_in(&state.pool, NAMES).await?;
         let get = |name| {
             settings
                 .get(name)

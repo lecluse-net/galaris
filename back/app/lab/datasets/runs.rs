@@ -39,13 +39,40 @@ pub(in crate::app::lab) fn scheduler_routes() -> Router<AppState> {
         )
 }
 
+/// All ways to queue an evaluation hold the editor grant until the run,
+/// its evidence and its scheduler notification can be committed together.
+struct Admission<'a> {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    mechanism: &'a str,
+    headers: &'a HeaderMap,
+    user: i32,
+}
+
+impl<'a> Admission<'a> {
+    async fn begin(
+        state: &AppState,
+        actor: &Actor,
+        headers: &'a HeaderMap,
+        mechanism: &'a str,
+    ) -> Result<Self, ApiError> {
+        let tx = access(state, actor, headers, mechanism, true).await?;
+        Ok(Self { tx, mechanism, headers, user: actor.user.id })
+    }
+
+    async fn queue(mut self, run: Run) -> Result<Run, ApiError> {
+        publish::publish(&mut self.tx, run.id).await?;
+        self.tx.commit().await?;
+        Ok(run)
+    }
+}
+
 async fn lock_benchmark(
     db: &mut sqlx::PgConnection,
     mechanism: &str,
     id: Uuid,
 ) -> Result<Run, ApiError> {
     sqlx::query_as::<_, Run>(concat!(
-        include_str!("runs.sql"),
+        "SELECT ", include_str!("run_columns.sql"), " ", include_str!("runs.sql"),
         " AND r.id=$2 AND d.deleted_at IS NULL FOR UPDATE OF r FOR SHARE OF d"
     ))
     .bind(mechanism)
@@ -53,6 +80,24 @@ async fn lock_benchmark(
     .fetch_optional(db)
     .await?
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Benchmark not found"))
+}
+
+/// Policy for state-changing requests that do not need the frozen inputs.
+/// The owner lock fences retirement and new worker claims until commit.
+pub(super) async fn lock_state(
+    db: &mut sqlx::PgConnection,
+    mechanism: &str,
+    id: Uuid,
+) -> Result<Option<(String, bool)>, sqlx::Error> {
+    sqlx::query_as(concat!(
+        "SELECT r.status,r.max_cost IS NOT NULL AND r.candidate_cost+r.judge_cost>=r.max_cost ",
+        include_str!("runs.sql"),
+        " AND r.id=$2 AND d.deleted_at IS NULL FOR UPDATE OF r FOR SHARE OF d"
+    ))
+    .bind(mechanism)
+    .bind(id)
+    .fetch_optional(db)
+    .await
 }
 
 pub(super) fn routes() -> Router<AppState> {
@@ -197,10 +242,9 @@ async fn list(
         return Err(invalid());
     }
     let mut tx = access(&state, &actor, &headers, &mechanism, false).await?;
-    sqlx::query("SELECT id FROM lab_evaluation_datasets WHERE id=$1 AND mechanism=$2 AND deleted_at IS NULL")
-        .bind(id).bind(&mechanism).fetch_optional(&mut *tx).await?.ok_or_else(||missing_dataset(&headers))?;
+    super::store::require_dataset(&mut tx, &mechanism, id, &headers).await?;
     let rows = sqlx::query_as::<_, Run>(concat!(
-        include_str!("runs.sql"),
+        "SELECT ", include_str!("run_columns.sql"), " ", include_str!("runs.sql"),
         " AND r.dataset_id=$2 ORDER BY r.created_at DESC LIMIT $3"
     ))
     .bind(mechanism)
@@ -229,7 +273,7 @@ async fn read_detail(
 )->Result<Detail,ApiError>{
     // Only the dedicated Dispatcher history survives retirement in the public API.
     let run = sqlx::query_as::<_, Run>(concat!(
-        include_str!("runs.sql"),
+        "SELECT ", include_str!("run_columns.sql"), " ", include_str!("runs.sql"),
         " AND r.id=$2 AND (d.deleted_at IS NULL OR d.mechanism='dispatcher')"
     ))
     .bind(mechanism)
@@ -283,10 +327,9 @@ async fn remove(
     Path((mechanism, id)): Path<(String, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     let mut tx = access(&state, &actor, &headers, &mechanism, true).await?;
-    let status:String=sqlx::query_scalar(
-        "SELECT r.status FROM lab_evaluation_runs r JOIN lab_evaluation_datasets d ON d.id=r.dataset_id
-         WHERE r.id=$1 AND r.deleted_at IS NULL AND d.mechanism=$2 AND d.deleted_at IS NULL FOR UPDATE OF r")
-        .bind(id).bind(mechanism).fetch_optional(&mut *tx).await?.ok_or_else(||missing(&headers))?;
+    let (status, _) = lock_state(&mut tx, &mechanism, id)
+        .await?
+        .ok_or_else(|| missing(&headers))?;
     if !matches!(
         status.as_str(),
         "completed" | "partial" | "failed" | "cancelled"
@@ -325,16 +368,18 @@ pub(super) async fn retire(
     id: Uuid,
     user: Option<i32>,
 ) -> Result<(), sqlx::Error> {
-    for sql in [
-        "UPDATE lab_evaluation_run_cases SET deleted_at=now(),deleted_by=$1 WHERE run_id=$2 AND deleted_at IS NULL",
-        "UPDATE lab_evaluation_runs SET deleted_at=now(),deleted_by=$1 WHERE id=$2 AND deleted_at IS NULL",
-    ] {
-        sqlx::query(sql)
-            .bind(user)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query(
+        "WITH retired AS (
+             UPDATE lab_evaluation_runs SET deleted_at=now(),deleted_by=$1
+             WHERE id=$2 AND deleted_at IS NULL RETURNING id
+         )
+         UPDATE lab_evaluation_run_cases SET deleted_at=now(),deleted_by=$1
+         WHERE run_id IN (SELECT id FROM retired) AND deleted_at IS NULL",
+    )
+    .bind(user)
+    .bind(id)
+    .execute(tx)
+    .await?;
     Ok(())
 }
 
@@ -346,7 +391,7 @@ pub(super) async fn cancel_locked(
     headers: &HeaderMap,
 ) -> Result<Run, ApiError> {
     let mut run = sqlx::query_as::<_, Run>(concat!(
-        include_str!("runs.sql"),
+        "SELECT ", include_str!("run_columns.sql"), " ", include_str!("runs.sql"),
         " AND r.id=$2 AND (d.deleted_at IS NULL OR d.mechanism='dispatcher') FOR UPDATE OF r"
     ))
     .bind(mechanism)

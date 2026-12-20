@@ -66,15 +66,7 @@ pub(super) async fn settle(
     else {
         return Ok(false);
     };
-    let Some(context_key) = sqlx::query_scalar::<_, String>(
-        "SELECT context_key FROM public.service_action_authorizations WHERE id=$1 AND agent_id=$2
-          AND capability_name=$3 FOR UPDATE",
-    )
-    .bind(id)
-    .bind(row.agent_id)
-    .bind(name)
-    .fetch_optional(&mut **tx)
-    .await?
+    let Some(context_key) = deferred::lock_context_key(tx, id, row.agent_id, name).await?
     else {
         return Ok(false);
     };
@@ -208,20 +200,21 @@ async fn proof(
     if name == "lab_work_analyze" && !granted(LabRead::inspect(tx, row.agent_id).await)? {
         return Ok(None);
     }
-    let Some(service) =
-        sqlx::query_scalar::<_, i32>("SELECT id FROM public.services WHERE code='lab'")
-            .fetch_optional(&mut **tx)
-            .await?
-    else {
+    let Some(service) = capabilities::lock_service_policy_by_code(tx, "lab").await? else {
         return Ok(None);
     };
-    capabilities::lock_service_policy_read(tx, service).await?;
-    let accounts=sqlx::query_as::<_,(i32,i32)>(
+    let accounts = sqlx::query_as::<_, (i32, i32)>(
         "SELECT c.id,a.authorization_version FROM public.connections c
+         JOIN public.services s ON s.id=c.service_id AND s.code='lab'
          JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL AND a.agent_driver='internal'
          WHERE c.agent_id=$1 AND a.user_id=$2 AND c.service_id=$3 AND c.active
-         LIMIT 2 FOR SHARE OF a,c")
-        .bind(row.agent_id).bind(user).bind(service).fetch_all(&mut **tx).await?;
+         LIMIT 2 FOR SHARE OF a,c,s",
+    )
+    .bind(row.agent_id)
+    .bind(user)
+    .bind(service)
+    .fetch_all(&mut **tx)
+    .await?;
     let [(connection, version)] = accounts.as_slice() else {
         return Ok(None);
     };

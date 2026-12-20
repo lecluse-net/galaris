@@ -11,12 +11,11 @@ use serde::Serialize;
 use sqlx::{Postgres, Transaction};
 
 use crate::core::{
-    authorize,
     http::{ApiError, AppState, localized},
     user::Actor,
 };
 
-const READ: &[&str] = &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"];
+use super::live_acl::Reader;
 
 #[derive(Serialize, sqlx::FromRow)]
 struct AgentBranch {
@@ -37,7 +36,7 @@ async fn catalogue(
     actor: Actor,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AgentBranch>>, ApiError> {
-    let (mut tx, global) = read_scope(&state, &actor, &headers).await?;
+    let (mut tx, reader) = read_scope(&state, &actor, &headers).await?;
     let acl = super::live_acl::catalogue_rights();
     let sql = include_str!("agent_library.sql").replace("/* catalogue rights */", &acl);
     let mut groups: Vec<AgentBranch> = sqlx::query_as(&sql)
@@ -45,7 +44,7 @@ async fn catalogue(
         .bind(actor.user.id)
         .bind(None::<i32>) // include all managed Agents, as well as the human
         .bind(false) // Process definitions do not belong in this catalogue
-        .bind(global)
+        .bind(reader.global)
         .bind(true)
         .fetch_all(&mut *tx)
         .await?;
@@ -64,13 +63,10 @@ pub(super) async fn read_scope(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
-) -> Result<(Transaction<'static, Postgres>, bool), ApiError> {
-    let mut tx = state.pool.begin().await?;
+) -> Result<(Transaction<'static, Postgres>, Reader), ApiError> {
     // Permission and facet results share one live PostgreSQL snapshot.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-        .execute(&mut *tx)
-        .await?;
-    if !authorize::check_any_in(&mut *tx, actor, READ).await? {
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await?;
+    let Some(reader) = Reader::load(&mut tx, actor).await? else {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             localized(
@@ -82,10 +78,9 @@ pub(super) async fn read_scope(
                 ],
             ),
         ));
-    }
-    let global = authorize::check_any_in(&mut *tx, actor, &["AGENT_MANAGE_ALL"]).await?;
+    };
     sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
-    Ok((tx, global))
+    Ok((tx, reader))
 }
 
 #[cfg(test)]

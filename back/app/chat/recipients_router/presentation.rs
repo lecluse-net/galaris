@@ -12,7 +12,7 @@ pub(super) async fn commands(
     Path(room): Path<Uuid>,
 ) -> Result<Json<ChatCommands>, ApiError> {
     let (mut db, agent) = authorize_commands(&state, &actor, room, &headers).await?;
-    let driver = native_recipients::chat_driver(&mut db, agent).await?;
+    let driver = crate::app::agent::driver(&mut *db, agent).await?.ok_or(sqlx::Error::RowNotFound)?;
     db.commit().await?;
     let mut commands = vec!["work"];
     if matches!(driver.trim().to_ascii_lowercase().as_str(), "internal" | "claude_embedded") {
