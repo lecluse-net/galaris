@@ -1,5 +1,9 @@
-//! Local OpenAI image transport for synthetic Agent approval journeys.
-use axum::{Json, Router, http::HeaderMap, routing::post};
+//! Local image transports for synthetic Agent approval journeys.
+use axum::{
+    Json, Router,
+    http::HeaderMap,
+    routing::{get, post},
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use std::{
@@ -15,6 +19,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Sample {
+    Portrait,
+    Landscape4K,
+    Catalog4K,
+}
 
 pub(crate) struct Portrait {
     pub(crate) provider: i32,
@@ -40,13 +51,43 @@ impl Portrait {
         manager: i32,
         work: Option<(Uuid, Uuid, Uuid)>,
     ) -> Result<Self, sqlx::Error> {
+        Self::with_sample(pool, agent, manager, work, Sample::Portrait).await
+    }
+
+    pub(crate) async fn with_sample(
+        pool: &PgPool,
+        agent: i32,
+        manager: i32,
+        work: Option<(Uuid, Uuid, Uuid)>,
+        sample: Sample,
+    ) -> Result<Self, sqlx::Error> {
+        let (driver, model_name, endpoint, (width, height)) = match sample {
+            Sample::Portrait => (
+                "openai_compatible",
+                "gpt-image-1",
+                "/v1/images/generations",
+                (1024, 1024),
+            ),
+            Sample::Landscape4K => (
+                "openrouter",
+                "google/Studio_NanoBanana-v3-preview:variant",
+                "/v1/images",
+                (5440, 3060),
+            ),
+            Sample::Catalog4K => (
+                "openrouter",
+                "synthetic-studio/model:variant",
+                "/v1/images",
+                (4096, 2304),
+            ),
+        };
         let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/v1", socket.local_addr().unwrap());
         let calls = Arc::new(AtomicUsize::new(0));
         let upstream = calls.clone();
         let db = pool.clone();
         let mut picture = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(RgbaImage::from_pixel(1024, 1024, Rgba([0, 0, 255, 255])))
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(width, height, Rgba([0, 0, 255, 255])))
             .write_to(&mut picture, ImageFormat::Png)
             .unwrap();
         let png = STANDARD.encode(picture.into_inner());
@@ -55,8 +96,15 @@ impl Portrait {
             async move {
                 calls.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(headers["authorization"], "Bearer synthetic-avatar-key");
-                assert_eq!(body["model"], "gpt-image-1");
-                assert_eq!(body["size"], "1024x1024");
+                assert_eq!(body["model"], model_name);
+                match sample {
+                    Sample::Portrait => assert_eq!(body["size"], "1024x1024"),
+                    Sample::Landscape4K | Sample::Catalog4K => {
+                        assert_eq!(body["resolution"], "4K");
+                        assert_eq!(body["aspect_ratio"], "16:9");
+                        assert!(body.get("size").is_none());
+                    }
+                }
                 let prompt = body["prompt"].as_str().unwrap();
                 assert!(prompt.ends_with("Appearance, framing and atmosphere: Natural light"));
                 let count: i64 = sqlx::query_scalar(
@@ -80,17 +128,44 @@ impl Portrait {
                 )
             }
         };
-        let app = Router::new().route("/v1/images/generations", post(respond));
+        let mut app = Router::new().route(endpoint, post(respond));
+        if matches!(sample, Sample::Catalog4K) {
+            let catalog = format!("{endpoint}/models/synthetic-studio/model/endpoints");
+            app = app.route(
+                &catalog,
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer synthetic-avatar-key");
+                    Json(json!({
+                        "id":"synthetic-studio/model",
+                        "endpoints":[{"supported_parameters":{
+                            "resolution":{"type":"enum","values":["1K","2K","4K"]},
+                            "aspect_ratio":{"type":"enum","values":["1:1","16:9","9:16"]}
+                        }}]
+                    }))
+                }),
+            );
+        }
         let server = tokio::spawn(async move { axum::serve(socket, app).await });
         let tag = Uuid::new_v4().simple().to_string();
-        let provider:i32=sqlx::query_scalar(
-        "INSERT INTO llm_providers(name,base_url,api_key) VALUES($1,$2,'synthetic-avatar-key') RETURNING id"
-    ).bind(format!("Synthetic portrait {tag}")).bind(base).fetch_one(pool).await?;
-        let model:i32=sqlx::query_scalar(
-        "INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,output_image,
-                          cost_per_input_token,cost_per_output_token)
-         VALUES($1,$2,'gpt-image-1','Synthetic caller image','image_generation',true,1,2) RETURNING id"
-    ).bind(provider).bind(format!("portrait-{tag}")).fetch_one(pool).await?;
+        let provider: i32 = sqlx::query_scalar(
+            "INSERT INTO llm_providers(name,base_url,api_key,provider_type)
+             VALUES($1,$2,'synthetic-avatar-key',$3) RETURNING id",
+        )
+        .bind(format!("Synthetic portrait {tag}"))
+        .bind(base)
+        .bind(driver)
+        .fetch_one(pool)
+        .await?;
+        let model: i32 = sqlx::query_scalar(
+            "INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,output_image,
+                              cost_per_input_token,cost_per_output_token)
+             VALUES($1,$2,$3,'Synthetic caller image','image_generation',true,1,2) RETURNING id",
+        )
+        .bind(provider)
+        .bind(format!("portrait-{tag}"))
+        .bind(model_name)
+        .fetch_one(pool)
+        .await?;
         let profile: i32 = sqlx::query_scalar(
             "INSERT INTO llm_profiles(code,label,image_llm_id,created_at,updated_at)
          VALUES($1,$1,$2,now(),now()) RETURNING id",

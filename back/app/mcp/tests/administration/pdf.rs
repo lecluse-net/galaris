@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::file_share::managed;
+use crate::app::image::generation::fixture::{Portrait, Sample};
 use tokio::io::AsyncReadExt;
 
 pub(super) async fn exercise(
@@ -160,10 +161,14 @@ pub(super) async fn exercise(
     .await?;
     assert_eq!(completed.rows_affected(), 1);
     sqlx::query("DELETE FROM public.file_operation_memos WHERE agent_id=$1 AND result->'receipt'->>'source_uri'=$2").bind(agent).bind(format!("file://{pdf}")).execute(pool).await?;
-    let generated = Box::pin(generate(
-        pool, client, url, token, agent, session, approvals, &root,
-    ))
-    .await?;
+    let mut files = vec![id, pdf, png];
+    for sample in [Sample::Portrait, Sample::Landscape4K, Sample::Catalog4K] {
+        let generated = Box::pin(generate(
+            pool, client, url, token, agent, session, approvals, &root, sample,
+        ))
+        .await?;
+        files.push(generated);
+    }
     sqlx::query("DELETE FROM public.connections WHERE id=$1")
         .bind(account)
         .execute(pool)
@@ -185,10 +190,7 @@ pub(super) async fn exercise(
         "DELETE FROM file_owners WHERE file_id=ANY($1)",
         "DELETE FROM files WHERE id=ANY($1)",
     ] {
-        sqlx::query(sql)
-            .bind(vec![id, pdf, png, generated])
-            .execute(pool)
-            .await?;
+        sqlx::query(sql).bind(&files).execute(pool).await?;
     }
     Ok(())
 }
@@ -202,14 +204,19 @@ async fn generate(
     session: &str,
     approvals: &str,
     root: &std::path::Path,
+    sample: Sample,
 ) -> Result<Uuid, sqlx::Error> {
     let manager = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
         .bind(agent)
         .fetch_one(pool)
         .await?;
-    let fixture =
-        crate::app::image::generation::fixture::Portrait::start(pool, agent, manager, None).await?;
-    let args = json!({"prompt":"Appearance, framing and atmosphere: Natural light","destination":"file://","width":1024,"height":1024});
+    let fixture = Portrait::with_sample(pool, agent, manager, None, sample).await?;
+    let (width, height, expected) = match sample {
+        Sample::Portrait => (1024, 1024, (1024, 1024)),
+        Sample::Landscape4K => (3840, 2160, (5440, 3060)),
+        Sample::Catalog4K => (3840, 2160, (4096, 2304)),
+    };
+    let args = json!({"prompt":"Appearance, framing and atmosphere: Natural light","destination":"file://","width":width,"height":height});
     let call = |args: Value, meta: Value| {
         legacy(
             client,
@@ -254,15 +261,25 @@ async fn generate(
     let text = completed["result"]["structuredContent"]["result"]
         .as_str()
         .unwrap();
-    assert!(text.contains("1024 × 1024"));
+    assert!(
+        text.contains(&format!("{} × {}", expected.0, expected.1)),
+        "{text}"
+    );
     let id = managed::file_id(text.split_whitespace().last().unwrap()).unwrap();
     let replay = response(call(args.clone(), meta.clone()), StatusCode::OK).await;
     assert_eq!(replay["result"], completed["result"]);
     let mut tx = pool.begin().await?;
-    let output = managed::open_owned(&mut tx, root, agent, id).await.unwrap();
+    let mut output = managed::open_owned(&mut tx, root, agent, id).await.unwrap();
     assert_eq!(output.name, "generated_image.png");
     assert_eq!(output.media_type, "image/png");
+    let mut bytes = Vec::new();
+    output.file.read_to_end(&mut bytes).await?;
     tx.rollback().await?;
+    let dimensions =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png)
+            .into_dimensions()
+            .unwrap();
+    assert_eq!(dimensions, expected);
     sqlx::query("DELETE FROM file_owners WHERE file_id=$1")
         .bind(id)
         .execute(pool)

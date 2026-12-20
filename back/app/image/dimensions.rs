@@ -1,5 +1,3 @@
-use serde_json::{Value, json};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Pixels {
     pub width: u32,
@@ -14,10 +12,40 @@ impl Pixels {
     }
 }
 
-#[derive(Clone, Debug)]
+impl std::fmt::Display for Pixels {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}x{}", self.width, self.height)
+    }
+}
+
+/// A model may use explicit pixels or a native framing and resolution tier.
+/// The transport owns its field names and never changes the configured model.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Selection {
     pub pixels: Pixels,
-    pub options: Value,
+    pub framing: Option<Framing>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Framing {
+    pub ratio: &'static str,
+    pub tier: Option<&'static str>,
+}
+
+pub(crate) struct SizeResolver {
+    pub author: &'static str,
+    pub select: fn(&str, Pixels) -> Option<Selection>,
+}
+
+/// An explicit publisher scopes the rules. A bare alias must match exactly
+/// one author, independent of registration order.
+pub(crate) fn resolve(author: Option<&str>, name: &str, requested: Pixels) -> Option<Selection> {
+    let mut matches = crate::modules::IMAGE_SIZE_RESOLVERS
+        .iter()
+        .filter(|entry| author.is_none_or(|id| entry.author.eq_ignore_ascii_case(id)))
+        .filter_map(|entry| (entry.select)(name, requested));
+    let selected = matches.next()?;
+    matches.next().is_none().then_some(selected)
 }
 
 pub(crate) fn nearest<T>(
@@ -44,167 +72,22 @@ pub(crate) fn nearest<T>(
         })
 }
 
-pub(crate) fn openai(model: &str, requested: Pixels) -> Option<Selection> {
-    let fixed: &[(u32, u32)] = if model.starts_with("gpt-image-1") {
-        &[(1024, 1024), (1536, 1024), (1024, 1536)]
-    } else if model == "dall-e-2" {
-        &[(256, 256), (512, 512), (1024, 1024)]
-    } else if model == "dall-e-3" {
-        &[(1024, 1024), (1792, 1024), (1024, 1792)]
-    } else {
-        &[]
-    };
-    let (pixels, ()) = if model.starts_with("gpt-image-2") {
-        nearest(
-            requested,
-            (16..=3840)
-                .step_by(16)
-                .flat_map(|w| (16..=3840).step_by(16).map(move |h| (w, h)))
-                .filter(|&(w, h)| {
-                    w.max(h) <= 3 * w.min(h) && (655_360..=8_294_400).contains(&(w * h))
-                })
-                .map(|(w, h)| (Pixels::new(w, h), ())),
-        )?
-    } else {
-        nearest(
-            requested,
-            fixed.iter().map(|&(w, h)| (Pixels::new(w, h), ())),
-        )?
-    };
-    Some(Selection {
-        pixels,
-        options: json!({"size":format!("{}x{}",pixels.width,pixels.height)}),
-    })
-}
-
-const FLASH_25: &[(&str, u32, u32)] = &[
-    ("1:1", 1024, 1024),
-    ("2:3", 832, 1248),
-    ("3:2", 1248, 832),
-    ("3:4", 864, 1184),
-    ("4:3", 1184, 864),
-    ("4:5", 896, 1152),
-    ("5:4", 1152, 896),
-    ("9:16", 768, 1344),
-    ("16:9", 1344, 768),
-    ("21:9", 1536, 672),
-];
-const GEMINI_3: &[(&str, u32, u32)] = &[
-    ("1:1", 1024, 1024),
-    ("2:3", 848, 1264),
-    ("3:2", 1264, 848),
-    ("3:4", 896, 1200),
-    ("4:3", 1200, 896),
-    ("4:5", 928, 1152),
-    ("5:4", 1152, 928),
-    ("9:16", 768, 1376),
-    ("16:9", 1376, 768),
-    ("21:9", 1584, 672),
-];
-const FLASH_31_EXTRA: &[(&str, u32, u32)] = &[
-    ("1:4", 512, 2048),
-    ("4:1", 2048, 512),
-    ("1:8", 384, 3072),
-    ("8:1", 3072, 384),
-];
-
-pub(crate) fn gemini(model: &str, requested: Pixels) -> Option<Selection> {
-    let name = model.strip_prefix("models/").unwrap_or(model);
-    let flash = name.starts_with("gemini-3.1-flash");
-    let (pixels, (ratio, tier)) = if name.starts_with("gemini-2.5-flash-image") {
-        nearest(
-            requested,
-            FLASH_25
-                .iter()
-                .map(|&(ratio, w, h)| (Pixels::new(w, h), (ratio, None))),
-        )?
-    } else if name.contains("image")
-        && (flash
-            || name.starts_with("gemini-3-pro-image")
-            || name.starts_with("gemini-3.1-pro-image"))
-    {
-        let base = GEMINI_3
-            .iter()
-            .chain(if flash { FLASH_31_EXTRA } else { &[] });
-        let tiers: &[(u32, u32, &str)] = if flash && name.contains("lite") {
-            &[(1, 1, "1K")]
-        } else if flash {
-            &[(1, 1, "1K"), (2, 1, "2K"), (4, 1, "4K"), (1, 2, "512")]
-        } else {
-            &[(1, 1, "1K"), (2, 1, "2K"), (4, 1, "4K")]
-        };
-        nearest(
-            requested,
-            base.flat_map(|&(ratio, w, h)| {
-                tiers.iter().map(move |&(n, d, tier)| {
-                    (Pixels::new(w * n / d, h * n / d), (ratio, Some(tier)))
-                })
-            }),
-        )?
-    } else {
-        return None;
-    };
-    let mut options = json!({"aspectRatio":ratio});
-    if let Some(tier) = tier {
-        options["imageSize"] = json!(tier);
-    }
-    Some(Selection { pixels, options })
-}
-
-pub(crate) fn openrouter(model: &str, requested: Pixels) -> Option<Selection> {
-    let (vendor, model) = model.split_once('/')?;
-    let model = model.split(':').next()?;
-    match vendor {
-        "openai" => openai(model, requested),
-        "google" => {
-            let selected = gemini(model, requested)?;
-            Some(Selection {
-                pixels: selected.pixels,
-                options: json!({
-                    "aspect_ratio":selected.options["aspectRatio"],
-                    "resolution":selected.options["imageSize"].as_str().unwrap_or("1K"),
-                }),
-            })
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn native_image_sizes_prefer_covering_then_use_the_closest_model_limit() {
-        assert_eq!(
-            openai("dall-e-3", Pixels::new(1200, 900)).unwrap().pixels,
-            Pixels::new(1792, 1024)
-        );
-        assert_eq!(
-            openai("dall-e-3", Pixels::new(2000, 1100)).unwrap().pixels,
-            Pixels::new(1792, 1024)
-        );
+        for (requested, expected) in [
+            (Pixels::new(1200, 900), Pixels::new(1792, 1024)),
+            (Pixels::new(2000, 1100), Pixels::new(1792, 1024)),
+        ] {
+            let selected = resolve(Some("openai"), "dall-e-3", requested).unwrap();
+            assert_eq!(selected.pixels, expected);
+        }
         let target = Pixels::new(500, 500);
-        assert_eq!(
-            gemini("gemini-3.1-flash-image-preview", target)
-                .unwrap()
-                .options["imageSize"],
-            "512"
-        );
-        assert_eq!(
-            gemini("gemini-3.1-flash-lite-image", target)
-                .unwrap()
-                .options["imageSize"],
-            "1K"
-        );
-        assert_eq!(
-            openrouter(
-                "google/gemini-2.5-flash-image:variant",
-                Pixels::new(1000, 1000)
-            )
-            .unwrap()
-            .options,
-            json!({"aspect_ratio":"1:1","resolution":"1K"})
-        );
-        assert!(openrouter("unknown/image", target).is_none());
+        assert!(resolve(Some("unknown"), "image", target).is_none());
+        assert!(resolve(Some("another"), "nano-banana-3", target).is_none());
+        assert!(resolve(None, "gpt-image-2-nano-banana-3", target).is_none());
     }
 }

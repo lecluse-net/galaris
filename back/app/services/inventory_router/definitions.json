@@ -6915,7 +6915,7 @@
       "effect": null,
       "service": "multimedia",
       "name": "image_generate",
-      "description": "Generate, edit, or compose an image. attachments accepts canonical resource URIs as an array or a single URI from any file_schemes provider; Galaris transfers them transparently. destination accepts any writable resource URI; it may be omitted only when console:// is advertised by file_schemes. width and height are preferred pixel dimensions, not requirements. Always use best effort: choose a nearby native size, preferably above the target, otherwise the closest available below, including the model maximum for oversized requests. Unknown size capabilities use model defaults. No confirmation is needed for this adjustment. Report the actual returned dimensions. Never resize or crop afterward or substitute SVG/code artwork for a generated image. The filename extension follows the native image format; always use the returned URI.",
+      "description": "Generate or edit a private image with your configured model. Use destination file:// and optional readable file:// image attachments. For 4K UHD pass width=3840 and height=2160. Swap them for portrait or set both to 4096 for a square. Native sizes depend on the model. Report the returned URI and actual dimensions. Never present an upscaled image as native 4K. Supply width and height together as preferred pixel dimensions. Galaris selects a supported native size or uses the model default when sizes are unknown. Preserve the file as returned. Do not substitute SVG, code artwork or a cropped or resized version.",
       "default": "ask",
       "conversation": true,
       "enabled": false,

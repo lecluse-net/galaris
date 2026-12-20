@@ -375,6 +375,14 @@ Un agent peut aussi générer une image, copier son URI vers la collection des p
 document, puis l'intégrer au texte. Le nom du fichier suit le format natif renvoyé par le modèle :
 un PNG porte l'extension `.png`, même si la destination demandée se terminait par `.jpg`.
 L'image conserve ses octets et ses dimensions ; réutilisez l'URI rendue par l'outil.
+
+Pour une image 4K, indiquez le cadrage et les dimensions souhaitées à l’agent. Par exemple,
+demandez un paysage en 3 840 × 2 160 pixels ou une image carrée en 4 096 × 4 096 pixels.
+L’agent transmet ces dimensions à `image_generate` avec `width` et `height`. Galaris garde
+le modèle choisi dans le profil et demande la taille native adaptée. Le nombre de pixels du
+palier 4K varie selon le modèle et le cadrage. Si le modèle ne propose pas la 4K, Galaris
+conserve la taille qu’il fournit sans agrandir l’image.
+
 Les dimensions demandées sont des préférences. Si OpenRouter refuse explicitement la résolution
 choisie, Galaris réessaie une seule fois avec la résolution par défaut du fournisseur, en conservant
 le modèle, le cadrage demandé et les images de référence. Le résultat indique les dimensions réelles.

@@ -1145,7 +1145,7 @@ impl ServiceChange {
             Self::Generation(_) => unreachable!("media analysis is not a generation action"),
             Self::GenerateImage => &Tool {
                 name:"image_generate",
-                description:"Generate or edit a private image with your configured model. Use destination file:// and optional owned file:// image attachments. Supply width and height together for best-effort native resolution. Use the returned URI and actual dimensions.",
+                description:"Generate or edit a private image with your configured model. Use destination file:// and optional readable file:// image attachments. For 4K UHD pass width=3840 and height=2160. Swap them for portrait or set both to 4096 for a square. Native sizes depend on the model. Report the returned URI and actual dimensions. Never present an upscaled image as native 4K.",
                 default: State::Ask,
                 conversation: false,
             },

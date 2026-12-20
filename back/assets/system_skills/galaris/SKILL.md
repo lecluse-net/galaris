@@ -2111,21 +2111,21 @@ materializes sources in bounded temporary storage and removes it after processin
   Limits: 64 MB source, 144 dpi and a 3000-pixel longest side. Rendering is a format conversion,
   not image generation, and does not synthesize or repair document content.
 
-- `image_generate(prompt: str, attachments: str | list[str] | None = None, destination: str = "", width: int | None = None, height: int | None = None) -> str`
+- `image_generate(prompt: str, destination: str, attachments: str | list[str] | None = None, width: int | None = None, height: int | None = None) -> str`
   generates an image without attachments, edits one source image, or composes several source
-  images. Attachments may be Nextcloud, Messenger, Mail, HTTPS, local or other readable URIs. The
-  output is written through file_share under any writable `destination`, which defaults to the
-  local scheme advertised by `file_schemes`.
-  An existing destination is replaced. The file exists only after a successful response.
-  Supply both `width` and `height` as preferred pixel dimensions, not mandatory output dimensions.
+  images. Use `destination="file://"` and supply readable `file://` image URIs for edits.
+  Use the returned URI to deliver the original file.
+  Supply both `width` and `height` as preferred pixel dimensions. Writing “4K” in the prompt
+  alone leaves the provider at its default size. For 4K UHD use `width=3840, height=2160`,
+  swap the values for portrait, or use `width=4096, height=4096` for a 4K square.
   Always use best effort: select a nearby native size, preferably just above the target; if no
   size covers both sides, use the nearest available size below or at the model's maximum.
   Even `100000 × 100000` is a preference: generate at the largest suitable supported size.
-  No confirmation is needed for this automatic adjustment. Unknown size capabilities use
-  model defaults. These parameters control native generation: OpenAI-compatible
-  Images APIs receive `size`; Gemini uses an exact supported ratio/resolution combination,
-  including through OpenRouter; supported Fireworks diffusion models receive `width` and `height`.
-  Report the actual dimensions returned by the tool, even when they differ from the preference.
+  This adjustment keeps the configured model and needs no confirmation. Galaris translates
+  the preference into the provider's native pixels or resolution tier and aspect ratio.
+  If the supported sizes are unknown, the provider chooses the size.
+  Report the actual dimensions returned by the tool. If the file falls short of the requested
+  resolution, explain the difference and never describe the smaller file as 4K.
   An approximate native size is a normal success, not an error. Galaris never resizes, crops or
   re-encodes the image. Omit both to use the model default size.
   Actual generation failures remain MCP errors, not successful artifacts. Do not replace the
@@ -2136,17 +2136,16 @@ materializes sources in bounded temporary storage and removes it after processin
   with a vision model. Use `prompt` for OCR or a targeted question; omit it for a detailed
   description.
 
-Example — edit a photo received in a room:
+Example — edit a photo and deliver it to a room
 
-1. `messenger_room_history("room-42")` and retain the attachment's canonical URI.
-2. `image_generate("Remove the background and replace it with solid white without changing the people", attachments="<tool-code>://<room-locator>/<attachment-uuid>", destination="console://team-white-background.png")`
-3. `messenger_room_send_file("room-42", "console://team-white-background.png", message="Here is the version with a white background.")`
+1. `image_generate("Remove the background and replace it with solid white without changing the people", attachments="file://<source-uuid>", destination="file://")`
+2. `messenger_room_send_file("room-42", "file://<returned-uuid>", message="Here is the version with a white background.")`
 
 Example — extract text from a screenshot:
 `image_read("nextcloud://Screenshots/error.png", prompt="Extract all visible text and identify error messages")`.
 
 Example — create and deliver an illustration:
-`image_generate("Minimalist square illustration with a stylized hot-air balloon at sunrise, pastel colors", destination="console://illustration.png", width=1024, height=1024)`, then pass that returned URI to `messenger_room_send_file` or `file_copy`.
+`image_generate("Wide landscape with a hot-air balloon at sunrise, pastel colors", destination="file://", width=3840, height=2160)`, then pass the returned URI to `messenger_room_send_file` or `file_copy`.
 
 Image generation is non-deterministic. If a result is unsuitable, refine the prompt instead of
 repeating the exact same call. Never move image bytes through your text response; refer to the

@@ -173,6 +173,7 @@ impl Driver {
             return Err(Error::InvalidInput);
         }
         let base = provider_resources::safe_endpoint(base).map_err(|_| Error::InvalidInput)?;
+        let preferred = input.preferred;
         let (body, selected) = match self {
             Self::OpenAi => bridge::openai::native_image::prepare(base, input)?,
             Self::OpenRouter => bridge::openrouter::native_image::prepare(base, input)?,
@@ -185,6 +186,7 @@ impl Driver {
             body,
             credential,
             selected,
+            preferred,
             used_fallback: false,
         })
     }
@@ -200,6 +202,7 @@ pub(crate) struct Attempt {
     body: Body,
     credential: String,
     pub selected: Option<Selection>,
+    preferred: Option<Pixels>,
     used_fallback: bool,
 }
 
@@ -222,17 +225,6 @@ pub(crate) fn path(mut base: Url, segments: &[&str]) -> Result<Url, Error> {
         .pop_if_empty()
         .extend(segments.iter().copied());
     Ok(base)
-}
-
-pub(crate) fn options(mut body: Value, selected: &Option<Selection>) -> Value {
-    if let Some(selected) = selected
-        && let Some(map) = selected.options.as_object()
-    {
-        for (field, value) in map {
-            body[field] = value.clone();
-        }
-    }
-    body
 }
 
 async fn read_bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, Error> {
@@ -267,9 +259,27 @@ impl Attempt {
             driver,
             body,
             credential,
-            selected: _,
+            selected,
+            preferred,
             used_fallback,
         } = self;
+        // Discovery is read-only and happens after admission commits, outside
+        // the transaction that locked the account and selected the model.
+        let mut body = body;
+        if driver == Driver::OpenRouter
+            && selected.is_none()
+            && let Some(requested) = preferred
+            && let Body::Json(endpoint, payload) = &mut body
+        {
+            bridge::openrouter::native_image::apply_advertised_size(
+                &client,
+                endpoint,
+                &credential,
+                requested,
+                payload,
+            )
+            .await;
+        }
         let (request, original) = match body {
             Body::Json(endpoint, body) => (
                 client.post(endpoint.clone()).json(&body),
@@ -311,6 +321,7 @@ impl Attempt {
                         body: Body::Json(endpoint, body),
                         credential,
                         selected: None,
+                        preferred: None,
                         used_fallback: true,
                     }));
                 }

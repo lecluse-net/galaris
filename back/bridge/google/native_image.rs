@@ -2,8 +2,15 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::app::image::{
-    dimensions::{self, Selection},
+    dimensions::{Selection, SizeResolver},
     native::{Body, Error, Input, path},
+};
+
+mod sizes;
+
+pub(crate) const SIZE_RESOLVER: SizeResolver = SizeResolver {
+    author: "google",
+    select: sizes::select,
 };
 
 pub(crate) fn prepare(mut base: Url, input: Input) -> Result<(Body, Option<Selection>), Error> {
@@ -28,18 +35,20 @@ pub(crate) fn prepare(mut base: Url, input: Input) -> Result<(Body, Option<Selec
     {
         return Err(Error::InvalidInput);
     }
-    let selected = input
-        .preferred
-        .and_then(|size| dimensions::gemini(name, size));
+    let selected = input.preferred.and_then(|size| sizes::select(name, size));
     let mut parts = vec![json!({"text":input.prompt})];
     parts.extend(input.sources.iter().map(|source| {
         json!({"inlineData":{
             "mimeType":source.media_type(),"data":source.base64(),
         }})
     }));
-    let image_config = selected
-        .as_ref()
-        .map_or_else(|| json!({}), |size| size.options.clone());
+    let mut image_config = json!({});
+    if let Some(framing) = selected.and_then(|size| size.framing) {
+        image_config["aspectRatio"] = json!(framing.ratio);
+        if let Some(tier) = framing.tier {
+            image_config["imageSize"] = json!(tier);
+        }
+    }
     let endpoint = path(base, &["models", &format!("{name}:generateContent")])?;
     Ok((
         Body::Json(

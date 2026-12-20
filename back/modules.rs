@@ -41,6 +41,12 @@ impl Module {
     }
 }
 
+// Model authors provide native sizes to routers without cross-bridge imports.
+pub(crate) const IMAGE_SIZE_RESOLVERS: &[app::image::dimensions::SizeResolver] = &[
+    bridge::google::native_image::SIZE_RESOLVER,
+    bridge::openai::native_image::SIZE_RESOLVER,
+];
+
 pub const ACTIVE: &[Module] = &[
     Module {
         name: "core.dbadmin",

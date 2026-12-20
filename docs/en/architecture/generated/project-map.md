@@ -17,7 +17,7 @@ tests remain authoritative for behavior.
 - 114 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 880 detected HTTP/WebSocket handlers;
+- 879 detected HTTP/WebSocket handlers;
 - 253 detected DbAdmin tables;
 - 219 detected native MCP tools;
 - 66 detected Vue pages.
@@ -775,7 +775,7 @@ tests remain authoritative for behavior.
 | `bridge.elevenlabs` | `app.multimedia` | `back/bridge/elevenlabs/generation.rs` |
 | `bridge.fireworks` | `app.image` | `back/bridge/fireworks/native_image.rs` |
 | `bridge.fireworks` | `app.llm` | `back/bridge/fireworks/mod.rs` |
-| `bridge.google` | `app.image` | `back/bridge/google/native_image.rs` |
+| `bridge.google` | `app.image` | `back/bridge/google/native_image.rs`, `back/bridge/google/native_image/sizes.rs` |
 | `bridge.google` | `app.llm` | `back/bridge/google/mod.rs` |
 | `bridge.groq` | `app.llm` | `back/bridge/groq/mod.rs` |
 | `bridge.huggingface` | `app.image` | `back/bridge/huggingface/native_image.rs` |
@@ -1828,7 +1828,6 @@ No cyclic component detected.
 | PUT | `/api/harnesses/execution-configurations/{provider}` | `app.harnesses` | `save` | `back/app/harnesses/router.rs:50` |
 | GET | `/api/harnesses/pipeline-options` | `app.harnesses` | `pipeline_options` | `back/app/harnesses/router.rs:51` |
 | GET | `/api/harnesses/agents/{id}/work-blockers` | `app.harnesses` | `work_blockers` | `back/app/harnesses/router.rs:52` |
-| POST | `/v1/images/generations` | `app.image` | `respond` | `back/app/image/generation/fixture.rs:83` |
 | GET | `/api/incidents` | `app.incident` | `incidents` | `back/app/incident/router.rs:32` |
 | GET | `/api/incidents/metrics` | `app.incident` | `performance` | `back/app/incident/router.rs:33` |
 | GET | `/api/incidents/recent` | `app.incident` | `recent` | `back/app/incident/router.rs:34` |

@@ -18,18 +18,34 @@ puis l’écart total ; une égalité favorise la plus grande surface. Le choix 
 les candidats autorisés, jamais un espace proportionnel aux dimensions demandées.
 Les candidats restent bornés à 8192 pixels par côté et 33 554 432 pixels au total.
 
-Les bridges auteurs des modèles enregistrent leurs règles via
-`app.llm.provider_facade.register_image_size_resolver`. OpenRouter consomme ce port pour
-choisir les dimensions avant l’appel facturé et transmettre le couple ratio/résolution natif
-de Gemini, ou la taille explicite d’OpenAI. Les règles ne sont pas copiées dans le routeur et
-aucun import entre bridges n’est nécessaire. Les modèles dont les contraintes sont inconnues
-utilisent leur taille par défaut. Gemini 3.1 Flash Image choisit ainsi 1200 × 896 pour une
-préférence de 640 × 480, et 4096 × 4096 pour 100000 × 100000.
-Un fournisseur sans adaptateur de dimensions utilise le chemin de génération existant avec
-ses valeurs par défaut ; une préférence de taille ne désactive pas ce chemin.
+## Application au serveur Rust
+
+Le profil détermine le modèle et la connexion. Le serveur compare les noms uniquement pour
+connaître les formats disponibles. Il conserve l’identifiant du modèle approuvé, y compris
+les suffixes de routage. Chaque bridge auteur fournit une fonction de sélection conforme à
+`app.image.dimensions::SizeResolver`. La composition statique `IMAGE_SIZE_RESOLVERS` de
+`back/modules.rs` les rend accessibles aux routeurs. Le calcul du meilleur format reste
+commun dans `app.image`. Les tables de tailles et la reconnaissance des familles appartiennent
+aux bridges auteurs. Le transport traduit la sélection en paramètres de son protocole.
+
+OpenRouter demande la règle de l’auteur du modèle. En l’absence d’auteur, une seule règle doit
+reconnaître l’alias. Le bridge Google distingue les versions de Gemini Image et de Nano Banana
+y compris les variantes Lite. Le bridge OpenAI expose des tailles en pixels. Aucune règle
+d’un auteur ne change la connexion, les droits ou le modèle choisi par l’utilisateur.
+
+Si une préférence est fournie et qu’aucune règle locale ne détermine les dimensions,
+le bridge OpenRouter peut lire les capacités du modèle sur la connexion approuvée. Il fait
+une seule lecture après validation de la transaction d’admission, avant la génération.
+Il choisit une résolution et un cadrage annoncés ensemble pour une même route compatible
+avec les références. Le côté le plus long sert à comparer les paliers, sans prédire les
+dimensions finales. Une réponse indisponible, incohérente ou sans capacités utilisables
+laisse les valeurs par défaut. Aucun essai de génération ne sert à découvrir les tailles.
+Un refus explicite de résolution au routage permet le seul repli existant, sans nouvelle
+lecture du catalogue ni changement de modèle.
 
 La façade conserve les octets originaux même si la taille reçue diffère de la sélection.
-La trace indique la préférence, la sélection et les dimensions obtenues. Le résultat MCP
+La trace indique la préférence, la sélection en pixels lorsqu’elle est connue et les
+dimensions obtenues. Le résultat MCP
 annonce les dimensions réelles, jamais celles demandées si elles n’ont pas été produites.
 
 `image_generate` expose ses véritables échecs comme des erreurs MCP ; les ajustements de taille
@@ -48,6 +64,10 @@ interdiction générale de créer des SVG avec les outils de fichiers.
 - Succès de 640 × 480 et de 100000 × 100000 avec sélection native, sans transformation.
 - Sélection directe et via OpenRouter ; exact, supérieur, inférieur, portrait et paysage.
 - Transmission des résolutions natives 512/1K/2K/4K et des références via OpenRouter.
+- `make tests-rust ARGS=native_image` couvre les noms et variantes, les modèles limités,
+  les paramètres par route et le refus explicite de résolution.
+- `make tests-rust ARGS=postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope`
+  vérifie la requête autorisée, la taille du fichier publié et son rejeu sans nouvelle génération.
 - Erreur MCP observable par un client, sans écriture ni projection d’artefact, pour les
   contextes interne et Hermès ; conservation du diagnostic utile et masquage des secrets.
 

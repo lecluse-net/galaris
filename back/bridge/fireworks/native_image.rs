@@ -58,7 +58,7 @@ pub(crate) fn prepare(base: Url, input: Input) -> Result<(Body, Option<Selection
         Body::Json(endpoint, body),
         Some(Selection {
             pixels,
-            options: json!({}),
+            framing: None,
         }),
     ))
 }

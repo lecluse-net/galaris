@@ -5779,7 +5779,8 @@
       },
       {
         "files": [
-          "back/bridge/google/native_image.rs"
+          "back/bridge/google/native_image.rs",
+          "back/bridge/google/native_image/sizes.rs"
         ],
         "source": "bridge.google",
         "target": "app.image"
@@ -17898,14 +17899,6 @@
         "line": 52,
         "method": "GET",
         "module": "app.harnesses"
-      },
-      {
-        "declared_path": "/v1/images/generations",
-        "file": "back/app/image/generation/fixture.rs",
-        "handler": "respond",
-        "line": 83,
-        "method": "POST",
-        "module": "app.image"
       },
       {
         "declared_path": "/api/incidents",

@@ -43,6 +43,20 @@ The proxy applies the parameter policy after model and effort resolution, before
 Chat or Responses requests. See the [audited matrix](../../dev/provider-parameters.md)
 for compatibility rules and validation.
 
+## Generated image dimensions
+
+The profile selects the model. For `image_generate`, model authors supply sizing rules
+through the `SizeResolver` contract in `back/app/image/dimensions.rs`. To add a family,
+define its name matching and native sizes in the author's bridge. For a new author, register
+the rule in `IMAGE_SIZE_RESOLVERS` in `back/modules.rs`. The transport bridge sends either
+explicit pixels or an aspect ratio and resolution tier. Name matching preserves the exact
+model identifier sent to the provider.
+
+OpenRouter reuses the direct providers' rules. When there is no local rule, it can read
+the model's supported sizes through the configured connection after call admission.
+It combines parameters advertised by the same endpoint. The tool reports the dimensions
+of the returned file. See [decision 0071](../../../../_bmad-output/decisions/0071-image-generation-failures.md).
+
 ## Hugging Face specialist services
 
 Hugging Face keeps `/v1/models` for chat and vision. Specialist catalogs use the work-based

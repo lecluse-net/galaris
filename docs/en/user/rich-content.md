@@ -349,6 +349,14 @@ An agent can also generate an image, copy its URI to the document's attachment c
 then embed it in the text. The filename follows the model's native output format: a PNG uses
 `.png`, even when the requested destination ended in `.jpg`. Its bytes and dimensions are
 preserved; reuse the URI returned by the tool.
+
+For a 4K image, tell the agent the framing and dimensions you want. For example, ask for
+a 3840 × 2160 landscape or a 4096 × 4096 square. The agent passes these dimensions to
+`image_generate` using `width` and `height`. Galaris keeps the model selected in the profile
+and requests a suitable native size. The pixel dimensions of the 4K tier vary by model and
+aspect ratio. If the model does not offer 4K, Galaris keeps the returned image at its original
+size without upscaling it.
+
 Requested dimensions are preferences. If OpenRouter explicitly rejects the selected resolution,
 Galaris retries once with the provider's default resolution, preserving the model, requested
 aspect ratio and reference images. The result reports the actual dimensions.

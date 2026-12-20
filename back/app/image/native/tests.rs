@@ -8,7 +8,7 @@ use axum::{
     extract::{Multipart, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::post,
+    routing::{get, post},
 };
 
 use super::*;
@@ -37,6 +37,93 @@ async fn mock(routes: Router) -> (String, tokio::task::JoinHandle<()>) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     (base, server)
+}
+
+#[test]
+fn native_image_nano_banana_requests_4k_with_the_requested_framing() {
+    for (model, tier) in [
+        ("google/gemini-2.5-flash-image:variant", "1K"),
+        ("Google/Nano_Banana_2_Lite:variant", "1K"),
+        ("Studio - Nano Banana 3", "4K"),
+    ] {
+        let mut request = input(model, vec![]);
+        request.preferred = Some(Pixels::new(4096, 4096));
+        let attempt = Driver::OpenRouter
+            .prepare("https://synthetic.invalid/v1", "fixture".into(), request)
+            .unwrap();
+        let Body::Json(_, body) = attempt.body else {
+            panic!("expected OpenRouter JSON");
+        };
+        assert_eq!(body["model"], model);
+        assert_eq!(body["resolution"], tier);
+        assert_eq!(body["aspect_ratio"], "1:1");
+    }
+    for (model, landscape) in [
+        ("gemini-nano-banana-3", Pixels::new(5440, 3060)),
+        ("gemini-nano-banana-2.1", Pixels::new(5504, 3072)),
+        ("Studio_NanoBanana-v3-preview", Pixels::new(5440, 3060)),
+        ("NaNo-Banana-PRO", Pixels::new(5504, 3072)),
+        ("Gemini-3.1-Flash-Image-preview", Pixels::new(5504, 3072)),
+    ] {
+        let routed = format!("google/{model}:variant");
+        let mut request = input(&routed, vec![]);
+        request.preferred = Some(Pixels::new(3840, 2160));
+        let attempt = Driver::OpenRouter
+            .prepare("https://synthetic.invalid/v1", "fixture".into(), request)
+            .unwrap();
+        let Body::Json(_, body) = attempt.body else {
+            panic!("expected OpenRouter JSON");
+        };
+        assert_eq!(body["model"], routed);
+        assert_eq!(body["resolution"], "4K", "{model}: {body}");
+        assert_eq!(body["aspect_ratio"], "16:9");
+        assert_eq!(attempt.selected.unwrap().pixels, landscape);
+
+        let mut edit = input(
+            &format!("models/{model}"),
+            vec![Source::parse(fixture()).unwrap()],
+        );
+        edit.preferred = Some(Pixels::new(2160, 3840));
+        let attempt = Driver::Gemini
+            .prepare("https://synthetic.invalid/v1beta", "fixture".into(), edit)
+            .unwrap();
+        let Body::Json(url, body) = attempt.body else {
+            panic!("expected Gemini JSON");
+        };
+        assert_eq!(
+            url.path(),
+            format!("/v1beta/models/{model}:generateContent")
+        );
+        assert_eq!(
+            body["generationConfig"]["imageConfig"],
+            json!({"imageSize":"4K","aspectRatio":"9:16"})
+        );
+        assert_eq!(
+            attempt.selected.unwrap().pixels,
+            Pixels::new(landscape.height, landscape.width)
+        );
+    }
+}
+
+#[test]
+fn native_image_uses_pixel_sizes_for_explicit_size_models() {
+    for (driver, model) in [
+        (Driver::OpenAi, "gpt-image-2"),
+        (Driver::OpenRouter, "openai/gpt-image-2:variant"),
+    ] {
+        let mut request = input(model, vec![]);
+        request.preferred = Some(Pixels::new(3840, 2160));
+        let attempt = driver
+            .prepare("https://synthetic.invalid/v1", "fixture".into(), request)
+            .unwrap();
+        let Body::Json(_, body) = attempt.body else {
+            panic!("expected image JSON");
+        };
+        assert_eq!(body["model"], model);
+        assert_eq!(body["size"], "3840x2160");
+        assert!(body.get("resolution").is_none());
+        assert!(body.get("aspect_ratio").is_none());
+    }
 }
 
 #[tokio::test]
@@ -116,13 +203,89 @@ async fn native_image_openai_edit_and_gemini_preserve_reference_bytes_and_real_d
 }
 
 #[tokio::test]
+async fn native_image_openrouter_keeps_defaults_without_trustworthy_sizes() {
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let observed = lookups.clone();
+    let png = STANDARD.encode(fixture());
+    let app = Router::new()
+        .route(
+            "/v1/images/models/{author}/{model}/endpoints",
+            get(move || {
+                let call = observed.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if call == 0 {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    Json(json!({"id":"example/different","endpoints":[{
+                        "supported_parameters":{
+                            "resolution":{"type":"enum","values":["4K"]}
+                        }
+                    }]}))
+                    .into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/images",
+            post(move |Json(body): Json<Value>| {
+                let png = png.clone();
+                async move {
+                    assert_eq!(
+                        body,
+                        json!({"model":"example/other","prompt":"Synthetic landscape"})
+                    );
+                    Json(json!({"data":[{"b64_json":png}]}))
+                }
+            }),
+        );
+    let (base, server) = mock(app).await;
+    for (number, preferred) in [
+        None,
+        Some(Pixels::new(3840, 2160)),
+        Some(Pixels::new(2160, 3840)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut request = input("example/other", vec![]);
+        request.preferred = preferred;
+        let attempt = Driver::OpenRouter
+            .prepare(&format!("{base}/v1"), "synthetic-only".into(), request)
+            .unwrap();
+        let Outcome::Generated(output) = attempt.send().await.unwrap() else {
+            panic!("expected provider defaults");
+        };
+        assert_eq!(output.image.pixels, Pixels::new(2, 1));
+        assert_eq!(lookups.load(Ordering::SeqCst), number);
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn native_image_openrouter_retries_only_after_a_specific_unbilled_rejection() {
     let count = Arc::new(AtomicUsize::new(0));
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let observed = lookups.clone();
     let png = fixture();
     let source = Source::parse(png.clone()).unwrap();
     let input_ref = source.data_url();
     let fixture_ref = input_ref.clone();
     let app = Router::new()
+        .route(
+            "/v1/images/models/example/landscape/endpoints",
+            get(move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Json(json!({"id":"example/landscape","endpoints":[{
+                        "supported_parameters":{
+                            "input_references":{"min":1,"max":4},
+                            "resolution":{"type":"enum","values":["1K","4K"]},
+                            "aspect_ratio":{"type":"enum","values":["1:1","16:9"]}
+                        }
+                    }]}))
+                }
+            }),
+        )
         .route(
             "/v1/images",
             post(
@@ -132,9 +295,10 @@ async fn native_image_openrouter_retries_only_after_a_specific_unbilled_rejectio
                     async move {
                         let call = count.fetch_add(1, Ordering::SeqCst);
                         assert_eq!(body["input_references"][0]["image_url"]["url"], fixture_ref);
-                        assert!(body.get("aspect_ratio").is_some());
+                        assert_eq!(body["model"], "example/landscape:variant");
+                        assert_eq!(body["aspect_ratio"], "16:9");
                         if call == 0 {
-                            assert!(body.get("resolution").is_some());
+                            assert_eq!(body["resolution"], "4K");
                             (
                                 StatusCode::BAD_REQUEST,
                                 Json(json!({"error":{"message":"resolution: not supported.",
@@ -152,12 +316,10 @@ async fn native_image_openrouter_retries_only_after_a_specific_unbilled_rejectio
         )
         .with_state(count.clone());
     let (base, server) = mock(app).await;
+    let mut request = input("example/landscape:variant", vec![source]);
+    request.preferred = Some(Pixels::new(3840, 2160));
     let attempt = Driver::OpenRouter
-        .prepare(
-            &format!("{base}/v1"),
-            "synthetic-only".into(),
-            input("google/gemini-3.1-flash-image", vec![source]),
-        )
+        .prepare(&format!("{base}/v1"), "synthetic-only".into(), request)
         .unwrap();
     let Outcome::RetryWithoutResolution(fallback) = attempt.send().await.unwrap() else {
         panic!("expected a new billable-call permit");
@@ -168,6 +330,7 @@ async fn native_image_openrouter_retries_only_after_a_specific_unbilled_rejectio
     };
     assert_eq!(out.usage["cost"], 0.012);
     assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert_eq!(lookups.load(Ordering::SeqCst), 1);
     server.abort();
 }
 
