@@ -142,7 +142,7 @@ then run `make update RELEASE_DIR=<directory>`. See the
 5. Open **Chat** (`/chat`), choose **Galaris** and send your first message.
 
 **Galaris is ready to chat: your OpenRouter token is the final setting needed.**
-On a fresh database, the **OpenRouter** provider, nine models and the **Défaut** profile
+On a fresh database, the **OpenRouter** provider, eight models and the **Défaut** profile
 are already configured; the Galaris agent uses that profile. You can customize this
 configuration later. Use the token from your own OpenRouter account; Galaris ships
 no OpenRouter key or account.
@@ -155,9 +155,9 @@ Updates preserve previously saved channel choices.
 
 All four text tiers use DeepSeek V4.1 Flash with reasoning efforts `none`, `low`,
 `medium` and `high`. The profile also proposes GPT 5.4 Nano for documents, Nemotron 3
-Nano Omni for audio and video, Nano Banana Pro for images, Whisper for transcription,
-Qwen3 Embedding 4B for embeddings, Jev 1.13 for decisions, Lyria 3 Clip Preview for music
-and Hailuo 3 Max for video generation. Sound generation remains unconfigured.
+Nano Omni for audio and video analysis, Nano Banana Pro for images, Whisper for transcription,
+Qwen3 Embedding 4B for embeddings, Jev 1.13 for decisions and Lyria 3 Clip Preview for music.
+Sound generation remains unconfigured.
 Pricing can be refreshed from the provider.
 
 These defaults can be edited or deleted. Before deleting the profile, create another

@@ -86,11 +86,11 @@ impl Visibility {
                 .await?
                 .and_then(|value| value.trim().parse::<i32>().ok()),
         };
-        let Some((image, audio, video, sound, music, film)) =
-            sqlx::query_as::<_, (bool, bool, bool, bool, bool, bool)>(
+        let Some((image, audio, video, sound, music)) =
+            sqlx::query_as::<_, (bool, bool, bool, bool, bool)>(
                 "SELECT image_llm_id IS NOT NULL,audio_llm_id IS NOT NULL,video_llm_id IS NOT NULL,
-                sound_generation_llm_id IS NOT NULL,music_generation_llm_id IS NOT NULL,
-                video_generation_llm_id IS NOT NULL FROM public.llm_profiles WHERE id=$1",
+                sound_generation_llm_id IS NOT NULL,music_generation_llm_id IS NOT NULL
+                FROM public.llm_profiles WHERE id=$1",
             )
             .bind(selected)
             .fetch_optional(&mut **tx)
@@ -115,7 +115,6 @@ impl Visibility {
             ("video_read", Specialty::VideoRead, video),
             ("sound_generate", Specialty::SoundGenerate, sound),
             ("music_generate", Specialty::MusicGenerate, music),
-            ("video_generate", Specialty::VideoGenerate, film),
         ] {
             if !media || !selected {
                 continue;

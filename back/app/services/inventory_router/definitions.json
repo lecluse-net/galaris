@@ -7056,41 +7056,6 @@
       "schema": {
         "type": "object",
         "properties": {
-          "aspect_ratio": {},
-          "destination": {
-            "type": "string"
-          },
-          "duration": {},
-          "first_frame_uri": {},
-          "invocation_key": {},
-          "last_frame_uri": {},
-          "prompt": {
-            "type": "string"
-          },
-          "resolution": {}
-        },
-        "required": [
-          "prompt",
-          "destination"
-        ]
-      },
-      "effect": null,
-      "service": "multimedia",
-      "name": "video_generate",
-      "description": "Generate video with the configured specialist. With BytePlus Seedance, use first_frame_uri and optionally last_frame_uri to supply readable JPEG or PNG files by canonical URI. destination is a writable collection URI. Duration, resolution and aspect ratio depend on the selected model. Poll multimedia_get_run for the final files.",
-      "default": "ask",
-      "conversation": true,
-      "enabled": false,
-      "requires": [],
-      "admin": false,
-      "media": true,
-      "available_when": null
-    },
-    {
-      "work": true,
-      "schema": {
-        "type": "object",
-        "properties": {
           "language": {
             "type": "string"
           },

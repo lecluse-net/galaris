@@ -362,7 +362,6 @@ const PROFILE_MODEL_ROWS = [
     { column: 'video_llm_id', category: 'multimedia' },
     { column: 'sound_generation_llm_id', category: 'multimedia' },
     { column: 'music_generation_llm_id', category: 'multimedia' },
-    { column: 'video_generation_llm_id', category: 'multimedia' },
     { column: 'vector_llm_id', category: 'embedding' },
     { column: 'decision_llm_id', category: 'decision' },
 ] as const
@@ -592,7 +591,6 @@ function optionsForRow(modelField: ModelField): ModelOption[] {
     if (modelField === AUDIO_MODEL_FIELD) return audioLlmOptions.value
     if (modelField === 'sound_generation_llm_id') return llmStore.llms.filter(llm => llm.service_capabilities.includes('sound_generation')).map(toModelOption)
     if (modelField === 'music_generation_llm_id') return llmStore.llms.filter(llm => llm.service_capabilities.includes('music_generation')).map(toModelOption)
-    if (modelField === 'video_generation_llm_id') return llmStore.llms.filter(llm => llm.service_capabilities.includes('video_generation')).map(toModelOption)
     if (modelField === VISION_MODEL_FIELD) return visionLlmOptions.value
     if (modelField === DOCUMENT_MODEL_FIELD) return documentLlmOptions.value
     if (modelField === VIDEO_MODEL_FIELD) return videoLlmOptions.value

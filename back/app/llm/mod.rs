@@ -49,6 +49,7 @@ pub(crate) mod provider_router;
 mod provider_seed;
 mod provider_signed;
 mod provider_specialized;
+mod video_output_migration;
 pub(crate) mod rig;
 pub(crate) mod run_usage;
 pub(crate) mod setup_status;
@@ -73,6 +74,7 @@ pub(crate) const MODULE: Module = Module {
         &provider_catalog_index::PERSONAL_CODEX_UNIQUENESS,
         &provider_seed::INITIAL_CONFIGURATION,
         &provider_seed::PROFILE_CODES,
+        &video_output_migration::RETIRE,
     ],
     schema_projections: &[(
         provider_catalog_index::PERSONAL_CODEX_UNIQUENESS.key,

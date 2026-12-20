@@ -24,7 +24,6 @@ const MODALITIES: &[&str] = &[
     "output_text",
     "output_image",
     "output_file",
-    "output_video",
     "output_audio",
 ];
 const RATES: &[(&str, &str)] = &[
@@ -55,7 +54,6 @@ const MODELS: &[&str] = &[
     "output_text",
     "output_image",
     "output_file",
-    "output_video",
     "output_audio",
     "pricing_updated_at",
     "pricing_last_attempt_at",
@@ -91,7 +89,6 @@ pub(super) struct ModelPatch {
     output_text: Option<bool>,
     output_image: Option<bool>,
     output_file: Option<bool>,
-    output_video: Option<bool>,
     output_audio: Option<bool>,
 }
 
@@ -229,7 +226,6 @@ impl ModelPatch {
             output_text,
             output_image,
             output_file,
-            output_video,
             output_audio
         );
         model.insert("primary_capability".into(), json!(primary));
@@ -289,7 +285,6 @@ impl ModelPatch {
             &mut self.output_text,
             &mut self.output_image,
             &mut self.output_file,
-            &mut self.output_video,
             &mut self.output_audio,
         ]) {
             if value.is_none() {
@@ -628,16 +623,16 @@ pub(super) async fn delete(
     if current_provider != provider_before_lock {
         return Err(provider_changed());
     }
-    soft_delete(&mut tx, actor.user.id, &[id]).await?;
+    soft_delete(&mut tx, Some(actor.user.id), &[id]).await?;
     crate::core::store::commit(tx, pool, &["llms", "llm_profiles", "agents"]).await?;
     Ok(())
 }
 
 pub(super) async fn soft_delete(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: i32,
+    db: &mut PgConnection,
+    actor: Option<i32>,
     ids: &[i32],
-) -> Result<(), ApiError> {
+) -> Result<(), sqlx::Error> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -647,7 +642,7 @@ pub(super) async fn soft_delete(
         voice_code=NULL WHERE voice_llm_id=ANY($1)",
     )
     .bind(ids)
-    .execute(&mut **tx)
+    .execute(&mut *db)
     .await?;
     // One profile may reference a model in several slots. Clear those slots
     // together, without rewriting the same profile once per reference.
@@ -660,13 +655,13 @@ pub(super) async fn soft_delete(
          WHERE ARRAY[{}] && $1::integer[]", fields.join(", "),
     ))
     .bind(ids)
-    .execute(&mut **tx)
+    .execute(&mut *db)
     .await?;
-    crate::app::agent::clear_model_voices(tx, ids).await?;
+    crate::app::agent::clear_model_voices(db, ids).await?;
     sqlx::query("UPDATE public.llms SET deleted_at=now(), deleted_by=$2 WHERE id=ANY($1)")
         .bind(ids)
         .bind(actor)
-        .execute(&mut **tx)
+        .execute(db)
         .await?;
     Ok(())
 }

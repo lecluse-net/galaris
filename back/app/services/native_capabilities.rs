@@ -997,11 +997,10 @@ impl ServiceChange {
             _ => super::service_catalogue::CODE,
         }
     }
-    pub(crate) const ALL: [Self; 96] = [
+    pub(crate) const ALL: [Self; 95] = [
         Self::AudioMessage,
         Self::Generation(MediaOperation::SoundGenerate),
         Self::Generation(MediaOperation::MusicGenerate),
-        Self::Generation(MediaOperation::VideoGenerate),
         Self::GenerateImage,
         Self::PdfPage,
         Self::File(FileChange::Copy),
@@ -1140,12 +1139,6 @@ impl ServiceChange {
             Self::Generation(MediaOperation::MusicGenerate) => &Tool {
                 name: "music_generate",
                 description: "Compose music in file:// with the configured specialist. For a composition plan, give global direction in prompt and section timings in milliseconds. Poll multimedia_get_run for the files. Reuse invocation_key only to retry the same invocation.",
-                default: State::Ask,
-                conversation: false,
-            },
-            Self::Generation(MediaOperation::VideoGenerate) => &Tool {
-                name: "video_generate",
-                description: "Generate video from a text prompt in file://. Duration, resolution and aspect ratio depend on the configured specialist. Poll multimedia_get_run for the files. Reuse invocation_key only to retry the same invocation.",
                 default: State::Ask,
                 conversation: false,
             },

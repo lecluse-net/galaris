@@ -13,11 +13,18 @@ use crate::{
     core::params::crypto::Encryption,
 };
 
+const RETIRED_VIDEO: &str = "video_generate";
+
+impl Lease {
+    pub(super) fn retired(&self) -> bool {
+        self.input["request"]["operation"] == RETIRED_VIDEO
+    }
+}
+
 pub(super) fn function(operation: Operation) -> Result<Function<'static>, RunError> {
     let name = match operation {
         Operation::SoundGenerate => "sound_generate",
         Operation::MusicGenerate => "music_generate",
-        Operation::VideoGenerate => "video_generate",
         _ => return Err(RunError::InvalidCheckpoint),
     };
     Ok(Function {
@@ -25,6 +32,20 @@ pub(super) fn function(operation: Operation) -> Result<Function<'static>, RunErr
         name,
         default_mode: "ask",
     })
+}
+
+fn active_function(input: &Value) -> Result<Function<'static>, RunError> {
+    let operation = serde_json::from_value(input["request"]["operation"].clone())
+        .map_err(|_| RunError::InvalidCheckpoint)?;
+    function(operation)
+}
+
+// Only receipt settlement can refer to an operation removed from admission.
+pub(super) fn receipt_function(lease: &Lease) -> Result<Function<'static>, RunError> {
+    if lease.retired() {
+        return Ok(Function { service: "multimedia", name: RETIRED_VIDEO, default_mode: "ask" });
+    }
+    active_function(&lease.input)
 }
 
 fn error(value: deferred::Error) -> RunError {
@@ -51,8 +72,6 @@ pub(crate) async fn bind_in(
     {
         return Err(RunError::InvalidCheckpoint);
     }
-    let operation = serde_json::from_value(input["request"]["operation"].clone())
-        .map_err(|_| RunError::InvalidCheckpoint)?;
     deferred::check_in(
         tx,
         encryption,
@@ -60,7 +79,7 @@ pub(crate) async fn bind_in(
         Scope {
             agent,
             context,
-            function: function(operation)?,
+            function: active_function(input)?,
         },
         dispatch,
         Phase::Bind,
@@ -75,7 +94,11 @@ struct Bound<'a> {
     payload: Value,
 }
 
-fn bound<'a>(lease: &Lease, context: &'a Context<'a>) -> Result<Bound<'a>, RunError> {
+fn bound<'a>(
+    lease: &Lease,
+    context: &'a Context<'a>,
+    function: Function<'static>,
+) -> Result<Bound<'a>, RunError> {
     if lease.input["runtime"].as_str() != Some(context.runtime)
         || lease.dispatch["input"] != lease.input
     {
@@ -89,14 +112,12 @@ fn bound<'a>(lease: &Lease, context: &'a Context<'a>) -> Result<Bound<'a>, RunEr
         .ok_or(RunError::Unauthorized)?;
     // Older workers recorded the claim projection beside, not inside, the fingerprinted payload.
     fields.remove("claimed");
-    let operation = serde_json::from_value(lease.input["request"]["operation"].clone())
-        .map_err(|_| RunError::InvalidCheckpoint)?;
     Ok(Bound {
         permit,
         scope: Scope {
             agent: lease.agent_id,
             context,
-            function: function(operation)?,
+            function,
         },
         payload,
     })
@@ -109,7 +130,7 @@ pub(crate) async fn authorize_in(
     context: &Context<'_>,
     effect: Effect,
 ) -> Result<(), RunError> {
-    let bound = bound(lease, context)?;
+    let bound = bound(lease, context, active_function(&lease.input)?)?;
     let phase = match effect {
         Effect::Submit => Phase::Dispatch,
         Effect::Poll | Effect::Deliver => Phase::Continue,
@@ -133,7 +154,7 @@ pub(crate) async fn settle_in(
     context: &Context<'_>,
     result: &Snapshot,
 ) -> Result<(), RunError> {
-    let bound = bound(lease, context)?;
+    let bound = bound(lease, context, receipt_function(lease)?)?;
     let status = if result.status == Status::Success {
         Outcome::Completed
     } else {

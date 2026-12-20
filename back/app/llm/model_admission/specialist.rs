@@ -27,7 +27,6 @@ pub(crate) enum Specialty {
     VideoRead,
     SoundGenerate,
     MusicGenerate,
-    VideoGenerate,
     ImageGenerate,
 }
 
@@ -43,7 +42,6 @@ impl Specialty {
             Self::VideoRead => "video_llm_id",
             Self::SoundGenerate => "sound_generation_llm_id",
             Self::MusicGenerate => "music_generation_llm_id",
-            Self::VideoGenerate => "video_generation_llm_id",
             Self::ImageGenerate => "image_llm_id",
         }
     }
@@ -58,7 +56,6 @@ impl Specialty {
             Self::VideoRead => "video_understanding",
             Self::SoundGenerate => "sound_generation",
             Self::MusicGenerate => "music_generation",
-            Self::VideoGenerate => "video_generation",
             Self::ImageGenerate => "image_generation",
         }
     }
@@ -75,7 +72,6 @@ impl Specialty {
             Self::VideoRead => "multimedia.video_read",
             Self::SoundGenerate => "multimedia.sound_generate",
             Self::MusicGenerate => "multimedia.music_generate",
-            Self::VideoGenerate => "multimedia.video_generate",
             Self::ImageGenerate => "image.generation",
         }
     }
@@ -95,7 +91,6 @@ impl Specialty {
             }
             Self::MusicGenerate => matches!(provider, "openrouter" | "elevenlabs" | "sunoapi"),
             Self::SoundGenerate => matches!(provider, "elevenlabs" | "sunoapi"),
-            Self::VideoGenerate => matches!(provider, "openrouter" | "byteplus"),
             Self::ImageGenerate => matches!(
                 provider,
                 "openai-api"

@@ -490,7 +490,7 @@ L’administration des modèles permet de :
 - enregistrer un code Galaris stable, un libellé, le nom technique du modèle et ses capacités ;
 - consulter ou renseigner contexte maximal, modalités d’entrée/sortie et informations tarifaires ;
 - distinguer les ressources texte, décision, vision, documents, embeddings, images, transcription, voix,
-  analyse audio/vidéo, musique, bruitages et génération vidéo ;
+  analyse audio et vidéo, génération de musique et de bruitages ;
 - récupérer des métadonnées tarifaires disponibles ; le bridge `models_dev` enrichit le catalogue ;
 - installer ou supprimer un modèle lorsque le fournisseur expose cette gestion, notamment Ollama ;
 - connecter et déconnecter l’authentification par code d’appareil pour le profil qui la prend en charge.
@@ -552,7 +552,7 @@ garanties tarifaires.
 
 ### Configuration initiale facultative OpenRouter
 
-Une **installation neuve** reçoit un fournisseur OpenRouter sans clé API, neuf modèles et un
+Une **installation neuve** reçoit un fournisseur OpenRouter sans clé API, huit modèles et un
 profil **Défaut** prérempli. Cette proposition ne fait aucun appel réseau et ne fournit aucun
 compte, secret ou tarif propre à une installation. Il faut configurer l’accès au fournisseur ou
 remplacer les affectations avant de pouvoir utiliser les ressources concernées.
@@ -562,7 +562,6 @@ remplacer les affectations avant de pouvoir utiliser les ressources concernées.
 | DeepSeek V4.1 Flash 1017 | Les quatre niveaux texte et la vision |
 | GPT 5.4 Nano | Documents |
 | Whisper large v3 | Transcription |
-| MiniMax Hailuo 3 Max | Génération vidéo |
 | Google Lyria 3 Clip Preview | Génération musicale |
 | TypeSafe Jev 1.13 | Décision |
 | Qwen3 Embedding 4B | Embeddings |
@@ -595,8 +594,8 @@ Les modèles texte sont répartis en quatre niveaux communs :
 
 Chaque niveau peut aussi porter un **effort de raisonnement**. Ce réglage du fournisseur est distinct
 de la complexité `standard` ou `high` du travail. Les usages spécialisés disposent de leurs propres
-sélections : vision, documents, audio, vidéo, génération sonore, musicale et vidéo, images,
-transcription et embeddings. La voix se choisit sur l’agent ou l’utilisateur.
+sélections pour la vision, les documents, l’analyse audio et vidéo, la création de sons et de
+musique, les images, la transcription et les embeddings. La voix se choisit sur l’agent ou l’utilisateur.
 
 Le profil comporte également une sélection **Décision**, facultative et réservée aux ressources
 annonçant cette capacité, avec sa politique de repli. Les niveaux texte du tableau restent les
@@ -720,7 +719,6 @@ garanties des workflows,
 | **Together, Cerebras, xAI, NVIDIA, Cohere, Perplexity** | Bridges dédiés pour découverte, adaptation des modèles et capacités propres à chacun. |
 | **ElevenLabs** | Synthèse, transcription, génération musicale et bruitages selon le service sélectionné. |
 | **SunoAPI.org** | Service tiers de génération musicale et sonore ; compte distinct d’un abonnement Suno. |
-| **BytePlus LAS** | Génération vidéo, notamment via Seedance. |
 | **Azure Speech** | Synthèse vocale avec configuration régionale. |
 | **Ollama** | Modèles locaux, découverte et gestion des modèles. |
 | **Décisionnel** | Connexion personnalisée à un serveur System One, avec catalogue facultatif et test de décision. |
@@ -4300,23 +4298,19 @@ y compris celles de l’historique retenu. Cette lecture native respecte les cap
 les droits et son budget d’octets. Les outils spécialisés gardent leur utilité pour une analyse
 explicite, une transcription durable ou un format non pris en charge par le modèle conversationnel.
 
-### Générations longues
+### Création de sons et de musique
 
 | Fonction | Production | Providers intégrés pour ce parcours |
 |---|---|---|
 | `sound_generate` | Bruitages et effets sonores | ElevenLabs, service sonore de SunoAPI.org |
 | `music_generate` | Morceaux musicaux | Eleven Music, Lyria via OpenRouter, SunoAPI.org |
-| `video_generate` | Vidéos | OpenRouter, Seedance via BytePlus LAS |
 
-Chaque appel reçoit une consigne et une destination collection inscriptible. Les options prises en
-charge dépendent du provider : durée, paroles, style, ratio ou résolution selon le cas. Les options
-non supportées sont refusées.
+Chaque appel reçoit une consigne et utilise `file://` comme destination. Selon le fournisseur,
+on peut préciser la durée, les paroles et le style. Galaris refuse les options incompatibles.
 
-Le lancement renvoie une **génération média durable** suivie avec `multimedia_get_run`, indépendamment
-des processus métier : on peut continuer la conversation pendant son exécution. Le résultat
-n’est réussi qu’après écriture des fichiers dans la destination. Les fichiers
-finaux et leurs URI sont reliés au travail. Les callbacks sont authentifiés ; pour les providers
-concernés, l’état est revérifié auprès de leur API.
+L’agent peut suivre la demande avec `multimedia_get_run` pendant que la conversation continue.
+Le résultat indique les URI des fichiers une fois leur enregistrement terminé. Galaris
+authentifie les notifications du fournisseur et vérifie l’état auprès de son API.
 
 Une clé d’invocation distingue la répétition de la même demande d’une nouvelle variation. Une
 soumission à l’issue inconnue n’est pas relancée automatiquement. La publication actuelle est bornée
@@ -5801,7 +5795,6 @@ l’interface humaine et ne sont pas exposés comme fonctions MCP.
 | `video_read` | `multimedia` | Analyser une vidéo et compléter les images par des sous-titres fournis/intégrés ou une transcription, avec provenance et couverture explicites. |
 | `sound_generate` | `multimedia` | Lancer une génération de bruitages. |
 | `music_generate` | `multimedia` | Lancer une génération musicale. |
-| `video_generate` | `multimedia` | Lancer une génération vidéo. |
 | `multimedia_get_run` | `multimedia` | Lire l'état d'une génération et les URI des fichiers finaux. |
 
 ### Mail
@@ -6019,7 +6012,7 @@ les [garanties fonctionnelles testées](../dev/functional-tests.md) et les sourc
 
 ### Modules backend déclarés
 
-Les **80 modules déclarés** sont tous rattachés à une ou plusieurs sections. Les conditions
+Chaque module déclaré est rattaché à une ou plusieurs sections. Les conditions
 d’activation et de configuration restent celles du runtime.
 
 | Module | Fonction couverte / section |
@@ -6064,7 +6057,7 @@ d’activation et de configuration restent celles du runtime.
 | `app.console` | [SSH, SFTP, terminal et commandes durables](#console) |
 | `app.code` | [Dépôts SSH, découverte Git, sessions VS Code, droits et reprise](#console) |
 | `app.process` | [Catalogue, BPMN natif, variables, activités humaines/IA/MCP/REST/code, runs, débogage et moteurs externes](#processus) |
-| `app.multimedia` | [Analyse audio/vidéo et générations durables propres au domaine](#medias) |
+| `app.multimedia` | [Analyse audio et vidéo, création de sons et de musique](#medias) |
 | `app.mcp` | [Serveur unifié et tokens par agent](#outils) |
 | `bridge.n8n` | [Workflows externes](#processus) |
 | `bridge.code_server` | [Runtime VS Code OSS, sessions, profils et maintenance des éditeurs](#console) |
@@ -6097,7 +6090,6 @@ d’activation et de configuration restent celles du runtime.
 | `bridge.perplexity` | [Fournisseur Perplexity](#modeles) |
 | `bridge.elevenlabs` | [Voix](#voix), [transcription, musique et sons](#medias) |
 | `bridge.sunoapi` | [Musique et sons via SunoAPI.org](#medias) |
-| `bridge.byteplus` | [Génération vidéo BytePlus LAS](#medias) |
 | `bridge.azure_speech` | [Synthèse vocale Azure](#modeles) |
 | `bridge.ollama` | [Modèles locaux et gestion](#modeles) |
 

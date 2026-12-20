@@ -2,7 +2,6 @@ pub(crate) mod affine;
 mod file_locator;
 pub(crate) mod anthropic;
 pub(crate) mod azure_speech;
-pub(crate) mod byteplus;
 pub(crate) mod calendar;
 pub(crate) mod claude_agent;
 pub(crate) mod cerebras;

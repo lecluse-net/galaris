@@ -24,7 +24,6 @@ pub(crate) const PROVIDER_PROFILE: ProviderProfile = ProviderProfile {
         "speech",
         "audio_understanding",
         "video_understanding",
-        "video_generation",
         "music_generation",
     ],
     configuration_fields: &[],

@@ -51,7 +51,6 @@ pub(super) const PROFILES: &[&ProviderProfile] = &[
     &bridge::perplexity::PROVIDER_PROFILE,
     &bridge::elevenlabs::PROVIDER_PROFILE,
     &bridge::sunoapi::PROVIDER_PROFILE,
-    &bridge::byteplus::PROVIDER_PROFILE,
     &bridge::azure_speech::PROVIDER_PROFILE,
 ];
 

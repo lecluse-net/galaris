@@ -9,7 +9,6 @@ pub(crate) const MAX_OUTPUTS: usize = 4;
 pub(crate) enum Operation {
     SoundGenerate,
     MusicGenerate,
-    VideoGenerate,
     ImageRead,
     AudioRead,
     VideoRead,
@@ -33,10 +32,6 @@ pub(crate) struct Request {
     pub duration: Option<u32>,
     #[serde(default, rename = "loop")]
     pub repeat_sound: bool,
-    #[serde(default)]
-    pub resolution: Option<String>,
-    #[serde(default)]
-    pub aspect_ratio: Option<String>,
     #[serde(default)]
     pub composition: Option<Composition>,
 }
@@ -65,6 +60,19 @@ pub(crate) struct Section {
 }
 
 impl Request {
+    /// Earlier audio checkpoints included two unused null fields. Keep the
+    /// signed input intact and reject any non-null or unknown option.
+    pub(super) fn from_checkpoint(mut value: Value) -> Result<Self, serde_json::Error> {
+        if let Some(fields) = value.as_object_mut() {
+            for field in ["resolution", "aspect_ratio"] {
+                if fields.get(field).is_some_and(Value::is_null) {
+                    fields.remove(field);
+                }
+            }
+        }
+        serde_json::from_value(value)
+    }
+
     pub(crate) fn valid(&self) -> bool {
         fn length(text: &str, min: usize, max: usize) -> bool {
             !text.contains('\0') && (min..=max).contains(&text.chars().count())
@@ -82,14 +90,6 @@ impl Request {
                 .lyrics
                 .as_deref()
                 .is_none_or(|value| length(value, 0, 5000))
-            && self
-                .resolution
-                .as_deref()
-                .is_none_or(|value| length(value, 0, 20))
-            && self
-                .aspect_ratio
-                .as_deref()
-                .is_none_or(|value| length(value, 0, 20))
             && self.duration.is_none_or(|n| (1..=600).contains(&n))
             && self.composition.as_ref().is_none_or(|plan| {
                 (1..=30).contains(&plan.sections.len())
@@ -111,20 +111,6 @@ impl Request {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameRole {
-    First,
-    Last,
-}
-
-pub(crate) struct Frame {
-    pub role: FrameRole,
-    pub media_type: &'static str,
-    pub width: u32,
-    pub height: u32,
-    pub bytes: Vec<u8>,
-}
-
 pub(crate) enum ArtifactSource {
     Content(Vec<u8>),
     PublicUrl(url::Url),
@@ -138,7 +124,6 @@ pub(crate) struct Artifact {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MediaType {
-    Mp4,
     Mp3,
     Wav,
 }
@@ -146,7 +131,6 @@ pub(crate) enum MediaType {
 impl MediaType {
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         match name {
-            "video/mp4" => Some(Self::Mp4),
             "audio/mpeg" => Some(Self::Mp3),
             "audio/wav" => Some(Self::Wav),
             _ => None,
@@ -155,7 +139,6 @@ impl MediaType {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Mp4 => "video/mp4",
             Self::Mp3 => "audio/mpeg",
             Self::Wav => "audio/wav",
         }
@@ -166,7 +149,6 @@ impl MediaType {
             return false;
         }
         match self {
-            Self::Mp4 => bytes.get(4..8) == Some(b"ftyp"),
             Self::Mp3 => {
                 bytes.starts_with(b"ID3") || matches!(bytes,[0xff,flags,..] if flags&0xe0==0xe0)
             }
@@ -181,9 +163,6 @@ pub(crate) enum Observation {
     },
     Unknown,
     Failed,
-    Cancelled {
-        cost: Option<f64>,
-    },
     Complete {
         external_id: Option<String>,
         artifacts: Vec<Artifact>,

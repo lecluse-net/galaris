@@ -38,7 +38,6 @@ reconstruct balances of accounts also used by other clients.
 | Hugging Face | Not found | Billing-page credits and spend; no suitable public balance route identified. Custom provider keys are billed by that provider. | [Pricing and Billing](https://huggingface.co/docs/inference-providers/en/pricing) |
 | Perplexity | Profile financial API not found | Project console for usage/billing. The documented Enterprise Analytics API covers Computer with a dedicated key, rather than the bridge's Sonar/Agent key balance. | [Projects & Billing](https://docs.perplexity.ai/docs/getting-started/projects), [Computer Analytics](https://docs.perplexity.ai/docs/admin/computer-analytics-api) |
 | NVIDIA | Not found | No public balance route identified for the `integrate.api.nvidia.com` profile. Do not infer budgets from inference responses or Cloud Functions management. | [API reference](https://docs.api.nvidia.com/nim/reference) |
-| BytePlus LAS | Unconfirmed | No budget route using the bridge's LAS key identified. Cloud/ModelArk billing does not establish that contract; a separate integration requires its own verification. | [LAS](https://docs.byteplus.com/en/docs/byteplus_las/video_gen_enhanced) |
 | Custom Ollama | No external budget for local execution | A local server has no financial account to query. Any Cloud service needs its own contract. | [Local API](https://docs.ollama.com/api/introduction) |
 
 `bridge.models_dev` enriches model metadata; it is not a billed provider account in this

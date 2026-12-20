@@ -7,7 +7,7 @@ use crate::{
         llm::{model_admission::specialist, store::InferenceAuthority},
         multimedia::{
             admission::{
-                self, AdmissionRuntime, Caller, FrameRef, FrozenFrame, Intent,
+                self, AdmissionRuntime, Caller, Intent,
             },
             contracts::{Operation, Request},
             native_effects::specialty,
@@ -157,8 +157,8 @@ pub(crate) async fn generation_offers_in(
     agent: i32,
     token: i32,
 ) -> Result<Vec<Operation>, sqlx::Error> {
-    use Operation::{MusicGenerate, SoundGenerate, VideoGenerate};
-    available(tx, encryption, agent, token, &[SoundGenerate, MusicGenerate, VideoGenerate]).await
+    use Operation::{MusicGenerate, SoundGenerate};
+    available(tx, encryption, agent, token, &[SoundGenerate, MusicGenerate]).await
 }
 
 pub(crate) async fn generation_available_in(
@@ -191,17 +191,16 @@ impl AdmissionRuntime for Admission<'_> {
         // The MCP ledger replays the original permit through replay_managed_in.
         Err(RunError::IdempotencyConflict)
     }
-    async fn prepare_resources(
+    async fn prepare_destination(
         &self,
         _: &mut Tx<'_>,
         _: Caller<'_>,
         destination: &str,
-        frames: &[FrameRef],
-    ) -> Result<(String, Vec<FrozenFrame>), RunError> {
-        if destination != "file://" || !frames.is_empty() {
+    ) -> Result<String, RunError> {
+        if destination != "file://" {
             return Err(RunError::UnsupportedScope);
         }
-        Ok((destination.to_owned(), Vec::new()))
+        Ok(destination.to_owned())
     }
     async fn bind_dispatch(
         &self,
@@ -250,7 +249,6 @@ pub(crate) async fn admit_managed_in(
         Intent {
             request,
             destination: "file://".to_owned(),
-            frames: Vec::new(),
             invocation_key,
         },
         root.as_deref(),

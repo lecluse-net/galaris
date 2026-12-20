@@ -2,7 +2,7 @@ import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 const modelFields = [
   'text_ultra_low', 'text_low', 'text_standard', 'text_high', 'vision', 'document',
-  'audio', 'video', 'sound_generation', 'music_generation', 'video_generation',
+  'audio', 'video', 'sound_generation', 'music_generation',
   'image', 'transcription', 'vector',
 ]
 
@@ -19,6 +19,7 @@ for (const width of [1440, 390]) {
     await jsonRoute(page, '**/api/llm-providers/llms', [
       { id: 2, label: 'Modèle standard', provider_name: 'Fournisseur A', primary_capability: 'chat', service_capabilities: ['chat'], output_text: true },
       { id: 7, label: 'Modèle alternatif', provider_name: 'Fournisseur B', primary_capability: 'vision', service_capabilities: ['vision', 'chat'], input_text: true, input_image: true, output_text: true },
+      { id: 8, label: 'Analyse de scènes', provider_name: 'Fournisseur B', primary_capability: 'video_understanding', service_capabilities: ['video_understanding'], input_text: true, input_video: true, output_text: true },
     ])
     await page.route('**/api/llm-profiles', route => route.fulfill({
       json: { profiles: [profile], current_profile_id: 1, default_fallback_profile_id: null },
@@ -60,9 +61,15 @@ for (const width of [1440, 390]) {
     await page.getByRole('option', { name: 'Modèle alternatif (Fournisseur B)', exact: true }).click()
     await expect.poll(() => updates.at(-1)).toEqual({ vision_llm_id: 7 })
 
+    const videoRow = page.getByRole('row').filter({ hasText: /modèle.*vidéo/i })
+    await videoRow.getByRole('combobox').click()
+    await page.getByRole('option', { name: 'Analyse de scènes (Fournisseur B)', exact: true }).click()
+    await expect.poll(() => updates.at(-1)).toEqual({ video_llm_id: 8 })
+
     await mount(page, 'app/llm/components/LlmUsageManager.vue', options)
     await expect(row).toContainText('Modèle alternatif (Fournisseur B)')
     await expect(visionRow).toContainText('Modèle alternatif (Fournisseur B)')
+    await expect(videoRow).toContainText('Analyse de scènes (Fournisseur B)')
     await expect(effort).toHaveAttribute('aria-valuetext', 'Maximum')
     await effort.focus()
     await page.keyboard.press('PageDown')
@@ -71,7 +78,7 @@ for (const width of [1440, 390]) {
     await setPrivileges(page, [])
     await expect(row.locator('.usage-select')).toHaveAttribute('aria-disabled', 'true')
     await expect(effort).toHaveAttribute('aria-disabled', 'true')
-    expect(updates).toHaveLength(4)
+    expect(updates).toHaveLength(5)
   })
 }
 

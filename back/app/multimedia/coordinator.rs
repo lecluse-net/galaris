@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::{
-    contracts::{ArtifactSource, ExchangeError, Frame, Observation, Request, Snapshot, Status},
+    contracts::{ArtifactSource, ExchangeError, Observation, Request, Snapshot, Status},
     download,
     provider::{Provider, Transport},
     store::{self, Delivery, Identity, Lease, Next, RunError, WorkerScope},
@@ -20,7 +20,6 @@ pub(crate) struct AuthorizedProvider {
     pub provider: Provider,
     pub transport: Transport,
     pub callback: String,
-    pub frames: Vec<Frame>,
 }
 
 /// The implementation must revalidate the deferred permission and frozen
@@ -96,6 +95,10 @@ async fn run_leased(
             && settle(pool, lease, effects, scheduled).await?
         {
             return Ok(true);
+        }
+        if lease.retired() {
+            store::close_retired_operation(pool, lease).await?;
+            return settle(pool, lease, effects, scheduled).await;
         }
         match advance(pool, lease, effects).await {
             Err(RunError::Unauthorized) if scheduled => {
@@ -203,7 +206,7 @@ async fn advance(pool: &PgPool, lease: &Lease, effects: &impl Effects) -> Result
         }
         return uncertain(pool, lease).await;
     }
-    let input: Request = serde_json::from_value(lease.input["request"].clone())
+    let input: Request = Request::from_checkpoint(lease.input["request"].clone())
         .map_err(|_| RunError::InvalidCheckpoint)?;
     if !input.valid() {
         return Err(RunError::InvalidCheckpoint);
@@ -221,12 +224,7 @@ async fn advance(pool: &PgPool, lease: &Lease, effects: &impl Effects) -> Result
             (
                 authority
                     .provider
-                    .submit(
-                        &authority.transport,
-                        &input,
-                        &authority.callback,
-                        &authority.frames,
-                    )
+                    .submit(&authority.transport, &input, &authority.callback)
                     .await,
                 Some(call),
             )
@@ -336,10 +334,6 @@ async fn advance(pool: &PgPool, lease: &Lease, effects: &impl Effects) -> Result
                 None,
             )
             .await
-        }
-        Observation::Cancelled { cost } => {
-            journal(effects, lease, call, &result).await?;
-            store::observe(pool, lease, None, Status::Cancelled, None, cost).await
         }
     }
 }

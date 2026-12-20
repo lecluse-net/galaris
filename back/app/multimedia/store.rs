@@ -413,6 +413,30 @@ pub(crate) async fn provider_retry(pool: &PgPool, lease: &Lease) -> Result<(), R
     Ok(())
 }
 
+/// A retired operation must never submit, poll or publish, even after a crash.
+/// Preserve the original checkpoint, including any external task identifier.
+pub(super) async fn close_retired_operation(pool: &PgPool, lease: &Lease) -> Result<(), RunError> {
+    let mut tx = pool.begin().await?;
+    let checkpoint = lock(&mut tx, lease).await?;
+    crate::app::agent::execution::media::retire_video_calls_in(
+        &mut tx, lease.id, lease.agent_id, lease.work_id,
+    )
+    .await
+    .map_err(RunError::Journal)?;
+    save(
+        &mut tx,
+        lease,
+        checkpoint,
+        Status::Error,
+        None,
+        Some(json!({"code":"operation_retired", "message":
+            "This operation is no longer supported. No remote cancellation was requested."})),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Close the local operation without claiming remote cancellation or erasing
 /// evidence of a provider call that already occurred.
 pub(crate) async fn close_denied_operation(pool: &PgPool, lease: &Lease) -> Result<(), RunError> {
@@ -666,7 +690,6 @@ pub(crate) async fn deliver_managed_in(
         return Err(RunError::LostLease);
     }
     let extension = match MediaType::from_name(&delivery.media_type) {
-        Some(MediaType::Mp4) => "mp4",
         Some(MediaType::Mp3) => "mp3",
         Some(MediaType::Wav) => "wav",
         None => return Err(RunError::InvalidOutput),
@@ -703,18 +726,8 @@ pub(crate) async fn finish(pool: &PgPool, lease: &Lease) -> Result<bool, RunErro
     if files.len() != count {
         return Ok(false);
     }
-    let mut output = json!({"files":files,"model":lease.input["request"]["model"],"cost":checkpoint["cost"],
+    let output = json!({"files":files,"model":lease.input["request"]["model"],"cost":checkpoint["cost"],
         "cost_quality":if checkpoint["cost"].is_null() {"unknown"} else {"exact"}});
-    if let Some(frames) = lease.input["frames"].as_array() {
-        output["reference_frames"] = json!(
-            frames
-                .iter()
-                .map(|frame| json!({
-                    "role":frame["role"],"sha256":frame["sha256"]
-                }))
-                .collect::<Vec<_>>()
-        );
-    }
     save(
         &mut tx,
         lease,

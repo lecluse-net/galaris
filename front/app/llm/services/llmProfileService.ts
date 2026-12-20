@@ -28,7 +28,6 @@ export interface LlmProfile {
     video_llm_id: number | null
     sound_generation_llm_id: number | null
     music_generation_llm_id: number | null
-    video_generation_llm_id: number | null
     image_llm_id: number | null
     transcription_llm_id: number | null
     vector_llm_id: number | null
@@ -67,7 +66,6 @@ export interface LlmProfileUpdate {
     video_llm_id?: number | null
     sound_generation_llm_id?: number | null
     music_generation_llm_id?: number | null
-    video_generation_llm_id?: number | null
     image_llm_id?: number | null
     transcription_llm_id?: number | null
     vector_llm_id?: number | null

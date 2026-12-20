@@ -135,8 +135,8 @@ reconnues sont définis dans le code, sans appel réseau de découverte à chaqu
 | Mammouth | Modèles reconnus : politique de famille ; presets opaques : réglages conservateurs | [API](https://info.mammouth.ai/docs/api-quick-start/) |
 | Perplexity | Sonar Chat distinct des modèles qualifiés de l’Agent API ; `/responses` reste un alias | [Agent API](https://docs.perplexity.ai/docs/agent-api/quickstart) |
 
-ElevenLabs, Google Cloud TTS, Azure Speech, Suno et BytePlus ne passent pas par la génération
-texte des Goals : leurs payloads sont construits par les services média propres à chaque bridge.
+Les services média des bridges ElevenLabs, Google Cloud TTS, Azure Speech et Suno
+construisent eux-mêmes les requêtes à leurs fournisseurs.
 Les embeddings envoient leur contrat dédié ; `models_dev` fournit des métadonnées sans inférence.
 L’inspection de ces chemins n’est pas une qualification en ligne de chaque API média.
 

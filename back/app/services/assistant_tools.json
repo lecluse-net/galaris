@@ -233,7 +233,6 @@
     "multimedia_get_run",
     "music_generate",
     "sound_generate",
-    "video_generate",
     "video_read"
   ],
   "process": [

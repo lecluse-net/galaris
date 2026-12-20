@@ -1,9 +1,9 @@
 use crate::app::multimedia::{
     contracts::{
-        Artifact, ArtifactSource, ExchangeError, MAX_OUTPUT_BYTES, MAX_OUTPUTS, MediaType,
+        Artifact, ArtifactSource, ExchangeError, MAX_OUTPUT_BYTES, MediaType,
         Observation, Operation, Request,
     },
-    provider::{Transport, cost, identifier},
+    provider::{Transport, cost},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -12,115 +12,9 @@ pub(crate) async fn submit(
     transport: &Transport,
     input: &Request,
 ) -> Result<Observation, ExchangeError> {
-    if input.composition.is_some() {
+    if input.operation != Operation::MusicGenerate || input.composition.is_some() {
         return Err(ExchangeError::InvalidRequest);
     }
-    match input.operation {
-        Operation::MusicGenerate => music(transport, input).await,
-        Operation::VideoGenerate => {
-            // A failed catalogue preflight cannot have submitted a generation.
-            let table = transport.json(&["videos", "models"], &[], None).await?;
-            let entry = table["data"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|row| row["id"] == input.model)
-                .ok_or(ExchangeError::Rejected)?;
-            let mut payload = json!({"model":input.model,"prompt":input.prompt});
-            for (key, option, value) in [
-                ("duration", "supported_durations", json!(input.duration)),
-                (
-                    "aspect_ratio",
-                    "supported_aspect_ratios",
-                    json!(input.aspect_ratio),
-                ),
-                (
-                    "resolution",
-                    "supported_resolutions",
-                    json!(input.resolution),
-                ),
-            ] {
-                if value.is_null() {
-                    continue;
-                }
-                if entry[option]
-                    .as_array()
-                    .is_some_and(|values| !values.is_empty() && !values.contains(&value))
-                {
-                    return Err(ExchangeError::InvalidRequest);
-                }
-                payload[key] = value;
-            }
-            let wire = transport.json(&["videos"], &[], Some(payload)).await?;
-            let external_id = identifier(&wire["id"])
-                .ok_or(ExchangeError::UncertainSubmission)?
-                .to_owned();
-            Ok(Observation::Running { external_id })
-        }
-        _ => Err(ExchangeError::InvalidRequest),
-    }
-}
-
-pub(crate) async fn poll(
-    transport: &Transport,
-    input: &Request,
-    id: &str,
-) -> Result<Observation, ExchangeError> {
-    if input.operation != Operation::VideoGenerate {
-        return Err(ExchangeError::InvalidRequest);
-    }
-    let wire = transport.json(&["videos", id], &[], None).await?;
-    let cost = cost(&wire["usage"]["cost"]);
-    Ok(match wire["status"].as_str() {
-        Some("cancelled") => Observation::Cancelled { cost },
-        Some("failed" | "expired") => Observation::Failed,
-        Some("completed") => {
-            let count = wire["unsigned_urls"]
-                .as_array()
-                .map(Vec::len)
-                .unwrap_or(0)
-                .max(1);
-            if count > MAX_OUTPUTS {
-                return Err(ExchangeError::InvalidOutput);
-            }
-            let mut artifacts = Vec::with_capacity(count);
-            for index in 0..count {
-                let index = index.to_string();
-                let content = transport
-                    .binary(
-                        &["videos", id, "content"],
-                        &[("index", &index)],
-                        None,
-                        false,
-                        "video/mp4",
-                        MAX_OUTPUT_BYTES,
-                    )
-                    .await?;
-                if !MediaType::Mp4.valid(&content) {
-                    return Err(ExchangeError::InvalidOutput);
-                }
-                artifacts.push(Artifact {
-                    external_id: index,
-                    media_type: MediaType::Mp4,
-                    source: ArtifactSource::Content(content),
-                });
-            }
-            Observation::Complete {
-                external_id: Some(id.to_owned()),
-                artifacts,
-                cost,
-            }
-        }
-        Some("queued" | "running" | "processing" | "in_progress" | "pending") => {
-            Observation::Running {
-                external_id: id.to_owned(),
-            }
-        }
-        _ => Observation::Unknown,
-    })
-}
-
-async fn music(transport: &Transport, input: &Request) -> Result<Observation, ExchangeError> {
     let maximum = match input.model.as_str() {
         "google/lyria-3-clip-preview" => 30,
         "google/lyria-3-pro-preview" => 180,

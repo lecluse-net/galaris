@@ -8,8 +8,8 @@ use crate::core::dbadmin::module_actions::{ModuleAction, Phase, Requirement};
 pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
     key: "app.llm.initial_configuration",
     phase: Phase::AfterExpand,
-    checksum: "openrouter-reference-v1",
-    compatible_checksums: &[],
+    checksum: "openrouter-reference-v2",
+    compatible_checksums: &["openrouter-reference-v1"],
     once_per_checksum: true,
     required: true,
     contractions: &[],
@@ -54,12 +54,12 @@ pub(super) const INITIAL_CONFIGURATION: ModuleAction = ModuleAction {
                 let output = |key| model.output.contains(&key);
                 let id:i32=sqlx::query_scalar("INSERT INTO public.llms
                 (llm_provider_id,code,llm_name,label,primary_capability,service_capabilities,context_length,
-                 input_text,input_image,input_file,input_video,input_audio,output_text,output_image,output_file,output_video,output_audio)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id")
+                 input_text,input_image,input_file,input_video,input_audio,output_text,output_image,output_file,output_audio)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id")
                 .bind(provider).bind(model.code).bind(model.name).bind(model.label)
                 .bind(model.capabilities[0]).bind(json!(model.capabilities)).bind(model.context)
                 .bind(input("text")).bind(input("image")).bind(input("file")).bind(input("video")).bind(input("audio"))
-                .bind(output("text")).bind(output("image")).bind(output("file")).bind(output("video")).bind(output("audio"))
+                .bind(output("text")).bind(output("image")).bind(output("file")).bind(output("audio"))
                 .fetch_one(&mut *conn).await?;
                 ids.insert(model.code, id);
             }
@@ -198,15 +198,6 @@ const DEFAULT_MODELS: &[Model] = &[
         output: &["text", "audio"],
     },
     Model {
-        code: "minimax-hailuo-3-max",
-        name: "minimax/hailuo-3-max",
-        label: "MiniMax: Hailuo 3 Max",
-        capabilities: &["chat", "video_generation"],
-        context: None,
-        input: &["text"],
-        output: &["video"],
-    },
-    Model {
         code: "google-lyria-3-clip-preview",
         name: "google/lyria-3-clip-preview",
         label: "Google: Lyria 3 Clip Preview",
@@ -266,7 +257,6 @@ const SELECTIONS: &[(&str, &str)] = &[
     ("vision_llm_id", "deepseek-deepseek-v4.1-flash-1017"),
     ("document_llm_id", "openai-gpt-5.4-nano"),
     ("transcription_llm_id", "whisper"),
-    ("video_generation_llm_id", "minimax-hailuo-3-max"),
     ("music_generation_llm_id", "google-lyria-3-clip-preview"),
     ("decision_llm_id", "typesafe-jev-1.13"),
     ("vector_llm_id", "qwen-qwen3-embedding-4b"),

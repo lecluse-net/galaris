@@ -67,8 +67,8 @@ multimedia analysis does not claim exact costs absent from its response contract
 The [Mammouth application](https://info.mammouth.ai/docs/introduction-to-mammouth/) also
 offers Lyria music, videos, dictation, voice conversations, text-to-speech, custom
 assistants, response comparison and MCP connectors. The inspected public schema
-does not provide the required contracts for dedicated music, sound or video
-generation, transcription, speech synthesis or realtime voice services.
+does not provide the required contracts for music and sound generation,
+transcription, speech synthesis or realtime voice services.
 The Galaris provider therefore does not advertise them. A generic
 `supports_audio_output` flag is insufficient to invent a voice or music service.
 

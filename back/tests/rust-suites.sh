@@ -283,6 +283,7 @@ dbadmin_tests() {
     set -- \
         dbadmin_model_objects_test core::dbadmin::model_objects_tests::declared_objects_converge_on_postgresql \
         dbadmin_contraction_test core::dbadmin::contraction_tests::requires_backfill_and_exact_contraction_scope \
+        dbadmin_video_test app::llm::video_output_migration::preserves_analysis_and_retires_output_on_upgrade \
         dbadmin_definition_test core::dbadmin::ddl::definition_changes::tests::named_definitions_schedule_before_expand \
         dbadmin_dataset_order_test core::dbadmin::dataset_schedule::tests::named_datasets_order_and_isolate_failures \
         dbadmin_dataset_recovery_test "$recovery_test"

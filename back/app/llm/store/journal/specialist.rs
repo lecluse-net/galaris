@@ -192,6 +192,30 @@ pub(crate) async fn settle_media_in(
     settle(tx, call, outcome).await
 }
 
+/// Close only calls left running by the former video worker. A provider might
+/// already have accepted the task, so the cost and remote outcome are unknown.
+pub(crate) async fn retire_video_calls_in(
+    tx: &mut Transaction<'_, Postgres>,
+    generation: Uuid,
+    agent: i32,
+    work: Option<Uuid>,
+) -> Result<(), StoreError> {
+    let calls = sqlx::query_scalar(
+        "SELECT id FROM llm_calls WHERE media_generation_id=$1 AND agent_id=$2
+         AND work_id IS NOT DISTINCT FROM $3 AND inference_attempt_id IS NULL
+         AND purpose='multimedia.video_generate' AND status='running' FOR UPDATE",
+    )
+    .bind(generation)
+    .bind(agent)
+    .bind(work)
+    .fetch_all(&mut **tx)
+    .await?;
+    for call in calls {
+        settle(tx, call, MediaOutcome::Unknown).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn settle_analysis(
     tx: &mut Transaction<'_, Postgres>,
     call: Uuid,

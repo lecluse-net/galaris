@@ -3471,7 +3471,7 @@ locaux ; ils ne prouvent pas la réception sur un compte distant réel.
 
 Les autres providers déclarés sont `openrouter`, `mammouth`, `anthropic`, `deepseek`,
 `fireworks`, `groq`, `mistral`, `models_dev`, `together`, `cerebras`, `google`, `xai`, `nvidia`,
-`huggingface`, `cohere`, `perplexity`, `elevenlabs`, `sunoapi`, `byteplus`, `azure_speech`,
+`huggingface`, `cohere`, `perplexity`, `elevenlabs`, `sunoapi`, `azure_speech`,
 `ollama`. La suite partagée ne qualifie pas exhaustivement toutes leurs opérations. Ajouter
 un cas spécifique lorsqu’une différence de protocole le justifie, pas une copie du workflow
 canonique. Leurs modules frontend de configuration suivent les mêmes contrats de formulaire.

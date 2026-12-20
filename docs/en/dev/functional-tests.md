@@ -3234,7 +3234,7 @@ denials and retries, not delivery to a real remote account.
 
 Other declared providers are `openrouter`, `mammouth`, `anthropic`, `deepseek`, `fireworks`,
 `groq`, `mistral`, `models_dev`, `together`, `cerebras`, `google`, `xai`, `nvidia`, `huggingface`,
-`cohere`, `perplexity`, `elevenlabs`, `sunoapi`, `byteplus`, `azure_speech`, and `ollama`.
+`cohere`, `perplexity`, `elevenlabs`, `sunoapi`, `azure_speech`, and `ollama`.
 The shared suite does not exhaustively qualify every operation. Add a provider-specific case
 when its protocol differs, not a duplicate canonical workflow. Frontend bridge configuration
 modules follow the same functional form contracts.

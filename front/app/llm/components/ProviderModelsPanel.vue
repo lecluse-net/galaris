@@ -324,7 +324,7 @@ import { useI18n } from 'vue-i18n'
 import { formatDollars } from '@/core/util/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import type { LLMModelInfo, LLMWithProvider, ProviderCatalogItem } from '../services/llmProviderService'
-import { providerResourceCategories, providerResourceCapability, type ProviderResourceCategory } from '../providerUi'
+import { modelModalities, providerResourceCategories, providerResourceCapability, type ProviderResourceCategory } from '../providerUi'
 
 const props = defineProps<{
   item: ProviderCatalogItem | null
@@ -492,7 +492,8 @@ function modalityBadges(model: LLMModelInfo): { key: string; label: string; colo
   const labels: Record<string, string> = { image: 'I', file: 'F', video: 'V', audio: 'A' }
   const result: { key: string; label: string; color: string; tip: string }[] = []
   for (const direction of ['input', 'output'] as const) {
-    for (const name of ['image', 'file', 'video', 'audio'] as const) {
+    for (const name of modelModalities[direction]) {
+      if (name === 'text') continue
       const key = `${direction}_${name}`
       if (!values[key]) continue
       result.push({
@@ -521,7 +522,6 @@ function capabilityMeta(capability: ProviderResourceCategory): { label: string; 
     video_understanding: { label: t('llm.capabilities.video_understanding'), icon: 'movie', color: 'solaire-orange' },
     sound_generation: { label: t('llm.capabilities.sound_generation'), icon: 'surround_sound', color: 'solaire-orange' },
     music_generation: { label: t('llm.capabilities.music_generation'), icon: 'music_note', color: 'solaire-violet' },
-    video_generation: { label: t('llm.capabilities.video_generation'), icon: 'video_library', color: 'solaire-orange' },
   }
   return values[capability]
 }

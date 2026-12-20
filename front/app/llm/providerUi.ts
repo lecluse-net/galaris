@@ -1,5 +1,10 @@
 import type { AICapability, LLMProviderType } from './services/llmProviderService'
 
+export const modelModalities = {
+    input: ['text', 'image', 'file', 'video', 'audio'],
+    output: ['text', 'image', 'file', 'audio'],
+} as const
+
 // Documents are a catalog view of chat models with native file input.
 export type ProviderResourceCategory = AICapability | 'documents'
 
@@ -15,7 +20,6 @@ export function providerResourceCapability(category: ProviderResourceCategory): 
 const PROVIDER_LOGOS: Record<string, string> = {
     'anthropic-api': 'anthropic.svg',
     'azure-speech': 'azure-color.svg',
-    byteplus: 'byteplus.png',
     cerebras: 'cerebras-color.svg',
     cohere: 'cohere-color.svg',
     deepseek: 'deepseek-color.svg',

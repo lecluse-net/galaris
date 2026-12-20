@@ -148,7 +148,7 @@ puis utilisez `make update RELEASE_DIR=<dossier>`. Suivez le
 5. Ouvrez **Chat** (`/chat`), choisissez **Galaris** et envoyez votre premier message.
 
 **Galaris est prêt à discuter : votre token OpenRouter est le dernier réglage nécessaire.**
-Sur une base neuve, le fournisseur **OpenRouter**, neuf modèles et le profil **Défaut** sont
+Sur une base neuve, le fournisseur **OpenRouter**, huit modèles et le profil **Défaut** sont
 déjà configurés ; l’agent Galaris utilise ce profil. Vous pourrez ensuite personnaliser cette
 configuration. Le token est celui de votre compte OpenRouter ; aucune clé ni aucun compte
 OpenRouter n’est fourni avec Galaris.
@@ -161,9 +161,9 @@ Les mises à jour conservent les choix de canaux déjà enregistrés.
 
 Les quatre niveaux texte utilisent DeepSeek V4.1 Flash avec les efforts de raisonnement
 `none`, `low`, `medium` et `high`. Le profil propose également GPT 5.4 Nano pour les documents,
-Nemotron 3 Nano Omni pour l'audio et la vidéo, Nano Banana Pro pour les images, Whisper pour
-la transcription, Qwen3 Embedding 4B pour les vecteurs, Jev 1.13 pour les décisions,
-Lyria 3 Clip Preview pour la musique et Hailuo 3 Max pour la génération vidéo.
+Nemotron 3 Nano Omni pour l’analyse audio et vidéo, Nano Banana Pro pour les images, Whisper pour
+la transcription, Qwen3 Embedding 4B pour les vecteurs, Jev 1.13 pour les décisions
+et Lyria 3 Clip Preview pour la musique.
 La génération de sons reste non configurée. Les tarifs peuvent être actualisés depuis le fournisseur.
 
 Cette sélection est une proposition modifiable et supprimable. Pour supprimer le profil,

@@ -130,8 +130,8 @@ code, without a discovery request on every generation.
 | Mammouth | Recognized models: family policy; opaque presets: conservative settings | [API](https://info.mammouth.ai/docs/api-quick-start/) |
 | Perplexity | Sonar Chat distinct from qualified Agent API models; `/responses` remains an alias | [Agent API](https://docs.perplexity.ai/docs/agent-api/quickstart) |
 
-ElevenLabs, Google Cloud TTS, Azure Speech, Suno and BytePlus do not use Goal text generation:
-their payloads are built by bridge-specific media services. Embeddings send their dedicated
+The ElevenLabs, Google Cloud TTS, Azure Speech and Suno bridges build their own media
+requests. Embeddings send their dedicated
 contract; `models_dev` supplies metadata without inference. Inspection of these paths is not
 live qualification of every media API.
 

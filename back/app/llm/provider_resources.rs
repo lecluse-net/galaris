@@ -32,7 +32,6 @@ pub(super) fn validate_capability(capability: &str) -> Result<(), ApiError> {
             | "video_understanding"
             | "sound_generation"
             | "music_generation"
-            | "video_generation"
     ) {
         return Ok(());
     }
@@ -110,12 +109,13 @@ fn list_contains(data: &Value, key: &str) -> bool {
     })
 }
 
-const MODALITIES: &[&str] = &["text", "image", "file", "video", "audio"];
+const INPUTS: &[&str] = &["text", "image", "file", "video", "audio"];
+const OUTPUTS: &[&str] = &["text", "image", "file", "audio"];
 
 pub(crate) fn directional(input: &Value, output: &Value, attachment: bool) -> Value {
     let mut result = Map::new();
-    for (direction, modalities) in [("input", input), ("output", output)] {
-        for &name in MODALITIES {
+    for (direction, modalities, names) in [("input", input, INPUTS), ("output", output, OUTPUTS)] {
+        for &name in names {
             let yes = list_contains(modalities, name)
                 || (name == "file" && list_contains(modalities, "pdf"))
                 || (direction == "input"
@@ -205,6 +205,15 @@ fn model_from_wire(row: &Value, use_name: bool) -> Option<Value> {
     model["pricing"] = catalog_pricing(&row["pricing"]);
     let inputs = &row["architecture"]["input_modalities"];
     let outputs = &row["architecture"]["output_modalities"];
+    // A provider can include video-only models even in a filtered catalogue.
+    if outputs.as_array().is_some_and(|values| {
+        !values.is_empty()
+            && values.iter().all(|value| {
+                value.as_str().is_some_and(|s| s.eq_ignore_ascii_case("video"))
+            })
+    }) {
+        return None;
+    }
     if [inputs, outputs]
         .into_iter()
         .any(|value| value.as_array().is_some_and(|items| !items.is_empty()))
@@ -299,7 +308,6 @@ pub(crate) fn fill_capability(model: &mut Value, capability: &str) {
         "audio_understanding" => (&["text", "audio"], &["text"]),
         "video_understanding" => (&["text", "video"], &["text"]),
         "sound_generation" | "music_generation" => (&["text"], &["audio"]),
-        "video_generation" => (&["text"], &["video"]),
         "image_generation" => (&["text"], &["image"]),
         "realtime_conversation" => (&["text", "audio"], &["text", "audio"]),
         _ => (&["text"], &["text"]),
@@ -326,7 +334,6 @@ fn openrouter_catalog(capability: &str) -> (&str, Option<&str>, bool) {
     match capability {
         "embedding" => ("embeddings/models", None, true),
         "image_generation" => ("images/models", None, true),
-        "video_generation" => ("videos/models", None, true),
         "vision" | "audio_understanding" | "video_understanding" => ("models", Some("text"), false),
         "decision" => ("models", Some("decisions"), false),
         "music_generation" => ("models", Some("audio"), false),
@@ -619,7 +626,7 @@ async fn discover_resources(
         Some(CODEX) => {
             bridge::openai::codex::catalog::models(state, provider.id, provider.user_id).await?
         }
-        Some("elevenlabs" | "google-cloud-tts" | "azure-speech" | "byteplus" | "sunoapi") => {
+        Some("elevenlabs" | "google-cloud-tts" | "azure-speech" | "sunoapi") => {
             super::provider_specialized::resources(provider, key.as_deref(), capability, refresh).await?
         }
         Some("huggingface") if !matches!(capability, "chat" | "vision") => {
@@ -826,59 +833,25 @@ mod tests {
         task.abort();
     }
 
-    #[tokio::test]
-    async fn byteplus_catalogue_advertises_only_supported_video_models() {
-        let profile = super::super::provider_catalog::by_code("byteplus").unwrap();
-        assert_eq!(profile.auth_type, "api_key");
-        assert_eq!(profile.provider_type, "byteplus");
-        assert_eq!(
-            profile.base_url,
-            "https://operator.las.ap-southeast-1.bytepluses.com/api/v1"
-        );
-        let provider = Provider {
-            id: 1,
-            name: "Synthetic provider".into(),
-            catalog_code: Some(profile.code.into()),
-            provider_type: profile.provider_type.into(),
-            base_url: profile.base_url.into(),
-            transcription_base_url: None,
-            api_key: None,
-            management_api_key: None,
-            oauth_credentials: None,
-            user_id: None,
-            subscription_acknowledged: false,
-            chatgpt_configured: false,
-            configuration: json!({}),
-            is_active: true,
-            max_concurrent_calls: None,
-            created_at: chrono::Utc::now(),
-            updated_at: None,
-        };
-        let state = AppState {
-            pool: sqlx::PgPool::connect_lazy("postgres://localhost/rust_test").unwrap(),
-            secure_cookies: false,
-            encryption: None,
-            shutdown: tokio_util::sync::CancellationToken::new(),
-        };
-        let models = discover(&state, &provider, "video_generation", false)
-            .await
-            .unwrap();
-        assert_eq!(models.len(), 4);
-        for (row, id) in models.iter().zip([
-            "dreamina-seedance-2-0-260128",
-            "dreamina-seedance-2-0-fast-260128",
-            "dreamina-seedance-2-0-mini-260615",
-            "dreamina-seedance-2-5-260628",
-        ]) {
-            assert_eq!(row["id"], id);
-            assert_eq!(row["name"], id);
-            assert_eq!(row["metadata_source"], "provider-catalog");
-            assert_eq!(row["service_capabilities"], json!(["video_generation"]));
-        }
-        assert!(discover(&state, &provider, "chat", false).await.is_err());
+    use super::*;
+
+    #[test]
+    fn video_is_an_input_only_even_when_the_provider_lists_video_outputs() {
+        assert!(super::super::provider_catalog::by_code("byteplus").is_none());
+        assert!(validate_capability("video_generation").is_err());
+        assert!(validate_capability("video_understanding").is_ok());
+        let resource = |outputs: Value| json!({
+            "id": "synthetic/multimodal",
+            "architecture": {"input_modalities": ["text", "video"], "output_modalities": outputs}
+        });
+        assert!(model_from_wire(&resource(json!(["video"])), false).is_none());
+        let model = model_from_wire(&resource(json!(["text", "video"])), false).unwrap();
+        assert!(capability_matches(&model, "video_understanding"));
+        assert!(has_flag(&model["modalities"], "output_text"));
+        assert!(model["modalities"].get("output_video").is_none());
+        assert!(!list_contains(&model["known_modalities"], "output_video"));
     }
 
-    use super::*;
     #[test]
     fn compatible_catalog_preserves_units_modalities_and_model_names() {
         let model = model_from_wire(&json!({

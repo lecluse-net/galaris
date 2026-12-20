@@ -422,7 +422,7 @@ catalogTitle: 'Catalogue', searchCatalog: 'Rechercher un service dans le catalog
         },
         multimedia: {
           label: "Multimédia",
-          description: "Transcrire la parole, analyser les images, le son et la vidéo, convertir des pages PDF en images et générer des médias.",
+          description: "Transcrire la parole, analyser les images, le son et la vidéo, convertir des pages PDF en images et générer des images, des sons et de la musique.",
         },
         messenger: {
           label: "Messagerie",
@@ -971,7 +971,7 @@ catalogTitle: 'Catalog', searchCatalog: 'Search the service catalog', refreshCat
         },
         multimedia: {
           label: "Multimedia",
-          description: "Transcribe speech, analyze images, sound and video, convert PDF pages into images, and generate media.",
+          description: "Transcribe speech, analyze images, sound and video, convert PDF pages into images, and generate images, sound effects and music.",
         },
         messenger: {
           label: "Messaging",
@@ -1413,7 +1413,7 @@ catalogTitle: '服务目录', searchCatalog: '搜索服务目录', refreshCatalo
         },
         multimedia: {
           label: "多媒体",
-          description: "转录语音、分析图像和音视频、将 PDF 页面转换为图像及生成媒体。",
+          description: "转录语音、分析图像和音视频、将 PDF 页面转换为图像及生成图像、音效和音乐。",
         },
         messenger: {
           label: "消息",

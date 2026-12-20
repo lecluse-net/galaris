@@ -227,9 +227,9 @@ reprenables, avec progression et couverture explicites ; un lot facturable inter
 pas automatiquement rejoué. La couverture ne certifie pas la justesse de l’interprétation.
 
 Avec les modèles compatibles, les agents peuvent analyser des images, des sons et des vidéos,
-générer ou modifier une illustration et lancer une génération de musique, d’effets sonores ou de
-vidéo. Les productions longues ont un suivi durable propre au Multimédia ; leurs fichiers restent reliés
-au travail d’origine. Chaque fournisseur conserve ses capacités et ses limites.
+créer ou modifier une illustration, composer de la musique et produire des effets sonores.
+Le service Multimédia suit les productions audio longues et relie les fichiers au travail
+d’origine. Chaque fournisseur conserve ses capacités et ses limites.
 
 ## Choisir les modèles et les harnais selon le travail
 

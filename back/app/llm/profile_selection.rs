@@ -92,7 +92,7 @@ const STANDARD: ModelField = ModelField::new(
 const HIGH: ModelField = ModelField::new("text_high_llm_id", Some("text_high_reasoning_effort"));
 
 // Match model_usages.ALL. Its order breaks ties when one model fills several usages.
-const MODEL_FIELDS: [ModelField; 15] = [
+const MODEL_FIELDS: [ModelField; 14] = [
     DECISION,
     ULTRA_LOW,
     LOW,
@@ -104,7 +104,6 @@ const MODEL_FIELDS: [ModelField; 15] = [
     ModelField::new("video_llm_id", None),
     ModelField::new("sound_generation_llm_id", None),
     ModelField::new("music_generation_llm_id", None),
-    ModelField::new("video_generation_llm_id", None),
     ModelField::new("image_llm_id", None),
     ModelField::new("transcription_llm_id", None),
     ModelField::new("vector_llm_id", None),

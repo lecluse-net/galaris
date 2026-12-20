@@ -4,24 +4,24 @@ Statut : accepté — 2026-09-06
 
 ## Décision
 
-`app.multimedia` possède un Service intégré et cinq opérations : `audio_listen`, `video_read`,
-`sound_generate`, `music_generate`, `video_generate`. La voix, la transcription, les images
-et le texte conservent leurs usages et Services existants. Les connexions Multimedia sont
-créées par les datasets Services et laissées inactives, y compris pour les nouveaux agents.
+Le service intégré de `app.multimedia` analyse les sons avec `audio_listen` et les vidéos avec
+`video_read`. Il produit des sons avec `sound_generate` et de la musique avec `music_generate`.
+La vidéo est une modalité d’entrée. La voix, la transcription, les images et le texte conservent
+leurs usages et services existants.
 
-Le profil effectif fournit les cinq ressources. Une ressource doit avoir la bonne capacité,
+Le profil effectif fournit les quatre ressources. Une ressource doit avoir la bonne capacité,
 un fournisseur actif, une clé et un adaptateur compatible. Le catalogue MCP est filtré à
 chaque interrogation ; l'exécution revérifie les droits et la configuration. Les anciennes
 ressources de chat avec entrée audio/vidéo restent compatibles avec la compréhension.
 
-Les bridges implémentent les contrats publics du domaine LLM. OpenRouter couvre la compréhension,
-Lyria et les modèles vidéo ; ElevenLabs fournit Eleven Music et les effets sonores ; BytePlus
-fournit Seedance ; SunoAPI.org est explicitement un intermédiaire distinct de Suno Platform.
+Les bridges implémentent les contrats publics du domaine LLM. OpenRouter couvre l’analyse
+et la génération musicale avec Lyria. ElevenLabs fournit Eleven Music et les effets sonores.
+SunoAPI.org est un intermédiaire distinct de Suno Platform.
 Les ressources peuvent être des modèles ou des services : `sound:V5` distingue le service
 de bruitages SunoAPI de son moteur musical `V5`, comme les voix ElevenLabs sont distinctes
 de leur moteur de synthèse. Aucun endpoint officiel Suno n'est supposé.
 
-La génération appartient à `app.multimedia`.
+La création de sons et de musique appartient à `app.multimedia`.
 `MediaGeneration` fige le modèle, le fournisseur,
 l'opération et la destination. Une clé d'invocation explicite déduplique les retries ; deux
 commandes identiques sans cette clé produisent deux générations. Une réclamation persistante
@@ -51,6 +51,15 @@ les résultats, sans tarif inventé.
 et par connexion vers le nouveau nom, sans reconduire les accords individuels en attente ou émis
 pour l’ancien nom. L’écoute convertit la première piste en MP3 à 96 kbit/s et préserve la stéréo.
 `audio_transcribe` reste la fonction dédiée aux paroles et conserve sa normalisation mono.
+
+## Mise à jour des installations existantes
+
+DbAdmin archive les anciens réglages de sortie vidéo, retire des profils les références
+aux modèles dédiés à cette sortie et conserve les modèles mixtes pour leurs autres usages.
+Le worker clôt localement les anciennes demandes en attente sans soumettre
+de requête, interroger le fournisseur ni publier de fichier. Il conserve les résultats déjà
+acquis et signale une issue inconnue pour les appels en cours. Les autorisations différées
+restent liées à la demande signée d’origine.
 
 ## Validation et limites
 

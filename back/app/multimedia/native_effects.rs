@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    contracts::{Frame, Observation, Operation, Request, Snapshot},
+    contracts::{Observation, Operation, Request, Snapshot},
     coordinator::{AuthorizedProvider, Effects},
     provider::{Provider, Transport},
     store::{self, Delivery, Lease, RunError},
@@ -42,11 +42,6 @@ pub(crate) trait Runtime {
         lease: &Lease,
         outcome: &Snapshot,
     ) -> Result<(), RunError>;
-    async fn load_frozen_frames(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        lease: &Lease,
-    ) -> Result<Vec<Frame>, RunError>;
     async fn create_file(&self, lease: &Lease, delivery: &Delivery) -> Result<String, RunError>;
 }
 
@@ -61,7 +56,6 @@ pub(super) fn specialty(op: Operation) -> Result<Specialty, RunError> {
     match op {
         Operation::SoundGenerate => Ok(Specialty::SoundGenerate),
         Operation::MusicGenerate => Ok(Specialty::MusicGenerate),
-        Operation::VideoGenerate => Ok(Specialty::VideoGenerate),
         _ => Err(RunError::InvalidCheckpoint),
     }
 }
@@ -119,7 +113,6 @@ impl<R: Runtime> NativeEffects<'_, R> {
         &self,
         model: specialist::Model,
         lease: &Lease,
-        frames: Vec<Frame>,
     ) -> Result<AuthorizedProvider, RunError> {
         let provider =
             Provider::from_code(&model.binding.provider_code).ok_or(RunError::InvalidCheckpoint)?;
@@ -135,7 +128,6 @@ impl<R: Runtime> NativeEffects<'_, R> {
             provider,
             transport,
             callback,
-            frames,
         })
     }
 }
@@ -153,7 +145,7 @@ impl<R: Runtime> Effects for NativeEffects<'_, R> {
             .authorize_in(&mut tx, lease, Effect::Poll)
             .await?;
         let model = self.selected(&mut tx, lease, input, &scope).await?;
-        let transport = self.transport(model, lease, Vec::new())?;
+        let transport = self.transport(model, lease)?;
         tx.commit().await?;
         Ok(transport)
     }
@@ -169,21 +161,13 @@ impl<R: Runtime> Effects for NativeEffects<'_, R> {
         if lease.input.get("pricing").is_some_and(|pricing| pricing != &model.pricing_snapshot) {
             return Err(RunError::Unauthorized);
         }
-        let frames = if lease.input["frames"]
-            .as_array()
-            .is_some_and(|frames| !frames.is_empty())
-        {
-            self.runtime.load_frozen_frames(tx, lease).await?
-        } else {
-            Vec::new()
-        };
         let call = lineage(lease, input)?.admit(tx, &scope, &model)
             .await
             .map_err(|error| match error {
                 SpecialistError::Admission(error) => RunError::Admission(error),
                 SpecialistError::Journal(error) => RunError::Journal(error),
             })?;
-        Ok((call, self.transport(model, lease, frames)?))
+        Ok((call, self.transport(model, lease)?))
     }
 
     async fn journal_observation(
@@ -195,11 +179,10 @@ impl<R: Runtime> Effects for NativeEffects<'_, R> {
         let outcome = match observation {
             Observation::Running { .. } => return Ok(()),
             Observation::Complete { cost, .. } => MediaOutcome::Completed(*cost),
-            Observation::Cancelled { cost } => MediaOutcome::Cancelled(*cost),
             Observation::Failed => MediaOutcome::Rejected,
             Observation::Unknown => MediaOutcome::Unknown,
         };
-        let request: Request = serde_json::from_value(lease.input["request"].clone())
+        let request: Request = Request::from_checkpoint(lease.input["request"].clone())
             .map_err(|_| RunError::InvalidCheckpoint)?;
         let mut tx = self.pool.begin().await?;
         store::lock(&mut tx, lease).await?;

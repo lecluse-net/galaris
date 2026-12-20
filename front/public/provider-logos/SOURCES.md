@@ -24,6 +24,5 @@ Lobe Icons assets are distributed under the included MIT license. Other assets c
 - `together-color.svg`: https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/together-color.svg
 - `xai.svg`: https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/xai.svg
 - `mammouth.svg`: https://info.mammouth.ai/img/mammouth/logo.svg
-- `byteplus.png`: https://sf-bpcms.bytepluscdn.com/obj/byteplus-public-aiso/portal/assets/favicon.png
 - `sunoapi.png`: https://sunoapi.org/logo.png
 - `LICENSE-lobe-icons`: https://raw.githubusercontent.com/lobehub/lobe-icons/master/LICENSE

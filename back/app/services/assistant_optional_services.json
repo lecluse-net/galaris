@@ -215,7 +215,7 @@
   {
     "code": "multimedia",
     "label": "Multimedia",
-    "description": "## Purpose\n\nAnalyze and generate media, transcribe speech and extract PDF pages as images.\n\n## Capabilities\n\nTranscribe audio or video and retrieve available public YouTube captions. Generate or read images, convert PDF pages into images, analyze audio and video, or generate sound, music and video. Tools use authorized resource URIs and the configured specialist model when required.",
+    "description": "## Purpose\n\nAnalyze and generate media, transcribe speech and extract PDF pages as images.\n\n## Capabilities\n\nTranscribe audio or video and retrieve available public YouTube captions. Generate or read images, convert PDF pages into images, analyze audio and video, or generate sound effects and music. Tools use authorized resource URIs and the configured specialist model when required.",
     "capabilities": [],
     "connection_schema": {
       "params": {}

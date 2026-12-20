@@ -13,11 +13,6 @@ pub(super) fn schema(operation: Operation) -> Value {
     });
     match operation {
         Operation::SoundGenerate => fields["loop"] = json!({"type":"boolean","default":false}),
-        Operation::VideoGenerate => {
-            for key in ["resolution", "aspect_ratio"] {
-                fields[key] = json!({"type":["string","null"],"maxLength":20,"default":null});
-            }
-        }
         Operation::MusicGenerate => {
             fields["instrumental"] = json!({"type":"boolean","default":false});
             fields["lyrics"] = json!({"type":["string","null"],"maxLength":5000,"default":null});
@@ -132,11 +127,6 @@ mod tests {
                 "music_generate",
                 json!({"composition":{"sections":[{"name":"intro","duration_ms":3000}]}}),
             ),
-            (
-                VideoGenerate,
-                "video_generate",
-                json!({"resolution":"720p","aspect_ratio":"16:9"}),
-            ),
         ] {
             let mut args = options;
             args["prompt"] = json!("Synthetic storm");
@@ -161,6 +151,8 @@ mod tests {
             for (field, value) in [
                 ("destination", "file:///subdirectory"),
                 ("first_frame_uri", "file:///frame.png"),
+                ("resolution", "720p"),
+                ("aspect_ratio", "16:9"),
                 ("invocation_key", "  "),
                 ("model", "external"),
                 ("operation", "image_read"),
@@ -171,9 +163,10 @@ mod tests {
                 assert!(request(operation, invalid).is_err());
             }
         }
+        assert!(caps::for_configuration("multimedia", false).all(|tool| tool.name != "video_generate"));
         assert!(
             request(
-                VideoGenerate,
+                MusicGenerate,
                 json!({"prompt":"storm","destination":"file://","loop":true})
             )
             .is_err()

@@ -21,7 +21,6 @@ export type AICapability =
     | 'video_understanding'
     | 'sound_generation'
     | 'music_generation'
-    | 'video_generation'
 export type AIResourceType = 'model' | 'voice' | 'preset' | 'service'
 
 export interface LLMProvider {
@@ -236,7 +235,6 @@ export interface ProviderDevicePollResponse {
 // =============================================================================
 
 // Modalities supported by a model in each direction (input/output).
-// Five modalities (text, image, file, video, audio) in two directions.
 export interface LLMModalities {
     input_text: boolean
     input_image: boolean
@@ -246,7 +244,6 @@ export interface LLMModalities {
     output_text: boolean
     output_image: boolean
     output_file: boolean
-    output_video: boolean
     output_audio: boolean
 }
 

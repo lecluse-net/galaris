@@ -67,8 +67,8 @@ existante ; l'analyse multimédia ne déclare aucun coût exact absent de sa ré
 L'[application Mammouth](https://info.mammouth.ai/docs/introduction-to-mammouth/) propose
 aussi musique Lyria, vidéos, dictée, conversation vocale, synthèse vocale, assistants
 personnalisés, comparaison de réponses et connecteurs MCP. Le schéma public inspecté
-ne fournit pas les contrats nécessaires pour leurs services dédiés de génération
-musicale, de bruitages, de vidéo, de transcription, de synthèse ou de voix temps réel.
+ne fournit pas les contrats nécessaires pour les services dédiés de création de musique
+et de bruitages, de transcription, de synthèse ou de voix temps réel.
 Ils ne sont donc pas annoncés dans le fournisseur Galaris. Un indicateur générique
 `supports_audio_output` ne suffit pas à inventer un service de voix ou de musique.
 

@@ -212,9 +212,9 @@ A meeting recording can become verbatim text and synthesis, then minutes revised
 YouTube videos with public subtitles can feed the same work. Viewers cover PDF, images, audio,
 video, Markdown, code and several 3D formats without forcing an external download for each inspection.
 
-With compatible models, agents can analyse images, sound and video, create/edit illustrations and
-start music, sound-effect or video generation. Long productions have durable Multimedia tracking and their
-files remain linked to the originating work. Each provider retains its own capabilities and limits.
+With compatible models, agents can analyse images, sound and video, create or edit illustrations,
+compose music and produce sound effects. The Multimedia Service tracks long-running audio jobs
+and links the files to the originating work. Each provider retains its own capabilities and limits.
 
 ## Choose models and harnesses for the work
 

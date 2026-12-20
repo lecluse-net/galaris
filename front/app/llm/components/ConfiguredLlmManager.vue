@@ -512,6 +512,7 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { solaireCss } from '@/core/util'
 import { useLLMProviderStore } from '../stores/llmProviderStore'
 import { useLlmCatalogues } from '../stores/catalogues'
+import { modelModalities } from '../providerUi'
 import LlmCapabilityRefresh from './LlmCapabilityRefresh.vue'
 import type {
   LLMModalities,
@@ -631,7 +632,7 @@ const showTokenPricing = computed(() => (
 const formModalityBadges = computed(() => {
   const result: { key: string; label: string; color: string }[] = []
   for (const direction of ['input', 'output'] as const) {
-    for (const name of ['text', 'image', 'file', 'video', 'audio'] as const) {
+    for (const name of modelModalities[direction]) {
       const key = `${direction}_${name}` as keyof LLMModalities
       if (!form[key]) continue
       result.push({
@@ -691,7 +692,6 @@ function emptyForm(): LlmForm {
     output_text: true,
     output_image: false,
     output_file: false,
-    output_video: false,
     output_audio: false,
   }
 }
@@ -787,7 +787,6 @@ async function openEdit(llm: LLMWithProvider): Promise<void> {
     output_text: llm.output_text,
     output_image: llm.output_image,
     output_file: llm.output_file,
-    output_video: llm.output_video,
     output_audio: llm.output_audio,
   })
   dialogOpen.value = true
@@ -964,7 +963,6 @@ function capabilityMeta(capability: AICapability): { label: string; icon: string
     video_understanding: { label: t('llm.capabilities.video_understanding'), icon: 'movie', color: 'solaire-orange' },
     sound_generation: { label: t('llm.capabilities.sound_generation'), icon: 'surround_sound', color: 'solaire-orange' },
     music_generation: { label: t('llm.capabilities.music_generation'), icon: 'music_note', color: 'solaire-violet' },
-    video_generation: { label: t('llm.capabilities.video_generation'), icon: 'video_library', color: 'solaire-orange' },
   }
   return values[capability]
 }
@@ -979,7 +977,6 @@ function defaultModalities(capability: AICapability): LLMModalities {
     output_text: false,
     output_image: false,
     output_file: false,
-    output_video: false,
     output_audio: false,
   }
   if (capability === 'chat') Object.assign(values, { input_text: true, output_text: true })
@@ -997,7 +994,6 @@ function defaultModalities(capability: AICapability): LLMModalities {
   if (capability === 'audio_understanding') Object.assign(values, { input_text: true, input_audio: true, output_text: true })
   if (capability === 'video_understanding') Object.assign(values, { input_text: true, input_video: true, output_text: true })
   if (capability === 'sound_generation' || capability === 'music_generation') Object.assign(values, { input_text: true, output_audio: true })
-  if (capability === 'video_generation') Object.assign(values, { input_text: true, output_video: true })
   return values
 }
 
@@ -1030,7 +1026,6 @@ function modalitiesPayload(): LLMModalities {
     output_text: form.output_text,
     output_image: form.output_image,
     output_file: form.output_file,
-    output_video: form.output_video,
     output_audio: form.output_audio,
   }
 }

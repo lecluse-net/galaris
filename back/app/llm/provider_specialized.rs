@@ -60,12 +60,6 @@ pub(super) async fn resources(
     refresh: bool,
 ) -> Result<Vec<Value>, ApiError> {
     match (p.legacy_profile().map(|p| p.code), capability) {
-        (Some("byteplus"), "video_generation") => Ok(static_models(&[
-            "dreamina-seedance-2-0-260128",
-            "dreamina-seedance-2-0-fast-260128",
-            "dreamina-seedance-2-0-mini-260615",
-            "dreamina-seedance-2-5-260628",
-        ])),
         (Some("sunoapi"), "music_generation" | "sound_generation") => {
             let sound = capability == "sound_generation";
             let ids: &[&str] = if sound {
@@ -618,7 +612,7 @@ pub(super) async fn mammouth(base: &str, capability: &str) -> Result<Vec<Value>,
             "input_file":kind!="embedding" && info["supports_pdf_input"]==true,
             "input_audio":kind=="chat" && info["supports_audio_input"]==true,
             "input_video":kind=="chat" && info["supports_video_input"]==true,
-            "output_file":false,"output_video":false,"output_audio":false,
+            "output_file":false,"output_audio":false,
         });
         add_capability(&mut model, kind);
         if kind == "chat" {

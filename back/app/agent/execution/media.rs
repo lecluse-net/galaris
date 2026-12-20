@@ -19,7 +19,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub(crate) use specialist::{MediaOutcome, SpecialistError, avatar::WorkSource};
+pub(crate) use specialist::{MediaOutcome, SpecialistError, avatar::WorkSource, retire_video_calls_in};
 pub(crate) use crate::app::llm::store::cancel_voice_calls_in;
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -151,7 +151,7 @@ impl Generation {
         if generation.is_nil() || work.is_some_and(|id| id.is_nil())
             || !matches!(
                 specialty,
-                Specialty::MusicGenerate | Specialty::SoundGenerate | Specialty::VideoGenerate
+                Specialty::MusicGenerate | Specialty::SoundGenerate
             )
         {
             return None;

@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::{
-    contracts::{Frame, Snapshot},
+    contracts::Snapshot,
     coordinator,
     native_effects::{Effect, NativeEffects, Runtime},
     permit,
@@ -77,13 +77,11 @@ async fn origin_in(tx: &mut Transaction<'_, Postgres>, lease: &Lease) -> Result<
         .as_str()
         .and_then(|id| id.parse().ok())
         .ok_or(RunError::Unauthorized)?;
-    let operation = serde_json::from_value(lease.input["request"]["operation"].clone())
-        .map_err(|_| RunError::InvalidCheckpoint)?;
     let (context_key, service_id, connection_id) = deferred::principal_origin(
         tx,
         id,
         lease.agent_id,
-        permit::function(operation)?.name,
+        permit::receipt_function(lease)?.name,
     )
     .await?
     .ok_or(RunError::Unauthorized)?;
@@ -199,14 +197,6 @@ impl Runtime for ManagedPrincipal<'_> {
             outcome,
         )
         .await
-    }
-
-    async fn load_frozen_frames(
-        &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        _lease: &Lease,
-    ) -> Result<Vec<Frame>, RunError> {
-        Err(RunError::Unauthorized)
     }
 
     async fn create_file(&self, _lease: &Lease, _delivery: &Delivery) -> Result<String, RunError> {

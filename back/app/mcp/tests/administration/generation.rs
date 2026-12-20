@@ -68,6 +68,23 @@ pub(super) async fn exercise(
             .iter()
             .any(|t| t["name"] == "video_generate" || t["name"] == "music_generate")
     );
+    let retired = response(
+        legacy(client, url, token, "tools/call", json!({
+            "name":"video_generate",
+            "arguments":{"prompt":"Synthetic sky","destination":"file://"}
+        })),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(retired["result"]["isError"], true, "{retired}");
+    assert!(retired["result"]["_meta"]["galaris.authorization/v1"].is_null());
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM service_action_authorizations
+                       WHERE agent_id=$1 AND capability_name='video_generate')",
+    )
+    .bind(agent)
+    .fetch_one(pool)
+    .await?);
     let call = |args: Value, meta: Value| {
         legacy(
             client,

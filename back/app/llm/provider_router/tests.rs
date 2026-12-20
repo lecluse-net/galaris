@@ -151,8 +151,28 @@ async fn postgres_provider_model_admin_preserves_credentials_and_profile_referen
         json_response(request.bearer_auth(&editor), StatusCode::FORBIDDEN).await;
     }
     oauth::browser(&pool, &client, &providers, editor_id, reader_id, &gate).await;
-    let catalogue = format!("{providers}/catalog/byteplus");
-    let preview = format!("{catalogue}/resources?capability=video_generation");
+    json_response(
+        client.get(format!("{providers}/catalog/openrouter/resources?capability=video_generation"))
+            .bearer_auth(&editor),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    json_response(
+        client.put(format!("{providers}/catalog/byteplus"))
+            .bearer_auth(&editor)
+            .json(&json!({"api_key":"synthetic-preview-key"})),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    json_response(
+        client.post(&providers)
+            .bearer_auth(&editor)
+            .json(&json!({"name":"Historical provider","provider_type":"byteplus","base_url":upstream})),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let catalogue = format!("{providers}/catalog/sunoapi");
+    let preview = format!("{catalogue}/resources?capability=music_generation");
     json_response(
         client.get(&preview).bearer_auth(&reader),
         StatusCode::FORBIDDEN,
@@ -166,14 +186,14 @@ async fn postgres_provider_model_admin_preserves_credentials_and_profile_referen
         StatusCode::OK,
     )
     .await;
-    let video = json_response(client.get(&preview).bearer_auth(&editor), StatusCode::OK).await;
-    assert_eq!(video["provider_id"], Value::Null);
-    assert_eq!(video["count"], 4);
+    let music = json_response(client.get(&preview).bearer_auth(&editor), StatusCode::OK).await;
+    assert_eq!(music["provider_id"], Value::Null);
+    assert!(music["count"].as_u64().unwrap() > 0);
     assert_eq!(
-        video["models"][0]["known_modalities"],
-        json!(["input_text", "output_video"])
+        music["models"][0]["known_modalities"],
+        json!(["input_text", "output_audio"])
     );
-    assert!(!video.to_string().contains("synthetic-preview-key"));
+    assert!(!music.to_string().contains("synthetic-preview-key"));
     json_response(
         client
             .delete(format!("{providers}/{}", fixed["id"]))
@@ -483,10 +503,19 @@ async fn postgres_provider_model_admin_preserves_credentials_and_profile_referen
         StatusCode::CREATED,
     )
     .await;
+    assert!(model.get("output_video").is_none());
     assert_eq!(model["pricing"]["input"], 2.5);
     assert_eq!(model["pricing"]["output"], 0.0);
     let model_id = model["id"].as_i64().unwrap();
     let m = format!("{providers}/llms/{model_id}");
+    json_response(
+        client
+            .put(&m)
+            .bearer_auth(&editor)
+            .json(&json!({"service_capabilities":["chat","video_generation"]})),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
     let read = || async {
         let mut row = json_response(client.get(&m).bearer_auth(&editor), StatusCode::OK).await;
         assert_eq!(
@@ -525,6 +554,8 @@ async fn postgres_provider_model_admin_preserves_credentials_and_profile_referen
         StatusCode::CREATED,
     )
     .await;
+    assert!(profile.get("video_generation_llm_id").is_none());
+    assert!(profile.get("video_llm_id").is_some());
     assert!(profile["code"].as_str().unwrap().starts_with("oeuvre-"));
     let profile_code = profile["code"].as_str().unwrap();
     let profile_url = format!("{profiles}/{}", profile["id"].as_i64().unwrap());

@@ -780,7 +780,6 @@ async fn test_connection(
             "elevenlabs"
                 | "google-cloud-tts"
                 | "azure-speech"
-                | "byteplus"
                 | "sunoapi"
                 | "mammouth"
         )

@@ -150,7 +150,6 @@ fn required_capability(field: &str) -> Option<&str> {
         "decision_llm_id" => Some("decision"),
         "sound_generation_llm_id" => Some("sound_generation"),
         "music_generation_llm_id" => Some("music_generation"),
-        "video_generation_llm_id" => Some("video_generation"),
         _ => None,
     }
 }

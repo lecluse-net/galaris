@@ -9,7 +9,7 @@ DECLARE
         "image_from_pdf":["image","ask","ask"],
         "audio_listen":[null,null,"enabled"], "video_read":[null,null,"enabled"],
         "sound_generate":[null,null,"ask"], "music_generate":[null,null,"ask"],
-        "video_generate":[null,null,"ask"], "multimedia_get_run":[null,null,"ask"],
+        "multimedia_get_run":[null,null,"ask"],
         "search_web":["search","ask","ask"],
         "browser_open":[null,null,"ask"], "browser_navigate":[null,null,"ask"],
         "browser_content":[null,null,"enabled"], "browser_screenshot":[null,null,"enabled"],

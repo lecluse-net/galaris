@@ -2,9 +2,10 @@
 
 # Multimedia
 
-The optional Multimedia Service provides `audio_listen`, `video_read`, `sound_generate`,
-`music_generate`, and `video_generate`. Speech transcription, Voice conversations,
-text and images retain their existing configuration and Services.
+The Multimedia Service analyses sound and video with `audio_listen` and `video_read`.
+It creates sound effects with `sound_generate` and music with `music_generate`.
+Speech transcription, Voice conversations, text and images retain their existing
+configuration and Services.
 
 ## Configuration
 
@@ -29,7 +30,6 @@ it creates no Process run.
 | Video analysis | OpenRouter and Mammouth AI video-input models |
 | Sound effects | ElevenLabs, SunoAPI.org `sound:V5` service resource |
 | Music generation | Eleven Music, Lyria through OpenRouter, SunoAPI.org |
-| Video generation | OpenRouter video models, Seedance through BytePlus LAS |
 
 SunoAPI.org is a third-party provider, separate from a Suno subscription and Suno Platform.
 Configure its own key and a public HTTPS Galaris callback base (`APP_HOST`). This integration
@@ -58,12 +58,12 @@ transcript, visual analysis remains possible with a warning. Burned-in captions 
 extracted through OCR. YouTube page URLs use `audio_transcribe`, which also handles longer
 recordings or a complete saved transcript. See the [multimedia workflow](../user/README.md).
 
-Generation accepts a `prompt` and a writable binary-file collection `destination` ending in `/`.
-Use a collection returned by `file_list`. The `document://` root is unsuitable; a document
-attachment collection is suitable. A console requires an active connection.
-It returns a durable `generation_id` and `run_id`. Poll `multimedia_get_run`; completed files appear in
-`output.files[].uri` and the work item working set. A run only succeeds after canonical file creation.
-Up to four files of 100 MiB each are supported.
+To create sounds or music, supply a `prompt` and set `destination` to `file://`.
+The agent needs write access to this file store.
+
+The initial result includes a `generation_id` and a `run_id`. Track the request with
+`multimedia_get_run`. Once the files are saved, their URIs appear in `output.files[].uri`.
+Each request can produce up to four files of 100 MiB each.
 
 Use the same `invocation_key` only to retry one invocation. A new invocation creates a new
 generation even with the same prompt. A submission whose response is lost remains `unknown`.
@@ -74,17 +74,9 @@ Check the destination before retrying delivery.
 Private database delivery receipts retain bytes until canonical delivery, then erase them.
 
 Options are provider-specific. ElevenLabs effects last up to 30 seconds and music starts at
-3 seconds. SunoAPI custom mode accepts lyrics, style and title; Lyria receives musical and
-lyrical instructions. Seedance validates supported durations, ratios and resolutions.
+3 seconds. SunoAPI custom mode accepts lyrics, style and title. Lyria accepts musical and
+lyrical instructions.
 Unsupported options are rejected. Costs absent from provider responses are marked unknown.
-A cancellation confirmed by BytePlus or OpenRouter is shown as `cancelled`, with an unknown
-cost if the provider does not report one. Requesting remote cancellation remains unavailable.
-
-With BytePlus Seedance, `video_generate` accepts `first_frame_uri` and, when a first frame is
-supplied, `last_frame_uri`. Use canonical URIs for still JPEG or PNG files up to 5 MB each,
-with each side between 300 and 6,000 pixels and a width-to-height ratio of 0.4 to 2.5.
-Galaris verifies access and content again before submission and returns the roles and
-SHA-256 hashes in `reference_frames`.
 
 With Eleven Music, `music_generate` accepts a `composition` object. Each item in `sections`
 specifies `name`, `duration_ms` (3,000 to 120,000), and optional `lyrics` (one string per line),
@@ -100,7 +92,5 @@ generation, polling failures, recovery, and composition plans. Real-account acce
 require separate verification. Personas, remixes, and other reference media remain extensions.
 
 Contract sources: [OpenRouter audio](https://openrouter.ai/docs/guides/overview/multimodal/audio),
-[OpenRouter video](https://openrouter.ai/docs/guides/overview/multimodal/video-generation),
 [SunoAPI.org](https://docs.sunoapi.org/suno-api/generate-music),
-[Eleven Music](https://elevenlabs.io/docs/api-reference/music/compose),
-[BytePlus LAS](https://docs.byteplus.com/en/docs/byteplus_las/video_gen_enhanced).
+[Eleven Music](https://elevenlabs.io/docs/api-reference/music/compose).

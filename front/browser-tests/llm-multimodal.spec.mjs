@@ -77,7 +77,7 @@ test('existing capabilities refresh only after preview, apply and save', async (
     id: 3, llm_provider_id: 2, provider_name: 'Provider', code: 'synthetic', llm_name: 'synthetic', label: 'My model',
     resource_type: 'model', primary_capability: 'chat', service_capabilities: ['chat', 'video_understanding'], pricing: {},
     input_text: true, output_text: true, input_image: false, input_file: false, input_audio: false, input_video: true,
-    output_image: false, output_file: false, output_audio: false, output_video: false,
+    output_image: false, output_file: false, output_audio: false,
     context_length: 12000, cost_per_input_token: 0.25, is_subscription: false,
   }
   const model = {
@@ -121,6 +121,7 @@ test('existing capabilities refresh only after preview, apply and save', async (
   expect(writes).toHaveLength(1)
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(dialog).toHaveCount(0)
+  expect(writes[1]).not.toHaveProperty('output_video')
   expect(writes[1]).toMatchObject({
     input_image: true, input_file: true, input_audio: true, input_video: true,
     service_capabilities: ['chat', 'vision', 'audio_understanding', 'video_understanding'],

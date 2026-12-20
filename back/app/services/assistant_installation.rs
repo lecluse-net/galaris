@@ -46,22 +46,32 @@ pub(super) const CONNECTIONS: &[&str] = &[
     "work",
 ];
 
+// Refresh only the exact former built-in copy. Operators can edit optional
+// Service descriptions and those edits must survive synchronization.
+const LEGACY_MULTIMEDIA_DESCRIPTION: &str = "## Purpose\n\nAnalyze and generate media, transcribe speech \
+and extract PDF pages as images.\n\n## Capabilities\n\nTranscribe audio or video and retrieve available \
+public YouTube captions. Generate or read images, convert PDF pages into images, analyze audio and video, \
+or generate sound, music and video. Tools use authorized resource URIs and the configured specialist model when required.";
+
 pub(super) async fn seed_missing_optional_services(
     db: &mut PgConnection,
     codes: Option<&[&str]>,
 ) -> Result<(), DbAdminError> {
     // Normal mandatory-Service synchronization owns the namespace lock and its
-    // own definitions. Restore only missing optional identities here.
+    // own definitions. Preserve existing optional identities and configuration.
     sqlx::query(
         "INSERT INTO public.services (code,label,description,capabilities,can_disable,connection_schema,global_params)
          SELECT code,label,description,capabilities,true,connection_schema,global_params
          FROM jsonb_to_recordset($1::text::jsonb) AS optional(
            code text,label text,description text,capabilities jsonb,connection_schema jsonb,global_params jsonb
          )
-         WHERE ($2::text[] IS NULL OR optional.code = ANY($2)) ON CONFLICT (code) DO NOTHING",
+         WHERE ($2::text[] IS NULL OR optional.code = ANY($2))
+         ON CONFLICT (code) DO UPDATE SET description=EXCLUDED.description
+         WHERE services.code='multimedia' AND services.description=$3",
     )
     .bind(include_str!("assistant_optional_services.json"))
     .bind(codes)
+    .bind(LEGACY_MULTIMEDIA_DESCRIPTION)
     .execute(&mut *db)
     .await?;
     if codes.is_none() {

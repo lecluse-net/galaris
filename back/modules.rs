@@ -173,7 +173,6 @@ pub const ACTIVE: &[Module] = &[
     bridge::perplexity::MODULE,
     bridge::elevenlabs::MODULE,
     bridge::sunoapi::MODULE,
-    bridge::byteplus::MODULE,
     bridge::azure_speech::MODULE,
     bridge::ollama::MODULE,
 ];

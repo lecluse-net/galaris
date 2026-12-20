@@ -42,7 +42,6 @@ impl Effects for Sandbox {
             provider: self.kind,
             transport: Transport::new(&self.provider, "synthetic-only".into()).unwrap(),
             callback: String::new(),
-            frames: vec![],
         })
     }
     async fn journal_submission(
@@ -603,7 +602,7 @@ async fn postgres_multimedia_visible_lookup_requires_current_policy_and_exact_ru
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellation_once() {
-    use axum::extract::Path;
+    use axum::extract::Query;
     use std::sync::Arc;
 
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
@@ -633,9 +632,12 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE multimedia_generations SET updated_at='2000-01-02',status='cancelling' WHERE id=$1",
+        "UPDATE multimedia_generations SET updated_at='2000-01-02',status='cancelling',
+         input=jsonb_set(input,'{request}', $2) WHERE id=$1",
     )
     .bind(run)
+    .bind(json!({"operation":"music_generate","model":"V5","prompt":"Synthetic melody",
+        "resolution":null,"aspect_ratio":null}))
     .execute(&pool)
     .await
     .unwrap();
@@ -673,16 +675,16 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
     let (endpoint, remote) = start(
         Router::new()
             .route(
-                "/contents/generations/tasks/{id}",
+                "/generate/record-info",
                 get(
-                    |State(polls): State<Arc<AtomicUsize>>, Path(id): Path<String>| async move {
-                        assert_eq!(id, "synthetic-track");
-                        let (code, status) = match polls.fetch_add(1, SeqCst) {
-                            0 => (StatusCode::SERVICE_UNAVAILABLE, "synthetic outage"),
-                            1 => (StatusCode::OK, "running"),
-                            _ => (StatusCode::OK, "cancelled"),
+                    |State(polls): State<Arc<AtomicUsize>>, Query(query): Query<std::collections::HashMap<String, String>>| async move {
+                        assert_eq!(query["taskId"], "synthetic-track");
+                        let code = if polls.fetch_add(1, SeqCst) == 0 {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        } else {
+                            StatusCode::OK
                         };
-                        (code, Json(json!({"status":status})))
+                        (code, Json(json!({"code":200,"data":{"status":"PENDING"}})))
                     },
                 ),
             )
@@ -690,7 +692,7 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
     )
     .await;
     let effects = Sandbox {
-        kind: Provider::BytePlus,
+        kind: Provider::SunoApi,
         provider: endpoint,
         journaled: Arc::new(AtomicBool::new(false)),
         writes: AtomicUsize::new(0),
@@ -734,6 +736,13 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
     assert_eq!(polls.load(SeqCst), 2);
     assert!(store::claim(&pool, run).await.unwrap().is_none());
     expire().await;
+    // Recover a confirmed cancellation already persisted by a previous worker.
+    // The remaining audio provider does not report remote cancellation.
+    let lease = store::claim(&pool, run).await.unwrap().unwrap();
+    store::observe(&pool, &lease, None, super::contracts::Status::Cancelled, None, None)
+        .await
+        .unwrap();
+    store::release(&pool, &lease, false, false).await.unwrap();
     assert_eq!(
         turn_next(&pool, &effects, WorkerScope::RustFixtures)
             .await
@@ -764,20 +773,8 @@ async fn postgres_multimedia_scheduler_recovers_and_tracks_confirmed_cancellatio
         None
     );
     turn(&pool, run, &effects).await.unwrap();
-    assert_eq!(polls.load(SeqCst), 3);
+    assert_eq!(polls.load(SeqCst), 2);
     assert_eq!(effects.settlements.load(SeqCst), 1);
-    // A worker can stop after recording the provider outcome but before
-    // closing the deferred permit. Recovery settles only, without re-polling.
-    let interrupted = insert_run(&pool, owner, store::initial_checkpoint()).await;
-    sqlx::query("UPDATE multimedia_generations SET status='cancelled' WHERE id=$1")
-        .bind(interrupted)
-        .execute(&pool)
-        .await
-        .unwrap();
-    turn(&pool, interrupted, &effects).await.unwrap();
-    turn(&pool, interrupted, &effects).await.unwrap();
-    assert_eq!(effects.settlements.load(SeqCst), 2);
-    assert_eq!(polls.load(SeqCst), 3);
     assert_eq!(effects.writes.load(SeqCst), 0);
     assert!(!effects.journaled.load(SeqCst));
     let legacy_untouched: bool = sqlx::query_scalar(
@@ -1087,7 +1084,7 @@ async fn multimedia_managed_store_mounts_gate_admission_startup_and_physical_cal
 #[cfg(target_os = "linux")]
 async fn native_provider_flow(read_only: Option<&std::path::Path>) {
     use super::{
-        admission::{self, AdmissionRuntime, Caller, FrameRef, FrozenFrame, Intent},
+        admission::{self, AdmissionRuntime, Caller, Intent},
         contracts::Operation,
         durable_principal::{ManagedPrincipal, serve_managed_at},
         native_effects::NativeEffects,
@@ -1135,16 +1132,14 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         ) -> Result<(), RunError> {
             Ok(())
         }
-        async fn prepare_resources(
+        async fn prepare_destination(
             &self,
             _tx: &mut Transaction<'_, Postgres>,
             _caller: Caller<'_>,
             destination: &str,
-            frames: &[FrameRef],
-        ) -> Result<(String, Vec<FrozenFrame>), RunError> {
-            assert!(frames.is_empty());
+        ) -> Result<String, RunError> {
             assert_eq!(destination, "file://");
-            Ok((destination.to_owned(), Vec::new()))
+            Ok(destination.to_owned())
         }
         async fn bind_dispatch(
             &self,
@@ -1361,7 +1356,6 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         .unwrap(),
         destination: "file://".into(),
         invocation_key: Some("synthetic-key".into()),
-        frames: vec![],
     };
     if let Some(read_only) = read_only {
         let expected = tokio::fs::read(root.join(".store-uuid")).await.unwrap();
@@ -1417,15 +1411,14 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         assert!(unbound);
     }
     {
-        // A temporary second specialist shares the provider. The video
-        // slot deliberately points at an incompatible model.
+        // Both supported generators can share one provider.
         let mut tx = pool.begin().await.unwrap();
         sqlx::query(
             "WITH music AS (
                INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability)
                VALUES($1,$2,'music_v1','Synthetic music','music_generation') RETURNING id
              )
-             UPDATE llm_profiles SET music_generation_llm_id=music.id,video_generation_llm_id=music.id
+             UPDATE llm_profiles SET music_generation_llm_id=music.id
              FROM music WHERE llm_profiles.id=$3",
         )
         .bind(provider)
@@ -1813,7 +1806,7 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         b"ID3native sound"
     );
 
-    for submitted in [false, true] {
+    for (submitted, retired) in [(false, false), (true, false), (false, true), (true, true)] {
         let revoked = Allowed {
             requester: runtime.requester,
             permit: Uuid::new_v4(),
@@ -1848,12 +1841,12 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
             principal,
             revoked.permit,
             intent("Illustrative bird song").request,
-            Some(format!("synthetic-revoked-{submitted}")),
+            Some(format!("synthetic-revoked-{submitted}-{retired}")),
         )
         .await
         .unwrap()
         .run_id;
-        if submitted {
+        if submitted && !retired {
             sqlx::query("UPDATE public.service_action_authorizations SET dispatch_claimed_at=now() WHERE id=$1")
             .bind(revoked.permit).execute(&mut *tx).await.unwrap();
             sqlx::query("UPDATE public.multimedia_generations SET status='waiting',
@@ -1861,11 +1854,17 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
             WHERE id=$1").bind(denied_run).execute(&mut *tx).await.unwrap();
         }
         tx.commit().await.unwrap();
-        sqlx::query("UPDATE public.agent_mcp_tokens SET enabled=false WHERE id=$1")
-            .bind(principal)
-            .execute(&pool)
-            .await
-            .unwrap();
+        let expected = if retired {
+            historical_generation(&pool, &effects, &revoked.encryption, denied_run, submitted).await;
+            "operation_retired"
+        } else {
+            sqlx::query("UPDATE public.agent_mcp_tokens SET enabled=false WHERE id=$1")
+                .bind(principal)
+                .execute(&pool)
+                .await
+                .unwrap();
+            "authorization_unavailable"
+        };
         assert_eq!(
             turn_next(&pool, &effects, WorkerScope::ManagedPrincipal)
                 .await
@@ -1880,7 +1879,7 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         .await
         .unwrap();
         assert_eq!(state, "error");
-        assert_eq!(error["code"], "authorization_unavailable");
+        assert_eq!(error["code"], expected);
         assert!(settled);
         let failed_receipt: (String, Option<String>, bool) = sqlx::query_as(
             "SELECT status,encrypted_receipt,dispatch_claimed_at IS NULL
@@ -1900,7 +1899,8 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
         )
         .unwrap();
         assert_eq!(receipt["generation_id"], json!(denied_run));
-        assert_eq!(receipt["error"]["code"], "authorization_unavailable");
+        assert_eq!(receipt["error"]["code"], expected);
+        assert!(store::claim(&pool, denied_run).await.unwrap().is_none());
         assert_eq!(calls.load(SeqCst), 1);
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
@@ -1910,8 +1910,21 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
             .fetch_one(&pool)
             .await
             .unwrap(),
-            0
+            i64::from(retired && submitted)
         );
+        if retired && submitted {
+            assert!(sqlx::query_scalar::<_, bool>(
+                "SELECT c.status='failed' AND c.finish_reason='submission_unknown'
+                    AND g.checkpoint->>'external_id'='synthetic-track'
+                    AND NOT EXISTS(SELECT FROM llm_provider_permits WHERE call_id=c.id)
+                 FROM llm_calls c JOIN multimedia_generations g ON g.id=c.media_generation_id
+                 WHERE g.id=$1",
+            )
+            .bind(denied_run)
+            .fetch_one(&pool)
+            .await
+            .unwrap());
+        }
         sqlx::query("UPDATE public.agent_mcp_tokens SET enabled=true WHERE id=$1")
             .bind(principal)
             .execute(&pool)
@@ -1919,6 +1932,45 @@ async fn native_provider_flow(read_only: Option<&std::path::Path>) {
             .unwrap();
     }
     remote.abort();
+}
+
+/// Recreate a pre-upgrade dispatch and its signed permit without sending a
+/// request. In the submitted case, retain a real physical call and event log.
+#[cfg(target_os = "linux")]
+async fn historical_generation(
+    pool: &PgPool,
+    effects: &impl Effects,
+    encryption: &crate::core::params::crypto::Encryption,
+    run: Uuid,
+    submitted: bool,
+) {
+    let lease = store::claim(pool, run).await.unwrap().unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    if submitted {
+        let request = serde_json::from_value(lease.input["request"].clone()).unwrap();
+        let (call, _) = effects.journal_submission(&mut tx, &lease, &request).await.unwrap();
+        store::begin_submission(&mut tx, &lease, call).await.unwrap();
+        sqlx::query("UPDATE llm_calls SET purpose='multimedia.video_generate' WHERE id=$1")
+            .bind(call).execute(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE multimedia_generations SET status='waiting',
+            checkpoint=checkpoint||jsonb_build_object('submission','accepted','external_id','synthetic-track')
+            WHERE id=$1").bind(run).execute(&mut *tx).await.unwrap();
+    }
+    let mut input = lease.input.clone();
+    input["request"]["operation"] = json!("video_generate");
+    input["request"]["resolution"] = json!("720p");
+    let mut payload = json!({"input":input});
+    payload.sort_all_objects();
+    let digest = hex::encode(encryption.authenticate(b"galaris-action-v1:", payload.to_string().as_bytes()));
+    sqlx::query("UPDATE multimedia_generations SET input=$2,
+                 dispatch=jsonb_set(dispatch,'{input}',$2) WHERE id=$1")
+        .bind(run).bind(input).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE service_action_authorizations SET capability_name='video_generate',
+                 deferred_payload_fingerprint=$2 WHERE id=$1::text::uuid")
+        .bind(lease.dispatch["authorization_permit"].as_str().unwrap())
+        .bind(digest).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    store::release(pool, &lease, false, false).await.unwrap();
 }
 
 mod connected_delivery;

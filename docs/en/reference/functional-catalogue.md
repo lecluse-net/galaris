@@ -398,7 +398,7 @@ installing/removing models where supported (notably Ollama); and connecting/disc
 supported device-code authentication.
 
 Resources distinguish text, decision, vision, documents, embeddings, images, transcription,
-voices, audio/video understanding, music, sound effects and video generation. Provider support
+voices, audio and video analysis, music and sound effects. Provider support
 does not guarantee every model's capabilities. Multiple capabilities on one resource survive
 save/reopen. Discovery filters include **Documents / PDF** and **Decision**; document discovery
 selects file-input/text-output resources, so incomplete metadata can hide compatible models.
@@ -447,7 +447,7 @@ pricing guarantees.
 
 ### Optional initial OpenRouter configuration
 
-A **fresh installation** receives OpenRouter without an API key, nine models and a prefilled
+A **fresh installation** receives OpenRouter without an API key, eight models and a prefilled
 **Default** profile. No network call, account, secret or installation-specific pricing is supplied.
 Provider access must be configured or assignments replaced before use.
 
@@ -456,7 +456,6 @@ Provider access must be configured or assignments replaced before use.
 | DeepSeek V4.1 Flash 1017 | Four text levels and vision |
 | GPT 5.4 Nano | Documents |
 | Whisper large v3 | Transcription |
-| MiniMax Hailuo 3 Max | Video generation |
 | Google Lyria 3 Clip Preview | Music generation |
 | TypeSafe Jev 1.13 | Decisions |
 | Qwen3 Embedding 4B | Embeddings |
@@ -481,7 +480,7 @@ explicitly assigned to an agent or selected in a person's preferences.
 | **High** | High execution, Planner and Lab |
 
 Each level may set provider **reasoning effort**, distinct from Work standard/high complexity.
-Specialized selections cover vision, documents, audio/video, sound/music/video generation,
+Specialized selections cover vision, documents, audio and video analysis, sound effects, music,
 images, transcription and embeddings. Voice is per agent/user. Optional **Decision** selection
 accepts decision-capable resources and a fallback policy; text remains for writing and unconfigured
 specialization. **Explicit profiles are exclusive**: missing resources are not borrowed. Otherwise,
@@ -588,7 +587,6 @@ workflow guarantees,
 | **Together, Cerebras, xAI, NVIDIA, Cohere, Perplexity** | Dedicated discovery/adaptation bridges and their own capabilities |
 | **ElevenLabs** | Synthesis, transcription, music and sound effects by selected service |
 | **SunoAPI.org** | Third-party music/sound generation; account separate from a Suno subscription |
-| **BytePlus LAS** | Video generation, notably Seedance |
 | **Azure Speech** | Regional speech synthesis |
 | **Ollama** | Local model discovery and management |
 | **Decision** | Custom System One connection with optional catalog and a decision test |
@@ -3405,19 +3403,19 @@ are not extracted through OCR. Without audio or after transcription failure, vis
 remains available with a warning; a supplied subtitle file's access denial is not bypassed.
 Transcription calls retain their own LLM accounting.
 
-### Long-running generation
+### Creating sound effects and music
 
 | Function | Output | Integrated providers for this path |
 |---|---|---|
 | `sound_generate` | Sound effects | ElevenLabs, SunoAPI.org sound service |
 | `music_generate` | Music | Eleven Music, Lyria through OpenRouter, SunoAPI.org |
-| `video_generate` | Video | OpenRouter, Seedance through BytePlus LAS |
 
-Each accepts instructions and a writable destination collection. Duration, lyrics, style, ratio or
-resolution depend on the provider; unsupported options are rejected. Submission returns a durable
-media generation, followed with `multimedia_get_run` independently of business processes, so
-conversation can continue. Success requires files actually written to the destination;
-final URIs link to the work item. Callbacks are authenticated and relevant provider APIs recheck status.
+Both tools take a prompt and use `file://` as the destination. Options for duration, lyrics
+and style depend on the provider. Galaris rejects unsupported options.
+
+The agent can track the request with `multimedia_get_run` while the conversation continues.
+The result includes the file URIs once the files are saved. Galaris authenticates callbacks
+and checks the status with the provider’s API.
 Invocation keys distinguish repeated requests from new variations; uncertain submissions are not
 automatically repeated. Publication is currently bounded to four files of 100 MB each. Unknown
 costs remain explicit.
@@ -4651,7 +4649,6 @@ application–Dataset consent is managed in the human UI, not exposed through MC
 | `video_read` | `multimedia` | Analyse video with supplied/embedded subtitles or transcription, retaining provenance and coverage. |
 | `sound_generate` | `multimedia` | Start sound-effect generation. |
 | `music_generate` | `multimedia` | Start music generation. |
-| `video_generate` | `multimedia` | Start video generation. |
 | `multimedia_get_run` | `multimedia` | Read generation status and final file URIs. |
 
 ### Mail
@@ -4864,7 +4861,7 @@ behavioural review. Technical evidence remains in the [generated map](../archite
 
 ### Declared backend modules
 
-All **80 declared modules** map to one or more sections; runtime activation/configuration still applies.
+Each declared module maps to one or more sections. Runtime activation and configuration still apply.
 
 | Module | Capability/section |
 |---|---|
@@ -4908,7 +4905,7 @@ All **80 declared modules** map to one or more sections; runtime activation/conf
 | `app.console` | [SSH/SFTP, terminal and durable commands](#console) |
 | `app.code` | [SSH repositories, Git discovery, VS Code sessions, rights and recovery](#console) |
 | `app.process` | [Catalogue, native BPMN, variables, human/AI/MCP/REST/code activities, runs, debugging and external engines](#processus) |
-| `app.multimedia` | [Audio/video analysis and domain-owned durable generation](#medias) |
+| `app.multimedia` | [Audio and video analysis, sound effects and music generation](#medias) |
 | `app.mcp` | [Unified server and per-agent tokens](#outils) |
 | `bridge.n8n` | [External workflows](#processus) |
 | `bridge.code_server` | [VS Code OSS runtime, sessions, profiles and editor maintenance](#console) |
@@ -4941,7 +4938,6 @@ All **80 declared modules** map to one or more sections; runtime activation/conf
 | `bridge.perplexity` | [Perplexity provider](#modeles) |
 | `bridge.elevenlabs` | [Voice](#voix), [transcription/music/sound](#medias) |
 | `bridge.sunoapi` | [Music/sound through SunoAPI.org](#medias) |
-| `bridge.byteplus` | [BytePlus LAS video](#medias) |
 | `bridge.azure_speech` | [Azure speech synthesis](#modeles) |
 | `bridge.ollama` | [Local models/management](#modeles) |
 

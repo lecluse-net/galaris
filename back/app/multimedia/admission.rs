@@ -1,7 +1,6 @@
 //! Durable MCP admission. Neither a request argument nor an invocation key grants authority.
 use std::{fmt::Write, path::Path};
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -44,15 +43,14 @@ pub(crate) trait AdmissionRuntime {
         caller: Caller<'_>,
     ) -> Result<(), RunError>;
 
-    /// Resolve a live writable collection and freeze every supplied frame by digest.
+    /// Resolve a live writable collection.
     /// The caller can only see the public URI, never a transport/storage path.
-    async fn prepare_resources(
+    async fn prepare_destination(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         caller: Caller<'_>,
         destination: &str,
-        frames: &[FrameRef],
-    ) -> Result<(String, Vec<FrozenFrame>), RunError>;
+    ) -> Result<String, RunError>;
 
     /// Bind the already authorized invocation to one exact deferred payload.
     /// The permit and the generation row commit or roll back together.
@@ -64,32 +62,10 @@ pub(crate) trait AdmissionRuntime {
     ) -> Result<Uuid, RunError>;
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum FramePosition {
-    FirstFrame,
-    LastFrame,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct FrameRef {
-    pub role: FramePosition,
-    pub uri: String,
-}
-
-#[derive(Serialize)]
-pub(crate) struct FrozenFrame {
-    pub role: FramePosition,
-    pub uri: String,
-    pub sha256: String,
-}
-
 pub(crate) struct Intent {
     pub request: Request,
     pub destination: String,
     pub invocation_key: Option<String>,
-    pub frames: Vec<FrameRef>,
 }
 
 pub(crate) async fn admit(
@@ -137,27 +113,6 @@ pub(super) async fn admit_in(
             .invocation_key
             .as_deref()
             .is_some_and(|key| !valid_text(key, 255))
-        || intent
-            .frames
-            .iter()
-            .any(|frame| !valid_text(&frame.uri, 2048))
-        || !matches!(
-            intent.frames.as_slice(),
-            [] | [FrameRef {
-                role: FramePosition::FirstFrame,
-                ..
-            }] | [
-                FrameRef {
-                    role: FramePosition::FirstFrame,
-                    ..
-                },
-                FrameRef {
-                    role: FramePosition::LastFrame,
-                    ..
-                }
-            ]
-        )
-        || (!intent.frames.is_empty() && intent.request.operation != Operation::VideoGenerate)
     {
         return Err(RunError::InvalidCheckpoint);
     }
@@ -174,9 +129,9 @@ pub(super) async fn admit_in(
             .expect("Request is an object")
             .remove("composition");
     }
-    if !intent.frames.is_empty() {
-        args["frames"] = json!(intent.frames);
-    }
+    // Keep invocation keys stable for sound and music created by older servers.
+    args["request"]["resolution"] = Value::Null;
+    args["request"]["aspect_ratio"] = Value::Null;
     let digest = legacy_fingerprint(&args);
     let key = intent
         .invocation_key
@@ -219,21 +174,8 @@ pub(super) async fn admit_in(
         return Err(RunError::InvalidCheckpoint);
     }
     intent.request.model = selected.binding.model;
-    let (destination, frames) = runtime
-        .prepare_resources(tx, caller, &intent.destination, &intent.frames)
-        .await?;
-    if !valid_text(&destination, 2048)
-        || frames.len() != intent.frames.len()
-        || frames.iter().zip(&intent.frames).any(|(f, original)| {
-            f.role != original.role
-                || !valid_text(&f.uri, 2048)
-                || f.sha256.len() != 64
-                || !f
-                    .sha256
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        })
-    {
+    let destination = runtime.prepare_destination(tx, caller, &intent.destination).await?;
+    if !valid_text(&destination, 2048) {
         return Err(RunError::InvalidCheckpoint);
     }
     if destination == "file://" {
@@ -245,9 +187,6 @@ pub(super) async fn admit_in(
         "provider_code":selected.binding.provider_code,"provider_base_url":selected.binding.provider_base_url,
         "request_fingerprint":digest,
     });
-    if !frames.is_empty() {
-        input["frames"] = json!(frames);
-    }
     if let Some(account) = runtime.file_account() {
         input["file_account"] = json!(account);
         input["pricing"] = selected.pricing_snapshot;

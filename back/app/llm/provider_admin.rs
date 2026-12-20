@@ -820,6 +820,7 @@ async fn apply_configuration(
     if provider.name.trim().is_empty()
         || provider.name.chars().count() > 100
         || provider.provider_type.trim().is_empty()
+        || provider.provider_type.trim().eq_ignore_ascii_case("byteplus")
         || provider.provider_type.chars().count() > 50
     {
         return Err(invalid("Invalid provider name or type"));
@@ -944,7 +945,7 @@ pub(super) async fn delete(
     }
     let ids = sqlx::query_scalar("SELECT id FROM public.llms WHERE llm_provider_id = $1 AND deleted_at IS NULL ORDER BY id FOR UPDATE")
         .bind(id).fetch_all(&mut *tx).await?;
-    super::configured_models::soft_delete(&mut tx, actor.user.id, &ids).await?;
+    super::configured_models::soft_delete(&mut tx, Some(actor.user.id), &ids).await?;
     sqlx::query("UPDATE public.llm_providers SET deleted_at=now(), deleted_by=$2 WHERE id=$1")
         .bind(id)
         .bind(actor.user.id)

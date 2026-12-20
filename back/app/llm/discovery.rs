@@ -34,7 +34,6 @@ pub(super) struct Profile {
     image_llm_id: Option<i32>,
     sound_generation_llm_id: Option<i32>,
     music_generation_llm_id: Option<i32>,
-    video_generation_llm_id: Option<i32>,
     transcription_llm_id: Option<i32>,
     vector_llm_id: Option<i32>,
     #[serde(serialize_with = "crate::core::http::timestamp")]

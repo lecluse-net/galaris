@@ -137,7 +137,7 @@ mod tests {
         let transport = Transport::new(&base, "synthetic-only".into()).unwrap();
         let provider = Provider::from_code("elevenlabs").unwrap();
         let mut sound: Request=serde_json::from_value(json!({"operation":"sound_generate","model":"eleven_text_to_sound_v2","prompt":"Wind","duration":30,"loop":true})).unwrap();
-        let result = provider.submit(&transport, &sound, "", &[]).await.unwrap();
+        let result = provider.submit(&transport, &sound, "").await.unwrap();
         assert!(
             matches!(result,Observation::Complete{artifacts,..} if matches!(&artifacts[0].source,ArtifactSource::Content(bytes) if bytes==b"ID3synthetic"))
         );
@@ -150,12 +150,12 @@ mod tests {
         );
         sound.duration = Some(31);
         assert!(matches!(
-            provider.submit(&transport, &sound, "", &[]).await,
+            provider.submit(&transport, &sound, "").await,
             Err(ExchangeError::InvalidRequest)
         ));
         for model in ["music_v1", "music_v2", "music_v2_5"] {
             let mut input:Request=serde_json::from_value(json!({"operation":"music_generate","model":model,"prompt":"Theme","composition":{"styles":["jazz"],"sections":[{"name":"Verse","duration_ms":3000,"lyrics":["Hello"],"styles":["calm"]}]}})).unwrap();
-            provider.submit(&transport, &input, "", &[]).await.unwrap();
+            provider.submit(&transport, &input, "").await.unwrap();
             let (path, body) = requests.try_recv().unwrap();
             assert_eq!(path, "/v1/music");
             assert_eq!(body["model_id"], model);
@@ -172,12 +172,12 @@ mod tests {
             }
             input.duration = Some(12);
             assert!(matches!(
-                provider.submit(&transport, &input, "", &[]).await,
+                provider.submit(&transport, &input, "").await,
                 Err(ExchangeError::InvalidRequest)
             ));
             input.composition = None;
             input.instrumental = true;
-            provider.submit(&transport, &input, "", &[]).await.unwrap();
+            provider.submit(&transport, &input, "").await.unwrap();
             assert_eq!(
                 requests.try_recv().unwrap().1,
                 json!({"model_id":model,"prompt":"Theme","force_instrumental":true,"music_length_ms":12000})
