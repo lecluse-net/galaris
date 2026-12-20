@@ -31,7 +31,7 @@ pub(crate) async fn lab_recall(
         "topic_item_id":topic_item,
     }))
     .ok_or_else(ApiError::internal)?;
-    let stored = params::stored_value_in(&state.pool, SETTING).await?;
+    let stored = params::stored_value(&state.pool, SETTING).await?;
     let candidates = params::normalized_runtime_value(SETTING, stored.as_deref())
         .and_then(|value| value.parse::<u16>().ok())
         .ok_or_else(ApiError::internal)?
