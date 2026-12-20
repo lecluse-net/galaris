@@ -16,9 +16,15 @@ pub(in crate::bridge::mail) struct Body {
     maximum: usize,
     max_attachment: usize,
     prefix: String,
+    webmail: bool,
 }
 
 impl Body {
+    pub(in crate::bridge::mail) fn for_webmail(mut self) -> Self {
+        self.webmail = true;
+        self
+    }
+
     pub(in crate::bridge::mail) fn new(
         args: Value,
         settings: &Value,
@@ -86,6 +92,7 @@ impl Body {
                 + 1_000_000,
             max_attachment: megabytes("max_attachment_mb", 10, 25)? as usize * 1024 * 1024,
             prefix,
+            webmail: false,
         })
     }
 }
@@ -183,7 +190,8 @@ fn attachment(bytes: &[u8], part: &str, maximum: usize) -> Result<Vec<u8>, Failu
         || !(item
             .content_disposition()
             .is_some_and(|c| c.is_attachment())
-            || item.attachment_name().is_some())
+            || item.attachment_name().is_some()
+            || item.content_id().is_some() && item.content_type().is_some_and(|t| t.ctype().eq_ignore_ascii_case("image")))
         || item.contents().len() > maximum
     {
         return Err(Failure::Configuration);
@@ -217,6 +225,7 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
             .content_disposition()
             .is_some_and(|c| c.is_attachment())
             || part.attachment_name().is_some()
+            || body.webmail && mime.starts_with("image/") && part.content_id().is_some()
         {
             let id = format!("part-{}", index + 1);
             let name = part
@@ -259,6 +268,12 @@ fn detail(body: &Body, flags: &str, bytes: &[u8]) -> Result<Value, Failure> {
         } else if mime == "text/html" {
             html.push(part.text_contents().unwrap_or_default());
         }
+    }
+    // Never project raw HTML to agent tools or to file summaries.
+    if body.webmail && body.start == 0 && !html.is_empty()
+        && html.iter().map(|s| s.len()).sum::<usize>() <= 2_000_000
+    {
+        result["html_body"] = Value::String(html.join("\n"));
     }
     let (text, format) = if !plain.is_empty() {
         (plain.join("\n\n"), "plain")
@@ -354,6 +369,17 @@ fn html_text(html: &str) -> Result<String, Failure> {
 #[cfg(test)]
 mod attachment_tests {
     use super::*;
+    #[test]
+    fn only_the_web_reader_receives_original_html() {
+        let wire = b"Content-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p>";
+        let reference = format!("m1_{}",URL_SAFE_NO_PAD.encode(br#"{"mailbox":"INBOX","uid_validity":1,"uid":2}"#));
+        let body = Body::new(json!({"message_ref":reference}),&json!({}),String::new()).unwrap();
+        assert!(detail(&body,"",wire).unwrap().get("html_body").is_none());
+        let shown = detail(&body.for_webmail(),"",wire).unwrap();
+        assert_eq!(shown["html_body"],"<p>Hello</p>");
+        assert_eq!(shown["body"],"Hello");
+    }
+
     #[test]
     fn exact_attachment_never_projects_the_message_text_or_an_oversize_part() {
         let wire=b"Content-Type: multipart/mixed; boundary=test\r\n\r\n--test\r\nContent-Type: text/plain\r\n\r\nsecret body\r\n--test\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=demo.bin\r\nContent-Transfer-Encoding: base64\r\n\r\naGk=\r\n--test--\r\n";

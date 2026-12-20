@@ -50,7 +50,8 @@ import ProjectSelect from './ProjectSelect.vue'
 import TaskContextFields from './TaskContextFields.vue'
 import { useProjectLabels } from '../presentation'
 
-const { task, projectId, catalog, busy, mutate, parentTask } = defineProps<{
+const { task, projectId, catalog, busy, mutate, parentTask, initial } = defineProps<{
+  initial?: { title: string; description: string }
   parentTask?: { id: number; title?: string }
   formId: string; projectId?: number; task?: ProjectDetail; catalog: ProjectCatalog; busy: boolean; mutate: TaskMutation
 }>()
@@ -94,7 +95,7 @@ function properties() {
 }
 
 const baseline = ref(properties())
-const draft = ref(properties())
+const draft = ref({ ...properties(), ...(!task ? initial : {}) })
 const saving = ref(false)
 const changes = computed(() => {
   const fields = { ...draft.value, title: draft.value.title.trim(), start_date: draft.value.start_date || null, due_date: draft.value.due_date || null }

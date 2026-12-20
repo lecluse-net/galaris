@@ -61,7 +61,7 @@
                   </TaskContextFields>
                   <h2 v-if="task && !task.can_write" class="text-h5 text-weight-bold q-ma-none">{{ task.title }}</h2>
                   <TaskProperties v-if="draft || task?.can_write" :key="task?.id ?? 'new'" ref="editor" :form-id="formId"
-                    :task="task" :parent-task="draft?.parent ?? parentTask" :project-id="draft?.projectId" :catalog="formCatalog" :busy="busy" :mutate="mutate" @time="logging = true" />
+                    :task="task" :parent-task="draft?.parent ?? parentTask" :project-id="draft?.projectId" :initial="draft?.initial" :catalog="formCatalog" :busy="busy" :mutate="mutate" @time="logging = true" />
                   <div v-else-if="task" class="row q-mt-md">
                     <dl class="col-12 col-md-6">
                       <dt>{{ t('project.statusFilter') }}</dt>
@@ -165,7 +165,7 @@ import { useProjectReader } from '../useProjectReader'
 
 const { taskId, draft } = defineProps<{
   taskId?: number
-  draft?: { catalog: ProjectCatalog; projectId: number; parent?: ProjectDetail }
+  draft?: { catalog: ProjectCatalog; projectId: number; parent?: ProjectDetail; initial?: { title: string; description: string } }
 }>()
 const { t } = useI18n()
 const formId = useId()

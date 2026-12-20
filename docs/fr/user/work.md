@@ -13,7 +13,7 @@ Pour retrouver un travail lancé depuis le Chat, ouvrez le travail depuis la dis
 |---|---|
 | L’agent attend une précision | Utilisez **Répondre** sur la [question du travail](#reply-to-work). |
 | Une opération attend votre accord | [Examinez l’action](#action-approval) et ses arguments avant de décider. |
-| Un e-mail a déclenché le travail | Dans le [journal des mails](#mail-journal), ouvrez le message reçu puis **Suivre le travail**. |
+| Un e-mail a déclenché le travail | Dans [Mails](#mail-journal), ouvrez le message reçu puis **Opérations agentiques**. |
 | Le travail est terminé et vous ne trouvez pas le document | Consultez le bilan puis [recherchez le document et vérifiez son partage](documents.md#find-deliverable). |
 | Un jalon reste bloqué ou une tentative a échoué | [Lisez l’état et le bilan du travail](#work-status) avant de choisir une reprise. |
 
@@ -409,17 +409,114 @@ Localhost et les réseaux privés restent bloqués par défaut ; les filtres et 
 restent actifs. Voir [l’administration du Navigateur](../admin/service-administration.md).
 
 <a id="mail-journal"></a>
-## Suivre un courrier dans le journal des mails
+## Consulter et rédiger des mails
 
-Le **Journal des mails** possède les onglets **Envoi** et **Réception**. Réception conserve
-les en-têtes, l’expéditeur, l’agent destinataire, les dates d’accord, de lecture et d’admission
-en travail, ainsi que les refus, blocages et erreurs. Avant l’accord, le corps et les pièces
-jointes ne sont pas téléchargés. Après lecture, le journal conserve une page de contenu
-de 50 000 caractères maximum et les métadonnées des pièces jointes ; un éventuel abrègement
-est indiqué. Le mail complet reste disponible par pages dans la boîte source.
+Dans **Connaissances → Mails**, le sélecteur regroupe vos boîtes sous **Moi**
+et celles des agents que vous gérez sous **Agents**. La liste affiche l’avatar
+du propriétaire ou ses initiales. Même si vous administrez les connexions
+d’autres personnes, leurs boîtes restent absentes du sélecteur.
 
-Chaque nouveau mail autorisé déclenche sa propre travail de traitement. Avec le droit de
-consulter les travaux, utilisez **Suivre le travail** dans la liste ou le détail du mail
+Galaris conserve temporairement en base les listes et messages consultés sous
+forme chiffrée. Les pièces jointes restent chez le fournisseur. En revenant
+dans un dossier, vous pouvez lire la dernière liste disponible pendant sa
+synchronisation. **Actualiser** demande immédiatement les dernières données
+au fournisseur. Si la synchronisation échoue, un avertissement signale que
+la liste peut être ancienne. Les éléments reçus en partage sont vérifiés en direct.
+
+Quand vous consultez votre boîte de réception ou celle d’un agent que vous
+gérez, Galaris écoute les changements si le serveur accepte IMAP IDLE et
+qu’une écoute est disponible. La vérification toutes les 30 secondes peut
+alors confirmer que rien n’a changé sans interroger le fournisseur. Les
+vérifications du navigateur s’arrêtent quand l’onglet est masqué et reprennent
+à son retour. Plusieurs onglets partagent la même écoute.
+
+Après fermeture, Galaris actualise la première page de la boîte de réception
+consultée toutes les 15 minutes. Après un jour sans consultation, le délai
+passe à une heure, puis à six heures après trois jours. Cette actualisation
+ne marque aucun message comme lu et ne lance aucun travail pour un agent.
+
+Sur un petit écran, la flèche de retour ramène à la liste. La recherche
+porte sur le dossier sélectionné. Dans les filtres, activez **Tous les dossiers de la boîte**
+pour étendre la recherche aux dossiers accessibles. Par exemple, saisissez
+`from:alex subject:"ordre du jour" is:unread has:attachment`. Les critères
+`after:2026-03-01` et `before:2026-04-01` délimitent une période.
+Le lecteur affiche le HTML filtré, permet de passer au texte brut et de télécharger
+les pièces jointes. Les images distantes restent bloquées par défaut. Les afficher
+peut révéler à l’expéditeur que vous avez ouvert son message.
+Vous pouvez marquer le message comme lu, lui ajouter une étoile ou le déplacer.
+Pour agir sur plusieurs mails, cochez les messages ou la page entière, puis choisissez une action.
+L’archivage dépend des dossiers disponibles chez le fournisseur.
+
+Dans **Préférences de la boîte**, choisissez la densité, le regroupement des échanges
+de la page, les raccourcis et le délai de lecture automatique. Par défaut, ouvrir un message
+ne le marque pas comme lu. La mise en attente masque un message dans votre vue jusqu’à
+l’heure choisie. Retrouvez-le dans **En attente**. Les étiquettes colorées utilisent les
+mots-clés IMAP du serveur. Un déplacement peut être annulé si le fournisseur renvoie
+la référence de destination. Maj et Ctrl (Cmd sur Mac) permettent de sélectionner
+plusieurs lignes avant de les glisser vers un dossier accessible en écriture.
+
+**Réponse rapide** ouvre l’éditeur sous le message. Définissez votre signature et vos
+modèles dans les préférences. Pour différer un envoi, choisissez une date et une heure
+ou activez le délai d’annulation. Avant la prise en charge par le serveur, utilisez
+**Annuler** dans la notification ou **Annuler l’envoi** dans les brouillons.
+Un changement de droits ou de compte peut suspendre l’envoi. En cas de livraison
+incertaine, vérifiez la boîte d’envoi avant de renvoyer le message.
+
+Dans une boîte personnelle ou celle d’un agent géré, ouvrez **…** dans le lecteur.
+Selon vos droits, vous pouvez ajouter l’expéditeur aux contacts, préparer un événement
+ou une tâche, créer un document personnel ou copier une pièce jointe dans les fichiers
+d’un agent. Vérifiez le calendrier, la date, le destinataire et le texte proposé avant
+d’enregistrer. Les longs messages peuvent être abrégés, ce que signale une ellipse.
+
+Pour déléguer, résumer, extraire des informations ou préparer une réponse, relisez
+l’objectif du Work et choisissez l’agent. Vous pouvez aussi lancer un processus avec
+des données JSON modifiables. Ces actions transmettent une copie des données validées.
+Elles ne donnent aucun droit supplémentaire sur la boîte. Pour donner accès au message
+original, utilisez les règles de partage. Retrouvez le suivi sous **Opérations agentiques**.
+
+Sur ordinateur, faites glisser les deux poignées entre les dossiers, les messages et le lecteur.
+Au clavier, sélectionnez une poignée avec Tab puis utilisez les flèches gauche et droite.
+Un clic droit ou le bouton **…** ouvre les actions du dossier ou du message.
+Dans une boîte que vous gérez sans restriction de dossiers, utilisez **Nouveau dossier**
+ou créez un sous-dossier depuis son parent. Vous pouvez renommer ou déplacer un dossier
+personnel avec son contenu. Les partages directs suivent le déplacement et les droits
+hérités dépendent du nouveau parent. Les dossiers spéciaux sont protégés. La suppression
+d’un dossier sans sous-dossier efface définitivement ses messages et leurs partages.
+
+Si vous gérez la boîte, ouvrez **…** sur le dossier désigné par le serveur IMAP puis
+choisissez **Vider la corbeille** ou **Vider les spams**. Vérifiez la boîte et le dossier
+avant de confirmer. La suppression est définitive et inclut les messages masqués par
+les filtres. Les sous-dossiers et les règles de partage du dossier restent en place.
+Cette opération nécessite un serveur compatible avec la suppression ciblée par UID.
+
+**Nouveau message**, **Répondre**, **Répondre à tous** et **Transférer** ouvrent l’éditeur
+HTML avec sa barre d’outils. Ajoutez vos fichiers comme dans une tâche de projet.
+Vérifiez le compte expéditeur avant l’envoi. Le transfert reprend les pièces jointes.
+Pour reprendre une rédaction, choisissez **Brouillons** dans la même boîte. Galaris enregistre
+automatiquement et chiffre le texte et les fichiers pour votre usage personnel, même sur une
+boîte d’agent. Ces brouillons restent dans Galaris. Le dossier **Brouillons IMAP** présente
+les messages conservés chez le fournisseur. En cas d’envoi incertain, vérifiez les messages
+envoyés avant de réessayer. Un envoi accepté peut avoir échoué à enregistrer sa copie IMAP.
+
+Dans votre boîte personnelle, ouvrez **… → Règles de partage** pour partager un dossier,
+ses messages et ses sous-dossiers. Vous pouvez aussi ouvrir les règles d’un dossier parent
+pour modifier les droits hérités à leur source. Choisissez **Partager le message** pour
+limiter l’accès à un mail. Les droits accordés à une personne, un agent ou une équipe
+ne permettent ni d’envoyer depuis votre adresse ni de vider la corbeille ou les spams.
+Pour consulter les dossiers ou messages reçus en partage, ouvrez **Partagés avec moi**
+avec l’icône de dossier partagé, puis choisissez la source. Cette action est disponible
+même sans boîte personnelle. **Règles de partage** indique votre niveau d’accès au dossier.
+
+### Suivre les opérations agentiques
+
+Dans un message de la boîte d’un agent, dépliez
+**Opérations agentiques**. Ouvrez un travail de traitement, un travail délégué ou une
+exécution de processus pour en consulter le détail. La liste dépend des liens enregistrés
+pour ce message et de vos droits sur chaque ressource. La rubrique peut donc être vide.
+Consulter le mail vous-même ne donne aucun accord de traitement à l’agent.
+
+Chaque nouveau mail autorisé déclenche son propre travail de traitement. Avec le droit de
+consulter les travaux, ouvrez le travail dans **Opérations agentiques**
 pour voir son avancement, son résultat ou son erreur. Le travail reçoit le compte et la
 référence exacts du mail. Dream peut retenir les faits durables issus d'un traitement
 réussi. Si vous demandez un état récent, comme la livraison d'un colis, l'agent peut
@@ -434,7 +531,7 @@ Une valeur vide hérite du réglage global de la connexion ou de la valeur de re
 Par défaut, une adresse mail présente dans les **Contacts** de cet agent autorise directement
 le traitement. Un nom affiché, une autre adresse ou le carnet d’un autre agent ne suffit pas.
 Un expéditeur inconnu déclenche une autorisation commune auprès du responsable de l’agent,
-dans le Chat privé et dans **Permissions** ; elle peut aussi être examinée depuis Réception.
+dans le Chat privé et dans **Permissions**.
 Un refus ou une expiration ne déclenche aucune lecture ni travail. L’accord reprend automatiquement
 la réception, sans créer de travail en double. Les contacts sont projetés par Messenger après admission.
 
@@ -459,12 +556,10 @@ elle permet de lire les autres dossiers sans donner d’autorisation à l’agen
 Si une connexion Mail exige une validation humaine, son responsable désigné reçoit une demande
 privée dans le Chat pour chaque mail préparé. Vérifiez les destinataires, l’objet, l’aperçu du
 contenu et la liste des pièces jointes, puis autorisez ou refusez l'action.
-Le **Journal des mails** présente le contenu complet et le résultat de l’envoi ; il permet aussi
-de répondre à la même autorisation. La décision prise à un endroit s'applique aux deux.
+Vous pouvez aussi répondre à la demande dans **Permissions**.
 L’accord concerne uniquement ce mail et permet au travail de reprendre l'appel préparé :
 « accord enregistré » ne signifie pas encore « envoyé ». Sans réponse, le mail reste non envoyé ;
-une autorisation expirée exige une nouvelle demande. Les anciennes validations Mail encore
-en attente restent accessibles dans le journal.
+une autorisation expirée exige une nouvelle demande.
 
 Après acceptation du mail par SMTP, Galaris en conserve une copie dans le dossier « Envoyés »
 configuré ou annoncé par votre serveur. Si cette copie échoue, le reçu le précise sans

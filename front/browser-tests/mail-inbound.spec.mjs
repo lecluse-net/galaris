@@ -10,12 +10,9 @@ const receipt = {
 }
 
 async function setup(page, options = {}) {
-  await jsonRoute(page, '**/api/mail/outbound?*', { items: [], total: 0, limit: 50, offset: 0 })
-  await jsonRoute(page, '**/api/mail/outbound/agents', [{ id: 7, label: 'Synthetic agent' }])
-  await mount(page, 'app/connection/pages/mail.vue', {
+  await mount(page, 'app/connection/components/MailInboundJournal.vue', {
     privileges: options.privileges ?? (options.readonly ? ['CONNECTION_ACCESS'] : ['CONNECTION_ACCESS', 'CONNECTION_EDIT']),
   })
-  await page.getByRole('tab', { name: 'Reception', exact: true }).click()
 }
 
 for (const width of [390, 1440]) {
@@ -51,8 +48,6 @@ for (const width of [390, 1440]) {
       await page.keyboard.press('Enter')
       await expect.poll(() => answers).toEqual([{ approved, ...(remember ? { remember: true } : {}) }])
       await expect(dialog).toHaveCount(0)
-      await page.getByRole('tab', { name: 'Sending', exact: true }).click()
-      await expect(page.getByRole('region', { name: 'Delivery journal', exact: true })).toBeVisible()
     })
     }
   }

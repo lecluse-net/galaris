@@ -1,6 +1,16 @@
 use super::*;
 
 #[tokio::test]
+async fn idle_notices_arrivals_and_closes_the_socket_on_cancellation() {
+    let (port, peer) = fixture::serve_idle().await;
+    let mut subscription = idle::open(fixture::settings(port, Security::StartTls))
+        .await.unwrap().unwrap();
+    assert_eq!(timeout(Duration::from_secs(3), subscription.events.recv()).await.unwrap(), Some(()));
+    drop(subscription);
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn list_only_after_implicit_or_upgraded_tls() {
     for security in [Security::Tls, Security::StartTls] {
         let (port, fixture) = fixture::serve(security).await;

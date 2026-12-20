@@ -51,6 +51,22 @@ Active Mail connection
    → dedicated Work requesting mail_get for the opaque reference
 ```
 
+## Webmail synchronization
+
+Only an interactive inbox visit with full access enables synchronization.
+Visible tabs renew a shared IMAP IDLE listener every 30 seconds. Each server
+allows four listeners. It uses EXAMINE, groups events and notifies authorized
+readers over WebSocket. A checkpoint binds the page, its contents and the
+listener generation. An unchanged page younger than five minutes avoids an
+IMAP check and recount. Without IDLE the periodic check queries the provider.
+A 75-second lease checked every 15 seconds releases unused listeners.
+
+The `mail_sync_targets` table stores one deadline per visited connection.
+One job at a time refreshes the first 50 messages with previews. It checks
+privileges, ownership and configuration before and after IMAP. Loss of access
+removes the target. Provider failures slow retries. This is separate from
+agent polling and never creates a receipt.
+
 ## Reception and polling
 
 Inbound processing is restricted to the exact `INBOX` folder (case insensitive), excluding
@@ -80,8 +96,8 @@ already in this agent's Contacts and asks for unknown senders. Explicit On reque
 everyone; Active accepts all and Blocked rejects processing. Display names or another agent's
 contacts confer no trust. Bodies and attachments stay on IMAP before consent; denial adds
 no contact and admits no Work. Recovery uses the same receipt and rechecks connection,
-configuration and identity. Processing consent never authorizes SMTP sending. Private Chat,
-Permissions and the Mail journal's Reception tab share common decisions.
+configuration and identity. Processing consent never authorizes SMTP sending. Private Chat
+and Permissions share common decisions.
 See [0221](../../../../_bmad-output/decisions/0221-mail-inbound-consent-and-journal.md).
 
 ## Indexing authorized messages
@@ -223,12 +239,20 @@ to Ask without enabling blocked functions. An active policy without an active US
 before the mail is created. The Service is not auto-connected and remains absent from an agent's
 catalog until an administrator has created and activated its connection.
 
-The `/connection/mail` page, protected by `MAIL_ACCESS` or `MAIL_EDIT`, displays emails with a pending
-common authorization and historical `pending_approval` emails first, followed by the complete
-history. Both lists use server-side pagination capped
+Scheduling or cancelling a draft publishes `mail_schedule.wake` when the
+transaction commits. The signal carries no message data. The server reads
+up to twenty identifiers and delays, then waits for a signal or the next
+deadline. It discovers pending deliveries on restart and reconnection.
+The fallback check runs after five minutes when idle, or after five seconds
+while disconnected or retrying a batch. Dispatch locks the due draft and
+verifies the account, revision and permissions before reserving a single send.
+
+The `/mail` page requires `MAIL_ACCESS` or `MAIL_EDIT` and opens the viewer’s available mailboxes.
+The selector uses owner avatars from the authorized account catalogue.
+The journal API retains the pending and historical delivery lists. Both lists use server-side pagination capped
 at 500, an agent filter, and a search across the agent, sender, recipients, subject, and
 body. The details expose the relevant content, reviewer, and SMTP outcome, but never the raw
-MIME payload. Its navigation entry is visible only if at least one active Mail connection
+MIME payload. The Mail navigation entry is visible only if at least one active Mail connection
 exists; the page privilege continues to be checked independently. Approval and rejection
 routes add a contextual assertion: the current USER must be the official approver fixed on the
 mail, in addition to possessing `MAIL_EDIT` and `PERMISSION_DECIDE` in a web session.

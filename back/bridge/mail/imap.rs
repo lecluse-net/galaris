@@ -1,4 +1,4 @@
-//! Bounded, read-only IMAP discovery and live indexed message checks.
+//! Bounded IMAP sessions for discovery, folder management and live indexed message checks.
 //! Credentials are sent only after server authentication with TLS.
 
 use std::{
@@ -26,6 +26,8 @@ static TRUST: OnceCell<Arc<ClientConfig>> = OnceCell::const_new();
 #[cfg(test)]
 pub(super) mod fixture;
 pub(super) mod search;
+pub(super) mod folders;
+pub(super) mod idle;
 #[cfg(test)]
 mod tests;
 
@@ -186,35 +188,42 @@ async fn session<T: Send + 'static>(
     let password = quoted(&settings.password)?;
     let security = settings.security;
     bounded(settings, trust, move |socket, tls| {
-        let mut budget = MAX_RESPONSE;
-        let socket = if security == Security::StartTls {
-            let mut plain = BufReader::new(socket);
-            greeting(&mut plain, &mut budget)?;
-            command(&mut plain, &mut budget, "A0", "STARTTLS", |_, _| Ok(()))?;
-            if !plain.buffer().is_empty() {
-                return Err(Failure::Unavailable);
-            }
-            plain.into_inner()
-        } else {
-            socket
-        };
-        let mut wire = BufReader::new(StreamOwned::new(tls, socket));
-        if security == Security::Tls {
-            greeting(&mut wire, &mut budget)?;
-        }
-        command(
-            &mut wire,
-            &mut budget,
-            "A1",
-            &format!("LOGIN {username} {password}"),
-            |_, _| Ok(()),
-        )?;
-        command(&mut wire, &mut budget, "A2", "NOOP", |_, _| Ok(()))?;
+        let (mut wire, mut budget) = login(socket, tls, security, username, password)?;
         let result = read(&mut wire, &mut budget);
         let _ = write_command(&mut wire, "A4", "LOGOUT");
         result
     })
     .await
+}
+
+fn login(
+    socket: DeadlineIo, tls: ClientConnection, security: Security, username: String, password: String,
+) -> Result<(Wire, usize), Failure> {
+    let mut budget = MAX_RESPONSE;
+    let socket = if security == Security::StartTls {
+        let mut plain = BufReader::new(socket);
+        greeting(&mut plain, &mut budget)?;
+        command(&mut plain, &mut budget, "A0", "STARTTLS", |_, _| Ok(()))?;
+        if !plain.buffer().is_empty() {
+            return Err(Failure::Unavailable);
+        }
+        plain.into_inner()
+    } else {
+        socket
+    };
+    let mut wire = BufReader::new(StreamOwned::new(tls, socket));
+    if security == Security::Tls {
+        greeting(&mut wire, &mut budget)?;
+    }
+    command(
+        &mut wire,
+        &mut budget,
+        "A1",
+        &format!("LOGIN {username} {password}"),
+        |_, _| Ok(()),
+    )?;
+    command(&mut wire, &mut budget, "A2", "NOOP", |_, _| Ok(()))?;
+    Ok((wire, budget))
 }
 
 /// One shared deadline and connection limit for Mail protocols, including
@@ -298,6 +307,10 @@ fn quoted(value: &str) -> Result<String, Failure> {
 }
 
 pub(super) fn read_line(wire: &mut impl BufRead, budget: &mut usize) -> Result<Vec<u8>, Failure> {
+    read_bounded_line(wire, budget, MAX_LINE)
+}
+
+fn read_bounded_line(wire: &mut impl BufRead, budget: &mut usize, limit: usize) -> Result<Vec<u8>, Failure> {
     let mut line = Vec::new();
     loop {
         let pending = wire.fill_buf()?;
@@ -306,7 +319,7 @@ pub(super) fn read_line(wire: &mut impl BufRead, budget: &mut usize) -> Result<V
         }
         let end = pending.iter().position(|byte| *byte == b'\n');
         let count = end.map_or(pending.len(), |offset| offset + 1);
-        if line.len() + count > MAX_LINE || count > *budget {
+        if line.len() + count > limit || count > *budget {
             return Err(Failure::Unavailable);
         }
         *budget -= count;
@@ -350,8 +363,11 @@ fn command<S: Read + Write>(
     mut receive: impl FnMut(&[u8], Option<&[u8]>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     write_command(wire, tag, value)?;
+    // SEARCH returns all matching UIDs on one line, including for a short page.
+    // Keep the session budget and all other protocol line limits intact.
+    let line_limit = if value.starts_with("UID SEARCH ") { MAX_RESPONSE } else { MAX_LINE };
     loop {
-        let line = read_line(wire, budget)?;
+        let line = read_bounded_line(wire, budget, line_limit)?;
         if let Some(status) = tagged(&line, tag.as_bytes()) {
             return if status.eq_ignore_ascii_case(b"OK") {
                 Ok(())

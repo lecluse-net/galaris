@@ -13,6 +13,7 @@ pub(in crate::bridge::mail) struct Edit {
     destination: Option<String>,
     seen: Option<bool>,
     flagged: Option<bool>,
+    label: Option<(u8,bool)>,
 }
 
 impl Edit {
@@ -22,6 +23,12 @@ impl Edit {
         allowed: &[String],
         trash: Option<&str>,
     ) -> Result<Self, Failure> {
+        Self::parse(args, action, allowed, trash, None)
+    }
+
+    pub(in crate::bridge::mail) fn parse(
+        args: Value, action: Change, allowed: &[String], trash: Option<&str>, label: Option<(u8,bool)>,
+    ) -> Result<Self,Failure> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Input {
@@ -38,6 +45,8 @@ impl Edit {
                 && (allowed.is_empty() || allowed.iter().any(|a| same(a, name)))
         };
         let flags = query.seen.is_some() || query.flagged.is_some();
+        if let Some((n,_)) = label && (flags || !(1..=5).contains(&n)) { return Err(Failure::Configuration); }
+        let flags = flags || label.is_some();
         let destination = match action {
             Change::Flags if query.mailbox.is_none() && flags => None,
             Change::Move if !flags => Some(query.mailbox.ok_or(Failure::Configuration)?),
@@ -63,6 +72,7 @@ impl Edit {
             destination,
             seen: query.seen,
             flagged: query.flagged,
+            label,
         })
     }
 
@@ -144,6 +154,11 @@ impl Edit {
                 )?;
             }
         }
+        let mut labels = Vec::new();
+        if let Some((label, add)) = self.label {
+            let op = if add {'+'} else {'-'};
+            command(wire,budget,"C1",&format!("UID STORE {uid} {op}FLAGS.SILENT ($Label{label})"),|_,_|Ok(()))?;
+        }
         let mut flags = None;
         command(
             wire,
@@ -169,6 +184,7 @@ impl Edit {
                     });
                 if let Some(list) = list {
                     let set = list.split_ascii_whitespace().collect::<Vec<_>>();
+                    labels = (1u8..=5).filter(|n|set.contains(&format!("$LABEL{n}").as_str())).collect();
                     if flags
                         .replace((set.contains(&"\\SEEN"), set.contains(&"\\FLAGGED")))
                         .is_some()
@@ -180,11 +196,12 @@ impl Edit {
             },
         )?;
         let (seen, flagged) = flags.ok_or(Failure::Unavailable)?;
+        if self.label.is_some_and(|(n,add)| labels.contains(&n)!=add) { return Err(Failure::Configuration); }
         if self.seen.is_some_and(|s| s != seen) || self.flagged.is_some_and(|f| f != flagged) {
             return Err(Failure::Unavailable);
         }
         Ok(
-            json!({"ref":self.reference,"state":"flags-updated","seen":seen,"flagged":flagged,"new_ref":null}),
+            json!({"ref":self.reference,"state":"flags-updated","labels":labels,"seen":seen,"flagged":flagged,"new_ref":null}),
         )
     }
 

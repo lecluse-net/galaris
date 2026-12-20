@@ -20,6 +20,11 @@ export function accountLabel(account: PersonalConnection): string {
   return [account.service_label, identity, '#' + account.id].filter(Boolean).join(' · ')
 }
 
+export function useWorkspaceOwner() {
+  const auth = useAuthStore()
+  return computed(() => auth.user?.id)
+}
+
 export function useWorkspaceAccounts({ files, enabled, selfOnly = false }: { files?: Ref<boolean>; enabled?: Ref<boolean>; selfOnly?: boolean } = {}) {
   const auth = useAuthStore()
   const access = usePrivilegeStore()
@@ -27,7 +32,7 @@ export function useWorkspaceAccounts({ files, enabled, selfOnly = false }: { fil
   const canView = computed(() => access.hasAnyPrivilege([privileges.CONNECTION_ACCESS, privileges.CONNECTION_EDIT]))
   const canManage = computed(() => access.hasPrivilege(privileges.CONNECTION_EDIT))
   const canBrowse = computed(() => access.hasAnyPrivilege([privileges.FILE_ACCESS, privileges.FILE_EDIT]))
-  const owner = computed(() => auth.user?.id)
+  const owner = useWorkspaceOwner()
   const active = useActiveCatalogueReader(
     () => enabled?.value !== false && owner.value && canView.value && (!files || (files.value && canBrowse.value))
       ? 'connection-options' : undefined,

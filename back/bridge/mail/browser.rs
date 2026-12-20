@@ -27,13 +27,14 @@ pub(crate) struct Folder {
     pub name: String,
     pub delimiter: Option<String>,
     pub selectable: bool,
+    pub role: Option<&'static str>,
 }
 
 pub(crate) fn label(name: &str) -> String {
     imap::display_name(name)
 }
 
-fn failure(error: Failure) -> ApiError {
+pub(super) fn failure(error: Failure) -> ApiError {
     match error {
         Failure::Configuration => {
             ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Mail resource")
@@ -126,6 +127,7 @@ impl Account {
                 name: f.name,
                 delimiter: f.delimiter,
                 selectable: f.selectable,
+                role: f.role,
             })
             .collect())
     }
@@ -162,19 +164,21 @@ impl Account {
         Ok(body)
     }
 
-    pub(super) async fn search(&self, filters: Value) -> Result<Value, ApiError> {
+    pub(super) async fn search(&self, filters: Value, previews: bool, previous: Option<Value>) -> Result<Value, ApiError> {
         let query = search::Query::parse(filters, &self.allowed).map_err(failure)?;
-        search::search(self.settings.clone(), query)
+        search::sync_page(self.settings.clone(), query, previews, previous)
             .await
             .map_err(failure)
     }
 
     pub(super) async fn change(
         self,
-        input: Value,
+        mut input: Value,
         action: crate::app::services::native_capabilities::mail::Change,
     ) -> Result<Value, ApiError> {
-        let edit = search::Edit::new(input, action, &self.allowed, None).map_err(failure)?;
+        let label = input.as_object_mut().and_then(|o|o.remove("label"))
+            .map(serde_json::from_value::<(u8,bool)>).transpose().map_err(|_|failure(Failure::Configuration))?;
+        let edit = search::Edit::parse(input, action, &self.allowed, None, label).map_err(failure)?;
         edit.execute(self.settings, self.allowed)
             .await
             .map_err(failure)
@@ -195,7 +199,7 @@ impl Account {
         if !body.allowed(&self.allowed) {
             return Err(crate::app::connection::resources::unavailable());
         }
-        search::read(self.settings.clone(), body)
+        search::read(self.settings.clone(), body.for_webmail())
             .await
             .map_err(failure)
     }

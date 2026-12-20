@@ -125,8 +125,8 @@ requires `SERVICE_ACCESS` or `SERVICE_EDIT`.
 |---|---|
 | **Configure** | Providers & models, Agents, Services & connections, Skills |
 | **Act** | Chat, Goals, [Project management](project.md), Processes |
-| **Knowledge** | Documents, Files, Memory, Agenda, Contacts, Thematic dossiers |
-| **Monitor** | Dashboard, Activity, Usage, Dream, Permissions, Mail journal, Failure journal |
+| **Knowledge** | Documents, Files, Memory, Agenda, Mail, Contacts, Thematic dossiers |
+| **Monitor** | Dashboard, Activity, Usage, Dream, Permissions, Failure journal |
 | **Administer** | Preferences, Laboratory, Console, Users & Permissions, Plugins |
 | **Developers** (dev mode only) | Visual reference, Tool inventory |
 
@@ -134,7 +134,7 @@ Technical documentation may refer to “work items”, “Conversations” or �
 conversation histories are tabs inside **Activity**; the AI Lab is **Laboratory**.
 They are not additional sidebar menus. Use the generated map for labels in each language.
 
-## Agenda and Mail journal
+## Agenda and Mail
 
 **Knowledge → Agenda** (`/calendar`) opens on **Me**, even if you have no agents.
 Use the same selector to open your agents’ calendars and track their work items.
@@ -142,7 +142,8 @@ Month, Week, Day and Schedule views are available for all these calendars.
 Reading requires `CALENDAR_ACCESS` or `CALENDAR_EDIT`. Editing requires `CALENDAR_EDIT`. Connection creation remains under
 Services & connections. See [Agenda and Work launches](calendar.md). The former
 `/connection/calendars` link opens the same workspace. Agenda appears directly below Memory.
-The Mail journal separately uses
+[Knowledge → Mail](work.md#mail-journal) opens at `/mail`. The old `/connection/mail` link redirects there.
+Reading requires
 `MAIL_ACCESS` or `MAIL_EDIT`; send decisions also require `PERMISSION_DECIDE` and the
 designated approver identity.
 
@@ -962,7 +963,7 @@ privileges: one privilege within a group is sufficient; ancestor requirements al
 Creation, editing, sharing and deletion may require additional privileges enforced by the API.
 
 Some entries have availability conditions: **Chat** can be disabled globally; the
-**Mail journal** needs an available mail service; the **Console** depends on the embedded
+**Mail** needs an available mail service; the **Console** depends on the embedded
 executor; **Preferences → Browser** depends on browser availability. Harness submenus come
 from the server catalog. A section with no visible entries disappears. A direct link bypasses no permissions.
 

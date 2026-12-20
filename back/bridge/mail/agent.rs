@@ -503,9 +503,13 @@ impl Plan {
                 .await;
         }
         let (edit, _) = self.mutation.ok_or(InferenceError::Forbidden)?;
-        edit.execute(self.settings, self.allowed)
+        let result = edit.execute(self.settings, self.allowed)
             .await
-            .map_err(|_| InferenceError::Unavailable("Mail operation not confirmed."))
+            .map_err(|_| InferenceError::Unavailable("Mail operation not confirmed."))?;
+        if let Ok(mut db) = pool.acquire().await {
+            let _ = super::personal::cache::invalidate(&mut db, self.account, false).await;
+        }
+        Ok(result)
     }
 
     pub(crate) async fn status(&self, folders: Value) -> Option<Value> {

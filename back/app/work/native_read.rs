@@ -17,7 +17,7 @@ pub(crate) use memory::{
 };
 pub(crate) use origins::{
     active_browser_owners, agent_result_language, analysis_attempts, lineage_parents, lock_agent_source,
-    lock_execution_evidence, lock_mail_work_owner, lock_managed_revision, lock_plan,
+    lock_execution_evidence, lock_mail_work_owner, lock_managed_revision, lock_plan, mail_operations, requested_mail_operations,
     review_sources, source_requester,
 };
 

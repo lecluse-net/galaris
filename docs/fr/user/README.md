@@ -826,9 +826,8 @@ sur un abonnement personnel ChatGPT vers un modèle API admissible pour le même
 Il utilise le profil secondaire de l’agent s’il est renseigné, ou le profil de secours par défaut
 dans le cas contraire. Un bandeau dans le travail indique si la bascule a eu lieu ou quoi configurer
 si aucun modèle ne convient. L’expéditeur du mail reste visible comme contact dans le journal.
-Pour consulter vous-même la boîte d’un agent, ouvrez **Connaissances → Fichiers** et le Service
-du fournisseur portant le protocole Mail,
-puis un dossier IMAP et un message. Cette lecture ne donne aucun accord de traitement à l’agent.
+Pour consulter vos boîtes et celles de vos agents, ouvrez [Connaissances → Mails](work.md#mail-journal).
+Le navigateur de fichiers reste disponible pour consulter les dossiers IMAP.
 
 Dans une connexion portant le protocole **Mail**, **Dossiers de messagerie autorisés** affiche les dossiers de la
 boîte enregistrée avec des cases à cocher. Cochez les dossiers accessibles, ou activez

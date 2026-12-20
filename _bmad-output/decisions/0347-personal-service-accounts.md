@@ -61,8 +61,23 @@ to the owner's provider-selected Trash. A delegated agent can request flag
 changes under the Service's existing approval policy. Approval and execution
 both check the current grant and the original arguments.
 
-`POST /api/connections/{id}/mail/send` requires a web session, the account
-owner and mail editing rights. It accepts a message, optional base64 file
+`GET /api/mail/accounts` lists personal accounts, accounts of managed agents
+and shared resources. Administering another person's connection never grants
+mailbox access. Each IMAP operation rechecks the manager or effective sharing
+grant. Message lists use headers only, including individually shared messages.
+
+`/api/connections/{id}/mail/drafts` stores private, encrypted Galaris drafts
+by author and connection. Saves and deletes check the revision. SMTP acceptance
+removes only the submitted revision. Provider drafts remain separate.
+
+`GET /api/mail/operations` uses the incoming receipt or exact connection
+and message reference to find processing Work and its visible descendants.
+Process runs use the Process domain's existing live access policy.
+
+`POST /api/connections/{id}/mail/send` requires a web session, mail editing
+rights and either ownership or management of the account's agent. The human
+initiates the send. Autonomous agent actions retain their approval workflow.
+The endpoint accepts a message, optional base64 file
 attachments, an optional `reply_to_ref` for threading and a required
 `idempotency_key`. The sender is resolved from the connection.
 The server reserves the key before SMTP and keeps a private receipt in

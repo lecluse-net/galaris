@@ -17,6 +17,21 @@ export function pendingResource(entry: AttachmentEntry, agentId: number | null):
     mediaType: entry.media_type, size: entry.size, load: entry.load }
 }
 
+export type AttachmentFile = { name: string; size: number | null; load: (signal: AbortSignal) => Promise<File> }
+
+// A mail attachment needs a snapshot of the file, never a project link or a collection.
+export function attachmentFile(entry: AttachmentEntry, agentId: number | null): AttachmentFile | null {
+  if (entry.is_collection || (!entry.load && agentId === null)) return null
+  return {
+    name: entry.name, size: entry.size,
+    async load(signal) {
+      const blob = entry.load ? await entry.load(signal)
+        : await fileBrowserService.content(agentId!, entry.uri, false, signal, true)
+      return new File([blob], entry.name, { type: entry.media_type || blob.type })
+    },
+  }
+}
+
 export async function resolveAttachment(uri: string, agentId: number | null, signal: AbortSignal, canReadProjects: boolean): Promise<AttachmentEntry | null> {
   const reference = projectReference(uri)
   if (canReadProjects && reference) {

@@ -42,6 +42,7 @@ const SCOPE: &str = "FROM public.mail_inbound_receipts r WHERE ($1 OR EXISTS (
 const FILTERS: &str = "AND ($3::int IS NULL OR r.agent_id=$3) AND ($4::text IS NULL OR (
     r.sender_address ILIKE $4 OR r.subject ILIKE $4 OR r.agent_label ILIKE $4))";
 
+mod operations;
 mod outbound;
 #[cfg(test)]
 mod tests;
@@ -51,6 +52,7 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .merge(outbound::routes())
         .route("/api/mail/status", get(status))
+        .route("/api/mail/operations", get(operations::list))
         .route("/api/mail/inbound", get(list))
         .route("/api/mail/inbound/{receipt_id}", get(detail))
 }
@@ -249,8 +251,12 @@ async fn status(
     headers: HeaderMap,
 ) -> Result<Json<MailStatus>, ApiError> {
     let (mut tx, scope) = scoped(&state, &actor, &headers, false).await?;
-    let enabled =
-        has_active_mail_account_for_owner(&mut tx, (!scope.global).then_some(scope.viewer)).await?;
+    let enabled = has_active_mail_account_for_owner(
+        &mut tx,
+        (!scope.global).then_some(scope.viewer),
+        scope.viewer,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(MailStatus { enabled }))
 }

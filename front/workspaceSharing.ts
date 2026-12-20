@@ -1,7 +1,7 @@
 import { api } from '@/core/api'
 import type { SharingState, SharingUpdate } from '@/app/share'
 
-export type ResourceKind = 'file' | 'file_folder'
+export type ResourceKind = 'file' | 'file_folder' | 'mail_folder' | 'mail_message'
 
 export const workspaceSharing = {
   async read(id: number, kind: ResourceKind, locator: string) {

@@ -4373,8 +4373,7 @@ des Contacts de cet agent sont reconnues, les expéditeurs inconnus demandent l'
 Une règle explicite **Sur demande** s'applique à tous ; **Actif** accepte tous les expéditeurs,
 **Bloqué** refuse le traitement. Un refus ne lit rien et n'ajoute pas de contact. Seule l'INBOX
 exacte est admissible, sans ses sous-dossiers ; chercher ailleurs ne crée pas de réception.
-Le [Journal des mails](../user/work.md) sépare **Réception** et **Envoi**, avec décisions,
-erreurs et reprises. L'accord de traitement n'autorise jamais l'envoi d'une réponse.
+La page [Mails](../user/work.md) ouvre directement les boîtes accessibles. L'accord de traitement n'autorise jamais l'envoi d'une réponse.
 
 **Toujours interdire le traitement des mails** bloque `mail_process` sur cette connexion, pour
 tous les expéditeurs, sans lire les prochains corps ni créer de travail. La décision se modifie
@@ -4384,7 +4383,7 @@ L’agent lit le mail par son outil. La fin du travail **n’envoie pas automati
 l’expéditeur : un envoi SMTP est une action explicite. Les expéditeurs et destinataires observés
 alimentent le répertoire de contacts selon les preuves de réception/envoi.
 
-Dans le **Journal des mails → Réception**, ouvrez le message puis **Suivre le travail** pour consulter son résultat, ses attentes ou son erreur avec le droit de lecture des travaux. Si le travail automatique de réception devait utiliser un abonnement ChatGPT personnel, Galaris cherche un modèle admissible pour le même usage dans le profil de secours. La fiche de travail indique la bascule ou le réglage manquant. Pour modifier la fréquence de relève d’une boîte, réglez son intervalle en minutes dans la connexion. [Suivi du courrier entrant](../user/work.md)
+Dans **Mails → Réception**, ouvrez le message puis **Suivre le travail** pour consulter son résultat, ses attentes ou son erreur avec le droit de lecture des travaux. Si le travail automatique de réception devait utiliser un abonnement ChatGPT personnel, Galaris cherche un modèle admissible pour le même usage dans le profil de secours. La fiche de travail indique la bascule ou le réglage manquant. Pour modifier la fréquence de relève d’une boîte, réglez son intervalle en minutes dans la connexion. [Suivi du courrier entrant](../user/work.md)
 
 ### Préparer, approuver et envoyer
 
@@ -4401,7 +4400,7 @@ La connexion peut imposer une **validation humaine**. Dans ce cas :
 Seul le valideur figé sur le mail, avec les droits requis, peut décider. Modifier plus tard la
 configuration de la connexion ne réattribue pas un mail déjà en attente.
 Le valideur peut répondre dans son **chat privé** après inspection du contenu exact, ou dans
-le journal des mails. Une notification indisponible reste traçable et peut être réessayée.
+**Mails**. Une notification indisponible reste traçable et peut être réessayée.
 Les deux surfaces partagent les mêmes contrôles : des décisions concurrentes ne soumettent
 pas deux fois le message à SMTP.
 

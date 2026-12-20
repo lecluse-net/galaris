@@ -62,7 +62,7 @@ agendas, contacts ou fichiers du propriétaire.
 | Processus | `PROCESS_READ` | `PROCESS_EDIT`, lancement `PROCESS_LAUNCH`, administration `PROCESS_ADMIN` |
 | Catalogue des outils | `SERVICE_ACCESS` | `SERVICE_EDIT` |
 | Connexions | `CONNECTION_ACCESS` | `CONNECTION_EDIT` |
-| Journal des mails | `MAIL_ACCESS` | `MAIL_EDIT` ; décisions d'envoi : aussi `PERMISSION_DECIDE` |
+| Mails | `MAIL_ACCESS` | `MAIL_EDIT` ; décisions d'envoi : aussi `PERMISSION_DECIDE` |
 | Calendriers | `CALENDAR_ACCESS` | `CALENDAR_EDIT` |
 | Compétences | `SKILL_ACCESS` | `SKILL_EDIT`, affectations `SKILL_ASSIGN` |
 
@@ -83,7 +83,9 @@ son héritage exige `PERMISSION_DECIDE`. Bloquer, remettre sur demande ou révoq
 `PERMISSION_REVOKE`. L'identité de l'approbateur et la session web restent contrôlées.
 La gestion des paramètres d'une connexion ne remplace aucun de ces droits.
 
-Le Journal des mails conserve son contrôle du valideur désigné. Approuver ou rejeter un envoi
+Dans **Connaissances → Mails**, le droit de lecture couvre les boîtes personnelles, celles des agents gérés et les ressources partagées selon leurs droits effectifs. La gestion des connexions d’un autre utilisateur ne donne pas accès à son courrier. La rédaction et l’envoi demandent une session web et `MAIL_EDIT` sur une boîte personnelle ou un agent géré. Les brouillons restent privés pour chaque auteur.
+
+La page Mails conserve son contrôle du valideur désigné. Approuver ou rejeter un envoi
 exige une session web et les droits `MAIL_EDIT` et `PERMISSION_DECIDE`. Les calendriers se
 consultent et se configurent dans **Connaissances → Agenda** (`/connection/calendars`),
 sur les connexions du périmètre géré ; créer la connexion reste une opération Connexions.

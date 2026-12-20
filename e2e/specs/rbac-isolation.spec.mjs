@@ -20,7 +20,7 @@ const cases = [
     ['TOPIC', '/topic'], ['WORK', '/work?tab=work'],
     ['LLM_PROVIDER', '/llm?tab=providers'], ['LLM_MODEL', '/llm?tab=models'],
     ['LLM_PROFILE', '/llm?tab=profiles'], ['SERVICE', '/services?tab=tools'],
-    ['CONNECTION', '/services?tab=connections'], ['MAIL', '/connection/mail'],
+    ['CONNECTION', '/services?tab=connections'], ['MAIL', '/mail'],
     ['CALENDAR', '/connection/calendars'],
   ].flatMap(([prefix, path]) => ['ACCESS', 'EDIT'].map(suffix => [`${prefix}_${suffix}`, path])),
   // DbAdmin upgrades legacy Dataset roles to the corresponding Document privilege.

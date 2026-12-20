@@ -413,7 +413,7 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
     // response must never let a repeated web request submit a second copy.
     sqlx::query(
         "INSERT INTO public.role_privileges (role_id,privilege_id)
-        SELECT $1,id FROM public.privileges WHERE code IN ('MAIL_EDIT','PERMISSION_DECIDE')",
+        SELECT $1,id FROM public.privileges WHERE code IN ('MAIL_EDIT','PERMISSION_DECIDE','WORK_ACCESS')",
     )
     .bind(role)
     .execute(&pool)
@@ -473,6 +473,7 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
         &http,
         endpoint.trim_end_matches("/api/mail/connections"),
         service,
+        agent,
         owner,
         other,
         &owner_jwt,

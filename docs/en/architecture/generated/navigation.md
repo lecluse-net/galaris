@@ -88,6 +88,14 @@ The [navigation guide](../../user/navigation.md) explains tabs, the account menu
 - Additional conditions : —
 - Sources : `front/app/file_share/navigation.ts`
 
+## Knowledge → Mail
+
+- Route : `/mail`
+- Purpose : Personal and agent mailboxes
+- Menu visibility (privileges) : (MAIL_ACCESS OR MAIL_EDIT)
+- Additional conditions : knowledge.mailJournal: dynamic
+- Sources : `front/app/connection/navigation.ts`
+
 ## Knowledge → Memory
 
 - Route : `/memory`
@@ -151,14 +159,6 @@ The [navigation guide](../../user/navigation.md) explains tabs, the account menu
 - Menu visibility (privileges) : (DREAM_ACCESS)
 - Additional conditions : monitor.dream: dynamic
 - Sources : `front/app/dream/navigation.ts`
-
-## Monitor → Mail journal
-
-- Route : `/connection/mail`
-- Purpose : Permissions and journal of emails sent and received by agents
-- Menu visibility (privileges) : (MAIL_ACCESS OR MAIL_EDIT)
-- Additional conditions : monitor.mailJournal: dynamic
-- Sources : `front/app/connection/navigation.ts`
 
 ## Monitor → Permissions
 

@@ -216,7 +216,7 @@ The Mail **Allowed mail folders** (`allowed_mailboxes`) parameter also applies t
 and downloads: only listed folders can be accessed. A parent may appear to reach an allowed
 subfolder without exposing its own messages. An empty list allows all folders.
 
-To see whether an incoming email started a work item or track an outgoing email awaiting approval, open the [Mail journal](work.md#mail-journal).
+To see whether an incoming email started a work item or track an outgoing email awaiting approval, open [Mail](work.md#mail-journal).
 
 ## Search indexed resources
 

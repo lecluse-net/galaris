@@ -58,6 +58,10 @@ pub(crate) async fn serve_indexed() -> (u16, JoinHandle<()>) {
     serve_with_gate(Security::Tls, None, true, false, false, false).await
 }
 
+pub(in crate::bridge::mail) async fn serve_header() -> (u16, JoinHandle<()>) {
+    serve_with_gate(Security::Tls, None, false, true, false, false).await
+}
+
 pub(in crate::bridge::mail) async fn serve_browser() -> (u16, JoinHandle<()>) {
     serve_with_gate(Security::Tls, None, false, true, true, false).await
 }
@@ -110,6 +114,7 @@ async fn serve_with_gate(
         read,
         if edits { 3 } else { 0 },
         None,
+        None,
     )
     .await
 }
@@ -117,8 +122,79 @@ async fn serve_with_gate(
 pub(crate) async fn serve_archive() -> (u16, JoinHandle<()>, oneshot::Receiver<Vec<u8>>) {
     let (writer, mime) = oneshot::channel();
     let (port, worker) =
-        serve_scenario(Security::Tls, None, false, false, false, 0, Some(writer)).await;
+        serve_scenario(Security::Tls, None, false, false, false, 0, Some(writer), None).await;
     (port, worker, mime)
+}
+
+pub(in crate::bridge::mail) async fn serve_folder(command: &'static [u8], accepted: bool) -> (u16, JoinHandle<()>) {
+    serve_scenario(Security::Tls, None, false, false, false, 2, None, Some(FolderAction::Edit(command, accepted))).await
+}
+
+#[derive(Clone, Copy)]
+enum FolderAction {
+    Page,
+    Idle,
+    Edit(&'static [u8], bool),
+    Empty(bool),
+}
+
+pub(in crate::bridge::mail) async fn serve_pages() -> (u16, JoinHandle<()>) {
+    serve_scenario(Security::Tls, None, false, false, false, 5, None, Some(FolderAction::Page)).await
+}
+
+pub(super) async fn serve_idle() -> (u16, JoinHandle<()>) {
+    serve_scenario(Security::StartTls, None, false, false, false, 1, None, Some(FolderAction::Idle)).await
+}
+
+fn page_round<S: Read + Write>(wire: &mut BufReader<S>, round: usize) {
+    let mut budget = MAX_LINE;
+    let first = read_line(wire, &mut budget).unwrap();
+    if round >= 3 && first == b"I1 CAPABILITY" {
+        reply(wire, b"* CAPABILITY IMAP4rev1\r\nI1 OK\r\n");
+        expect(wire, b"A4 LOGOUT");
+        return;
+    }
+    assert_eq!(first, b"A3 LIST \"\" *");
+    reply(wire, b"* LIST () \"/\" INBOX\r\nA3 OK listed\r\n");
+    expect(wire, b"E1 EXAMINE \"INBOX\"");
+    let epoch = if round < 2 { 701 } else { 702 };
+    reply(wire, format!("* OK [UIDVALIDITY {epoch}] valid\r\nE1 OK selected\r\n").as_bytes());
+    expect(wire, b"A5 UID SEARCH CHARSET UTF-8 ALL");
+    let ids = (1..=50).map(|id| id.to_string()).collect::<Vec<_>>().join(" ");
+    reply(wire, format!("* SEARCH {ids}\r\nA5 OK found\r\n").as_bytes());
+    let mut commands = 0;
+    loop {
+        let mut budget = MAX_LINE;
+        let line = String::from_utf8(read_line(wire, &mut budget).unwrap()).unwrap();
+        if line == "A4 LOGOUT" { break }
+        if round >= 3 && line.starts_with("V1 UID FETCH ") {
+            reply(wire, b"V1 NO previews unavailable\r\n");
+            continue;
+        }
+        commands += 1;
+        std::thread::sleep(Duration::from_millis(10));
+        let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
+        assert_eq!(&fields[1..3], &["UID","FETCH"]);
+        assert_eq!(line.contains("HEADER.FIELDS"), round != 1);
+        let mut response = String::new();
+        for id in fields[3].split(',').rev() {
+            let flags = if round == 1 { "\\Seen" } else { "" };
+            if line.contains("HEADER.FIELDS") {
+                let headers = format!("Subject: Test {epoch}/{id}\r\nFrom: sender@example.test\r\n\r\n");
+                response += &format!("* {id} FETCH (FLAGS ({flags}) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)] {{{}}}\r\n{headers} UID {id})\r\n", headers.len());
+            } else {
+                assert!(line.ends_with("(UID FLAGS)"));
+                response += &format!("* {id} FETCH (UID {id} FLAGS ({flags}))\r\n");
+            }
+        }
+        response += &format!("{} OK fetched\r\n", fields[0]);
+        reply(wire, response.as_bytes());
+    }
+    assert_eq!(commands, 1, "The whole visible page fits in a single FETCH");
+}
+
+pub(in crate::bridge::mail) async fn serve_empty(accepted: bool) -> (u16, JoinHandle<()>) {
+    serve_scenario(Security::Tls, None, false, false, false, 1, None, Some(FolderAction::Empty(accepted))).await
 }
 
 async fn serve_scenario(
@@ -129,6 +205,7 @@ async fn serve_scenario(
     read: bool,
     edit_count: usize,
     mut archive: Option<oneshot::Sender<Vec<u8>>>,
+    folder_edit: Option<FolderAction>,
 ) -> (u16, JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -195,6 +272,49 @@ async fn serve_scenario(
                     expect(&mut wire, b"A4 LOGOUT");
                     return;
                 }
+                if let Some(FolderAction::Page) = folder_edit {
+                    return page_round(&mut wire, round);
+                }
+                if let Some(FolderAction::Idle) = folder_edit {
+                    expect(&mut wire, b"I1 CAPABILITY");
+                    reply(&mut wire, b"* CAPABILITY IMAP4rev1 IDLE\r\nI1 OK\r\n");
+                    expect(&mut wire, b"I2 EXAMINE INBOX");
+                    reply(&mut wire, b"* 4 EXISTS\r\nI2 OK\r\n");
+                    expect(&mut wire, b"I3 IDLE");
+                    reply(&mut wire, b"+ listening\r\n* OK heartbeat\r\n* 5 EXISTS\r\n");
+                    expect(&mut wire, b"DONE");
+                    return;
+                }
+                if let Some(FolderAction::Empty(accepted)) = folder_edit {
+                    expect(&mut wire, b"A3 LIST \"\" *");
+                    reply(&mut wire, b"* LIST (\\Junk) \"/\" Spam\r\n* LIST () \"/\" Notes\r\nA3 OK listed\r\n");
+                    if accepted {
+                        expect(&mut wire, b"P1 CAPABILITY");
+                        reply(&mut wire, b"* CAPABILITY IMAP4rev1 UIDPLUS\r\nP1 OK capabilities\r\n");
+                        expect(&mut wire, b"P2 SELECT \"Spam\"");
+                        reply(&mut wire, b"* 1 EXISTS\r\n* OK [UIDVALIDITY 701] stable\r\n* OK [UIDNEXT 24] next\r\nP2 OK [READ-WRITE] selected\r\n");
+                        expect(&mut wire, b"P3 UID STORE 1:23 +FLAGS.SILENT (\\Deleted)");
+                        reply(&mut wire, b"* 2 EXISTS\r\nP3 OK marked\r\n");
+                        expect(&mut wire, b"P4 UID EXPUNGE 1:23");
+                        reply(&mut wire, b"* 1 EXPUNGE\r\nP4 OK removed\r\n");
+                        expect(&mut wire, b"P5 UID SEARCH UID 1:23");
+                        reply(&mut wire, b"* SEARCH\r\nP5 OK verified\r\n");
+                    }
+                    expect(&mut wire, b"A4 LOGOUT");
+                    return;
+                }
+                if let Some(FolderAction::Edit(command, accepted)) = folder_edit {
+                    if round == 0 {
+                        expect(&mut wire, b"A3 LIST \"\" *");
+                        reply(&mut wire, b"* LIST () \"/\" INBOX\r\n* LIST () \"/\" Notes\r\n* LIST () \"/\" Notes/Todo\r\nA3 OK listed\r\n");
+                    } else {
+                        expect(&mut wire, command);
+                        if accepted { reply(&mut wire, b"A3 OK updated\r\n"); }
+                        else { reply(&mut wire, b"A3 NO refused\r\n"); }
+                    }
+                    expect(&mut wire, b"A4 LOGOUT");
+                    return;
+                }
                 expect(&mut wire, b"A3 LIST \"\" *");
                 if let Some(output)=archive{
                     reply(&mut wire,b"* LIST (\\Sent) \"/\" Sent\r\nA3 OK listed\r\n");
@@ -235,15 +355,17 @@ async fn serve_scenario(
                         expect(&mut wire,b"A4 LOGOUT");
                         return;
                     }
-                    expect(&mut wire,b"A5 UID SEARCH CHARSET UTF-8 SUBJECT \"Test\" SINCE 01-Feb-2025 UNSEEN");
-                    reply(&mut wire,b"* SEARCH 17 23 23\r\nA5 OK found\r\n");
-                    expect(&mut wire,b"F0 UID FETCH 23 (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID CONTENT-TYPE)])");
+                    if gate.is_some() {
+                        expect(&mut wire,b"A5 UID SEARCH CHARSET UTF-8 SUBJECT \"Test\" SINCE 01-Feb-2025 UNSEEN");
+                        reply(&mut wire,b"* SEARCH 17 23 23\r\nA5 OK found\r\n");
+                    }
+                    expect(&mut wire,b"F0 UID FETCH 23 (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)])");
                     if let Some((observed, permit)) = gate {
                         observed.send(()).unwrap();
                         permit.blocking_recv().unwrap();
                     }
                     let headers=b"Subject: =?utf-8?Q?Test_de_r=C3=A9ception?=\r\nFrom: Sender <sender@example.test>\r\nTo: fixture@example.test\r\nMessage-ID: <test-23@example.test>\r\nContent-Type: multipart/mixed; boundary=test\r\n\r\n";
-                    reply(&mut wire,format!("* 4 FETCH (FLAGS (\\Flagged) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] {{{}}}\r\n",headers.len()).as_bytes());
+                    reply(&mut wire,format!("* 4 FETCH (FLAGS (\\Flagged) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)] {{{}}}\r\n",headers.len()).as_bytes());
                     reply(&mut wire,headers);
                     reply(&mut wire,b" UID 23)\r\nF0 OK fetched\r\n");
                     expect(&mut wire,b"A4 LOGOUT");
@@ -428,7 +550,7 @@ async fn serve_submission(
 }
 
 pub(crate) async fn serve_flags() -> (u16, JoinHandle<()>) {
-    serve_scenario(Security::Tls, None, false, false, false, 1, None).await
+    serve_scenario(Security::Tls, None, false, false, false, 1, None, None).await
 }
 
 pub(crate) async fn serve_edits() -> (u16, JoinHandle<()>) {

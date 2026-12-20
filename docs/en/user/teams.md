@@ -140,7 +140,7 @@ rounds, visible in activity monitoring with the available identity information. 
 receives a request and allows or denies exchanges in `/permissions`. Consent is
 specific to this person on this connection and remains revocable. It creates no Galaris
 account and shares no resource. Mail has its own Contacts and consent procedure before admission,
-described in the [Mail journal](work.md). Permissions do not enable new channels: native Chat remains
+described in [Mail](work.md). Permissions do not enable new channels: native Chat remains
 human ↔ agent. Requests sent through messaging also enforce contact permissions.
 The remote user identifier remains visible in message details. The optional mapping in
 **My profile** only identifies a remote account and a Galaris account as the same person.

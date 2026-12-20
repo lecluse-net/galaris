@@ -140,8 +140,8 @@ Les valeurs secrètes sont masquées. La consultation nécessite `SERVICE_ACCESS
 |---|---|
 | **Configurer** | Fournisseurs & modèles, Agents, Services & connexions, Compétences |
 | **Agir** | Discussion, Objectifs, [Gestion de projet](project.md), Processus |
-| **Connaissances** | Documents, Fichiers, Mémoire, Agenda, Contacts, Sujets |
-| **Superviser** | Tableau de bord, Activité, Consommation, Dream, Permissions, Journal des mails, Journal des échecs |
+| **Connaissances** | Documents, Fichiers, Mémoire, Agenda, Mails, Contacts, Sujets |
+| **Superviser** | Tableau de bord, Activité, Consommation, Dream, Permissions, Journal des échecs |
 | **Administrer** | Préférences, Laboratoire, Console, Utilisateurs & Droits, Plugins |
 | **Développeurs** (mode dev uniquement) | Référence graphique, Inventaire des outils |
 
@@ -150,7 +150,7 @@ Dans la documentation technique, « Chat » correspond au menu **Discussion**,
 et « Lab IA » au **Laboratoire**. Ces termes désignent les mêmes domaines ; ils ne sont
 pas autant de menus supplémentaires.
 
-## Agenda et Journal des mails
+## Agenda et Mails
 
 **Connaissances → Agenda** (`/calendar`) s’ouvre sur **Moi**, même sans agent.
 Le même sélecteur donne accès aux agendas de vos agents et au suivi de leurs travaux.
@@ -160,7 +160,8 @@ La consultation demande `CALENDAR_ACCESS` ou `CALENDAR_EDIT`. La modification de
 Voir [Agenda et lancements de travaux](calendar.md). L’ancien lien `/connection/calendars`
 ouvre le même espace.
 L’entrée Agenda se trouve juste sous Mémoire.
-Le Journal des mails utilise séparément `MAIL_ACCESS` ou `MAIL_EDIT` ; décider un envoi
+[Connaissances → Mails](work.md#mail-journal) s’ouvre sur `/mail`. L’ancien lien `/connection/mail` y redirige.
+La consultation demande `MAIL_ACCESS` ou `MAIL_EDIT`. Décider un envoi
 demande aussi `PERMISSION_DECIDE` et le statut de valideur désigné.
 
 ## Fournisseurs, modèles et agents
@@ -1044,7 +1045,7 @@ parent s’appliquent aussi aux sous-menus. Les actions de création, modificati
 et suppression peuvent demander des droits supplémentaires, contrôlés par l’API.
 
 Certaines entrées ont aussi une condition de disponibilité : **Discussion** peut être
-désactivée globalement ; le **Journal des mails** demande un service mail disponible ;
+désactivée globalement ; **Mails** demande un service mail disponible ;
 la **Console** dépend de l’exécuteur intégré ; **Préférences → Navigateur** dépend de la
 disponibilité du navigateur. Les sous-menus de harnais proviennent du catalogue serveur.
 Une section sans entrée visible disparaît. Un lien direct ne contourne aucun droit.

@@ -234,7 +234,7 @@ Le paramètre Mail **Dossiers de messagerie autorisés** (`allowed_mailboxes`) s
 Un parent peut apparaître pour atteindre un sous-dossier autorisé, sans exposer ses propres
 messages. Une liste vide autorise tous les dossiers.
 
-Pour savoir si un e-mail reçu a déclenché un travail ou suivre un envoi soumis à validation, ouvrez le [journal des mails](work.md#mail-journal).
+Pour savoir si un e-mail reçu a déclenché un travail ou suivre un envoi soumis à validation, ouvrez [Mails](work.md#mail-journal).
 
 ## Rechercher dans les ressources indexées
 

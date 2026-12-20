@@ -4,7 +4,60 @@ pub(super) const MODELS: &[&Model] = &[
     &MAIL_INBOUND_RECEIPTS,
     &MAIL_OUTBOUND_DELIVERIES,
     &MAIL_PERSONAL_SUBMISSIONS,
+    &MAIL_DRAFTS,
+    &MAIL_PREFERENCES,
+    &MAIL_LINKS,
+    &MAIL_CACHE,
+    &MAIL_SYNC,
 ];
+
+// One schedule per visited inbox. Never retain credentials or a web token.
+const MAIL_SYNC: Model = Model {
+    table: "mail_sync_targets",
+    columns: &[
+        C::required("connection_id", "integer"),
+        C::required("user_id", "integer"),
+        C::optional("agent_id", "integer"),
+        C::optional("role_id", "integer"),
+        C::required("fingerprint", "bytea"),
+        C::required("last_viewed", "timestamptz"),
+        C::required("next_check", "timestamptz"),
+        C::required("failures", "integer").default("0"),
+    ],
+    constraints: &["PRIMARY KEY (connection_id)"],
+    foreign_keys: &[
+        "FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE CASCADE",
+        "FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE",
+        "FOREIGN KEY (agent_id) REFERENCES agents (id) ON DELETE CASCADE",
+        "FOREIGN KEY (role_id) REFERENCES roles (id) ON DELETE CASCADE",
+    ],
+    indexes: &[I::new("ix_mail_sync_due", &["next_check"])],
+};
+
+// Each encrypted projection is disposable. A page includes its UIDVALIDITY,
+// ordered message references, flags, previews and continuation cursor.
+const MAIL_CACHE: Model = Model {
+    table: "mail_cache_entries",
+    columns: &[
+        C::required("id", "uuid"),
+        C::required("connection_id", "integer"),
+        C::required("cache_key", "bytea"),
+        C::optional("mailbox_key", "bytea"),
+        C::required("kind", "text"),
+        C::required("revision", "uuid"),
+        C::optional("payload", "text"),
+        C::required("updated_at", "timestamptz").default("now()"),
+    ],
+    constraints: &[
+        "PRIMARY KEY (id)",
+        "UNIQUE (connection_id, cache_key)",
+        "CHECK (kind IN ('folders','counts','page','message'))",
+    ],
+    foreign_keys: &[
+        "FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE CASCADE",
+    ],
+    indexes: &[I::new("ix_mail_cache_updated", &["updated_at"])],
+};
 
 const MAIL_INBOUND_RECEIPTS: Model = Model {
     table: "mail_inbound_receipts",
@@ -156,4 +209,75 @@ const MAIL_PERSONAL_SUBMISSIONS: Model = Model {
     ],
     foreign_keys: &["FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE CASCADE"],
     indexes: &[],
+};
+
+const MAIL_DRAFTS: Model = Model {
+    table: "mail_drafts",
+    columns: &[
+        C::required("id", "uuid"),
+        C::required("connection_id", "integer"),
+        C::required("user_id", "integer"),
+        C::required("revision", "integer"),
+        C::required("preview", "text"),
+        C::required("payload", "text"),
+        C::optional("send_at", "timestamptz"),
+        C::optional("scheduled_envelope", "text"),
+        C::optional("send_state", "varchar(16)"),
+        C::required("updated_at", "timestamptz").default("now()"),
+    ],
+    constraints: &[
+        "PRIMARY KEY (id)",
+        "CONSTRAINT ck_mail_drafts_revision CHECK (revision > 0)",
+    ],
+    foreign_keys: &[
+        "FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE CASCADE",
+        "FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE",
+    ],
+    indexes: &[
+        I::new(
+            "ix_mail_drafts_connection_writer",
+            &["connection_id", "user_id", "updated_at"],
+        ),
+        I::new("ix_mail_drafts_due", &["send_at"]),
+        I::new("ix_mail_drafts_user", &["user_id"]),
+    ],
+};
+
+const MAIL_PREFERENCES: Model = Model {
+    table: "mail_preferences",
+    columns: &[
+        C::required("id","uuid"),
+        C::required("user_id","integer"),
+        C::required("connection_id","integer"),
+        C::required("revision","integer"),
+        C::required("payload","text"),
+    ],
+    constraints: &["PRIMARY KEY (id)", "UNIQUE (connection_id, user_id)"],
+    foreign_keys: &[
+        "FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE CASCADE",
+        "FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE",
+    ],
+    indexes: &[I::new("ix_mail_preferences_user", &["user_id"])],
+};
+
+const MAIL_LINKS: Model = Model {
+    table: "mail_activity_links",
+    columns: &[
+        C::required("id","uuid"),
+        C::required("user_id","integer"),
+        C::required("connection_id","integer"),
+        C::required("message_ref","varchar(2048)"),
+        C::optional("work_id","uuid"),
+        C::optional("run_id","uuid"),
+    ],
+    constraints: &["PRIMARY KEY (id)", "CHECK (num_nonnulls(work_id,run_id)=1)",
+        "UNIQUE (connection_id,user_id,message_ref,work_id)", "UNIQUE (connection_id,user_id,message_ref,run_id)"],
+    foreign_keys: &[
+        "FOREIGN KEY (connection_id) REFERENCES connections (id) ON DELETE CASCADE",
+        "FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE",
+        "FOREIGN KEY (work_id) REFERENCES work (id) ON DELETE CASCADE",
+        "FOREIGN KEY (run_id) REFERENCES process_runs (id) ON DELETE CASCADE",
+    ],
+    indexes: &[I::new("ix_mail_activity_user",&["user_id"]), I::new("ix_mail_activity_work",&["work_id"]),
+        I::new("ix_mail_activity_run",&["run_id"])],
 };

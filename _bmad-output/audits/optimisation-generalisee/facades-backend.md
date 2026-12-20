@@ -253,6 +253,7 @@ les files durables.
 | Inférence et flux | Jusqu’à 4 096 identifiants de résultat suivis et un signal de débordement. Les fichiers contiennent le flux rejouable. Le lecteur reprend à son curseur sans répéter la demande au fournisseur. Les décisions de coût, de capacité et d’annulation restent transactionnelles. |
 | Navigateur et bureau | Jusqu’à 2 048 entrées de propriété Browser. Le dernier départ libère la surveillance. Le délai d’inactivité et la grâce des appels en vol couvrent la disparition d’un client. Le bureau attend la demande, le consentement, la réponse ou l’expiration sans monopoliser de connexion. |
 | Agenda, objectifs, mémoire, Dream et Lab | Découverte à l’ouverture du service et après perte d’écoute. Réveil sur changement validé, arrivée à échéance, expiration du bail ou fin d’une dépendance. Pour les producteurs historiques, une vérification bornée reste possible. |
+| Courriels programmés | `mail_schedule.wake` ne transporte aucune donnée du message. Vingt identifiants et délais au plus par lecture. Redécouverte à 300 s, après déconnexion ou à la prochaine échéance. Reprise à 5 s hors ligne, quand une ligne est verrouillée ou en cas d’erreur. |
 | Présence et supervision | Dream renouvelle la présence du diffuseur toutes les 4 s et celle des destinataires de règles toutes les 10 s. Un arrêt brutal n’émet aucun événement. Les mesures de progression espacées de 10 s suivent aussi des valeurs qui changent sans transaction, comme la pression du pool et les âges. |
 
 Les libérations de créneaux d’inférence réveillent la file du fournisseur par
@@ -333,6 +334,18 @@ sur deux passages. Sa partie anonyme est respectivement de 46 516, 45 112 et
 45 004 Kio. Les pages de fichiers mappées contribuent aussi au total résident.
 Ces observations ne permettent pas d’isoler le coût de chaque magasin ni de
 conclure à une économie de mémoire sous charge.
+
+### Envois programmés
+
+Une autre mesure porte sur le serveur qui contient aussi la file des
+brouillons programmés. La base de test, après interruption et reprise,
+contient deux Works et deux Process terminés. Les deux séries d’une minute
+commencent au moins une minute après le démarrage, sans envoi à effectuer.
+Les lectures de la file des brouillons passent de douze à zéro. Le total
+hors commandes techniques, sonde et contrôles de santé passe de 95 à 83.
+Une transaction annulée portant `mail_schedule.wake` ne provoque aucune
+lecture. Deux signaux identiques validés dans une même transaction en
+provoquent une seule. Le contrôle de secours à cinq minutes reste actif.
 
 ### Journal des flux
 

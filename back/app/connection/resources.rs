@@ -23,6 +23,25 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+// An invalidation contains only a connection id. Resource grants never
+// subscribe a delegate to activity across the underlying mailbox.
+pub(crate) const MAIL_EVENTS: crate::core::websocket::EventPolicy = crate::core::websocket::EventPolicy {
+    subject: "mail",
+    privileges: &["MAIL_ACCESS", "MAIL_EDIT"],
+    explicit_subscription: &["invalidate"],
+    allow: |pool, actor, action, room, data| Box::pin(async move {
+        let Some(id) = data.as_i64().and_then(|id| i32::try_from(id).ok()) else { return Ok(None) };
+        if room.is_some() || action != "invalidate" { return Ok(None); }
+        let grants = authorize::granted_codes_in(pool, actor, &["MAIL_ACCESS","MAIL_EDIT","AGENT_MANAGE_ALL"]).await?;
+        if !grants.contains("MAIL_ACCESS") && !grants.contains("MAIL_EDIT") { return Ok(None); }
+        let allowed: bool = sqlx::query_scalar("SELECT EXISTS (
+            SELECT 1 FROM connections c LEFT JOIN agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+            WHERE c.active AND c.id=$1 AND (c.user_id=$2 OR (a.id IS NOT NULL AND ($3 OR a.user_id=$2))))")
+            .bind(id).bind(actor.user.id).bind(grants.contains("AGENT_MANAGE_ALL")).fetch_one(pool).await?;
+        Ok(allowed.then_some(Value::from(id)))
+    }),
+};
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/connections/{id}/sharing", get(inspect).put(replace))
@@ -511,5 +530,81 @@ async fn require_personal(
     .fetch_optional(db)
     .await?
     .ok_or_else(unavailable)?;
+    Ok(())
+}
+
+/// The owner sees where a policy is configured, without loading recipient lists.
+pub(crate) async fn shared_mail_folders(
+    db: &mut PgConnection,
+    id: i32,
+) -> Result<std::collections::BTreeSet<String>, sqlx::Error> {
+    let rows = sqlx::query_scalar(
+        "SELECT r.locator FROM public.connection_resource_shares r
+         JOIN public.share_configs s ON s.id=r.share_id
+         WHERE r.connection_id=$1 AND r.resource_kind='mail_folder' AND s.deleted_at IS NULL
+           AND (s.global_access>0 OR s.group_access>0 OR EXISTS
+                (SELECT FROM public.share_grants g WHERE g.share_id=s.id))",
+    )
+    .bind(id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Serialize provider hierarchy changes with sharing edits. A competing writer must
+/// restart from a fresh LIST, never replay a stale rename on a newly created folder.
+pub(crate) async fn lock_mail_tree(db: &mut PgConnection, id: i32) -> Result<(), ApiError> {
+    sqlx::query("SELECT id FROM public.connections WHERE id=$1 FOR UPDATE SKIP LOCKED")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Mailbox busy"))?;
+    Ok(())
+}
+
+/// Preserve policy ids and their effective user, agent and team grants across moves.
+/// The provider adapter alone interprets opaque message references and delimiters.
+pub(crate) async fn remap_mail_shares(
+    db: &mut PgConnection,
+    id: i32,
+    map: impl Fn(&str, &str) -> Result<Option<String>, ApiError>,
+) -> Result<(), ApiError> {
+    let rows = sqlx::query_as::<_, (Uuid, String, String)>(
+        "SELECT share_id,resource_kind,locator FROM public.connection_resource_shares
+         WHERE connection_id=$1 AND resource_kind IN ('mail_folder','mail_message') FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut removes = Vec::new();
+    let mut updates = Vec::new();
+    let mut paths = Vec::new();
+    for (key, kind, path) in rows {
+        match map(&kind, &path)? {
+            None => removes.push(key),
+            Some(new) if new.len() > 1800 => return Err(invalid("Mail reference too long")),
+            Some(new) if new != path => {
+                updates.push(key);
+                paths.push(new);
+            }
+            _ => {}
+        }
+    }
+    if !updates.is_empty() {
+        sqlx::query(
+            "UPDATE public.connection_resource_shares r SET locator=u.path
+             FROM unnest($1::uuid[],$2::text[]) AS u(id,path) WHERE r.share_id=u.id",
+        )
+        .bind(updates)
+        .bind(paths)
+        .execute(&mut *db)
+        .await?;
+    }
+    if !removes.is_empty() {
+        sqlx::query("DELETE FROM public.share_configs WHERE id=ANY($1)")
+            .bind(removes)
+            .execute(db)
+            .await?;
+    }
     Ok(())
 }

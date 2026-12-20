@@ -730,9 +730,8 @@ would use a personal ChatGPT subscription to an eligible API model for the same 
 It uses the agent’s secondary profile if set, or the default fallback profile otherwise.
 A banner on the work item shows whether failover occurred or what to configure if no model is
 suitable. The email sender remains visible as a contact in the journal.
-To browse an agent’s mailbox yourself, open **Knowledge → Files**, select the provider Service
-with the Mail protocol, then an IMAP folder
-and a message. Your reading does not authorize the agent to process the email.
+To browse your mailboxes and those of your agents, open [Knowledge → Mail](work.md#mail-journal).
+The file browser also provides access to IMAP folders.
 
 In a connection with the **Mail** protocol, **Allowed mail folders** lists the saved mailbox's folders with
 checkboxes. Select the accessible folders or enable **Access to all folders** (the default).

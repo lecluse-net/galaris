@@ -52,30 +52,18 @@ for (const scenario of [
       const mailFunction = functions.locator(scenario.mobile ? 'article' : 'tr').filter({ has: page.getByText('mail_send', { exact: true }) })
       await expect(mailFunction).toContainText('Règle configurée: Sur demande')
     } else if (scenario.channel === 'journal') {
-      await errors.settle()
-      await page.goto('/connection/mail')
-      const pending = page.getByRole('region', { name: 'En attente d’envoi', exact: true })
-      await expect(pending.getByText('Compte rendu synthétique', { exact: true }).first()).toBeVisible()
-      await withSidebarDismissal(page, () => pending.getByRole('button', { name: 'Examiner', exact: true }).click())
-      const dialog = page.getByRole('dialog')
-      await expect(dialog).toContainText('recipient@example.org')
-      await expect(dialog).toContainText('archive@example.org')
-      await expect(dialog).toContainText('rapport.txt')
-      await page.screenshot({ path: testInfo.outputPath('mail-journal-review.png'), fullPage: true, animations: 'disabled' })
-      const endpoint = scenario.status === 'sent' ? 'approve' : 'reject'
-      const answered = page.waitForResponse(response => response.request().method() === 'POST'
-        && new URL(response.url()).pathname === `/api/mail/outbound/${fixture.delivery_id}/${endpoint}`)
-      await dialog.getByRole('button', { name: scenario.status === 'sent' ? 'Valider et envoyer' : 'Rejeter', exact: true }).click()
-      const result = await answered
-      expect(result.ok(), await result.text()).toBeTruthy()
-      if (scenario.status === 'sent') {
-        const receipt = await result.json()
-        expect(['claimed', 'submitting', 'sent']).toContain(receipt.status)
-        await expect(page.getByText(receipt.status === 'sent'
-          ? 'Le mail a été validé et soumis au serveur SMTP.'
-          : 'Accord enregistré. Le travail reprendra l’envoi du mail.', { exact: true })).toBeVisible()
-      }
-      await expect(dialog).toHaveCount(0)
+      // The delivery journal remains an API. Interactive reviews use Chat and Permissions.
+      const receipt = await page.evaluate(async ({ id, approve }) => {
+        const endpoint = approve ? 'approve' : 'reject'
+        const response = await fetch(`/api/mail/outbound/${id}/${endpoint}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${localStorage.getItem('access_token')}`, 'Content-Type': 'application/json' },
+          body: approve ? undefined : JSON.stringify({ reason: 'Rejected for testing' }),
+        })
+        if (!response.ok) throw new Error(`Mail decision HTTP ${response.status}`)
+        return response.json()
+      }, { id: fixture.delivery_id, approve: scenario.status === 'sent' })
+      if (scenario.status === 'sent') expect(['claimed', 'submitting', 'sent']).toContain(receipt.status)
     } else {
       // Keyboard activation exercises the same persisted choice as a pointer click.
       await action.focus()

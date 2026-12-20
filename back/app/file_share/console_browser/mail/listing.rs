@@ -257,6 +257,7 @@ mod tests {
             name: name.into(),
             delimiter: delimiter.map(str::to_owned),
             selectable: true,
+            role: None,
         };
         let Ok(nodes) = tree(vec![
             folder("Projects.Example", Some(".")),

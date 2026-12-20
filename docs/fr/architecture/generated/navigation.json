@@ -351,6 +351,44 @@
       ]
     },
     {
+      "id": "knowledge.mailJournal",
+      "labels": {
+        "fr": "Mails",
+        "en": "Mail"
+      },
+      "breadcrumbs": {
+        "fr": [
+          "Connaissances",
+          "Mails"
+        ],
+        "en": [
+          "Knowledge",
+          "Mail"
+        ]
+      },
+      "route": "/mail",
+      "href": null,
+      "description": {
+        "fr": "Boîtes mail personnelles et des agents",
+        "en": "Personal and agent mailboxes"
+      },
+      "privilege_groups": [
+        [
+          "MAIL_ACCESS",
+          "MAIL_EDIT"
+        ]
+      ],
+      "conditions": [
+        {
+          "node": "knowledge.mailJournal",
+          "visibility": "dynamic"
+        }
+      ],
+      "sources": [
+        "front/app/connection/navigation.ts"
+      ]
+    },
+    {
       "id": "knowledge.memory",
       "labels": {
         "fr": "Mémoire",
@@ -619,44 +657,6 @@
       ],
       "sources": [
         "front/app/dream/navigation.ts"
-      ]
-    },
-    {
-      "id": "monitor.mailJournal",
-      "labels": {
-        "fr": "Journal des mails",
-        "en": "Mail journal"
-      },
-      "breadcrumbs": {
-        "fr": [
-          "Superviser",
-          "Journal des mails"
-        ],
-        "en": [
-          "Monitor",
-          "Mail journal"
-        ]
-      },
-      "route": "/connection/mail",
-      "href": null,
-      "description": {
-        "fr": "Autorisations et journal des courriels envoyés et reçus par les agents",
-        "en": "Permissions and journal of emails sent and received by agents"
-      },
-      "privilege_groups": [
-        [
-          "MAIL_ACCESS",
-          "MAIL_EDIT"
-        ]
-      ],
-      "conditions": [
-        {
-          "node": "monitor.mailJournal",
-          "visibility": "dynamic"
-        }
-      ],
-      "sources": [
-        "front/app/connection/navigation.ts"
       ]
     },
     {

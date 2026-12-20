@@ -36,11 +36,29 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
+#[derive(Deserialize)]
+struct PersonalLookup {
+    existing: Option<bool>,
+}
+
 async fn personal(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
+    Query(lookup): Query<PersonalLookup>,
 ) -> Result<Json<Value>, ApiError> {
+    if lookup.existing == Some(true) {
+        let mut tx = authorized(&state, &actor, &headers, Access::Read).await?;
+        let id: Option<i32> = sqlx::query_scalar(
+            "SELECT c.id FROM public.connections c JOIN public.services s ON s.id=c.service_id
+             WHERE c.user_id=$1 AND c.singleton_key=0 AND c.active
+               AND s.code='contact' AND NOT s.can_disable",
+        )
+        .bind(actor.user.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        return Ok(Json(json!({"connection_id":id})));
+    }
     // A concurrent first open must observe the winner's singleton after waiting.
     let mut tx = authorized(&state, &actor, &headers, Access::Provision).await?;
     let (id, changed) =

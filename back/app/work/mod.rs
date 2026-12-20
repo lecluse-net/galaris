@@ -62,7 +62,7 @@ pub(crate) use native_read::{
     MemoryCapture, file_memory_allowed, file_memory_scope, memory_capture, memory_scope,
     HarnessBlockers, active_browser_owners, agent_result_language, analysis_attempts, browse_files,
     harness_blockers, inspect_workflow_work_items, lineage_parents, lock_agent_source,
-    lock_execution_evidence, lock_mail_work_owner, lock_managed_revision, lock_plan,
+    lock_execution_evidence, lock_mail_work_owner, lock_managed_revision, lock_plan, mail_operations, requested_mail_operations,
     review_sources, room_page,
     room_tree_sql, source_requester,
 };

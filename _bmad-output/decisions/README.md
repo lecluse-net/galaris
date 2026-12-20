@@ -1,5 +1,7 @@
 # Décisions d'architecture
 
+- [0350 — Encrypted webmail snapshots](0350-webmail-snapshots.md)
+
 - [0349 — Domain facades and bounded server memory](0349-domain-entity-stores.md)
 - [0348 — Wake background workers on committed changes](0348-worker-wakeups.md)
 

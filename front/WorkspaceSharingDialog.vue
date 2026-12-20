@@ -3,6 +3,7 @@
     <q-card class="galaris-dialog-card workspace-sharing">
       <DialogHeader icon="share" :title="t('connection.personal.share', { name })" />
       <q-card-section class="galaris-dialog-body scroll">
+        <slot />
         <ResourceSharingPanel :item-id="locator" :reader="read" :writer="save" editable />
       </q-card-section>
     </q-card>
@@ -19,7 +20,12 @@ const props = defineProps<{ connectionId: number; kind: ResourceKind; name: stri
 const open = defineModel<boolean>({ required: true })
 const { t } = useI18n()
 const read = (locator: string) => workspaceSharing.read(props.connectionId, props.kind, locator)
-const save = (locator: string, data: SharingUpdate) => workspaceSharing.save(props.connectionId, props.kind, locator, data)
+const emit = defineEmits<{ saved: [] }>()
+async function save(locator: string, data: SharingUpdate) {
+  const result = await workspaceSharing.save(props.connectionId, props.kind, locator, data)
+  emit('saved')
+  return result
+}
 </script>
 
 <style scoped>

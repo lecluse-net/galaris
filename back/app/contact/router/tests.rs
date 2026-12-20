@@ -165,6 +165,8 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
     };
     let personal = format!("{origin}/api/address-books/personal");
     let open = || client.get(&personal).bearer_auth(&read_token).send();
+    let lookup = || client.get(&personal).query(&[("existing", true)]).bearer_auth(&read_token).send();
+    assert_eq!(json_body(lookup().await?, StatusCode::OK).await?["connection_id"], Value::Null);
     let (first, concurrent) = tokio::try_join!(open(), open())?;
     let book = json_body(first, StatusCode::OK).await?;
     assert_eq!(book, json_body(concurrent, StatusCode::OK).await?);
@@ -173,6 +175,7 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
         "SELECT xmin::text FROM public.connections WHERE id=$1",
     ).bind(account).fetch_one(&pool);
     let before = version().await?;
+    assert_eq!(json_body(lookup().await?, StatusCode::OK).await?["connection_id"], account);
     assert_eq!(book, json_body(open().await?, StatusCode::OK).await?);
     assert_eq!(before, version().await?, "reopening must not rewrite the account");
     assert_eq!(client.get(&personal).bearer_auth(&no_access).send().await?.status(), StatusCode::FORBIDDEN);

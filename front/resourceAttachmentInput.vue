@@ -6,22 +6,26 @@
       :loading="checking" :error="!!error" :error-message="error"
       @paste.stop.prevent="paste" @keydown.enter.stop.prevent="verify" />
   </div>
-  <ResourcePicker v-if="canBrowse && open" v-model="open" :busy="disabled" :error="error" @select="select" @files="upload" />
+  <ResourcePicker v-if="canBrowse && open" v-model="open" :agent-id="agentId" :busy="disabled" :error="error" @select="select" @files="upload" />
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AttachmentUpload } from '@/core/util'
-import { attachmentUri, pendingResource, resolveAttachment, type AttachmentEntry } from '@/attachmentUri'
+import { attachmentFile, type AttachmentFile, attachmentUri, pendingResource, resolveAttachment, type AttachmentEntry } from '@/attachmentUri'
 import type { PendingResource } from '@/app/file_share/interface'
 import ResourcePicker from '@/resourcePicker.vue'
 
-const { small, disabled, canBrowse, choose } = defineProps<{
+const { small, disabled, canBrowse, choose, agentId = null, chooseFiles, failure, fileOnly } = defineProps<{
+  agentId?: number | null
+  chooseFiles?: (entries: AttachmentFile[]) => Promise<boolean>
+  fileOnly?: string
+  failure?: string
   small: boolean
   disabled: boolean
   canBrowse: boolean
-  choose: (entries: PendingResource[]) => Promise<boolean>
+  choose?: (entries: PendingResource[]) => Promise<boolean>
 }>()
 const emit = defineEmits<{ pick: []; upload: [files: File[]] }>()
 const { t } = useI18n()
@@ -56,19 +60,25 @@ async function verify() {
   const controller = new AbortController()
   request = controller
   checking.value = true
-  const entry = await resolveAttachment(uri, null, controller.signal, true).catch(() => null)
+  const entry = await resolveAttachment(uri, agentId, controller.signal, true).catch(() => null)
   if (controller.signal.aborted) return
   checking.value = false
   if (!entry) error.value = t('attachmentLink.unavailable')
-  else await select([entry], null)
+  else await select([entry], agentId)
 }
 
 async function select(entries: AttachmentEntry[], owner: number | null) {
   if (disabled) return
-  if (await choose(entries.map(entry => pendingResource(entry, owner)))) {
+  let accepted = false
+  if (chooseFiles) {
+    const files = entries.map(entry => attachmentFile(entry, owner))
+    if (!files.every(file => file !== null)) { error.value = fileOnly || t('attachmentLink.invalid'); return }
+    accepted = await chooseFiles(files)
+  } else if (choose) accepted = await choose(entries.map(entry => pendingResource(entry, owner)))
+  if (accepted) {
     value.value = ''
     open.value = false
-  } else error.value = t('project.saveError')
+  } else error.value = failure || t('project.saveError')
 }
 </script>
 

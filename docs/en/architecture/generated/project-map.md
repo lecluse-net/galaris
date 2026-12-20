@@ -11,16 +11,16 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 39 declared frontend modules;
-- 703 backend dependency edges;
+- 709 backend dependency edges;
 - 239 frontend dependency edges;
-- 447 edges between `app`/`bridge` domains;
+- 449 edges between `app`/`bridge` domains;
 - 114 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 868 detected HTTP/WebSocket handlers;
-- 248 detected DbAdmin tables;
+- 880 detected HTTP/WebSocket handlers;
+- 253 detected DbAdmin tables;
 - 219 detected native MCP tools;
-- 65 detected Vue pages.
+- 66 detected Vue pages.
 
 ## Backend Modules
 
@@ -117,7 +117,7 @@ tests remain authoritative for behavior.
 | `app/services` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 1 |
 | `app/plugin` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 1 |
 | `app/browser` | yes | `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 1 |
-| `app/connection` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 6 |
+| `app/connection` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 7 |
 | `app/calendar` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 1 |
 | `app/skill` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `services`, `stores` | 1 |
 | `app/llm` | yes | `components`, `i18n.ts`, `navigation.ts`, `pages`, `presentation.ts`, `services`, `stores` | 3 |
@@ -232,7 +232,7 @@ tests remain authoritative for behavior.
 | `app.code` | `core.params` | `back/app/code/repositories/store.rs` |
 | `app.code` | `core.user` | `back/app/code/editor/controls.rs`, `back/app/code/editor/reservations.rs`, `back/app/code/editor/sessions.rs` |
 | `app.code` | `core.websocket` | `back/app/code/editor/sessions.rs` |
-| `app.connection` | `app.agent` | `back/app/connection/administration.rs`, `back/app/connection/refresh.rs` |
+| `app.connection` | `app.agent` | `back/app/connection/administration.rs`, `back/app/connection/refresh.rs`, `back/app/connection/runtime/mail.rs` |
 | `app.connection` | `app.calendar` | `back/app/connection/calendar_oauth.rs`, `back/app/connection/diagnostics.rs` |
 | `app.connection` | `app.console` | `back/app/connection/diagnostics.rs` |
 | `app.connection` | `app.contact` | `back/app/connection/diagnostics.rs` |
@@ -248,6 +248,8 @@ tests remain authoritative for behavior.
 | `app.connection` | `core.outbound_https` | `back/app/connection/mcp_oauth/refresh.rs`, `back/app/connection/oauth/discovery.rs` |
 | `app.connection` | `core.params` | `back/app/connection/agent_change.rs`, `back/app/connection/mcp_oauth.rs`, `back/app/connection/messenger_account.rs`, `back/app/connection/mod.rs`, `back/app/connection/parameters.rs`, `back/app/connection/runtime.rs` |
 | `app.connection` | `core.store` | `back/app/connection/administration.rs`, `back/app/connection/agent_change.rs`, `back/app/connection/refresh.rs` |
+| `app.connection` | `core.user` | `back/app/connection/runtime/mail.rs` |
+| `app.connection` | `core.websocket` | `back/app/connection/resources.rs` |
 | `app.console` | `app.connection` | `back/app/console/accounts.rs`, `back/app/console/bound.rs`, `back/app/console/provision.rs`, `back/app/console/router.rs`, `back/app/console/transport.rs` |
 | `app.console` | `app.llm` | `back/app/console/router.rs` |
 | `app.console` | `core.dbadmin` | `back/app/console/models.rs` |
@@ -632,7 +634,7 @@ tests remain authoritative for behavior.
 | `app.process` | `core.outbound_https` | `back/app/process/python_runner.rs` |
 | `app.process` | `core.params` | `back/app/process/definition_history.rs`, `back/app/process/export.rs`, `back/app/process/mcp/change.rs`, `back/app/process/mcp/change/discovery.rs`, `back/app/process/mcp/change/retry.rs`, `back/app/process/mcp/change/start.rs`, `back/app/process/metrics.rs`, `back/app/process/retention.rs`, `back/app/process/run_delete.rs`, `back/app/process/run_router/catalogue.rs`, `back/app/process/scheduled_worker.rs` |
 | `app.process` | `core.storage` | `back/app/process/mcp/change/delete.rs`, `back/app/process/resources/attachments.rs`, `back/app/process/resources/provenance.rs`, `back/app/process/run_inputs.rs`, `back/app/process/run_inputs/upload.rs` |
-| `app.process` | `core.user` | `back/app/process/definition_owner.rs`, `back/app/process/human_requests/delivery.rs`, `back/app/process/people.rs`, `back/app/process/signal_starts.rs` |
+| `app.process` | `core.user` | `back/app/process/definition_owner.rs`, `back/app/process/human_requests/delivery.rs`, `back/app/process/mod.rs`, `back/app/process/people.rs`, `back/app/process/signal_starts.rs` |
 | `app.process` | `core.websocket` | `back/app/process/mcp/change/signal.rs`, `back/app/process/rest_activities.rs`, `back/app/process/run_events.rs`, `back/app/process/scheduled_control.rs`, `back/app/process/scheduled_worker/schedule.rs` |
 | `app.project` | `app.agent` | `back/app/project/write.rs` |
 | `app.project` | `app.dream` | `back/app/project/mod.rs` |
@@ -778,19 +780,23 @@ tests remain authoritative for behavior.
 | `bridge.groq` | `app.llm` | `back/bridge/groq/mod.rs` |
 | `bridge.huggingface` | `app.image` | `back/bridge/huggingface/native_image.rs` |
 | `bridge.huggingface` | `app.llm` | `back/bridge/huggingface/mod.rs` |
-| `bridge.mail` | `app.connection` | `back/bridge/mail/administration.rs`, `back/bridge/mail/agent.rs`, `back/bridge/mail/browser.rs`, `back/bridge/mail/indexed.rs`, `back/bridge/mail/personal.rs` |
+| `bridge.mail` | `app.connection` | `back/bridge/mail/administration.rs`, `back/bridge/mail/agent.rs`, `back/bridge/mail/browser.rs`, `back/bridge/mail/indexed.rs`, `back/bridge/mail/personal.rs`, `back/bridge/mail/personal/accounts.rs`, `back/bridge/mail/personal/folders.rs`, `back/bridge/mail/personal/submission/scheduled.rs`, `back/bridge/mail/personal/sync.rs` |
 | `bridge.mail` | `app.contact` | `back/bridge/mail/agent/read.rs`, `back/bridge/mail/journal/outbound/review.rs` |
 | `bridge.mail` | `app.document` | `back/bridge/mail/agent/outbound/attachments.rs` |
 | `bridge.mail` | `app.messenger` | `back/bridge/mail/approval_notifications.rs`, `back/bridge/mail/journal/outbound/review.rs` |
+| `bridge.mail` | `app.process` | `back/bridge/mail/journal/operations.rs` |
 | `bridge.mail` | `app.services` | `back/bridge/mail/agent.rs`, `back/bridge/mail/agent/approval.rs`, `back/bridge/mail/agent/outbound.rs`, `back/bridge/mail/agent/outbound/origin.rs`, `back/bridge/mail/agent/read.rs`, `back/bridge/mail/browser.rs`, `back/bridge/mail/imap/search/change.rs`, `back/bridge/mail/personal.rs` |
-| `bridge.mail` | `app.work` | `back/bridge/mail/agent/outbound/attachments.rs` |
-| `bridge.mail` | `core.authorize` | `back/bridge/mail/approval_notifications.rs` |
+| `bridge.mail` | `app.signals` | `back/bridge/mail/personal/submission/scheduled.rs` |
+| `bridge.mail` | `app.work` | `back/bridge/mail/agent/outbound/attachments.rs`, `back/bridge/mail/journal/operations.rs` |
+| `bridge.mail` | `core.authorize` | `back/bridge/mail/approval_notifications.rs`, `back/bridge/mail/personal/workspace.rs` |
 | `bridge.mail` | `core.dbadmin` | `back/bridge/mail/dbadmin.rs`, `back/bridge/mail/models.rs` |
 | `bridge.mail` | `core.events` | `back/bridge/mail/journal/outbound/review.rs` |
+| `bridge.mail` | `core.health` | `back/bridge/mail/personal/submission/scheduled.rs`, `back/bridge/mail/personal/watching.rs` |
 | `bridge.mail` | `core.http` | `back/bridge/mail/diagnostic.rs`, `back/bridge/mail/mod.rs` |
-| `bridge.mail` | `core.params` | `back/bridge/mail/agent.rs`, `back/bridge/mail/diagnostic.rs`, `back/bridge/mail/indexed.rs` |
+| `bridge.mail` | `core.params` | `back/bridge/mail/agent.rs`, `back/bridge/mail/diagnostic.rs`, `back/bridge/mail/indexed.rs`, `back/bridge/mail/personal/cache.rs`, `back/bridge/mail/personal/drafts.rs` |
 | `bridge.mail` | `core.storage` | `back/bridge/mail/personal/submission.rs` |
 | `bridge.mail` | `core.user` | `back/bridge/mail/administration/access.rs`, `back/bridge/mail/agent/outbound.rs`, `back/bridge/mail/agent/outbound/message.rs`, `back/bridge/mail/browser.rs`, `back/bridge/mail/diagnostic.rs`, `back/bridge/mail/journal/outbound.rs`, `back/bridge/mail/smtp.rs` |
+| `bridge.mail` | `core.websocket` | `back/bridge/mail/personal/cache.rs`, `back/bridge/mail/personal/submission/scheduled.rs` |
 | `bridge.mammouth` | `app.llm` | `back/bridge/mammouth/mod.rs` |
 | `bridge.matrix` | `app.messenger` | `back/bridge/matrix/directory.rs`, `back/bridge/matrix/incoming/message.rs`, `back/bridge/matrix/response.rs` |
 | `bridge.matrix` | `app.voice` | `back/bridge/matrix/voice.rs`, `back/bridge/matrix/voice/outgoing.rs` |
@@ -892,14 +898,14 @@ tests remain authoritative for behavior.
 | `app/chat` | `core/user` | `front/app/chat/code/components/CodeEditorHost.vue`, `front/app/chat/components/ChatProfilePreferences.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/RoomList.vue`, `front/app/chat/pages/index.vue`, `front/app/chat/useComposerDraft.ts` |
 | `app/chat` | `core/util` | `front/app/chat/code/components/CodeWorkspaceDialog.vue`, `front/app/chat/code/components/CodeWorkspacePane.vue`, `front/app/chat/code/components/RepositoryBrowser.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ChatDocumentPane.vue`, `front/app/chat/components/ChatDocumentSearchDialog.vue`, `front/app/chat/components/ChatExecutionDetails.vue`, `front/app/chat/components/Composer.vue`, `front/app/chat/components/ConversationDocumentDialog.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessDialog.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/EmbeddedConversationPanel.vue`, `front/app/chat/components/InteractionChoice.vue`, `front/app/chat/components/InternalParticipantAvatar.vue`, `front/app/chat/components/MarkdownAttachmentPreview.vue`, `front/app/chat/components/MessageResourcePreviews.vue`, `front/app/chat/components/MessageTimeline.vue`, `front/app/chat/components/RoomCreateDialog.vue`, `front/app/chat/components/RoomList.vue`, `front/app/chat/components/RoomPreferencesDialog.vue`, `front/app/chat/components/SafeMessageContent.vue`, `front/app/chat/conversationPanel.ts`, `front/app/chat/pages/index.vue`, `front/app/chat/richContent.ts`, `front/app/chat/services/chatService.ts`, `front/app/chat/stores/chat.ts`, `front/app/chat/useChatAvatar.ts`, `front/app/chat/useDeepConversation.ts` |
 | `app/chat` | `core/websocket` | `front/app/chat/components/AgentExecutionTrace.vue`, `front/app/chat/components/AgentWorkItemsPanel.vue`, `front/app/chat/components/ConversationDocumentsPanel.vue`, `front/app/chat/components/ConversationProcessesPanel.vue`, `front/app/chat/components/EmbeddedConversationPanel.vue`, `front/app/chat/pages/index.vue`, `front/app/chat/stores/chat.ts`, `front/app/chat/stores/inbox.ts`, `front/app/chat/useChatHomeActivity.ts`, `front/app/chat/useDeepConversation.ts`, `front/app/chat/useMessagePreviewFreshness.ts` |
-| `app/connection` | `app/agent` | `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/index.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/services/permissionDashboardSources.ts` |
+| `app/connection` | `app/agent` | `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/components/webmail/MailAccountAvatar.vue`, `front/app/connection/index.ts`, `front/app/connection/pages/permissions.vue`, `front/app/connection/services/permissionDashboardSources.ts` |
 | `app/connection` | `app/calendar` | `front/app/connection/pages/calendars.vue`, `front/app/connection/services/calendarService.ts` |
 | `app/connection` | `app/console` | `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConsoleSoftwareBadges.vue` |
 | `app/connection` | `app/services` | `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/services/connectionService.ts`, `front/app/connection/services/permissionDashboardSources.ts` |
-| `app/connection` | `core/api` | `front/app/connection/availability.ts`, `front/app/connection/components/McpOAuthConnection.vue`, `front/app/connection/pages/oauth-callback.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/services/connectionService.ts`, `front/app/connection/services/mailService.ts`, `front/app/connection/services/mcpOAuthService.ts`, `front/app/connection/services/permissionDashboardSources.ts`, `front/app/connection/services/permissionService.ts`, `front/app/connection/stores/connectionStore.ts` |
-| `app/connection` | `core/authorize` | `front/app/connection/availability.ts`, `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/PermissionDashboardPanel.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/navigation.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/services/permissionDashboardSources.ts`, `front/app/connection/useMailApprovers.ts` |
+| `app/connection` | `core/api` | `front/app/connection/availability.ts`, `front/app/connection/components/McpOAuthConnection.vue`, `front/app/connection/components/webmail/MailComposer.vue`, `front/app/connection/components/webmail/WebmailPanel.vue`, `front/app/connection/pages/oauth-callback.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/services/connectionService.ts`, `front/app/connection/services/mailService.ts`, `front/app/connection/services/mcpOAuthService.ts`, `front/app/connection/services/permissionDashboardSources.ts`, `front/app/connection/services/permissionService.ts`, `front/app/connection/services/webmail.ts`, `front/app/connection/stores/connectionStore.ts` |
+| `app/connection` | `core/authorize` | `front/app/connection/availability.ts`, `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/PermissionDashboardPanel.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/components/webmail/MailComposer.vue`, `front/app/connection/components/webmail/MailOperations.vue`, `front/app/connection/components/webmail/MailReader.vue`, `front/app/connection/components/webmail/WebmailPanel.vue`, `front/app/connection/navigation.ts`, `front/app/connection/services/permissionDashboardSources.ts`, `front/app/connection/useMailApprovers.ts` |
 | `app/connection` | `core/navigation` | `front/app/connection/navigation.ts`, `front/app/connection/pages/mail.vue` |
-| `app/connection` | `core/util` | `front/app/connection/availability.ts`, `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/ConnectionTestButton.vue`, `front/app/connection/components/ConsoleSoftwareBadges.vue`, `front/app/connection/components/FunctionPolicyToggle.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/PermissionToolBrowser.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/index.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/permissionPresentation.ts`, `front/app/connection/services/connectionService.ts`, `front/app/connection/services/mailService.ts`, `front/app/connection/stores/connectionStore.ts` |
+| `app/connection` | `core/util` | `front/app/connection/availability.ts`, `front/app/connection/components/ActionAuthorizations.vue`, `front/app/connection/components/AuthorizationManager.vue`, `front/app/connection/components/ConnectionForm.vue`, `front/app/connection/components/ConnectionList.vue`, `front/app/connection/components/ConnectionTestButton.vue`, `front/app/connection/components/ConsoleSoftwareBadges.vue`, `front/app/connection/components/FunctionPolicyToggle.vue`, `front/app/connection/components/MailInboundJournal.vue`, `front/app/connection/components/PermissionToolBrowser.vue`, `front/app/connection/components/RuntimePermissions.vue`, `front/app/connection/components/webmail/MailAccountAvatar.vue`, `front/app/connection/components/webmail/MailActions.vue`, `front/app/connection/components/webmail/MailComposer.vue`, `front/app/connection/components/webmail/MailFolders.vue`, `front/app/connection/components/webmail/MailOperations.vue`, `front/app/connection/components/webmail/MailPanes.vue`, `front/app/connection/components/webmail/MailPreferences.vue`, `front/app/connection/components/webmail/MailReader.vue`, `front/app/connection/components/webmail/MailSnooze.vue`, `front/app/connection/components/webmail/MailboxView.vue`, `front/app/connection/index.ts`, `front/app/connection/pages/mail.vue`, `front/app/connection/pages/permissions.vue`, `front/app/connection/permissionPresentation.ts`, `front/app/connection/services/connectionService.ts`, `front/app/connection/services/mailService.ts`, `front/app/connection/services/webmail.ts`, `front/app/connection/stores/connectionStore.ts` |
 | `app/console` | `core/api` | `front/app/console/navigation.ts`, `front/app/console/services/consoleService.ts`, `front/app/console/stores/consoleStore.ts` |
 | `app/console` | `core/authorize` | `front/app/console/navigation.ts`, `front/app/console/pages/executor.vue` |
 | `app/console` | `core/navigation` | `front/app/console/navigation.ts`, `front/app/console/pages/executor.vue` |
@@ -1012,14 +1018,14 @@ tests remain authoritative for behavior.
 | `app/process` | `core/util` | `front/app/process/components/BpmnCanvas.vue`, `front/app/process/components/ExternalProcessEditor.vue`, `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeActivityDetails.vue`, `front/app/process/components/NativeProcessEditor.vue`, `front/app/process/components/NativeRunDialog.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/NativeRunsTable.vue`, `front/app/process/components/ProcessActors.vue`, `front/app/process/components/ProcessCompletionRulesDialog.vue`, `front/app/process/components/ProcessInputEditor.vue`, `front/app/process/components/ProcessPreview.vue`, `front/app/process/components/ProcessRegressionDialog.vue`, `front/app/process/components/ProcessRunDetailContent.vue`, `front/app/process/components/ProcessRunStatusBadge.vue`, `front/app/process/components/ProcessRunVariables.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/components/ProcessSettingsDialog.vue`, `front/app/process/components/ProcessSharingDraft.vue`, `front/app/process/components/ProcessSimulationDialog.vue`, `front/app/process/components/ProcessThumbnail.vue`, `front/app/process/components/ProcessVariableDeclarations.vue`, `front/app/process/components/ProcessVariableHistory.vue`, `front/app/process/composables/useProcessRunHistory.ts`, `front/app/process/contracts.ts`, `front/app/process/index.ts`, `front/app/process/pages/index.vue`, `front/app/process/richContent.ts`, `front/app/process/services/nativeProcessService.ts` |
 | `app/process` | `core/websocket` | `front/app/process/components/ExternalRunDialog.vue`, `front/app/process/components/NativeRunPanel.vue`, `front/app/process/components/ProcessRunsPanel.vue`, `front/app/process/composables/useProcessRunRefresh.ts` |
 | `app/project` | `app/agent` | `front/app/project/components/TaskActivity.vue` |
-| `app/project` | `app/file_share` | `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskAttachmentInput.vue`, `front/app/project/components/TaskDialog.vue` |
+| `app/project` | `app/file_share` | `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskDialog.vue` |
 | `app/project` | `app/share` | `front/app/project/components/ProjectDialog.vue`, `front/app/project/components/TaskProperties.vue`, `front/app/project/detailTypes.ts`, `front/app/project/pages/index.vue`, `front/app/project/service.ts` |
 | `app/project` | `app/topic` | `front/app/project/components/TaskTopics.vue`, `front/app/project/pages/index.vue` |
 | `app/project` | `core/api` | `front/app/project/components/TaskDialog.vue`, `front/app/project/presentation.ts`, `front/app/project/projectSession.ts`, `front/app/project/service.ts`, `front/app/project/useProjectReader.ts` |
 | `app/project` | `core/authorize` | `front/app/project/components/CategorySelect.vue`, `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskDialog.vue`, `front/app/project/components/TaskTopics.vue`, `front/app/project/navigation.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/projects.vue`, `front/app/project/pages/settings.vue`, `front/app/project/richContent.ts`, `front/app/project/useProjectReader.ts` |
 | `app/project` | `core/navigation` | `front/app/project/navigation.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/projects.vue`, `front/app/project/pages/settings.vue` |
 | `app/project` | `core/user` | `front/app/project/components/TaskActivity.vue`, `front/app/project/components/TaskProperties.vue`, `front/app/project/projectSession.ts` |
-| `app/project` | `core/util` | `front/app/project/components/CategoryDialog.vue`, `front/app/project/components/CategorySelect.vue`, `front/app/project/components/Kanban.vue`, `front/app/project/components/ProjectCard.vue`, `front/app/project/components/ProjectCatalogEditor.vue`, `front/app/project/components/ProjectDialog.vue`, `front/app/project/components/ProjectResourceCard.vue`, `front/app/project/components/ProjectSelect.vue`, `front/app/project/components/TaskActivity.vue`, `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskAttachmentInput.vue`, `front/app/project/components/TaskChildren.vue`, `front/app/project/components/TaskDialog.vue`, `front/app/project/components/TaskLinks.vue`, `front/app/project/components/TaskProperties.vue`, `front/app/project/components/TaskTracking.vue`, `front/app/project/components/TaskWork.vue`, `front/app/project/components/TimeDialog.vue`, `front/app/project/interface.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/projects.vue`, `front/app/project/pages/settings.vue`, `front/app/project/richContent.ts`, `front/app/project/service.ts`, `front/app/project/useProjectReader.ts` |
+| `app/project` | `core/util` | `front/app/project/components/CategoryDialog.vue`, `front/app/project/components/CategorySelect.vue`, `front/app/project/components/Kanban.vue`, `front/app/project/components/ProjectCard.vue`, `front/app/project/components/ProjectCatalogEditor.vue`, `front/app/project/components/ProjectDialog.vue`, `front/app/project/components/ProjectResourceCard.vue`, `front/app/project/components/ProjectSelect.vue`, `front/app/project/components/TaskActivity.vue`, `front/app/project/components/TaskAttachment.vue`, `front/app/project/components/TaskChildren.vue`, `front/app/project/components/TaskDialog.vue`, `front/app/project/components/TaskLinks.vue`, `front/app/project/components/TaskProperties.vue`, `front/app/project/components/TaskTracking.vue`, `front/app/project/components/TaskWork.vue`, `front/app/project/components/TimeDialog.vue`, `front/app/project/interface.ts`, `front/app/project/pages/index.vue`, `front/app/project/pages/projects.vue`, `front/app/project/pages/settings.vue`, `front/app/project/richContent.ts`, `front/app/project/service.ts`, `front/app/project/useProjectReader.ts` |
 | `app/project` | `core/websocket` | `front/app/project/useProjectReader.ts` |
 | `app/services` | `app/agent` | `front/app/services/components/ServiceMcpDiagnosticDialog.vue` |
 | `app/services` | `core/api` | `front/app/services/components/ServiceGlobalParameters.vue`, `front/app/services/components/ServiceImportDialog.vue`, `front/app/services/components/ServiceMcpDiagnosticDialog.vue`, `front/app/services/components/ServicesList.vue`, `front/app/services/services/serviceApi.ts`, `front/app/services/stores/serviceStore.ts` |
@@ -1129,9 +1135,9 @@ tests remain authoritative for behavior.
 | `app.calendar` | 9 | `app.agent`, `app.connection`, `app.contact`, `app.memory`, `app.process`, `app.services`, `app.signals`, `app.work`, `bridge.calendar` |
 | `app.voice` | 9 | `app.agent`, `app.chat`, `app.harness`, `app.llm`, `app.messenger`, `app.signals`, `app.topic`, `bridge.matrix`, `bridge.openai` |
 | `app.contact` | 8 | `app.agent`, `app.connection`, `app.conversation`, `app.harness`, `app.memory`, `app.services`, `app.work`, `bridge.calendar` |
+| `bridge.mail` | 8 | `app.connection`, `app.contact`, `app.document`, `app.messenger`, `app.process`, `app.services`, `app.signals`, `app.work` |
 | `app.project` | 6 | `app.agent`, `app.dream`, `app.file_share`, `app.harness`, `app.mcp`, `app.services` |
 | `app.topic` | 6 | `app.conversation`, `app.document`, `app.harness`, `app.memory`, `app.messenger`, `app.work` |
-| `bridge.mail` | 6 | `app.connection`, `app.contact`, `app.document`, `app.messenger`, `app.services`, `app.work` |
 | `app.harnesses` | 5 | `app.agent`, `app.llm`, `app.mcp`, `app.work`, `bridge.openai_messages` |
 | `app.skill` | 5 | `app.agent`, `app.connection`, `app.harness`, `app.services`, `app.work` |
 | `app.code` | 4 | `app.console`, `app.conversation`, `app.harness`, `app.signals` |
@@ -1181,14 +1187,14 @@ tests remain authoritative for behavior.
 | `app.llm` | 39 | `app.agent`, `app.connection`, `app.console`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harnesses`, `app.image`, `app.lab`, `app.mcp`, `app.memory`, `app.multimedia`, `app.process`, `app.realtime`, `app.services`, `app.voice`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.cerebras`, `bridge.claude_agent`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.together`, `bridge.xai` |
 | `app.harness` | 25 | `app.agent`, `app.chat`, `app.code`, `app.contact`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.messenger`, `app.multimedia`, `app.process`, `app.project`, `app.services`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.claude_agent`, `bridge.openai_messages`, `bridge.systemone` |
 | `app.agent` | 23 | `app.calendar`, `app.chat`, `app.connection`, `app.contact`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.harnesses`, `app.image`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.project`, `app.services`, `app.skill`, `app.voice`, `app.work` |
+| `app.signals` | 22 | `app.agent`, `app.calendar`, `app.chat`, `app.code`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.voice`, `app.work`, `bridge.mail`, `bridge.nextcloud`, `bridge.one_bot` |
 | `app.services` | 21 | `app.agent`, `app.calendar`, `app.chat`, `app.connection`, `app.contact`, `app.conversation`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.multimedia`, `app.plugin`, `app.process`, `app.project`, `app.skill`, `app.work`, `bridge.claude_agent`, `bridge.mail`, `bridge.whatsapp` |
-| `app.signals` | 21 | `app.agent`, `app.calendar`, `app.chat`, `app.code`, `app.conversation`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.voice`, `app.work`, `bridge.nextcloud`, `bridge.one_bot` |
 | `app.messenger` | 20 | `app.chat`, `app.connection`, `app.conversation`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.process`, `app.services`, `app.topic`, `app.voice`, `app.work`, `bridge.mail`, `bridge.matrix`, `bridge.nextcloud`, `bridge.one_bot`, `bridge.telegram`, `bridge.whatsapp` |
 | `app.work` | 19 | `app.calendar`, `app.chat`, `app.contact`, `app.conversation`, `app.file_share`, `app.goal`, `app.harnesses`, `app.image`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.skill`, `app.topic`, `bridge.mail` |
 | `app.connection` | 17 | `app.agent`, `app.browser`, `app.calendar`, `app.console`, `app.contact`, `app.document`, `app.file_share`, `app.lab`, `app.mcp`, `app.messenger`, `app.multimedia`, `app.services`, `app.skill`, `app.work`, `bridge.mail`, `bridge.telegram`, `bridge.whatsapp` |
 | `app.document` | 16 | `app.agent`, `app.chat`, `app.conversation`, `app.dataset`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.mcp`, `app.memory`, `app.messenger`, `app.process`, `app.services`, `app.topic`, `app.work`, `bridge.mail` |
 | `app.file_share` | 16 | `app.agent`, `app.browser`, `app.chat`, `app.connection`, `app.conversation`, `app.document`, `app.dream`, `app.image`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.project`, `app.services` |
-| `app.process` | 15 | `app.agent`, `app.calendar`, `app.chat`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.services`, `app.work`, `bridge.n8n` |
+| `app.process` | 16 | `app.agent`, `app.calendar`, `app.chat`, `app.conversation`, `app.document`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.services`, `app.work`, `bridge.mail`, `bridge.n8n` |
 | `app.conversation` | 14 | `app.chat`, `app.code`, `app.contact`, `app.document`, `app.dream`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.process`, `app.services`, `app.topic`, `app.work`, `bridge.one_bot` |
 | `app.memory` | 13 | `app.agent`, `app.calendar`, `app.contact`, `app.document`, `app.dream`, `app.file_share`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.services`, `app.signals`, `app.topic` |
 | `app.image` | 11 | `app.agent`, `app.document`, `app.file_share`, `app.llm`, `app.multimedia`, `app.services`, `bridge.fireworks`, `bridge.google`, `bridge.huggingface`, `bridge.openai`, `bridge.openrouter` |
@@ -1611,9 +1617,9 @@ No cyclic component detected.
 | PUT | `/api/connections/{id}/capabilities` | `app.connection` | `set_exact` | `back/app/connection/policy_router.rs:50` |
 | POST | `/api/connections/refresh-tools` | `app.connection` | `refresh` | `back/app/connection/refresh.rs:25` |
 | POST | `/api/connections/sync-integrated` | `app.connection` | `refresh` | `back/app/connection/refresh.rs:26` |
-| GET | `/api/connections/{id}/sharing` | `app.connection` | `inspect` | `back/app/connection/resources.rs:28` |
-| PUT | `/api/connections/{id}/sharing` | `app.connection` | `replace` | `back/app/connection/resources.rs:28` |
-| GET | `/api/connections/shared` | `app.connection` | `shared` | `back/app/connection/resources.rs:29` |
+| GET | `/api/connections/{id}/sharing` | `app.connection` | `inspect` | `back/app/connection/resources.rs:47` |
+| PUT | `/api/connections/{id}/sharing` | `app.connection` | `replace` | `back/app/connection/resources.rs:47` |
+| GET | `/api/connections/shared` | `app.connection` | `shared` | `back/app/connection/resources.rs:48` |
 | POST | `/api/console/host-key/scan` | `app.console` | `scan` | `back/app/console/router.rs:40` |
 | POST | `/api/console/connections/{id}/test` | `app.console` | `test_connection` | `back/app/console/router.rs:41` |
 | GET | `/api/console/connections/{id}/software` | `app.console` | `software` | `back/app/console/router.rs:42` |
@@ -2224,13 +2230,25 @@ No cyclic component detected.
 | GET | `/api/mail/outbound/agents` | `bridge.mail` | `agents` | `back/bridge/mail/journal/outbound.rs:11` |
 | GET | `/api/mail/outbound/{delivery_id}` | `bridge.mail` | `detail` | `back/bridge/mail/journal/outbound.rs:12` |
 | GET | `/api/mail/approvers` | `bridge.mail` | `approvers` | `back/bridge/mail/journal/outbound.rs:13` |
-| GET | `/api/mail/status` | `bridge.mail` | `status` | `back/bridge/mail/journal.rs:53` |
-| GET | `/api/mail/inbound` | `bridge.mail` | `list` | `back/bridge/mail/journal.rs:54` |
-| GET | `/api/mail/inbound/{receipt_id}` | `bridge.mail` | `detail` | `back/bridge/mail/journal.rs:55` |
-| GET | `/api/connections/{id}/mail` | `bridge.mail` | `read` | `back/bridge/mail/personal.rs:32` |
-| PATCH | `/api/connections/{id}/mail` | `bridge.mail` | `change` | `back/bridge/mail/personal.rs:32` |
-| GET | `/api/connections/{id}/mail/attachment/{reference}/{part}/{filename}` | `bridge.mail` | `attachment` | `back/bridge/mail/personal.rs:33` |
-| POST | `/api/connections/{id}/mail/send` | `bridge.mail` | `submission::send` | `back/bridge/mail/personal.rs:37` |
+| GET | `/api/mail/status` | `bridge.mail` | `status` | `back/bridge/mail/journal.rs:54` |
+| GET | `/api/mail/operations` | `bridge.mail` | `operations::list` | `back/bridge/mail/journal.rs:55` |
+| GET | `/api/mail/inbound` | `bridge.mail` | `list` | `back/bridge/mail/journal.rs:56` |
+| GET | `/api/mail/inbound/{receipt_id}` | `bridge.mail` | `detail` | `back/bridge/mail/journal.rs:57` |
+| GET | `/api/connections/{id}/mail/drafts` | `bridge.mail` | `list` | `back/bridge/mail/personal/drafts.rs:11` |
+| GET | `/api/connections/{id}/mail/drafts/{draft}` | `bridge.mail` | `detail` | `back/bridge/mail/personal/drafts.rs:12` |
+| PATCH | `/api/connections/{id}/mail/drafts/{draft}` | `bridge.mail` | `cancel` | `back/bridge/mail/personal/drafts.rs:12` |
+| PUT | `/api/connections/{id}/mail/drafts/{draft}` | `bridge.mail` | `save` | `back/bridge/mail/personal/drafts.rs:12` |
+| DELETE | `/api/connections/{id}/mail/drafts/{draft}` | `bridge.mail` | `remove` | `back/bridge/mail/personal/drafts.rs:12` |
+| GET | `/api/mail/accounts` | `bridge.mail` | `accounts::list` | `back/bridge/mail/personal.rs:38` |
+| GET | `/api/connections/{id}/mail/preferences` | `bridge.mail` | `workspace::preferences` | `back/bridge/mail/personal.rs:40` |
+| PUT | `/api/connections/{id}/mail/preferences` | `bridge.mail` | `workspace::save` | `back/bridge/mail/personal.rs:40` |
+| GET | `/api/connections/{id}/mail/activity` | `bridge.mail` | `workspace::activity` | `back/bridge/mail/personal.rs:41` |
+| POST | `/api/connections/{id}/mail/activity` | `bridge.mail` | `workspace::link` | `back/bridge/mail/personal.rs:41` |
+| POST | `/api/connections/{id}/mail/folders` | `bridge.mail` | `folders::change` | `back/bridge/mail/personal.rs:42` |
+| GET | `/api/connections/{id}/mail` | `bridge.mail` | `read` | `back/bridge/mail/personal.rs:43` |
+| PATCH | `/api/connections/{id}/mail` | `bridge.mail` | `change` | `back/bridge/mail/personal.rs:43` |
+| GET | `/api/connections/{id}/mail/attachment/{reference}/{part}/{filename}` | `bridge.mail` | `attachment` | `back/bridge/mail/personal.rs:44` |
+| POST | `/api/connections/{id}/mail/send` | `bridge.mail` | `submission::send` | `back/bridge/mail/personal.rs:48` |
 | GET | `/api/n8n/settings` | `bridge.n8n` | `defaults` | `back/bridge/n8n/configuration.rs:87` |
 | POST | `/api/n8n/test` | `bridge.n8n` | `probe` | `back/bridge/n8n/configuration.rs:88` |
 | GET | `/ws/onebot/{platform}/{user_id}` | `bridge.one_bot` | `upgrade` | `back/bridge/one_bot/directory/transport.rs:38` |
@@ -2539,9 +2557,14 @@ No cyclic component detected.
 | `work_attempts` | `WORK_ATTEMPTS` | `app.work` | `back/app/work/models.rs:40` |
 | `work_file_link_repairs` | `WORK_FILE_LINK_REPAIRS` | `app.work` | `back/app/work/models.rs:68` |
 | `work` | `TASKS` | `app.work` | `back/app/work/models.rs:85` |
-| `mail_inbound_receipts` | `MAIL_INBOUND_RECEIPTS` | `bridge.mail` | `back/bridge/mail/models.rs:9` |
-| `mail_outbound_deliveries` | `MAIL_OUTBOUND_DELIVERIES` | `bridge.mail` | `back/bridge/mail/models.rs:59` |
-| `mail_personal_submissions` | `MAIL_PERSONAL_SUBMISSIONS` | `bridge.mail` | `back/bridge/mail/models.rs:143` |
+| `mail_sync_targets` | `MAIL_SYNC` | `bridge.mail` | `back/bridge/mail/models.rs:15` |
+| `mail_cache_entries` | `MAIL_CACHE` | `bridge.mail` | `back/bridge/mail/models.rs:39` |
+| `mail_inbound_receipts` | `MAIL_INBOUND_RECEIPTS` | `bridge.mail` | `back/bridge/mail/models.rs:62` |
+| `mail_outbound_deliveries` | `MAIL_OUTBOUND_DELIVERIES` | `bridge.mail` | `back/bridge/mail/models.rs:112` |
+| `mail_personal_submissions` | `MAIL_PERSONAL_SUBMISSIONS` | `bridge.mail` | `back/bridge/mail/models.rs:196` |
+| `mail_drafts` | `MAIL_DRAFTS` | `bridge.mail` | `back/bridge/mail/models.rs:214` |
+| `mail_preferences` | `MAIL_PREFERENCES` | `bridge.mail` | `back/bridge/mail/models.rs:246` |
+| `mail_activity_links` | `MAIL_LINKS` | `bridge.mail` | `back/bridge/mail/models.rs:263` |
 | `privilege_lists` | `PRIVILEGE_LIST` | `core.authorize` | `back/core/authorize/models.rs:3` |
 | `privilege_list_defaults` | `PRIVILEGE_LIST_DEFAULT` | `core.authorize` | `back/core/authorize/models.rs:15` |
 | `privileges` | `PRIVILEGE` | `core.authorize` | `back/core/authorize/models.rs:27` |
@@ -2979,7 +3002,7 @@ No cyclic component detected.
 | `/calendar` | `app/calendar` | `front/app/calendar/pages/index.vue` |
 | `/chat` | `app/chat` | `front/app/chat/pages/index.vue` |
 | `/connection/calendars` | `app/connection` | `front/app/connection/pages/calendars.vue` |
-| `/connection/mail` | `app/connection` | `front/app/connection/pages/mail.vue` |
+| `/connection/mail` | `app/connection` | `front/app/connection/pages/legacy-mail.vue` |
 | `/connection/oauth-callback` | `app/connection` | `front/app/connection/pages/oauth-callback.vue` |
 | `/connection/permissions` | `app/connection` | `front/app/connection/pages/legacy-permissions.vue` |
 | `/connection/personal` | `app/connection` | `front/app/connection/pages/legacy-personal.vue` |
@@ -3006,6 +3029,7 @@ No cyclic component detected.
 | `/llm` | `app/llm` | `front/app/llm/pages/index.vue` |
 | `/llm/calls` | `app/llm` | `front/app/llm/pages/calls.vue` |
 | `/llm/usage` | `app/llm` | `front/app/llm/pages/usage.vue` |
+| `/mail` | `app/connection` | `front/app/connection/pages/mail.vue` |
 | `/memory` | `app/memory` | `front/app/memory/pages/index.vue` |
 | `/memory/contacts` | `app/memory` | `front/app/memory/pages/contacts.vue` |
 | `/memory/documents` | `app/document` | `front/app/document/pages/legacy-documents.vue` |

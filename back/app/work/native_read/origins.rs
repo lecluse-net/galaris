@@ -177,6 +177,18 @@ pub(crate) async fn lineage_parents(
     .await
 }
 
+pub(crate) async fn requested_mail_operations(
+    db: &mut PgConnection, roots: &[Uuid], user: i32, global: bool,
+) -> Result<Vec<(Uuid,Value)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT w.id,jsonb_build_object('kind','work','id',w.id,'label',w.label,
+            'status',CASE WHEN w.paused THEN 'paused' ELSE lower(w.status::text) END,'created_at',w.created_at)
+         FROM public.work w JOIN public.agents a ON w.agent_id=a.id
+         WHERE w.id=ANY($1) AND w.requester_user_id=$2 AND (a.user_id=$2 OR $3)
+         AND w.deleted_at IS NULL AND a.deleted_at IS NULL ORDER BY w.created_at DESC LIMIT 500")
+        .bind(roots).bind(user).bind(global).fetch_all(db).await
+}
+
 /// A Mail receipt and its attachments are confined to the agent's own
 /// requester. Hold both records until the caller has finished the operation.
 pub(crate) async fn lock_mail_work_owner(
@@ -193,6 +205,37 @@ pub(crate) async fn lock_mail_work_owner(
     .bind(work)
     .bind(agent)
     .fetch_optional(db)
+    .await
+}
+
+/// Mail has proved the exact receipt or room. A delegation to an agent
+/// outside the viewer's scope ends that branch of the visible lineage.
+pub(crate) async fn mail_operations(
+    db: &mut PgConnection,
+    roots: &[Uuid],
+    agent: i32,
+    owner: Option<i32>,
+) -> Result<Vec<(Uuid, Value)>, sqlx::Error> {
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_as(
+        "WITH RECURSIVE linked(id) AS (
+           SELECT w.id FROM public.work w JOIN public.agents a ON a.id=w.agent_id
+           WHERE w.id=ANY($1) AND w.agent_id=$2 AND w.deleted_at IS NULL
+             AND a.deleted_at IS NULL AND ($3::integer IS NULL OR a.user_id=$3)
+           UNION
+           SELECT w.id FROM linked l JOIN public.work w ON w.parent_id=l.id
+           JOIN public.agents a ON a.id=w.agent_id WHERE w.deleted_at IS NULL
+             AND a.deleted_at IS NULL AND ($3::integer IS NULL OR a.user_id=$3))
+         SELECT w.id,jsonb_build_object('kind','work','id',w.id,'label',w.label,
+            'status',CASE WHEN w.paused THEN 'paused' ELSE lower(w.status::text) END,'created_at',w.created_at)
+         FROM linked JOIN public.work w USING(id) ORDER BY w.created_at,w.id LIMIT 500",
+    )
+    .bind(roots)
+    .bind(agent)
+    .bind(owner)
+    .fetch_all(db)
     .await
 }
 

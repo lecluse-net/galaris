@@ -133,6 +133,9 @@ impl Plan {
         if let Some(body) = &self.body {
             return body.record(tx, page).await;
         }
+        if self.mutation.is_some() {
+            return crate::bridge::mail::personal::cache::invalidate(tx, self.account, false).await;
+        }
         if self.shared {
             return Ok(());
         }
@@ -144,7 +147,7 @@ impl Plan {
         {
             // Legacy header-only receipts have no fingerprint until first use.
             // Establish one only on a fresh IMAP observation of the same identity.
-            sqlx::query("INSERT INTO public.mail_inbound_receipts AS previous
+            let inserted = sqlx::query("INSERT INTO public.mail_inbound_receipts AS previous
               (id,connection_id,agent_id,agent_label,message_ref,sender_address,subject,summary,
                known_contact,dispatch_requested,status,waiting_contexts,configuration_fingerprint)
               SELECT gen_random_uuid(),$1,a.id,btrim(concat_ws(' ',a.first_name,a.last_name)),
@@ -169,6 +172,9 @@ impl Plan {
               .bind(&self.consent)
               .execute(&mut **tx)
               .await?;
+            if inserted.rows_affected() > 0 {
+                crate::bridge::mail::personal::cache::invalidate(tx, self.account, false).await?;
+            }
         }
         Ok(())
     }

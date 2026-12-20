@@ -1,4 +1,4 @@
-//! A web session can send only from its own account. Commit the unique
+//! A web session can send from a personal or managed agent account. Commit the unique
 //! reservation before SMTP DATA, including for unsuccessful or lost replies.
 use super::*;
 use crate::bridge::mail::{
@@ -6,7 +6,11 @@ use crate::bridge::mail::{
     smtp::{self, Submission},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use sqlx::PgPool;
 use uuid::Uuid;
+
+pub(in crate::bridge::mail) mod scheduled;
+pub(crate) use scheduled::serve;
 
 fn invalid() -> ApiError {
     ApiError::new(
@@ -65,15 +69,9 @@ pub(super) async fn send(
     actor: Actor,
     headers: HeaderMap,
     Path(id): Path<i32>,
-    Json(input): Json<Value>,
+    Json(mut input): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    actor.require_web_session(&headers)?;
-    let mut tx = state.pool.begin().await?;
-    actor.lock_grant(&mut tx, &headers, &["MAIL_EDIT"]).await?;
-    let (account, owner) = load(&mut tx, &state, id).await?;
-    if owner != actor.user.id {
-        return Err(unavailable());
-    }
+    let (mut tx, account, owner) = Access::writer(&state, &actor, &headers, id).await?;
     let fingerprint = hex::encode(
         state
             .encryption
@@ -81,60 +79,71 @@ pub(super) async fn send(
             .ok_or_else(ApiError::internal)?
             .authenticate(
                 b"personal-mail/submission/v1",
-                &serde_json::to_vec(&(owner, id, &account.fingerprint, &input))
+                &serde_json::to_vec(&(actor.user.id, id, &account.fingerprint, &input))
                     .map_err(|_| invalid())?,
             ),
     );
+    let when = input.as_object_mut().and_then(|v| v.remove("send_at"))
+        .map(serde_json::from_value::<chrono::DateTime<chrono::Utc>>).transpose().map_err(|_| invalid())?;
+    let draft: Option<(Uuid, i32)> = input
+        .as_object_mut()
+        .and_then(|v| v.remove("draft"))
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| invalid())?;
     let (mut mail, source) = compose(input, &account)?;
-    let previous = sqlx::query_as::<_, (String, Value)>(
-        "SELECT fingerprint,result FROM mail_personal_submissions
-        WHERE connection_id=$1 AND idempotency_key=$2",
-    )
-    .bind(id)
-    .bind(&mail.key)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some((saved, result)) = previous {
-        return if saved == fingerprint {
-            Ok(Json(result))
-        } else {
-            Err(conflict())
-        };
+    let reservation = Reservation {
+        delivery: Uuid::new_v4(),
+        connection: id,
+        user: actor.user.id,
+        fingerprint,
+        draft,
+    };
+    let valid_key = draft.is_none_or(|(draft_id, revision)| {
+        mail.key == format!("draft-{draft_id}-{revision}")
+    });
+    let preflight = source.is_some();
+    // Replays never fetch the original message. A changed request using a
+    // reserved key still conflicts before a malformed draft key is rejected.
+    if (preflight || !valid_key)
+        && let Some(result) = reservation.previous(&mut tx, &mail.key).await?
+    {
+        return Ok(Json(result));
     }
     if let Some(reference) = source {
         tx.commit().await?;
         let original = account.parts(&reference, "").await?;
         mail.thread(&original).ok_or_else(invalid)?;
-        tx = state.pool.begin().await?;
-        actor.lock_grant(&mut tx, &headers, &["MAIL_EDIT"]).await?;
-        let current = load(&mut tx, &state, id).await?;
-        if current.0 != account || current.1 != owner {
+        let (fresh, current, current_owner) = Access::writer(&state, &actor, &headers, id).await?;
+        if current != account || current_owner != owner {
             return Err(unavailable());
         }
+        tx = fresh;
     }
-    let delivery = Uuid::new_v4();
+    if !valid_key {
+        return Err(invalid());
+    }
+    let delivery = reservation.delivery;
     let message_id = format!(
         "<galaris-{delivery}@{}>",
         mail.sender.split_once('@').ok_or_else(invalid)?.1
     );
-    let key = mail.key.clone();
-    let (sender, recipients, mime) = mail.into_human_submission(&message_id);
-    let mut result = json!({"delivery_id":delivery,"message_id":message_id,"status":"uncertain"});
-    let inserted = sqlx::query(
-        "INSERT INTO mail_personal_submissions(id,connection_id,idempotency_key,fingerprint,result)
-        VALUES($1,$2,$3,$4,$5) ON CONFLICT(connection_id,idempotency_key) DO NOTHING",
-    )
-    .bind(delivery)
-    .bind(id)
-    .bind(&key)
-    .bind(&fingerprint)
-    .bind(&result)
-    .execute(&mut *tx)
-    .await?;
-    if inserted.rows_affected() != 1 {
-        return Err(conflict());
+    if let Some(when) = when {
+        return scheduled::schedule(&state, tx, &actor, owner, &account, reservation, mail, message_id, when).await;
     }
+    let result = json!({"delivery_id":delivery,"message_id":message_id,"status":"uncertain"});
+    if let Some(previous) = reservation.reserve(&mut tx, &mail.key, &result, preflight).await? {
+        return Ok(Json(previous));
+    }
+    let (sender, recipients, mime) = mail.into_human_submission(&message_id);
     tx.commit().await?;
+    deliver(&state.pool, account, reservation, result, sender, recipients, mime, message_id).await
+}
+
+async fn deliver(
+    pool: &PgPool, account: Account, reservation: Reservation, mut result: Value,
+    sender: String, recipients: Vec<String>, mime: axum::body::Bytes, message_id: String,
+) -> Result<Json<Value>, ApiError> {
     let outcome = smtp::submit(account.smtp, sender, recipients, mime.clone()).await;
     match outcome {
         Submission::Accepted { accepted, rejected } => {
@@ -148,22 +157,116 @@ pub(super) async fn send(
         }
         Submission::Uncertain => return Ok(Json(result)),
     }
-    let save = |receipt: Value| {
-        sqlx::query("UPDATE mail_personal_submissions SET result=$2 WHERE id=$1")
-            .bind(delivery)
-            .bind(receipt)
-            .execute(&state.pool)
-    };
-    save(result.clone()).await?;
     if result["status"] == "sent" {
+        reservation.record(pool, &result, reservation.draft).await?;
         result["archived"] = json!(
             search::save(account.settings, account.allowed, message_id, mime)
                 .await
                 .is_ok()
         );
-        save(result.clone()).await?;
+    }
+    reservation.record(pool, &result, None).await?;
+    if result["status"] == "sent" {
+        // A cache eviction failure must never turn accepted SMTP into a retry.
+        if let Ok(mut db) = pool.acquire().await {
+            let _ = cache::invalidate(&mut db, reservation.connection, false).await;
+        }
     }
     Ok(Json(result))
+}
+
+struct Reservation {
+    delivery: Uuid,
+    connection: i32,
+    user: i32,
+    fingerprint: String,
+    draft: Option<(Uuid, i32)>,
+}
+
+impl Reservation {
+    async fn previous(&self, db: &mut PgConnection, key: &str) -> Result<Option<Value>, ApiError> {
+        let saved = sqlx::query_as::<_, (String, Value)>(
+            "SELECT fingerprint,result FROM public.mail_personal_submissions
+             WHERE connection_id=$1 AND idempotency_key=$2",
+        )
+        .bind(self.connection)
+        .bind(key)
+        .fetch_optional(db)
+        .await?;
+        match saved {
+            Some((fingerprint, result)) if fingerprint == self.fingerprint => Ok(Some(result)),
+            Some(_) => Err(conflict()),
+            None => Ok(None),
+        }
+    }
+
+    /// The unique reservation and the optional draft revision lock share one
+    /// statement. A completed key can replay even after its draft was removed.
+    /// A competing claim after preflight or after the snapshot remains a conflict.
+    async fn reserve(
+        &self, db: &mut PgConnection, key: &str, result: &Value, preflight: bool,
+    ) -> Result<Option<Value>, ApiError> {
+        let (draft, revision) = self.draft.unzip();
+        let replay = sqlx::query_scalar::<_, Option<Value>>(
+            "WITH previous AS (
+                SELECT fingerprint,result FROM public.mail_personal_submissions
+                WHERE NOT $9 AND connection_id=$2 AND idempotency_key=$3
+             ), reserved AS (
+                INSERT INTO public.mail_personal_submissions(id,connection_id,idempotency_key,fingerprint,result)
+                SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS (SELECT FROM previous)
+                  AND ($6::uuid IS NULL OR EXISTS (
+                    SELECT FROM public.mail_drafts WHERE id=$6 AND connection_id=$2
+                      AND user_id=$7 AND revision=$8 AND send_at IS NULL FOR UPDATE
+                  ))
+                ON CONFLICT(connection_id,idempotency_key) DO NOTHING RETURNING id
+             )
+             SELECT NULL::jsonb FROM reserved
+             UNION ALL SELECT result FROM previous WHERE fingerprint=$4",
+        )
+        .bind(self.delivery)
+        .bind(self.connection)
+        .bind(key)
+        .bind(&self.fingerprint)
+        .bind(result)
+        .bind(draft)
+        .bind(self.user)
+        .bind(revision)
+        .bind(preflight)
+        .fetch_optional(db)
+        .await?;
+        replay.ok_or_else(conflict)
+    }
+
+    /// Persist acceptance before IMAP. The exact submitted revision must
+    /// disappear atomically with that receipt, leaving later edits intact.
+    async fn record(
+        &self, pool: &PgPool, result: &Value, consumed: Option<(Uuid, i32)>,
+    ) -> Result<(), ApiError> {
+        if let Some((id, revision)) = consumed {
+            sqlx::query(
+                "WITH sent AS (
+                    UPDATE public.mail_personal_submissions SET result=$2 WHERE id=$1
+                    RETURNING connection_id
+                 )
+                 DELETE FROM public.mail_drafts d USING sent s
+                 WHERE d.id=$3 AND d.connection_id=s.connection_id AND d.user_id=$4 AND d.revision=$5",
+            )
+            .bind(self.delivery)
+            .bind(result)
+            .bind(id)
+            .bind(self.user)
+            .bind(revision)
+            .execute(pool)
+            .await?;
+        } else {
+            sqlx::query("UPDATE public.mail_personal_submissions SET result=$2 WHERE id=$1")
+                .bind(self.delivery)
+                .bind(result)
+                .execute(pool)
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 fn conflict() -> ApiError {

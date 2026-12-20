@@ -55,6 +55,25 @@ Connexion Mail active
    → Travail dédiée demandant mail_get sur la référence opaque
 ```
 
+## Synchronisation du webmail
+
+Seule la consultation interactive de la boîte de réception avec accès complet
+active sa synchronisation. Les onglets visibles renouvellent toutes les
+30 secondes une écoute IMAP IDLE partagée par connexion. Le serveur limite
+les écoutes à quatre. Il utilise EXAMINE, regroupe les événements et avertit
+les lecteurs autorisés par WebSocket. Un point de contrôle associe la page,
+son contenu et la génération de l’écoute. Une page identique de moins de
+cinq minutes évite la relève IMAP et le recalcul des compteurs. Sans IDLE,
+la vérification périodique interroge le fournisseur. Une échéance de
+75 secondes, vérifiée toutes les 15 secondes, libère les écoutes inutilisées.
+
+La table `mail_sync_targets` conserve une échéance par connexion consultée.
+Un seul traitement à la fois actualise les 50 premiers messages avec leurs
+aperçus. Les droits, le propriétaire et la configuration sont vérifiés avant
+et après IMAP. Une perte d’accès retire la cible. Les incidents du fournisseur
+espacent les tentatives. Cette synchronisation est indépendante de la relève
+des agents et ne crée aucun reçu.
+
 ## Réception et polling
 
 Le traitement entrant est limité au dossier exact `INBOX` (sans distinction de casse), sans
@@ -87,7 +106,7 @@ Bloqué refuse le traitement. Un nom d'affichage ou un contact d'un autre agent 
 aucune confiance. Avant accord, corps et pièces jointes restent sur IMAP ; un refus n'ajoute
 pas de contact et n'admet pas de travail. La reprise après accord utilise le même reçu et
 revérifie connexion, configuration et identité. L'accord de traitement ne vaut pas accord SMTP.
-La notification privée, Permissions et l'onglet Réception du Journal des mails partagent
+La notification privée et Permissions partagent
 les décisions communes. Voir [0221](../../../../_bmad-output/decisions/0221-mail-inbound-consent-and-journal.md).
 
 ## Indexation des messages autorisés
@@ -239,12 +258,21 @@ Une politique active sans USER actif est refusée
 avant la création du mail. Le Service n’est pas auto-connecté et reste absent du catalogue d’un agent
 tant qu’un administrateur n’a pas créé et activé sa connexion.
 
-La page `/connection/mail`, protégée par `MAIL_ACCESS` ou `MAIL_EDIT`, affiche en premier les mails
-dont l'autorisation commune est en attente ainsi que les anciens `pending_approval`, puis
-tout l’historique. Les deux listes utilisent une pagination serveur bornée
+Pour un envoi programmé, la programmation et l’annulation du brouillon publient
+`mail_schedule.wake` à la validation de la transaction. Le signal ne contient
+aucune donnée du message. Le serveur lit au plus vingt identifiants et délais,
+puis attend un signal ou la prochaine échéance. Il redécouvre les envois au
+redémarrage et à la reconnexion. La vérification de secours intervient après
+cinq minutes au repos, après cinq secondes sans écoute ou en cas de lot à reprendre.
+La prise en charge verrouille le brouillon arrivé à échéance et vérifie le compte,
+la révision et les droits avant de réserver un envoi unique.
+
+La page `/mail`, protégée par `MAIL_ACCESS` ou `MAIL_EDIT`, ouvre les boîtes accessibles à l’utilisateur.
+Le sélecteur utilise les avatars des propriétaires fournis par le catalogue des comptes autorisés.
+L’API du journal conserve les listes des envois en attente et de l’historique. Les deux listes utilisent une pagination serveur bornée
 à 500, un filtre agent et une recherche sur l’agent, l’expéditeur, les destinataires, le sujet et le
 corps. Le détail expose le contenu utile, le reviewer et l’issue SMTP, mais jamais le payload MIME
-brut. Son entrée de navigation n’est visible que si au moins une connexion Mail active existe ; le
+brut. L’entrée de Mails dans le menu n’est visible que si au moins une connexion Mail active existe ; le
 privilège de page continue d’être vérifié indépendamment. Les routes d’approbation et de rejet
 ajoutent une assertion contextuelle : le USER courant doit être le valideur officiel figé sur le
 mail, en plus de posséder `MAIL_EDIT` et `PERMISSION_DECIDE` dans une session web.

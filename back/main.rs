@@ -339,6 +339,8 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
             })
         })
     });
+    let scheduled_mail = tokio::spawn(health::rollout::worker(shutdown.clone(), bridge::mail::serve_scheduled(state.clone(), shutdown.clone())));
+    let inbox_sync = tokio::spawn(health::rollout::worker(shutdown.clone(), bridge::mail::serve_inboxes(state.clone(), shutdown.clone())));
     let editor_sessions = tokio::spawn(health::rollout::worker(shutdown.clone(), app::code::serve(state.clone())));
     runtime.watch("editor_sessions", false, &editor_sessions);
     let pricing_worker = tokio::spawn(health::rollout::worker(shutdown.clone(), app::llm::provider_pricing::serve(state.clone())));
@@ -563,6 +565,8 @@ async fn main() -> Result<ExitCode, Box<dyn Error>> {
     contact_capture.await?;
     worker.await?;
     pricing_worker.await?;
+    scheduled_mail.await?;
+    inbox_sync.await?;
     editor_sessions.await?;
     if let Some(worker)=calendar_dispatch { worker.await?; }
     if let Some(worker)=calendar_sync { worker.await?; }

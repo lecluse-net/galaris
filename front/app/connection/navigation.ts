@@ -10,11 +10,15 @@ const navigation: NavigationTree = {
         order: 31, to: '/permissions',
         privileges: [privileges.PERMISSION_ACCESS, privileges.PERMISSION_DECIDE, privileges.PERMISSION_REVOKE],
       },
+    },
+  },
+  knowledge: {
+    children: {
       mailJournal: {
         label: 'nav.mailJournal',
-        icon: 'outbox',
-        order: 30,
-        to: '/connection/mail',
+        icon: 'mail',
+        order: 16,
+        to: '/mail',
         description: 'nav.mailJournal_desc',
         privileges: [privileges.MAIL_ACCESS, privileges.MAIL_EDIT],
         visible: isMailNavigationVisible,

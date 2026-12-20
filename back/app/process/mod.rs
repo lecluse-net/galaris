@@ -208,3 +208,44 @@ pub(crate) fn active_round_runs_sql() -> String {
     format!("SELECT h.* FROM ({human}) h WHERE h.engine_code <> 'galaris'
              OR h.id IN (SELECT a.id FROM ({agent}) a)")
 }
+
+/// Process runs launched from visible Work items, with the same live policy
+/// as the run browser. Callers authorize the Work identifiers separately.
+pub(crate) async fn visible_work_runs(
+    db: &mut sqlx::PgConnection,
+    actor: &crate::core::user::Actor,
+    work: &[uuid::Uuid],
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    visible_mail_runs(db, actor, work, &[]).await
+}
+
+pub(crate) async fn visible_mail_runs(
+    db: &mut sqlx::PgConnection, actor: &crate::core::user::Actor,
+    work: &[uuid::Uuid], direct: &[uuid::Uuid],
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    if work.is_empty() && direct.is_empty() {
+        return Ok(vec![]);
+    }
+    let grants = run_access::Grants::read(db, actor).await?;
+    if !grants.any(&["PROCESS_READ", "PROCESS_ADMIN"]) {
+        return Ok(vec![]);
+    }
+    let (global, admin) = grants.management();
+    let query = run_access::visible_run_projection(
+        "jsonb_build_object('kind','process','id',r.id,'label',d.label,'status',r.status,
+            'created_at',r.created_at,'work_id',r.work_id,'engine',r.engine_code)",
+        "",
+        "(r.work_id=ANY($1::uuid[]) OR (r.id=ANY($6::uuid[]) AND r.requester_user_id=$2)) AND d.deleted_at IS NULL",
+    );
+    sqlx::query_scalar(&format!(
+        "{query} ORDER BY r.created_at DESC,r.id LIMIT 500"
+    ))
+    .bind(work)
+    .bind(actor.user.id)
+    .bind(global)
+    .bind(None::<i32>)
+    .bind(admin)
+    .bind(direct)
+    .fetch_all(db)
+    .await
+}

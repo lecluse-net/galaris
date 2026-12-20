@@ -678,7 +678,8 @@
       {
         "files": [
           "back/app/connection/administration.rs",
-          "back/app/connection/refresh.rs"
+          "back/app/connection/refresh.rs",
+          "back/app/connection/runtime/mail.rs"
         ],
         "source": "app.connection",
         "target": "app.agent"
@@ -807,6 +808,20 @@
         ],
         "source": "app.connection",
         "target": "core.store"
+      },
+      {
+        "files": [
+          "back/app/connection/runtime/mail.rs"
+        ],
+        "source": "app.connection",
+        "target": "core.user"
+      },
+      {
+        "files": [
+          "back/app/connection/resources.rs"
+        ],
+        "source": "app.connection",
+        "target": "core.websocket"
       },
       {
         "files": [
@@ -4449,6 +4464,7 @@
         "files": [
           "back/app/process/definition_owner.rs",
           "back/app/process/human_requests/delivery.rs",
+          "back/app/process/mod.rs",
           "back/app/process/people.rs",
           "back/app/process/signal_starts.rs"
         ],
@@ -5802,7 +5818,11 @@
           "back/bridge/mail/agent.rs",
           "back/bridge/mail/browser.rs",
           "back/bridge/mail/indexed.rs",
-          "back/bridge/mail/personal.rs"
+          "back/bridge/mail/personal.rs",
+          "back/bridge/mail/personal/accounts.rs",
+          "back/bridge/mail/personal/folders.rs",
+          "back/bridge/mail/personal/submission/scheduled.rs",
+          "back/bridge/mail/personal/sync.rs"
         ],
         "source": "bridge.mail",
         "target": "app.connection"
@@ -5832,6 +5852,13 @@
       },
       {
         "files": [
+          "back/bridge/mail/journal/operations.rs"
+        ],
+        "source": "bridge.mail",
+        "target": "app.process"
+      },
+      {
+        "files": [
           "back/bridge/mail/agent.rs",
           "back/bridge/mail/agent/approval.rs",
           "back/bridge/mail/agent/outbound.rs",
@@ -5846,14 +5873,23 @@
       },
       {
         "files": [
-          "back/bridge/mail/agent/outbound/attachments.rs"
+          "back/bridge/mail/personal/submission/scheduled.rs"
+        ],
+        "source": "bridge.mail",
+        "target": "app.signals"
+      },
+      {
+        "files": [
+          "back/bridge/mail/agent/outbound/attachments.rs",
+          "back/bridge/mail/journal/operations.rs"
         ],
         "source": "bridge.mail",
         "target": "app.work"
       },
       {
         "files": [
-          "back/bridge/mail/approval_notifications.rs"
+          "back/bridge/mail/approval_notifications.rs",
+          "back/bridge/mail/personal/workspace.rs"
         ],
         "source": "bridge.mail",
         "target": "core.authorize"
@@ -5875,6 +5911,14 @@
       },
       {
         "files": [
+          "back/bridge/mail/personal/submission/scheduled.rs",
+          "back/bridge/mail/personal/watching.rs"
+        ],
+        "source": "bridge.mail",
+        "target": "core.health"
+      },
+      {
+        "files": [
           "back/bridge/mail/diagnostic.rs",
           "back/bridge/mail/mod.rs"
         ],
@@ -5885,7 +5929,9 @@
         "files": [
           "back/bridge/mail/agent.rs",
           "back/bridge/mail/diagnostic.rs",
-          "back/bridge/mail/indexed.rs"
+          "back/bridge/mail/indexed.rs",
+          "back/bridge/mail/personal/cache.rs",
+          "back/bridge/mail/personal/drafts.rs"
         ],
         "source": "bridge.mail",
         "target": "core.params"
@@ -5909,6 +5955,14 @@
         ],
         "source": "bridge.mail",
         "target": "core.user"
+      },
+      {
+        "files": [
+          "back/bridge/mail/personal/cache.rs",
+          "back/bridge/mail/personal/submission/scheduled.rs"
+        ],
+        "source": "bridge.mail",
+        "target": "core.websocket"
       },
       {
         "files": [
@@ -6844,7 +6898,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 447,
+      "domain_edges": 449,
       "fan_in": [
         {
           "count": 39,
@@ -6952,6 +7006,34 @@
           ]
         },
         {
+          "count": 22,
+          "module": "app.signals",
+          "modules": [
+            "app.agent",
+            "app.calendar",
+            "app.chat",
+            "app.code",
+            "app.conversation",
+            "app.document",
+            "app.dream",
+            "app.file_share",
+            "app.goal",
+            "app.lab",
+            "app.llm",
+            "app.mcp",
+            "app.memory",
+            "app.messenger",
+            "app.multimedia",
+            "app.process",
+            "app.services",
+            "app.voice",
+            "app.work",
+            "bridge.mail",
+            "bridge.nextcloud",
+            "bridge.one_bot"
+          ]
+        },
+        {
           "count": 21,
           "module": "app.services",
           "modules": [
@@ -6976,33 +7058,6 @@
             "bridge.claude_agent",
             "bridge.mail",
             "bridge.whatsapp"
-          ]
-        },
-        {
-          "count": 21,
-          "module": "app.signals",
-          "modules": [
-            "app.agent",
-            "app.calendar",
-            "app.chat",
-            "app.code",
-            "app.conversation",
-            "app.document",
-            "app.dream",
-            "app.file_share",
-            "app.goal",
-            "app.lab",
-            "app.llm",
-            "app.mcp",
-            "app.memory",
-            "app.messenger",
-            "app.multimedia",
-            "app.process",
-            "app.services",
-            "app.voice",
-            "app.work",
-            "bridge.nextcloud",
-            "bridge.one_bot"
           ]
         },
         {
@@ -7124,7 +7179,7 @@
           ]
         },
         {
-          "count": 15,
+          "count": 16,
           "module": "app.process",
           "modules": [
             "app.agent",
@@ -7141,6 +7196,7 @@
             "app.messenger",
             "app.services",
             "app.work",
+            "bridge.mail",
             "bridge.n8n"
           ]
         },
@@ -8208,6 +8264,20 @@
           ]
         },
         {
+          "count": 8,
+          "module": "bridge.mail",
+          "modules": [
+            "app.connection",
+            "app.contact",
+            "app.document",
+            "app.messenger",
+            "app.process",
+            "app.services",
+            "app.signals",
+            "app.work"
+          ]
+        },
+        {
           "count": 6,
           "module": "app.project",
           "modules": [
@@ -8228,18 +8298,6 @@
             "app.harness",
             "app.memory",
             "app.messenger",
-            "app.work"
-          ]
-        },
-        {
-          "count": 6,
-          "module": "bridge.mail",
-          "modules": [
-            "app.connection",
-            "app.contact",
-            "app.document",
-            "app.messenger",
-            "app.services",
             "app.work"
           ]
         },
@@ -11732,25 +11790,60 @@
         "table": "work"
       },
       {
+        "constant": "MAIL_SYNC",
+        "file": "back/bridge/mail/models.rs",
+        "line": 15,
+        "module": "bridge.mail",
+        "table": "mail_sync_targets"
+      },
+      {
+        "constant": "MAIL_CACHE",
+        "file": "back/bridge/mail/models.rs",
+        "line": 39,
+        "module": "bridge.mail",
+        "table": "mail_cache_entries"
+      },
+      {
         "constant": "MAIL_INBOUND_RECEIPTS",
         "file": "back/bridge/mail/models.rs",
-        "line": 9,
+        "line": 62,
         "module": "bridge.mail",
         "table": "mail_inbound_receipts"
       },
       {
         "constant": "MAIL_OUTBOUND_DELIVERIES",
         "file": "back/bridge/mail/models.rs",
-        "line": 59,
+        "line": 112,
         "module": "bridge.mail",
         "table": "mail_outbound_deliveries"
       },
       {
         "constant": "MAIL_PERSONAL_SUBMISSIONS",
         "file": "back/bridge/mail/models.rs",
-        "line": 143,
+        "line": 196,
         "module": "bridge.mail",
         "table": "mail_personal_submissions"
+      },
+      {
+        "constant": "MAIL_DRAFTS",
+        "file": "back/bridge/mail/models.rs",
+        "line": 214,
+        "module": "bridge.mail",
+        "table": "mail_drafts"
+      },
+      {
+        "constant": "MAIL_PREFERENCES",
+        "file": "back/bridge/mail/models.rs",
+        "line": 246,
+        "module": "bridge.mail",
+        "table": "mail_preferences"
+      },
+      {
+        "constant": "MAIL_LINKS",
+        "file": "back/bridge/mail/models.rs",
+        "line": 263,
+        "module": "bridge.mail",
+        "table": "mail_activity_links"
       },
       {
         "constant": "PRIVILEGE_LIST",
@@ -16122,7 +16215,7 @@
         "declared_path": "/api/connections/{id}/sharing",
         "file": "back/app/connection/resources.rs",
         "handler": "inspect",
-        "line": 28,
+        "line": 47,
         "method": "GET",
         "module": "app.connection"
       },
@@ -16130,7 +16223,7 @@
         "declared_path": "/api/connections/{id}/sharing",
         "file": "back/app/connection/resources.rs",
         "handler": "replace",
-        "line": 28,
+        "line": 47,
         "method": "PUT",
         "module": "app.connection"
       },
@@ -16138,7 +16231,7 @@
         "declared_path": "/api/connections/shared",
         "file": "back/app/connection/resources.rs",
         "handler": "shared",
-        "line": 29,
+        "line": 48,
         "method": "GET",
         "module": "app.connection"
       },
@@ -21026,7 +21119,15 @@
         "declared_path": "/api/mail/status",
         "file": "back/bridge/mail/journal.rs",
         "handler": "status",
-        "line": 53,
+        "line": 54,
+        "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/mail/operations",
+        "file": "back/bridge/mail/journal.rs",
+        "handler": "operations::list",
+        "line": 55,
         "method": "GET",
         "module": "bridge.mail"
       },
@@ -21034,7 +21135,7 @@
         "declared_path": "/api/mail/inbound",
         "file": "back/bridge/mail/journal.rs",
         "handler": "list",
-        "line": 54,
+        "line": 56,
         "method": "GET",
         "module": "bridge.mail"
       },
@@ -21042,15 +21143,103 @@
         "declared_path": "/api/mail/inbound/{receipt_id}",
         "file": "back/bridge/mail/journal.rs",
         "handler": "detail",
-        "line": 55,
+        "line": 57,
         "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/drafts",
+        "file": "back/bridge/mail/personal/drafts.rs",
+        "handler": "list",
+        "line": 11,
+        "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/drafts/{draft}",
+        "file": "back/bridge/mail/personal/drafts.rs",
+        "handler": "detail",
+        "line": 12,
+        "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/drafts/{draft}",
+        "file": "back/bridge/mail/personal/drafts.rs",
+        "handler": "cancel",
+        "line": 12,
+        "method": "PATCH",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/drafts/{draft}",
+        "file": "back/bridge/mail/personal/drafts.rs",
+        "handler": "save",
+        "line": 12,
+        "method": "PUT",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/drafts/{draft}",
+        "file": "back/bridge/mail/personal/drafts.rs",
+        "handler": "remove",
+        "line": 12,
+        "method": "DELETE",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/mail/accounts",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "accounts::list",
+        "line": 38,
+        "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/preferences",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "workspace::preferences",
+        "line": 40,
+        "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/preferences",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "workspace::save",
+        "line": 40,
+        "method": "PUT",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/activity",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "workspace::activity",
+        "line": 41,
+        "method": "GET",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/activity",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "workspace::link",
+        "line": 41,
+        "method": "POST",
+        "module": "bridge.mail"
+      },
+      {
+        "declared_path": "/api/connections/{id}/mail/folders",
+        "file": "back/bridge/mail/personal.rs",
+        "handler": "folders::change",
+        "line": 42,
+        "method": "POST",
         "module": "bridge.mail"
       },
       {
         "declared_path": "/api/connections/{id}/mail",
         "file": "back/bridge/mail/personal.rs",
         "handler": "read",
-        "line": 32,
+        "line": 43,
         "method": "GET",
         "module": "bridge.mail"
       },
@@ -21058,7 +21247,7 @@
         "declared_path": "/api/connections/{id}/mail",
         "file": "back/bridge/mail/personal.rs",
         "handler": "change",
-        "line": 32,
+        "line": 43,
         "method": "PATCH",
         "module": "bridge.mail"
       },
@@ -21066,7 +21255,7 @@
         "declared_path": "/api/connections/{id}/mail/attachment/{reference}/{part}/{filename}",
         "file": "back/bridge/mail/personal.rs",
         "handler": "attachment",
-        "line": 33,
+        "line": 44,
         "method": "GET",
         "module": "bridge.mail"
       },
@@ -21074,7 +21263,7 @@
         "declared_path": "/api/connections/{id}/mail/send",
         "file": "back/bridge/mail/personal.rs",
         "handler": "submission::send",
-        "line": 37,
+        "line": 48,
         "method": "POST",
         "module": "bridge.mail"
       },
@@ -22106,8 +22295,8 @@
           "front/app/connection/components/ConnectionList.vue",
           "front/app/connection/components/MailInboundJournal.vue",
           "front/app/connection/components/RuntimePermissions.vue",
+          "front/app/connection/components/webmail/MailAccountAvatar.vue",
           "front/app/connection/index.ts",
-          "front/app/connection/pages/mail.vue",
           "front/app/connection/pages/permissions.vue",
           "front/app/connection/services/permissionDashboardSources.ts"
         ],
@@ -22145,6 +22334,8 @@
         "files": [
           "front/app/connection/availability.ts",
           "front/app/connection/components/McpOAuthConnection.vue",
+          "front/app/connection/components/webmail/MailComposer.vue",
+          "front/app/connection/components/webmail/WebmailPanel.vue",
           "front/app/connection/pages/oauth-callback.vue",
           "front/app/connection/pages/permissions.vue",
           "front/app/connection/services/connectionService.ts",
@@ -22152,6 +22343,7 @@
           "front/app/connection/services/mcpOAuthService.ts",
           "front/app/connection/services/permissionDashboardSources.ts",
           "front/app/connection/services/permissionService.ts",
+          "front/app/connection/services/webmail.ts",
           "front/app/connection/stores/connectionStore.ts"
         ],
         "source": "app/connection",
@@ -22167,8 +22359,11 @@
           "front/app/connection/components/MailInboundJournal.vue",
           "front/app/connection/components/PermissionDashboardPanel.vue",
           "front/app/connection/components/RuntimePermissions.vue",
+          "front/app/connection/components/webmail/MailComposer.vue",
+          "front/app/connection/components/webmail/MailOperations.vue",
+          "front/app/connection/components/webmail/MailReader.vue",
+          "front/app/connection/components/webmail/WebmailPanel.vue",
           "front/app/connection/navigation.ts",
-          "front/app/connection/pages/mail.vue",
           "front/app/connection/services/permissionDashboardSources.ts",
           "front/app/connection/useMailApprovers.ts"
         ],
@@ -22196,12 +22391,23 @@
           "front/app/connection/components/MailInboundJournal.vue",
           "front/app/connection/components/PermissionToolBrowser.vue",
           "front/app/connection/components/RuntimePermissions.vue",
+          "front/app/connection/components/webmail/MailAccountAvatar.vue",
+          "front/app/connection/components/webmail/MailActions.vue",
+          "front/app/connection/components/webmail/MailComposer.vue",
+          "front/app/connection/components/webmail/MailFolders.vue",
+          "front/app/connection/components/webmail/MailOperations.vue",
+          "front/app/connection/components/webmail/MailPanes.vue",
+          "front/app/connection/components/webmail/MailPreferences.vue",
+          "front/app/connection/components/webmail/MailReader.vue",
+          "front/app/connection/components/webmail/MailSnooze.vue",
+          "front/app/connection/components/webmail/MailboxView.vue",
           "front/app/connection/index.ts",
           "front/app/connection/pages/mail.vue",
           "front/app/connection/pages/permissions.vue",
           "front/app/connection/permissionPresentation.ts",
           "front/app/connection/services/connectionService.ts",
           "front/app/connection/services/mailService.ts",
+          "front/app/connection/services/webmail.ts",
           "front/app/connection/stores/connectionStore.ts"
         ],
         "source": "app/connection",
@@ -23477,7 +23683,6 @@
       {
         "files": [
           "front/app/project/components/TaskAttachment.vue",
-          "front/app/project/components/TaskAttachmentInput.vue",
           "front/app/project/components/TaskDialog.vue"
         ],
         "source": "app/project",
@@ -23560,7 +23765,6 @@
           "front/app/project/components/ProjectSelect.vue",
           "front/app/project/components/TaskActivity.vue",
           "front/app/project/components/TaskAttachment.vue",
-          "front/app/project/components/TaskAttachmentInput.vue",
           "front/app/project/components/TaskChildren.vue",
           "front/app/project/components/TaskDialog.vue",
           "front/app/project/components/TaskLinks.vue",
@@ -25016,6 +25220,11 @@
             "route_hint": "/connection/calendars"
           },
           {
+            "file": "front/app/connection/pages/legacy-mail.vue",
+            "module": "app/connection",
+            "route_hint": "/connection/mail"
+          },
+          {
             "file": "front/app/connection/pages/legacy-permissions.vue",
             "module": "app/connection",
             "route_hint": "/connection/permissions"
@@ -25028,7 +25237,7 @@
           {
             "file": "front/app/connection/pages/mail.vue",
             "module": "app/connection",
-            "route_hint": "/connection/mail"
+            "route_hint": "/mail"
           },
           {
             "file": "front/app/connection/pages/oauth-callback.vue",
@@ -25635,7 +25844,7 @@
         "route_hint": "/connection/calendars"
       },
       {
-        "file": "front/app/connection/pages/mail.vue",
+        "file": "front/app/connection/pages/legacy-mail.vue",
         "module": "app/connection",
         "route_hint": "/connection/mail"
       },
@@ -25768,6 +25977,11 @@
         "file": "front/app/llm/pages/usage.vue",
         "module": "app/llm",
         "route_hint": "/llm/usage"
+      },
+      {
+        "file": "front/app/connection/pages/mail.vue",
+        "module": "app/connection",
+        "route_hint": "/mail"
       },
       {
         "file": "front/app/memory/pages/index.vue",

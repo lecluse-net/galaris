@@ -88,6 +88,14 @@ Le [guide de navigation](../../user/navigation.md) détaille les onglets, le men
 - Conditions supplémentaires : —
 - Sources : `front/app/file_share/navigation.ts`
 
+## Connaissances → Mails
+
+- Route : `/mail`
+- Usage : Boîtes mail personnelles et des agents
+- Visibilité du menu (privilèges) : (MAIL_ACCESS OR MAIL_EDIT)
+- Conditions supplémentaires : knowledge.mailJournal: dynamic
+- Sources : `front/app/connection/navigation.ts`
+
 ## Connaissances → Mémoire
 
 - Route : `/memory`
@@ -151,14 +159,6 @@ Le [guide de navigation](../../user/navigation.md) détaille les onglets, le men
 - Visibilité du menu (privilèges) : (DREAM_ACCESS)
 - Conditions supplémentaires : monitor.dream: dynamic
 - Sources : `front/app/dream/navigation.ts`
-
-## Superviser → Journal des mails
-
-- Route : `/connection/mail`
-- Usage : Autorisations et journal des courriels envoyés et reçus par les agents
-- Visibilité du menu (privilèges) : (MAIL_ACCESS OR MAIL_EDIT)
-- Conditions supplémentaires : monitor.mailJournal: dynamic
-- Sources : `front/app/connection/navigation.ts`
 
 ## Superviser → Permissions
 

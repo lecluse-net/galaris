@@ -10,8 +10,8 @@ pub(crate) use super::parameters::{MANAGEMENT_SCOPE, WORK_DELEGATION_SCOPE};
 mod mail;
 mod protocols;
 pub(crate) use mail::{
-    active_agent_mail_values, active_mail_agent, indexed_mail_account,
-    mail_values, managed_mail_account, personal_mail_account,
+    active_agent_mail_values, active_mail_agent, indexed_mail_account, mail_accounts,
+    mail_values, managed_mail_account, personal_mail_account, scheduled_mail_account,
 };
 pub(crate) use protocols::{
     FILE_PROTOCOL_VALUES_SQL, ProtocolValues, browser_policy, carddav_values, file_diagnostic, file_share_values, file_share_values_many,
@@ -125,16 +125,22 @@ pub(crate) async fn managed_mail_candidate(
 pub(crate) async fn has_active_mail_account_for_owner(
     db: &mut PgConnection,
     owner: Option<i32>,
+    viewer: i32,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT FROM public.connections c JOIN public.services s ON s.id=c.service_id
-            WHERE c.active AND s.mail_config IS NOT NULL AND s.mail_config <> 'null'::jsonb
-            AND ($1::int IS NULL OR EXISTS (SELECT FROM public.agents a
-                WHERE a.id=c.agent_id AND a.user_id=$1 AND a.deleted_at IS NULL))
+            WHERE c.active AND jsonb_typeof(s.mail_config)='object'
+            AND (EXISTS (SELECT FROM public.agents a WHERE a.id=c.agent_id
+                    AND ($1::int IS NULL OR a.user_id=$1) AND a.deleted_at IS NULL)
+                 OR c.user_id=$2 OR EXISTS (
+                    SELECT FROM connection_resource_shares r JOIN share_effective_access e USING(share_id)
+                    JOIN users u ON u.id=c.user_id AND u.is_active
+                    WHERE r.connection_id=c.id AND e.user_id=$2 AND r.resource_kind IN ('mail_folder','mail_message')))
         )",
     )
     .bind(owner)
+    .bind(viewer)
     .fetch_one(db)
     .await
 }

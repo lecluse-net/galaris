@@ -92,7 +92,7 @@ impl Query {
         }
         match filters.has_attachments {
             Some(false) => return Err(Failure::Configuration),
-            Some(true) => criteria.push("HEADER Content-Disposition \"attachment\"".to_owned()),
+            Some(true) => criteria.push("OR HEADER Content-Disposition \"attachment\" HEADER Content-Type \"multipart/mixed\"".to_owned()),
             None => {}
         }
         if criteria.is_empty() {

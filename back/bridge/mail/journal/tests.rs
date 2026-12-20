@@ -41,6 +41,7 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
             "MAIL_ACCESS",
             "AGENT_MANAGE_ALL",
             "WORK_ACCESS",
+            "PROCESS_READ",
             "CONNECTION_ACCESS",
         ],
     )
@@ -386,6 +387,70 @@ async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_
     let first = successful(detail(&admin_jwt, admitted)).await;
     let second = successful(detail(&admin_jwt, unrelated)).await;
     assert_eq!(first["work_uri"], format!("galaris://work/{work}"));
+    let operations = |jwt: &str| {
+        client
+            .get(format!(
+                "http://{address}/api/mail/operations?receipt_id={admitted}"
+            ))
+            .bearer_auth(jwt)
+    };
+    assert_eq!(operations(&owner_jwt).send().await.unwrap().status(), 403);
+    sqlx::query(
+        "INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM privileges WHERE code IN ('WORK_ACCESS','PROCESS_READ')",
+    )
+    .bind(mail_role)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // A definition owned by another agent is invisible to the mailbox owner
+    // until shared. The global manager can already act for the owning agent.
+    let run = Uuid::new_v4();
+    sqlx::query("WITH sharing AS (
+        INSERT INTO share_configs(id,resource_kind) VALUES($1,'process') RETURNING id
+    ), definition AS (
+        INSERT INTO process_definitions(agent_id,service_id,engine_process_id,label,code,share_id,share_kind)
+        SELECT $5,$3,$1::uuid::text,'Mail follow-up',$1::uuid::text,id,'process' FROM sharing RETURNING id
+    )
+    INSERT INTO process_runs(id,process_id,launcher_agent_id,work_id,engine_code,correlation_id,callback_token,status)
+    SELECT $1,id,$2,$4,'galaris',$1::uuid::text,'synthetic','success' FROM definition")
+        .bind(run).bind(agent).bind(service).bind(work).bind(other_agent).execute(&pool).await.unwrap();
+    let related = successful(operations(&owner_jwt)).await;
+    assert_eq!(related.as_array().unwrap().len(), 1);
+    assert_eq!(related[0]["id"], json!(work));
+    let from_mail=successful(client.get(format!("http://{address}/api/mail/operations?connection_id={connection}&message_ref=synthetic-admitted")).bearer_auth(&owner_jwt)).await;
+    assert_eq!(from_mail, related);
+    let global_access = successful(operations(&admin_jwt)).await;
+    assert_eq!(global_access[1]["id"], json!(run));
+    sqlx::query("INSERT INTO share_grants(id,share_id,user_id) VALUES(gen_random_uuid(),$1,$2)")
+        .bind(run)
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let accessible = successful(operations(&owner_jwt)).await;
+    assert_eq!(accessible[1]["kind"], "process");
+    assert_eq!(accessible[1]["id"], json!(run));
+    for statement in [
+        "DELETE FROM share_grants WHERE share_id=$1",
+        "DELETE FROM process_runs WHERE id=$1",
+        "DELETE FROM process_definitions WHERE share_id=$1",
+        "DELETE FROM share_configs WHERE id=$1",
+    ] {
+        sqlx::query(statement)
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id IN
+        (SELECT id FROM privileges WHERE code IN ('WORK_ACCESS','PROCESS_READ'))",
+    )
+    .bind(mail_role)
+    .execute(&pool)
+    .await
+    .unwrap();
     assert_eq!(second["work_uri"], format!("galaris://work/{other_work}"));
     assert!(successful(detail(&admin_jwt, expired)).await["work_uri"].is_null());
     let other_waiting = successful(detail(&admin_jwt, pending)).await;

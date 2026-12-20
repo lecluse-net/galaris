@@ -33,7 +33,7 @@ pub(super) async fn exercise(
             pool, key, agent, port, smtp_port, start_tls,
         )
         .await?;
-        if search && start_tls {
+        let legacy = if search && start_tls {
             // Python persists a header without a configuration fingerprint until
             // the first authorization attempt. A fresh search must preserve its id.
             let summary = json!({
@@ -42,13 +42,16 @@ pub(super) async fn exercise(
                 "to_addresses":["fixture@example.test"],"message_id":"<test-23@example.test>",
                 "date":null,"seen":false,"flagged":true,"has_attachments":true
             });
-            sqlx::query("INSERT INTO mail_inbound_receipts
+            let id: Uuid = sqlx::query_scalar("INSERT INTO mail_inbound_receipts
                 (id,connection_id,agent_id,agent_label,message_ref,sender_address,subject,summary,
                  known_contact,dispatch_requested,status,waiting_contexts)
                 VALUES(gen_random_uuid(),$1,$2,'Fixture',$3::jsonb->>'ref',$3->>'from_address',$3->>'subject',
-                $3,false,false,'received','[]'::jsonb)")
-                .bind(account).bind(agent).bind(&summary).execute(pool).await?;
-        }
+                $3,false,false,'received','[]'::jsonb) RETURNING id")
+                .bind(account).bind(agent).bind(&summary).fetch_one(pool).await?;
+            Some((id, summary))
+        } else {
+            None
+        };
         let invoke = |email: &str| {
             let mut args = json!({"service_code":code,"account_email":email});
             if search {
@@ -99,7 +102,7 @@ pub(super) async fn exercise(
         let _ = done.send(());
         smtp.await.unwrap();
         assert_eq!(reply["result"]["isError"], revoke, "{reply}");
-        let receipts:Vec<serde_json::Value>=sqlx::query_scalar("SELECT summary FROM mail_inbound_receipts WHERE connection_id=$1 AND status='received' AND NOT dispatch_requested AND content IS NULL")
+        let receipts: Vec<(Uuid, serde_json::Value)> = sqlx::query_as("SELECT id,summary FROM mail_inbound_receipts WHERE connection_id=$1 AND status='received' AND NOT dispatch_requested AND content IS NULL")
             .bind(account).fetch_all(pool).await?;
         assert_eq!(receipts.len(), usize::from(search && !revoke));
         if revoke {
@@ -107,7 +110,16 @@ pub(super) async fn exercise(
             assert!(!reply.to_string().contains("sender@example.test"));
         } else if search {
             let page = &reply["result"]["structuredContent"];
-            assert_eq!(page["messages"], json!(receipts));
+            let mut expected = receipts[0].1.clone();
+            if let Some(original) = legacy {
+                // The live IMAP page includes thread and label metadata. A legacy
+                // receipt must keep its original identity and unmodified summary.
+                assert_eq!(receipts[0], original);
+                expected["in_reply_to"] = json!(null);
+                expected["references"] = json!([]);
+                expected["labels"] = json!([]);
+            }
+            assert_eq!(page["messages"], json!([expected]));
             assert_eq!(page["truncated"], true);
             assert!(page["next_cursor"].as_str().unwrap().starts_with("c1_"));
             let item = &page["messages"][0];

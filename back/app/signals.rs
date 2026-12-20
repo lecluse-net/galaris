@@ -133,7 +133,7 @@ signals! {
     FILE_REPAIR, FILE_CHECK, REVISIONS, CLEANUP, PUSH, MONITOR, PROCESS, PROCESS_REST, START,
     DELIVERY, HUMAN, WORK, SUBMISSION, GOAL, GOAL_REFERRER, INFERENCE, DEEP, CHAT, PROCESS_RESULT,
     WORK_RESULT, MULTIMEDIA, PRICING, DREAM, DREAM_COUNTS_REQUESTED, DREAM_COUNTS_READY, DESKTOP_SCREEN,
-    DESKTOP_MCP, BROWSER, APPROVAL,
+    DESKTOP_MCP, BROWSER, APPROVAL, MAIL_SCHEDULE,
 }
 
 pub(crate) fn wakeup() -> Wakeup {
@@ -176,6 +176,7 @@ fn observe(event: Option<(&str, &serde_json::Value)>) {
     }
     let targets: &[&Signal] = match event {
         None => ALL,
+        Some(("mail_schedule.wake", _)) => &[&MAIL_SCHEDULE],
         Some(("multimedia.wake", _)) => &[&MULTIMEDIA],
         Some(("dream.counts_requested", _)) => &[&DREAM_COUNTS_REQUESTED],
         Some(("dream.counts_ready", _)) => &[&DREAM_COUNTS_READY],

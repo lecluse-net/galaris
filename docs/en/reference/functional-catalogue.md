@@ -3460,8 +3460,7 @@ body/attachment reading and Work admission: exact addresses in this agent's Cont
 accepted by default; unknown senders need human consent. Explicit **On request** applies to
 every sender; **Active** accepts all and **Blocked** rejects processing. Denial reads no
 content and adds no contact. Only exact INBOX is eligible, excluding subfolders; searches
-elsewhere create no reception. The [Mail journal](../user/work.md) separates **Reception**
-and **Sending**, with decisions, errors and recovery. Processing consent never authorizes a reply.
+elsewhere create no reception. [Mail](../user/work.md) opens the available mailboxes directly. Processing consent never authorizes a reply.
 
 Active connections poll INBOX every 10 minutes by default. First activation establishes a baseline
 rather than importing all history as work items. New messages use a durable journal, deduplication and
@@ -3469,7 +3468,7 @@ cursor to create dedicated work items after processing authorization. IMAP gener
 through Mail; Work completion does **not** automatically reply—SMTP sending is explicit. Observed
 senders/recipients enrich contacts with reception/sending evidence.
 
-In **Mail journal → Reception**, open the message and choose **Follow work** to see its result, waits or error with Work read access. If an automatic inbound Work would use a personal ChatGPT subscription, Galaris looks for an eligible model for the same usage in the fallback profile. The work item record shows the fallback or the missing setting. To change how often a mailbox is checked, set the polling interval in minutes on its connection. [Track incoming mail](../user/work.md)
+In **Mail → Reception**, open the message and choose **Follow work** to see its result, waits or error with Work read access. If an automatic inbound Work would use a personal ChatGPT subscription, Galaris looks for an eligible model for the same usage in the fallback profile. The work item record shows the fallback or the missing setting. To change how often a mailbox is checked, set the polling interval in minutes on its connection. [Track incoming mail](../user/work.md)
 
 ### Preparing, approving and sending
 
@@ -3478,7 +3477,7 @@ persist before submission. Connections can require human approval: preparation s
 without contacting SMTP; the reviewer fixed at creation inspects the exact content, approves or rejects
 with an optional reason; approval sends that saved version. Only that reviewer with required rights
 can decide; later configuration changes do not reassign pending mail.
-The designated reviewer can inspect and respond in **private chat** or in the mail journal.
+The designated reviewer can inspect and respond in **private chat** or in **Mail**.
 Failed notifications remain visible and can be retried. Both surfaces share the same controls;
 concurrent decisions cannot submit the message to SMTP twice.
 

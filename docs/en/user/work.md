@@ -12,7 +12,7 @@ To find work started in Chat, open the work item from the conversation or under 
 |---|---|
 | The agent needs more information | Use **Reply** on the [Work’s question](#reply-to-work). |
 | An operation needs your approval | [Review the action](#action-approval) and its arguments before deciding. |
-| The work started with an email | Open the incoming message in the [Mail journal](#mail-journal) and select **Follow work**. |
+| The work started with an email | Open the incoming message in [Mail](#mail-journal) and expand **Agent activity**. |
 | The work item has finished and you cannot find the document | Read the report, then [find the document and check sharing](documents.md#find-deliverable). |
 | A milestone is blocked or an attempt failed | [Read the work item status and report](#work-status) before choosing how to resume. |
 
@@ -364,16 +364,102 @@ Existing instances keep their behaviour; **Per-site approval** remains available
 default; filters and explicit denials stay active. See [Browser administration](../admin/service-administration.md).
 
 <a id="mail-journal"></a>
-## Track an email in the Mail journal
+## Read and compose mail
 
-The **Mail journal** has **Sending** and **Reception** tabs. Reception keeps headers, sender,
-receiving agent, consent/read/Work admission timestamps, denials, blocks and errors. Bodies and
-attachments are not downloaded before consent. After reading, the journal retains a content
-page of up to 50,000 characters and attachment metadata, with an explicit truncation notice.
-The complete email remains available in pages from its source mailbox.
+In **Knowledge → Mail**, the account selector groups your mailboxes under **Me**
+and those of agents you manage under **Agents**. Each account shows its owner’s
+avatar or initials. Other people's mailboxes stay out of this selector even if
+you administer their connections.
 
-Each new authorized email starts its own processing Work. With Work read access, select
-**Follow work** in the list or email detail to see its progress, result, or error. The work item
+Galaris temporarily stores encrypted copies of recently viewed lists and
+messages in the database. Attachments remain with the provider. When you
+return to a folder, you can read the last available list while it updates.
+**Refresh** requests current data from the provider. A warning indicates
+when the list may be out of date after a failed sync. Shared items are
+checked live.
+
+When viewing your inbox or a managed agent’s inbox, Galaris listens for
+changes if the provider supports IMAP IDLE and a listener is available.
+The 30-second check can then confirm an unchanged list without contacting
+the provider. Browser checks pause in hidden tabs and resume on return.
+Multiple tabs share a single listener.
+
+After you close the reader, Galaris refreshes the first page of the visited
+inbox every 15 minutes. After a day without a visit this drops to hourly,
+then every six hours after three days. This refresh never marks messages
+as read or starts agent work.
+
+On a small screen, use the back arrow to return to the list. Search the current
+folder or enable **All folders in this mailbox** in the filters to search accessible
+folders. Try `from:alex subject:"meeting notes" is:unread has:attachment`.
+Use `after:2026-03-01` and `before:2026-04-01` to specify a date range.
+Read filtered HTML, switch to plain text or download attachments. Remote images
+are blocked by default. Displaying them can reveal that you opened the message.
+Mark a message as read, star it or move it. Select several messages
+or the current page to apply an action to the selection. Archiving depends on
+the folders available at the provider.
+
+In **Mailbox preferences**, set the list density, group conversations on the current
+page, enable shortcuts or set a read delay. By default, opening a message preserves
+its read status. Snoozing hides it from your folder view until the selected time.
+Open **Snoozed** to find it sooner. Color labels use the provider’s IMAP keywords.
+You can undo a move if the provider returns a destination reference. Use Shift and
+Ctrl (Cmd on Mac) to select several rows and drag them to a writable folder.
+
+**Quick reply** opens the editor below the message. Set up a signature and templates
+in preferences. Schedule delivery at a specific time or set a cancellation period.
+Before the server picks up the message, use **Undo** in the notification or **Cancel send**
+in Drafts. Account or permission changes may block delivery. If delivery is uncertain,
+check your sent mail before sending again.
+
+In your mailbox or a managed agent’s mailbox, open **…** in the reader. Depending on
+your permissions, you can add a sender to contacts, prepare an event or task, create
+a personal document or copy an attachment to an agent’s files. Review the calendar,
+date, destination and proposed text before saving. An ellipsis indicates a shortened message.
+
+To delegate, summarize, extract information or prepare a reply, review the Work objective
+and select an agent. You can also launch a process with editable JSON input. These actions
+copy the approved data without granting mailbox access. Use sharing rules to grant
+access to the original message. Track the result under **Agent activity**.
+
+On desktop, drag either handle between folders, messages and the reader. You can also
+focus a handle with Tab and use the left and right arrow keys. Right-click a folder or
+message or use **…** to open its actions. When managing a mailbox without folder
+restrictions, use **New folder** or create a subfolder from its parent. You can rename
+or move a custom folder with its contents. Direct shares follow the move and inherited
+access follows the new parent. Special folders are protected. Deleting a folder without
+subfolders permanently deletes its messages and their sharing rules.
+
+If you manage the mailbox, open **…** on the folder designated by the IMAP server
+and select **Empty trash** or **Empty spam**. Check the mailbox and folder before
+confirming. Deletion is permanent and includes messages hidden by filters. Subfolders
+and folder sharing rules are preserved. The server must support targeted deletion by UID.
+
+**Compose**, **Reply**, **Reply all** and **Forward** open the HTML editor with its toolbar.
+Attach files as you would in a project task. Check
+the sender account before sending. Forwarding includes attachments. To resume editing,
+select **Drafts** in the same mailbox. Galaris automatically saves and encrypts the text
+and files for your private use, including in an agent mailbox. These drafts stay in
+Galaris. **IMAP drafts** displays messages stored at the provider. If delivery is
+uncertain, check Sent before retrying. An accepted message can fail to save its IMAP copy.
+
+In your personal mailbox, open **… → Sharing rules** to share a folder, its messages
+and its subfolders. Open the parent folder’s rules to change inherited access at its
+source. Use **Share message** to limit access to one email. Sharing with a person,
+agent or team does not allow sending from your address or emptying trash or spam.
+To read shared folders or messages, open **Shared with me** using the shared folder
+icon and choose a source. This works even without a personal mailbox.
+**Sharing rules** shows your access level for the folder.
+
+### Track agent activity
+
+In an agent mailbox message, expand **Agent activity**.
+Open a processing work item, delegated work item or process run to see its details.
+Only recorded links for this message and resources you can access appear here.
+The list can be empty. Reading the email yourself does not authorize agent processing.
+
+Each new authorized email starts its own processing Work. With Work read access, open
+the work item under **Agent activity** to see its progress, result, or error. The work item
 receives the exact account and message reference. Dream can retain durable facts from successful
 processing. If you ask for a current status, such as parcel delivery, the agent can start a work item
 from Chat to check the source mailbox.
@@ -386,8 +472,8 @@ setting or the Service fallback.
 
 By default, an exact email identity in this agent’s **Contacts** allows processing directly.
 A display name, another address or another agent’s directory cannot grant this permission.
-Unknown senders require the agent manager’s common authorization, available in private Chat,
-**Permissions**, and the Reception detail. Denial or expiration causes neither reading nor Work
+Unknown senders require the agent manager’s common authorization, available in private Chat
+and **Permissions**. Denial or expiration causes neither reading nor Work
 creation. Consent resumes reception automatically without creating duplicate work items. Messenger
 projects contacts after admission.
 
@@ -409,12 +495,9 @@ authorizing the agent to process their messages.
 
 If a Mail connection requires human approval, its designated approver receives a private Chat
 request for each prepared email. Review the recipients, subject, content preview, and attachment
-list, then allow or deny the action. The **Mail journal** shows the complete content and delivery
-result and also lets you answer the same authorization. A decision in either place applies to
-both. Approval covers only this email and lets the work item resume its prepared call: a recorded
+list, then allow or deny the action. You can also respond in **Permissions**. Approval covers only this email and lets the work item resume its prepared call: a recorded
 approval does not yet mean the email was sent. Without a response it stays unsent; an expired
-authorization requires a new request. Historical pending Mail approvals remain accessible
-from the journal.
+authorization requires a new request.
 
 After SMTP accepts the email, Galaris stores a copy in the Sent mailbox configured or
 advertised by your server. If archiving fails, the receipt reports it without undoing

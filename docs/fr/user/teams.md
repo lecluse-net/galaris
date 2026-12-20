@@ -145,7 +145,7 @@ visible dans le suivi d'activité avec les informations disponibles sur son iden
 reçoit une demande et autorise ou refuse les échanges dans `/permissions`.
 L'accord est propre à cette personne sur cette connexion et reste révocable. Il ne crée pas de
 compte Galaris et ne partage aucune ressource. Le Mail possède sa procédure distincte de Contacts et de
-consentement avant admission, décrite dans le [Journal des mails](work.md).
+consentement avant admission, décrite dans [Mails](work.md).
 L'identifiant d'utilisateur distant reste visible dans le détail des messages. L'association
 facultative dans **Mon profil** indique seulement qu'un compte distant et un compte Galaris
 appartiennent à la même personne. Pour Telegram, le [guide de configuration](../bridges/telegram-whatsapp.md)

@@ -72,6 +72,7 @@
             </q-list>
           </template>
           <q-banner v-else role="status">{{ t('mailJournal.bodyUnread') }}</q-banner>
+          <MailOperations :key="detail.id" :target="{ receipt_id: detail.id }" />
           <p v-if="authorization?.can_remember">{{ t('mailJournal.alwaysProcessExplanation') }}</p>
         </q-card-section>
         <q-card-section v-if="detailError" role="alert">{{ t('mailJournal.loadError') }}</q-card-section>
@@ -98,6 +99,7 @@ import { DialogHeader, ResourceDetailDialog, type ResourceDetailTarget } from '@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useQuasar, type QTableColumn } from 'quasar'
 import { useI18n } from 'vue-i18n'
+import MailOperations from './webmail/MailOperations.vue'
 import { AgentSelect } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { mailService, type MailInboundItem, type MailInboundDetail } from '../services/mailService'

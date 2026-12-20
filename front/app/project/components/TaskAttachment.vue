@@ -5,7 +5,7 @@
       :editable="editable" :show-heading="!commentId && !draft" compact>
       <template #upload="{ pick, upload, uploading }">
         <Teleport :to="inputTarget ?? 'body'" :disabled="!inputTarget">
-          <TaskAttachmentInput :small="draft" :disabled="busy || pending || uploading" :can-browse="canBrowse"
+          <ResourceAttachmentInput :small="draft" :disabled="busy || pending || uploading" :can-browse="canBrowse"
             :choose="choose" @pick="pick" @upload="upload" />
         </Teleport>
       </template>
@@ -31,7 +31,7 @@ import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { projectReference, projectUri } from '../reference'
 import ProjectResourceCard from './ProjectResourceCard.vue'
-import TaskAttachmentInput from './TaskAttachmentInput.vue'
+import ResourceAttachmentInput from '@/resourceAttachmentInput.vue'
 import { PendingAttachmentList, type PendingResource } from '@/app/file_share/interface'
 import { ResourceDetailDialog, type ResourceDetailTarget, ResourceAttachments, type AttachmentSource, type ResourceAttachment } from '@/core/util'
 import { privileges, usePrivilegeStore } from '@/core/authorize'

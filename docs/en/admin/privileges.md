@@ -59,7 +59,7 @@ calendars, contacts or files.
 | Processes | `PROCESS_READ` | `PROCESS_EDIT`, launch `PROCESS_LAUNCH`, administration `PROCESS_ADMIN` |
 | Service catalogue | `SERVICE_ACCESS` | `SERVICE_EDIT` |
 | Connections | `CONNECTION_ACCESS` | `CONNECTION_EDIT` |
-| Mail journal | `MAIL_ACCESS` | `MAIL_EDIT`; send decisions also require `PERMISSION_DECIDE` |
+| Mail | `MAIL_ACCESS` | `MAIL_EDIT`; send decisions also require `PERMISSION_DECIDE` |
 | Calendars | `CALENDAR_ACCESS` | `CALENDAR_EDIT` |
 | Skills | `SKILL_ACCESS` | `SKILL_EDIT`, assignments `SKILL_ASSIGN` |
 
@@ -79,7 +79,9 @@ inheritance requires `PERMISSION_DECIDE`. Blocking, requiring approval or revoki
 `PERMISSION_REVOKE`. Approver identity and the web session are still checked. Editing a
 connection's parameters does not replace these rights.
 
-The Mail journal still checks the designated approver. Approving or rejecting a send requires
+In **Knowledge → Mail**, read access covers personal mailboxes, managed agents and shared resources within effective grants. Managing another user’s connections does not grant access to their mail. Drafting and sending require a web session and `MAIL_EDIT` on a personal mailbox or managed agent account. Drafts remain private to each author.
+
+Mail still checks the designated approver. Approving or rejecting a send requires
 a web session and both `MAIL_EDIT` and `PERMISSION_DECIDE`. View and configure calendars under
 **Knowledge → Agenda** (`/connection/calendars`) for connections within management scope;
 creating the connection remains a Connection operation.

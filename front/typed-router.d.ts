@@ -143,6 +143,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '//connection/legacy-mail': RouteRecordInfo<
+      '//connection/legacy-mail',
+      '/connection/mail',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '//connection/legacy-permissions': RouteRecordInfo<
       '//connection/legacy-permissions',
       '/connection/permissions',
@@ -157,6 +164,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '//connection/mail': RouteRecordInfo<
+      '//connection/mail',
+      '/mail',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '//connection/permissions': RouteRecordInfo<
       '//connection/permissions',
       '/permissions',
@@ -167,13 +181,6 @@ declare module 'vue-router/auto-routes' {
     '//connection/calendars': RouteRecordInfo<
       '//connection/calendars',
       '/connection/calendars',
-      Record<never, never>,
-      Record<never, never>,
-      | never
-    >,
-    '//connection/mail': RouteRecordInfo<
-      '//connection/mail',
-      '/connection/mail',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -627,6 +634,14 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'app/connection/pages/legacy-mail.vue': {
+      routes:
+        | '//connection/legacy-mail'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
     'app/connection/pages/legacy-permissions.vue': {
       routes:
         | '//connection/legacy-permissions'
@@ -643,6 +658,14 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'app/connection/pages/mail.vue': {
+      routes:
+        | '//connection/mail'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
     'app/connection/pages/permissions.vue': {
       routes:
         | '//connection/permissions'
@@ -654,14 +677,6 @@ declare module 'vue-router/auto-routes' {
     'app/connection/pages/calendars.vue': {
       routes:
         | '//connection/calendars'
-      views:
-        | never
-      pathParamNames:
-        | never
-    }
-    'app/connection/pages/mail.vue': {
-      routes:
-        | '//connection/mail'
       views:
         | never
       pathParamNames:
