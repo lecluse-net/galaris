@@ -121,6 +121,33 @@ test('switching agents discards a late indexing response', async ({ page }) => {
   await expect(page.getByText('scan-test://agent-7/', { exact: true })).toHaveCount(0)
 })
 
+test('indexing backs off at rest and pagination supersedes a pending refresh', async ({ page }) => {
+  await page.clock.install()
+  let release
+  const reads = []
+  await page.route('**/api/file-share/indexing?*', async route => {
+    const number = Number(new URL(route.request().url()).searchParams.get('page'))
+    reads.push(number)
+    if (reads.length === 2) await new Promise(resolve => { release = resolve })
+    const run = { id: String(number), root_uri: `scan-test://page-${number}/`, status: 'success', scanned: 1, directories: 1 }
+    await route.fulfill({ json: { runs: [run], total: 51, pending_repairs: 0, failed_repairs: 0 } })
+  })
+  await mount(page, 'app/file_share/components/FileIndexPanel.vue', { props: { agentId: 7, editable: false } })
+  await expect(page.getByText('scan-test://page-1/')).toBeVisible()
+  try {
+    await page.clock.fastForward(10_000)
+    expect(reads).toEqual([1])
+    await page.clock.fastForward(20_000)
+    await expect.poll(() => Boolean(release)).toBe(true)
+    await page.getByRole('button', { name: 'Next page', exact: true }).click()
+    await expect(page.getByText('scan-test://page-2/')).toBeVisible()
+    expect(reads).toEqual([1, 1, 2])
+    release()
+    await expect(page.getByRole('button', { name: 'Next page', exact: true })).toBeDisabled()
+    await expect(page.getByText('scan-test://page-1/')).toHaveCount(0)
+  } finally { release?.() }
+})
+
 test('a manager can explicitly retry terminal observation failures', async ({ page }) => {
   let failed = 1, retries = 0
   await page.route('**/api/file-share/indexing?*', route => route.fulfill({ json: { runs: [], total: 0, pending_repairs: 1 - failed, failed_repairs: failed } }))

@@ -75,15 +75,30 @@ class WebSocket {
             return this._socket
         }
 
-        // Otherwise create a new connection.
-        //console.log('🔌 Initializing WebSocket connection...')
-        this._socket = io({
+        // Avoid an HTTP polling handshake and upgrade when WebSocket works.
+        // Engine.IO can immediately try HTTP after a rejected upgrade.
+        const socket = io({
             autoConnect: false,
+            transports: ['websocket', 'polling'],
+            tryAllTransports: true,
             auth: (callback: (data: { token?: string; events: string[] }) => void) => {
                 const token = getStoredAccessToken()
                 this._authIdentity = tokenIdentity(token)
                 callback({ ...(token ? { token } : {}), events: [...this._eventListeners.keys()] })
             },
+        })
+        this._socket = socket
+
+        // Some proxies accept the upgrade but never deliver an Engine.IO
+        // handshake. Bound that first attempt, then let the existing manager
+        // retry HTTP with its normal timeout and upgrade if possible.
+        const normalTimeout = socket.io.timeout()
+        socket.io.timeout(4_000)
+        socket.on('connect_error', () => {
+            if (!socket.active) return
+            socket.io.opts.transports = ['polling', 'websocket']
+            socket.io.opts.tryAllTransports = false
+            socket.io.timeout(normalTimeout)
         })
 
         // Listen for native Socket.IO events.

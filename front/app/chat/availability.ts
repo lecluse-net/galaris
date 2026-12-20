@@ -1,7 +1,8 @@
 import { effectScope, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
-import { AUTH_TOKEN_CHANGED_EVENT, api, getStoredAccessToken } from '@/core/api'
+import { AUTH_TOKEN_CHANGED_EVENT, getStoredAccessToken, sessionGeneration } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { chatService } from './services/chatService'
 
 /**
  * Confirmed global activation state.
@@ -13,6 +14,10 @@ import { privileges, usePrivilegeStore } from '@/core/authorize'
 export const chatAvailable = ref<boolean | null>(null)
 let observing = false
 let revision = 0
+let session = sessionGeneration()
+// Undefined until the access check settles for this session.
+let authorized: boolean | undefined
+const accessCodes = [privileges.CHAT_ACCESS, privileges.MESSAGING_CONFIG_ACCESS, privileges.MESSAGING_CONFIG_EDIT]
 
 function observeAccess(): boolean {
   const pinia = getActivePinia()
@@ -20,8 +25,18 @@ function observeAccess(): boolean {
   observing = true
   const store = usePrivilegeStore(pinia)
   // Match the lifetime of the module's window listeners, across Sidebar mounts.
-  effectScope(true).run(() => watch(() => [store.loaded, store.hasAnyPrivilege([privileges.CHAT_ACCESS, privileges.MESSAGING_CONFIG_ACCESS, privileges.MESSAGING_CONFIG_EDIT])],
-    () => void refreshChatAvailability(), { immediate: true, flush: 'sync' }))
+  effectScope(true).run(() => watch(() => {
+    const granted = store.hasAnyPrivilege(accessCodes)
+    return store.loaded ? granted : undefined
+  }, granted => {
+    // On a direct link the page can finish before the first privilege list.
+    // Reuse only its activation flag. A new page, focus or reconnect reads again.
+    if (granted && authorized === undefined && chatAvailable.value !== null && session === sessionGeneration() && getStoredAccessToken()) {
+      authorized = true
+      return
+    }
+    void refreshChatAvailability()
+  }, { immediate: true, flush: 'sync' }))
   return true
 }
 
@@ -30,18 +45,29 @@ export function isChatNavigationVisible(): boolean {
   return chatAvailable.value !== false
 }
 
+export async function readChatStatus() {
+  const current = revision
+  const generation = sessionGeneration()
+  const status = await chatService.status()
+  if (current === revision && generation === sessionGeneration() && getStoredAccessToken() && authorized !== false) {
+    chatAvailable.value = status.enabled
+  }
+  return status
+}
+
 export async function refreshChatAvailability(): Promise<void> {
-  const current = ++revision
+  revision++
   const pinia = getActivePinia()
-  const token = getStoredAccessToken()
-  if (!pinia || !token || !usePrivilegeStore(pinia).loaded
-    || !usePrivilegeStore(pinia).hasAnyPrivilege([privileges.CHAT_ACCESS, privileges.MESSAGING_CONFIG_ACCESS, privileges.MESSAGING_CONFIG_EDIT])) {
+  const store = pinia && usePrivilegeStore(pinia)
+  if (!getStoredAccessToken() || !store?.loaded || !store.hasAnyPrivilege(accessCodes)) {
+    if (authorized) chatService.invalidateStatus()
+    authorized = store?.loaded ? false : undefined
     chatAvailable.value = null
     return
   }
+  authorized = true
   try {
-    const response = await api.get<{ enabled: boolean }>('/chat/status')
-    if (current === revision && token === getStoredAccessToken()) chatAvailable.value = response.data.enabled
+    await readChatStatus()
   } catch {
     // Keep the last confirmed value. RBAC independently hides the item when the
     // current role lacks access, while a backend startup race can recover on
@@ -50,8 +76,12 @@ export async function refreshChatAvailability(): Promise<void> {
 }
 
 window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, () => {
-  revision++
-  if (!getStoredAccessToken()) chatAvailable.value = null
+  if (session !== sessionGeneration() || !getStoredAccessToken()) {
+    session = sessionGeneration()
+    revision++
+    authorized = undefined
+    chatAvailable.value = null
+  }
   observeAccess()
 })
 function refreshWhenReady(): void {

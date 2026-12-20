@@ -69,9 +69,13 @@ test('domains, searches, datasets and lock versions never share owner permission
   await state.dataset.owner('different', 1)
   await state.dataset.owner('synthetic', 2)
   assert.equal(state.calls.length, 6)
-  state.helpers.invalidateSessionReads('agent-selection')
-  await state.reads.document()
-  assert.equal(state.calls.length, 7)
+  for (const change of ['agent-selection', 'privileges']) {
+    const before = state.calls.length
+    state.helpers.invalidateSessionReads(change)
+    assert.equal(state.calls.length, before, 'closed owner selectors stay idle')
+    await Promise.all(Object.values(state.reads).map(read => read()))
+    assert.equal(state.calls.length, before + 3, `${change} must invalidate all three domains without an agent page`)
+  }
 })
 
 test('owner failures retry and obsolete session responses never populate the cache', async () => {

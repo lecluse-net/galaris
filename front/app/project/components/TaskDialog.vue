@@ -140,13 +140,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { uid, useQuasar } from 'quasar'
 import { isAxiosError } from 'axios'
 import { useFileRevalidation } from '@/app/file_share/interface'
 import { useTaskDialog } from '../useTaskDialog'
 import { useI18n } from 'vue-i18n'
-import { apiErrorDetail, AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { apiErrorDetail } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { AgentConversationPanel, conversationPanel, ResourceDetailDialog, CopyResourceReference, DialogHeader, LibraryIcon, LibrarySplitterHandle, StatusBadge, RichText } from '@/core/util'
 import TimeDialog from './TimeDialog.vue'
@@ -178,7 +178,10 @@ const draftTopic = ref<{ id: string; title: string }>()
 const creation = ref<'child' | RelationType>()
 const tab = ref('discussion'), logging = ref(false)
 const { catalogLabel, dateLabel, statusLabel, priorityLabel } = useProjectLabels()
-const { allowed, revision, refresh } = useProjectReader()
+const { allowed, revision, refresh } = useProjectReader(() => {
+  reset()
+  if (draft) emit('close')
+})
 const id = computed(() => taskId)
 const task = shallowRef<ProjectDetail>()
 const catalog = shallowRef<ProjectCatalog>()
@@ -346,10 +349,9 @@ useFileRevalidation(() => {
   })
 })
 
-watch([id, allowed], () => { reset(); void load() }, { immediate: true })
-watch(revision, () => { if (!saving.value) void load() })
-onMounted(() => window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, reset))
-onBeforeUnmount(() => { reset(); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, reset) })
+watch([id, allowed], reset, { flush: 'sync' })
+watch([id, allowed, revision], () => { if (!saving.value) void load() }, { immediate: true })
+onBeforeUnmount(reset)
 
 const mutate: TaskMutation = async (action, changes, upload) => {
   const snapshot = task.value

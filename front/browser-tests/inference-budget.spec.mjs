@@ -11,7 +11,11 @@ for (const width of [1440, 390]) {
         { period: 'monthly', limit: null, spent: '19', granted: '0', starts_at: '2026-11-01T00:00:00Z', resets_at: '2026-12-01T00:00:00Z', exhausted: false },
       ],
     }
-    await page.route('**/api/llm-budget/me', route => route.fulfill({ json: { account, can_request_credit: true, can_configure_own: false } }))
+    let ownReads = 0
+    await page.route('**/api/llm-budget/me', route => {
+      ownReads++
+      return route.fulfill({ json: { account, can_request_credit: true, can_configure_own: false } })
+    })
     await jsonRoute(page, '**/api/llm-budget/managed?*', {
       items: [
         { ...account, user_id: 3, label: 'Managed test account', can_configure: false, can_manage_credits: true },
@@ -47,10 +51,12 @@ for (const width of [1440, 390]) {
     await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('inference-usage.png') })
     await page.getByRole('button', { name: desktop ? 'Demander des crédits' : 'Request credits' }).click()
     await dialog.getByLabel(desktop ? 'Montant ($)' : 'Amount ($)').fill('2.50')
+    const beforeRequest = ownReads
     await dialog.getByRole('button', { name: desktop ? 'Valider' : 'Confirm' }).click()
     await expect(dialog).toHaveCount(0)
     await page.getByRole('button', { name: desktop ? 'Demandes de crédits' : 'Credit requests' }).click()
     await expect(page.getByText(desktop ? '5 heures · 2,50 $ · En attente' : '5 hours · $2.50 · Pending', { exact: true })).toBeVisible()
+    expect(ownReads - beforeRequest, 'The sidebar and usage page share the updated budget').toBe(1)
   })
 }
 
@@ -112,7 +118,11 @@ test('an administrator can open their own settings and the settings of another u
       period, limit: null, spent: '0', granted: '0', resets_at: null, exhausted: false,
     })),
   }
-  await jsonRoute(page, '**/api/llm-budget/me', { account, can_request_credit: false, can_configure_own: true })
+  let ownReads = 0
+  await page.route('**/api/llm-budget/me', route => {
+    ownReads++
+    return route.fulfill({ json: { account, can_request_credit: false, can_configure_own: true } })
+  })
   await page.route('**/api/llm-budget/managed?*', route => {
     const params = new URL(route.request().url()).searchParams
     expect(params.get('page_size')).toBe('50')
@@ -142,8 +152,10 @@ test('an administrator can open their own settings and the settings of another u
   await table.getByRole('cell').last().getByRole('button', { name: 'Modifier les plafonds' }).press('Enter')
   await expect(dialog.getByText('Other test account')).toBeVisible()
   await dialog.getByRole('button', { name: 'Annuler' }).click()
+  const beforePaging = ownReads
   await page.getByRole('button', { name: /^(page suivante|next page)$/i }).click()
   await expect(table.getByRole('rowheader')).toHaveText('Second page account')
+  expect(ownReads, 'Paging through managed accounts does not reload personal limits').toBe(beforePaging)
 })
 
 test('a team lead can configure members and grant credit only for active windows', async ({ page }) => {

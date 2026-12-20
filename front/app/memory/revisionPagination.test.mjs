@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import * as pinia from 'pinia'
-import * as vue from 'vue'
-import { deferred, loadTypescript } from '../../test-support/load-typescript.mjs'
+import { deferred } from '../../test-support/load-typescript.mjs'
+import { memoryStore } from '../../test-support/memory-store.mjs'
 
 test('revision pages are bounded and a late page cannot replace another item', async () => {
   const pending = deferred()
@@ -15,12 +14,7 @@ test('revision pages are bounded and a late page cannot replace another item', a
       return Array.from({ length: limit }, (_, index) => ({ revision: index + 1 }))
     },
   }
-  const { useMemoryStore } = loadTypescript(new URL('./stores/memoryStore.ts', import.meta.url), {
-    pinia, vue, '../services/memoryService': { memoryService: service },
-    '@/app/document': { documentService: {} },
-    '@/core/websocket': { websocket: { createWebsocket() {}, onEvent() {}, offEvent() {}, onConnect() {}, offConnect() {} } },
-  })
-  const store = useMemoryStore(pinia.createPinia())
+  const store = memoryStore(service)
   store.selectedAgentId = 1
   await store.openItem('first')
   const more = store.loadMoreRevisions()
@@ -38,10 +32,11 @@ test('revision pages are bounded and a late page cannot replace another item', a
 for (const trigger of ['memory.invalidate', 'connect']) test(`${trigger} rechecks a pending detail without applying stale failures or another agent's response`, async () => {
   const first = deferred(), later = deferred(), callbacks = {}
   let reads = 0, hold = false
+  let firstSignal
   const service = {
-    getItem: async id => {
+    getItem: async (id, _, __, signal) => {
       reads++
-      if (reads === 1) return first.promise
+      if (reads === 1) { firstSignal = signal; return first.promise }
       if (hold) { hold = false; return later.promise }
       return { id }
     },
@@ -50,19 +45,11 @@ for (const trigger of ['memory.invalidate', 'connect']) test(`${trigger} recheck
     browse: async () => ({ hits: [], total: 0, has_more: false }),
     listFindings: async () => [],
   }
-  const { useMemoryStore } = loadTypescript(new URL('./stores/memoryStore.ts', import.meta.url), {
-    pinia, vue, '../services/memoryService': { memoryService: service },
-    '@/app/document': { documentService: {} },
-    '@/core/websocket': { websocket: {
-      createWebsocket() {}, offEvent() {}, offConnect() {},
-      onEvent(domain, event, callback) { callbacks[`${domain}.${event}`] = callback },
-      onConnect(callback) { callbacks.connect = callback },
-    } },
-  })
-  const store = useMemoryStore(pinia.createPinia())
+  const store = memoryStore(service, { events: callbacks })
   store.selectedAgentId = 7
   const opening = store.openItem('first').catch(error => error)
   callbacks[trigger]()
+  assert.equal(firstSignal?.aborted, true)
   assert.equal(reads, 2)
   assert.equal(store.currentItem, null)
   await new Promise(setImmediate)
@@ -83,4 +70,68 @@ for (const trigger of ['memory.invalidate', 'connect']) test(`${trigger} recheck
   await new Promise(setImmediate)
   assert.equal(store.currentItem.id, 'another-agent')
   assert.equal(store.selectedAgentId, 8)
+  store.closeDetail()
+  const previous = reads
+  callbacks[trigger]()
+  await new Promise(setImmediate)
+  assert.equal(reads, previous, 'Closed detail views must not be reloaded')
+  assert.equal(store.currentItem, null)
+  store.$dispose()
+})
+
+test('access bursts hide detail immediately, repeat one obsolete check and never reopen after closing during a save', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const pending = deferred(), write = deferred(), callbacks = {}
+  let reads = 0
+  const service = {
+    getItem: async id => ++reads === 2 ? pending.promise : { id, revision: reads },
+    listLinks: async () => [], listRevisions: async () => [],
+    temporalDefaults: async () => ({ timezone: 'UTC' }),
+    browse: async () => ({ hits: [], total: 0, has_more: false }),
+    listFindings: async () => [], updateItem: async () => write.promise,
+  }
+  const store = memoryStore(service, { events: callbacks })
+  t.after(() => store.$dispose())
+  store.selectedAgentId = 7
+  await store.openItem('current')
+  for (let i = 0; i < 10; i++) callbacks['memory.invalidate']()
+  assert.equal(store.currentItem, null)
+  assert.equal(store.detailLoading, true)
+  t.mock.timers.tick(500)
+  await new Promise(setImmediate)
+  pending.resolve({ id: 'old', revision: 2 })
+  await new Promise(setImmediate)
+  assert.equal(reads, 3)
+  assert.equal(store.currentItem.revision, 3)
+  const saving = store.updateItem('current', {})
+  store.closeDetail()
+  write.resolve({ id: 'current' })
+  await saving
+  assert.equal(store.currentItem, null)
+  assert.equal(reads, 3)
+})
+
+test('a denied reread clears the item, related data and findings before any socket event', async t => {
+  const denied = { isAxiosError: true, response: { status: 403 } }
+  let allowed = true
+  const store = memoryStore({
+    getItem: async id => { if (!allowed) throw denied; return { id } },
+    listLinks: async () => [{ id: 'target' }], listRevisions: async () => [{ revision: 1 }],
+    temporalDefaults: async () => ({ timezone: 'UTC' }),
+    browse: async () => ({ hits: [{ item: { id: 'private' } }], total: 1, has_more: false }),
+    listFindings: async () => [{ id: 'private-finding', primary_item_id: 'private' }],
+  })
+  t.after(() => store.$dispose())
+  store.selectedAgentId = 7
+  await store.search()
+  await store.openItem('private')
+  assert.equal(store.currentItem.id, 'private')
+  allowed = false
+  await assert.rejects(store.openItem('private'), reason => reason === denied)
+  assert.equal(store.currentItem, null)
+  assert.equal(store.detailLoading, false)
+  assert.deepEqual(store.hits, [])
+  assert.deepEqual(store.links, [])
+  assert.deepEqual(store.revisions, [])
+  assert.deepEqual(store.findings, [])
 })

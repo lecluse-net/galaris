@@ -106,8 +106,38 @@ for (const target of ['folder', 'parent', 'root']) for (const width of [1440, 39
   })
 }
 
+test('changing formats refreshes the editor registry but defers a closed import queue until it reopens', async ({ page }) => {
+  let importReads = 0, editorReads = 0
+  await page.route('**/api/documents/import-formats', route => {
+    importReads++
+    return route.fulfill({ json: { extensions: importReads === 2 ? ['.example'] : [], media_types: [] } })
+  })
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/documents/formats') editorReads++ })
+  const { destination } = await library(page, 'folder')
+  const pending = { name: 'Pending.example', type: 'application/octet-stream', content: 'Example' }
+  await dragFiles(page, destination, [pending])
+  const dialog = page.getByRole('dialog')
+  const row = dialog.getByRole('row').filter({ hasText: 'Pending.example' })
+  await expect(row.getByRole('cell', { name: 'No', exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+  await expect(dialog).toHaveCount(0)
+  expect([editorReads, importReads]).toEqual([1, 1])
+  const refresh = () => page.evaluate(async () => (await import('/core/util/facade.ts')).invalidateSessionReads('document-formats'))
+  await refresh()
+  await expect.poll(() => editorReads).toBe(2)
+  expect(importReads).toBe(1)
+  await dragFiles(page, destination, [pending])
+  await expect(row).toHaveCount(1)
+  await expect(row.getByRole('cell', { name: 'Yes', exact: true })).toBeVisible()
+  expect(importReads).toBe(2)
+  await refresh()
+  await expect(row.getByRole('cell', { name: 'No', exact: true })).toBeVisible()
+  expect(importReads).toBe(3)
+})
+
 test('failed uploads can be retried, duplicate files stay unique and successful imports leave the queue', async ({ page }, testInfo) => {
   let release
+  await jsonRoute(page, '**/api/auth/refresh', { access_token: 'renewed', token_type: 'bearer' })
   const { uploads, placements, destination } = await library(page, 'folder', { upload: () => new Promise(resolve => { release = resolve }) })
   await dragFiles(page, destination, [
     { name: 'Rejected.json', type: 'application/json', content: '{"rejected":true}' },
@@ -115,6 +145,9 @@ test('failed uploads can be retried, duplicate files stay unique and successful 
   let dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: 'Import (1)', exact: true }).click()
   await expect.poll(() => uploads.length).toBe(1)
+  await expect(dialog.getByRole('button', { name: 'Clear list', exact: true })).toBeDisabled()
+  await expect(dialog.getByRole('status').filter({ hasText: 'Importing' }).last()).toContainText('Rejected.json')
+  await page.evaluate(async () => (await import('/core/api.ts')).refreshAccessToken())
   await expect(dialog.getByRole('button', { name: 'Clear list', exact: true })).toBeDisabled()
   await expect(dialog.getByRole('status').filter({ hasText: 'Importing' }).last()).toContainText('Rejected.json')
   await dragFiles(page, destination, [{ name: 'Duplicate.json', type: 'application/json', content: '{}' }])

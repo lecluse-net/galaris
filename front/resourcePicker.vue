@@ -28,7 +28,7 @@
       </q-input>
       <q-banner v-if="agentError" role="alert">{{ t('files.agentError') }} <q-btn outline color="primary" :label="t('common.retry')" @click="loadAgents" /></q-banner>
       <q-banner v-if="error" role="alert">{{ error }}</q-banner>
-      <AgentFileBrowser v-if="selectedAgent !== null" ref="browser" :key="selectedAgent" v-model:selected="selected" v-model:query="query" :agent-id="selectedAgent" :inert="busy || undefined" selection external-controls @confirm="confirm" @previewing="previewing = $event" />
+      <AgentFileBrowser v-if="authorizedAgent !== null" ref="browser" :key="authorizedAgent" v-model:selected="selected" v-model:query="query" :agent-id="authorizedAgent" :inert="busy || undefined" selection external-controls @confirm="confirm" @previewing="previewing = $event" />
       <q-card-section v-else class="col">{{ t('files.chooseAgent') }}</q-card-section>
       <footer class="picker-footer galaris-dialog-actions">
       <q-separator />
@@ -43,7 +43,7 @@
         <q-btn v-close-popup outline color="primary" :label="t('common.cancel')" />
         <q-btn v-if="link.trim() && !selected.length" color="primary" :label="t('attachmentLink.attach')"
           :disable="busy || checking || !verified" @click="confirmLink" />
-        <q-btn v-else color="primary" :label="t('files.selectFiles')" :disable="!validSelection || selectedAgent === null" :loading="busy" @click="confirm" />
+        <q-btn v-else color="primary" :label="t('files.selectFiles')" :disable="!validSelection || authorizedAgent === null" :loading="busy" @click="confirm" />
       </q-card-actions>
       </div>
       </footer>
@@ -54,8 +54,10 @@
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { AgentSelect, getAgentSelection, useAgentChoices } from '@/app/agent'
-import { AgentFileBrowser, resourceLabel, executionResourceLabel, type FileEntry } from '@/app/file_share/interface'
+import { onSessionReadInvalidation } from '@/core/util/facade'
+import { AgentSelect, useAgentChoices } from '@/app/agent'
+import { AgentFileBrowser } from '@/app/file_share'
+import { resourceLabel, executionResourceLabel, type FileEntry } from '@/app/file_share/interface'
 import { attachmentUri, resolveAttachment, type AttachmentEntry } from './attachmentUri'
 const open = defineModel<boolean>({ default: false })
 const { agentId = null, busy = false, error = '', single = false } = defineProps<{
@@ -65,7 +67,9 @@ const emit = defineEmits<{ select: [entries: AttachmentEntry[], agentId: number 
 const { t, locale } = useI18n()
 const access = usePrivilegeStore()
 const selectedAgent = ref<number | null>(agentId), selected = ref<FileEntry[]>([])
-const choices = useAgentChoices()
+const choices = useAgentChoices(undefined, () => open.value)
+// Unmount the directory and its previews while the agent's access is rechecked.
+const authorizedAgent = computed(() => choices.agents.some(agent => agent.id === selectedAgent.value) ? selectedAgent.value : null)
 const loadingAgents = ref(false), agentError = ref(false)
 const previewing = ref(false)
 const query = ref<string | null>('')
@@ -77,13 +81,14 @@ async function loadAgents(): Promise<void> {
   request?.abort(); const controller = new AbortController(); request = controller
   loadingAgents.value = true; agentError.value = false
   try {
-    const result = await getAgentSelection('management', controller.signal)
+    await choices.fetchAgents(controller.signal)
     if (controller.signal.aborted) return
+    const result = choices.agents
     selectedAgent.value = result.some(agent => agent.id === agentId) ? agentId : result[0]?.id ?? null
   } catch { if (!controller.signal.aborted) agentError.value = true }
   finally { if (!controller.signal.aborted) loadingAgents.value = false }
 }
-function confirm(): void { if (!busy && selectedAgent.value !== null && validSelection.value) emit('select', selected.value, selectedAgent.value) }
+function confirm(): void { if (!busy && authorizedAgent.value !== null && validSelection.value) emit('select', selected.value, authorizedAgent.value) }
 const link = ref(''), linkError = ref(''), checking = ref(false)
 const verified = shallowRef<AttachmentEntry | null>(null)
 let lookup: AbortController | undefined
@@ -114,7 +119,7 @@ async function verify() {
   lookup = controller
   checking.value = true
   try {
-    const owner = selectedAgent.value
+    const owner = authorizedAgent.value
     const entry = await resolveAttachment(uri, owner, controller.signal, access.hasAnyPrivilege([privileges.PROJECT_ACCESS, privileges.PROJECT_EDIT]))
     if (!controller.signal.aborted) verified.value = entry
   } catch {
@@ -129,15 +134,22 @@ async function verify() {
 function confirmLink() {
   const entry = verified.value
   if (!entry || busy || checking.value || selected.value.length) return
-  emit('select', [entry], selectedAgent.value)
+  emit('select', [entry], authorizedAgent.value)
 }
-watch([link, selectedAgent], () => {
+watch([link, authorizedAgent], () => {
   resetLink()
   if (open.value && link.value.trim()) timer = setTimeout(verify, 250)
 }, { flush: 'sync' })
 onBeforeUnmount(resetLink)
-watch(selectedAgent, () => { selected.value = []; previewing.value = false; query.value = '' })
-watch(open, value => { link.value = ''; resetLink(); selected.value = []; if (value) void loadAgents(); else { request?.abort(); previewing.value = false } }, { immediate: true })
+watch(authorizedAgent, () => { selected.value = []; previewing.value = false; query.value = '' })
+watch(open, (value, _, cleanup) => {
+  function clearSelection() { link.value = ''; resetLink(); selected.value = [] }
+  clearSelection()
+  if (value) {
+    cleanup(onSessionReadInvalidation('privileges', clearSelection))
+    void loadAgents()
+  } else { request?.abort(); previewing.value = false }
+}, { immediate: true })
 onBeforeUnmount(() => request?.abort())
 </script>
 <style scoped>

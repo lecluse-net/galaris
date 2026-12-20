@@ -16,6 +16,48 @@ const rooms = roomReferences(
   id => websocket.leaveRoom(new WorkRunRoom(id)),
 )
 
+type ActivityRead = typeof workService.getActivity
+type Refresh = (firstRead?: ActivityRead) => Promise<void>
+const scheduled = new Map<Refresh, number>()
+let timer: ReturnType<typeof setTimeout> | undefined
+const recoveryReaders = new Set<() => void>()
+let stopPolling: (() => void) | undefined
+
+// One timer and visibility listener for the list and any open details. A
+// recovery also covers queued server notices, without waiting for the debounce.
+function recover() {
+  for (const enqueue of recoveryReaders) enqueue()
+  if (!scheduled.size) return
+  clearTimeout(timer)
+  dispatch()
+}
+
+function unschedule(refresh: Refresh) {
+  if (scheduled.delete(refresh) && !scheduled.size) {
+    clearTimeout(timer)
+    timer = undefined
+  }
+}
+
+function dispatch() {
+  timer = undefined
+  const readers = [...scheduled].sort(([, a], [, b]) => b - a)
+  scheduled.clear()
+  // Dispatch the chat list before its detail. Only share a snapshot requested
+  // in this same turn. Each view retains its own live events and call history.
+  const batches = new Map<string, Promise<WorkActivitySnapshot[]>>()
+  const read: ActivityRead = ids => {
+    const shared = ids.length === 1 && batches.get(ids[0])
+    if (shared) return shared.then(rows => structuredClone(rows.filter(row => row.work_id === ids[0])))
+    const request = workService.getActivity(ids)
+    for (const id of ids) batches.set(id, request)
+    // last_activity_at and calls_limited are updated locally by each reader.
+    return request.then(rows => rows.map(row => ({ ...row })))
+  }
+  for (const [refresh] of readers) void refresh(readers.length > 1 ? read : undefined)
+  batches.clear()
+}
+
 export function useWorkActivity(work_items: () => readonly Work[]) {
   const { t } = useI18n()
   const privilegeStore = usePrivilegeStore()
@@ -34,7 +76,6 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
   let disposed = false
   let inFlight = false
   let refreshPending = false
-  let timer: ReturnType<typeof setTimeout> | undefined
   let buffered: WorkLiveRunEvent[] | null = null
 
   function expectedRunId(work: Work): string | null {
@@ -85,9 +126,10 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
   }
   function schedule() {
     if (disposed) return
-    if (inFlight) { refreshPending = true; return }
+    if (inFlight || document.hidden) { refreshPending = true; return }
     // A continuous stream must not postpone reconciliation indefinitely.
-    timer ??= setTimeout(() => { timer = undefined; void refresh() }, 250)
+    scheduled.set(refresh, ids.size)
+    timer ??= setTimeout(dispatch, 250)
   }
   function onCall(payload: { data?: Partial<LLMCall> }) {
     if (payload.data?.work_id && ids.has(payload.data.work_id)
@@ -107,11 +149,11 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
     // HTTP projection; text-only progress can update the silence clock locally.
     if (data.tool_calls) schedule()
   }
-  async function refresh() {
+  async function refresh(firstRead?: ActivityRead) {
     if (disposed) return
-    if (inFlight) { refreshPending = true; return }
-    if (timer) clearTimeout(timer)
-    timer = undefined
+    if (inFlight || document.hidden) { refreshPending = true; return }
+    unschedule(refresh)
+    refreshPending = false
     if (!ids.size) {
       snapshots.value = {}
       unavailable.value = false
@@ -121,19 +163,21 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
     const session = sessionGeneration()
     const currentScope = () => !disposed && request === generation && sessionGeneration() === session
     inFlight = true
-    refreshPending = false
     buffered ??= []
     const selected = [...ids]
     try {
       const values: WorkActivitySnapshot[] = []
       for (let offset = 0; offset < selected.length; offset += 50) {
-        values.push(...await workService.getActivity(selected.slice(offset, offset + 50)))
+        if (document.hidden) { refreshPending = true; return }
+        const batch = selected.slice(offset, offset + 50)
+        values.push(...await (offset === 0 && firstRead ? firstRead(batch) : workService.getActivity(batch)))
+        if (!currentScope()) return
       }
-      if (!currentScope()) return
       const events = buffered ?? []
       buffered = null
       const next: Record<string, WorkActivitySnapshot> = {}
       for (const value of values) {
+        if (snapshots.value[value.work_id]?.run_id !== value.run_id) delete fallback.value[value.work_id]
         applyObservedActivity(value)
         next[value.work_id] = value
         // Replace before replaying events buffered across the HTTP snapshot.
@@ -157,6 +201,7 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
       const custom = canReadCalls ? values.filter(value => !value.streams_ai_messages && value.run_id) : []
       const projected: Record<string, AIResult> = {}
       for (let offset = 0; offset < custom.length; offset += 50) {
+        if (document.hidden) { refreshPending = true; return }
         const batch = custom.slice(offset, offset + 50)
         const calls = await llmCallService.getByRuns(batch.map(item => item.work_id), batch.map(item => item.run_id!))
         if (!currentScope()
@@ -180,6 +225,7 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
         for (const event of events) receive(event)
       }
     } finally {
+      buffered = null
       inFlight = false
       if (refreshPending && !disposed) schedule()
     }
@@ -224,7 +270,11 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
     { immediate: true },
   )
   websocket.onConnect(schedule)
-  const stopPolling = startVisiblePolling(async () => { if (joined.size) await refresh() }, 15_000)
+  const enqueueRecovery = () => {
+    if (joined.size || refreshPending) scheduled.set(refresh, ids.size)
+  }
+  recoveryReaders.add(enqueueRecovery)
+  stopPolling ??= startVisiblePolling(recover, 15_000)
   watch(() => work_items().map(work => `${work.id}:${work.revision}:${work.status}:${workRunId(work)}`).join('|'), () => {
     const nextSelection = work_items().map(work => `${work.id}:${workRunId(work)}`).join('|')
     if (nextSelection !== selection) {
@@ -246,11 +296,15 @@ export function useWorkActivity(work_items: () => readonly Work[]) {
   onBeforeUnmount(() => {
     disposed = true
     generation++
-    if (timer) clearTimeout(timer)
-    stopPolling()
+    unschedule(refresh)
+    recoveryReaders.delete(enqueueRecovery)
+    if (!recoveryReaders.size) {
+      stopPolling?.()
+      stopPolling = undefined
+    }
     for (const id of joined) rooms.release(id)
     websocket.offEvent('agent_run', 'event', onEvent)
     websocket.offConnect(schedule)
   })
-  return { snapshots, unavailable, resultFor, refresh }
+  return { snapshots, unavailable, resultFor, refresh: () => refresh() }
 }

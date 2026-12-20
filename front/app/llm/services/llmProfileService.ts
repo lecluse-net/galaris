@@ -81,8 +81,8 @@ export interface LlmProfileUseResponse {
 }
 
 export default {
-    getProfiles() {
-        return api.get<LlmProfileListResponse>('/llm-profiles')
+    getProfiles(signal?: AbortSignal) {
+        return api.get<LlmProfileListResponse>('/llm-profiles', { signal })
     },
 
     getProfile(id: number) {

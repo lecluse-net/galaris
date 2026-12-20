@@ -1,4 +1,4 @@
-import { test, expect, mount } from './fixtures.mjs'
+import { test, expect, mount, setPrivileges } from './fixtures.mjs'
 
 function configuration(code, revision = 0) {
   return {
@@ -55,10 +55,13 @@ test('shared harness settings load directly and save a revisioned configuration'
   expect(saved.policy.max_message_bytes).toBe(2500000)
 })
 
-test('configuration conflicts keep edits for an external provider', async ({ page }) => {
-  await page.route('**/api/harnesses/execution-configurations', route => route.fulfill({
-    json: [configuration('internal'), configuration('arbitrary-runtime', 7)],
-  }))
+test('permission refresh and configuration conflicts preserve the draft and its original revision', async ({ page }) => {
+  let reads = 0
+  await page.route('**/api/harnesses/execution-configurations', route => {
+    const external = configuration('arbitrary-runtime', 7 + reads++)
+    external.descriptor.policy.execution_timeout_seconds = reads * 10
+    return route.fulfill({ json: [configuration('internal'), external] })
+  })
   let attempted
   await page.route('**/api/harnesses/execution-configurations/arbitrary-runtime', async route => {
     attempted = route.request().postDataJSON()
@@ -67,10 +70,20 @@ test('configuration conflicts keep edits for an external provider', async ({ pag
   await mount(page, 'app/harnesses/components/HarnessExecutionSettings.vue', {
     props: { providerCode: 'arbitrary-runtime' }, privileges: ['HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL'],
   })
-  await page.getByLabel('Maximum run duration (seconds)', { exact: true }).fill('120')
+  const duration = page.getByLabel('Maximum run duration (seconds)', { exact: true })
+  await duration.fill('120')
+  await setPrivileges(page, ['HARNESS_CONFIG_EDIT', 'AGENT_MANAGE_ALL', 'WORK_CONFIG_ACCESS'])
+  await expect.poll(() => reads).toBe(2)
+  await expect(duration).toHaveValue('120')
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('Save rejected')
-  await expect(page.getByLabel('Maximum run duration (seconds)', { exact: true })).toHaveValue('120')
+  await expect(duration).toHaveValue('120')
   expect(attempted.expected_revision).toBe(7)
   expect(attempted.policy.execution_timeout_seconds).toBe(120)
+  await setPrivileges(page, [])
+  await expect(duration).toHaveCount(0)
+  expect(reads).toBe(2)
+  await setPrivileges(page, ['HARNESS_CONFIG_ACCESS'])
+  await expect(duration).toHaveValue('30')
+  await expect(duration).toBeDisabled()
 })

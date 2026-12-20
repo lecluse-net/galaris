@@ -1,4 +1,4 @@
-import { test, expect, mount, jsonRoute } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPageHidden } from './fixtures.mjs'
 
 async function closeProcessSettings(page, required = false) {
   const name = /^(Close window|Fermer la fenêtre)$/
@@ -13,7 +13,7 @@ async function saveDiagram(page, name = 'Save') {
 }
 
 const graph = () => ({ schema_version: 'galaris.bpmn/v1', input_schema: {}, output_schema: {}, files: {},
-  nodes: ['start', 'work', 'end'].map((id, index) => ({ id, kind: id === 'work' ? 'work' : id,
+  nodes: ['start', 'work', 'end'].map((id, index) => ({ id, kind: id === 'work' ? 'task' : id,
     title: '', config: id === 'work' ? { prompt: 'Prepare an invented result' } : {}, body: null, x: 60 + index * 240, y: 100 })),
   flows: [{ id: 'f1', source: 'start', target: 'work', condition: null }, { id: 'f2', source: 'work', target: 'end', condition: null }] })
 
@@ -21,7 +21,7 @@ test('the diagram connects activities, supports keyboard movement and enforces r
   const value = graph(); value.flows = []
   await mount(page, 'app/process/components/BpmnCanvas.vue', { props: { modelValue: value } })
   await page.getByRole('button', { name: 'Output of Start', exact: true })
-    .dragTo(page.getByRole('button', { name: 'Input of Work', exact: true }))
+    .dragTo(page.getByRole('button', { name: 'Input of Task', exact: true }))
   await expect(page.getByRole('menu')).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:modelValue').at(-1)?.value.flows)).toMatchObject([{ source: 'start', target: 'work' }])
   async function dragLink(from, to, cancel = false) {
@@ -33,18 +33,18 @@ test('the diagram connects activities, supports keyboard movement and enforces r
     await page.mouse.up()
   }
   await page.getByRole('button', { name: 'Zoom out', exact: true }).click()
-  await dragLink('Output of Work', 'Input of End', true)
+  await dragLink('Output of Task', 'Input of End', true)
   const flows = () => page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:modelValue').at(-1)?.value.flows)
   expect(await flows()).toHaveLength(1)
-  await dragLink('Output of Work', 'Input of End')
+  await dragLink('Output of Task', 'Input of End')
   await expect.poll(flows).toHaveLength(2)
   expect(await flows()).toContainEqual(expect.objectContaining({ source: 'work', target: 'end' }))
-  await dragLink('Input of End', 'Output of Work')
+  await dragLink('Input of End', 'Output of Task')
   expect(await flows()).toHaveLength(2)
-  await dragLink('Output of Work', 'Input of Work')
+  await dragLink('Output of Task', 'Input of Task')
   await expect.poll(flows).toContainEqual(expect.objectContaining({ source: 'work', target: 'work' }))
   await expect(page.getByRole('menu')).toHaveCount(0)
-  const work = page.getByRole('button', { name: 'Work · work', exact: true })
+  const work = page.getByRole('button', { name: 'Task · work', exact: true })
   await work.focus(); await page.keyboard.press('ArrowRight')
   await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:modelValue').at(-1)?.value.nodes.find(node => node.id === 'work').x)).toBeGreaterThan(300)
   await page.evaluate(() => { window.testApp.events.length = 0; return window.testApp.setProps({ readonly: true }) })
@@ -131,14 +131,14 @@ test('a new workflow can be built from its start handle and retains typed human 
   await page.getByRole('combobox', { name: 'Assigned human' }).click()
   await page.getByRole('option', { name: 'Synthetic human', exact: true }).click()
   await page.getByRole('button', { name: 'Output of Start', exact: true }).click()
-  await page.getByRole('button', { name: 'Work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task', exact: true }).click()
   await page.getByRole('combobox', { name: 'Processing', exact: true }).click()
   await page.getByRole('option', { name: 'Human', exact: true }).click()
   await expect(page.getByRole('combobox', { name: 'Responsible actor', exact: true })).toHaveValue('Human in conversation with the agent')
   await page.getByRole('combobox', { name: 'Responsible actor', exact: true }).click()
   await page.getByRole('option', { name: 'Reviewer', exact: true }).click()
   await page.getByRole('dialog', { name: 'Activity settings', exact: true }).getByRole('textbox', { name: 'Title', exact: true }).fill('Review invented result')
-  const instructions = page.getByLabel('Work instructions', { exact: true })
+  const instructions = page.getByLabel('Task instructions', { exact: true })
   await instructions.fill('Approve an invented result.')
   await instructions.press('ControlOrMeta+a')
   await instructions.press('ControlOrMeta+b')
@@ -184,14 +184,14 @@ test('a new workflow can be built from its start handle and retains typed human 
   await expect(page.getByRole('alert')).toHaveCount(0)
   const submitted = writes[0].graph
   expect(submitted.actors[0]).toMatchObject({ name: 'Reviewer', kind: 'human', user_id: 11, agent_id: null })
-  const work = submitted.nodes.find(node => node.kind === 'human_work')
+  const work = submitted.nodes.find(node => node.kind === 'human_task')
   expect(work.config).toMatchObject({ actor: submitted.actors[0].id, prompt_media_type: 'text/html', prompt: '<p><strong>Approve an invented result.</strong></p>' })
   expect(submitted.flows).toEqual([expect.objectContaining({ source: 'start', target: work.id }),
     expect.objectContaining({ source: work.id, target: submitted.nodes.find(node => node.kind === 'end').id })])
 })
 
 for (const [label, kind, config] of [
-  ['Work', 'work', { prompt: '' }], ['Decision', 'if', {}],
+  ['Task', 'task', { prompt: '' }], ['Decision', 'if', {}],
   ['Wait for a deadline', 'timer', { delay_seconds: 60 }],
   ['Wait for an event', 'event_wait', {}],
 ]) {
@@ -234,7 +234,7 @@ test('the event choice draws a direct link and edits its event on the link', asy
     { id: 'timeout_done', source: 'deadline', target: 'end', condition: null },
     { id: 'message_done', source: 'received', target: 'end', condition: null },
   )
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: value })
   const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' },
     privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
   await open()
@@ -280,7 +280,7 @@ test('handle menus insert into an existing flow without losing its condition or 
   value.nodes[1].kind = 'if'; value.flows[1].condition = 'input.ready'
   await mount(page, 'app/process/components/BpmnCanvas.vue', { props: { modelValue: value } })
   await page.getByRole('button', { name: 'Yes output of Decision', exact: true }).click()
-  await page.getByRole('button', { name: 'Work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task', exact: true }).click()
   await expect(page.getByText('Continue the process', { exact: true })).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:modelValue').at(-1)?.value.flows)).toMatchObject([
     { source: 'start', target: 'work' }, { id: 'f2', source: 'work', condition: 'input.ready' }, { target: 'end', condition: null },
@@ -290,7 +290,7 @@ test('handle menus insert into an existing flow without losing its condition or 
   expect(saved.flows[2].source).toBe(saved.nodes.at(-1).id)
   await page.evaluate(graph => window.testApp.setProps({ modelValue: graph }), value)
   await page.getByRole('button', { name: 'Input of End', exact: true }).click()
-  await page.getByRole('button', { name: 'Work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task', exact: true }).click()
   const before = await page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:modelValue').at(-1).value)
   // The decision's condition stays on work -> inserted, followed by inserted -> end.
   expect(before.flows.find(flow => flow.id === 'f2')).toMatchObject({ source: 'work', target: before.nodes.at(-1).id, condition: 'input.ready' })
@@ -302,17 +302,17 @@ test('ordinary activities can branch and converge directly without a dedicated g
   value.schema_version = 'galaris.bpmn/v2'; value.variables = []
   await mount(page, 'app/process/components/BpmnCanvas.vue', { props: { modelValue: value } })
   const lastGraph = () => page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:modelValue').at(-1)?.value)
-  await page.getByRole('button', { name: 'Output of Work', exact: true }).click()
+  await page.getByRole('button', { name: 'Output of Task', exact: true }).click()
   await page.getByRole('button', { name: 'Add a branch', exact: true }).click()
-  await page.getByRole('button', { name: 'Work', exact: true }).last().click()
+  await page.getByRole('button', { name: 'Task', exact: true }).last().click()
   await expect.poll(lastGraph).toBeTruthy()
   const branched = await lastGraph(), branch = branched.nodes.at(-1)
-  expect(branch.kind).toBe('work')
+  expect(branch.kind).toBe('task')
   expect(branched.flows.filter(flow => flow.source === 'work').map(flow => flow.target).sort()).toEqual([branch.id, 'end'].sort())
   await page.keyboard.press('Escape')
   await expect(page.getByText('Continue the process', { exact: true })).toHaveCount(0)
   await page.evaluate(modelValue => window.testApp.setProps({ modelValue }), branched)
-  await page.locator(`[data-process-node="${branch.id}"]`).getByRole('button', { name: 'Output of Work', exact: true })
+  await page.locator(`[data-process-node="${branch.id}"]`).getByRole('button', { name: 'Output of Task', exact: true })
     .dragTo(page.getByRole('button', { name: 'Input of End', exact: true }))
   await expect.poll(async () => (await lastGraph()).flows.filter(flow => flow.target === 'end').map(flow => flow.source).sort()).toEqual(['work', branch.id].sort())
   const joined = await lastGraph()
@@ -427,7 +427,7 @@ test('validation and save retries preserve the draft and show the impacted calle
     return route.fallback()
   })
   await mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   const settings = page.getByRole('dialog', { name: 'Activity settings' })
   await settings.getByRole('textbox', { name: 'Title', exact: true }).fill('Unsaved report')
   await closeProcessSettings(page, true)
@@ -456,7 +456,7 @@ test('draft simulation uses typed values and compares versions without saving th
   current.schema_version = 'galaris.bpmn/v2'
   current.variables = [{ name: 'amount', label: 'Synthetic amount', type: 'int', nullable: false }]
   current.nodes[0].inputs = ['amount']
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: current })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: current })
   const cases = []
   const datasets = [], datasetId = '21111111-1111-4111-8111-111111111111'
   await jsonRoute(page, '**/api/processes/internal/validate', { graph: current, diagnostics: [{
@@ -497,7 +497,7 @@ test('draft simulation uses typed values and compares versions without saving th
   ] }))
   await mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' },
     privileges: ['PROCESS_READ', 'PROCESS_EDIT', 'PROCESS_EVALUATION_EDIT'] })
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   const settings = page.getByRole('dialog', { name: 'Activity settings' })
   await settings.getByRole('textbox', { name: 'Title', exact: true }).fill('Unsaved synthetic simulation')
   await closeProcessSettings(page, true)
@@ -580,7 +580,7 @@ test('the editor saves stepped resizing and manual routing with the same actor a
   value.nodes[1].config.actor = 'executor'
   value.nodes[1].title = 'Prepare an invented result'
   value.nodes[2].x += 160
-  const writes = await definitionFixtures(page, true, 'work', false, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', false, { graph: value })
   const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' },
     privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
   await open()
@@ -642,7 +642,7 @@ test('Delete removes the selected link and clears its default routing when saved
     { id: 'review_path', source: 'work', target: 'review', condition: 'true()' },
     { id: 'review_done', source: 'review', target: 'end', condition: null },
   )
-  const writes = await definitionFixtures(page, true, 'work', false, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', false, { graph: value })
   await mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' },
     privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
 
@@ -683,11 +683,11 @@ test('a return-to-test link replaces the body continuation and keeps its pause a
     { id: 'no', source: 'decision', target: 'end', condition: null },
     { id: 'continue', source: 'work', target: 'end', condition: null },
   ]
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: value })
   const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
   await page.setViewportSize({ width: 1440, height: 1050 })
   await open()
-  await page.getByRole('button', { name: 'Output of Work', exact: true })
+  await page.getByRole('button', { name: 'Output of Task', exact: true })
     .dragTo(page.getByRole('button', { name: 'Input of More batches?', exact: true }))
   const link = page.getByRole('region', { name: 'BPMN process diagram' })
     .getByRole('button', { name: 'Return to test', exact: true })
@@ -730,7 +730,7 @@ for (const variant of ['named', 'default', 'complex']) test(`changing a multi-in
       config: {}, x: 435, y: 245, completion_signal: completionSignal })
     value.flows.push({ id: 'attach', source: 'work', target: 'notice' }, { id: 'notify', source: 'notice', target: 'end' })
   }
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: value })
   const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', {
     props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
   })
@@ -786,7 +786,7 @@ test('editing imported completion rules preserves event references and discards 
     definition_ref: { namespace, id: 'SharedEscalation' }, data: { ...rule.data, port_ref: 'EscalationValue' } }
   const other = { id: 'Fifth', condition: { expression: 'false()' }, signal }
   value.nodes[1].multi_instance = { cardinality: 3, notification: { behavior: 'Complex', rules: [rule, messageRule, errorRule, escalationRule, other] } }
-  const writes = await definitionFixtures(page, true, 'work', false, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', false, { graph: value })
   await mount(page, 'app/process/components/NativeProcessEditor.vue', {
     props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
   })
@@ -839,7 +839,7 @@ test('a default completion boundary stays intact until its invalid signal is rep
   value.nodes[1].multi_instance = { cardinality: 3, notification: { behavior: 'None' } }
   value.nodes.push({ id: 'notice', kind: 'signal_boundary', title: 'Completion handler', config: {}, completion_signal: {}, x: 460, y: 175 })
   value.flows.push({ id: 'attached', source: 'work', target: 'notice' }, { id: 'handled', source: 'notice', target: 'end' })
-  const writes = await definitionFixtures(page, true, 'work', false, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', false, { graph: value })
   await mount(page, 'app/process/components/NativeProcessEditor.vue', {
     props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
   })
@@ -876,7 +876,7 @@ for (const [option, settings] of [
   initial.nodes.push({ ...initial.nodes[1], id: 'review', title: 'Review', y: 260 })
   initial.flows.push({ id: 'review_in', source: 'start', target: 'review', condition: null },
     { id: 'review_done', source: 'review', target: 'end', condition: null })
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: initial })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: initial })
   const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', {
     props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
   })
@@ -921,7 +921,7 @@ test('the editor can populate the body of an imported empty subprocess', async (
   value.schema_version = 'galaris.bpmn/v2'
   value.nodes[1] = { ...value.nodes[1], kind: 'subprocess', title: 'Review', config: {},
     body: { schema_version: 'galaris.bpmn/v2', nodes: [], flows: [] } }
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: value })
   await mount(page, 'app/process/components/NativeProcessEditor.vue', {
     props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
   })
@@ -942,7 +942,7 @@ test('the editor can populate the body of an imported empty subprocess', async (
 test('the editor creates and reopens a standard BPMN sequence flow cycle', async ({ page }, testInfo) => {
   const initial = { ...graph(), token_semantics: 'bpmn' }
   initial.nodes.find(node => node.id === 'work').title = 'Review request'
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: initial })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: initial })
   const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', {
     props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
   })
@@ -975,7 +975,7 @@ test('an existing multi-instance work keeps its data bindings when edited and re
     { name: 'results', type: 'array', nullable: false }]
   value.nodes[1] = { ...value.nodes[1], title: 'Check batches', inputs: ['current'], outputs: ['result'],
     multi_instance: { cardinality: 1 } }
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: value })
   const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
   const work = page.getByRole('button', { name: 'Check batches · work', exact: true })
   await page.setViewportSize({ width: 1440, height: 1020 })
@@ -1033,7 +1033,7 @@ test('a FOREACH inserted from the diagram keeps its branches and bindings after 
     { name: 'current', type: 'int', nullable: false }]
   value.nodes = value.nodes.filter(node => node.id !== 'work')
   value.flows = [{ id: 'initial', source: 'start', target: 'end', condition: null }]
-  const writes = await definitionFixtures(page, true, 'work', true, { graph: value })
+  const writes = await definitionFixtures(page, true, 'task', true, { graph: value })
   const open = () => mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
   await page.setViewportSize({ width: 1440, height: 1020 })
   await open()
@@ -1052,8 +1052,8 @@ test('a FOREACH inserted from the diagram keeps its branches and bindings after 
   await expect(page.getByRole('button', { name: 'Process item output of For each item', exact: true })).toBeVisible()
   await closeProcessSettings(page)
   await page.getByRole('button', { name: 'Process item output of For each item', exact: true }).click()
-  await page.getByRole('button', { name: 'Work', exact: true }).click()
-  await page.getByLabel('Work instructions', { exact: true }).fill('Process the current synthetic batch.')
+  await page.getByRole('button', { name: 'Task', exact: true }).click()
+  await page.getByLabel('Task instructions', { exact: true }).fill('Process the current synthetic batch.')
   const diagram = page.getByRole('region', { name: 'BPMN process diagram' })
   await page.getByRole('dialog', { name: 'Activity settings', exact: true }).getByRole('combobox', { name: 'Input variables', exact: true }).click()
   await page.getByRole('option', { name: 'current', exact: true }).click()
@@ -1062,7 +1062,7 @@ test('a FOREACH inserted from the diagram keeps its branches and bindings after 
   await expect.poll(() => writes.length).toBe(1)
   const saved = writes[0].graph
   const foreach = saved.nodes.find(node => node.kind === 'foreach')
-  const work = saved.nodes.find(node => node.kind === 'work')
+  const work = saved.nodes.find(node => node.kind === 'task')
   expect(foreach).toMatchObject({ config: { array_variable: 'batches', item_variable: 'current' }, body: null })
   expect(work.inputs).toEqual(['current'])
   expect(saved.flows.filter(flow => flow.source === foreach.id)).toEqual(expect.arrayContaining([
@@ -1283,7 +1283,7 @@ test('process owner conflicts preserve drafts and a successful transfer refreshe
 for (const width of [1440, 390]) {
 test(`process history paginates saved revisions and retries without losing the editing draft at ${width}px`, async ({ page }) => {
   await page.setViewportSize({ width, height: 1000 })
-  const writes = await definitionFixtures(page, true, 'work', false, {}, 76)
+  const writes = await definitionFixtures(page, true, 'task', false, {}, 76)
   const requests = []
   let rejectNextPage = true
   let rejectNextRevision = true
@@ -1353,7 +1353,7 @@ test(`process history paginates saved revisions and retries without losing the e
 
 test('saved process states require confirmation, preserve drafts on failure and keep mutations separate from inspection', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 1000 })
-  await definitionFixtures(page, true, 'work', false, {}, 3)
+  await definitionFixtures(page, true, 'task', false, {}, 3)
   let entries = [2, 1].map(revision => ({ revision, author_agent_id: 7, created_at: `2026-01-0${revision}T12:00:00Z` }))
   const deletes = [], restores = [], inspections = []
   let failDelete = true
@@ -1538,7 +1538,7 @@ test(`binary IF preserves its processing when moved to a human lane (${initialMo
 }
 
 test('typed work_items preserve their settings across all six processing modes', async ({ page }) => {
-  const writes = await definitionFixtures(page, true, 'work', true)
+  const writes = await definitionFixtures(page, true, 'task', true)
   await jsonRoute(page, '**/api/processes/internal/llm-profiles', {
     profiles: [{ id: 45, label: 'Synthetic current profile' }, { id: 46, label: 'Synthetic explicit profile' }],
     current_profile_id: 45, default_fallback_profile_id: 46,
@@ -1550,7 +1550,7 @@ test('typed work_items preserve their settings across all six processing modes',
   await page.getByRole('textbox', { name: 'Role name', exact: true }).fill('Synthetic reviewer')
   await page.getByRole('combobox', { name: 'Assigned human', exact: true }).click()
   await page.getByRole('option', { name: 'Synthetic human', exact: true }).click()
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   const mode = page.getByRole('combobox', { name: 'Processing', exact: true })
   await mode.click(); await page.getByRole('option', { name: 'Python', exact: true }).click()
   const code = page.getByRole('textbox', { name: 'Python', exact: true })
@@ -1558,7 +1558,7 @@ test('typed work_items preserve their settings across all six processing modes',
   await code.fill('return {"variable_1": variable_1 + 1}')
   await mode.press('Enter')
   await page.getByRole('option', { name: 'Agentic AI', exact: true }).press('Enter')
-  await expect(page.getByLabel('Work instructions', { exact: true })).toHaveText('Prepare an invented result')
+  await expect(page.getByLabel('Task instructions', { exact: true })).toHaveText('Prepare an invented result')
   await mode.click(); await page.getByRole('option', { name: 'AI LLM call', exact: true }).click()
   const model = page.getByRole('combobox', { name: 'Primary profile', exact: true })
   await model.click()
@@ -1570,7 +1570,7 @@ test('typed work_items preserve their settings across all six processing modes',
   await expect(mode).toHaveValue('AI LLM call')
   await mode.click(); await page.getByRole('option', { name: 'Human', exact: true }).click()
   await expect(page.getByRole('combobox', { name: 'Responsible actor', exact: true })).toHaveValue('Synthetic reviewer')
-  await expect(page.getByLabel('Work instructions', { exact: true })).toHaveText('Prepare an invented result')
+  await expect(page.getByLabel('Task instructions', { exact: true })).toHaveText('Prepare an invented result')
   await mode.click(); await page.getByRole('option', { name: 'MCP call', exact: true }).click()
   await expect(page.getByRole('combobox', { name: 'Responsible actor', exact: true })).toHaveCount(0)
   const tool = page.getByRole('textbox', { name: 'Declared MCP operation', exact: true })
@@ -1591,7 +1591,7 @@ test('typed work_items preserve their settings across all six processing modes',
   expect(writes[0].graph.nodes.find(node => node.id === 'work')).toMatchObject({ kind: 'task', config: { ai_mode: 'llm',
     llm_profile: { model_field: 'text_low_llm_id', profile_id: 46, fallback_profile_id: null },
     actor: writes[0].graph.actors.find(actor => actor.kind === 'human').id } })
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   await expect(mode).toHaveValue('AI LLM call')
   await expect(model).toHaveValue('Synthetic explicit profile')
   await mode.click(); await page.getByRole('option', { name: 'Python', exact: true }).click()
@@ -1604,7 +1604,7 @@ test('typed work_items preserve their settings across all six processing modes',
 })
 
 test('process variables preserve defaults and invalid drafts through activity reopening', async ({ page }) => {
-  const writes = await definitionFixtures(page, true, 'work', true)
+  const writes = await definitionFixtures(page, true, 'task', true)
   await mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
   const outputs = page.getByRole('region', { name: 'Process variables', exact: true })
   await outputs.getByRole('button', { name: 'Add a variable', exact: true }).click()
@@ -1614,15 +1614,15 @@ test('process variables preserve defaults and invalid drafts through activity re
   await outputs.getByRole('switch', { name: 'Nullable', exact: true }).uncheck()
   const value = outputs.getByRole('textbox', { name: 'Default value', exact: true })
   await value.fill('{')
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   await closeProcessSettings(page, true)
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   await closeProcessSettings(page, true)
   await expect(value).toHaveValue('{')
   await saveDiagram(page)
   await expect(page.getByRole('alert').filter({ has: page.getByRole('button', { name: 'Retry', exact: true }) })).toBeVisible()
   expect(writes).toHaveLength(0)
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   await closeProcessSettings(page, true)
   await value.fill('false')
   await saveDiagram(page)
@@ -1630,13 +1630,13 @@ test('process variables preserve defaults and invalid drafts through activity re
   expect(writes[0].graph.variables).toEqual([
     { name: 'accepted', type: 'bool', nullable: false, default: { type: 'bool', value: false } },
   ])
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   await closeProcessSettings(page, true)
   await expect(value).toHaveValue('false')
   await expect(outputs.getByRole('switch', { name: 'Nullable', exact: true })).not.toBeChecked()
   await outputs.screenshot({ path: test.info().outputPath('process-variables.png'), animations: 'disabled' })
   await value.fill('')
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   await closeProcessSettings(page, true)
   await expect(value).toHaveValue('')
   await saveDiagram(page)
@@ -1648,7 +1648,7 @@ test('process variables preserve defaults and invalid drafts through activity re
 
 test('process and step variable bindings can be edited from either side and survive saving and renaming', async ({ page }) => {
   const variables = [{ name: 'source', type: 'string', nullable: true }, { name: 'accepted', type: 'bool', nullable: true }]
-  const writes = await definitionFixtures(page, true, 'work', true, { variables })
+  const writes = await definitionFixtures(page, true, 'task', true, { variables })
   await mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
   const registry = page.getByRole('region', { name: 'Process variables', exact: true })
   async function closeOptions() { await page.keyboard.press('Escape'); await expect(page.getByRole('listbox')).toHaveCount(0) }
@@ -1657,7 +1657,7 @@ test('process and step variable bindings can be edited from either side and surv
   await expect(page.getByRole('option', { name: 'Process', exact: true })).toHaveCount(0)
   await page.getByRole('option', { name: 'Start · start', exact: true }).click()
   await closeOptions()
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
   const inspector = page.getByRole('dialog', { name: 'Activity settings', exact: true })
   await inspector.getByRole('combobox', { name: 'Input variables', exact: true }).click()
   await page.getByRole('option', { name: 'source', exact: true }).click()
@@ -1666,7 +1666,7 @@ test('process and step variable bindings can be edited from either side and surv
   await page.getByRole('option', { name: 'accepted', exact: true }).click()
   await closeOptions()
   await closeProcessSettings(page, true)
-  await expect(registry.getByRole('combobox', { name: 'Input uses of source', exact: true }).locator('..')).toContainText('Work · work')
+  await expect(registry.getByRole('combobox', { name: 'Input uses of source', exact: true }).locator('..')).toContainText('Task · work')
   await registry.getByRole('combobox', { name: 'Output uses of accepted', exact: true }).click()
   await expect(page.getByRole('option', { name: 'Start · start', exact: true })).toHaveCount(0)
   await expect(page.getByRole('option', { name: 'Process', exact: true })).toHaveCount(0)
@@ -1914,7 +1914,7 @@ test(`variable resource constraints save and reopen with localized selectors (${
     { name: 'birth_date', type: 'string', nullable: true },
     { name: 'appointment', type: 'string', nullable: true },
   ]
-  const writes = await definitionFixtures(page, true, 'work', true, { variables })
+  const writes = await definitionFixtures(page, true, 'task', true, { variables })
   await mount(page, 'app/process/components/NativeProcessEditor.vue', {
     props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'], locale,
   })
@@ -2012,10 +2012,10 @@ for (const [side, label] of [['variables', 'Process variables']]) {
       { name: 'accepted', type: 'bool', nullable: false, default: { type: 'bool', value: false } },
       { name: 'title', type: 'string', nullable: true, default: { type: 'string', value: '' } },
     ]
-    const writes = await definitionFixtures(page, true, 'work', true, { [side]: variables })
+    const writes = await definitionFixtures(page, true, 'task', true, { [side]: variables })
     await mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'] })
     const open = async () => {
-      await page.getByRole('button', { name: 'Work · work', exact: true }).click()
+      await page.getByRole('button', { name: 'Task · work', exact: true }).click()
       await closeProcessSettings(page, true)
     }
     await open()
@@ -2113,7 +2113,7 @@ test('invalid tool argument drafts survive node changes and prevent saving until
 })
 
 test('archiving requires confirmation and reactivation preserves unsaved process edits', async ({ page }) => {
-  const writes = await definitionFixtures(page, true, 'work', true)
+  const writes = await definitionFixtures(page, true, 'task', true)
   await mount(page, 'app/process/components/NativeProcessEditor.vue', { props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT', 'PROCESS_LAUNCH'] })
   const saved = await page.evaluate(async () => (await fetch('/api/processes/internal/definitions/invented_process')).json())
   const archiveWrites = []
@@ -2158,8 +2158,8 @@ test('a process read-only grant keeps the definition visible without mutation co
   await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Synthetic existing description')
   await expect(page.getByRole('textbox', { name: 'Description', exact: true })).not.toBeEditable()
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Work · work', exact: true }).click()
-  await expect(page.getByLabel('Work instructions', { exact: true })).toHaveAttribute('contenteditable', 'false')
+  await page.getByRole('button', { name: 'Task · work', exact: true }).click()
+  await expect(page.getByLabel('Task instructions', { exact: true })).toHaveAttribute('contenteditable', 'false')
   await closeProcessSettings(page, true)
   await expect(page.getByRole('button', { name: 'Output of Start', exact: true })).toHaveCount(0)
   expect(writes).toEqual([])
@@ -2381,11 +2381,21 @@ test('live run events refresh the diagram and open activity details without losi
     return route.fulfill({ json: active })
   })
   await mount(page, 'resourceDetails.vue', { props: { target: { kind: 'process_run', id: run.id, title: 'Synthetic live process' } }, privileges: ['PROCESS_READ'] })
-  const work = page.getByRole('button', { name: 'Work · work', exact: true })
+  const work = page.getByRole('button', { name: 'Task · work', exact: true })
   await expect(work).toHaveAttribute('aria-current', 'step')
   await page.clock.runFor(500)
   await work.click()
   await expect.poll(() => Boolean(pendingNode)).toBe(true)
+  const beforeHiding = reads
+  await setPageHidden(page, true)
+  await page.evaluate(async () => {
+    await window.testApp.emitSocket('connect')
+    await window.testApp.emitSocket('process_run.update', { data: { id: 'event-run' } })
+  })
+  await page.clock.fastForward(60_000)
+  expect(reads).toBe(beforeHiding)
+  await setPageHidden(page, false)
+  await expect.poll(() => reads).toBe(beforeHiding + 1)
   const baseline = reads
   await page.evaluate(() => window.testApp.emitSocket('process_run.update', { data: { id: 'another-run' } }))
   await page.clock.runFor(150)

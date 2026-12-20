@@ -1,5 +1,8 @@
 import { defineStore } from 'pinia'
-import { hasStoreCatalogueRead, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
+import {
+  hasStoreCatalogueRead, hasStoreCatalogueReader, invalidateStoreCatalogue,
+  loadStoreCatalogue, onSessionReadInvalidation, withSessionScope,
+} from '@/core/util/facade'
 import { resetDocumentFormatCatalogue, setDocumentFormatCatalogue } from '../documentFormats'
 import type { DocumentFormatDescriptor } from '../formatRegistry'
 import { documentService, type DocumentImportFormats } from '../services/documentService'
@@ -17,8 +20,8 @@ export const useDocumentFormatStore = withSessionScope(defineStore('document-for
       }, force, () => { this.formats = []; resetDocumentFormatCatalogue() })
     },
     loadImportFormats(force = false): Promise<void> {
-      return loadStoreCatalogue(this, 'import-formats', async current => {
-        const formats = await documentService.readImportFormats()
+      return loadStoreCatalogue(this, 'import-formats', async (current, signal) => {
+        const formats = await documentService.readImportFormats(signal)
         if (current()) this.importFormats = formats
       }, force, () => { this.importFormats = null })
     },
@@ -27,7 +30,13 @@ export const useDocumentFormatStore = withSessionScope(defineStore('document-for
   reset(store) { store.$reset(); resetDocumentFormatCatalogue() },
   subscribe(store) {
     return onSessionReadInvalidation('document-formats', () => {
-      if (hasStoreCatalogueRead(store, 'import-formats')) void store.loadImportFormats(true).catch(() => undefined)
+      if (hasStoreCatalogueReader(store, 'import-formats')) {
+        void store.loadImportFormats(true).catch(() => undefined)
+      } else {
+        invalidateStoreCatalogue(store, 'import-formats')
+        store.importFormats = null
+      }
+      // The registry supplies editors and previews outside the library too.
       if (hasStoreCatalogueRead(store, 'formats')) void store.loadFormats(true).catch(() => undefined)
     })
   },

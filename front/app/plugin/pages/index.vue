@@ -26,7 +26,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { QTableColumn } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
@@ -40,6 +40,7 @@ import { usePluginStore } from '../stores/pluginStore'
 const { t, locale } = useI18n()
 const privilegesStore = usePrivilegeStore()
 const canEdit = computed(() => privilegesStore.hasPrivilege(privileges.PLUGIN_EDIT))
+const canRead = computed(() => canEdit.value || privilegesStore.hasPrivilege(privileges.PLUGIN_ACCESS))
 const plugins = usePluginStore()
 const inventory = computed(() => plugins.inventory)
 const loading = ref(true), error = ref(''), query = ref<string | null>('')
@@ -60,6 +61,7 @@ const columns = computed<QTableColumn<(typeof rows.value)[number]>[]>(() => [
 ])
 
 async function load() {
+  if (!canRead.value) return
   const request = ++generation
   loading.value = true
   error.value = ''
@@ -98,7 +100,11 @@ async function changeRelease(release: PluginInventoryEntry, action: PluginAction
   }
 }
 
-onMounted(load)
+watch(() => privilegesStore.privileges, () => {
+  if (!privilegesStore.loaded) return
+  if (!canEdit.value) importSource.value = null
+  if (canRead.value) void load()
+}, { immediate: true })
 onBeforeUnmount(() => {
   mounted = false
   generation++

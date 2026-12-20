@@ -378,8 +378,8 @@ export default {
     setConversationTool(id: number, tool: ConversationToolEntry): Promise<AxiosResponse<{ enabled: boolean }>> {
         return api.patch(`/services/${id}/conversation-tools`, tool)
     },
-    getCatalog(): Promise<AxiosResponse<ServiceCatalog>> {
-        return api.get('/services/catalog')
+    getCatalog(signal?: AbortSignal): Promise<AxiosResponse<ServiceCatalog>> {
+        return api.get('/services/catalog', { signal })
     },
     refreshCatalog(): Promise<AxiosResponse<ServiceCatalog>> {
         return api.post('/services/catalog/refresh')
@@ -388,20 +388,20 @@ export default {
         return api.get('/services', { signal })
     },
 
-    getConnectionOptions(): Promise<AxiosResponse<Service[]>> {
-        return api.get('/connections/service-options')
+    getConnectionOptions(signal?: AbortSignal): Promise<AxiosResponse<Service[]>> {
+        return api.get('/connections/service-options', { signal })
     },
 
-    getCapabilities(): Promise<AxiosResponse<CapabilityDefinition[]>> {
-        return api.get('/services/capabilities')
+    getCapabilities(signal?: AbortSignal): Promise<AxiosResponse<CapabilityDefinition[]>> {
+        return api.get('/services/capabilities', { signal })
     },
 
-    getFileShareBridges(): Promise<AxiosResponse<FileShareBridge[]>> {
-        return api.get('/file-share/bridges')
+    getFileShareBridges(signal?: AbortSignal): Promise<AxiosResponse<FileShareBridge[]>> {
+        return api.get('/file-share/bridges', { signal })
     },
 
-    getMessengerBridges(): Promise<AxiosResponse<MessengerBridge[]>> {
-        return api.get('/messenger/bridges')
+    getMessengerBridges(signal?: AbortSignal): Promise<AxiosResponse<MessengerBridge[]>> {
+        return api.get('/messenger/bridges', { signal })
     },
 
     getService(id: number): Promise<AxiosResponse<Service>> {

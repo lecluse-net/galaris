@@ -51,7 +51,7 @@ import { addDays, wallTime, zonedInstant } from '../calendarDates'
 import { calendarLabel } from '../presentation'
 import { calendarService, type CalendarFeed, type CalendarProcessOption, type EventDetail, type EventScope, type EventCreate, type MutationReceipt } from '../services/calendarService'
 import RecurrenceEditor from './RecurrenceEditor.vue'
-const props = defineProps<{ feeds: CalendarFeed[]; detail?: EventDetail; master?: EventDetail; recurrenceKey?: string; date: string; time?: string; endTime?: string; timezone: string; calendarId?: number }>()
+const props = defineProps<{ initialSummary?: string; initialDescription?: string; feeds: CalendarFeed[]; detail?: EventDetail; master?: EventDetail; recurrenceKey?: string; date: string; time?: string; endTime?: string; timezone: string; calendarId?: number }>()
 const emit = defineEmits<{ close: []; saved: [receipt: MutationReceipt]; reload: [] }>()
 const { t } = useI18n(), $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
@@ -61,7 +61,7 @@ const scope = ref<EventScope>(props.detail?.recurring && props.recurrenceKey ? '
 const uid = `galaris-${crypto.randomUUID()}`
 let alive = true
 onBeforeUnmount(() => { alive = false })
-const form = reactive({ summary: '', description: '', location: '', calendarId: props.calendarId ?? props.feeds.find(feed => feed.is_default && feed.writable && feed.active)?.id ?? props.feeds.find(feed => feed.writable && feed.active)?.id ?? null,
+const form = reactive({ summary: props.initialSummary ?? '', description: props.initialDescription ?? '', location: '', calendarId: props.calendarId ?? props.feeds.find(feed => feed.is_default && feed.writable && feed.active)?.id ?? props.feeds.find(feed => feed.writable && feed.active)?.id ?? null,
   contactId: null as string | null,
   allDay: !props.time, startDate: props.date, endDate: props.date, startTime: props.time ?? '09:00', endTime: props.time ? `${String(Math.min(23, Number(props.time.slice(0, 2)) + 1)).padStart(2, '0')}:${props.time.slice(3)}` : '10:00', timezone: props.timezone, rrule: null as string | null })
 const processSelection = ref<number | 'work'>(props.detail?.process_definition_id ?? 'work')

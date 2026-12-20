@@ -82,7 +82,7 @@ import { useQuasar, type QTableColumn } from 'quasar'
 import { usePrivilegeStore } from '@/core/authorize'
 import type { Team } from '../services/teamService'
 import { useTeamStore } from '../stores/teamStore'
-import { teamContributions, type LoadedTeamContribution } from '../contributions'
+import { teamContributions, useTeamCatalogueReaders, type LoadedTeamContribution } from '../contributions'
 import TeamEditor from './TeamEditor.vue'
 import TeamHumanSummary from './TeamHumanSummary.vue'
 import { useTeamOrdering } from '../composables/useTeamOrdering'
@@ -95,6 +95,7 @@ const canMembers = computed(() => privileges.hasPrivilege('TEAM_ACCESS') && priv
 const teamStore = useTeamStore()
 const teams = computed(() => teamStore.teams)
 const availableContributions = computed(() => teamContributions.filter(item => privileges.hasPrivilege(item.privilege)))
+useTeamCatalogueReaders(() => privileges.hasPrivilege('TEAM_ACCESS') ? availableContributions.value : undefined)
 const contributions = computed(() => availableContributions.value.map(definition => ({ definition, members: definition.catalogue() })))
 const search = ref('')
 const loading = ref(false)

@@ -115,15 +115,14 @@
 </template>
 
 <script setup lang="ts">
-import { showConfirmationDialog } from '@/core/util'
+import { ExecutionDateFilters, showConfirmationDialog } from '@/core/util'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { sessionGeneration } from '@/core/api'
 import { useI18n } from 'vue-i18n'
-import { formatDollars } from '@/core/util/facade'
+import { formatDollars, onSessionReadInvalidation } from '@/core/util/facade'
 import { useQuasar, type QTableColumn, type QTableProps } from 'quasar'
 import { websocket } from '@/core/websocket'
 import { usePrivilegeStore, privileges } from '@/core/authorize'
-import { ExecutionDateFilters, startVisiblePolling } from '@/core/util'
 import { useAgentChoices } from '@/app/agent'
 import { agentService } from '@/app/agent/facade'
 import LlmCall from './LlmCall.vue'
@@ -136,8 +135,9 @@ import { useLlmInvalidation } from '../useLlmInvalidation'
 const { t, locale } = useI18n()
 const $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
-const choices = useAgentChoices()
-const agents = computed(() => choices.agents)
+const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
+const choices = useAgentChoices(() => 'management', () => canRead.value)
+const agents = computed(() => new Map(choices.agents.map(agent => [agent.id, agent])))
 const liveCalls = ref<LLMCall[]>([])
 const deepRoom = ref<string | null>(null)
 const recentCalls = ref<LLMCall[]>([])
@@ -155,11 +155,9 @@ const summary = ref<LLMCallSummary>({
   total_inference_cost: 0,
 })
 const canPurge = computed(() => privilegeStore.hasPrivilege(privileges.LLM_CALL_PURGE))
-const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
-let liveRequest = 0
-let historyRequest = 0
+let liveRequest: AbortController | undefined
+let historyRequest: AbortController | undefined
 let requestedPage: HistoryRequest['pagination'] | undefined
-let stopPolling: (() => void) | undefined
 let historyRefreshTimer: ReturnType<typeof setTimeout> | undefined
 
 type HistoryRequest = Parameters<NonNullable<QTableProps['onRequest']>>[0]
@@ -182,14 +180,15 @@ const metrics = computed(() => [
 async function load(): Promise<void> {
   if (!canRead.value) return
   const session = sessionGeneration()
-  const request = ++liveRequest
+  liveRequest?.abort()
+  const request = liveRequest = new AbortController()
   const filter = deepRoom.value
-  const current = () => canRead.value && request === liveRequest && session === sessionGeneration() && filter === deepRoom.value
+  const current = () => canRead.value && !request.signal.aborted && session === sessionGeneration() && filter === deepRoom.value
   loading.value = true
   error.value = ''
   try {
     const [runningCalls] = await Promise.all([
-      llmCallService.getRunning(50, undefined, undefined, undefined, filter),
+      llmCallService.getRunning(50, undefined, undefined, request.signal, filter),
       loadHistoryPage(requestedPage?.page, requestedPage?.rowsPerPage),
     ])
     if (!current()) return
@@ -210,31 +209,24 @@ async function loadHistoryPage(
   rowsPerPage: number = historyPagination.value.rowsPerPage,
 ): Promise<void> {
   if (!canRead.value) return
-  const request = ++historyRequest
+  clearTimeout(historyRefreshTimer)
+  historyRequest?.abort()
+  const request = historyRequest = new AbortController()
   const session = sessionGeneration()
   const filter = deepRoom.value
-  const current = () => canRead.value && request === historyRequest && session === sessionGeneration() && filter === deepRoom.value
-  let response = await llmCallService.getHistory(
-    page,
-    rowsPerPage,
-    errorsOnly.value,
-    dateFrom.value,
-    dateTo.value,
-    filter,
+  const current = () => canRead.value && !request.signal.aborted && session === sessionGeneration() && filter === deepRoom.value
+  const read = (index: number) => llmCallService.getHistory(
+    index, rowsPerPage, errorsOnly.value, dateFrom.value, dateTo.value, filter, request.signal,
   )
-  if (!current()) return
-  const lastPage = Math.max(1, Math.ceil(response.total / response.page_size))
-  if (response.page > lastPage) {
-    response = await llmCallService.getHistory(
-      lastPage,
-      rowsPerPage,
-      errorsOnly.value,
-      dateFrom.value,
-      dateTo.value,
-      filter,
-    )
+  try {
+    let response = await read(page)
+    if (!current()) return
+    const lastPage = Math.max(1, Math.ceil(response.total / response.page_size))
+    if (response.page > lastPage) response = await read(lastPage)
+    if (current()) applyHistoryPage(response)
+  } catch (reason) {
+    if (current()) throw reason
   }
-  if (current()) applyHistoryPage(response)
 }
 
 function filterDeep(room: string | null): void {
@@ -315,6 +307,7 @@ function dateRangeChanged(): void {
 }
 
 function upsert(call: LLMCall): void {
+  if (!canRead.value) return
   if (deepRoom.value && call.deep_room_id !== deepRoom.value) return
   const index = liveCalls.value.findIndex(item => item.id === call.id)
   if (call.status !== 'running') {
@@ -350,11 +343,12 @@ const onDelete = (response: { data: { id: string } }) => {
   refreshHistory()
 }
 
-useLlmInvalidation(() => canRead.value ? deepRoom.value ?? 'all' : null, load)
+useLlmInvalidation(() => canRead.value ? deepRoom.value ?? 'all' : null, load, 30_000)
 watch(canRead, allowed => {
-  if (allowed) { void load(); return }
-  liveRequest++
-  historyRequest++
+  if (allowed) { void load(); void loadAgents(); return }
+  clearTimeout(historyRefreshTimer)
+  liveRequest?.abort()
+  historyRequest?.abort()
   requestedPage = undefined
   loading.value = false
   liveCalls.value = []
@@ -371,19 +365,18 @@ onMounted(() => {
   websocket.onEvent('llm_call', 'update', onUpdate)
   websocket.onEvent('llm_call', 'cleanup', onCleanup)
   websocket.onEvent('llm_call', 'delete', onDelete)
-  stopPolling = startVisiblePolling(load, 30_000)
 })
 
 onBeforeUnmount(() => {
-  liveRequest++
-  historyRequest++
+  liveRequest?.abort()
+  historyRequest?.abort()
   websocket.offEvent('llm_call', 'create', onCreate)
   websocket.offEvent('llm_call', 'update', onUpdate)
   websocket.offEvent('llm_call', 'cleanup', onCleanup)
   websocket.offEvent('llm_call', 'delete', onDelete)
-  stopPolling?.()
-  if (historyRefreshTimer) clearTimeout(historyRefreshTimer)
-  Object.values(agentAvatarUrls).forEach(url => URL.revokeObjectURL(url))
+  clearTimeout(historyRefreshTimer)
+  stopAvatarUpdates()
+  for (const id of avatars.keys()) releaseAvatar(id)
 })
 
 function removeCall(callId: string): void {
@@ -426,9 +419,7 @@ function sortCalls(a: LLMCall, b: LLMCall): number {
 }
 
 function agentName(agentId?: number): string | undefined {
-  if (!agentId) return undefined
-  const agent = agents.value.find(item => item.id === agentId)
-  return agent?.label
+  return agentId ? agents.value.get(agentId)?.label : undefined
 }
 
 function agentAvatarUrl(agentId?: number): string | undefined {
@@ -436,17 +427,53 @@ function agentAvatarUrl(agentId?: number): string | undefined {
 }
 
 async function loadAgents(): Promise<void> {
+  if (!canRead.value) return
+  const session = sessionGeneration()
   try { await choices.fetchAgents() }
-  catch { error.value = t('common.anError'); return }
-  await Promise.all(agents.value.map(async agent => {
-    if (!agent.has_avatar || agentAvatarUrls[agent.id]) return
-    try {
-      agentAvatarUrls[agent.id] = await agentService.getAvatarBlobUrl(agent.id)
-    } catch (reason) {
-      console.error(`Failed to load avatar for agent ${agent.id}:`, reason)
-    }
-  }))
+  catch { if (canRead.value && session === sessionGeneration()) error.value = t('common.anError') }
 }
+
+// Keep one object URL per agent on the current page or in the running list.
+const avatars = new Map<number, { controller: AbortController, version?: string | null }>()
+function releaseAvatar(id: number) {
+  avatars.get(id)?.controller.abort()
+  avatars.delete(id)
+  const url = agentAvatarUrls[id]
+  if (url) URL.revokeObjectURL(url)
+  delete agentAvatarUrls[id]
+}
+
+const visibleAvatars = computed(() => {
+  const visible = new Map<number, string | null | undefined>()
+  if (canRead.value) for (const call of [...runningCalls.value, ...recentCalls.value]) {
+    const agent = call.agent_id && agents.value.get(call.agent_id)
+    if (agent && agent.has_avatar) visible.set(agent.id, agent.updated_at)
+  }
+  return visible
+})
+
+function syncAvatars(visible: Map<number, string | null | undefined>) {
+  for (const [id, entry] of avatars) {
+    if (!visible.has(id) || visible.get(id) !== entry.version) releaseAvatar(id)
+  }
+  const session = sessionGeneration()
+  for (const [id, version] of visible) {
+    if (avatars.has(id)) continue
+    const controller = new AbortController()
+    avatars.set(id, { controller, version })
+    void agentService.getAvatarBlobUrl(id, controller.signal, version).then(url => {
+      if (controller.signal.aborted || session !== sessionGeneration()) URL.revokeObjectURL(url)
+      else agentAvatarUrls[id] = url
+    }).catch(() => {
+      if (!controller.signal.aborted) releaseAvatar(id)
+    })
+  }
+}
+watch(visibleAvatars, syncAvatars)
+const stopAvatarUpdates = onSessionReadInvalidation('agent-avatar', key => {
+  for (const id of avatars.keys()) if (key === undefined || key === String(id)) releaseAvatar(id)
+  if (key !== undefined) syncAvatars(visibleAvatars.value)
+})
 
 function workColor(call: LLMCall): LlmWorkColor {
   return workColors.value.get(callWorkKey(call))!

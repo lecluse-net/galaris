@@ -18,6 +18,7 @@ import { onReadSessionChanged, onSessionReadInvalidation } from '@/core/util/fac
 import { useAgentStore } from '../stores/agentStore'
 import { agentService } from '../services/agentService'
 import { agentDialogueService } from '../services/agentDialogueService'
+import { canRecheckAgentPortrait } from '@/agentAvatarAccess'
 
 const {
   agentId,
@@ -60,9 +61,15 @@ const initials = computed(() => {
 const available = computed(() => hasAvatar ?? agent.value?.has_avatar)
 const revision = computed(() => updatedAt ?? agent.value?.updated_at)
 let session: string | null = sessionGeneration()
+let accessCleared = false
 watch(
   [() => agentId, () => dialogue, available, revision],
-  () => { void loadAvatar() },
+  ([id, chat, known], [previousId, previousChat, previousKnown]) => {
+    // The previous catalogue can disappear during a rights change.
+    if (accessCleared && id === previousId && chat === previousChat && !agent.value && !updatedAt
+      && (!known || known === previousKnown)) return
+    void loadAvatar()
+  },
   { immediate: true },
 )
 
@@ -78,6 +85,7 @@ function imageFailed(event: Event): void {
 }
 
 async function loadAvatar(refresh = false): Promise<void> {
+  accessCleared = false
   clear()
   if (session === null || !Number.isInteger(agentId) || agentId <= 0) return
   if (!refresh && available.value === false) return
@@ -99,11 +107,16 @@ async function loadAvatar(refresh = false): Promise<void> {
     }
   } catch {
     // Initials remain the stable fallback when an avatar cannot be loaded.
+  } finally {
+    if (request === current) request = undefined
   }
 }
 
-const unsubscribe = onSessionReadInvalidation('agent-avatar', key => {
-  if (key === undefined || key === String(agentId)) void loadAvatar(key !== undefined)
+const unsubscribe = onSessionReadInvalidation('agent-avatar', (key, refreshed) => {
+  if (key === undefined) {
+    if ((avatarUrl.value || request) && canRecheckAgentPortrait(refreshed, dialogue)) void loadAvatar()
+    else { accessCleared = true; clear() }
+  } else if (key === String(agentId)) void loadAvatar(true)
 })
 const unsubscribeSession = onReadSessionChanged(authenticated => {
   const next = authenticated ? sessionGeneration() : null

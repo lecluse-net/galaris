@@ -23,7 +23,7 @@ async function library(page, agentId = null) {
   return state
 }
 
-test('library reopens before the list responds and drops cached rows on access invalidation', async ({ page }) => {
+test('library reopens immediately but drops invalidated or expired rows even when timers were suspended', async ({ page }) => {
   const state = await library(page)
   await mount(page, 'app/document/components/DocumentLibraryPage.vue', { shell: true, connected: true, route: '/documents', privileges: ['DOCUMENT_EDIT'] })
   const list = page.getByRole('list', { name: 'Unclassified documents', exact: true })
@@ -31,21 +31,23 @@ test('library reopens before the list responds and drops cached rows on access i
   await page.evaluate(() => {
     window.testApp.router.addRoute({ path: '/away', component: { render: () => null } })
   })
-  for (const revoked of [false, true]) {
+  for (const scenario of ['recent', 'revoked', 'expired']) {
     await expect(list).toHaveAttribute('aria-busy', 'false')
     await page.evaluate(() => window.testApp.navigate('/away'))
     await expect(list).toHaveCount(0)
-    if (revoked) await page.evaluate(() => window.testApp.emitSocket('document.invalidate', {}))
+    if (scenario === 'revoked') await page.evaluate(() => window.testApp.emitSocket('document.invalidate', {}))
+    // Simulate sleep without firing the expiry timer before navigation.
+    if (scenario === 'expired') await page.clock.setFixedTime(new Date(Date.now() + 60_000))
     let resume
     const gate = new Promise(resolve => { resume = resolve })
     await page.route('**/api/documents/library', async route => { await gate; await route.fallback() }, { times: 2 })
     const old = list.getByText(state.item.title, { exact: true })
-    state.item = { ...state.item, title: revoked ? 'New scope' : 'Renamed document' }
+    state.item = { ...state.item, title: `Document after ${scenario} return` }
     await page.evaluate(() => window.testApp.navigate('/documents'))
     await expect(list).toBeVisible()
     try {
-      if (revoked) await expect(old).toHaveCount(0)
-      else await expect(old).toBeVisible()
+      if (scenario === 'recent') await expect(old).toBeVisible()
+      else await expect(old).toHaveCount(0)
     } finally { resume() }
     await expect(list.getByText(state.item.title, { exact: true })).toBeVisible()
     await expect(page.getByLabel('Title', { exact: true })).toHaveValue(state.item.title)

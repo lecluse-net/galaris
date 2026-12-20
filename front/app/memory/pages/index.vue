@@ -84,7 +84,7 @@
             />
           </div>
           <div v-if="activeTab === 'list'" class="memory-filter-block__temporal">
-            <MemoryTemporalFilter ref="temporalFilter" v-model="store.temporal" :timezone="store.temporalTimezone" @update:model-value="() => searchSafely(true)" />
+            <MemoryTemporalFilter ref="temporalFilter" v-model="store.temporal" :timezone="store.temporalTimezone" @update:model-value="() => searchSafely(true, true)" />
             <q-btn type="submit" color="primary" outline icon="refresh" :label="t('memory.temporalSearch.apply')" />
           </div>
         </div>
@@ -110,7 +110,7 @@
         <q-banner v-if="store.error" rounded class="bg-solaire-red-light text-negative q-mb-md">
           {{ t('memory.loadError') }}
           <template #action>
-            <q-btn  color="negative" :label="t('memory.retry')" @click="searchSafely()" />
+            <q-btn  color="negative" :label="t('memory.retry')" @click="searchSafely(false, true)" />
           </template>
         </q-banner>
 
@@ -451,6 +451,9 @@ const editorSaving = ref(false)
 const memoryKeywordOptions = computed(() => [...new Set(store.hits.flatMap(hit => hit.item.keywords))])
 const editingId = ref<string | null>(null)
 const selectedFinding = ref<MemoryFinding | null>(null)
+watch(() => store.findings, rows => {
+  if (selectedFinding.value && !rows.some(row => row.id === selectedFinding.value?.id)) selectedFinding.value = null
+})
 const temporalFilter = useTemplateRef<InstanceType<typeof MemoryTemporalFilter>>('temporalFilter')
 const filterOptionsLoading = ref(false)
 const topicFilterOptions = ref<{ value: string, label: string }[]>([])
@@ -557,6 +560,7 @@ async function resolveFinding(
 }
 
 function notifyError(error?: unknown): void {
+  if (isCancelledRequest(error)) return
   const detail = apiErrorDetail(error)
   $q.notify({
     type: 'negative',
@@ -568,9 +572,9 @@ function notifyError(error?: unknown): void {
   })
 }
 
-async function searchSafely(resetPage = false): Promise<void> {
+async function searchSafely(resetPage = false, refreshFindings = false): Promise<void> {
   try {
-    await store.search({ resetPage })
+    await store.search({ resetPage, refreshFindings })
   } catch (error) {
     notifyError(error)
   }
@@ -584,22 +588,24 @@ watch(activeTab, tab => {
   if (store.setListVisible(tab === 'list')) void searchSafely()
 }, { flush: 'sync' })
 store.setListVisible(true)
-onBeforeUnmount(() => { store.setListVisible(false) })
+onBeforeUnmount(() => { store.leavePage() })
 
-let filterOptionsVersion = 0
-onBeforeUnmount(() => { filterOptionsVersion += 1 })
+let filterOptionsController: AbortController | undefined
+onBeforeUnmount(() => { filterOptionsController?.abort() })
 async function loadFilterOptions(agentId: number | null): Promise<void> {
-  const version = ++filterOptionsVersion
+  filterOptionsController?.abort()
   if (agentId === null) {
     filterOptionsLoading.value = false
     topicFilterOptions.value = []
     contactFilterOptions.value = []
     return
   }
+  filterOptionsController = new AbortController()
+  const { signal } = filterOptionsController
   filterOptionsLoading.value = true
   try {
-    const options = await memoryService.listFilterOptions(agentId)
-    if (version !== filterOptionsVersion) return
+    const options = await memoryService.listFilterOptions(agentId, signal)
+    if (signal.aborted || agentId !== store.selectedAgentId) return
     topicFilterOptions.value = options.topics.map(option => ({
       value: option.id,
       label: option.label,
@@ -609,9 +615,9 @@ async function loadFilterOptions(agentId: number | null): Promise<void> {
       label: option.label,
     }))
   } catch (error) {
-    if (version === filterOptionsVersion && !isCancelledRequest(error)) notifyError(error)
+    if (!signal.aborted) notifyError(error)
   } finally {
-    if (version === filterOptionsVersion) filterOptionsLoading.value = false
+    if (!signal.aborted) filterOptionsLoading.value = false
   }
 }
 
@@ -695,7 +701,7 @@ async function onSharingChanged(): Promise<void> {
   if (!id) return
   try {
     await store.openItem(id)
-    await store.search()
+    await store.search({ refreshFindings: true })
   } catch (error) {
     notifyError(error)
   }

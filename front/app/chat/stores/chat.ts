@@ -5,10 +5,12 @@ import type { DocumentFocus } from '@/core/util'
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { usePrivilegeStore } from '@/core/authorize'
-import { AUTH_TOKEN_CHANGED_EVENT, getStoredAccessToken, sessionGeneration } from '@/core/api'
+import { sessionGeneration } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import { observeUserAvatarChanges } from '@/userAvatarEvents'
 import { websocket, BaseRoom } from '@/core/websocket'
 import { chatService as service } from '../services/chatService'
+import { readChatStatus } from '../availability'
 import { applyVoiceTranscriptionEvent, loadMessageActivitySnapshot, mergeConversationActivity, mergeChatMessages, orderChatMessages, reconcileLiveRoundFromActivitySnapshot, reconcileVoiceTranscriptions, shouldShowLiveConversationRound, startLiveConversationRound } from '../liveState'
 import { applyConversationRuntimeEvent } from '../runtimeState'
 import { reconcileRealtimeCall } from '../voiceCall'
@@ -297,7 +299,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     historyNextCursor.value = result?.history_next_cursor ?? null
   }
 
-  async function loadStatus(): Promise<void> { status.value = await service.status() }
+  async function loadStatus(): Promise<void> { status.value = await readChatStatus() }
   function clearDeniedScope(error: unknown): void {
     if (axios.isAxiosError(error) && [403, 404].includes(error.response?.status ?? 0)) {
       disconnect()
@@ -904,7 +906,12 @@ export function useChatState(objectUri: () => string | null = () => null) {
     void loadStatus().catch(() => undefined)
     void refreshFromSignal(true)
   }
-  function onAuthChanged(): void { controlsEpoch += 1; pendingControls = null; readAcknowledgement = null; if (!getStoredAccessToken()) { disconnect(); purge(); status.value = null } }
+  function onAuthChanged(authenticated: boolean): void {
+    controlsEpoch += 1
+    pendingControls = null
+    readAcknowledgement = null
+    if (!authenticated) { disconnect(); purge(); status.value = null }
+  }
   function messageAction(agentId: number | null): string {
     return agentId === null ? 'personal_message' : 'message'
   }
@@ -921,6 +928,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     if (viewerAgentId.value === null) void refreshFromSignal(Boolean(selectedRoom.value))
   }
   let stopAvatarRefresh: (() => void) | undefined
+  let stopSession: (() => void) | undefined
   async function refreshAuthorAvatars(currentSession: () => boolean): Promise<void> {
     const room = selectedRoom.value
     if (!room || room.source) return
@@ -973,7 +981,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     websocket.onEvent('chat', 'voice_transcription', onVoiceTranscription)
     stopAvatarRefresh = observeUserAvatarChanges(refreshAuthorAvatars)
     websocket.onConnect(onConnect)
-    window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onAuthChanged)
+    stopSession = onReadSessionChanged(onAuthChanged)
   }
   function disconnect(): void {
     controlsEpoch += 1
@@ -994,7 +1002,8 @@ export function useChatState(objectUri: () => string | null = () => null) {
     websocket.offEvent('chat', 'call', onCall)
     websocket.offEvent('chat', 'voice_transcription', onVoiceTranscription)
     websocket.offConnect(onConnect)
-    window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onAuthChanged)
+    stopSession?.()
+    stopSession = undefined
     connected = false
   }
   function releaseSelectedRoom(): void {
@@ -1098,7 +1107,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     }
     loading.value = true
     try {
-      const result = await service.status().catch(error => {
+      const result = await readChatStatus().catch(error => {
         if (attempt === initialization) {
           status.value = null
           rooms.value = []

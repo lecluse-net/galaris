@@ -239,6 +239,8 @@ test('closing a modal ignores late loads and saves update the list without closi
 
 test('embedded engines share one set of limits and external limits are saved separately', async ({ page }, testInfo) => {
   await fixtures(page)
+  let catalogueReads = 0
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/harnesses/catalog') catalogueReads++ })
   const configurations = ['openai_messages', 'claude_embedded', 'internal'].map(provider_code => ({
     provider_code, label: provider_code, revision: 1, descriptor: {
       configurable: [], policy: { disabled_capabilities: [], max_parallel_work_items: provider_code === 'openai_messages' ? 6 : 2,
@@ -263,9 +265,12 @@ test('embedded engines share one set of limits and external limits are saved sep
   const internalPanel = page.getByRole('region', { name: 'Harness limits', exact: true })
   const concurrency = internalPanel.getByLabel('Maximum concurrent work items', { exact: true })
   await expect(concurrency).toHaveValue('2')
+  expect(catalogueReads).toBe(0)
   await expect(page.getByLabel('Harness', { exact: true })).toHaveCount(0)
   await concurrency.fill('3')
   await page.getByRole('tab', { name: 'External harnesses', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+  expect(catalogueReads).toBe(1)
   await page.getByRole('tab', { name: 'Internal harness', exact: true }).click()
   await expect(concurrency).toHaveValue('3')
   await internalPanel.getByRole('button', { name: 'Save', exact: true }).click()
@@ -278,6 +283,7 @@ test('embedded engines share one set of limits and external limits are saved sep
   await page.screenshot({ path: testInfo.outputPath('internal-mobile-dark.png'), fullPage: true })
   await page.getByRole('tab', { name: 'External harnesses', exact: true }).click()
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  expect(catalogueReads).toBe(1)
   const externalPolicy = page.getByRole('dialog').getByRole('region', { name: 'Harness limits', exact: true })
   await expect(externalPolicy).toContainText('This policy applies to all harnesses using the openai_messages provider.')
   await externalPolicy.getByLabel('Maximum concurrent work items', { exact: true }).fill('8')

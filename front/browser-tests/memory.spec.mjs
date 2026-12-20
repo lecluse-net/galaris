@@ -1,5 +1,28 @@
 import { test, expect, mount, jsonRoute } from './fixtures.mjs'
-import { agent, document } from './data.mjs'
+import { agent, contactResource, document } from './data.mjs'
+
+async function prepareMemorySession(page) {
+  await page.addInitScript(() => {
+    localStorage.setItem('access_token', 'component-test')
+    localStorage.setItem('galaris:session-generation', 'memory-session')
+  })
+  await jsonRoute(page, '**/api/auth/refresh', { access_token: 'renewed-memory-session', token_type: 'bearer' })
+}
+
+async function renewMemorySession(page) {
+  const renewed = await page.evaluate(async () => {
+    const { refreshAccessToken, getStoredAccessToken, sessionGeneration } = await import('/core/api.ts')
+    const session = sessionGeneration()
+    await refreshAccessToken()
+    await window.testApp.setProps({})
+    return session === sessionGeneration() && getStoredAccessToken() === 'renewed-memory-session'
+  })
+  expect(renewed).toBe(true)
+}
+
+async function clearMemorySession(page) {
+  await page.evaluate(async () => (await import('/core/api.ts')).clearStoredSession())
+}
 
 async function memoryItemFixtures(page) {
   const item = { ...document, title: 'Current memory', node_kind: 'memory',
@@ -292,12 +315,14 @@ for (const width of [1440, 390]) test(`memory list displays available thumbnails
 })
 
 test('memory item thumbnails discard late responses after agent changes and clear on logout', async ({ page }) => {
+  await prepareMemorySession(page)
   const item = { ...document, node_kind: 'file' }
   const resource = { id: 'image-a', name: 'Image.png', media_type: 'image/png', size_bytes: 100 }
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
   await jsonRoute(page, '**/api/file-share/items/doc-a/resources?*', [resource])
-  let release, lateFinished = false
+  let release, lateFinished = false, thumbnailReads = 0
   await page.route('**/api/file-share/items/doc-a/resources/image-a/thumbnail?*', async route => {
+    thumbnailReads++
     const delayed = new URL(route.request().url()).searchParams.get('agent_id') === '7'
     if (delayed) await new Promise(resolve => { release = resolve })
     await route.fulfill({ contentType: 'image/png', body: png })
@@ -312,8 +337,50 @@ test('memory item thumbnails discard late responses after agent changes and clea
   release()
   await expect.poll(() => lateFinished).toBe(true)
   await expect(image).toHaveAttribute('src', latest)
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('galaris:auth-token-changed', { detail: null })))
-  await expect(image).toHaveCount(0)
+  await renewMemorySession(page)
+  await expect(image).toHaveAttribute('src', latest)
+  expect(thumbnailReads).toBe(2)
+  await page.evaluate(async () => (await import('/core/api.ts')).saveAccessToken('replacement-session'))
+  await expect.poll(() => thumbnailReads).toBe(3)
+  await expect(image).toHaveJSProperty('naturalWidth', 1)
+  await expect(image).not.toHaveAttribute('src', latest)
+  const peer = await page.context().newPage()
+  try {
+    await peer.goto('/test-support/browser/index.html')
+    await clearMemorySession(peer)
+    await expect(image).toHaveCount(0)
+    expect(thumbnailReads).toBe(3)
+  } finally { await peer.close() }
+})
+
+for (const editing of [true, false]) test(`memory contact ${editing ? 'draft' : 'selection'} survives renewal and clears on logout`, async ({ page }) => {
+  await prepareMemorySession(page)
+  const id = contactResource.memory_item_id
+  let reads = 0
+  await jsonRoute(page, '**/api/contacts/defaults', { country: 'FR' })
+  await page.route(editing ? `**/api/contacts/${id}` : '**/api/contacts?*', route => {
+    reads++
+    return route.fulfill({ json: editing ? contactResource : { items: [contactResource], total: 1 } })
+  })
+  await mount(page, editing ? 'app/memory/components/ContactResourceDialog.vue' : 'app/memory/components/ContactSelect.vue', {
+    props: editing ? { contactId: id } : { agentId: 7, label: 'Contact', modelValue: id },
+    privileges: ['CONTACT_EDIT'],
+  })
+  const name = page.getByLabel('Display name', { exact: true })
+  const selected = page.getByText(contactResource.display_name, { exact: true })
+  if (editing) await name.fill('Synthetic unsaved name')
+  else await expect(selected).toBeVisible()
+  await renewMemorySession(page)
+  if (editing) await expect(name).toHaveValue('Synthetic unsaved name')
+  else await expect(selected).toBeVisible()
+  expect(reads).toBe(1)
+  await clearMemorySession(page)
+  if (editing) await expect(name).toHaveCount(0)
+  else {
+    await expect(selected).toHaveCount(0)
+    await expect(page.getByText(id, { exact: true })).toHaveCount(0)
+  }
+  expect(reads).toBe(1)
 })
 
 for (const width of [1920, 390]) test(`graph opens modals with metadata and preserves neighbor navigation at ${width}px`, async ({ page }, testInfo) => {
@@ -441,9 +508,14 @@ for (const width of [1440, 390]) test(`file graph details show all locations, th
 })
 
 test('file previews retry denied reads, reopen, and discard late content after an agent change', async ({ page }) => {
+  await prepareMemorySession(page)
   const resource = { id: 'copy-a', uri: 'console://synthetic/readme.md', name: 'readme.md', media_type: 'text/markdown', size_bytes: 30 }
   let reads = 0, waiting = false, release
-  await jsonRoute(page, '**/api/file-share/items/doc-a/resources?*', [resource])
+  let resourceReads = 0
+  await page.route('**/api/file-share/items/doc-a/resources?*', route => {
+    resourceReads++
+    return route.fulfill({ json: [resource] })
+  })
   await page.route('**/api/file-share/items/doc-a/resources/*/thumbnail?*', route => route.fulfill({ status: 404 }))
   await page.route('**/api/file-share/items/doc-a/resources/*/content?*', async route => {
     reads++
@@ -469,6 +541,13 @@ test('file previews retry denied reads, reopen, and discard late content after a
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click()
   await open.click()
   await expect(page.getByText('Original file bytes.', { exact: true })).toBeVisible()
+  await renewMemorySession(page)
+  await expect(page.getByText('Original file bytes.', { exact: true })).toBeVisible()
+  expect(resourceReads).toBe(2)
+  await clearMemorySession(page)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(open).toHaveCount(0)
+  expect(resourceReads).toBe(2)
 })
 
 for (const width of [1440, 390]) test(`3d graph represents filtered items and restores them at ${width}px`, async ({ page }, testInfo) => {
@@ -572,9 +651,16 @@ test('graph errors can be retried and late branches cannot cross an agent change
   expect(Number((await settledGraph(page)).graph3dNodes)).toBe(0)
   await page.evaluate(() => window.testApp.setProps({ agentId: 7 }))
   await expect(page.getByText('1 node(s)', { exact: true })).toBeVisible()
-  await page.evaluate(() => window.testApp.emitSocket('memory.invalidate', { data: {} }))
+  let stateReads = 0
+  page.on('request', request => {
+    if (request.url().endsWith('/api/memory/graph/state/read')) stateReads++
+  })
+  await page.evaluate(() => {
+    for (let i = 0; i < 10; i++) window.testApp.emitSocket('memory.invalidate', { data: {} })
+  })
   await expect.poll(() => reads).toBe(6)
   await expect(page.locator('.memory-graph__chart--loading')).toHaveCount(0)
+  expect(stateReads).toBe(1)
   const graph = page.locator('.memory-graph__chart--3d')
   await expect.poll(async () => Number((await settledGraph(page)).graph3dNodes)).toBe(1)
   await graph.focus()
@@ -1340,8 +1426,10 @@ test('conflicting shared keyword changes preserve the memory draft and its origi
 test('document keyword refreshes recover errors and ignore late replies after reopening', async ({ page }) => {
   const { item } = await memoryItemFixtures(page)
   Object.assign(item, { node_kind: 'document', document_id: item.id })
-  let nextRead, release, waiting = false
+  let nextRead, release, completeLate, waiting = false, reads = 0
+  const lateCompleted = new Promise(resolve => { completeLate = resolve })
   await page.route('**/api/memory/items/doc-a?*', async route => {
+    reads++
     const mode = nextRead
     nextRead = undefined
     if (mode === 'error') return route.fulfill({ status: 503, json: { detail: 'Synthetic refresh failure' } })
@@ -1350,11 +1438,14 @@ test('document keyword refreshes recover errors and ignore late replies after re
       waiting = true
       await new Promise(resolve => { release = resolve })
     }
-    await route.fulfill({ contentType: 'application/json', body: snapshot })
+    try { await route.fulfill({ contentType: 'application/json', body: snapshot }) }
+    finally { if (mode === 'late') completeLate() }
   })
-  const notify = () => page.evaluate(() => window.testApp.emitSocket('document.update', {
-    data: { id: 'doc-a', node_kind: 'document', revision: 3 },
-  }))
+  const notify = (count = 1) => page.evaluate(count => {
+    for (let i = 0; i < count; i++) window.testApp.emitSocket('document.update', {
+      data: { id: 'doc-a', node_kind: 'document', revision: 3 },
+    })
+  }, count)
   await mount(page, 'app/memory/pages/index.vue', { privileges: ['MEMORY_EDIT', 'DOCUMENT_EDIT'], route: '/memory?agent=7' })
   await page.getByText('Current memory', { exact: true }).click()
   const dialog = page.getByRole('dialog')
@@ -1366,21 +1457,24 @@ test('document keyword refreshes recover errors and ignore late replies after re
   await expect(dialog.locator('[data-editor-surface]')).toHaveText('Preserved local draft')
   item.keywords = ['recovered']
   item.lock_version++
-  await notify()
+  const before = reads
+  await notify(10)
   await expect(keywords).toHaveText(['recovered'])
+  expect(reads - before).toBe(1)
   await expect(dialog.locator('[data-editor-surface]')).toHaveText('Preserved local draft')
   nextRead = 'late'
   await notify()
   await expect.poll(() => waiting).toBe(true)
+  const cancelled = page.waitForEvent('requestfailed', request => request.url().includes('/api/memory/items/doc-a?'))
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await cancelled
   await expect(dialog).toHaveCount(0)
   item.keywords = ['reopened-current']
   item.lock_version++
   await page.getByText('Current memory', { exact: true }).click()
   await expect(keywords).toHaveText(['reopened-current'])
-  const lateResponse = page.waitForResponse(response => response.url().includes('/api/memory/items/doc-a'))
   release()
-  await lateResponse
+  await lateCompleted
   await expect(keywords).toHaveText(['reopened-current'])
 })
 

@@ -112,9 +112,9 @@ test('a topic request superseded by a session change is not a lookup error', asy
 })
 
 test('memory filter options ignore failures from the previously selected agent', async ({ page }) => {
-  let release
+  let release, finish, obsoleteRequest
   const pending = new Promise(resolve => { release = resolve })
-  let requested = false
+  const completed = new Promise(resolve => { finish = resolve })
   await jsonRoute(page, '**/api/memory/temporal/defaults', { timezone: 'Europe/Paris', lookahead_hours: 24 })
   await jsonRoute(page, '**/api/agents?*', [agent, { ...agent, id: 8, first_name: 'Bob' }])
   await jsonRoute(page, '**/api/agents/selection?*', [
@@ -124,21 +124,25 @@ test('memory filter options ignore failures from the previously selected agent',
   await jsonRoute(page, '**/api/memory/findings?*', [])
   await page.route('**/api/memory/filter-options?*', async route => {
     if (new URL(route.request().url()).searchParams.get('agent_id') === '7') {
-      requested = true
+      obsoleteRequest = route.request()
       await pending
-      await route.fulfill({ status: 503, json: { detail: 'Obsolete agent filter failure' } })
-    } else await route.fulfill({ json: { topics: [], contacts: [] } })
+      try { await route.fulfill({ status: 503, json: { detail: 'Obsolete agent filter failure' } }) }
+      finally { finish() }
+    } else await route.fulfill({ json: { topics: [{ id: 'active', label: 'Current dossier' }], contacts: [] } })
   })
   await mount(page, 'app/memory/pages/index.vue', { route: '/memory?agent=7' })
   try {
-    await expect.poll(() => requested).toBe(true)
+    await expect.poll(() => Boolean(obsoleteRequest)).toBe(true)
     await page.getByRole('combobox', { name: 'Agent', exact: true }).click()
     await page.getByRole('option').filter({ hasText: 'Bob Example' }).click()
     await expect(page.getByRole('combobox', { name: 'Agent', exact: true })).toHaveValue('Bob Example')
-    const response = page.waitForResponse(response => response.url().includes('/memory/filter-options?') && response.status() === 503)
+    // Aborting a request prevents its response reaching the browser. Wait for
+    // both cancellation and the simulated server's delayed failure.
+    await expect.poll(() => obsoleteRequest.failure()?.errorText).toBeTruthy()
     release()
-    await response
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await completed
+    await page.getByRole('combobox', { name: 'Thematic dossier', exact: true }).click()
+    await expect(page.getByRole('option', { name: 'Current dossier' })).toBeVisible()
     await expect(page.getByText('Obsolete agent filter failure', { exact: false })).toHaveCount(0)
   } finally { release() }
 })

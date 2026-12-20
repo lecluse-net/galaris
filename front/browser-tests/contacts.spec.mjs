@@ -134,6 +134,11 @@ for (const mobile of [false, true]) {
 
 test('editing follows privileges and cancellation discards staged splitting', async ({ page }) => {
   await fixtures(page)
+  const portraitReads = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (/\/api\/agents\/\d+\/avatar$/.test(path)) portraitReads.push(path)
+  })
   await mount(page, component, { privileges: ['CONTACT_ACCESS'] })
   await page.getByText('Synthetic contact', { exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
@@ -159,6 +164,7 @@ test('editing follows privileges and cancellation discards staged splitting', as
   await expect(page.getByText('Synthetic contact', { exact: true })).toHaveCount(0)
   await setPrivileges(page, ['CONTACT_ACCESS'])
   await expect(page.getByText('Synthetic contact', { exact: true })).toBeVisible()
+  expect(portraitReads).toEqual([])
 })
 
 test('a contact can be created without email and country loading can recover', async ({ page }) => {

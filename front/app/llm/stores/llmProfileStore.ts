@@ -1,5 +1,6 @@
-import { hasStoreCatalogueRead, invalidateSessionReads, invalidateStoreCatalogue, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
+import { activeStoreCatalogueKeys, invalidateSessionReads, invalidateStoreCatalogue, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
 import { defineStore } from 'pinia'
+import { captureLlmAccess, observeLlmAccess } from './catalogues'
 import personalLlmService, { type PersonalLlmOptions } from '../services/personalLlmService'
 import llmProfileService, {
     type LlmProfile,
@@ -11,6 +12,7 @@ import llmProfileService, {
 export type { LlmProfile, LlmProfileCreate, LlmProfileUpdate, LlmProfileUseResponse }
 
 interface LLMProfileState {
+    accessRevision: number
     profiles: LlmProfile[]
     personalOptions: PersonalLlmOptions | null
     // Id of the profile currently active for the agents (global parameter).
@@ -24,6 +26,7 @@ interface LLMProfileState {
 
 export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
     state: (): LLMProfileState => ({
+        accessRevision: 0,
         profiles: [],
         personalOptions: null,
         currentProfileId: null,
@@ -57,17 +60,17 @@ export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
         // =====================================================================
 
         loadPersonalOptions(force = false): Promise<void> {
-            return loadStoreCatalogue(this, 'personal-options', async current => {
-                const options = await personalLlmService.options()
+            return loadStoreCatalogue(this, 'personal-options', async (current, signal) => {
+                const options = await personalLlmService.options(signal)
                 if (current()) this.personalOptions = options
             }, force, () => { this.personalOptions = null })
         },
         fetchProfiles(force = false): Promise<void> {
-            return loadStoreCatalogue(this, 'profiles', async current => {
+            return loadStoreCatalogue(this, 'profiles', async (current, signal) => {
                 this.loading = true
                 this.error = null
                 try {
-                    const { data } = await llmProfileService.getProfiles()
+                    const { data } = await llmProfileService.getProfiles(signal)
                     if (!current()) return
                     this.profiles = data.profiles
                     this.currentProfileId = data.current_profile_id
@@ -99,11 +102,12 @@ export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
         },
 
         async createProfile(data: LlmProfileCreate): Promise<LlmProfile> {
+            const current = captureLlmAccess(this)
             this.loading = true
             this.error = null
             try {
                 const response = await llmProfileService.createProfile(data)
-                this.upsertProfile(response.data)
+                if (current()) this.upsertProfile(response.data)
                 return response.data
             } catch (error) {
                 this.error = error
@@ -115,11 +119,12 @@ export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
         },
 
         async updateProfile(id: number, data: LlmProfileUpdate): Promise<LlmProfile> {
+            const current = captureLlmAccess(this)
             this.loading = true
             this.error = null
             try {
                 const response = await llmProfileService.updateProfile(id, data)
-                this.upsertProfile(response.data)
+                if (current()) this.upsertProfile(response.data)
                 return response.data
             } catch (error) {
                 this.error = error
@@ -133,12 +138,14 @@ export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
         // Silent variant used by the usage-page grid: persists the displayed
         // profile's column without flipping the banner loading flag.
         async saveProfileValues(id: number, data: LlmProfileUpdate): Promise<LlmProfile> {
+            const current = captureLlmAccess(this)
             this.error = null
             try {
                 const response = await llmProfileService.updateProfile(id, data)
-                this.upsertProfile(response.data)
+                if (current()) this.upsertProfile(response.data)
                 return response.data
             } catch (error) {
+                if (!current()) throw error
                 this.error = error
                 console.error('Error saving LLM profile values:', error)
                 throw error
@@ -146,11 +153,15 @@ export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
         },
 
         async deleteProfile(id: number): Promise<void> {
+            const current = captureLlmAccess(this)
             this.loading = true
             this.error = null
             try {
                 await llmProfileService.deleteProfile(id)
-                invalidateStoreCatalogue(this, 'profiles', true)
+                if (!current()) return
+                // Deleting the current profile makes the server choose its replacement.
+                invalidateStoreCatalogue(this, 'profiles', this.currentProfileId !== id)
+                if (this.currentProfileId === id) this.currentProfileId = null
                 this.profiles = this.profiles.filter(p => p.id !== id)
                 invalidateSessionReads('llm-options')
                 if (this.defaultFallbackProfileId === id) this.defaultFallbackProfileId = null
@@ -168,10 +179,12 @@ export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
         // =====================================================================
 
         async useProfile(id: number): Promise<LlmProfileUseResponse> {
+            const current = captureLlmAccess(this)
             this.applying = true
             this.error = null
             try {
                 const response = await llmProfileService.useProfile(id)
+                if (!current()) return response.data
                 invalidateStoreCatalogue(this, 'profiles', true)
                 this.currentProfileId = response.data.current_profile_id
                 invalidateSessionReads('llm-options')
@@ -186,9 +199,11 @@ export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
         },
 
         async setDefaultFallbackProfile(id: number | null): Promise<void> {
+            const current = captureLlmAccess(this)
             this.savingDefaultFallback = true
             try {
                 const response = await llmProfileService.setDefaultFallbackProfile(id)
+                if (!current()) return
                 invalidateStoreCatalogue(this, 'profiles', true)
                 this.defaultFallbackProfileId = response.data.default_fallback_profile_id
             } finally {
@@ -201,10 +216,17 @@ export const useLLMProfileStore = withSessionScope(defineStore('llmProfile', {
         },
     }
 }), {
-    subscribe(store) {
-        return onSessionReadInvalidation('llm-options', () => {
-            if (hasStoreCatalogueRead(store, 'personal-options')) void store.loadPersonalOptions(true).catch(() => undefined)
+    subscribe(store, reset) {
+        const access = observeLlmAccess(store, reset)
+        const options = onSessionReadInvalidation('llm-options', () => {
+            if (activeStoreCatalogueKeys(store).includes('personal-options')) {
+                void store.loadPersonalOptions(true).catch(() => undefined)
+            } else {
+                invalidateStoreCatalogue(store, 'personal-options')
+                store.personalOptions = null
+            }
         })
+        return () => { options(); access() }
     },
     flags: {
     fetchProfiles: 'loading', createProfile: 'loading', updateProfile: 'loading',

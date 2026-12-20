@@ -73,6 +73,13 @@ test('new bubbles reuse the displayed portrait throughout the session', async ({
   await expect(page.locator('.internal-agent-avatar img')).toHaveCount(20)
   await expect(first).toHaveAttribute('src', previous)
   expect(requests).toBe(1)
+  // The endpoint's expiry still applies on reopening after the last bubble left.
+  await page.evaluate(() => window.testApp.setProps({ messages: [] }))
+  await expect(first).toHaveCount(0)
+  await page.evaluate(messages => window.testApp.setProps({ messages }), messages(3))
+  await expect(first).toHaveJSProperty('naturalWidth', 1)
+  await expect(first).not.toHaveAttribute('src', previous)
+  expect(requests).toBe(2)
 })
 
 test('session changes discard pending avatars, share the fresh image and clear on logout', async ({ page }) => {

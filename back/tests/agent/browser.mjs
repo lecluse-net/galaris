@@ -89,6 +89,9 @@ export async function exercise(reader, provider) {
     await page.locator('input[type=password]').fill(reader.password)
     await page.locator('button[type=submit]').click()
     await expect(page.locator('.user-menu-wrapper').first()).toBeVisible()
+    // The menu appears before the member home starts its directory reads.
+    // Finish that navigation before replacing the document with the project.
+    await expect(page.getByRole('button', { name: /Synthetic Assistant/ }).first()).toBeVisible()
     await errors.settle()
 
     // Project mutations require an object context. The task restores its own saved room.

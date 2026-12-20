@@ -27,12 +27,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { sizeInMegabytes, sizeFromMegabytes } from '@/core/util'
-import type { HarnessExecutionPolicy } from '../services/harnessService'
-import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
+import type { HarnessExecutionConfiguration, HarnessExecutionPolicy } from '../services/harnessService'
+import { onHarnessDraftReset, useHarnessProjection } from './useHarnessProjection'
 
 const { providerCode, embedded = false } = defineProps<{
   providerCode: string
@@ -43,13 +43,12 @@ const heading = computed(() => t('harnesses.policy.title'))
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.HARNESS_CONFIG_EDIT)
   && privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL))
-const catalogue = useHarnessCatalogueStore()
-const loading = ref(false)
+const { catalogue, load, loading, failed, state } = useHarnessProjection('configurations')
 const saving = ref(false)
-const failed = ref(false)
 const saveFailed = ref(false)
 const saved = ref(false)
 const policy = ref<HarnessExecutionPolicy | null>(null)
+let baseline: { code: string; revision: number; policy: HarnessExecutionPolicy } | undefined
 let generation = 0
 const selected = computed(() => catalogue.configurations.find(item => item.provider_code === providerCode))
 const optionalFields = ['max_parallel_work_items', 'execution_timeout_seconds', 'idle_timeout_seconds'] as const
@@ -64,28 +63,35 @@ function displayPolicy(value: HarnessExecutionPolicy): HarnessExecutionPolicy {
   return result
 }
 
-watch(selected, value => {
-  policy.value = value ? displayPolicy(value.descriptor.policy) : null
-  saved.value = false
-  saveFailed.value = false
-}, { immediate: true })
-
-async function load(): Promise<void> {
-  if (loading.value) return
-  const ticket = ++generation
-  loading.value = true
-  failed.value = false
-  try {
-    await catalogue.loadConfigurations()
-  } catch {
-    if (ticket === generation) failed.value = true
-  } finally {
-    if (ticket === generation) loading.value = false
-  }
+function applyPolicy(value?: HarnessExecutionConfiguration) {
+  baseline = value && { code: value.provider_code, revision: value.revision, policy: displayPolicy(value.descriptor.policy) }
+  policy.value = baseline ? { ...baseline.policy } : null
 }
 
+onHarnessDraftReset(() => {
+  generation++
+  saving.value = false
+  applyPolicy()
+})
+
+watch([selected, () => providerCode, canEdit, () => privilegeStore.loading, () => state.accessDenied], ([value]) => {
+  if (privilegeStore.loading) return
+  saved.value = false
+  saveFailed.value = false
+  // Keep the draft and its original revision together. Refreshing permissions
+  // cannot authorize overwriting a concurrent change on the server.
+  if (canEdit.value && !state.accessDenied && baseline?.code === providerCode && policy.value
+    && fields.some(field => policy.value?.[field] !== baseline?.policy[field])) return
+  applyPolicy(value)
+}, { immediate: true })
+
+watch([() => catalogue.accessRevision, () => providerCode], () => {
+  generation++
+  saving.value = false
+}, { flush: 'sync' })
+
 async function save(): Promise<void> {
-  if (!canEdit.value || !selected.value || !policy.value || saving.value) return
+  if (!canEdit.value || !selected.value || !policy.value || !baseline || saving.value) return
   const ticket = generation
   const current = selected.value
   const update = { ...policy.value }
@@ -97,9 +103,9 @@ async function save(): Promise<void> {
   saveFailed.value = false
   saved.value = false
   try {
-    const result = await catalogue.saveConfiguration(current.provider_code, current.revision, update)
+    const result = await catalogue.saveConfiguration(current.provider_code, baseline.revision, update)
     if (ticket !== generation) return
-    policy.value = displayPolicy(result.descriptor.policy)
+    applyPolicy(result)
     await nextTick()
     if (ticket !== generation) return
     saved.value = true
@@ -111,5 +117,4 @@ async function save(): Promise<void> {
 }
 
 onBeforeUnmount(() => { generation += 1 })
-onMounted(load)
 </script>

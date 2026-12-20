@@ -1,20 +1,21 @@
 import { expect } from '@playwright/test'
 
-export const globalChatNotifications = ['chat.personal_message', 'chat.scope_changed']
+// The signed-in menu keeps its own portrait current on every page.
+export const globalSubscriptions = ['chat.personal_message', 'chat.scope_changed', 'user_avatar.self']
 
 export function observeSubscriptions(page) {
   let events = []
-  let upgraded = false
+  let live = false
   const history = []
   const observePacket = frame => {
     if (!frame.startsWith('42')) return
     const [name, data] = JSON.parse(frame.slice(2))
     if (name === 'events.subscribe') {
-      events = data.events
+      events = data.events.sort()
       history.push(events)
     }
   }
-  // Initial subscriptions can arrive before Engine.IO upgrades to WebSocket.
+  // A proxy can require the HTTP fallback for the whole connection.
   page.on('request', request => {
     const url = new URL(request.url())
     if (url.pathname !== '/socket.io/' || url.searchParams.get('transport') !== 'polling'
@@ -23,19 +24,24 @@ export function observeSubscriptions(page) {
   })
   page.on('websocket', socket => {
     if (!socket.url().includes('/socket.io/')) return
+    // A direct connection receives the Socket.IO acknowledgement. When
+    // polling was used first, Engine.IO sends packet 5 on upgrade instead.
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload === 'string' && payload.startsWith('40')) live = true
+    })
     socket.on('framesent', ({ payload }) => {
       const frame = String(payload)
-      if (frame === '5') upgraded = true
+      if (frame === '5') live = true
       observePacket(frame)
     })
   })
   const current = () => events
-  current.ready = () => upgraded
+  current.ready = () => live
   current.history = () => history.slice()
   return current
 }
 
-export async function leaveLoadingDocument(page, id, subscriptions, background = globalChatNotifications) {
+export async function leaveLoadingDocument(page, id, subscriptions, background = globalSubscriptions) {
   const exactDocument = url => url.pathname === `/api/documents/${id}`
   let release
   const gate = new Promise(resolve => { release = resolve })

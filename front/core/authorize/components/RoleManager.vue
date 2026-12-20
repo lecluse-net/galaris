@@ -221,6 +221,8 @@ function confirmDelete(role: RoleWithPrivileges) {
     saving.value = true
     try {
       await catalogue.deleteRole(role.id)
+      authorizeStore.removeAssignedRole(role.id)
+      if (authorizeStore.activeRole?.id === role.id) void privilegeStore.refreshPrivileges()
       $q.notify({ color: 'positive', message: t('authorize.roles.deleted') })
     } catch (error) {
       notifyError(error, 'authorize.roles.deleteError')

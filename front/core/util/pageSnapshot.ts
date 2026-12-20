@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 import { onScopeDispose, watch, type Ref } from 'vue'
 import { sessionGeneration } from '@/core/api'
 
+const snapshotLifetime = 30_000
+
 interface PageContext {
   auth: { user: { id: number } | null }
   access: { privileges: readonly string[]; loaded: boolean }
@@ -21,7 +23,7 @@ export function usePageSnapshot<T>(subject: string, actions: string[], { auth, a
     && grants === access.privileges && access.loaded && websocket.isConnected.value
 
   const cache = defineStore('navigation-snapshot-' + subject, () => {
-    let saved: { value: T; valid: () => boolean } | undefined
+    let saved: { value: T; savedAt: number; valid: () => boolean } | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     function clear() {
       if (!saved) return
@@ -29,18 +31,20 @@ export function usePageSnapshot<T>(subject: string, actions: string[], { auth, a
       clearTimeout(timer)
       for (const action of actions) websocket.offEvent(subject, action, clear)
     }
-    watch([() => auth.user?.id, () => access.privileges, websocket.isConnected], clear, { flush: 'sync' })
+    watch([() => auth.user?.id, () => access.privileges, () => access.loaded, websocket.isConnected], clear, { flush: 'sync' })
     onScopeDispose(clear)
     function take() {
-      const value = saved?.valid() ? saved.value : undefined
+      // A suspended page can resume navigation before its timers run.
+      const age = saved ? Date.now() - saved.savedAt : -1
+      const value = age >= 0 && age < snapshotLifetime && saved?.valid() ? saved.value : undefined
       clear()
       return value
     }
     function save(value: T, valid: () => boolean) {
       clear()
       if (!valid()) return
-      saved = { value, valid }
-      timer = setTimeout(clear, 30_000)
+      saved = { value, valid, savedAt: Date.now() }
+      timer = setTimeout(clear, snapshotLifetime)
       for (const action of actions) websocket.onEvent(subject, action, clear)
     }
     return { take, save }

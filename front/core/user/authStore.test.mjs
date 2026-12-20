@@ -51,10 +51,131 @@ function setup({ deferProfile = false } = {}) {
       i18n: { global: { t: key => key } } },
   })
   const store = useAuthStore(pinia.createPinia())
-  return { store, requests, logins, localeLoads, profileWrites, profileResponses, storage, changeGeneration() { generation = 'changed' }, close() {
+  return { store, requests, logins, localeLoads, profileWrites, profileResponses, storage, sessionGeneration: () => generation, changeGeneration() { generation = 'changed' }, close() {
     store.$dispose(); globalThis.window = previous.window; globalThis.localStorage = previous.localStorage
   } }
 }
+
+function startAuthorization(state) {
+  const reads = []
+  const { useAuthorizeStore } = loadTypescript(new URL('../authorize/stores/authorizeStore.ts', import.meta.url), {
+    vue, pinia,
+    'jwt-decode': { jwtDecode: token => ({ role_id: Number(token.split('-')[1]), role_code: 'synthetic' }) },
+    '@/core/user/facade': { useAuthStore: () => state.store },
+    '@/core/api': { sessionGeneration: state.sessionGeneration, SupersededSessionError: class extends Error {} },
+    '@/core/authorize/services/authorize.service': { authorizeService: {
+      getUserAssignments(userId) {
+        const request = deferred()
+        reads.push({ ...request, userId })
+        return request.promise
+      },
+      async setDefaultAssignment(id) { return { id, is_default: true } },
+    } },
+    '../presentation': { localizedAuthorizeLabel: role => role.code },
+    './authorizeCatalogueStore': { useAuthorizeCatalogueStore: () => ({ rolesById: new Map() }) },
+  })
+  const authorize = useAuthorizeStore(pinia.createPinia())
+  authorize.init()
+  return { authorize, reads }
+}
+
+test('preference changes and profile edits keep the role menu without reloading assignments', async () => {
+  const state = setup()
+  state.store.$patch({ token: 'role-1', user: { id: 1, document_library_mode: 'folders' } })
+  const { authorize, reads } = startAuthorization(state)
+  try {
+    reads[0].resolve([{ id: 4, role_id: 1 }])
+    await vue.nextTick()
+    await state.store.setDocumentLibraryMode('topics')
+    assert.equal(state.store.documentLibraryMode, 'topics')
+    assert.equal(reads.length, 1)
+    await state.store.updateProfile({ display_name: 'Synthetic name' })
+    state.store.token = 'role-1-renewal'
+    await vue.nextTick()
+    assert.equal(reads.length, 1)
+    assert.equal(authorize.assignments[0].id, 4)
+  } finally { authorize.$dispose(); state.close() }
+})
+
+test('assignment reads follow role and account changes and cannot restore a revoked menu', async () => {
+  const state = setup()
+  state.store.$patch({ token: 'role-1', user: { id: 1 } })
+  const { authorize, reads } = startAuthorization(state)
+  try {
+    state.store.token = 'role-2'
+    await vue.nextTick()
+    assert.equal(reads.length, 2)
+    reads[1].resolve([{ id: 2, role_id: 2 }])
+    await vue.nextTick()
+    reads[0].resolve([{ id: 1, role_id: 1 }])
+    await vue.nextTick()
+    assert.deepEqual(authorize.assignments.map(row => row.id), [2])
+    state.store.user = { id: 3 }
+    await vue.nextTick()
+    assert.equal(reads[2].userId, 3)
+    assert.deepEqual(authorize.assignments, [])
+    state.store.token = null
+    await vue.nextTick()
+    reads[2].resolve([{ id: 3, role_id: 2 }])
+    await vue.nextTick()
+    assert.deepEqual(authorize.assignments, [])
+  } finally { authorize.$dispose(); state.close() }
+})
+
+test('saving a new default while assignments load cannot restore the old default', async () => {
+  const state = setup()
+  state.store.$patch({ token: 'role-1', user: { id: 1 } })
+  const { authorize, reads } = startAuthorization(state)
+  try {
+    const saved = authorize.setDefaultAssignment(2)
+    await vue.nextTick()
+    reads[0].resolve([{ id: 1, role_id: 1, is_default: true }])
+    reads[1]?.resolve([{ id: 1, role_id: 1, is_default: false }, { id: 2, role_id: 2, is_default: true }])
+    await saved
+    assert.equal(authorize.assignments.find(row => row.is_default)?.id, 2)
+    await authorize.setDefaultAssignment(1)
+    assert.equal(authorize.assignments.find(row => row.is_default)?.id, 1)
+    assert.equal(reads.length, 2)
+  } finally { authorize.$dispose(); state.close() }
+})
+
+test('confirmed grants and revocations update a loaded menu without another read', async () => {
+  const state = setup()
+  state.store.$patch({ token: 'role-1', user: { id: 1 } })
+  const { authorize, reads } = startAuthorization(state)
+  try {
+    reads[0].resolve([{ id: 1, role_id: 1 }])
+    await vue.nextTick()
+    assert.equal(authorize.roleLabel, 'synthetic')
+    const role = { id: 2, code: 'reader' }
+    const grant = { id: 2, user_id: 1, role_id: 2, is_default: false }
+    await authorize.addAssignment({ ...grant, user_id: 3 }, role)
+    assert.deepEqual(authorize.assignments.map(row => row.id), [1])
+    await authorize.addAssignment(grant, role)
+    assert.deepEqual(authorize.assignments.map(row => row.id), [1, 2])
+    authorize.removeAssignedRole(1)
+    assert.deepEqual(authorize.assignments.map(row => row.id), [2])
+    assert.equal(authorize.roleLabel, '')
+    assert.equal(reads.length, 1)
+  } finally { authorize.$dispose(); state.close() }
+})
+
+test('a failed assignment read can recover when a token is renewed without a role change', async () => {
+  const state = setup()
+  state.store.$patch({ token: 'role-1', user: { id: 1 } })
+  const { authorize, reads } = startAuthorization(state)
+  try {
+    reads[0].reject(new Error('Network error'))
+    await vue.nextTick()
+    assert.equal(reads.length, 1)
+    state.store.token = 'role-1-renewal'
+    await vue.nextTick()
+    assert.equal(reads.length, 2)
+    reads[1].resolve([{ id: 1, role_id: 1 }])
+    await vue.nextTick()
+    assert.equal(authorize.assignments[0].id, 1)
+  } finally { authorize.$dispose(); state.close() }
+})
 
 test('queued storage notifications from the previous account cannot cancel an explicit login', async () => {
   const state = setup()

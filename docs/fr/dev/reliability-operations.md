@@ -400,32 +400,79 @@ restent hors de cette mesure. La façade `core/util/facade` expose les primitive
 au bootstrap sans charger le catalogue de composants ; les mêmes instances restent
 disponibles via l'interface racine.
 
-`route_total_by_locale` mesure le parcours complet shell + chat sans compter deux fois
-les chunks partagés. Le contrôle du code cumulé conserve 660 000 octets gzip, soit la
-somme des anciens budgets initiaux anglais (460 000) et additionnels du chat (200 000) :
-déplacer un chunk entre ces étapes ne change plus le verdict. Les catalogues JSON sont
+`route_total_by_locale` mesure le code statique du socle et de l'accueil de Chat en
+comptant une seule fois les ressources partagées. L'ouverture d'une conversation
+charge en plus la chronologie des messages et, si nécessaire, le panneau des travaux.
+Un lien direct lance le chargement de la chronologie pendant la recherche du salon.
+Pour comparer deux versions, mesurer aussi la première ouverture du fil et les
+transferts du navigateur. Le plafond de 660 000 octets gzip s'applique à la somme du
+socle anglais et de la route Chat, avant les vues différées. Les catalogues JSON sont
 ajoutés dans les mesures par langue et restent soumis aux budgets de démarrage ci-dessus.
 `packaged_assets` inventorie aussi les fontes, images et fichiers publics, avec les dix
 plus gros fichiers ; ces tailles sur disque ne représentent ni le trafic réel ni le seul précache.
-Le parcours synthétique de streaming dans `e2e/specs/chat.spec.mjs` joint les temps de
-préparation, de première réponse visible et de relais durable, ainsi que les transferts
-JS/CSS/fontes/API de sa navigation. Le fournisseur est simulé et la fin libérée explicitement.
+Pour mesurer les transferts à froid, comparer dans des contextes de navigation
+neufs la page d'accueil de Chat, puis le fil ouvert depuis cette page et le même
+fil ouvert par lien direct. Utiliser les mêmes données et la même langue, bloquer
+le service worker le temps de la mesure et compter séparément les lectures API.
+L'ancien scénario de streaming `e2e/specs/chat.spec.mjs` dépend d'une infrastructure
+de simulation `/api/__test` absente du serveur Rust installé.
 
-Les lectures périodiques de l'indexation de fichiers, de l'activité des travaux et de
-l'activité de l'accueil s'arrêtent
-dans un onglet masqué et reprennent immédiatement à son retour. Les événements temps réel
-restent traités ; une requête déjà engagée peut se terminer. Aucun délai ni droit n'est mis en cache.
+Socket.IO essaie d'abord WebSocket. En cas de refus, il peut utiliser les
+requêtes HTTP longues. Si le proxy reste silencieux, la tentative de connexion
+expire au bout de quatre secondes. La reprise automatique commence alors par
+HTTP avec le délai habituel du client. L'authentification, les abonnements et le
+rattrapage des données après une coupure restent actifs. Pour comparer le trafic,
+compter les requêtes `/socket.io/` séparément des appels `/api/`.
+`e2e/specs/session-races.spec.mjs` vérifie ces parcours sur le serveur Rust.
 
-L'activité de l'accueil précharge tous les avatars des agents gérés une fois au montage,
-puis réutilise ces images pendant les actualisations. Une révision connue (`updated_at`)
-reste en cache pendant la session sans expiration temporelle, dans les limites de
-64 entrées et 16 Mio avec éviction des moins récemment utilisées. Une réouverture
-réutilise ces octets tant qu'ils sont retenus ; un catalogue relu expose la révision
-courante. Les mutations et changements de session invalident le cache. Les lectures
-sans révision conservent leur revalidation après 60 secondes. Le cache des avatars de
-conversation reste distinct, avec sa durée courte existante.
-La fermeture annule les lectures encore attendues et
-révoque les URL Blob possédées par l'écran, y compris un résultat qui arriverait tardivement.
+L'accueil de Chat et la bibliothèque de documents peuvent réafficher une liste
+une seule fois pendant les 30 secondes qui suivent la fermeture. La réouverture
+relit le serveur dans tous les cas. Un événement pertinent ou une perte de
+connexion invalide la liste. La consommation ou l'expiration de cette copie
+libère ses abonnements. La lecture vérifie aussi l'âge si l'onglet a été suspendu
+ou si l'horloge a reculé. Les icônes de documents cessent d'écouter les événements
+après le départ du dernier lecteur.
+
+Les lectures périodiques de l'indexation de fichiers, des travaux, de l'activité de
+l'accueil et des réglages des objectifs s'arrêtent dans un onglet masqué et reprennent
+à son retour. Les événements restent traités et une requête en cours peut se terminer.
+Les opérations serveur et les communications en direct conservent leur cycle de vie.
+
+Les vues qui utilisent les catalogues des agendas et des emplacements de fichiers
+signalent leur activation et leur fermeture au store. Chaque store conserve au plus
+huit entrées inactives. Une lecture datant de cinq minutes ou plus est renouvelée à
+la prochaine demande, sans minuterie. L'actualisation manuelle de l'agenda relit
+les connexions avant les flux. Une modification de connexion invalide les entrées concernées
+et seuls les lecteurs actifs les redemandent immédiatement. Un refus d'accès retire la
+projection. Un changement de session ou de droits empêche une ancienne réponse de
+la rétablir. Un simple renouvellement du jeton conserve les lectures de la même session.
+
+La liste des mots-clés des sujets est limitée à une entrée de 256 Kio en mémoire
+pendant 60 secondes au plus. Une modification locale, une actualisation explicite,
+le retour du focus ou la reconnexion invalide la liste. Mémoire réutilise la lecture
+des anomalies pendant dix secondes au plus pour la pagination du même agent.
+Les lectures simultanées du catalogue de projets et de l'annuaire des approbateurs
+de courrier partagent uniquement la requête en cours.
+La liste des aides déjà lues est réutilisée pendant une minute pour le compte actif.
+Après une reconnexion ou un retour du focus, la prochaine consultation la relit.
+Le panneau des travaux attend la première page de messages pour envoyer la bonne
+borne de lecture. Il reste disponible dans un salon vide. Seule la présence de
+travaux affectés à des agents déclenche sa lecture de l'annuaire.
+
+L'activité de l'accueil consulte le catalogue des agents gérés dès qu'une ligne affichée
+référence un agent. Les travaux et appels visibles partagent une URL Blob par agent.
+La disparition de sa dernière ligne ou la fermeture de l'écran annule la lecture du
+portrait et libère l'URL, y compris si la réponse arrive tardivement.
+La réouverture réutilise les images de la session tant que la révision connue
+(`updated_at`) reste la même. Le cache en mémoire évince les entrées les moins
+récemment utilisées au-delà de 64 entrées ou 16 Mio par périmètre. Un portrait sans
+révision et une réponse d'absence expirent 60 secondes après la lecture serveur.
+Une relecture locale ne prolonge pas ce délai. Les mutations, changements de session
+et changements de droits invalident les images concernées. Les lecteurs de Chat et
+de gestion des agents utilisent des périmètres distincts. Quand les droits du rôle
+actif changent, les autres onglets de la session interrogent le serveur à leur tour
+avant de relire les portraits autorisés. Le signal ne contient ni droits ni images.
+Les onglets qui le reçoivent ne le rediffusent pas.
 Un changement de droits annule les lectures d'activité en cours et rejette leurs réponses
 obsolètes. La lecture reprend sous les droits courants sans attendre l'ancienne réponse
 ni le prochain intervalle. La fermeture annule aussi ces lectures.
@@ -437,9 +484,9 @@ slots et références. Après une courte attente il affiche un état de chargeme
 les méthodes exposées ne sont appelées qu'une fois le composant réel disponible.
 Une erreur propose de réessayer sans rechargement de la page. Certains navigateurs
 conservent un échec d'import de module : le réessai n'impose donc jamais de navigation
-qui pourrait perdre une saisie. Les catalogues de langues restent disponibles de façon
-synchrone. Les données API gardent leur fraîcheur et leurs contrôles de contexte ; aucun
-cache général de réponses n'est ajouté.
+qui pourrait perdre une saisie. Le catalogue anglais de repli est assemblé au build
+et disponible immédiatement. Le français et le chinois se chargent à la demande.
+Chaque domaine garde ses règles de fraîcheur et ses contrôles de contexte.
 
 Avec `APP_ENV=dev` (transmis au frontend par `VITE_APP_ENV`), le cache PWA est désactivé,
 y compris pour un build statique. Il est également désactivé avec le serveur Vite.

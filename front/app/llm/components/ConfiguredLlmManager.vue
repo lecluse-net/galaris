@@ -504,13 +504,14 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { formatDollars } from '@/core/util/facade'
+import { formatDollars, hasStoreCatalogueRead, storeCatalogueReadState } from '@/core/util/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { solaireCss } from '@/core/util'
 import { useLLMProviderStore } from '../stores/llmProviderStore'
+import { useLlmCatalogues } from '../stores/catalogues'
 import LlmCapabilityRefresh from './LlmCapabilityRefresh.vue'
 import type {
   LLMModalities,
@@ -553,7 +554,11 @@ const deleteDialog = ref(false)
 const editing = ref(false)
 const checkingAll = ref(false)
 const checkingLlmId = ref<number | null>(null)
-const initializing = ref(false)
+const catalogueKeys = ['providers', 'catalog', 'llms'] as const
+const initializing = computed(() => catalogueKeys.some(key => {
+  const state = storeCatalogueReadState(store, key)
+  return state.pending && !state.hasSnapshot
+}))
 const loadingModels = ref(false)
 const availableModels = ref<LLMModelInfo[]>([])
 const filteredModels = ref<LLMModelInfo[]>([])
@@ -579,8 +584,6 @@ const pricingProvenance = computed(() => {
     date: new Date(value.updated_at).toLocaleString(locale.value),
   }))
 })
-let initialized = false
-let initializationPromise: Promise<void> | null = null
 let modelLoadGeneration = 0
 
 const form = reactive<LlmForm>(emptyForm())
@@ -705,20 +708,14 @@ function resetForm(): void {
 }
 
 async function ensureInitialized(): Promise<void> {
-  if (initialized) return
-  if (initializationPromise) return initializationPromise
-  initializing.value = true
-  initializationPromise = Promise.all([
-    store.fetchProviders(),
-    store.fetchCatalog(),
-    store.fetchLLMs(),
-  ]).then(() => {
-    initialized = true
-  }).finally(() => {
-    initializing.value = false
-    initializationPromise = null
-  })
-  return initializationPromise
+  // The store coalesces pending requests and discards them when permissions change.
+  await Promise.all(catalogueKeys.flatMap(key => {
+    const state = storeCatalogueReadState(store, key)
+    if (!state.pending && !state.error && hasStoreCatalogueRead(store, key)) return []
+    if (key === 'providers') return [store.fetchProviders()]
+    if (key === 'catalog') return [store.fetchCatalog()]
+    return [store.fetchLLMs()]
+  }))
 }
 
 function notifyInitializationError(error: unknown): void {
@@ -1143,9 +1140,11 @@ async function checkOneLlm(llm: LLMWithProvider): Promise<void> {
   }
 }
 
-onMounted(() => {
-  void ensureInitialized().catch(notifyInitializationError)
-})
+useLlmCatalogues(
+  () => privilegeStore.hasAnyPrivilege([privileges.LLM_MODEL_ACCESS, privileges.LLM_MODEL_EDIT]),
+  [[store, 'providers'], [store, 'catalog'], [store, 'llms']],
+  () => ensureInitialized().catch(notifyInitializationError),
+)
 
 function hasPrice(value: unknown): boolean {
   return value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value))

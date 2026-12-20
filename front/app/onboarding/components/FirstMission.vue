@@ -48,11 +48,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
+import { sessionGeneration } from '@/core/api'
 import { useAuthStore } from '@/core/user'
+import { createVisiblePoller, onReadSessionChanged } from '@/core/util/facade'
 import { firstMissionService, type MissionAgent, type MissionJob, type MissionWork, type MissionDocument } from '../services/firstMissionService'
 
 const { t, locale } = useI18n(), access = usePrivilegeStore(), auth = useAuthStore()
@@ -73,7 +74,8 @@ const state = computed(() => {
   if (work_items.value.length && work_items.value.every(work => work.status === 'SUCCESS')) return documents.value.length ? 'complete' : 'missing'
   return 'running'
 })
-let controller: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined, disposed = false
+let controller: AbortController | undefined, disposed = false
+let monitor: ReturnType<typeof createVisiblePoller> | undefined
 let contextVersion = 0
 const storageKey = () => `galaris:first-mission:${auth.user?.id ?? 'unknown'}`
 function save(): void { try { if (job.value) sessionStorage.setItem(storageKey(), JSON.stringify(job.value)); else sessionStorage.removeItem(storageKey()) } catch { /* The live mission remains usable without storage. */ } }
@@ -86,7 +88,17 @@ function restore(): void {
       && typeof saved.text === 'string' && (saved.message === null || typeof saved.message === 'string')) job.value = saved as MissionJob
   } catch { /* Ignore obsolete or unavailable session storage. */ }
 }
-function reset(): void { job.value = null; work_items.value = []; documents.value = []; save() }
+function stopReads(): void {
+  controller?.abort()
+  controller = undefined
+  monitor?.stop()
+  monitor = undefined
+}
+function reset(): void {
+  stopReads()
+  job.value = null; work_items.value = []; documents.value = []; error.value = false; save()
+  if (!agents.value.length && canUseMission.value) void load()
+}
 async function load(): Promise<void> {
   controller?.abort(); const request = new AbortController(); controller = request
   agentsLoading.value = true; error.value = false
@@ -95,14 +107,16 @@ async function load(): Promise<void> {
   finally { if (!request.signal.aborted) agentsLoading.value = false }
 }
 async function progress(): Promise<void> {
-  clearTimeout(timer)
   if (!job.value?.message || !canUseMission.value || disposed) return
   controller?.abort(); const request = new AbortController(); controller = request
   const current = job.value
   try { const result = await firstMissionService.progress(current, request.signal)
     if (!request.signal.aborted && job.value === current) { work_items.value = result.work_items; documents.value = result.documents; error.value = false } }
   catch { if (!request.signal.aborted) error.value = true }
-  finally { if (!request.signal.aborted && !disposed && !['complete', 'failed', 'missing'].includes(state.value)) timer = setTimeout(() => { void progress() }, 5000) }
+}
+function refreshProgress(): void {
+  monitor ??= createVisiblePoller(progress, () => ['complete', 'failed', 'missing'].includes(state.value) ? null : 5000)
+  void monitor.refresh()
 }
 async function send(): Promise<void> {
   if (!job.value || busy.value || !canUseMission.value) return
@@ -111,7 +125,7 @@ async function send(): Promise<void> {
   busy.value = true; error.value = false
   try { const id = await firstMissionService.send(current, locale.value)
     if (disposed || version !== contextVersion || session !== sessionGeneration() || job.value !== current) return
-    current.message = id; save(); void progress() }
+    current.message = id; save(); refreshProgress() }
   catch { if (!disposed && version === contextVersion && session === sessionGeneration()) error.value = true }
   finally { if (!disposed && version === contextVersion && session === sessionGeneration()) busy.value = false }
 }
@@ -128,13 +142,24 @@ async function start(): Promise<void> {
   finally { if (!disposed && version === contextVersion && session === sessionGeneration()) busy.value = false }
   if (job.value && version === contextVersion && session === sessionGeneration() && !disposed) await send()
 }
-function retry(): void { if (job.value) { if (job.value.message) void progress(); else void send() } else void load() }
-function sessionChanged(): void { contextVersion++; controller?.abort(); clearTimeout(timer); job.value = null; work_items.value = []; documents.value = []; agents.value = []; busy.value = false }
+function retry(): void { if (job.value) { if (job.value.message) refreshProgress(); else void send() } else void load() }
+function clearMission(): void {
+  contextVersion++
+  stopReads()
+  job.value = null; work_items.value = []; documents.value = []; agents.value = []; agentId.value = null
+  agentsLoading.value = false; busy.value = false; error.value = false
+}
+const stopSession = onReadSessionChanged(() => {
+  clearMission()
+  text.value = t(`onboarding.mission.prompts.${kind.value}`)
+})
 watch([kind, locale], () => { if (!job.value && !busy.value) text.value = t(`onboarding.mission.prompts.${kind.value}`) }, { immediate: true })
-watch([canUseMission, () => access.loaded, () => access.privileges], ([allowed, loaded]) => {
-  sessionChanged()
-  if (allowed && loaded) { restore(); if (job.value?.message) void progress(); else void load() }
+watch([canUseMission, () => access.loaded, () => access.privileges, () => auth.user?.id], ([allowed, loaded, , owner]) => {
+  clearMission()
+  if (!allowed || !loaded || owner == null || !auth.isAuthenticated) return
+  restore()
+  if (job.value?.message) refreshProgress()
+  else if (!job.value) void load()
 }, { immediate: true, deep: true })
-onMounted(() => window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged))
-onBeforeUnmount(() => { disposed = true; controller?.abort(); clearTimeout(timer); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })
+onBeforeUnmount(() => { disposed = true; stopReads(); stopSession() })
 </script>

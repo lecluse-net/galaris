@@ -280,7 +280,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onActivated, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import type { QTableProps } from 'quasar'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
@@ -298,6 +298,7 @@ import connectionService, {
 } from '../services/connectionService'
 
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { useActiveCatalogueReader } from '@/core/util/facade'
 import { useConnectionStore } from '../stores/connectionStore'
 import FunctionPolicyToggle from './FunctionPolicyToggle.vue'
 
@@ -309,7 +310,11 @@ type FilterState = 'active' | 'inactive' | 'ask' | 'all'
 
 const $q = useQuasar()
 const { t } = useI18n()
-const choices = useAgentChoices()
+const privilegeStore = usePrivilegeStore()
+const canRead = computed(() => privilegeStore.hasAnyPrivilege([
+  privileges.PERMISSION_ACCESS, privileges.PERMISSION_DECIDE, privileges.PERMISSION_REVOKE,
+]))
+const choices = useAgentChoices(undefined, () => canRead.value)
 const agents = computed(() => choices.agents.map(agent => ({ id: agent.id, first_name: agent.label, last_name: '' })))
 const tools = computed(() => [...new Map(connections.value.map(connection => [connection.service_id, {
   id: connection.service_id, code: connection.service_code, label: connection.service_label,
@@ -323,7 +328,6 @@ async function loadAgents(): Promise<void> {
     if (!disposed) connectionsError.value = t('connection.auth.loadConnectionsError')
   }
 }
-const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.PERMISSION_DECIDE))
 const canManageAllAgents = computed(() => (
   privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL)
@@ -335,7 +339,9 @@ const filterState = ref<FilterState>('all')
 const selectedConnectionId = ref<number | null>(null)
 
 const store = useConnectionStore()
-const connections = computed(() => store.permissionOptions ?? [])
+const active = useActiveCatalogueReader(() => canRead.value || undefined, store.retainPermissionOptions)
+const enabled = computed(() => active.value && canRead.value)
+const connections = computed(() => canRead.value ? store.permissionOptions ?? [] : [])
 const systemConnection = computed(() => {
   const connection = connections.value.find(item => item.id === selectedConnectionId.value)
   return tools.value.find(tool => tool.id === connection?.service_id)?.can_disable === false
@@ -356,7 +362,6 @@ const ambiguousToolNames = computed(() => {
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const search = ref('')
-let initialized = false
 let connectionRequestId = 0
 let functionRequestId = 0
 const savingRows = ref(new Set<ConnectionFunctionInfo>())
@@ -410,6 +415,7 @@ const connectionOptions = computed(() =>
 )
 
 async function loadConnections(): Promise<void> {
+  if (!enabled.value) return
   const requestId = ++connectionRequestId
   connectionsLoading.value = true
   connectionsError.value = null
@@ -636,7 +642,19 @@ watch([filterAgent, filterTool, filterState], () => {
   saveFiltersToSession()
 })
 
-watch(connectionOptions, options => {
+// A hidden tab may lose its cached list. Restore only a still-authorized choice.
+let previousSelection: number | null = null
+watch([connectionOptions, active], ([options, visible]) => {
+  if (!canRead.value || store.permissionOptions === null) {
+    previousSelection ??= selectedConnectionId.value
+    selectedConnectionId.value = null
+    return
+  }
+  if (!visible) return
+  if (previousSelection !== null) {
+    if (options.some(option => option.id === previousSelection)) selectedConnectionId.value = previousSelection
+    previousSelection = null
+  }
   if (
     selectedConnectionId.value !== null &&
     !options.some(o => o.id === selectedConnectionId.value)
@@ -648,34 +666,33 @@ watch(connectionOptions, options => {
   }
 })
 
-onMounted(async () => {
-  loadFiltersFromSession()
+async function loadOptions(): Promise<void> {
+  if (!enabled.value) return
   await Promise.all([
     loadConnections(),
     loadAgents(),
   ])
+  if (!enabled.value || disposed) return
   if (
     filterAgent.value !== null
     && !agents.value.some(agent => agent.id === filterAgent.value)
   ) {
     filterAgent.value = null
   }
-  if (
-    filterTool.value !== null
-    && !tools.value.some(tool => tool.id === filterTool.value)
-  ) {
-    filterTool.value = null
-  }
   saveFiltersToSession()
-  initialized = true
+}
+
+onMounted(() => {
+  loadFiltersFromSession()
+  void loadOptions()
 })
 
-onActivated(() => {
-  if (initialized) void loadConnections()
+watch(enabled, visible => {
+  if (visible) void loadOptions()
 })
 
-watch(() => tools.value.map(tool => tool.id), ids => {
-  if (!connectionsLoading.value && filterTool.value !== null && !ids.includes(filterTool.value)) filterTool.value = null
+watch([() => tools.value.map(tool => tool.id), connectionsLoading], ([ids, pending]) => {
+  if (canRead.value && store.permissionOptions !== null && !pending && filterTool.value !== null && !ids.includes(filterTool.value)) filterTool.value = null
 })
 </script>
 

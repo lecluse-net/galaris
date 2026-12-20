@@ -33,7 +33,7 @@ test('a purge dialog closes during its request and its completion preserves anot
     await route.fulfill({ status: 204 })
   })
   await mount(page, 'core/params/components/LogCleanupPanel.vue', { privileges: ['WORK_PURGE', 'LLM_CALL_PURGE'] })
-  await page.getByRole('button', { name: /processed work_items/i }).click()
+  await page.getByRole('button', { name: 'Purge processed work items', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: 'Purge', exact: true }).click()
   try {
@@ -92,6 +92,45 @@ test('conversation polling publishes a slow first response without overlapping r
     await page.clock.fastForward(3_000)
     await expect.poll(() => reads).toBe(2)
   } finally { release?.() }
+})
+
+test('conversation history reads the final detail and calls before resting and catches up on return', async ({ page }) => {
+  await page.clock.install()
+  let running = true, lists = 0, details = 0, calls = 0
+  const message = { id: 'test-input', agent_id: 7, agent_name: 'Synthetic agent', channel_kind: 'chat',
+    payload: { text: 'Follow this exchange' }, round_id: 'test-round', topic_id: null, created_at: '2026-01-01T10:00:00Z' }
+  await page.route('**/api/conversations/messages?*', route => {
+    lists++
+    return route.fulfill({ json: { items: [{ ...message, round_status: running ? 'RUNNING' : 'COMPLETED' }],
+      total: 1, page: 1, page_size: 50, summary: { idle: Number(!running), ready: 0, running: Number(running), errors: 0 } } })
+  })
+  await page.route('**/api/conversations/rounds/test-round', route => {
+    details++
+    return route.fulfill({ json: { id: message.round_id, agent_id: 7, status: running ? 'RUNNING' : 'COMPLETED',
+      rendered_input: [message.payload], response_text: running ? null : 'Final detail answer',
+      created_at: message.created_at, unknown_notifications: [], attempt_count: 1 } })
+  })
+  await page.route('**/api/llm-calls?*', route => { calls++; return route.fulfill({ json: [] }) })
+  await mount(page, 'app/conversation/components/ConversationHistory.vue')
+  await page.getByText('Follow this exchange', { exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('Follow this exchange', { exact: true })).toBeVisible()
+  await expect.poll(() => calls).toBe(1)
+  running = false
+  await page.clock.fastForward(3000)
+  await expect(dialog.getByText('Final detail answer', { exact: true })).toBeVisible()
+  await expect.poll(() => calls).toBe(2)
+  await page.clock.fastForward(6000)
+  expect([lists, details, calls]).toEqual([2, 2, 2])
+  const visibility = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  await visibility(true)
+  await page.clock.runFor(60_000)
+  expect(lists).toBe(2)
+  await visibility(false)
+  await expect.poll(() => lists).toBe(3)
 })
 
 test('service parameters keep a reopened draft when a previous save completes and recover failed reads', async ({ page }) => {

@@ -98,6 +98,13 @@ export const test = base.extend({
 })
 export { expect }
 
+export async function setPageHidden(page, hidden) {
+  await page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { value, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+}
+
 // Select content without opening a link or invoking the browser's native menu.
 export async function selectDocumentContext(page, target) {
   if (!await target.evaluate(element => Boolean(element.closest('.selectedCell')))) await target.click()

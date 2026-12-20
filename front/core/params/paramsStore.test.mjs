@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import * as pinia from 'pinia'
 import * as axios from 'axios'
-import { loadTypescript } from '../../test-support/load-typescript.mjs'
+import { deferred, loadTypescript } from '../../test-support/load-typescript.mjs'
 import { sessionReadCache } from '../../test-support/session-read-cache.mjs'
 import { sessionStoreScope } from '../../test-support/session-store.mjs'
 
@@ -27,7 +27,7 @@ test('preferences reuse parameters across sections and keep saved changes until 
   })
   const { useParamsStore } = loadTypescript(new URL('./stores/paramsStore.ts', import.meta.url), {
     vue, pinia, axios, '@/core/api': api, '../services/paramsService': services,
-    '@/core/util/facade': sessionStoreScope(window, api.sessionGeneration),
+    '@/core/util/facade': { ...sessionStoreScope(window, api.sessionGeneration), ...sessionReadCache(window) },
   })
   const store = useParamsStore(pinia.createPinia())
   try {
@@ -56,4 +56,39 @@ test('preferences reuse parameters across sections and keep saved changes until 
     await store.fetchParams(true)
     assert.equal(store.getParamValue('synthetic_setting'), 'another client')
   } finally { store.$dispose() }
+})
+
+test('privilege changes clear settings before the next permitted read and cancel outdated responses', async t => {
+  const window = new EventTarget()
+  const util = { ...sessionStoreScope(window), ...sessionReadCache(window) }
+  const reads = []
+  const api = { __esModule: true, sessionGeneration: () => 'synthetic-session', default: {
+    get: (_path, config) => {
+      const read = deferred()
+      reads.push({ ...read, signal: config?.signal })
+      return read.promise
+    },
+  } }
+  const services = loadTypescript(new URL('./services/paramsService.ts', import.meta.url), { '@/core/api': api })
+  const { useParamsStore } = loadTypescript(new URL('./stores/paramsStore.ts', import.meta.url), {
+    vue, pinia, '@/core/api': api, '../services/paramsService': services, '@/core/util/facade': util,
+  })
+  const store = useParamsStore(pinia.createPinia())
+  t.after(() => store.$dispose())
+  const response = value => ({ data: { params: [{ name: 'synthetic_setting', value }] } })
+  const first = store.fetchParams()
+  await vue.nextTick()
+  reads[0].resolve(response('initial')); await first
+  const previous = store.fetchParams(true)
+  await vue.nextTick()
+  util.invalidateSessionReads('privileges')
+  assert.deepEqual(store.params, [])
+  assert.equal(reads[1].signal.aborted, true)
+  reads[1].resolve(response('obsolete')); await previous
+  assert.deepEqual(store.params, [])
+  assert.equal(reads.length, 2)
+  const current = store.fetchParams()
+  await vue.nextTick()
+  reads[2].resolve(response('current')); await current
+  assert.equal(store.getParamValue('synthetic_setting'), 'current')
 })

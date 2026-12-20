@@ -75,6 +75,72 @@ test('skill import explains validation and HTTP failures and preserves the file 
   expect(attempts).toBe(3)
 })
 
+async function submitBatch(page) {
+  await page.getByRole('button', { name: 'Import', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('input[type=file]').setInputFiles([1, 2, 3].map(id => ({
+    name: `guide-${id}.md`, mimeType: 'text/markdown',
+    buffer: Buffer.from(`---\nname: guide-${id}\ndescription: Synthetic instructions\n---\n# Guide ${id}\n`),
+  })))
+  await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+  return dialog
+}
+
+test('the library loads on demand and a batch import refreshes category totals once', async ({ page }) => {
+  await skillFixtures(page)
+  await jsonRoute(page, '**/api/skills/personal?*', { items: [], total: 0 })
+  const reads = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path === '/api/skills' || path === '/api/skills/categories') reads.push(path)
+  })
+  let imports = 0
+  await page.route('**/api/skills/import', route => {
+    imports++
+    return route.fulfill({ json: { created: true, skill: {
+      id: imports + 1, code: `guide-${imports}`, label: `Imported guide ${imports}`, category_id: null,
+      revision: 1, enabled: true, available: true, valid: true,
+    } } })
+  })
+  await mount(page, 'app/skill/pages/index.vue', {
+    route: '/skills?tab=personal', privileges: ['SKILL_EDIT', 'AGENT_MANAGE_ALL'],
+  })
+  await expect(page.getByText('No personal skills within this scope.')).toBeVisible()
+  expect(reads).toEqual([])
+  await page.getByRole('tab', { name: 'Skills', exact: true }).click()
+  await expect(page.getByText('Sample skill', { exact: true })).toBeVisible()
+  const dialog = await submitBatch(page)
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText(/^Imported guide \d$/)).toHaveCount(3)
+  expect(imports).toBe(3)
+  expect(reads.sort()).toEqual(['/api/skills', '/api/skills/categories', '/api/skills/categories'])
+})
+
+test('revoking editing rights stops queued files and discards a late import', async ({ page }) => {
+  await skillFixtures(page)
+  let release, imports = 0
+  const pending = new Promise(resolve => { release = resolve })
+  await page.route('**/api/skills/import', async route => {
+    imports++
+    await pending
+    return route.fulfill({ json: { created: true, skill: { id: imports + 1, code: 'obsolete', label: 'Obsolete guide' } } })
+  })
+  await mount(page, 'app/skill/pages/index.vue', { privileges: ['SKILL_EDIT', 'AGENT_MANAGE_ALL'] })
+  const dialog = await submitBatch(page)
+  try {
+    await expect.poll(() => imports).toBe(1)
+    await setPrivileges(page, ['SKILL_ACCESS'])
+    await expect(dialog).toHaveCount(0)
+    const response = page.waitForResponse('**/api/skills/import')
+    release()
+    await response
+    await page.getByText('Sample skill', { exact: true }).click({ button: 'right' })
+    await expect(page.getByRole('menu')).toBeVisible()
+    await expect(page.getByText('Obsolete guide', { exact: true })).toHaveCount(0)
+    expect(imports).toBe(1)
+  } finally { release() }
+})
+
 test('making a library skill personal chooses one owner and retains the operation on retry', async ({ page }) => {
   await skillFixtures(page)
   await jsonRoute(page, '**/api/agents/selection?*', [{ id: 7, label: 'Synthetic owner', has_avatar: false }])
@@ -475,3 +541,37 @@ for (const width of [390, 1440]) {
     await expect(page.getByRole('menuitem', { name: 'Disable for everyone', exact: true })).toHaveCount(0)
   })
 }
+
+test('category edits survive other writes and pending deletion closes when access is revoked', async ({ page }) => {
+  await skillFixtures(page)
+  const categories = [{ id: 3, label: 'Alpha', skill_count: 0 }]
+  const writes = []
+  await page.route('**/api/skills/categories', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: categories })
+    const category = { id: 4, skill_count: 0, ...route.request().postDataJSON() }
+    categories.push(category)
+    return route.fulfill({ json: { category } })
+  })
+  await page.route('**/api/skills/categories/3', route => {
+    writes.push(route.request().method())
+    Object.assign(categories[0], route.request().postDataJSON())
+    return route.fulfill({ json: { category: categories[0] } })
+  })
+  await mount(page, 'app/skill/pages/index.vue', { privileges: ['SKILL_EDIT', 'AGENT_MANAGE_ALL'] })
+  await page.getByRole('button', { name: 'Manage categories', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const labels = dialog.getByLabel('Category label', { exact: true })
+  await expect(labels.first()).toHaveValue('Alpha')
+  await labels.first().fill('Edited group')
+  await dialog.getByLabel('New category', { exact: true }).fill('Zulu')
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click()
+  await expect(labels.last()).toHaveValue('Zulu')
+  await expect(labels.first()).toHaveValue('Edited group')
+  await labels.first().press('Enter')
+  await expect.poll(() => categories[0].label).toBe('Edited group')
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).first().click()
+  await expect(page.getByText('Delete category', { exact: true })).toBeVisible()
+  await setPrivileges(page, ['SKILL_ACCESS'])
+  await expect(dialog).toHaveCount(0)
+  expect(writes).toEqual(['PUT'])
+})

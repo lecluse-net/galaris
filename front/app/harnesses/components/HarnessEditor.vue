@@ -193,6 +193,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { PageHeader } from '@/core/util'
+import { isCatalogueAccessDenied } from '@/core/util/facade'
 import { harnessBrand } from '../branding'
 import {
   harnessService,
@@ -200,6 +201,7 @@ import {
   type HarnessCatalogUpdate,
 } from '../services/harnessService'
 import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
+import { onHarnessDraftReset } from './useHarnessProjection'
 
 const props = defineProps<{ harnessId?: string; embedded?: boolean; footerTarget?: HTMLElement | null }>()
 const formId = useId()
@@ -214,6 +216,8 @@ const $q = useQuasar()
 const { t } = useI18n()
 const catalogue = useHarnessCatalogueStore()
 const privilegeStore = usePrivilegeStore()
+const canRead = computed(() => privilegeStore.hasPrivilege(privileges.HARNESS_CONFIG_ACCESS)
+  || privilegeStore.hasPrivilege(privileges.HARNESS_CONFIG_EDIT))
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.HARNESS_CONFIG_EDIT)
   && (isNew.value || privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL)))
 const harnessId = computed(() => props.harnessId ?? String(route.params.id ?? ''))
@@ -259,28 +263,29 @@ function errorDetail(error: unknown, fallback: string): string {
     ?? fallback
 }
 
-function applyEntry(data: HarnessCatalogEntry): void {
+function applyEntry(data: HarnessCatalogEntry, keepDraft = false): void {
   entry.value = data
-  form.name = data.name
   form.enabled = data.enabled
+  tokenConfigured.value = data.token_configured
+  if (keepDraft) return
+  form.name = data.name
   form.base_url = data.base_url ?? ''
   form.model = data.model
   form.settings = { ...data.settings }
-  tokenConfigured.value = data.token_configured
   modelOptions.value = data.model ? [data.model] : []
 }
 
 let loadRevision = 0
+let loaded: { id: string; access: number; keepDraft: boolean } | undefined
+let entryRequest: AbortController | undefined
 
-async function load(): Promise<void> {
-  const revision = ++loadRevision
-  const id = harnessId.value
+function resetForm(keepDraft = false) {
   entry.value = null
-  Object.assign(form, { name: '', enabled: false, base_url: '', token: '', model: null, settings: {} })
+  if (!keepDraft) Object.assign(form, { name: '', enabled: false, base_url: '', token: '', model: null, settings: {} })
   tokenConfigured.value = false
   showToken.value = false
   connectionTested.value = false
-  modelOptions.value = []
+  modelOptions.value = keepDraft && form.model ? [form.model] : []
   disableDialog.value = false
   deleteDialog.value = false
   loading.value = false
@@ -289,17 +294,49 @@ async function load(): Promise<void> {
   testing.value = false
   deleting.value = false
   activationBusy.value = false
+}
+
+onHarnessDraftReset(() => {
+  loadRevision++
+  entryRequest?.abort()
+  loaded = undefined
+  resetForm()
+}, () => isNew.value)
+
+async function load(): Promise<void> {
+  const revision = ++loadRevision
+  entryRequest?.abort()
+  const id = harnessId.value
+  const previous = entry.value
+  // Another refresh or retry may start before the first re-read has an entry.
+  const dirty = previous ? Boolean(
+    form.name !== previous.name || form.token || form.base_url !== (previous.base_url ?? '')
+    || form.model !== previous.model || form.settings.streams_ai_messages !== previous.settings.streams_ai_messages
+  ) : loaded?.keepDraft === true
+  const keepDraft = loaded?.id === id && canEdit.value && (isNew.value || dirty)
+  loaded = { id, access: catalogue.accessRevision, keepDraft }
+  resetForm(keepDraft)
+  if (!canRead.value || (isNew.value && !canEdit.value)) {
+    loaded = undefined
+    loadFailed.value = true
+    return
+  }
   if (isNew.value) {
-    form.name = t('harnesses.catalog.defaultApiName')
+    if (!keepDraft) form.name = t('harnesses.catalog.defaultApiName')
     return
   }
   loading.value = true
+  const request = entryRequest = new AbortController()
   try {
-    const response = await harnessService.catalogEntry(id)
+    const response = await harnessService.catalogEntry(id, request.signal)
     if (revision !== loadRevision) return
-    applyEntry(response.data)
+    applyEntry(response.data, keepDraft)
   } catch (error: unknown) {
     if (revision !== loadRevision) return
+    if (isCatalogueAccessDenied(error)) {
+      loaded = undefined
+      resetForm()
+    }
     $q.notify({
       type: 'negative',
       message: errorDetail(error, t('harnesses.catalog.loadError')),
@@ -307,6 +344,7 @@ async function load(): Promise<void> {
     if (props.embedded) loadFailed.value = true
     else await router.replace('/params/harnesses?tab=external')
   } finally {
+    if (entryRequest === request) entryRequest = undefined
     if (revision === loadRevision) loading.value = false
   }
 }
@@ -474,8 +512,11 @@ async function remove(): Promise<void> {
   }
 }
 
-watch(harnessId, load, { immediate: true })
-onBeforeUnmount(() => { loadRevision++ })
+watch(() => catalogue.accessRevision, () => { loadRevision++ }, { flush: 'sync' })
+watch([harnessId, () => catalogue.accessRevision, () => privilegeStore.loading], ([id, access, pending]) => {
+  if (!pending && (loaded?.id !== id || loaded.access !== access)) void load()
+}, { immediate: true })
+onBeforeUnmount(() => { loadRevision++; entryRequest?.abort() })
 </script>
 
 <style scoped>

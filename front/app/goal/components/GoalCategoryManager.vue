@@ -36,7 +36,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { apiErrorDetail, sessionGeneration } from '@/core/api'
+import { apiErrorDetail } from '@/core/api'
+import { captureAdministrationAccess } from '@/core/authorize/facade'
 import { showConfirmationDialog } from '@/core/util'
 import { useGoalCategoryStore } from '../stores/goalCategoryStore'
 import type { GoalCategory } from '../types'
@@ -52,23 +53,27 @@ const loading = ref(false)
 const busy = ref(false)
 const error = ref('')
 let generation = 0
+let confirmation: ReturnType<typeof showConfirmationDialog> | undefined
 
 watch(() => active, visible => {
   if (visible && !busy.value) void load()
 }, { immediate: true })
-onBeforeUnmount(() => { generation++ })
+onBeforeUnmount(() => {
+  generation++
+  confirmation?.hide()
+})
 
 async function load(): Promise<void> {
-  const request = ++generation, session = sessionGeneration()
+  const request = ++generation, current = captureAdministrationAccess(store)
   loading.value = true
   error.value = ''
   try {
     await store.load()
-    if (request !== generation || session !== sessionGeneration()) return
+    if (request !== generation || !current()) return
     for (const key of Object.keys(drafts)) delete drafts[Number(key)]
     for (const category of categories.value) drafts[category.id] = category.label
   } catch (caught) {
-    if (request === generation && session === sessionGeneration()) error.value = apiErrorDetail(caught) || t('goal.categories.error')
+    if (request === generation && current()) error.value = apiErrorDetail(caught) || t('goal.categories.error')
   } finally {
     if (request === generation) loading.value = false
   }
@@ -76,16 +81,17 @@ async function load(): Promise<void> {
 
 async function mutate(action: () => Promise<unknown>): Promise<void> {
   if (busy.value) return
-  const request = generation, session = sessionGeneration()
+  const request = generation, current = captureAdministrationAccess(store)
   busy.value = true
   error.value = ''
   try {
     await action()
-    if (session !== sessionGeneration()) return
+    if (request !== generation || !current()) return
     emit('changed')
-    if (request === generation) { newLabel.value = ''; await load() }
+    newLabel.value = ''
+    await load()
   } catch (caught) {
-    if (request === generation && session === sessionGeneration()) error.value = apiErrorDetail(caught) || t('goal.categories.error')
+    if (request === generation && current()) error.value = apiErrorDetail(caught) || t('goal.categories.error')
   } finally {
     busy.value = false
   }
@@ -100,7 +106,11 @@ function save(category: GoalCategory): void {
   if (label && label !== category.label) void mutate(() => store.update(category.id, label))
 }
 function confirmDelete(category: GoalCategory): void {
-  showConfirmationDialog({ title: t('goal.categories.deleteTitle'), message: t('goal.categories.deleteConfirm', { label: category.label }), ok: t('goal.delete'), cancel: t('common.cancel'), color: 'negative' })
-    .onOk(() => { void mutate(() => store.remove(category.id)) })
+  const request = generation, current = captureAdministrationAccess(store)
+  confirmation = showConfirmationDialog({ title: t('goal.categories.deleteTitle'), message: t('goal.categories.deleteConfirm', { label: category.label }), ok: t('goal.delete'), cancel: t('common.cancel'), color: 'negative' })
+    .onOk(() => {
+      if (active && request === generation && current()) void mutate(() => store.remove(category.id))
+    })
+  confirmation.onDismiss(() => { confirmation = undefined })
 }
 </script>

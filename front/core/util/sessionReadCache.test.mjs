@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { deferred } from '../../test-support/load-typescript.mjs'
-import { sessionReadCache } from '../../test-support/session-read-cache.mjs'
+import { sessionReadCache, sessionResources } from '../../test-support/session-read-cache.mjs'
 
 test('fresh reads coalesce, expire, evict within the byte budget and never retain failures', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 0 })
@@ -26,6 +26,8 @@ test('fresh reads coalesce, expire, evict within the byte budget and never retai
   assert.equal(calls, 5)
   await assert.rejects(cache.read('error', async () => { throw Error('offline') }), /offline/)
   assert.equal(await cache.read('error', async () => 'ok'), 'ok')
+  t.mock.timers.setTime(1)
+  assert.equal(await cache.read('error', async () => 'updated'), 'updated', 'The clock moved behind the last read')
 })
 
 test('one cancelled reader leaves transport alive; the last cancellation aborts it', async () => {
@@ -80,6 +82,52 @@ test('unversioned readers share portraits while a newer revision supersedes pend
   assert.equal(await cache.read('8', () => assert.fail('duplicate read')), 'verified portrait')
 })
 
+test('only an explicitly matching portrait revision can bypass the one-minute recheck', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 })
+  const window = new EventTarget()
+  const cache = sessionReadCache(window)
+  let requests = 0
+  const images = sessionResources({
+    AUTH_TOKEN_CHANGED_EVENT: 'auth', getStoredAccessToken: () => null, sessionGeneration: () => 'synthetic',
+    api: { get: async () => ({ status: 200, data: new Blob([String(++requests)]) }) },
+  }, cache, window)
+  const read = async (id, version) => (await images.readSessionImage('portraits', id, '/image', { version })).text()
+  assert.equal(await read('chat'), '1')
+  assert.equal(await read('manager', 'one'), '2')
+  t.mock.timers.tick(59_999)
+  assert.equal(await read('chat'), '1')
+  assert.equal(await read('manager'), '2')
+  t.mock.timers.tick(1)
+  assert.equal(await read('chat'), '3')
+  assert.equal(await read('manager', 'one'), '2')
+  assert.equal(await read('manager'), '4')
+})
+
+test('a permission change forgets known portraits and cancels pending bytes without reloading former readers', async () => {
+  const window = new EventTarget()
+  const cache = sessionReadCache(window)
+  const pending = deferred(), entered = deferred()
+  let requests = 0
+  const images = sessionResources({
+    AUTH_TOKEN_CHANGED_EVENT: 'auth', getStoredAccessToken: () => null, sessionGeneration: () => 'synthetic',
+    api: { get: async () => {
+      if (++requests === 2) { entered.resolve(); return pending.promise }
+      return { status: 200, data: new Blob([String(requests)]) }
+    } },
+  }, cache, window)
+  const read = id => images.readSessionImage('portraits', id, '/image', { version: 'same' })
+  await read('visible')
+  const abandoned = read('closed')
+  await entered.promise
+  cache.invalidateSessionReads('privileges')
+  pending.resolve({ status: 200, data: new Blob(['obsolete']) })
+  await assert.rejects(abandoned, { name: 'AbortError' })
+  await setImmediate()
+  assert.equal(requests, 2)
+  assert.equal(await (await read('visible')).text(), '3')
+  assert.equal(await (await read('closed')).text(), '4')
+})
+
 test('session changes and mutations invalidate both endpoint caches and reject late responses', async () => {
   const window = new EventTarget()
   const { createSessionReadCache, invalidateSessionReads } = sessionReadCache(window)
@@ -108,6 +156,41 @@ test('session changes and mutations invalidate both endpoint caches and reject l
   await cancelledHit
 })
 
+test('image notifications carry only a group and key and follow the current session without echoes', { timeout: 5000 }, async t => {
+  const sent = []
+  class Channel extends BroadcastChannel {
+    constructor(name) { super(name); t.after(() => this.close()) }
+    postMessage(data) { sent.push(data); super.postMessage(data) }
+  }
+  function tab(session) {
+    const window = Object.assign(new EventTarget(), { BroadcastChannel: Channel })
+    const cache = sessionReadCache(window)
+    const images = sessionResources({
+      AUTH_TOKEN_CHANGED_EVENT: 'auth', getStoredAccessToken: () => 'synthetic', sessionGeneration: () => session,
+    }, cache, window)
+    return { ...images, cache, switchTo(next) {
+      session = next
+      window.dispatchEvent(new CustomEvent('auth', { detail: 'renewed' }))
+    } }
+  }
+  const first = tab('one'), peer = tab('one'), other = tab('two')
+  const changes = [], received = deferred()
+  peer.onPeerImageChange('document-icon', key => { changes.push(key); received.resolve() })
+  peer.switchTo('two')
+  first.broadcastImageChange('document-icon', 'private')
+  other.broadcastImageChange('document-icon', 'shared')
+  await received.promise
+  assert.deepEqual(changes, ['shared'])
+  const avatar = deferred()
+  peer.cache.onSessionReadInvalidation('agent-avatar', avatar.resolve)
+  await other.invalidateSessionImages('agent-avatar', '7')
+  assert.equal(await avatar.promise, '7')
+  assert.deepEqual(sent, [
+    { group: 'document-icon', key: 'private' }, { group: 'document-icon', key: 'shared' },
+    { group: 'agent-avatar', key: '7' },
+  ])
+})
+
 test('zero freshness shares only concurrent catalogues and partitions scopes', async () => {
   const { createSessionReadCache } = sessionReadCache()
   const cache = createSessionReadCache({ group: 'catalogue', maxAgeMs: 0, maxEntries: 0 })
@@ -115,6 +198,70 @@ test('zero freshness shares only concurrent catalogues and partitions scopes', a
   const load = async () => ++calls
   assert.deepEqual(await Promise.all([cache.read('management', load), cache.read('management', load), cache.read('teams', load)]), [1, 1, 2])
   assert.equal(await cache.read('management', load), 3)
+})
+
+test('active readers observe a single session transition per login, account switch or cross-tab logout', () => {
+  let token = null
+  let generation = 'signed-out'
+  const window = new EventTarget()
+  const { onReadSessionChanged } = sessionResources({
+    AUTH_TOKEN_CHANGED_EVENT: 'auth', getStoredAccessToken: () => token, sessionGeneration: () => generation,
+  }, sessionReadCache(window), window)
+  const transitions = []
+  const stop = onReadSessionChanged(authenticated => transitions.push(authenticated))
+  const stored = key => window.dispatchEvent(Object.assign(new Event('storage'), { key }))
+  const changed = () => window.dispatchEvent(new CustomEvent('auth', { detail: token }))
+
+  stored(null)
+  assert.deepEqual(transitions, [], 'an already signed-out tab has nothing to purge')
+  generation = 'first'
+  token = 'signed-in'
+  changed()
+  token = 'renewed'
+  changed()
+  stored('access_token')
+  assert.deepEqual(transitions, [true])
+  generation = 'second'
+  token = 'another-login'
+  stored('galaris:session-generation')
+  stored('access_token')
+  assert.deepEqual(transitions, [true, true])
+  token = null
+  generation = 'signed-out'
+  stored('galaris:session-generation')
+  stored('access_token')
+  changed()
+  assert.deepEqual(transitions, [true, true, false])
+  stop()
+  token = 'signed-in'
+  generation = 'third'
+  changed()
+  assert.deepEqual(transitions, [true, true, false])
+})
+
+test('readers mounted before cookie renewal keep their current generation and honor local and cross-tab logout', () => {
+  for (const logout of ['before renewal', 'after renewal', 'another tab']) {
+    const window = new EventTarget()
+    let generation = 'current'
+    const { onReadSessionChanged } = sessionResources({
+      AUTH_TOKEN_CHANGED_EVENT: 'auth', getStoredAccessToken: () => null, sessionGeneration: () => generation,
+    }, sessionReadCache(window), window)
+    const transitions = []
+    const stop = onReadSessionChanged(authenticated => transitions.push(authenticated))
+    const changed = detail => window.dispatchEvent(new CustomEvent('auth', { detail }))
+    if (logout === 'after renewal') changed('renewed')
+    assert.deepEqual(transitions, [])
+    if (logout === 'another tab') {
+      generation = 'signed-out'
+      for (const key of ['galaris:session-generation', 'access_token']) {
+        window.dispatchEvent(Object.assign(new Event('storage'), { key }))
+      }
+      assert.deepEqual(transitions, [false])
+    } else changed(null)
+    changed(null)
+    assert.deepEqual(transitions, [false])
+    stop()
+  }
 })
 
 test('token renewal keeps a pending read alive while switching identity discards its cache', async () => {

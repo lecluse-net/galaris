@@ -5,6 +5,7 @@ import { teamService } from './services/teamService'
 
 export default {
   catalogue: () => useTeamStore().teams,
+  retainCatalogue: () => useTeamStore().retainTeams(),
   async loadCatalogue() { await useTeamStore().load() },
   listMemberships: (userId: number) => teamService.list(userId),
   membership: (teamId: number, userId: number, present: boolean) => useTeamStore().setHumanMembership(teamId, userId, present),

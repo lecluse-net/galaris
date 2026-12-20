@@ -1,4 +1,5 @@
-import { api } from '@/core/api'
+import { api, AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
+import { createSessionReadCache, invalidateSessionReads } from '@/core/util/facade'
 import type { SharingDraft, SharingRecipient, SharingState } from '@/app/share'
 import type { DetailFields, Relation, TaskUpload } from './detailTypes'
 
@@ -105,6 +106,61 @@ async function request<T>(action: string, data: object, signal?: AbortSignal): P
   return response.data
 }
 
+// Projects and principals include inherited grants. Only share the transport,
+// never a settled result or an editable object between readers.
+const catalogueGroup = 'project-catalogue'
+const catalogueReads = createSessionReadCache<ProjectCatalog>({
+  group: catalogueGroup, sessionEvent: AUTH_TOKEN_CHANGED_EVENT, sessionKey: sessionGeneration,
+  maxAgeMs: 0, maxEntries: 1,
+})
+let catalogueRevision = 0
+
+export function invalidateProjectCatalogue(): void {
+  catalogueRevision++
+  invalidateSessionReads(catalogueGroup)
+}
+
+async function changeCatalogue<T>(action: string, data: object): Promise<T> {
+  const session = sessionGeneration()
+  const saved = await request<T>(action, data)
+  if (session === sessionGeneration()) invalidateProjectCatalogue()
+  return saved
+}
+
+function readCatalogue(signal?: AbortSignal): Promise<ProjectCatalog> {
+  return catalogueReads.read('catalog', shared => request<ProjectCatalog>('catalog', {}, shared), signal)
+}
+
+async function withProjectIcons(signal: AbortSignal): Promise<ProjectCatalog> {
+  const catalog = await readCatalogue(signal)
+  // Older servers only include icons in the project management list.
+  if (!catalog.projects.some(project => project.icon === undefined)) return catalog
+  const rows = await projectService.projects(signal).catch(() => [])
+  const icons = new Map(rows.map(row => [row.id, row.icon]))
+  return { ...catalog, projects: catalog.projects.map(project => ({
+    ...project, icon: project.icon ?? icons.get(project.id) ?? null,
+  })) }
+}
+
+async function currentCatalogue(signal?: AbortSignal, includeIcons = false): Promise<ProjectCatalog> {
+  const session = sessionGeneration()
+  while (session === sessionGeneration()) {
+    signal?.throwIfAborted()
+    const revision = catalogueRevision
+    try {
+      const catalog = await (includeIcons
+        ? catalogueReads.read('tasks', withProjectIcons, signal)
+        : readCatalogue(signal))
+      signal?.throwIfAborted()
+      if (revision === catalogueRevision && session === sessionGeneration()) return structuredClone(catalog)
+    } catch (error) {
+      // Other mounted readers may still need fresh options after a local save.
+      if (revision === catalogueRevision || !(error instanceof DOMException && error.name === 'AbortError')) throw error
+    }
+  }
+  throw new DOMException('Session changed', 'AbortError')
+}
+
 export const projectService = {
   async attachmentSource(file: string, signal: AbortSignal) {
     return (await api.get<{ id: string; task_id: number; name: string; media_type: string; size_bytes: number } | null>(
@@ -130,13 +186,13 @@ export const projectService = {
     return request<Project>('project', { id }, signal)
   },
   saveProject(fields: ProjectFields, project?: Project) {
-    return request<{ id: number }>('save_project', { ...fields, id: project?.id, expected_lock_version: project?.lock_version })
+    return changeCatalogue<{ id: number }>('save_project', { ...fields, id: project?.id, expected_lock_version: project?.lock_version })
   },
   deleteProject(project: Project) {
-    return request('delete_project', { id: project.id, expected_lock_version: project.lock_version })
+    return changeCatalogue('delete_project', { id: project.id, expected_lock_version: project.lock_version })
   },
   shareProject(project: Project, update: SharingDraft) {
-    return request('share_project', { ...update, id: project.id, expected_lock_version: project.lock_version })
+    return changeCatalogue('share_project', { ...update, id: project.id, expected_lock_version: project.lock_version })
   },
   list(filters: ProjectFilters, signal?: AbortSignal) {
     return request<{ items: ProjectTask[]; total: number }>('list', filters, signal)
@@ -162,17 +218,10 @@ export const projectService = {
     return { ...task, subtasks: [...children.values()] }
   },
   catalog(signal?: AbortSignal) {
-    return request<ProjectCatalog>('catalog', {}, signal)
+    return currentCatalogue(signal)
   },
-  async taskCatalog(signal?: AbortSignal): Promise<ProjectCatalog> {
-    const catalog = await projectService.catalog(signal)
-    // Older servers only include icons in the project management list.
-    if (catalog.projects.some(project => project.icon === undefined)) {
-      const rows = await projectService.projects(signal).catch(() => [])
-      const icons = new Map(rows.map(row => [row.id, row.icon]))
-      for (const project of catalog.projects) project.icon ??= icons.get(project.id) ?? null
-    }
-    return catalog
+  taskCatalog(signal?: AbortSignal) {
+    return currentCatalogue(signal, true)
   },
   create(fields: TaskCreate, eventId: string) {
     return request<{ id: number }>('create', { ...fields, event_id: eventId })
@@ -181,9 +230,9 @@ export const projectService = {
     return request<{ id: number }>(action, { ...fields, id, event_id: eventId, expected_lock_version: version })
   },
   reorderCatalog(catalog: keyof Omit<ProjectCatalog, 'principals'>, expected: number[], from: number, to: number) {
-    return request<{ id: number }>('reorder', { catalog, expected, from, to })
+    return changeCatalogue<{ id: number }>('reorder', { catalog, expected, from, to })
   },
   saveCatalog(fields: Record<string, unknown>, eventId: string) {
-    return request<{ id: number }>('configure', { ...fields, event_id: eventId })
+    return changeCatalogue<{ id: number }>('configure', { ...fields, event_id: eventId })
   },
 }

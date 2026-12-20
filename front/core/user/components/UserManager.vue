@@ -131,7 +131,8 @@
 
 <script setup lang="ts">
 import { showConfirmationDialog } from '@/core/util'
-import { ref, computed, onActivated, onDeactivated, onScopeDispose, watch } from 'vue'
+import { useActiveCatalogueReader } from '@/core/util/facade'
+import { ref, computed, onActivated, onScopeDispose, watch } from 'vue'
 import { useQuasar, QTableColumn, type QTableProps } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
@@ -164,6 +165,8 @@ const roleFilter = ref<number | null>(null)
 const teamFilter = ref<number | null>(null)
 const statusFilter = ref<boolean | null>(null)
 const catalogue = useAuthorizeCatalogueStore()
+const active = useActiveCatalogueReader(() => canReadAssignments.value || undefined, () => catalogue.retainRoleOptions())
+useActiveCatalogueReader(() => canReadTeams.value ? userTeams : undefined, access => access.retainCatalogue())
 const roles = computed(() => catalogue.roleOptions ?? [])
 const teams = computed(() => canReadTeams.value ? userTeams?.catalogue() ?? [] : [])
 const teamById = computed(() => new Map(teams.value.map(team => [team.id, team])))
@@ -243,6 +246,7 @@ async function fetchUsers() {
 }
 
 async function loadFilterOptions() {
+  if (!active.value) return
   const version = ++optionsVersion
   loadingOptions.value = true
   const [roleResult, teamResult] = await Promise.allSettled([
@@ -251,6 +255,8 @@ async function loadFilterOptions() {
   ])
   if (version !== optionsVersion) return
   loadingOptions.value = false
+  // An invalidated read can finish after the tab is hidden. Reconcile selections on reopening.
+  if (!active.value) return
   if (roleResult.status === 'fulfilled') {
     if (roleFilter.value !== null && !roles.value.some(role => role.id === roleFilter.value)) roleFilter.value = null
   }
@@ -364,20 +370,15 @@ function confirmDelete(user: User) {
 
 watch([search, roleFilter, teamFilter, statusFilter, canReadAssignments, canReadTeams], () => {
   pagination.value.page = 1
-  void fetchUsers()
+  if (active.value) void fetchUsers()
 })
 
-let active = true
-onActivated(() => {
-  active = true
-  void fetchUsers()
-  void loadFilterOptions()
-})
-onDeactivated(() => { active = false })
+onActivated(fetchUsers)
 onScopeDispose(observeUserAvatarChanges(async () => {
-  if (active && users.value.length) await fetchUsers()
+  if (active.value && users.value.length) await fetchUsers()
 }))
-watch([canReadAssignments, canReadTeams], loadFilterOptions)
+// In a nested kept-alive tab the activation hook can run before its readers resume.
+watch([active, canReadAssignments, canReadTeams], loadFilterOptions, { immediate: true })
 </script>
 
 <style scoped>

@@ -558,7 +558,7 @@
 
 <script setup lang="ts">
 import { navigationIcon } from '@/core/navigation'
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
@@ -620,7 +620,14 @@ watch(() => selectedReceipt.value?.id, () => {
   detailWorkId.value = null
   receiptEvents.value = false
 })
-const loading = ref(false)
+const refreshing = ref(false)
+const historyLoading = ref(false)
+const loading = computed(() => refreshing.value || historyLoading.value)
+let historyRequest: AbortController | undefined
+let overviewRequest: AbortController | undefined
+let historyDirty = true
+let detailDirty = false
+let detailPending = false
 const detailLoading = ref(false)
 const detailOpen = ref(false)
 let receiptRequest = 0
@@ -631,6 +638,8 @@ watch(canReadReceipts, allowed => {
 watch(detailOpen, opened => {
   if (opened) return
   receiptRequest++
+  detailDirty = false
+  detailPending = false
   selectedReceipt.value = null
   detailLoading.value = false
 }, { flush: 'sync' })
@@ -641,8 +650,10 @@ const mechanismFilter = ref<string | null>(null)
 const dateFrom = ref<string | null>(null)
 const dateTo = ref<string | null>(null)
 const pagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
+let requestedPage: TableRequest['pagination'] | undefined
 let refreshRequested = false
 let realtimeRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let realtimeDeadline = 0
 
 const mechanismTranslationKeys = {
   'resource.summarize_document': 'dream.mechanisms.documentSummary',
@@ -813,17 +824,28 @@ const outcomeDiagnostics = computed<DreamOutcomeDiagnostics | null>(() => {
   }
 })
 
+function cancelMonitoring() {
+  monitoringVersion++
+  receiptRequest++
+  overviewRequest?.abort()
+  historyRequest?.abort()
+  requestedPage = undefined
+  refreshRequested = false
+  detailDirty = false
+  historyDirty = false
+  if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer)
+  realtimeRefreshTimer = null
+}
+
 function denyMonitoring() {
   // Overview, receipt details, history and the event registry all require
   // monitoring access. Invalidate sibling reads already in flight.
-  monitoringVersion++
+  cancelMonitoring()
   monitoringDenied.value = true
   detailOpen.value = false
   overview.value = null
   receipts.value = []
   pagination.value.rowsNumber = 0
-  refreshRequested = false
-  if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer)
   error.value = t('dream.monitoringDenied')
 }
 
@@ -834,86 +856,118 @@ function monitoringError(reason: unknown) {
 
 async function loadOverview(): Promise<void> {
   const version = monitoringVersion
+  const request = overviewRequest = new AbortController()
   overviewRequests.value += 1
   try {
-    const data = await dreamService.overview()
+    const data = await dreamService.overview(request.signal)
     if (version === monitoringVersion) overview.value = data
   } catch (reason) {
     if (version === monitoringVersion) monitoringError(reason)
   } finally {
+    overviewRequest = undefined
     overviewRequests.value -= 1
   }
 }
 
-async function loadReceipts(
-  page: number = pagination.value.page,
-  pageSize: number = pagination.value.rowsPerPage,
-): Promise<void> {
-  const version = monitoringVersion
-  const response = await dreamService.receipts({
-    page,
-    pageSize,
-    status: statusFilter.value,
-    active: false,
-    dateFrom: dateFrom.value,
-    dateTo: dateTo.value,
-    mechanism: mechanismFilter.value,
-    search: search.value,
-  })
-  if (version !== monitoringVersion) return
-  receipts.value = response.items
-  pagination.value = {
-    page: response.page,
-    rowsPerPage: response.page_size,
-    rowsNumber: response.total,
+async function loadReceipts(): Promise<void> {
+  if (activeTab.value !== 'history' || document.hidden) return
+  historyDirty = false
+  historyRequest?.abort()
+  const request = historyRequest = new AbortController()
+  const { page, rowsPerPage } = requestedPage ?? pagination.value
+  historyLoading.value = true
+  try {
+    const response = await dreamService.receipts({
+      page,
+      pageSize: rowsPerPage,
+      status: statusFilter.value,
+      active: false,
+      dateFrom: dateFrom.value,
+      dateTo: dateTo.value,
+      mechanism: mechanismFilter.value,
+      search: search.value,
+    }, request.signal)
+    if (request.signal.aborted) return
+    receipts.value = response.items
+    pagination.value = {
+      page: response.page,
+      rowsPerPage: response.page_size,
+      rowsNumber: response.total,
+    }
+  } catch (reason) {
+    if (request.signal.aborted) return
+    historyDirty = true
+    monitoringError(reason)
+  } finally {
+    if (historyRequest === request) {
+      historyRequest = undefined
+      if (!request.signal.aborted) requestedPage = undefined
+      historyLoading.value = false
+    }
   }
 }
 
-async function loadAll(): Promise<void> {
-  if (loading.value) {
+function loadAll(): Promise<void> {
+  if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer)
+  realtimeRefreshTimer = null
+  historyDirty = true
+  detailDirty = detailOpen.value
+  return refreshMonitoring()
+}
+
+async function refreshMonitoring(): Promise<void> {
+  if (document.hidden) return
+  if (refreshing.value) {
     refreshRequested = true
     return
   }
   const version = monitoringVersion
-  loading.value = true
+  refreshing.value = true
   error.value = ''
   try {
-    await Promise.all([loadOverview(), loadReceipts(), refreshSelectedReceipt()])
+    await Promise.all([loadOverview(), historyDirty && loadReceipts(), refreshSelectedReceipt()])
     if (version === monitoringVersion && !error.value) monitoringDenied.value = false
-  } catch (reason) {
-    if (version === monitoringVersion) monitoringError(reason)
   } finally {
-    loading.value = false
+    refreshing.value = false
     if (refreshRequested) {
       refreshRequested = false
-      void loadAll()
+      void refreshMonitoring()
     }
   }
 }
 
 async function refreshSelectedReceipt(): Promise<void> {
   const receiptId = detailOpen.value ? selectedReceipt.value?.id : null
-  if (!receiptId) return
+  if (!receiptId || !detailDirty || detailPending) return
+  detailDirty = false
   await loadReceiptDetail(receiptId)
 }
 
-async function onRequest(request: TableRequest): Promise<void> {
+function onRequest(request: TableRequest): void {
   if (monitoringDenied.value) return
-  const version = monitoringVersion
-  loading.value = true
-  error.value = ''
-  try {
-    await loadReceipts(request.pagination.page, request.pagination.rowsPerPage)
-  } catch (reason) {
-    if (version === monitoringVersion) monitoringError(reason)
-  } finally {
-    loading.value = false
-  }
+  // Keep the last successful page number next to its rows until the next page arrives.
+  requestedPage = request.pagination
+  requestHistory()
 }
 
 function filtersChanged(): void {
+  if (monitoringDenied.value) return
+  requestedPage = undefined
   pagination.value.page = 1
-  void loadAll()
+  requestHistory()
+}
+
+function requestHistory(): void {
+  // One UI change can update several filters and activate the history tab.
+  // Invalidate the old page now, then read the settled query only once.
+  historyRequest?.abort()
+  historyDirty = true
+  error.value = ''
+  void nextTick(() => {
+    if (!historyDirty) return
+    if (!overview.value && !refreshing.value) void loadAll()
+    else void loadReceipts()
+  })
 }
 
 function toggleErrors(): void {
@@ -922,13 +976,30 @@ function toggleErrors(): void {
   filtersChanged()
 }
 
-function scheduleRealtimeRefresh(): void {
-  if (monitoringDenied.value) return
+function scheduleRealtimeRefresh(event?: { data?: { scope?: string; id?: string } }): void {
+  if (monitoringDenied.value || document.hidden) return
+  const update = event?.data
+  const current = selectedReceipt.value
+  // Every receipt can change the total or displace a row on the current page.
+  // Runtime, registry and reconnect notices don't identify all affected receipts.
+  historyDirty = true
+  if (detailOpen.value && (update?.scope !== 'receipt' || typeof update.id !== 'string' || !update.id || !current
+    || update.id === current.id || current.status === 'running' || current.status === 'retry')) {
+    detailDirty = true
+  }
+  // Keep the trailing debounce for ordinary bursts. A continuous stream must
+  // still update the visible monitoring page at least once every two seconds.
+  const now = Date.now()
   if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer)
+  else realtimeDeadline = now + 2_000
   realtimeRefreshTimer = setTimeout(() => {
     realtimeRefreshTimer = null
-    void loadAll()
-  }, 250)
+    void refreshMonitoring()
+  }, Math.max(0, Math.min(250, realtimeDeadline - now)))
+}
+
+function visibilityChanged(): void {
+  if (!document.hidden && (!monitoringDenied.value || historyDirty)) void loadAll()
 }
 
 async function openReceipt(_event: Event, row: DreamReceiptSummary): Promise<void> {
@@ -940,6 +1011,7 @@ async function openReceiptRow(row: DreamReceiptSummary): Promise<void> {
 }
 
 async function openReceiptId(receiptId: string): Promise<void> {
+  detailDirty = false
   detailOpen.value = true
   detailLoading.value = true
   selectedReceipt.value = null
@@ -955,6 +1027,7 @@ function denyReceiptEvents() {
 
 async function loadReceiptDetail(receiptId: string): Promise<void> {
   const request = ++receiptRequest
+  detailPending = true
   const session = sessionGeneration()
   try {
     const receipt = await dreamService.receipt(receiptId)
@@ -969,7 +1042,11 @@ async function loadReceiptDetail(receiptId: string): Promise<void> {
     if (session === sessionGeneration()) monitoringError(reason)
     detailOpen.value = false
   } finally {
-    if (request === receiptRequest) detailLoading.value = false
+    if (request === receiptRequest) {
+      detailPending = false
+      detailLoading.value = false
+      if (detailDirty && !document.hidden && !realtimeRefreshTimer && !refreshRequested) void refreshSelectedReceipt()
+    }
   }
 }
 
@@ -1059,21 +1136,23 @@ watch(
   { immediate: true },
 )
 
+watch(activeTab, tab => {
+  if (tab === 'history' && historyDirty && !monitoringDenied.value) void loadReceipts()
+})
+
 onMounted(() => {
-  void loadAll()
   const socket = websocket.createWebsocket()
   websocket.setDisplayedRoom(new DreamRoom('monitoring'))
   socket.on('connect', scheduleRealtimeRefresh)
   websocket.onEvent('dream', 'update', scheduleRealtimeRefresh)
+  document.addEventListener('visibilitychange', visibilityChanged)
+  void refreshMonitoring()
 })
 
 onBeforeUnmount(() => {
-  receiptRequest++
+  cancelMonitoring()
+  document.removeEventListener('visibilitychange', visibilityChanged)
   websocket.setDisplayedRoom(null)
-})
-
-onUnmounted(() => {
-  if (realtimeRefreshTimer) clearTimeout(realtimeRefreshTimer)
   websocket.socket?.off('connect', scheduleRealtimeRefresh)
   websocket.offEvent('dream', 'update', scheduleRealtimeRefresh)
 })

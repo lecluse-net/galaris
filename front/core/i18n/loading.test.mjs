@@ -16,7 +16,7 @@ function setup(browser = 'en-US') {
     'quasar/lang/en-US': { __esModule: true, default: 'en' },
     'quasar/lang/fr': { __esModule: true, default: 'fr' },
     'quasar/lang/zh-CN': { __esModule: true, default: 'zh' },
-    './catalogs/en': { __esModule: true, default: { greeting: 'Hello', fallback: 'English fallback', count: '{count} items' } },
+    'virtual:galaris-locale-en': { __esModule: true, default: { greeting: 'Hello', fallback: 'English fallback', count: '{count} items' } },
     'virtual:galaris-locale-fr': { __esModule: true, default: '/locale-fr.json' },
     'virtual:galaris-locale-zh': { __esModule: true, default: '/locale-zh.json' },
   }, {

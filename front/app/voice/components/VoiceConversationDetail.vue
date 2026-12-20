@@ -224,6 +224,7 @@ import { ConversationBubble } from '@/core/util'
 import { Markdown } from '@/core/util'
 import { WaitingResponseIndicator } from '@/core/util'
 import { CopyResourceReference, DeleteConfirmationDialog, ResourceReferenceMenu, StatusBadge, useRecordClipboard, type StatusBadgeTone } from '@/core/util'
+import { createVisiblePoller } from '@/core/util/facade'
 import { voiceConversationService } from '../services/voiceConversationService'
 import type {
   VoiceConversationDetail,
@@ -260,35 +261,50 @@ const deleteDialog = ref(false)
 const deleting = ref(false)
 const deletionPending = ref(false)
 const deletionError = ref('')
-let deletionTimer: ReturnType<typeof setTimeout> | undefined
+let deletionMonitor: ReturnType<typeof createVisiblePoller> | undefined
 let disposed = false
 let detailSequence = 0
 onBeforeUnmount(() => {
   disposed = true
-  clearTimeout(deletionTimer)
+  stopDeletionMonitor()
 })
 
-async function pollDeletion(turnId: string, sequence = detailSequence): Promise<void> {
-  if (disposed || props.turn.id !== turnId || sequence !== detailSequence) return
-  try {
-    const result = await voiceConversationService.deletionStatus(turnId)
-    if (disposed || props.turn.id !== turnId || sequence !== detailSequence) return
-    if (result.status === 'COMPLETED') {
-      deletionPending.value = false
-      emit('deleted')
-      return
+function stopDeletionMonitor(): void {
+  deletionMonitor?.stop()
+  deletionMonitor = undefined
+}
+
+function followDeletion(turnId: string): void {
+  stopDeletionMonitor()
+  // Persisted cleanup can finish without a browser event. Recover while visible
+  // every two seconds, backing off only after repeated transient failures.
+  let failures = 0
+  const monitor = createVisiblePoller(async () => {
+    try {
+      const result = await voiceConversationService.deletionStatus(turnId)
+      if (deletionMonitor !== monitor || props.turn.id !== turnId) return
+      if (result.status === 'COMPLETED') {
+        stopDeletionMonitor()
+        deletionPending.value = false
+        emit('deleted')
+        return
+      }
+      failures = 0
+      deletionPending.value = true
+      deletionError.value = result.last_error || ''
+    } catch (reason) {
+      if (deletionMonitor !== monitor || props.turn.id !== turnId) return
+      const status = (reason as { response?: { status?: number } }).response?.status
+      if (status === 404 || status === 403 || status === 401) {
+        stopDeletionMonitor()
+        return
+      }
+      failures++
+      deletionError.value = t('voice.history.detail.deleteError')
     }
-    deletionPending.value = true
-    deletionError.value = result.last_error || ''
-  } catch (reason) {
-    if (disposed || props.turn.id !== turnId || sequence !== detailSequence) return
-    const status = (reason as { response?: { status?: number } }).response?.status
-    if (status === 404 || status === 403 || status === 401) return
-    deletionError.value = t('voice.history.detail.deleteError')
-    // Keep following a persisted request through temporary API/network failures.
-  }
-  if (disposed || props.turn.id !== turnId || sequence !== detailSequence) return
-  deletionTimer = setTimeout(() => { void pollDeletion(turnId, sequence) }, 2000)
+  }, () => Math.min(30_000, 2000 * 2 ** Math.max(0, failures - 1)))
+  deletionMonitor = monitor
+  void monitor.refresh()
 }
 const hangingUp = ref(false)
 const hangupDialog = ref(false)
@@ -330,10 +346,9 @@ watch(() => props.turn.id, loadDetails)
 async function loadDetails(): Promise<void> {
   const turnId = props.turn.id
   const sequence = ++detailSequence
-  clearTimeout(deletionTimer)
   deletionPending.value = false
   deletionError.value = ''
-  void pollDeletion(turnId)
+  followDeletion(turnId)
   turnDetail.value = null
   calls.value = []
   detailError.value = ''
@@ -433,20 +448,21 @@ async function deleteTurn(): Promise<void> {
   const turnId = props.turn.id
   const sequence = detailSequence
   deleting.value = true
+  stopDeletionMonitor()
   try {
     const completed = await voiceConversationService.deleteTurn(turnId)
     if (disposed || props.turn.id !== turnId || sequence !== detailSequence) return
     deleteDialog.value = false
     if (!completed) {
       deletionPending.value = true
-      clearTimeout(deletionTimer)
-      void pollDeletion(turnId, sequence)
+      followDeletion(turnId)
       return
     }
     $q.notify({ color: 'positive', icon: 'delete', message: t('voice.history.detail.deleted') })
     emit('deleted')
   } catch (reason) {
     if (disposed || props.turn.id !== turnId || sequence !== detailSequence) return
+    followDeletion(turnId)
     console.error('Failed to delete voice conversation turn:', reason)
     $q.notify({ color: 'negative', icon: 'error', message: t('voice.history.detail.deleteError') })
   } finally {

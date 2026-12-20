@@ -33,11 +33,11 @@ import { contactService } from '../services/contactService'
 import ContactCoordinatesFields from './ContactCoordinatesFields.vue'
 import type { ContactCoordinates, ContactCreate } from '../types'
 
-const { agentId } = defineProps<{ agentId: number }>()
+const { agentId, initialName = '', initialEmail = '' } = defineProps<{ agentId: number; initialName?: string; initialEmail?: string }>()
 const emit = defineEmits<{ close: []; created: [] }>()
 const { t } = useI18n()
-const displayName = ref('')
-const email = ref('')
+const displayName = ref(initialName)
+const email = ref(initialEmail)
 const coordinates = ref<ContactCoordinates>({ phone_numbers: [], postal_addresses: [] })
 const hasCoordinates = computed(() => !!email.value.trim() || coordinates.value.phone_numbers.length > 0 || coordinates.value.postal_addresses.length > 0)
 const saving = ref(false)

@@ -1,5 +1,7 @@
 import { seedAccount } from '../account.mjs'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 import { createDocument } from '../documents.mjs'
@@ -57,20 +59,29 @@ const cases = [
   ].flatMap(([prefix, slug]) => ['ACCESS', 'EDIT'].map(suffix => [`${prefix}_${suffix}`, `/lab/${slug}`])),
 ]
 
-let credentials
+let roleSession
 let documentReference
+// The seeded providers point to the browser container. Only their upstream
+// model list is synthetic. The application still handles discovery and RBAC.
+let restoreDefaultProvider
+const modelName = 'Synthetic discovery model'
+const provider = createServer((request, response) => {
+  if (request.method !== 'GET' || request.url !== '/v1/models') return response.writeHead(404).end()
+  response.writeHead(200, { 'Content-Type': 'application/json' })
+  response.end(JSON.stringify({ data: [{ id: 'synthetic-dispatch', name: modelName }] }))
+})
 const roles = new Map()
 const checked = async response => {
   expect(response.ok(), await response.text()).toBeTruthy()
   return response.json()
 }
 
-test.beforeAll(async ({ request }) => {
+test.beforeAll(async ({ request, playwright, baseURL }) => {
   const fixture = await seedAccount()
   const session = await checked(await request.post('/api/auth/login-json', { data: { email: fixture.email, password: fixture.password } }))
   const headers = { Authorization: `Bearer ${session.access_token}`, 'X-Editorial-Profile-Version': '1' }
   const suffix = randomUUID()
-  credentials = { email: `synthetic-domains-${suffix}@example.com`, password: 'Synthetic-domains-123!' }
+  const credentials = { email: `synthetic-domains-${suffix}@example.com`, password: 'Synthetic-domains-123!' }
   const user = await checked(await request.post('/api/auth/users', { headers, data: { ...credentials, language: 'en' } }))
   const catalogue = await checked(await request.get('/api/authorize/privileges', { headers }))
   for (const [code, , extra = []] of cases) {
@@ -96,12 +107,40 @@ test.beforeAll(async ({ request }) => {
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64') },
   } })
   expect(avatar.status(), await avatar.text()).toBe(204)
+  // The unconfigured installation default otherwise contacts an external
+  // catalogue before the page can select the first local provider.
+  const catalog = await checked(await request.get('/api/llm-providers/catalog', { headers }))
+  if (catalog.items.some(item => item.code === 'openrouter' && item.connection?.is_active)) {
+    const setActive = async (client, active) => {
+      const result = await client.put('/api/llm-providers/catalog/openrouter', { headers, data: { is_active: active } })
+      expect(result.ok(), await result.text()).toBeTruthy()
+    }
+    await setActive(request, false)
+    restoreDefaultProvider = client => setActive(client, true)
+  }
+  provider.listen(9108, '0.0.0.0')
+  await once(provider, 'listening')
+  // Use a separate cookie jar so the operator login cannot sign out the
+  // administrator that restores the provider after the last scenario.
+  const operator = await playwright.request.newContext({ baseURL })
+  try {
+    roleSession = await checked(await operator.post('/api/auth/login-json', { data: credentials }))
+  } finally { await operator.dispose() }
+})
+
+test.afterAll(async ({ request }) => {
+  if (provider.listening) {
+    const closed = once(provider, 'close')
+    provider.close()
+    provider.closeAllConnections()
+    await closed
+  }
+  await restoreDefaultProvider?.(request)
 })
 
 for (const [code, path] of cases) test(`${code} opens its function without neighbouring privileges`, async ({ page }) => {
-  const session = await checked(await page.request.post('/api/auth/login-json', { data: credentials }))
   const active = await checked(await page.request.post('/api/authorize/switch-role', {
-    headers: { Authorization: `Bearer ${session.access_token}` }, data: { role_id: roles.get(code) },
+    headers: { Authorization: `Bearer ${roleSession.access_token}` }, data: { role_id: roles.get(code) },
   }))
   if (path === '/memory') {
     // Wait for the actual asynchronous Document projection before opening the page.
@@ -122,6 +161,7 @@ for (const [code, path] of cases) test(`${code} opens its function without neigh
   })
   await page.goto(path)
   await expect(page.locator('.q-page')).toBeVisible()
+  if (path === '/llm?tab=providers') await expect(page.getByText(modelName, { exact: true })).toBeVisible()
   if (path === '/memory') await expect(page.getByText(documentReference.title, { exact: true })).toBeVisible()
   if (path === '/dataset') {
     await expect(page).toHaveURL(url => url.pathname === '/documents' && url.searchParams.get('type') === 'data')

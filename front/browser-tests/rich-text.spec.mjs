@@ -388,7 +388,7 @@ for (const profile of ['rich-text', 'document']) test(`fullscreen and read-only 
   const saved = await lastValue(page)
   await reading.getByRole('button', { name: 'Fullscreen', exact: true }).click()
   await expect(page.getByRole('textbox', { name: 'Editorial content' })).toContainText(profile === 'document' ? 'Edited document' : 'Edited source')
-  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click()
+  await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).click()
   expect(await lastValue(page)).toBe(saved)
   await page.evaluate(()=>window.testApp.setProps({readonly:true}))
   await expect(page.locator('[data-editor-surface]')).toHaveAttribute('contenteditable','false')
@@ -497,7 +497,7 @@ for (const editing of [false, true]) {
       })
       expect(results.background)[dark ? 'toBeLessThan' : 'toBeGreaterThan'](dark ? .05 : .9)
       for (const { tag, ratio } of results.contrasts) expect(ratio, `${tag} in ${dark ? 'dark' : 'light'} mode`).toBeGreaterThanOrEqual(4.5)
-      if (editing) await command(page, 'Fullscreen')
+      if (editing) await command(page, 'Exit fullscreen')
     }
     if (editing) expect(await lastValue(page)).toBeUndefined()
   })

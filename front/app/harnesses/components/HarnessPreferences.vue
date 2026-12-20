@@ -28,11 +28,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { SettingsFields } from '@/core/params'
-import { useHarnessCatalogueStore } from '../stores/harnessCatalogueStore'
+import { useHarnessProjection } from './useHarnessProjection'
 import { inputFields } from '../runtimeSettings'
 import HarnessCatalogGrid from './HarnessCatalogGrid.vue'
 import HarnessExecutionSettings from './HarnessExecutionSettings.vue'
@@ -52,26 +52,11 @@ watch(() => route.query.tab, requested => {
   }
 }, { immediate: true })
 const catalogTab = computed(() => tab.value === 'external')
-const catalogue = useHarnessCatalogueStore()
-const loading = ref(false)
-const failed = ref(false)
-let disposed = false
+const { catalogue, loading, failed, load } = useHarnessProjection('entries', () => catalogTab.value)
 
 function selectTab(value: string): void {
   void router.replace({ query: { ...route.query, tab: value } })
 }
-
-async function load(): Promise<void> {
-  if (loading.value) return
-  loading.value = true
-  failed.value = false
-  try {
-    await catalogue.loadEntries()
-  } catch { if (!disposed) failed.value = true }
-  finally { if (!disposed) loading.value = false }
-}
-onMounted(load)
-onBeforeUnmount(() => { disposed = true })
 </script>
 
 <style scoped>

@@ -86,14 +86,14 @@ function upload(file: File, preview?: PluginPreview, force = false) {
 }
 
 export const pluginApi = {
-  async list() {
-    return (await api.get<PluginInventoryEntry[]>('/plugins')).data
+  async list(signal?: AbortSignal) {
+    return (await api.get<PluginInventoryEntry[]>('/plugins', { signal })).data
   },
   async get(code: string) {
     return (await api.get<PluginDetail>(`/plugins/${encodeURIComponent(code)}`)).data
   },
-  async catalogue() {
-    return (await api.get<PluginPreview[]>('/plugins/catalog')).data
+  async catalogue(signal?: AbortSignal) {
+    return (await api.get<PluginPreview[]>('/plugins/catalog', { signal })).data
   },
   async catalogueFile(release: PluginPreview) {
     const { data } = await api.get<Blob>(`/plugins/catalog/${encodeURIComponent(release.digest)}`, { responseType: 'blob' })

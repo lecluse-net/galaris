@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { contactService } from './services/contactService'
 import type { Contact } from './types'
@@ -8,10 +8,15 @@ import { CONTACT_CHANGED_EVENT } from './contactResource'
 /** A live, uncached read: late replies and revoked sessions never revive a card. */
 export function useContactResource(identifier: () => string, refreshOnChange = true) {
   const permissions = usePrivilegeStore()
-  const canRead = computed(() => permissions.hasAnyPrivilege([privileges.CONTACT_ACCESS, privileges.CONTACT_EDIT]))
-  const canEdit = computed(() => permissions.hasPrivilege(privileges.CONTACT_EDIT))
+  const sessionAvailable = ref(true)
+  const canRead = computed(() => sessionAvailable.value && permissions.hasAnyPrivilege([privileges.CONTACT_ACCESS, privileges.CONTACT_EDIT]))
+  const canEdit = computed(() => sessionAvailable.value && permissions.hasPrivilege(privileges.CONTACT_EDIT))
   const contact = ref<Contact | null>(null), loading = ref(false), error = ref(false), revision = ref(0)
   const refresh = (): void => { revision.value++ }
+  const unsubscribeSession = onReadSessionChanged(authenticated => {
+    sessionAvailable.value = authenticated
+    refresh()
+  })
   const changed = (event: Event): void => {
     if (refreshOnChange && (event as CustomEvent<string[]>).detail.includes(identifier())) refresh()
   }
@@ -28,11 +33,10 @@ export function useContactResource(identifier: () => string, refreshOnChange = t
     finally { if (!request.signal.aborted) loading.value = false }
   }, { immediate: true })
   onMounted(() => {
-    window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, refresh)
     window.addEventListener(CONTACT_CHANGED_EVENT, changed)
   })
   onBeforeUnmount(() => {
-    window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, refresh)
+    unsubscribeSession()
     window.removeEventListener(CONTACT_CHANGED_EVENT, changed)
   })
   return { contact, loading, error, canEdit, refresh }

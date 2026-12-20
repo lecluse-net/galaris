@@ -181,16 +181,19 @@ for (const mechanism of ['dispatcher', 'work_analysis', 'planner', 'topic_classi
 }
 
 test('run-list retry, late dataset response, empty and incomplete evaluations stay explicit', async ({ page }) => {
-  let failure = true, release, pending = false
-  await page.route('**/api/evaluation/planner/datasets/baseline/runs?*', route => route.fulfill(failure ? { status: 503, json: { detail: 'Runs unavailable' } } : { json: [before, after] }))
-  await page.route('**/api/evaluation/planner/datasets/variant/runs?*', async route => {
-    pending = true
-    await new Promise(resolve => { release = resolve })
-    await route.fulfill({ json: [run('obsolete', 'Obsolete selection')] })
+  let failure = true, pending = false, baselineReads = 0, cancelled = false
+  await page.route('**/api/evaluation/planner/datasets/baseline/runs?*', route => {
+    baselineReads++
+    return route.fulfill(failure ? { status: 503, json: { detail: 'Runs unavailable' } } : { json: [before, after] })
+  })
+  await page.route('**/api/evaluation/planner/datasets/variant/runs?*', () => { pending = true })
+  page.on('requestfailed', request => {
+    if (request.url().includes('/datasets/variant/runs?')) cancelled = true
   })
   await jsonRoute(page, '**/api/evaluation/planner/runs/compare?*', { ...comparison, left: { ...before, status: 'partial', judged_cases: 0 }, items: [] })
   await mount(page, 'app/lab/components/LabComparisonDialog.vue', { props: { mechanism: 'planner', datasets, initialDatasetId: 'baseline', modelValue: true } })
   await expect(page.getByRole('alert')).toHaveCount(2)
+  expect(baselineReads).toBe(1)
   failure = false
   await page.getByRole('button', { name: 'Retry', exact: true }).first().click()
   await page.getByRole('button', { name: 'Retry', exact: true }).click()
@@ -203,7 +206,7 @@ test('run-list retry, late dataset response, empty and incomplete evaluations st
   await dataset.click()
   await page.getByRole('option', { name: 'Baseline corpus', exact: true }).click()
   await expect(page.getByRole('listbox')).toHaveCount(0)
-  release()
+  await expect.poll(() => cancelled).toBe(true)
   await choose(page)
   await page.getByRole('button', { name: 'Compare', exact: true }).click()
   await expect(page.getByText(/At least one evaluation is incomplete/)).toBeVisible()

@@ -199,8 +199,8 @@ export const skillService = {
     getPersonalSkillContent(id: number, path: string): Promise<AxiosResponse<SkillFileContent & { revision: number }>> {
         return api.get(`/skills/personal/${id}/content`, { params: { path } })
     },
-    getSkills(): Promise<AxiosResponse<Skill[]>> {
-        return api.get('/skills')
+    getSkills(signal?: AbortSignal): Promise<AxiosResponse<Skill[]>> {
+        return api.get('/skills', { signal })
     },
     getSkill(id: number): Promise<AxiosResponse<Skill>> {
         return api.get(`/skills/${id}`)
@@ -240,11 +240,11 @@ export const skillService = {
     downloadFile(id: number, path: string): Promise<AxiosResponse<Blob>> {
         return api.get(`/skills/${id}/file`, { params: { path }, responseType: 'blob' })
     },
-    getAgents(): Promise<AxiosResponse<SkillAgent[]>> {
-        return api.get('/skills/agents')
+    getAgents(signal?: AbortSignal): Promise<AxiosResponse<SkillAgent[]>> {
+        return api.get('/skills/agents', { signal })
     },
-    getCategories(): Promise<AxiosResponse<SkillCategory[]>> {
-        return api.get('/skills/categories')
+    getCategories(signal?: AbortSignal): Promise<AxiosResponse<SkillCategory[]>> {
+        return api.get('/skills/categories', { signal })
     },
     createCategory(label: string): Promise<AxiosResponse<SkillCategoryResult>> {
         return api.post('/skills/categories', { label })
@@ -265,12 +265,13 @@ export const skillService = {
         agentId?: number | null,
         skillId?: number | null,
         categoryId?: number | null,
+        signal?: AbortSignal,
     ): Promise<AxiosResponse<SkillAuthorizationsResponse>> {
         const params: Record<string, number> = {}
         if (agentId != null) params.agent_id = agentId
         if (skillId != null) params.skill_id = skillId
         if (categoryId != null) params.category_id = categoryId
-        return api.get('/skills/authorizations', { params })
+        return api.get('/skills/authorizations', { params, signal })
     },
     setCategoryAuthorization(
         categoryId: number,

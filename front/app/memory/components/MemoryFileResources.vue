@@ -10,9 +10,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import { DocumentAttachments } from '@/app/document'
 import { memoryService } from '../services/memoryService'
 import type { CatalogueResource } from '../types'
@@ -24,6 +24,7 @@ const loading = ref(false)
 const failed = ref(false)
 const generation = ref(0)
 let request: AbortController | undefined
+let sessionAvailable = true
 const resourceSource = computed(() => {
   const id = itemId, agent = agentId
   return {
@@ -38,7 +39,7 @@ async function load(): Promise<void> {
   resources.value = []
   failed.value = false
   loading.value = false
-  if (agentId === null) return
+  if (!sessionAvailable || agentId === null) return
   const current = new AbortController()
   request = current
   loading.value = true
@@ -51,14 +52,10 @@ async function load(): Promise<void> {
     if (request === current) loading.value = false
   }
 }
-function sessionChanged(event: Event): void {
-  request?.abort()
-  generation.value++
-  resources.value = []
-  loading.value = false
-  if ((event as CustomEvent<string | null>).detail) void load()
-}
+const unsubscribeSession = onReadSessionChanged(authenticated => {
+  sessionAvailable = authenticated
+  void load()
+})
 watch(() => [itemId, agentId], () => { void load() }, { immediate: true })
-onMounted(() => window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged))
-onBeforeUnmount(() => { request?.abort(); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })
+onBeforeUnmount(() => { request?.abort(); unsubscribeSession() })
 </script>

@@ -16,26 +16,76 @@ test('Lab grants reveal only their own section and revocation removes access', a
 })
 
 test('work analysis returns to the Lab using the visible back link', async ({ page }) => {
-  await jsonRoute(page, '**/api/evaluation/config', { lab_llm_id: null, llms: [] })
-  await jsonRoute(page, '**/api/evaluation/work', [])
+  let models = 0, works = 0
+  await page.route('**/api/evaluation/config', route => {
+    models++
+    return route.fulfill({ json: { lab_llm_id: null, llms: [] } })
+  })
+  await page.route('**/api/evaluation/work', route => {
+    works++
+    return route.fulfill({ json: [] })
+  })
   await jsonRoute(page, '**/api/evaluation/mechanisms', [])
   await jsonRoute(page, '**/api/evaluation/work_analysis/datasets', [])
   await mount(page, 'app/lab/pages/ai-evaluations.vue', { route: '/lab/ai-evaluations', privileges: ['EVALUATION_ACCESS'] })
   await expect(page.getByRole('complementary', { name: 'Contextual help' })).toHaveCount(0)
+  const journal = page.getByText('Work to analyze', { exact: true })
+  await expect(journal).toBeVisible()
+  await expect.poll(() => [models, works]).toEqual([1, 1])
+  const changeModels = () => page.evaluate(async () => (await import('/core/util/facade.ts')).invalidateSessionReads('llm-options'))
+  await changeModels()
+  await expect.poll(() => models).toBe(2)
+  await setPrivileges(page, ['EVALUATION_ACCESS'])
+  await setPrivileges(page, ['INCIDENT_ACCESS'])
+  await expect(journal).toHaveCount(0)
+  await changeModels()
+  await setPrivileges(page, ['EVALUATION_ACCESS'])
+  await expect(journal).toBeVisible()
+  await expect.poll(() => [models, works]).toEqual([3, 2])
   await page.getByRole('link', { name: 'Back', exact: true }).press('Enter')
   await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.path)).toBe('/lab')
 })
 
 test('the incident journal searches occurrences and returns to preferences', async ({ page }) => {
-  const queries = []
+  const queries = [], cancelled = []
+  const incident = {
+    id: 'incident-a', kind: 'tool', error_message: 'Synthetic provider unavailable',
+    category: 'availability', phase: 'delivery', error_type: 'Timeout', attempt_number: null,
+    pattern_status: 'new', pattern_occurrence_count: 1, occurred_at: '2026-01-03T10:00:00Z',
+  }
+  page.on('requestfailed', request => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/api/incidents')) cancelled.push(path)
+  })
   await page.route('**/api/incidents?*', route => {
     queries.push(Object.fromEntries(new URL(route.request().url()).searchParams))
-    return route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 50 } })
+    if (!queries.at(-1).search) return
+    return route.fulfill({ json: { items: [incident], total: 1, page: 1, page_size: 50 } })
+  })
+  let details = 0
+  await page.route('**/api/incidents/incident-a', route => {
+    if (++details === 1) return
+    return route.fulfill({ json: { ...incident, redacted_fields: [], truncated_fields: [],
+      trace: { diagnostic: 'Current trace' }, trace_byte_size: 32, trace_content_hash: 'synthetic' } })
   })
   await mount(page, 'app/incident/pages/index.vue', { route: '/incident', privileges: ['INCIDENT_ACCESS'] })
   await expect(page.getByRole('complementary', { name: 'Contextual help' })).toHaveCount(0)
+  await expect.poll(() => queries.length).toBe(1)
   await page.getByRole('textbox').first().fill('provider unavailable')
   await expect.poll(() => queries.at(-1)?.search).toBe('provider unavailable')
+  const current = page.getByText(incident.error_message, { exact: true })
+  await expect(current).toBeVisible()
+  await expect.poll(() => cancelled).toEqual(['/api/incidents'])
+  await current.click()
+  await expect.poll(() => details).toBe(1)
+  await page.keyboard.press('Escape')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => cancelled).toEqual(['/api/incidents', '/api/incidents/incident-a'])
+  await current.click()
+  await expect(dialog).toContainText('Current trace')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
   await page.getByRole('link', { name: 'Back', exact: true }).press('Enter')
   await expect.poll(() => page.evaluate(() => window.testApp.router.currentRoute.value.path)).toBe('/params')
 })

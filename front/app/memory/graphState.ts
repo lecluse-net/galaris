@@ -29,7 +29,7 @@ export interface GraphStatePatch {
   preferences: Partial<GraphPreferences>
 }
 interface Transport {
-  readGraphState(context: GraphContext): Promise<GraphState>
+  readGraphState(context: GraphContext, signal?: AbortSignal): Promise<GraphState>
   saveGraphState(context: GraphContext, patch: GraphStatePatch): Promise<GraphState>
 }
 
@@ -91,8 +91,8 @@ export class GraphStatePersistence {
     this.onError = onError
   }
 
-  async load(): Promise<GraphPreferences> {
-    const state = await this.transport.readGraphState(this.context)
+  async load(signal?: AbortSignal): Promise<GraphPreferences> {
+    const state = await this.transport.readGraphState(this.context, signal)
     this.revision = Number.isSafeInteger(state?.revision) && state.revision >= 0 ? state.revision : 0
     const compatible = compatibleState(state)
     if (!compatible) {
@@ -139,10 +139,10 @@ export class GraphStatePersistence {
   }
 
   private async drain(): Promise<void> {
-    if (!this.ready) {
-      try { await this.load() } catch (error) { this.onError(error); return }
-    }
     while (this.resetLayout || this.points.size || Object.keys(this.preferences).length) {
+      if (!this.ready) {
+        try { await this.load() } catch (error) { this.onError(error); return }
+      }
       const generation = this.layoutGeneration
       const batch = [...this.points].slice(0, 500)
       const preferences = this.preferences

@@ -11,8 +11,8 @@ export interface FileIndexRun {
 }
 export interface FileIndexPage { runs: FileIndexRun[]; total: number; pending_repairs: number; failed_repairs: number }
 export const fileIndexService = {
-  async list(agentId: number, page = 1, pageSize = 50): Promise<FileIndexPage> {
-    return (await api.get<FileIndexPage>('/file-share/indexing', { params: { agent_id: agentId, page, page_size: pageSize } })).data
+  async list(agentId: number, page = 1, pageSize = 50, signal?: AbortSignal): Promise<FileIndexPage> {
+    return (await api.get<FileIndexPage>('/file-share/indexing', { params: { agent_id: agentId, page, page_size: pageSize }, signal })).data
   },
   async start(agentId: number, rootUri: string): Promise<FileIndexRun> {
     return (await api.post<FileIndexRun>('/file-share/indexing', { agent_id: agentId, root_uri: rootUri })).data

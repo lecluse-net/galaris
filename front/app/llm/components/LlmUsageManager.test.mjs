@@ -19,7 +19,8 @@ function setupUsageManager(t) {
   ] })
   const profile = vue.reactive({ id: 2, audio_llm_id: 22, video_llm_id: 37, transcription_llm_id: 22 })
   const modules = {
-    vue: { ...vue, onMounted() {} },
+    vue,
+    '../stores/catalogues': { useLlmCatalogues() {} },
     quasar: { useQuasar: () => ({ notify() {} }) },
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     '../stores/llmProviderStore': { useLLMProviderStore: () => llmStore },

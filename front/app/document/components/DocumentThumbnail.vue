@@ -11,7 +11,7 @@ import type { DocumentFormat } from '../types'
 import { documentFormat as getDocumentFormat } from '../documentFormats'
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import { queuePreview } from '@/core/util'
 import { websocket } from '@/core/websocket'
 import { documentService } from '../services/documentService'
@@ -90,11 +90,11 @@ function onDocumentDelete(event: { data?: { id?: string } }): void {
   if (event.data?.id === props.documentId) resetSession()
 }
 
-function onSessionChanged(event: Event): void {
-  sessionAvailable = Boolean((event as CustomEvent<string | null>).detail)
+const stopSession = onReadSessionChanged(authenticated => {
+  sessionAvailable = authenticated
   resetSession()
   if (sessionAvailable) void load()
-}
+})
 
 watch(() => [props.documentId, props.revision, props.updatedAt, props.agentId, canReadDocument.value], invalidate)
 onMounted(() => {
@@ -102,7 +102,6 @@ onMounted(() => {
   websocket.onEvent('document', 'update', onDocumentUpdate)
   websocket.onEvent('document', 'delete', onDocumentDelete)
   websocket.onConnect(invalidate)
-  window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
   observer = new IntersectionObserver(entries => {
     visible = entries.some(entry => entry.isIntersecting)
     if (visible && !url.value) void load()
@@ -117,7 +116,7 @@ onBeforeUnmount(() => {
   websocket.offConnect(invalidate)
   observer?.disconnect()
   resetSession()
-  window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
+  stopSession()
 })
 </script>
 

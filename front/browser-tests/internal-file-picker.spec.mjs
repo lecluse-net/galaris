@@ -1,4 +1,4 @@
-import { test, expect, mount, jsonRoute } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 const entry = (uri, name, is_collection = false) => ({ uri, name, is_collection, media_type: is_collection ? '' : 'text/plain', size: 10, capabilities: is_collection ? ['list'] : ['read', 'info'] })
 const listing = entries => ({ entries, next_cursor: null, truncated: false })
@@ -69,6 +69,101 @@ for (const width of [1440, 390]) test(`internal file picker keeps multiple selec
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page).toHaveURL(/\/chat$/)
+})
+
+test('the picker drops protected selections and locations when privileges change for the same agent', async ({ page }) => {
+  let allowed = true, reads = 0
+  await page.route('**/api/agents/selection?*', route => route.fulfill({ json: allowed ? [{ id: 7, label: 'Synthetic Agent' }] : [] }))
+  await page.route('**/api/file-share/browser/schemes?*', route => route.fulfill({
+    json: [{ scheme: 'file', label: `Locations ${++reads}`, capabilities: ['list'], native: true }],
+  }))
+  await page.route('**/api/file-share/browser/thumbnail?*', route => route.fulfill({ status: 404 }))
+  await jsonRoute(page, '**/api/file-share/browser/entries?*', listing([entry('file://report', 'Protected report.txt')]))
+  await mount(page, 'resourcePicker.vue', {
+    props: { modelValue: true, agentId: 7 }, privileges: ['FILE_ACCESS', 'FILE_EDIT'],
+  })
+  const main = page.getByRole('main')
+  const confirm = page.getByRole('button', { name: 'Select', exact: true })
+  await main.getByRole('button', { name: 'Open Locations 1', exact: true }).click()
+  await main.getByRole('button', { name: 'Select Protected report.txt', exact: true }).click()
+  await expect(confirm).toBeEnabled()
+  await setPrivileges(page, ['FILE_ACCESS'])
+  await expect(confirm).toBeDisabled()
+  await expect(page.getByText('Protected report.txt', { exact: true })).toHaveCount(0)
+  await expect(main.getByRole('button', { name: 'Open Locations 2', exact: true })).toBeVisible()
+  allowed = false
+  await setPrivileges(page, [])
+  await expect(main).toHaveCount(0)
+  await expect(confirm).toBeDisabled()
+  expect(reads).toBe(2)
+})
+
+test('managed file search refreshes only the visible results and reloads an invalidated list on exit', async ({ page }) => {
+  await jsonRoute(page, '**/api/file-share/browser/schemes?*', [
+    { scheme: 'file', label: 'Managed files', capabilities: ['list'], native: true },
+  ])
+  let lists = 0, searches = 0
+  await page.route('**/api/file-share/browser/thumbnail?*', route => route.fulfill({ status: 404 }))
+  await page.route('**/api/file-share/browser/entries?*', route => route.fulfill({
+    json: listing([entry('file://report', `Report ${++lists}.txt`)]),
+  }))
+  await page.route('**/api/file-share/browser/search?*', route => route.fulfill({
+    json: { hits: [{ resource: entry('file://sample', `Sample ${++searches}.txt`) }], truncated: false, next_cursor: null },
+  }))
+  await mount(page, 'resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
+  const main = page.getByRole('main')
+  const query = page.getByRole('textbox', { name: 'Search this location', exact: true })
+  const file = name => main.getByRole('button', { name: `Select ${name}.txt`, exact: true })
+  await main.getByRole('button', { name: 'Open Managed files', exact: true }).click()
+  await expect(file('Report 1')).toBeVisible()
+  await query.fill('Sample')
+  await expect(file('Sample 1')).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(file('Sample 2')).toBeVisible()
+  await expect(file('Sample 1')).toHaveCount(0)
+  expect(lists).toBe(1)
+  await query.clear()
+  await expect(file('Report 2')).toBeVisible()
+  await expect(file('Report 1')).toHaveCount(0)
+  expect(lists).toBe(2)
+})
+
+test('a search pauses managed file pagination and resumes from the last successful page', async ({ page }) => {
+  await jsonRoute(page, '**/api/file-share/browser/schemes?*', [
+    { scheme: 'file', label: 'Managed files', capabilities: ['list'], native: true },
+  ])
+  await jsonRoute(page, '**/api/file-share/browser/search?*', {
+    hits: [{ resource: entry('file://result', 'Result.txt') }], truncated: false, next_cursor: null,
+  })
+  await page.route('**/api/file-share/browser/thumbnail?*', route => route.fulfill({ status: 404 }))
+  const cursors = []
+  const pending = Promise.withResolvers()
+  await page.route('**/api/file-share/browser/entries?*', async route => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    cursors.push(cursor)
+    if (!cursor) return route.fulfill({ json: {
+      entries: [entry('file://first', 'First.txt')], truncated: true, next_cursor: 'more',
+    } })
+    const delayed = cursors.length === 2
+    if (delayed) await pending.promise
+    return route.fulfill({ json: listing([entry('file://last', delayed ? 'Stale.txt' : 'Last.txt')]) })
+  })
+  await mount(page, 'resourcePicker.vue', { props: { modelValue: true, agentId: 7 } })
+  const main = page.getByRole('main')
+  const query = page.getByRole('textbox', { name: 'Search this location', exact: true })
+  await main.getByRole('button', { name: 'Open Managed files', exact: true }).click()
+  await expect.poll(() => cursors).toEqual([null, 'more'])
+  const cancelled = page.waitForEvent('requestfailed', request => new URL(request.url()).searchParams.get('cursor') === 'more')
+  try {
+    await query.fill('Result')
+    await expect(main.getByRole('button', { name: 'Select Result.txt', exact: true })).toBeVisible()
+    await cancelled
+  } finally { pending.resolve() }
+  await query.clear()
+  await expect(main.getByRole('button', { name: 'Select First.txt', exact: true })).toBeVisible()
+  await expect(main.getByRole('button', { name: 'Select Last.txt', exact: true })).toBeVisible()
+  await expect(main.getByRole('button', { name: 'Select Stale.txt', exact: true })).toHaveCount(0)
+  expect(cursors).toEqual([null, 'more', 'more'])
 })
 
 test('a Document still selects normally and only its granted collection offers attachment browsing', async ({ page }) => {

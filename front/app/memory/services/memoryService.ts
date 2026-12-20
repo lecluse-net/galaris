@@ -18,8 +18,8 @@ export const memoryService = {
 async agenda(agentId: number, start: string, end: string, signal?: AbortSignal): Promise<{ items: MemoryAgendaOccurrence[]; complete: boolean }> {
     return (await api.get('/memory/agenda', { params: { agent_id: agentId, start, end, include_excerpt: false }, signal })).data
   },
-async readGraphState(context: GraphContext): Promise<GraphState> {
-    return (await api.post<GraphState>('/memory/graph/state/read', context)).data
+async readGraphState(context: GraphContext, signal?: AbortSignal): Promise<GraphState> {
+    return (await api.post<GraphState>('/memory/graph/state/read', context, { signal })).data
   },
 
 async saveGraphState(context: GraphContext, patch: GraphStatePatch): Promise<GraphState> {
@@ -76,8 +76,8 @@ async fileResourceThumbnail(itemId: string, entryId: string, agentId: number, si
     return blob
   },
 
-async temporalDefaults(): Promise<{ timezone: string; lookahead_hours: number }> {
-    return (await api.get<{ timezone: string; lookahead_hours: number }>('/memory/temporal/defaults')).data
+async temporalDefaults(signal?: AbortSignal): Promise<{ timezone: string; lookahead_hours: number }> {
+    return (await api.get<{ timezone: string; lookahead_hours: number }>('/memory/temporal/defaults', { signal })).data
   },
 
 async browse(params: {
@@ -112,9 +112,9 @@ async browse(params: {
     return response.data
   },
 
-async listFilterOptions(agentId: number): Promise<MemoryFilterOptions> {
+async listFilterOptions(agentId: number, signal?: AbortSignal): Promise<MemoryFilterOptions> {
     const response = await api.get<MemoryFilterOptions>('/memory/filter-options', {
-      params: { agent_id: agentId },
+      params: { agent_id: agentId }, signal,
     })
     return response.data
   },
@@ -141,18 +141,19 @@ async search(params: {
     return response.data
   },
 
-async getItem(id: string, agentId?: number | null, revision?: number): Promise<MemoryItemDetail> {
+async getItem(id: string, agentId?: number | null, revision?: number, signal?: AbortSignal): Promise<MemoryItemDetail> {
     const params: { agent_id?: number; revision?: number } = {}
     if (agentId != null) params.agent_id = agentId
     if (revision !== undefined) params.revision = revision
     const response = await api.get<MemoryItemDetail>(`/memory/items/${id}`, {
-      params,
+      params, signal,
     })
     return response.data
   },
 
-async listFindings(agentId: number, itemId?: string): Promise<MemoryFinding[]> {
+async listFindings(agentId: number, itemId?: string, signal?: AbortSignal): Promise<MemoryFinding[]> {
     const response = await api.get<MemoryFinding[]>('/memory/findings', {
+      signal,
       params: {
         agent_id: agentId,
         item_id: itemId,
@@ -241,16 +242,16 @@ async forgetItem(id: string, agentId: number | null): Promise<void> {
     await api.delete(`/memory/items/${id}`, { params: { actor_agent_id: agentId } })
   },
 
-async listRevisions(id: string, agentId: number, limit = 50, offset = 0): Promise<MemoryRevision[]> {
+async listRevisions(id: string, agentId: number, limit = 50, offset = 0, signal?: AbortSignal): Promise<MemoryRevision[]> {
     const response = await api.get<MemoryRevision[]>(`/memory/items/${id}/revisions`, {
-      params: { agent_id: agentId, limit, offset },
+      params: { agent_id: agentId, limit, offset }, signal,
     })
     return response.data
   },
 
-async listLinks(id: string, agentId: number): Promise<MemoryLink[]> {
+async listLinks(id: string, agentId: number, signal?: AbortSignal): Promise<MemoryLink[]> {
     const response = await api.get<MemoryLink[]>(`/memory/items/${id}/links`, {
-      params: { actor_agent_id: agentId },
+      params: { actor_agent_id: agentId }, signal,
     })
     return response.data
   },

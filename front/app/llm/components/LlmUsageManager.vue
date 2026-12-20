@@ -332,11 +332,12 @@
 
 <script setup lang="ts">
 import { showConfirmationDialog } from '@/core/util'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { useLLMProviderStore } from '../stores/llmProviderStore'
 import { useLLMProfileStore } from '../stores/llmProfileStore'
+import { useLlmCatalogues } from '../stores/catalogues'
 import type {
     LlmProfile,
     LlmProfileUpdate,
@@ -823,26 +824,24 @@ async function onReasoningChange(
     }
 }
 
-onMounted(async () => {
-    try {
-        await llmStore.fetchLLMs()
-        try {
-            await profileStore.fetchProfiles()
-        } catch {
+useLlmCatalogues(
+    () => privilegeStore.hasAnyPrivilege([privileges.LLM_PROFILE_ACCESS, privileges.LLM_PROFILE_EDIT]),
+    [[llmStore, 'llms'], [profileStore, 'profiles']],
+    async () => {
+        const reads = await Promise.allSettled([llmStore.fetchLLMs(), profileStore.fetchProfiles()])
+        if (reads.some(read => read.status === 'rejected')) {
             $q.notify({
                 type: 'negative',
                 message: t('llm.profileLoadError'),
                 timeout: 3000,
             })
         }
-        // Open the current profile by default; the grid reads its columns.
-        selectedProfileId.value = profileStore.currentProfileId
-            ?? profileStore.profiles[0]?.id
-            ?? null
-    } finally {
+        if (!selectedProfile.value) {
+            selectedProfileId.value = profileStore.currentProfileId ?? profileStore.profiles[0]?.id ?? null
+        }
         initialLoading.value = false
-    }
-})
+    },
+)
 </script>
 
 <style scoped>

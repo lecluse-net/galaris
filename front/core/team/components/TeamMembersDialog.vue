@@ -21,7 +21,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore } from '@/core/authorize'
 import { useTeamStore } from '../stores/teamStore'
-import { teamContributions } from '../contributions'
+import { teamContributions, useTeamCatalogueReaders } from '../contributions'
 import TeamEditor from './TeamEditor.vue'
 
 const { teamId } = defineProps<{ teamId: number | null }>()
@@ -32,13 +32,15 @@ const privileges = usePrivilegeStore()
 const teamStore = useTeamStore()
 const team = computed(() => teamStore.teams.find(row => row.id === teamId))
 const availableContributions = computed(() => teamContributions.filter(item => privileges.hasPrivilege(item.privilege)))
+const allowed = computed(() => privileges.hasPrivilege('TEAM_ACCESS') && privileges.hasPrivilege('TEAM_MEMBERS_EDIT'))
+const active = useTeamCatalogueReaders(() => open.value && allowed.value ? availableContributions.value : undefined)
 const contributions = computed(() => availableContributions.value.map(definition => ({ definition, members: definition.catalogue() })))
 const loading = ref(false)
 const error = ref(false)
 let generation = 0
 
 async function load(): Promise<void> {
-  if (teamId === null || !privileges.hasPrivilege('TEAM_ACCESS') || !privileges.hasPrivilege('TEAM_MEMBERS_EDIT')) return
+  if (teamId === null || !allowed.value) return
   const current = ++generation
   const targetId = teamId
   loading.value = true
@@ -54,7 +56,7 @@ async function load(): Promise<void> {
   }
 }
 
-watch(() => [open.value, teamId] as const, ([visible]) => {
+watch(() => [open.value && active.value && allowed.value, teamId] as const, ([visible]) => {
   generation++
   if (visible) void load()
 }, { immediate: true })

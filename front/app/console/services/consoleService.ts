@@ -1,4 +1,5 @@
-import api from '@/core/api'
+import api, { sessionGeneration } from '@/core/api'
+import { invalidateSessionReads } from '@/core/util/facade'
 import type { AxiosResponse } from 'axios'
 
 export interface ExecutorUser {
@@ -109,8 +110,12 @@ export const consoleService = {
   ): Promise<AxiosResponse<ExecutorResponse<T>>> {
     return api.post('/console/executor/action', { operation, payload })
   },
-  provision(agentId: number): Promise<AxiosResponse<EmbeddedProvisionResult>> {
-    return api.post('/console/embedded/provision', { agent_id: agentId })
+  async provision(agentId: number): Promise<AxiosResponse<EmbeddedProvisionResult>> {
+    const session = sessionGeneration()
+    const response = await api.post<EmbeddedProvisionResult>('/console/embedded/provision', { agent_id: agentId })
+    // Both the executor page and the connection editor can provision an account.
+    if (session === sessionGeneration()) invalidateSessionReads('console-availability')
+    return response
   },
   generateKey(connectionId: number): Promise<AxiosResponse<{ connection_id: number; public_key: string }>> {
     return api.post(`/console/connections/${connectionId}/generate-key`)

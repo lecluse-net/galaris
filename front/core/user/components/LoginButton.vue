@@ -5,12 +5,14 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onScopeDispose, ref } from 'vue'
+import { onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { authService } from '../services/authService'
+import { useAuthStore } from '../stores/authStore'
 
+const auth = useAuthStore()
 const router = useRouter()
 const $q = useQuasar()
 const { t } = useI18n()
@@ -45,5 +47,15 @@ async function navigate(event: Event): Promise<void> {
   if (path) await router.push(path)
 }
 
-onMounted(() => { void resolveDestination() })
+onMounted(() => {
+  // The token can arrive before the restored profile replaces the guest menu.
+  const awaitingProfile = () => Boolean(auth.token && auth.loading && !auth.user)
+  if (!awaitingProfile()) {
+    void resolveDestination()
+    return
+  }
+  watch(awaitingProfile, () => {
+    if (active && !auth.isAuthenticated) void resolveDestination()
+  }, { once: true })
+})
 </script>

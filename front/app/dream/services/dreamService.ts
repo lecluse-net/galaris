@@ -18,8 +18,8 @@ export const dreamService = {
     return response.data
   },
 
-  async overview(): Promise<DreamOverview> {
-    const response = await api.get<DreamOverview>('/dream/overview')
+  async overview(signal?: AbortSignal): Promise<DreamOverview> {
+    const response = await api.get<DreamOverview>('/dream/overview', { signal })
     return response.data
   },
 
@@ -32,8 +32,9 @@ export const dreamService = {
     dateTo?: string | null
     mechanism?: string | null
     search?: string
-  }): Promise<DreamReceiptPage> {
+  }, signal?: AbortSignal): Promise<DreamReceiptPage> {
     const response = await api.get<DreamReceiptPage>('/dream/receipts', {
+      signal,
       params: {
         page: params.page ?? 1,
         page_size: params.pageSize ?? 50,

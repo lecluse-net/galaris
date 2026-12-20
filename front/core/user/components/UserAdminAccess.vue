@@ -84,6 +84,7 @@ import {
   type AssignmentWithRole, type Role,
 } from '@/core/authorize'
 import { showConfirmationDialog } from '@/core/util'
+import { useActiveCatalogueReader } from '@/core/util/facade'
 import { useAuthStore } from '../stores/authStore'
 import type { UserAccessDraft } from '../services/authService'
 import { userTeams } from '../userTeamAccess'
@@ -117,6 +118,8 @@ const states = reactive<Record<AccessKind, {
   team: { menuOpen: false, loading: false, loadError: false, saving: false },
 })
 const catalogue = useAuthorizeCatalogueStore()
+const active = useActiveCatalogueReader(() => canManageRoles.value || undefined, () => catalogue.retainRoleOptions())
+useActiveCatalogueReader(() => canManageTeams.value ? userTeams : undefined, access => access.retainCatalogue())
 const roles = computed(() => catalogue.roleOptions ?? [])
 const teams = computed(() => canReadTeams.value ? userTeams?.catalogue() ?? [] : [])
 const teamById = computed(() => new Map(teams.value.map(team => [team.id, team])))
@@ -152,9 +155,9 @@ const sections = computed(() => [
   },
 ].filter(section => section.visible))
 
-watch(canManageRoles, allowed => { if (allowed) void load('role') }, { immediate: true })
-watch([canReadTeams, canManageTeams], ([read, write]) => {
-  if (userId ? read : write) void load('team')
+watch(() => active.value && canManageRoles.value, allowed => { if (allowed) void load('role') }, { immediate: true })
+watch([active, canReadTeams, canManageTeams], ([visible, read, write]) => {
+  if (visible && (userId ? read : write)) void load('team')
 }, { immediate: true })
 watch(() => eligibleManager, eligible => {
   if (!userId && !eligible && draft.value.managed_team_ids.length) {
@@ -218,6 +221,7 @@ function add(kind: AccessKind, selected: Option) {
       if (userId) {
         const assignment = await authorizeService.createAssignment({ user_id: userId, role_id: role.id })
         assignments.value.push({ ...assignment, role })
+        void authorizeStore.addAssignment(assignment, role)
         refreshUserList?.()
       } else {
         draft.value = { ...draft.value, role_ids: [...draft.value.role_ids, role.id] }
@@ -260,6 +264,10 @@ function remove(kind: AccessKind, row: Option) {
       if (!assignment) return
       await authorizeService.deleteAssignment(assignment.id)
       assignments.value = assignments.value.filter(item => item.id !== assignment.id)
+      if (currentUserId === authStore.user?.id) {
+        authorizeStore.removeAssignedRole(row.id)
+        if (row.id === authorizeStore.activeRole?.id) void privilegeStore.refreshPrivileges()
+      }
       refreshUserList?.()
     } else if (userTeams) {
       await userTeams.membership(row.id, currentUserId, false)

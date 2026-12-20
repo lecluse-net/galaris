@@ -25,7 +25,7 @@
             icon="refresh"
             :loading="loading"
             :aria-label="t('topic.refresh')"
-            @click="load"
+            @click="refresh"
           >
             <q-tooltip>{{ t('topic.refresh') }}</q-tooltip>
           </q-btn>
@@ -453,6 +453,11 @@ const requiredRule = (value: string): true | string => Boolean(value.trim()) || 
 function openTopic(event: Event, topic: Topic): void {
   if (event.target instanceof Element && event.target.closest('a, button, input, select, textarea, [role="button"], [role="menu"]')) return
   void router.push(`/topic/${encodeURIComponent(topic.id)}`)
+}
+
+function refresh(): Promise<void> {
+  topicService.invalidateKeywords()
+  return load()
 }
 
 async function load(): Promise<void> {

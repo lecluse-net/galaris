@@ -342,14 +342,14 @@ export default {
     // CRUD Operations
     // -------------------------------------------------------------------------
 
-    getProviders(active_only?: boolean): Promise<AxiosResponse<LLMProvider[]>> {
+    getProviders(active_only?: boolean, signal?: AbortSignal): Promise<AxiosResponse<LLMProvider[]>> {
         const params: Record<string, unknown> = {}
         if (active_only !== undefined) params.active_only = active_only
-        return api.get('/llm-providers', { params })
+        return api.get('/llm-providers', { params, signal })
     },
 
-    getProviderCatalog(): Promise<AxiosResponse<ProviderCatalogResponse>> {
-        return api.get('/llm-providers/catalog')
+    getProviderCatalog(signal?: AbortSignal): Promise<AxiosResponse<ProviderCatalogResponse>> {
+        return api.get('/llm-providers/catalog', { signal })
     },
 
     configureCatalogProvider(
@@ -474,8 +474,8 @@ export default {
     // Configured LLM CRUD operations.
     // -------------------------------------------------------------------------
 
-    getLLMs(provider_id?: number): Promise<AxiosResponse<LLMWithProvider[]>> {
-        const config: { params?: Record<string, unknown> } = {}
+    getLLMs(provider_id?: number, signal?: AbortSignal): Promise<AxiosResponse<LLMWithProvider[]>> {
+        const config: { params?: Record<string, unknown>; signal?: AbortSignal } = { signal }
         if (provider_id !== undefined && provider_id !== null) {
             config.params = { provider_id }
         }

@@ -5,6 +5,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { PersonAvatar, onReadSessionChanged, onSessionReadInvalidation, readSessionImage } from '@/core/util/facade'
+import { canRecheckAgentPortrait } from '@/agentAvatarAccess'
 import type { OwnerOption } from '../owners'
 
 const { owner, size = '28px' } = defineProps<{ owner: OwnerOption; size?: string }>()
@@ -13,6 +14,7 @@ let request: AbortController | undefined
 let signedOut = false
 function clear(): void {
   request?.abort()
+  request = undefined
   if (agentUrl.value) URL.revokeObjectURL(agentUrl.value)
   agentUrl.value = ''
 }
@@ -26,10 +28,14 @@ async function load(refresh = false): Promise<void> {
     const blob = await readSessionImage('agent-avatar', String(id), `/agents/${id}/avatar`, { signal: current.signal })
     if (blob && !current.signal.aborted) agentUrl.value = URL.createObjectURL(blob)
   } catch { /* Keep initials when an avatar is unavailable or the read was cancelled. */ }
+  finally { if (request === current) request = undefined }
 }
 watch([() => owner.kind, () => owner.id, () => owner.has_avatar], () => { void load() }, { immediate: true })
-const unsubscribe = onSessionReadInvalidation('agent-avatar', key => {
-  if (key === undefined || key === String(owner.id)) void load(key !== undefined)
+const unsubscribe = onSessionReadInvalidation('agent-avatar', (key, refreshed) => {
+  if (key === undefined) {
+    if ((agentUrl.value || request) && canRecheckAgentPortrait(refreshed)) void load()
+    else clear()
+  } else if (key === String(owner.id)) void load(true)
 })
 const unsubscribeSession = onReadSessionChanged(authenticated => {
   signedOut = !authenticated

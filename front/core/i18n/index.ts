@@ -3,10 +3,9 @@ import { Lang } from 'quasar'
 import quasarEn from 'quasar/lang/en-US'
 import quasarFr from 'quasar/lang/fr'
 import quasarZh from 'quasar/lang/zh-CN'
-import english from './catalogs/en'
+import english from 'virtual:galaris-locale-en'
 import frenchUrl from 'virtual:galaris-locale-fr'
 import chineseUrl from 'virtual:galaris-locale-zh'
-import type { Messages } from './catalogs/merge'
 
 export type AppLocale = 'fr' | 'en' | 'zh'
 
@@ -61,7 +60,7 @@ async function loadLocale(locale: AppLocale): Promise<void> {
       if (!response.ok) throw new Error(`Unable to load ${locale} catalog: HTTP ${response.status}`)
       const messages: unknown = await response.json()
       if (!messages || typeof messages !== 'object' || Array.isArray(messages)) throw new Error(`Invalid ${locale} catalog`)
-      i18n.global.setLocaleMessage(locale, messages as Messages)
+      i18n.global.setLocaleMessage(locale, messages as typeof english)
       loaded.add(locale)
     }).finally(() => { pending.delete(locale) })
     pending.set(locale, request)

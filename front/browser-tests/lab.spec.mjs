@@ -1,4 +1,47 @@
-import { test, expect, mount, jsonRoute } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPageHidden } from './fixtures.mjs'
+
+test('a hidden Lab defers the final detail read and resumes without polling completed benchmarks', async ({ page }) => {
+  await page.clock.install()
+  await jsonRoute(page, '**/api/evaluation/mechanisms', [{
+    key: 'planner', configuration_schema: {}, algorithm: {},
+    contract: { variable_name: 'objective', variable_schema: {}, parameters_schema: {}, parameter_defaults: {}, result_name: 'plan' },
+  }])
+  await jsonRoute(page, '**/api/evaluation/config', { llms: [] })
+  await jsonRoute(page, '**/api/evaluation/planner/datasets', [{ id: 'baseline', name: 'Baseline', parameters: {}, configuration: {} }])
+  await jsonRoute(page, '**/api/evaluation/planner/datasets/baseline/cases', [])
+  const active = {
+    id: 'run', status: 'running', total_cases: 1, completed_cases: 0, judged_cases: 0,
+    llm_snapshot: { label: 'Candidate' }, judge_llm_snapshot: { label: 'Judge' },
+    candidate_cost: 0, judge_cost: 0, score_percent: null, configuration_snapshot: {},
+    created_at: '2026-01-03T10:00:00Z',
+  }
+  const completed = { ...active, status: 'completed', completed_cases: 1, judged_cases: 1, score_percent: 100 }
+  let historyReads = 0, detailReads = 0, pending
+  await page.route('**/api/evaluation/planner/datasets/baseline/runs?*', route => {
+    if (++historyReads === 2) { pending = route; return }
+    return route.fulfill({ json: [historyReads === 1 ? active : completed] })
+  })
+  await page.route('**/api/evaluation/planner/runs/run', route => route.fulfill({
+    json: { ...(++detailReads === 1 ? active : completed), results: [], campaigns: [] },
+  }))
+  await jsonRoute(page, '**/api/evaluation/planner/runs/run/judge-repeatability', { groups: [], unqualified_campaign_ids: [] })
+  await mount(page, 'app/lab/components/LabWorkbench.vue', { props: { mechanism: 'planner', canEdit: false } })
+  await page.getByRole('tab', { name: 'Benchmarks', exact: true }).click()
+  await page.getByRole('button', { name: 'View', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Running')
+  await page.clock.fastForward(2500)
+  await expect.poll(() => Boolean(pending)).toBe(true)
+  await setPageHidden(page, true)
+  await pending.fulfill({ json: [completed] })
+  await expect(page.getByText('Completed', { exact: true })).toHaveCount(1)
+  await page.clock.fastForward(6000)
+  expect(detailReads).toBe(1)
+  await setPageHidden(page, false)
+  await expect(dialog).toContainText('Completed')
+  await page.clock.fastForward(6000)
+  expect([historyReads, detailReads]).toEqual([2, 2])
+})
 
 const parameterSchema = {
   type: 'object',

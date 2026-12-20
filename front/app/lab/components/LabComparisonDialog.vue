@@ -119,16 +119,36 @@ function cost(value: number | null, signDisplay: Intl.NumberFormatOptions['signD
 }
 function runLabel(run: LabRun) { return `${new Date(run.created_at).toLocaleString(locale.value)} · ${String(run.llm_snapshot.label ?? run.llm_snapshot.model ?? '—')} · ${t('evaluation.contract.status.' + run.status)} · ${run.id.slice(0, 8)}` }
 function invalidate() { generation++; controller?.abort(); controller = undefined; result.value = null; error.value = ''; loading.value = false; offset.value = 0 }
+
+// Both selectors start on the same dataset. Share only the pending HTTP read.
+const histories = new Map<Side, { mechanism: LabKey; dataset: string; controller: AbortController; promise: Promise<LabRun[]> }>()
+function releaseHistory(side: Side) {
+  const pending = histories.get(side)
+  histories.delete(side)
+  if (pending && ![...histories.values()].includes(pending)) pending.controller.abort()
+}
 async function loadRuns(side: Side) {
   const request = ++side.generation, mechanism = props.mechanism, dataset = side.datasetId
+  releaseHistory(side)
   side.runs = []; side.error = ''; side.loading = false
   if (!opened.value || !dataset) return
   side.loading = true
   try {
-    const runs = await api.runs(mechanism, dataset)
+    let pending = [...histories.values()].find(read => read.mechanism === mechanism && read.dataset === dataset)
+    if (!pending) {
+      const controller = new AbortController()
+      pending = { mechanism, dataset, controller, promise: api.runs(mechanism, dataset, controller.signal) }
+    }
+    histories.set(side, pending)
+    const runs = await pending.promise
     if (request === side.generation && opened.value && mechanism === props.mechanism && dataset === side.datasetId) side.runs = runs
   } catch (cause) { if (request === side.generation) side.error = apiErrorDetail(cause) ?? t('evaluation.comparison.loadError') }
-  finally { if (request === side.generation) side.loading = false }
+  finally {
+    if (request === side.generation) {
+      histories.delete(side)
+      side.loading = false
+    }
+  }
 }
 async function compare(pageOffset: number) {
   if (!ready.value) return
@@ -160,7 +180,10 @@ watch(() => [opened.value, props.mechanism], () => {
 }, { immediate: true, flush: 'sync' })
 watch(() => [props.mechanism, opened.value, axis.value, ...sides.flatMap(side => [side.datasetId, side.runId])], () => { filter.value = { focus: 'all' }; invalidate() }, { flush: 'sync' })
 watch(limit, () => { if (result.value) void compare(0) })
-onBeforeUnmount(() => { invalidate(); for (const side of sides) side.generation++ })
+onBeforeUnmount(() => {
+  invalidate()
+  for (const side of sides) { side.generation++; releaseHistory(side) }
+})
 </script>
 <style scoped>
 .comparison-dialog { width: 1200px; max-width: 96vw; }

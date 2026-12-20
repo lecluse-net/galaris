@@ -346,7 +346,7 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { storeRequests } from '@/core/util/facade'
+import { retainStoreCatalogue, storeRequests, useActiveCatalogueReader } from '@/core/util/facade'
 import { isAxiosError } from 'axios'
 import { reactive, ref, computed, onMounted, onActivated, onDeactivated, onBeforeUnmount, useTemplateRef, watch } from 'vue'
 import type { QTableProps } from 'quasar'
@@ -365,8 +365,7 @@ import { SystemServiceIcon, ServiceIdentityIcon, ServiceFilterSelect, ServiceOri
 import { useI18n } from 'vue-i18n'
 import { useServiceStore, connectionParamLabel, connectionParamOptions, toolMessageKey } from '@/app/services/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
-import { mailService, type MailApproverOption } from '../services/mailService'
-import { refreshMailAvailability } from '../availability'
+import { useMailApprovers } from '../useMailApprovers'
 
 const SESSION_FILTER_USER_KEY = 'connection_filter_user_id'
 const SESSION_FILTER_AGENT_KEY = 'connection_filter_agent_id'
@@ -400,7 +399,8 @@ const connectionStore = useConnectionStore()
 const connectionRequests = storeRequests(connectionStore)
 const agentChoices = useAgentChoices()
 const agentOptionsData = computed(() => agentChoices.agents)
-const teamAgentChoices = useAgentChoices(() => 'catalogue')
+const hasDelegated = computed(() => connectionStore.connections.some(row => row.managed === false))
+const teamAgentChoices = useAgentChoices(() => 'catalogue', () => hasDelegated.value)
 const teamAgentLabels = computed(() => new Map(teamAgentChoices.agents.map(agent => [agent.id, agent.label])))
 const serviceStore = useServiceStore()
 const serviceChoices = computed(() => serviceStore.connectionOptions)
@@ -410,6 +410,11 @@ const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.CONNECTION_EDIT))
 const canTest = computed(() => canEdit.value || privilegeStore.hasPrivilege(privileges.CONNECTION_ACCESS))
 const listActive = ref(!props.previewConnectionId)
+// A standalone preview uses the same service options without opening personal accounts.
+useActiveCatalogueReader(
+  () => props.previewConnectionId && canTest.value ? 'connection-options' : undefined,
+  key => retainStoreCatalogue(serviceStore, key),
+)
 const { accounts, users, managementScope, services: personalServices, owner, session, canBrowse, failed: personalFailed,
   loading: personalLoading, reload: reloadPersonal } = useWorkspaceAccounts({ enabled: listActive })
 const personalById = computed(() => new Map(accounts.value.map(row => [row.id, row])))
@@ -459,7 +464,6 @@ const currentConnectionConfiguredParams = ref<string[]>([])
 const connectionToDelete = ref<ConnectionRow | null>(null)
 const saveError = ref<string | null>(null)
 const existingConnectionTarget = ref<ExistingConnectionTarget | null>(null)
-const approverLabels = ref<Map<number, string>>(new Map())
 let actionConnection: Connection | null = null
 let dialogGeneration = 0
 let previewRequest = 0
@@ -795,7 +799,6 @@ async function toggleActive(connection: ConnectionRow) {
   }
   try {
     await connectionStore.updateConnection(connection.id, { active: newActive })
-    await refreshMailAvailability()
     $q.notify({
       type: 'positive',
       message: newActive ? t('connection.activated') : t('connection.deactivated')
@@ -932,7 +935,6 @@ async function onSubmit(payload: ConnectionPersistencePayload) {
     currentConnectionConfiguredParams.value = []
 
     await reloadConnections()
-    await refreshMailAvailability()
     $q.notify({
       type: 'positive',
       message: payload.id ? t('connection.updated') : t('connection.created')
@@ -954,7 +956,6 @@ async function onEmbeddedConfigured(): Promise<void> {
   currentConnectionParams.value = null
   currentConnectionConfiguredParams.value = []
   await reloadConnections()
-  await refreshMailAvailability()
 }
 
 function duplicateConnectionMessage(agentId: number, toolId: number): string {
@@ -1015,7 +1016,6 @@ async function onDelete() {
     }
     try {
       await connectionStore.deleteConnection(connectionToDelete.value.id)
-      await refreshMailAvailability()
       connectionToDelete.value = null
     } catch (error) {
       console.error('Error deleting connection:', error)
@@ -1026,7 +1026,7 @@ async function onDelete() {
 async function reloadConnections(): Promise<void> {
   try {
     await connectionStore.fetchConnectionOverview()
-    if (connectionStore.connections.some(connection => connection.managed === false)) {
+    if (hasDelegated.value) {
       await teamAgentChoices.fetchAgents()
     }
   } catch (error) {
@@ -1034,17 +1034,27 @@ async function reloadConnections(): Promise<void> {
   }
 }
 
-async function loadApproverLabels(): Promise<void> {
-  try {
-    const { data } = await mailService.listApprovers()
-    approverLabels.value = new Map(
-      data.map((user: MailApproverOption) => [user.id, user.label])
-    )
-  } catch (error) {
+const userFieldsByTool = computed(() => {
+  const fields = new Map<number, string[]>()
+  for (const tool of serviceChoices.value) {
+    const names = Object.keys(tool.connection_schema?.params ?? {})
+      .filter(name => isUserField(name, tool.id) && !isGloballyForcedField(name, tool.id))
+    if (names.length) fields.set(tool.id, names)
+  }
+  return fields
+})
+const { choices: approverLabels } = useMailApprovers(
+  () => listActive.value && userFieldsByTool.value.size > 0 && filteredConnections.value.some(row =>
+    userFieldsByTool.value.get(row.service_id)?.some(name => {
+      const id = Number(getConnectionParams(row.id)[name])
+      return Number.isInteger(id) && id > 0
+    })),
+  users => new Map(users.map(user => [user.id, user.label])),
+  error => {
     console.error('Error loading Mail approver labels:', error)
     $q.notify({ type: 'negative', message: t('connection.mail.approversError') })
-  }
-}
+  },
+)
 
 watch(filterUser, user => { if (user !== null) filterAgent.value = null }, { flush: 'sync' })
 watch(filterAgent, agent => { if (agent !== null) filterUser.value = null }, { flush: 'sync' })
@@ -1062,7 +1072,7 @@ watch([filterAgent, filterUser, filterTool], () => {
 watch(filterState, () => { if (!props.previewConnectionId) saveFiltersToSession() })
 
 watch(() => serviceChoices.value.map(tool => tool.id), ids => {
-  if (!serviceStore.loading && filterTool.value !== null && !ids.includes(filterTool.value)) filterTool.value = null
+  if (serviceStore.connectionOptionsLoaded && filterTool.value !== null && !ids.includes(filterTool.value)) filterTool.value = null
 })
 
 async function loadConnectionsTab(): Promise<void> {
@@ -1070,7 +1080,6 @@ async function loadConnectionsTab(): Promise<void> {
     reloadConnections(),
     agentChoices.fetchAgents(),
     serviceStore.loadConnectionOptions(),
-    loadApproverLabels(),
   ])
 }
 

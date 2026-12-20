@@ -16,6 +16,7 @@ const png = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 
 
 test('document thumbnails avoid protected reads without Documents privileges and clear after revocation', async ({ page }) => {
   let captures = 0
+  await jsonRoute(page, '**/api/auth/refresh', { access_token: 'renewed', token_type: 'bearer' })
   await page.route('**/api/documents/doc-a/thumbnail*', route => {
     captures += 1
     return route.fulfill({ contentType: 'image/webp', body: png })
@@ -31,6 +32,9 @@ test('document thumbnails avoid protected reads without Documents privileges and
   await setPrivileges(page, ['DOCUMENT_ACCESS'])
   await expect(page.locator('.document-thumbnail img')).toHaveJSProperty('naturalWidth', 1)
   expect(captures).toBe(1)
+  const source = await page.locator('.document-thumbnail img').getAttribute('src')
+  await page.evaluate(async () => (await import('/core/api.ts')).refreshAccessToken())
+  await expect(page.locator('.document-thumbnail img')).toHaveAttribute('src', source)
   await setPrivileges(page, ['MEMORY_ACCESS'])
   await expect(page.locator('.document-thumbnail img')).toHaveCount(0)
   await expect(page.locator('.document-thumbnail .q-icon')).toBeVisible()
@@ -229,9 +233,12 @@ for (const { surface, agentId, resolvedAgentId } of [
   })
   if (surface === 'files') {
     await mount(page, 'app/file_share/components/FileTile.vue', {
-      props: { agentId, entry: { uri: `document://${id}`, name: item.title, is_collection: false,
+      props: { agentId, thumbnailsEnabled: false, entry: { uri: `document://${id}`, name: item.title, is_collection: false,
         media_type: 'text/html', size: null, modified_at: item.updated_at, capabilities: ['info', 'read'] } },
     })
+    await expect(page.getByRole('button', { name: 'Open Rapport de mission' })).toBeVisible()
+    expect(snapshot).toBeUndefined()
+    await page.evaluate(() => window.testApp.setProps({ thumbnailsEnabled: true }))
   } else if (surface === 'agent') {
     await mount(page, 'app/document/components/DocumentThumbnail.vue', { props: { documentId: id, agentId, revision: 12 } })
   } else {

@@ -1075,10 +1075,11 @@
 <script setup lang="ts">
 import { ResourceDetailDialog, ResourceReferenceMenu, ActionContextMenu, useResourceCopy, useResourceDetail, type ContextAction } from '@/core/util'
 import { showConfirmationDialog } from '@/core/util'
+import { startVisiblePolling } from '@/core/util/facade'
 import { navigationIcon } from '@/core/navigation'
 import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { QPage, useInterval, useQuasar, type QTableColumn, type QTableProps } from 'quasar'
+import { QPage, useQuasar, type QTableColumn, type QTableProps } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import {
   RichText,
@@ -1089,6 +1090,7 @@ import {
 } from '@/core/util'
 import { apiErrorDetail, isCancelledRequest, sessionGeneration } from '@/core/api'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { captureAdministrationAccess } from '@/core/authorize/facade'
 import { useAuthStore } from '@/core/user'
 import { AgentAvatar, AgentSelect, useAgentChoices, useAgentStore } from '@/app/agent'
 import GoalCycleHistory from '../components/GoalCycleHistory.vue'
@@ -1199,9 +1201,9 @@ async function loadCategories(): Promise<void> {
   try { await categoryStore.load() } catch { /* The catalogue exposes the failure for retry. */ }
 }
 async function categoriesChanged(): Promise<void> {
-  const session = sessionGeneration()
+  const current = captureAdministrationAccess(categoryStore)
   await loadCategories()
-  if (disposed || session !== sessionGeneration() || categoriesError.value) return
+  if (disposed || !current() || !canReadGoals.value || categoriesError.value) return
   if (typeof store.categoryFilter === 'number' && !categories.value.some(category => category.id === store.categoryFilter)) store.categoryFilter = null
   if (form.categoryId !== null && !categories.value.some(category => category.id === form.categoryId)) form.categoryId = null
   if (store.listActive) refreshGoals(0)
@@ -1218,8 +1220,8 @@ async function createFormCategory(): Promise<void> {
   if (!label || categoryCreating.value || formSaving.value || !canEdit.value) return
   categoryCreating.value = true
   categoryDraftError.value = ''
-  const generation = formGeneration, session = sessionGeneration()
-  const current = () => !disposed && session === sessionGeneration()
+  const generation = formGeneration, permitted = captureAdministrationAccess(categoryStore)
+  const current = () => !disposed && permitted() && canEdit.value
     && generation === formGeneration && goalDialogOpen.value
   try {
     const category = await categoryStore.create(label)
@@ -1255,7 +1257,6 @@ const canViewWorkItems = computed(() => (
   privilegeStore.hasPrivilege(privileges.WORK_ACCESS)
   || privilegeStore.hasPrivilege(privileges.WORK_EDIT)
 ))
-const { registerInterval: registerSettingsRefresh, removeInterval: removeSettingsRefresh } = useInterval()
 let disposed = false
 let initializationSequence = 0
 let formGeneration = 0
@@ -1276,6 +1277,10 @@ const goalDialogTab = ref<GoalDialogTab>('overview')
 watch(goalDialogTab, tab => { void store.setCyclesActive(tab === 'cycles').catch(() => undefined) })
 const goalDialogTitle = ref('')
 const globalScheduleDialogOpen = ref(false)
+watch(() => store.accessRevision, () => {
+  goalDialogOpen.value = false
+  globalScheduleDialogOpen.value = false
+})
 const scheduleEnabledDraft = ref(false)
 const scheduleDraft = ref<GoalScheduleSlots>(goalScheduleDefaultSlots())
 const globalScheduleEnabledDraft = ref(false)
@@ -1937,7 +1942,7 @@ const descriptionPreviews = computed<Map<string, { source: string; text: string 
 ))
 
 function refreshGoals(page?: number): void {
-  if (!store.listActive) return
+  if (!store.listActive || !canReadGoals.value) return
   void store.fetchGoals(page).catch(() => undefined)
 }
 
@@ -2088,12 +2093,13 @@ function openWork(workId: string): void {
 }
 
 onMounted(() => {
-  watch([() => privilegeStore.loaded, canReadGoals, canReadGoalConfiguration], async ([loaded, goals, configuration]) => {
+  watch([() => privilegeStore.loaded, canReadGoals, canReadGoalConfiguration, () => categoryStore.accessRevision], async ([loaded, goals, configuration], _, onCleanup) => {
     if (!loaded || disposed) return
     const sequence = ++initializationSequence, session = sessionGeneration()
     const current = () => !disposed && sequence === initializationSequence && session === sessionGeneration()
+    if (!goals) goalDialogOpen.value = false
+    if (!configuration) globalScheduleDialogOpen.value = false
     if (!goals && !configuration) {
-      removeSettingsRefresh()
       store.unsubscribe()
       store.goals = []
       store.treeGoals = []
@@ -2101,9 +2107,9 @@ onMounted(() => {
       return
     }
     store.subscribe()
-    registerSettingsRefresh(() => {
-      if (privilegeStore.loaded && (canReadGoals.value || canReadGoalConfiguration.value)) refreshSettings()
-    }, 60_000)
+    onCleanup(startVisiblePolling(() => {
+      if (current() && privilegeStore.loaded && canViewGoalTabs.value) return store.fetchSettings().catch(() => undefined)
+    }, 60_000))
     try {
       await Promise.all([
         ...(canReadGoals.value && store.listActive ? [store.fetchGoals(0)] : []),
@@ -2123,7 +2129,9 @@ onUnmounted(() => {
   invalidateMessengerSearch()
   store.unsubscribe()
 })
-watch(() => previewGoalId ?? route.query.goal_id, value => { if (typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)) void openGoalDetailsById(value) }, { immediate: true })
+watch(() => canReadGoals.value ? previewGoalId ?? route.query.goal_id : undefined, value => {
+  if (typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)) void openGoalDetailsById(value)
+}, { immediate: true })
 </script>
 
 <style scoped>

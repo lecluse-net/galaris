@@ -58,7 +58,7 @@ test('changing document layout and editing mode preserves the authored content',
   await expect(layout).toHaveAttribute('aria-pressed', 'false')
   expect(await content()).toEqual(snapshot)
   await page.screenshot({ path: testInfo.outputPath('fixed-width-fullscreen.png') })
-  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click()
+  await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).click()
   await expect(editor).toContainText('Keep this content')
   const constrain = async width => page.locator('.tiptap-galaris-editor').evaluate((element, width) => {
     element.style.width = `${width}px`
@@ -71,7 +71,7 @@ test('changing document layout and editing mode preserves the authored content',
   expect(await content()).toEqual(snapshot)
   await page.getByRole('button', { name: 'Fullscreen', exact: true }).click()
   await expect(editor).toHaveAttribute('data-document-layout', 'fixed')
-  await page.getByRole('button', { name: 'Fullscreen', exact: true }).click()
+  await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).click()
   await expect(editor).toHaveAttribute('data-document-layout', 'full')
   await constrain(1100)
   await expect(editor).toHaveAttribute('data-document-layout', 'fixed')

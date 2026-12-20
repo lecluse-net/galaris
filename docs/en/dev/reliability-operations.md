@@ -357,29 +357,71 @@ These budgets include the selected catalogue; fonts, APIs and precache downloads
 The `core/util/facade` surface exposes bootstrap primitives without loading the component
 catalogue; the same instances remain available through the root interface.
 
-`route_total_by_locale` measures the complete shell + chat journey without double-counting
-shared chunks. The cumulative code gate retains 660,000 gzip bytes, the sum of the former
-English startup (460,000) and additional chat (200,000) allowances: moving a chunk between
-these stages no longer changes the verdict. JSON catalogues are included in per-language
+`route_total_by_locale` measures the static shell and Chat home code, counting shared
+assets once. Opening a conversation also loads its message timeline and, when needed,
+the work panel. A direct link starts loading the timeline during room lookup.
+When comparing versions, also measure the first conversation opening and browser
+transfers. The 660,000 gzip byte limit applies to the combined English shell and
+Chat route before deferred views. JSON catalogues are included in per-language
 measurements and remain bounded by the startup budgets above. `packaged_assets` also
 inventories fonts, images and public files, including the ten largest files; these disk sizes
-represent neither actual traffic nor the precache alone. The synthetic streaming journey
-in `e2e/specs/chat.spec.mjs` attaches preparation, first visible response and durable handoff
-timings, plus JS/CSS/font/API transfers for its navigation. The provider is simulated and
-completion is released explicitly.
+represent neither actual traffic nor the precache alone. To measure cold transfers,
+compare Chat home, the conversation opened from that page and the same conversation
+opened via a direct link in fresh browser contexts. Keep the data and locale identical,
+block service workers for the measurement and count API reads separately.
+The legacy streaming scenario in `e2e/specs/chat.spec.mjs` relies on a simulated
+`/api/__test` environment that the installed Rust server does not expose.
 
-Periodic file-indexing, Work-activity and home-activity reads stop in hidden tabs and resume immediately
-on return. Real-time events remain processed; an already pending request may finish.
-No deadline or permission is cached.
+Socket.IO tries WebSocket first. It can fall back to HTTP long polling if a
+proxy rejects the connection. A silent proxy causes the attempt to time out
+after four seconds. Automatic recovery then starts with HTTP and the client's
+usual timeout. Authentication, subscriptions and reconciliation after connection
+loss remain active. Count `/socket.io/` requests separately from `/api/` calls
+when comparing traffic. `e2e/specs/session-races.spec.mjs` exercises these paths
+against the Rust server.
 
-Home activity preloads all managed-agent avatars once when mounted, then reuses the
-images across refreshes. A known revision (`updated_at`) remains cached for the session
-without time-based expiration, within 64 entries and 16 MiB with least-recently-used
-eviction. Reopening reuses these bytes while retained; rereading the catalogue exposes
-the current revision. Mutations and session changes invalidate the cache. Unversioned
-reads retain their 60-second revalidation. Conversation avatars keep their separate,
-existing short-lived cache.
-Closing cancels pending reads and revokes the screen's Blob URLs, including any late result.
+Chat home and the document library can redisplay a list once within 30 seconds
+of leaving. Reopening always reads the server. A relevant event or loss of
+connectivity invalidates the list. Consuming or expiring the snapshot releases
+its subscriptions. The reader also checks its age in case the tab was suspended
+or the clock moved backwards. Document icons stop listening for changes when
+the last reader leaves.
+
+Periodic file indexing, Work activity, home activity and Goal settings reads stop
+in hidden tabs and resume on return. Events are still handled and a pending request
+can finish. Server operations and live communications retain their own lifecycle.
+
+Views tell the calendar and file location stores when they start and stop reading.
+Each store retains up to eight inactive entries. The next request refreshes data
+that is at least five minutes old, without a timer. A manual calendar refresh
+checks the available connections before loading feeds. Connection changes invalidate
+affected entries. Only active readers request them again immediately. Access denial
+removes the affected data. Session and privilege changes prevent older responses
+from restoring it. Routine token renewal preserves reads in the same session.
+
+The topic keyword list occupies at most one 256 KiB memory entry for up to 60 seconds.
+Local changes, explicit refresh, window focus and reconnection invalidate it.
+Memory reuses the same agent's findings for up to ten seconds during pagination.
+Concurrent project catalogue and mail approver directory readers share only the
+pending request for their respective list.
+The list of dismissed help topics is reused for one minute for the active account.
+The next lookup refreshes it after a reconnection or window focus.
+The Work panel waits for the initial message page to identify the correct boundary.
+It remains available in rooms without messages. It reads the directory only when
+work items are assigned to agents.
+
+Home activity reads the managed agent catalogue when a displayed row references an agent.
+Visible work items and calls share one Blob URL per agent. Removing an agent's last row
+or closing the screen cancels the portrait read and releases its URL, even if the
+response arrives late. Reopening reuses session images while the known revision
+(`updated_at`) stays the same. The in-memory cache evicts the least recently used
+entries above 64 entries or 16 MiB per scope. Unversioned portraits and missing
+portraits expire 60 seconds after the server read. Local reuse cannot extend
+that time. Mutations, session changes and privilege changes invalidate the
+affected images. Chat and agent management use separate scopes. When the current
+role's privileges change, other tabs in the session check their own access with
+the server before reloading authorized portraits. The signal contains no permissions
+or images. Receiving tabs do not rebroadcast it.
 A privilege change cancels pending activity reads and rejects their obsolete responses.
 Reads restart under the current privileges without waiting for the old response or
 the next interval. Closing also cancels these reads.
@@ -390,8 +432,8 @@ preserves Vue props, events, slots and references. After a short wait it display
 accessible loading state; exposed methods are called only once the real component is
 available. Failures offer retry without reloading the page. Some browsers
 retain failed module imports, so retry never forces navigation that could discard input.
-Language catalogs remain synchronously available. API data retains its freshness and
-context checks; no general response cache is introduced.
+The English fallback catalogue is merged at build time and immediately available.
+French and Chinese load on demand. Each domain keeps its own freshness and context checks.
 
 With `APP_ENV=dev` (passed to the frontend as `VITE_APP_ENV`), PWA caching is disabled,
 including static builds. It is also disabled when using the Vite server. The worker

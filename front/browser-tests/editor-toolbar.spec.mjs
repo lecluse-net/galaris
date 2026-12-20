@@ -518,7 +518,7 @@ test('formatting can be removed and restored by keyboard across editor resizing'
   await toolbar.getByRole('button', { name: 'Undo', exact: true }).focus()
   await page.keyboard.press('Enter')
   await expect.poll(() => editorHtml(page)).toBe(original)
-  await toolbar.getByRole('button', { name: 'Fullscreen', exact: true }).click()
+  await toolbar.getByRole('button', { name: 'Exit fullscreen', exact: true }).click()
   await page.setViewportSize({ width: 390, height: 844 })
   await expect.poll(() => editorHtml(page)).toBe(original)
   await page.evaluate(value => window.testApp.mount({ component: 'core/util/components/RichTextEditor.vue', props: { profile: 'document', modelValue: value } }), cleaned)

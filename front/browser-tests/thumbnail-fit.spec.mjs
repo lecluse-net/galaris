@@ -7,6 +7,23 @@ const node = (id, kind = 'file') => ({ id, title: `Synthetic ${id}`, node_kind: 
   has_relations: false, relation_count: 0 })
 const chart = page => page.locator('.memory-graph__chart--3d')
 const images = page => chart(page).locator('img')
+// The graph consumes previews from the item viewer. It must not issue its
+// own file, document or thumbnail requests while navigating the scene.
+function trackResourceReads(page) {
+  const reads = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (/^\/api\/(file-share|documents|dream)\//.test(path)) reads.push(path)
+  })
+  return reads
+}
+async function sharePreviews(page, items, bytes) {
+  await page.evaluate(async ({ ids, data }) => {
+    const { thumbnailReady } = await import('/core/util/resourceThumbnailEvents.ts')
+    const blob = new Blob([Uint8Array.from(atob(data), character => character.charCodeAt(0))], { type: 'image/webp' })
+    for (const itemId of ids) thumbnailReady({ agentId: 7, itemId, blob })
+  }, { ids: items.map(item => item.id), data: bytes.toString('base64') })
+}
 async function png(page, width, height) {
   return Buffer.from(await page.evaluate(({ width, height }) => {
     const canvas = document.createElement('canvas')
@@ -29,9 +46,12 @@ for (const cores of [2, 16]) test(`an 84-file directory loads every visible thum
   const directory = node('synthetic-directory', 'directory')
   const bounds = [node('synthetic-top', 'memory'), node('synthetic-bottom', 'memory')]
   await jsonRoute(page, '**/api/memory/graph/roots', {
-    nodes: [directory, ...files, ...bounds], edges: [], has_more: false, next_cursor: null, edges_truncated: false,
-    positions: Object.fromEntries([[directory.id, [0, -280]], [bounds[0].id, [-1400, -900]], [bounds[1].id, [1400, 900]],
-      ...files.map((file, i) => [file.id, [(i % 12 - 5.5) * 80, (Math.floor(i / 12) - 3) * 80]])]),
+    nodes: [directory, ...files, ...bounds], links: [], has_more: false, next_cursor: null, edges_truncated: false,
+    // Use server geometry so the legacy layout does not randomize depths
+    // and hide some of the grid behind neighbouring images.
+    xyz: [[0, -600, -960],
+      ...files.map((_, i) => [(i % 12 - 5.5) * 80, (Math.floor(i / 12) - 3) * 80, -960]),
+      [-1400, -900, -960], [1400, 900, -960]],
   })
   // Exercise the thumbnail budget independently of navigation by restoring a
   // near view with the entire synthetic directory inside the viewport.
@@ -41,18 +61,15 @@ for (const cores of [2, 16]) test(`an 84-file directory loads every visible thum
       camera_3d: { layout_version: 2, position: [0, 0, 0], target: [0, 0, -960] },
     },
   })
-  let reads = 0
-  await page.route('**/api/file-share/items/synthetic-image-*/resources?*', route => route.fulfill({ json: [{
-    id: 'image', name: 'synthetic.png', media_type: 'image/png', size_bytes: bytes.length, uri: 'file://synthetic/image.png',
-  }] }))
-  await page.route('**/api/file-share/items/synthetic-image-*/resources/image/thumbnail?*', route => {
-    reads++
-    return route.fulfill({ contentType: 'image/webp', body: bytes })
-  })
+  const reads = trackResourceReads(page)
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
+  // The draw count only includes markers in the frustum, excluding the
+  // directory and the two framing points outside this close-up.
+  await expect(chart(page)).toHaveAttribute('data-graph3d-nodes', String(files.length))
+  await sharePreviews(page, files, bytes)
   await expect(images(page)).toHaveCount(84)
   await expect.poll(() => images(page).evaluateAll(elements => elements.every(image => image.naturalWidth === 320))).toBe(true)
-  expect(reads).toBe(84)
+  expect(reads).toEqual([])
   const rectangles = await images(page).evaluateAll(elements => elements.map(image => {
     const rect = image.getBoundingClientRect()
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
@@ -74,7 +91,7 @@ for (const cores of [2, 16]) test(`an 84-file directory loads every visible thum
   await expect(images(page)).toHaveCount(0)
   await pan(-1)
   await expect(images(page)).toHaveCount(84)
-  expect(reads).toBe(84)
+  expect(reads).toEqual([])
 })
 
 for (const width of [1920, 390]) for (const [shape, sourceWidth, sourceHeight] of [
@@ -87,27 +104,10 @@ for (const width of [1920, 390]) for (const [shape, sourceWidth, sourceHeight] o
   await jsonRoute(page, '**/api/memory/graph/roots', {
     nodes: [item], edges: [], has_more: false, next_cursor: null, edges_truncated: false,
   })
-  let reads = 0
-  if (shape === 'document') {
-    await jsonRoute(page, '**/api/documents/document?*', {
-      item: { id: 'document', title: 'Synthetic document', document_format: 'text', revision: 1, lock_version: 1,
-        payload: { text: '<h1>Synthetic document</h1>' } }, agent_id: 7,
-    })
-    await page.route('**/api/documents/document/thumbnail?*', route => {
-      reads++
-      return route.fulfill({ contentType: 'image/webp', body: bytes })
-    })
-  } else {
-    await jsonRoute(page, `**/api/file-share/items/${shape}/resources?*`, [{
-      id: 'image', name: `${shape}.png`, media_type: 'image/png', size_bytes: bytes.length, uri: `file://synthetic/${shape}.png`,
-    }])
-    await page.route(`**/api/file-share/items/${shape}/resources/image/thumbnail?*`, route => {
-      reads++
-      return route.fulfill({ contentType: 'image/webp', body: bytes })
-    })
-  }
+  const reads = trackResourceReads(page)
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
   await expect(chart(page)).toHaveAttribute('data-graph3d-nodes', '1')
+  await sharePreviews(page, [item], bytes)
   const approach = async () => {
     for (let i = 0; i < 18; i++) await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
   }
@@ -137,5 +137,5 @@ for (const width of [1920, 390]) for (const [shape, sourceWidth, sourceHeight] o
   await page.getByRole('button', { name: `Show “${kind}” nodes and their relationships`, exact: true }).click()
   await approach()
   await assertProportions()
-  expect(reads).toBe(1)
+  expect(reads).toEqual([])
 })

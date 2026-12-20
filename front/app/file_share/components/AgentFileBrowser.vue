@@ -156,6 +156,7 @@ import { useQuasar, type QTreeNode } from 'quasar'
 import { websocket } from '@/core/websocket'
 import { useFileRevalidation } from '../useFileRevalidation'
 import { isAxiosError } from 'axios'
+import { storeCatalogueReadState } from '@/core/util/facade'
 import { FolderIcon, ResourceAttachments, ResourceDetailDialog, FullscreenPreview, AudioResourcePlayer, browserResourceKind, richLinkTarget, saveBlobAsResource, type ResourceDetailTarget, type AttachmentSource, type ResourceAttachment } from '@/core/util'
 import { fileBrowserService, isDocumentAttachmentCollection, type FileEntry } from '../services/fileBrowserService'
 import { useFileSchemeStore } from '../stores/fileSchemeStore'
@@ -195,10 +196,13 @@ async function openRepository(entry: FileEntry): Promise<void> {
   if (active && currentUri.value === location && previewKey.value === version && repositoryOpening === request) target.value = { kind: 'code', id: workspace.id, title: workspace.label, agentId }
 }
 const schemeStore = useFileSchemeStore()
+const releaseSchemes = schemeStore.retain(agentId)
 const schemes = computed(() => schemeStore.byAgent[agentId] ?? [])
 const { directory, findDirectory, load, cancel, invalidate } = useFileDirectories(agentId, selection,
   uri => schemes.value.find(({ scheme }) => uri.startsWith(`${scheme}://`))?.recommended_listing_limit ?? undefined)
-const schemesLoading = ref(false), schemesError = ref(false)
+const schemeRead = storeCatalogueReadState(schemeStore, String(agentId))
+const schemesLoading = computed(() => schemeRead.pending && !schemeRead.hasSnapshot)
+const schemesError = computed(() => !schemeRead.pending && !schemeRead.hasSnapshot && schemeRead.error !== null)
 const currentUri = ref(''), showTree = ref(false), expanded = ref<string[]>([])
 const consoleDirectory = computed<FileEntry | null>(() => currentUri.value.startsWith('console://') ? {
   uri: currentUri.value, name: breadcrumbs.value.at(-1)?.label ?? currentUri.value, is_collection: true,
@@ -215,7 +219,6 @@ const filePreviewOpen = ref(false)
 const audioPreview = ref<{ key: string; name: string; load: (signal: AbortSignal) => Promise<Blob> } | null>(null)
 const scroll = useTemplateRef<HTMLElement>('scroll')
 const breadcrumbNav = useTemplateRef<HTMLElement>('breadcrumbNav')
-let schemesRequest: AbortController | undefined
 let active = true
 let repositoryOpening = 0
 let ready = false
@@ -309,17 +312,16 @@ function treeNode(entry: FileEntry, ancestors: Set<string> = new Set()): Browser
 }
 const treeNodes = computed(() => schemes.value.filter(scheme => scheme.capabilities.includes('list') && scheme.root_listable !== false).map(scheme => ({ ...treeNode({ uri: `${scheme.scheme}://`,
   name: scheme.label, label_code: scheme.label_code, is_collection: true, media_type: '', size: null, capabilities: scheme.capabilities }), scheme: scheme.scheme })))
-async function loadSchemes(): Promise<void> {
-  schemesRequest?.abort()
-  const request = new AbortController(); schemesRequest = request
-  schemesLoading.value = true; schemesError.value = false
-  try { await schemeStore.load(agentId) }
-  catch { if (!request.signal.aborted) schemesError.value = true }
-  finally { if (!request.signal.aborted) schemesLoading.value = false }
+function loadSchemes(): Promise<void> {
+  return schemeStore.load(agentId).catch(() => undefined)
 }
 function toggleScheme(uri: string, opened: boolean): void {
   if (opened) { openScheme.value = uri; navigate(uri, false) }
   else if (openScheme.value === uri) openScheme.value = null
+}
+function needsListing(path: string): boolean {
+  const state = directory(path)
+  return !state.error && (!state.loaded || (!!state.cursor && !state.entries.some(isMailMessage)))
 }
 function navigate(uri: string, closeTree = true, history: false | 'push' | 'replace' = 'push'): void {
   const previous = currentUri.value
@@ -334,10 +336,6 @@ function navigate(uri: string, closeTree = true, history: false | 'push' | 'repl
   const root = treeNodes.value.find(root => uri.startsWith(root.id))
   openScheme.value = root?.id ?? null
   if (scroll.value) scroll.value.scrollTop = 0
-  const needsListing = (path: string): boolean => {
-    const state = directory(path)
-    return !state.error && (!state.loaded || (!!state.cursor && !state.entries.some(isMailMessage)))
-  }
   const reveal = async (): Promise<void> => {
     if (!active || currentUri.value !== uri || !directory(uri).loaded) return
     const ancestors: string[] = directory(uri).ancestors.map(entry => entry.uri)
@@ -466,10 +464,28 @@ async function search(restart = false): Promise<void> {
   const request = new AbortController(); searchRequest = request
   await loadFilePages(searchState.value, cursor => fileBrowserService.search(agentId, uri, value, cursor, request.signal, selection), request.signal, restart)
 }
-watch([currentUri, searchQuery], () => {
+function restartSearch(): void {
   searchRequest?.abort()
   searchState.value = createDirectoryState()
   void search()
+}
+function discardManagedListing(): void {
+  const cached = findDirectory('file://')
+  if (!cached) return
+  cancel('file://')
+  Object.assign(cached, createDirectoryState())
+}
+watch([currentUri, searchQuery], ([uri, value], [previousUri, previousQuery]) => {
+  // Managed files have no subfolders to reveal in the tree during a search.
+  if (uri === 'file://' && !unlistable.value) {
+    const root = directory(uri)
+    if (value && root.loading) {
+      if (root.cursor) cancel(uri)
+      else discardManagedListing()
+    }
+    if (!value && previousQuery && previousUri === uri && needsListing(uri)) void load(uri)
+  }
+  restartSearch()
 })
 watch(() => filePreviewOpen.value || audioPreview.value !== null || mailMessage.value !== null, value => emit('previewing', value))
 watch(currentUri, async () => { await nextTick(); if (breadcrumbNav.value) breadcrumbNav.value.scrollLeft = breadcrumbNav.value.scrollWidth })
@@ -495,22 +511,16 @@ function revalidateFiles(): void {
     void openUri(retryUri.value, revealOnOpen)
   }
   const uri = currentUri.value
-  const cached = findDirectory('file://')
-  if (cached && uri !== 'file://') {
-    cancel('file://')
-    Object.assign(cached, createDirectoryState())
-  }
-  if (uri === 'file://' && !unlistable.value) {
+  const managed = uri === 'file://' && !unlistable.value
+  if (managed && !searchQuery.value) {
     cancel(uri)
     void load(uri, true).then(() => {
       const state = findDirectory(uri)
       if (state?.error) state.entries = []
     })
-    if (searchQuery.value) {
-      searchRequest?.abort()
-      searchState.value = createDirectoryState()
-      void search(true)
-    }
+  } else {
+    discardManagedListing()
+    if (managed) restartSearch()
   }
   recheck?.abort()
   const opened = audioPreview.value?.key ?? (filePreviewOpen.value ? previewEntries.value[0]?.uri : null)
@@ -541,9 +551,9 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   active = false
+  releaseSchemes()
   websocket.offConnect(scheduleRevalidation)
   recheck?.abort()
-  schemesRequest?.abort()
   searchRequest?.abort()
   uriRequest?.abort()
 })

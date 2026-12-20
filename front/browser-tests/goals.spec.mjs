@@ -1,4 +1,4 @@
-import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPageHidden, setPrivileges } from './fixtures.mjs'
 import { agent, goal } from './data.mjs'
 
 async function goals(page, status = 'ACTIVE', id = 'goal-a', changes = {}) {
@@ -118,6 +118,73 @@ test('a self-learning Goal can pause, resume and save a different recurrence', a
   await dialog.getByRole('tab', { name: 'Edit', exact: true }).click()
   await expect(dialog.getByText('months', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('spinbutton', { name: 'Every', exact: true })).toHaveValue('2')
+})
+
+test('Goal settings catch up once when the tab returns and stop when access is revoked', async ({ page }) => {
+  await page.clock.install()
+  await goals(page)
+  let reads = 0
+  const projections = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (['/api/goals', '/api/goals/tree', '/api/goals/categories'].includes(path)) projections.push(path)
+  })
+  await page.route('**/api/goals/settings', route => {
+    reads++
+    return route.fulfill({ json: { globally_paused: false, goals_paused: reads > 1, schedule_enabled: false,
+      schedule: [], timezone: 'UTC', is_active: true, inactive_reason: null, next_active_at: null } })
+  })
+  await mount(page, 'app/goal/pages/index.vue', { privileges: ['GOAL_CONFIG_EDIT', 'AGENT_MANAGE_ALL'] })
+  await expect(page.getByRole('button', { name: 'Pause all', exact: true })).toBeVisible()
+  await page.evaluate(() => window.testApp.emitSocket('goal_settings.update', { data: {
+    globally_paused: false, schedule_enabled: false, schedule: [], timezone: 'UTC', is_active: true,
+  } }))
+  await page.clock.runFor(1_000)
+  await setPageHidden(page, true)
+  await page.clock.runFor(120_000)
+  expect(reads).toBe(1)
+  await setPageHidden(page, false)
+  await expect(page.getByRole('button', { name: 'Disable pause', exact: true })).toBeVisible()
+  expect(reads).toBe(2)
+  await page.clock.fastForward(60_001)
+  await expect.poll(() => reads).toBe(3)
+  await setPrivileges(page, [])
+  await setPageHidden(page, true)
+  await setPageHidden(page, false)
+  await page.clock.fastForward(60_001)
+  expect(reads).toBe(3)
+  expect(projections).toEqual([])
+})
+
+test('private Goal categories are revalidated when access returns and a pending deletion cannot cross roles', async ({ page }) => {
+  await goals(page)
+  let reads = 0
+  await page.route('**/api/goals/categories', route => route.fulfill({
+    json: [{ id: 8, label: ++reads === 1 ? 'Initial category' : 'Current category' }],
+  }))
+  const writes = []
+  await page.route('**/api/goals/categories/8', route => {
+    writes.push(route.request().method())
+    return route.fulfill({ status: 204 })
+  })
+  await mount(page, 'app/goal/pages/index.vue', { privileges: ['GOAL_EDIT'] })
+  const categories = page.getByRole('tab', { name: 'Categories', exact: true })
+  const manager = page.getByRole('tabpanel', { name: 'Categories', exact: true })
+  const label = manager.getByRole('textbox', { name: 'Category', exact: true })
+  await categories.click()
+  await expect(label).toHaveValue('Initial category')
+  await manager.getByRole('button', { name: 'Delete', exact: true }).click()
+  const deletion = page.getByRole('dialog').filter({ hasText: 'Delete category' })
+  await expect(deletion).toBeVisible()
+  await setPrivileges(page, ['GOAL_CONFIG_ACCESS'])
+  await expect(categories).toHaveCount(0)
+  await expect(deletion).toHaveCount(0)
+  expect(reads).toBe(1)
+  await setPrivileges(page, ['GOAL_EDIT'])
+  await categories.click()
+  await expect(label).toHaveValue('Current category')
+  expect(reads).toBe(2)
+  expect(writes).toEqual([])
 })
 
 test('Pause all and resume apply only to the visible Goal tab', async ({ page }) => {
@@ -405,6 +472,8 @@ for (const width of [390, 1440]) {
     const edit = async () => {
       await view.click()
       await dialog.getByRole('tab', { name: 'Edit', exact: true }).click()
+      // The async description editor establishes the scroll position of the controls below it.
+      await expect(dialog.locator('[data-editor-surface]')).toHaveText(goal.description)
     }
     for (const [unit, value, seconds] of [
       ['seconds', 90, 90], ['days', 3, 259200], ['weeks', 2, 1209600],

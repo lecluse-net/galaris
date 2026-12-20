@@ -86,11 +86,24 @@ test('an external account login failure never renews the application session', a
   assert.equal(client.requests, 0)
 })
 
-test('concurrent expired requests share one refresh', async () => {
+test('concurrent and late rejections of the same access token share one refresh', async () => {
   const client = setup()
   await Promise.all([client.expiredRequest(), client.expiredRequest()])
   assert.equal(client.refreshes, 1)
   assert.equal(client.requests, 2)
+  await client.rejectRequest({
+    response: { status: 401 },
+    config: { url: '/chat/status', headers: { Authorization: 'Bearer old' }, _sessionGeneration: client.sessionGeneration() },
+  })
+  assert.equal(client.refreshes, 1)
+  assert.equal(client.requests, 3)
+  // An early navigation may have left the browser just before restoration began.
+  await client.rejectRequest({
+    response: { status: 401 },
+    config: { method: 'get', url: '/auth/users', headers: {}, _sessionGeneration: client.sessionGeneration() },
+  })
+  assert.equal(client.refreshes, 1)
+  assert.equal(client.requests, 4)
 })
 
 function networkFailure(method = 'get') {

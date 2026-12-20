@@ -232,22 +232,106 @@ test('a failed delivery outside the current page can be found and retried withou
   await expect(trace.getByRole('button', { name: /Retry/ })).toHaveCount(0)
 })
 
+const date = '2026-01-02T00:00:00Z'
+const receipt = id => ({ id, subject_id: 'subject-' + id, subject_kind: 'document', subject_preview: 'Preview ' + id,
+  status: 'success', mechanism_key: 'memory.document_structure', attempts: 1, created_at: date, updated_at: date,
+  agent_id: null, llm_calls: [], result_count: 0, cost: 0, prepared_payload: null })
+const overview = {
+  runtime: { status: 'stopped', phase: 'stopped', reason: 'not_started', worker_running: false,
+    cycle_count: 0, last_cycle_at: null, next_cycle_at: null },
+  total_operations: 2, completed_operations: 2, pending_operations: 0, terminal_work_items: 0,
+  unscanned_work_items: 0, running_receipts: 0, retry_receipts: 0, successful_receipts: 2,
+  error_receipts: 0, memories_created: 0, memories_linked: 0, total_cost: 0, mechanisms: [],
+}
+
+test('Dream refreshes visible history and affected receipts, with a full catch-up on return or reconnect', async ({ page }) => {
+  await page.clock.install()
+  let summaries = 0, lists = 0, details = 0
+  await page.route('**/api/dream/overview', route => {
+    summaries++
+    return route.fulfill({ json: overview })
+  })
+  await page.route('**/api/dream/receipts?*', route => route.fulfill({ json: {
+    ...history, total: 1, items: [{ ...receipt('current'), subject_preview: 'Snapshot ' + ++lists }],
+  } }))
+  await page.route('**/api/dream/receipts/current', route => route.fulfill({ json: {
+    ...receipt('current'), subject_id: 'Subject revision ' + ++details,
+  } }))
+  const notify = async (...ids) => {
+    await page.evaluate(async ids => {
+      for (const id of ids) await window.testApp.emitSocket('dream.update', { data: { scope: 'receipt', id } })
+    }, ids)
+    await page.clock.fastForward(300)
+  }
+  const visibility = hidden => page.evaluate(hidden => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  await mount(page, 'app/dream/pages/index.vue', {
+    route: '/dream', privileges: ['DREAM_ACCESS', 'AGENT_MANAGE_ALL'],
+  })
+  await expect(page.getByRole('button', { name: /Errors/ })).toBeVisible()
+  await notify('first', 'second')
+  await expect.poll(() => summaries).toBe(2)
+  expect(lists).toBe(0)
+  await page.getByRole('tab', { name: 'History', exact: true }).click()
+  await page.getByText('Snapshot 1', { exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('Subject revision 1')).toBeVisible()
+  await notify('another')
+  await expect(page.getByText('Snapshot 2', { exact: true })).toHaveCount(1)
+  expect([summaries, lists, details]).toEqual([3, 2, 1])
+  await notify('current', 'another')
+  await expect(dialog.getByText('Subject revision 2')).toBeVisible()
+  await visibility(true)
+  await notify('current')
+  await notify('another')
+  expect([summaries, lists, details]).toEqual([4, 3, 2])
+  await visibility(false)
+  await expect(dialog.getByText('Subject revision 3')).toBeVisible()
+  await page.evaluate(() => window.testApp.emitSocket('connect'))
+  await page.clock.fastForward(300)
+  await expect(dialog.getByText('Subject revision 4')).toBeVisible()
+  expect([summaries, lists, details]).toEqual([6, 5, 4])
+})
+
+test('a Dream history filter supersedes a slow page without rereading the overview', async ({ page }) => {
+  let summaries = 0
+  const second = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  await page.route('**/api/dream/overview', route => {
+    summaries++
+    return route.fulfill({ json: overview })
+  })
+  await page.route('**/api/dream/receipts?*', async route => {
+    const params = new URL(route.request().url()).searchParams
+    const number = Number(params.get('page'))
+    const status = params.get('status') ?? 'all'
+    if (number === 2) { second.resolve(); await release.promise }
+    return route.fulfill({ json: { ...history, page: number, total: 51, items: [receipt(status + '-' + number)] } })
+  })
+  await mount(page, 'app/dream/pages/index.vue', {
+    route: '/dream', privileges: ['DREAM_ACCESS', 'AGENT_MANAGE_ALL'],
+  })
+  await page.getByRole('tab', { name: 'History', exact: true }).click()
+  await expect(page.getByText('Preview all-1', { exact: true })).toBeVisible()
+  try {
+    await page.getByRole('button', { name: 'Next page', exact: true }).click()
+    await second.promise
+    await page.getByRole('combobox', { name: 'Status', exact: true }).click()
+    await page.getByRole('option', { name: 'Success', exact: true }).click()
+    await expect(page.getByText('Preview success-1', { exact: true })).toBeVisible()
+  } finally { release.resolve() }
+  expect(summaries).toBe(1)
+  await expect(page.getByText('Preview all-2', { exact: true })).toHaveCount(0)
+})
+
 test('a late source receipt cannot replace the next receipt opened from Events', async ({ page }) => {
-  const date = '2026-01-02T00:00:00Z'
   const links = ['earlier', 'current'].map(key => ({
     id: 'delivery-' + key, occurrence_id: 'occurrence-' + key, dream_receipt_id: key, event_type: 'dream.run.started',
     rule_key: key, source: 'dream', level: 'normal', action, attempts: 1, ruleset_id: 1, status: 'success', updated_at: date,
   }))
-  const receipt = id => ({ id, subject_id: 'subject-' + id, subject_kind: 'document', subject_preview: 'Preview ' + id,
-    status: 'success', mechanism_key: 'memory.document_structure', attempts: 1, created_at: date, updated_at: date,
-    agent_id: null, llm_calls: [], result_count: 0, cost: 0, prepared_payload: null })
-  await page.route('**/api/dream/overview', route => route.fulfill({ json: {
-    runtime: { status: 'stopped', phase: 'stopped', reason: 'not_started', worker_running: false,
-      cycle_count: 0, last_cycle_at: null, next_cycle_at: null },
-    total_operations: 2, completed_operations: 2, pending_operations: 0, terminal_work_items: 0,
-    unscanned_work_items: 0, running_receipts: 0, retry_receipts: 0, successful_receipts: 2,
-    error_receipts: 0, memories_created: 0, memories_linked: 0, total_cost: 0, mechanisms: [],
-  } }))
+  await page.route('**/api/dream/overview', route => route.fulfill({ json: overview }))
   await page.route('**/api/dream/receipts?*', route => route.fulfill({ json: { ...history, total: 2, items: links.map(item => receipt(item.dream_receipt_id)) } }))
   await page.route('**/api/dream/events', route => route.fulfill({ json: snapshot }))
   await page.route('**/api/dream/events/deliveries?*', route => route.fulfill({ json: { ...history, total: 2, items: links } }))

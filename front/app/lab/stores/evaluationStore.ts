@@ -1,4 +1,5 @@
-import { hasStoreCatalogueRead, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
+import { sessionGeneration } from '@/core/api'
+import { hasStoreCatalogueReader, invalidateStoreCatalogue, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import {
   evaluationService,
@@ -11,6 +12,7 @@ import {
 import { labWorkbenchService, type LabDescriptor } from '../services/labWorkbenchService'
 
 interface EvaluationState {
+  accessRevision: number
   config: LabConfig | null
   descriptors: LabDescriptor[]
   work_items: LabWorkReference[]
@@ -25,8 +27,14 @@ interface EvaluationState {
   error: unknown
 }
 
+function captureAccess(store: EvaluationState) {
+  const session = sessionGeneration(), revision = store.accessRevision
+  return () => session === sessionGeneration() && revision === store.accessRevision
+}
+
 export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', {
   state: (): EvaluationState => ({
+    accessRevision: 0,
     config: null,
     descriptors: [],
     work_items: [],
@@ -53,18 +61,19 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
   },
   actions: {
     loadConfig(force = false): Promise<void> {
-      return loadStoreCatalogue(this, 'config', async current => {
-        const { data } = await evaluationService.config()
+      return loadStoreCatalogue(this, 'config', async (current, signal) => {
+        const { data } = await evaluationService.config(signal)
         if (current()) this.config = data
       }, force, () => { this.config = null })
     },
     loadDescriptors(): Promise<void> {
-      return loadStoreCatalogue(this, 'descriptors', async current => {
-        const rows = await labWorkbenchService.descriptors()
+      return loadStoreCatalogue(this, 'descriptors', async (current, signal) => {
+        const rows = await labWorkbenchService.descriptors(signal)
         if (current()) this.descriptors = rows
       }, false, () => { this.descriptors = [] })
     },
     async loadAll(): Promise<void> {
+      const current = captureAccess(this)
       this.loading = true
       this.error = null
       try {
@@ -72,6 +81,7 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
           this.loadConfig(),
           evaluationService.work_items(),
         ])
+        if (!current()) return
         this.$patch(state => {
           state.work_items = work_items.data
           if (!state.selectedWorkId || !state.work_items.some(item => item.work_id === state.selectedWorkId)) {
@@ -80,22 +90,27 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
         })
         if (this.selectedWorkId) await this.loadDiagnoses(this.selectedWorkId)
       } catch (error) {
+        if (!current()) return
         this.error = error
         throw error
       } finally {
-        this.loading = false
+        if (current()) this.loading = false
       }
     },
     async loadCandidates(search = ''): Promise<void> {
+      const current = captureAccess(this)
       this.candidatesLoading = true
       try {
-        this.candidates = (await evaluationService.candidates(search)).data
+        const { data } = await evaluationService.candidates(search)
+        if (current()) this.candidates = data
       } finally {
-        this.candidatesLoading = false
+        if (current()) this.candidatesLoading = false
       }
     },
     async addWork(workId: string): Promise<void> {
+      const current = captureAccess(this)
       const reference = (await evaluationService.addWork(workId)).data
+      if (!current()) return
       this.$patch(state => {
         const existing = state.work_items.findIndex(item => item.work_id === workId)
         if (existing >= 0) state.work_items.splice(existing, 1, reference)
@@ -106,7 +121,9 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
       await this.loadDiagnoses(workId)
     },
     async removeWork(workId: string): Promise<void> {
+      const current = captureAccess(this)
       await evaluationService.removeWork(workId)
+      if (!current()) return
       this.$patch(state => {
         state.work_items = state.work_items.filter(item => item.work_id !== workId)
         if (state.selectedWorkId === workId) {
@@ -125,9 +142,11 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
       this.selectedDiagnosisId = diagnosisId
     },
     async loadDiagnoses(workId: string): Promise<void> {
+      const current = captureAccess(this)
       this.diagnosesLoadingWorkId = workId
       try {
         const diagnoses = (await evaluationService.diagnoses(workId)).data
+        if (!current()) return
         this.$patch(state => {
           state.diagnoses[workId] = diagnoses
           if (state.selectedWorkId === workId) {
@@ -138,7 +157,7 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
           }
         })
       } finally {
-        if (this.diagnosesLoadingWorkId === workId) this.diagnosesLoadingWorkId = null
+        if (current() && this.diagnosesLoadingWorkId === workId) this.diagnosesLoadingWorkId = null
       }
     },
     async analyzeWork(
@@ -146,9 +165,11 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
       language: 'fr' | 'en' | 'zh',
       userContext: string,
     ): Promise<WorkAnalysis> {
+      const current = captureAccess(this)
       this.analyzingWorkId = workId
       try {
         const diagnosis = (await evaluationService.analyzeWork(workId, language, userContext)).data
+        if (!current()) return diagnosis
         this.$patch(state => {
           const history = state.diagnoses[workId] ?? []
           state.diagnoses[workId] = [
@@ -159,15 +180,25 @@ export const useEvaluationStore = withSessionScope(defineStore('evaluationLab', 
         })
         return diagnosis
       } finally {
-        this.analyzingWorkId = null
+        if (current()) this.analyzingWorkId = null
       }
     },
   },
 }), {
   flags: { loadAll: 'loading', loadCandidates: 'candidatesLoading' },
-  subscribe(store) {
-    return onSessionReadInvalidation('llm-options', () => {
-      if (hasStoreCatalogueRead(store, 'config')) void store.loadConfig(true).catch(() => undefined)
+  subscribe(store, reset) {
+    const models = onSessionReadInvalidation('llm-options', () => {
+      if (hasStoreCatalogueReader(store, 'config')) void store.loadConfig(true).catch(() => undefined)
+      else {
+        invalidateStoreCatalogue(store, 'config')
+        store.config = null
+      }
     })
+    const access = onSessionReadInvalidation('privileges', () => {
+      const revision = store.accessRevision + 1
+      reset()
+      store.accessRevision = revision
+    })
+    return () => { models(); access() }
   },
 })

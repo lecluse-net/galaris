@@ -5,6 +5,17 @@ import { deepMergeMessages, type LocaleMessages } from './core/i18n/merge.ts'
 
 const importedCatalogs = new Set(['app/lab/processI18n.ts', 'app/process/nativeI18n.ts'])
 
+function object(value: unknown, file: string): LocaleMessages {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid catalog: ${file}`)
+  return value as LocaleMessages
+}
+
+export function selectCatalogLocale(catalog: unknown, file: string, locale: string): LocaleMessages {
+  const messages = object(catalog, file)[locale]
+  if (!messages) throw new Error(`${file}: missing locale ${locale}`)
+  return object(messages, file)
+}
+
 /** Evaluate only the repository's reviewed catalog data and its two shared catalogs. */
 export function readLocaleCatalog(root: string, locale: string, onRead: (file: string) => void = () => {}): LocaleMessages {
   const cache = new Map<string, LocaleMessages>()
@@ -30,10 +41,6 @@ export function readLocaleCatalog(root: string, locale: string, onRead: (file: s
     cache.set(relative, exports)
     return exports
   }
-  function object(value: unknown, file: string): LocaleMessages {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid catalog: ${file}`)
-    return value as LocaleMessages
-  }
   function catalogs(directory: string): string[] {
     return fs.readdirSync(path.join(root, directory), { withFileTypes: true }).flatMap(entry => {
       const relative = path.posix.join(directory, entry.name)
@@ -43,9 +50,9 @@ export function readLocaleCatalog(root: string, locale: string, onRead: (file: s
   const base = `core/i18n/locales/${locale}.ts`
   const messages = deepMergeMessages({}, object(read(base).default, base))
   for (const file of ['app', 'core', 'bridge'].flatMap(catalogs).sort()) {
-    const catalog = object(read(file).default, file)
-    if (locale === 'zh') deepMergeMessages(messages, object(catalog.en, file))
-    deepMergeMessages(messages, object(catalog[locale], file))
+    const catalog = read(file).default
+    if (locale === 'zh') deepMergeMessages(messages, selectCatalogLocale(catalog, file, 'en'))
+    deepMergeMessages(messages, selectCatalogLocale(catalog, file, locale))
   }
   return messages
 }

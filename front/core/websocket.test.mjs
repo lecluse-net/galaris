@@ -15,6 +15,7 @@ function setup(initialToken = 'token', recover = async () => {}) {
   let authenticate = () => {}
   let authPayload
   const socket = {
+    io: { opts: {}, timeout() { return 20_000 } },
     active: false,
     connected: false,
     connections: 0,

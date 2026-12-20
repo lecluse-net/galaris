@@ -72,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { useParamsStore } from '@/core/params'
@@ -98,7 +98,7 @@ const fields = [
 const form = reactive<Record<string, string>>(Object.fromEntries(fields.map(field => [field.name, ''])))
 const clearedSecrets = reactive(new Set<string>())
 const initialized = ref(false)
-const loading = ref(true)
+const loading = ref(false)
 const loadError = ref(false)
 const busy = ref(false)
 const defaultGalarisUrl = ref('')
@@ -113,19 +113,39 @@ watch(() => params.params, items => {
   if (initialized.value || !items.some(item => item.name === 'PROCESS_N8N_BASE_URL')) return
   for (const field of fields) form[field.name] = field.secret ? '' : (params.getParamValue(field.name) ?? '')
   initialized.value = true
-}, { immediate: true, deep: true })
+}, { immediate: true })
 watch(form, () => { result.value = null }, { deep: true, flush: 'sync' })
 watch(canEdit, () => { generation++; result.value = null })
-onUnmounted(() => { generation++ })
+let defaultsRequest: AbortController | undefined
+onUnmounted(() => { generation++; defaultsRequest?.abort() })
 
 async function loadDefaults(): Promise<void> {
+  if (loading.value) return
+  const request = new AbortController()
+  defaultsRequest = request
   loading.value = true
   loadError.value = false
-  try { defaultGalarisUrl.value = (await configurationService.defaults()).galaris_base_url }
-  catch { loadError.value = true }
-  finally { loading.value = false }
+  try {
+    const defaults = await configurationService.defaults(request.signal)
+    if (!request.signal.aborted) defaultGalarisUrl.value = defaults.galaris_base_url
+  } catch {
+    if (!request.signal.aborted) loadError.value = true
+  } finally {
+    if (defaultsRequest === request) {
+      defaultsRequest = undefined
+      loading.value = false
+    }
+  }
 }
-onMounted(loadDefaults)
+watch(() => initialized.value && !form.PROCESS_GALARIS_BASE_URL?.trim(), needsDefault => {
+  if (needsDefault) {
+    if (!defaultGalarisUrl.value) void loadDefaults()
+    return
+  }
+  defaultsRequest?.abort()
+  defaultsRequest = undefined
+  loadError.value = loading.value = false
+}, { immediate: true })
 
 function clearSecret(name: string): void {
   showConfirmationDialog({ title: t('configuration.clearSecretTitle'), message: t('configuration.clearSecretMessage'), cancel: true })

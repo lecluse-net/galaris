@@ -569,7 +569,7 @@ for (const mobile of [false, true]) {
       for (const button of await otherGlobal.getByRole('button').all()) await expect(button).toBeEnabled()
       expect(writes).toEqual([])
       const row = page.locator(mobile ? '.authorization-mobile-card' : 'tbody tr').filter({ hasText: 'external_read' })
-      await setPrivileges(page, ['CONNECTION_ACCESS'])
+      await setPrivileges(page, ['PERMISSION_ACCESS'])
       await expect(row.getByRole('group')).toHaveCount(0)
       await expect(row.getByText(labels.inherit, { exact: true })).toHaveCount(0)
       await expect(row.getByText(labels[defaultState], { exact: true }).first()).toBeVisible()
@@ -639,7 +639,7 @@ for (const mobile of [false, true]) {
       await mount(page, 'app/connection/components/AuthorizationManager.vue', { locale, privileges })
       await expect(global.getByRole('button', { name: labels.disabled, exact: true })).toHaveAttribute('aria-pressed', 'true')
       for (const button of await local.getByRole('button').all()) await expect(button).toHaveAttribute('aria-pressed', 'false')
-      await setPrivileges(page, ['CONNECTION_ACCESS'])
+      await setPrivileges(page, ['PERMISSION_ACCESS'])
       await expect(row.getByRole('group')).toHaveCount(0)
       await expect(row.getByText(labels.inherit, { exact: true })).toHaveCount(1)
       await expect(row.getByText(labels.disabled, { exact: true }).first()).toBeVisible()
@@ -877,6 +877,42 @@ async function routes(page) {
     })
   }
 }
+
+test('Authorizations refreshes on return after a connection change and keeps a valid selection', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 1000 })
+  await routes(page)
+  await jsonRoute(page, '**/api/mail/status', { enabled: false })
+  const rows = connections.map(connection => ({ ...connection }))
+  const optional = rows.find(row => row.id === 5)
+  let reads = 0
+  await page.route('**/api/connections/permission-options?*', route => {
+    reads++
+    return route.fulfill({ json: permissionOptions(rows.filter(row => row.active)) })
+  })
+  await page.route('**/api/connections/5', route => {
+    Object.assign(optional, route.request().postDataJSON())
+    return route.fulfill({ json: optional })
+  })
+  await mount(page, 'app/index/pages/services.vue', { route: '/services?tab=authorizations', privileges })
+  const selector = page.getByRole('combobox', { name: 'Select a connection (agent + connector)', exact: true })
+  await selector.click()
+  await expect(page.getByRole('option', { name: 'Alice Example — Optional Service', exact: true })).toBeVisible()
+  await page.getByRole('option', { name: 'Alice Example — Galaris', exact: true }).click()
+  await expect(page.getByText('system_read', { exact: true })).toBeVisible()
+  await page.getByRole('tab', { name: 'Connections', exact: true }).click()
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  const toggle = page.getByRole('row').filter({ hasText: 'Optional Service' }).getByRole('switch')
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  expect(reads).toBe(1)
+  await page.getByRole('tab', { name: 'Authorizations', exact: true }).click()
+  await expect(selector).toHaveValue('Alice Example — Galaris')
+  await expect(page.getByText('system_read', { exact: true })).toBeVisible()
+  await selector.click()
+  await expect(page.getByRole('option', { name: 'Alice Example — Galaris', exact: true })).toBeVisible()
+  await expect(page.getByRole('option', { name: 'Alice Example — Optional Service', exact: true })).toHaveCount(0)
+  expect(reads).toBe(2)
+})
 
 for (const mobile of [false, true]) {
   for (const component of ['ConnectionList', 'AuthorizationManager']) {

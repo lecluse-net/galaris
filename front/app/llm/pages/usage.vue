@@ -81,7 +81,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { QTableColumn } from 'quasar'
 import { apiErrorDetail, isCancelledRequest } from '@/core/api'
@@ -91,7 +91,8 @@ import { startVisiblePolling } from '@/core/util/facade'
 import BudgetAccount from '../components/BudgetAccount.vue'
 import BudgetCreditRequests from '../components/BudgetCreditRequests.vue'
 import BudgetGauge from '../components/BudgetGauge.vue'
-import { budgetChanged, budgetPeriods, budgetService, canGrantCredit, type AccountBudget, type BudgetPeriod, type CreditRequest, type ManagedAccountBudget } from '../services/budgetService'
+import { budgetPeriods, budgetService, canGrantCredit, type AccountBudget, type BudgetPeriod, type CreditRequest, type ManagedAccountBudget } from '../services/budgetService'
+import { useLiveBudget } from '../stores/budgetStore'
 
 type Kind = 'grant' | 'request' | 'policy'
 interface DialogState { kind: Kind; account: AccountBudget; operationId: string }
@@ -100,11 +101,14 @@ const limitInputFormat = new Intl.NumberFormat('en-US', {
   useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 2,
 })
 const auth = useAuthStore()
-const overview = ref<Awaited<ReturnType<typeof budgetService.me>>>()
-const managed = ref<ManagedAccountBudget[]>([])
+const budget = useLiveBudget('page')
+const overview = computed(() => budget.overview)
+const managed = shallowRef<ManagedAccountBudget[]>([])
 const pagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
-const loading = ref(false)
-const failed = ref(false)
+const managedLoading = ref(false)
+const managedFailed = ref(false)
+const loading = computed(() => !overview.value && (budget.loading || managedLoading.value))
+const failed = computed(() => budget.failed || managedFailed.value)
 let controller: AbortController | undefined
 let stopPolling: (() => void) | undefined
 const dialog = ref<DialogState | null>(null)
@@ -145,31 +149,38 @@ const canSubmit = computed(() => {
   return kind === 'policy'
 })
 
-async function load() {
-  controller?.abort()
+function load() {
+  if (budget.failed) void budget.refresh()
+  if (managedFailed.value) void loadManaged()
+}
+
+async function loadManaged() {
+  if (!stopPolling || !auth.isAuthenticated) return
   const user = auth.user?.id
   if (user === undefined) return
+  controller?.abort()
   const current = new AbortController()
   controller = current
-  loading.value = overview.value === undefined
+  managedLoading.value = true
   try {
-    const [own, others] = await Promise.allSettled([
-      budgetService.me(current.signal),
-      budgetService.managed(pagination.value.page, pagination.value.rowsPerPage, current.signal),
-    ])
+    const result = await budgetService.managed(pagination.value.page, pagination.value.rowsPerPage, current.signal)
     if (current.signal.aborted || auth.user?.id !== user) return
-    if (own.status === 'fulfilled') overview.value = own.value
-    managed.value = others.status === 'fulfilled' ? others.value.items : []
-    pagination.value.rowsNumber = others.status === 'fulfilled' ? others.value.total : 0
-    failed.value = own.status === 'rejected' || others.status === 'rejected'
+    managed.value = result.items
+    pagination.value.rowsNumber = result.total
+    managedFailed.value = false
+  } catch {
+    if (current.signal.aborted || auth.user?.id !== user) return
+    managed.value = []
+    pagination.value.rowsNumber = 0
+    managedFailed.value = true
   } finally {
-    if (!current.signal.aborted) loading.value = false
+    if (!current.signal.aborted) managedLoading.value = false
   }
 }
 
 function requestPage({ pagination: next }: { pagination: { page: number; rowsPerPage: number } }) {
   pagination.value = { ...pagination.value, page: next.page, rowsPerPage: next.rowsPerPage }
-  void load()
+  void loadManaged()
 }
 
 function limitInputValue(limit: string | null): string {
@@ -204,56 +215,60 @@ function close() {
   dialog.value = null
 }
 
-function refreshAfterChange() {
-  window.dispatchEvent(new Event(budgetChanged))
-  return load()
-}
-
 async function reviewRequest(request: CreditRequest, decision: 'approved' | 'rejected') {
   if (reviewing.value) return
+  const revision = budget.revision
   reviewing.value = true
   reviewError.value = ''
   try {
     await budgetService.review(request.id, decision)
-    await refreshAfterChange()
+    if (revision === budget.revision) await loadManaged()
   } catch (error) {
-    if (!isCancelledRequest(error)) reviewError.value = apiErrorDetail(error) ?? t('inferenceBudget.actionFailed')
+    if (revision === budget.revision && !isCancelledRequest(error)) reviewError.value = apiErrorDetail(error) ?? t('inferenceBudget.actionFailed')
   } finally {
-    reviewing.value = false
+    if (revision === budget.revision) reviewing.value = false
   }
 }
 
 async function submit() {
   const current = dialog.value
   if (!current || !canSubmit.value || saving.value) return
+  const revision = budget.revision
   saving.value = true
   actionError.value = ''
   try {
     if (current.kind === 'request') await budgetService.request(period.value, amount.value)
     else if (current.kind === 'grant') await budgetService.grant(current.account.user_id, period.value, amount.value, current.operationId)
     else await budgetService.policy(current.account.user_id, editedLimits(current.account))
+    if (revision !== budget.revision) return
     if (dialog.value === current) close()
-    await refreshAfterChange()
+    if (current.account.user_id === auth.user?.id) await budget.refresh(true)
+    else await loadManaged()
   } catch (error) {
     if (dialog.value === current) actionError.value = apiErrorDetail(error) ?? t('inferenceBudget.actionFailed')
   } finally {
-    saving.value = false
+    if (revision === budget.revision) saving.value = false
   }
 }
 
-watch(() => auth.user?.id, () => {
+watch(() => budget.revision, () => {
+  controller?.abort()
+  managedFailed.value = managedLoading.value = reviewing.value = saving.value = false
   close()
   reviewError.value = ''
-  overview.value = undefined
   managed.value = []
   pagination.value = { page: 1, rowsPerPage: 50, rowsNumber: 0 }
-  void load()
-})
+  void loadManaged()
+}, { flush: 'sync' })
 onMounted(() => {
-  void load()
-  stopPolling = startVisiblePolling(() => dialog.value ? undefined : load(), 30_000)
+  stopPolling = startVisiblePolling(() => dialog.value || managedLoading.value ? undefined : loadManaged(), 30_000)
+  void loadManaged()
 })
-onUnmounted(() => { controller?.abort(); stopPolling?.() })
+onBeforeUnmount(() => {
+  controller?.abort()
+  stopPolling?.()
+  stopPolling = undefined
+})
 </script>
 
 <style scoped>

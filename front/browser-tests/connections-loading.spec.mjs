@@ -1,4 +1,4 @@
-import { test, expect, mount, jsonRoute } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 for (const width of [390, 1440]) test(`Calendar connection owns its interval without loading calendars (${width})`, async ({ page }, testInfo) => {
   await page.setViewportSize({ width, height: 1000 })
@@ -43,7 +43,8 @@ for (const width of [390, 1440]) test(`One Mail provider retains multiple accoun
     { id: 8, label: 'Team Agent', has_avatar: false, teams: [team] },
   ])
   await jsonRoute(page, '**/api/connections/service-options', [tool])
-  await jsonRoute(page, '**/api/mail/approvers', [])
+  let directoryReads = 0
+  await page.route('**/api/mail/approvers', route => { directoryReads++; return route.fulfill({ json: [] }) })
   await jsonRoute(page, '**/api/mail/status', { enabled: true })
   await page.route('**/api/connections/overview?*', route => route.fulfill({ json: accounts }))
   const writes = []
@@ -88,7 +89,38 @@ for (const width of [390, 1440]) test(`One Mail provider retains multiple accoun
   await page.getByRole('option', { name: 'Alice Example', exact: true }).click()
   await expect(page.getByText('first@example.org', { exact: true })).toBeVisible()
   await expect(page.getByText('second@example.org', { exact: true })).toBeVisible()
+  expect(directoryReads).toBe(0)
   await page.screenshot({ path: testInfo.outputPath('same-provider-mail-accounts.png'), fullPage: true })
+})
+
+test('connection labels respect access and a user field opens with current eligible reviewers', async ({ page }) => {
+  const tool = { id: 8, code: 'synthetic_mail', label: 'Synthetic Mail', can_disable: true, has_mail: true,
+    global_params: {}, connection_schema: { params: { user_id: { type: 'user', label: 'Reviewer', required: false } } } }
+  const row = { id: 42, service_id: 8, agent_id: 7, active: true, params: { user_id: '13' }, configured_params: [] }
+  const privileges = ['CONNECTION_ACCESS', 'CONNECTION_EDIT']
+  await jsonRoute(page, '**/api/connections/service-options', [tool])
+  await jsonRoute(page, '**/api/mail/status', { enabled: true })
+  await jsonRoute(page, '**/api/connections/overview?*', [row])
+  await jsonRoute(page, '**/api/connections/42/params?*', { ...row, connection_id: row.id })
+  let label = 'Synthetic reviewer'
+  await page.route('**/api/mail/approvers', route => route.fulfill({ json: [{ id: 13, label, email: 'reviewer@example.test' }] }))
+  await mount(page, 'app/connection/components/ConnectionList.vue', { privileges })
+  await expect(page.getByText(label, { exact: true })).toBeVisible()
+  await setPrivileges(page, [])
+  await expect(page.getByText(label, { exact: true })).toHaveCount(0)
+  label = 'Current reviewer'
+  await setPrivileges(page, privileges)
+  await expect(page.getByText(label, { exact: true })).toBeVisible()
+  label = 'Renamed reviewer'
+  await page.getByText('Current reviewer', { exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText(/Renamed reviewer.*reviewer@example\.test/)).toBeVisible()
+  await setPrivileges(page, [])
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByText(/reviewer@example\.test/)).toHaveCount(0)
+  label = 'Restored reviewer'
+  await setPrivileges(page, privileges)
+  await expect(dialog.getByText(/Restored reviewer.*reviewer@example\.test/)).toBeVisible()
 })
 
 for (const width of [390, 1440]) test(`Mail folders can be listed, checked and saved with retry (${width})`, async ({ page }, testInfo) => {
@@ -162,12 +194,20 @@ for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 1000 })
     const connection = { id: 42, service_id: 8, agent_id: 7, active: true }
     const params = { host: 'initial.example.test', token: null }
-    const tool = { id: 8, code: 'synthetic_connector', label: 'Synthetic connector', can_disable: true, can_edit: true,
+    const tool = { id: 8, code: 'synthetic_connector', label: 'Synthetic connector', description: '', can_disable: true, can_edit: true,
       has_function_permissions: true,
       connection_schema: { params: { host: { type: 'string', label: 'Service host', required: false }, token: { type: 'password', label: 'Token', required: false } } }, global_params: {} }
     await jsonRoute(page, '**/api/services', [tool])
     await jsonRoute(page, '**/api/services/capabilities', [])
-    await jsonRoute(page, '**/api/connections/service-options', [tool])
+    let serviceReads = 0
+    await page.route('**/api/connections/service-options', route => {
+      serviceReads++
+      return route.fulfill({ json: [tool] })
+    })
+    await page.route('**/api/services/8', route => {
+      tool.label = route.request().postDataJSON().label
+      return route.fulfill({ json: tool })
+    })
     await jsonRoute(page, '**/api/agents?*', [{ id: 7, first_name: 'Synthetic', last_name: 'Agent', agent_driver: 'internal' }])
     for (const endpoint of ['mail/approvers', 'file-share/bridges', 'messenger/bridges']) {
       await jsonRoute(page, `**/api/${endpoint}`, [])
@@ -210,18 +250,28 @@ for (const width of [390, 1440]) {
     await expect(rows).toContainText('initial.example.test')
     expect(overviewReads).toBe(1)
     await page.getByRole('tab', { name: 'Services', exact: true }).click()
+    await page.getByRole('button', { name: 'Edit service', exact: true }).click()
+    const editor = page.getByRole('dialog')
+    await editor.getByLabel('Label *', { exact: true }).fill('Updated connector')
+    await editor.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(editor).toHaveCount(0)
+    expect(serviceReads).toBe(1)
     params.host = 'reopened.example.test'
     await page.getByRole('tab', { name: 'Connections', exact: true }).click()
     await expect(rows).toContainText('reopened.example.test')
+    await expect(rows).toContainText('Updated connector')
+    expect(serviceReads).toBe(2)
     expect(overviewReads).toBe(2)
     expect(parameterReads).toBe(0)
     await page.getByRole('tab', { name: 'Services', exact: true }).click()
     failNext = true
     await page.getByRole('tab', { name: 'Connections', exact: true }).click()
-    await expect(page.getByRole('alert')).toContainText('Error while loading available connections')
+    const connectionError = page.getByRole('alert').filter({ hasText: 'Error while loading available connections' })
+    await expect(connectionError).toBeVisible()
     await expect(rows).toContainText('reopened.example.test')
-    await page.getByRole('button', { name: 'Retry', exact: true }).click()
-    await expect(page.getByRole('alert')).toHaveCount(0)
+    await connectionError.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect(connectionError).toHaveCount(0)
+    expect(serviceReads).toBe(2)
     await page.getByRole('button', { name: 'All', exact: true }).click()
     await rows.getByRole('switch').click()
     await expect.poll(() => connection.active).toBe(false)

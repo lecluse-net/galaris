@@ -505,19 +505,19 @@ import type {
   HarnessWorkBlocker,
   HarnessWorkBlockers,
 } from '@/app/harnesses'
-import { useLLMProviderStore } from '@/app/llm/facade'
+import { useLlmCatalogues, useLLMProviderStore } from '@/app/llm/facade'
 import { llmProviderService } from '@/app/llm/facade'
 import type { LLMModelInfo } from '@/app/llm/contracts'
-import { useParamsStore } from '@/core/params/facade'
 import { useLLMProfileStore } from '@/app/llm/facade'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
 import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { RichTextEditor } from '@/core/util'
-import { storeCatalogueReadState, storeRequests } from '@/core/util/facade'
+import { hasStoreCatalogueRead, onReadSessionChanged, onSessionReadInvalidation, storeCatalogueReadState, storeRequests, useActiveCatalogueReader } from '@/core/util/facade'
 import { AgentAuxiliaryDialogs, AvatarGenerationDialog, AgentMcpPanel } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { captureAdministrationAccess } from '@/core/authorize/facade'
 import { TeamMembersDialog } from '@/core/team'
 
 const props = defineProps<{ previewAgent?: Agent; requestedAgentId?: number }>()
@@ -552,7 +552,6 @@ async function refreshVisibleAgents(force = false): Promise<void> {
 }
 
 const llmProviderStore = useLLMProviderStore()
-const paramsStore = useParamsStore()
 const llmProfileStore = useLLMProfileStore()
 const privilegeStore = usePrivilegeStore()
 const canViewAgents = computed(() => privilegeStore.hasPrivilege('AGENT_ACCESS') || privilegeStore.hasPrivilege('AGENT_EDIT'))
@@ -573,8 +572,12 @@ const harnessName = (agent: Agent): string => {
   return driver?.label_key ? t(driver.label_key) : ''
 }
 
-watch([canViewAgents, previewAgentId], ([allowed, id]) => {
-  if (!allowed) return
+const directoryActive = useActiveCatalogueReader(
+  () => canViewAgents.value && previewAgentId.value === undefined ? true : undefined,
+  () => agentStore.retainAgents(),
+)
+watch([canViewAgents, previewAgentId, directoryActive], ([allowed, id, visible]) => {
+  if (!allowed || !visible) return
   if (id === undefined) {
     void Promise.all([agentStore.fetchAgents(), agentStore.fetchTitles(), agentStore.fetchGroups()])
   } else {
@@ -583,13 +586,16 @@ watch([canViewAgents, previewAgentId], ([allowed, id]) => {
   void agentStore.loadDrivers().catch(() => undefined)
 }, { immediate: true })
 
-watch(() => canViewAgents.value && agents.value.some(agent => canInspectAgent(agent) && Boolean(agent.work_harness_id)), hasExternal => {
+watch([
+  () => directoryActive.value && canViewAgents.value && agents.value.some(agent => canInspectAgent(agent) && Boolean(agent.work_harness_id)),
+  () => harnesses.accessRevision,
+], ([hasExternal]) => {
   if (hasExternal) void harnesses.loadEntries().catch(() => undefined)
 }, { immediate: true })
 const canViewLlms = computed(() => (
   privilegeStore.hasAnyPrivilege([privileges.LLM_MODEL_ACCESS, privileges.LLM_MODEL_EDIT, privileges.LLM_PROFILE_ACCESS, privileges.LLM_PROFILE_EDIT])
 ))
-const canViewParams = computed(() => (
+const canViewProfiles = computed(() => (
   privilegeStore.hasPrivilege(privileges.LLM_PROFILE_ACCESS)
   || privilegeStore.hasPrivilege(privileges.LLM_PROFILE_EDIT)
 ))
@@ -604,6 +610,7 @@ const agentFormId = useId()
 const showAgentDialog = ref(false)
 let agentDialogGeneration = 0
 let modelOptionsGeneration = -1
+let modelOptionsRequest = 0
 const isCurrentAgentDialog = (generation: number): boolean => (
   !pageDisposed && showAgentDialog.value && generation === agentDialogGeneration
 )
@@ -631,6 +638,22 @@ const avatarProfileUnsaved = computed(() => {
 const avatarUrls = reactive<Record<number, string>>({})
 const avatarVersions: Record<number, string> = {}
 let avatarLoad: AbortController | undefined
+let avatarAccess = new AbortController()
+
+function clearAvatars(): void {
+  avatarLoad?.abort()
+  avatarAccess.abort()
+  for (const [id, url] of Object.entries(avatarUrls)) {
+    URL.revokeObjectURL(url)
+    delete avatarUrls[Number(id)]
+    delete avatarVersions[Number(id)]
+  }
+}
+const stopAvatarAccess = onSessionReadInvalidation('agent-avatar', key => {
+  if (key !== undefined) return
+  clearAvatars()
+  avatarAccess = new AbortController()
+})
 
 const agentInitials = (agent: Pick<Agent, 'first_name' | 'last_name' | 'code'>) => {
   const fullName = `${agent?.first_name || ''} ${agent?.last_name || ''}`.trim()
@@ -698,6 +721,7 @@ const titleOptions = computed(() => {
 
 const managers = ref<AgentManagerInfo[]>([])
 const managersLoading = ref(false)
+let initialManager: Pick<Agent, 'user_id' | 'is_owner'> | null = null
 const INTERNAL_HARNESS = 'internal'
 const selectedHarness = ref<string | null>(null)
 const initialHarness = ref<HarnessSelection | null>(null)
@@ -746,7 +770,9 @@ const harnessSelectionOptions = computed(() => {
   return options
 })
 
-async function loadHarnessSelection(agent: Agent | null, generation: number): Promise<void> {
+async function loadHarnessSelection(agent: Agent | null, generation: number, draft: string | null): Promise<void> {
+  const authorized = captureAdministrationAccess(harnesses)
+  const current = () => isCurrentAgentDialog(generation) && authorized()
   harnessSelectionLoading.value = true
   harnessSelectionLoaded.value = false
   try {
@@ -754,34 +780,35 @@ async function loadHarnessSelection(agent: Agent | null, generation: number): Pr
       harnesses.loadEntries(),
       agent ? harnessService.selection(agent.id) : null,
     ])
-    if (!isCurrentAgentDialog(generation)) return
+    if (!current()) return
     initialHarness.value = selection?.data ?? null
-    selectedHarness.value = initialHarnessValue.value
+    selectedHarness.value = draft && canSaveAgent.value && harnessSelectionOptions.value.some(item => item.value === draft && !item.disable)
+      ? draft : initialHarnessValue.value
     harnessSelectionLoaded.value = true
   } catch {
-    if (!isCurrentAgentDialog(generation)) return
+    if (!current()) return
     $q.notify({ type: 'negative', message: t('harnesses.catalog.loadError') })
   } finally {
-    if (isCurrentAgentDialog(generation)) harnessSelectionLoading.value = false
+    if (current()) harnessSelectionLoading.value = false
   }
 }
 
-const fetchManagers = async (generation: number): Promise<void> => {
-  if (!canEdit.value) return
+const fetchManagers = async (generation: number, signal: AbortSignal): Promise<void> => {
+  const current = () => !signal.aborted && isCurrentAgentDialog(generation)
   managersLoading.value = true
   try {
-    const { data } = await agentService.getManagers()
-    if (!isCurrentAgentDialog(generation)) return
+    const { data } = await agentService.getManagers(signal)
+    if (!current()) return
     managers.value = data
-    if (!isAgentEdit.value && agentForm.user_id === null) {
+    if (!isAgentEdit.value && !data.some(manager => manager.id === agentForm.user_id)) {
       agentForm.user_id = managers.value.find(manager => manager.is_current_user)?.id ?? null
     }
   } catch {
-    if (isCurrentAgentDialog(generation)) {
+    if (current()) {
       $q.notify({ type: 'negative', message: t('common.anError') })
     }
   } finally {
-    if (isCurrentAgentDialog(generation)) managersLoading.value = false
+    if (current()) managersLoading.value = false
   }
 }
 
@@ -884,7 +911,7 @@ function voiceSelectionForAgent(agent: Agent): string {
   return agent.voice || NO_VOICE
 }
 
-async function loadNativeVoiceResources(generation: number): Promise<void> {
+async function loadNativeVoiceResources(current: () => boolean): Promise<void> {
   if (!privilegeStore.hasAnyPrivilege([privileges.LLM_PROVIDER_ACCESS, privileges.LLM_PROVIDER_EDIT])) return
   const providerIds = [...new Set(
     llmProviderStore.llms
@@ -892,7 +919,7 @@ async function loadNativeVoiceResources(generation: number): Promise<void> {
       .map(llm => llm.llm_provider_id),
   )]
   if (providerIds.length === 0) {
-    if (isCurrentAgentDialog(generation)) nativeVoiceResources.value = {}
+    if (current()) nativeVoiceResources.value = {}
     return
   }
 
@@ -910,20 +937,24 @@ async function loadNativeVoiceResources(generation: number): Promise<void> {
       return [providerId, []] as const
     }
   }))
-  if (isCurrentAgentDialog(generation)) nativeVoiceResources.value = Object.fromEntries(entries)
+  if (current()) nativeVoiceResources.value = Object.fromEntries(entries)
 }
 
 async function loadModelOptions(generation: number): Promise<void> {
-  if (!canViewLlms.value || modelOptionsGeneration === generation) return
+  // A mutation can invalidate the catalogue while another tab of this dialog is open.
+  if (modelOptionsGeneration === generation && hasStoreCatalogueRead(llmProviderStore, 'llms')) return
+  const request = ++modelOptionsRequest
+  const authorized = captureAdministrationAccess(llmProviderStore)
+  const current = () => request === modelOptionsRequest && isCurrentAgentDialog(generation) && authorized()
   modelOptionsGeneration = generation
   loadingNativeVoices.value = true
   const results = await Promise.allSettled([
     llmProviderStore.fetchLLMs().then(() => {
-      if (isCurrentAgentDialog(generation)) return loadNativeVoiceResources(generation)
+      if (current()) return loadNativeVoiceResources(current)
     }),
-    ...(canViewParams.value ? [llmProfileStore.fetchProfiles()] : []),
+    ...(canViewProfiles.value ? [llmProfileStore.fetchProfiles()] : []),
   ])
-  if (!isCurrentAgentDialog(generation)) return
+  if (!current()) return
   loadingNativeVoices.value = false
   if (results.some(result => result.status === 'rejected')) {
     modelOptionsGeneration = -1
@@ -963,6 +994,37 @@ const canManageCurrentAgent = computed(() => (
 const canSaveAgent = computed(() => (
   isAgentEdit.value ? canManageCurrentAgent.value : canEdit.value
 ))
+watch([
+  () => showAgentDialog.value && directoryActive.value && canSaveAgent.value,
+  () => harnesses.accessRevision,
+  () => agentForm.id,
+], ([allowed], _, cleanup) => {
+  if (!allowed) return
+  const request = new AbortController()
+  cleanup(() => { request.abort(); managersLoading.value = false })
+  void fetchManagers(agentDialogGeneration, request.signal)
+})
+let harnessDraft: string | null = null
+watch([
+  () => harnesses.accessRevision,
+  () => showAgentDialog.value && directoryActive.value && canViewAgents.value
+    && (!isAgentEdit.value || (editedAgent.value && canInspectAgent(editedAgent.value))),
+  () => agentForm.id,
+], ([revision, allowed], [previous]) => {
+  if (revision !== previous && showAgentDialog.value) {
+    harnessDraft = canEdit.value && selectedHarness.value !== initialHarnessValue.value ? selectedHarness.value : null
+    selectedHarness.value = null
+    initialHarness.value = null
+    harnessSelectionLoading.value = false
+    harnessSelectionLoaded.value = false
+    harnessChangePending.value = false
+    settlePausedHarnessWorkItemsConfirmation(false)
+    updateHarnessWorkBlockers({ active_work_items: [], paused_work_items: [], active_count: 0 })
+  }
+  if (!allowed || harnessSelectionLoaded.value || harnessSelectionLoading.value) return
+  void loadHarnessSelection(editedAgent.value, agentDialogGeneration, harnessDraft)
+  harnessDraft = null
+})
 const canManageMcp = computed(() => (
   canManageCurrentAgent.value && privilegeStore.hasPrivilege(privileges.MCP_API_ACCESS)
 ))
@@ -1041,6 +1103,7 @@ const deleteMessage = computed(() => t('agent.confirmDeleteAgent', {
 }))
 
 const resetAgentForm = () => {
+  initialManager = null
   agentForm.id = null
   agentForm.user_id = managers.value.find(manager => manager.is_current_user)?.id ?? null
   agentForm.title_id = null
@@ -1068,6 +1131,7 @@ const openAgentDialog = (agent: Agent | null = null) => {
   agentDialogTab.value = 'general'
   if (agent) {
     isAgentEdit.value = true
+    initialManager = { user_id: agent.user_id, is_owner: agent.is_owner }
     Object.assign(agentForm, {
       id: agent.id,
       user_id: agent.user_id ?? null,
@@ -1089,8 +1153,6 @@ const openAgentDialog = (agent: Agent | null = null) => {
   avatarGenerationAvailable.value = false
   showAgentDialog.value = true
   // Existing portraits already load with the catalogue; no request blocks opening.
-  void fetchManagers(generation)
-  void loadHarnessSelection(agent, generation)
   if (agent && canManageAgent(agent)) void loadAvatarGenerationAvailability(generation)
 }
 
@@ -1144,8 +1206,8 @@ const confirmDelete = async () => {
 const onAgentSubmit = async () => {
   if (!canSaveAgent.value || harnessChangePending.value || agentForm.title_id === null) return
   const generation = agentDialogGeneration
-  const session = sessionGeneration()
-  const inDialog = () => session === sessionGeneration() && isCurrentAgentDialog(generation)
+  const authorized = captureAdministrationAccess(harnesses)
+  const inDialog = () => authorized() && isCurrentAgentDialog(generation)
   const agentId = agentForm.id
   const chosenHarness = selectedHarness.value
   const choosesEmbedded = chosenHarness === INTERNAL_HARNESS
@@ -1193,13 +1255,13 @@ const onAgentSubmit = async () => {
 
     if (agentId !== null) {
       const updated = await agentStore.updateAgent(agentId, data)
-      if (session !== sessionGeneration()) return
+      if (!authorized()) return
       applyPreviewAgent(updated)
       if (harnessChanged) {
         const { data: savedHarness } = choosesEmbedded
           ? await harnessService.selectEmbedded(agentId, chosenHarness)
           : await harnessService.install(agentId, chosenHarness)
-        if (session !== sessionGeneration()) return
+        if (!authorized()) return
         if (inDialog()) initialHarness.value = savedHarness
         await refreshVisibleAgents(true)
       }
@@ -1309,22 +1371,23 @@ const generateAvatar = async (instructions: string) => {
 const onAvatarSelected = async (file: File | null) => {
   if (!canManageCurrentAgent.value || !file || !agentForm.id || generatingCurrentAvatar.value) return
 
+  const id = agentForm.id
+  const { signal } = avatarAccess
   uploadingAvatar.value = true
   try {
-    await agentService.uploadAvatar(agentForm.id, file)
+    await agentService.uploadAvatar(id, file)
+    if (signal.aborted || agentForm.id !== id) return
     agentForm.has_avatar = true
     // Load the new avatar
-    const url = await agentService.getAvatarBlobUrl(agentForm.id)
-    if (pageDisposed) URL.revokeObjectURL(url)
-    else {
-      if (avatarUrls[agentForm.id]) URL.revokeObjectURL(avatarUrls[agentForm.id])
-      avatarUrls[agentForm.id] = url
-    }
+    const url = await agentService.getAvatarBlobUrl(id, signal)
+    if (signal.aborted || agentForm.id !== id) { URL.revokeObjectURL(url); return }
+    if (avatarUrls[id]) URL.revokeObjectURL(avatarUrls[id])
+    avatarUrls[id] = url
     $q.notify({ type: 'positive', message: t('agent.notify.avatarUploaded') })
     // Refresh the agent list to update has_avatar status
     await refreshVisibleAgents()
   } catch (error) {
-    $q.notify({ type: 'negative', message: t('agent.notify.avatarUploadError') })
+    if (!signal.aborted) $q.notify({ type: 'negative', message: t('agent.notify.avatarUploadError') })
   } finally {
     uploadingAvatar.value = false
     avatarFile.value = null
@@ -1365,22 +1428,54 @@ watch(groupTabs, (tabs) => {
   }
 }, { immediate: true })
 
-watch(canViewLlms, allowed => {
-  if (allowed) {
-    void llmProviderStore.fetchLLMs()
-    // The agent profile label reads the current profile; a failure must not
-    // break the page (the label falls back on the generic default).
-    void llmProfileStore.fetchProfiles().catch(() => {})
+useLlmCatalogues(
+  () => showAgentDialog.value && agentDialogTab.value === 'models' && canViewLlms.value,
+  [[llmProviderStore, 'llms']],
+  () => loadModelOptions(agentDialogGeneration),
+)
+useLlmCatalogues(() => canViewProfiles.value, [[llmProfileStore, 'profiles']], () => {
+  // The agent profile label falls back on the generic default.
+  void llmProfileStore.fetchProfiles().catch(() => undefined)
+})
+
+function clearAgentOptions(): void {
+  managers.value = []
+  nativeVoiceResources.value = {}
+  modelOptionsGeneration = -1
+  loadingNativeVoices.value = false
+}
+
+function clearAgentContext(): void {
+  clearAgentOptions()
+  showAgentDialog.value = false
+  showRichTextDialog.value = false
+  showDeleteDialog.value = false
+  showAddToTeamDialog.value = false
+  richTextAgent.value = null
+  richTextContent.value = ''
+  itemToDelete.value = null
+  avatarFile.value = null
+  settlePausedHarnessWorkItemsConfirmation(false)
+  resetAgentForm()
+  clearAvatars()
+  avatarAccess = new AbortController()
+}
+const stopAgentSession = onReadSessionChanged(clearAgentContext)
+const stopAgentOptions = onSessionReadInvalidation('privileges', (_, refreshed) => {
+  if (refreshed) clearAgentOptions()
+  else clearAgentContext()
+})
+
+// The directory is cleared before the new permissions are published.
+watch(() => agentStore.accessRevision, () => {
+  if (!showAgentDialog.value || !initialManager) return
+  if (!canManageAllAgents.value && !initialManager.is_owner) {
+    showAgentDialog.value = false
+    resetAgentForm()
+    return
   }
-}, { immediate: true })
-
-watch(canViewParams, allowed => {
-  if (allowed) void paramsStore.fetchParams()
-}, { immediate: true })
-
-// Refresh tab-specific options only when their tab opens.
-watch(agentDialogTab, (tab) => {
-  if (tab === 'models' && showAgentDialog.value) void loadModelOptions(agentDialogGeneration)
+  if (!canManageAllAgents.value || !canEdit.value) agentForm.user_id = initialManager.user_id ?? null
+  if (agentDialogTab.value === 'models' && !canViewLlms.value) agentDialogTab.value = 'general'
 })
 
 watch(showAgentDialog, open => {
@@ -1388,6 +1483,7 @@ watch(showAgentDialog, open => {
     showAvatarGenerationDialog.value = false
     agentDialogGeneration++
     managersLoading.value = false
+    harnessDraft = null
     harnessSelectionLoading.value = false
     harnessChangePending.value = false
     loadingNativeVoices.value = false
@@ -1413,8 +1509,10 @@ watch(() => props.requestedAgentId, async id => {
 }, { immediate: true })
 onUnmounted(() => {
   pageDisposed = true
-  avatarLoad?.abort()
-  for (const url of Object.values(avatarUrls)) URL.revokeObjectURL(url)
+  stopAgentSession()
+  stopAgentOptions()
+  stopAvatarAccess()
+  clearAvatars()
 })
 </script>
 

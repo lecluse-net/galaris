@@ -16,6 +16,7 @@ async function previewRoute(page) {
 
 test('file previews open a read-only Process modal and a Run modal with their diagram miniatures', async ({ page }) => {
   await previewRoute(page)
+  await jsonRoute(page, '**/api/connections/shared?kind=file*', [])
   await jsonRoute(page, '**/api/agents/selection?*', [{ id: 7, label: 'Alice Example', has_avatar: false }])
   await jsonRoute(page, '**/api/file-share/browser/schemes?*', [{ scheme: 'galaris', label: 'Galaris', capabilities: ['list', 'read'], native: true }])
   await jsonRoute(page, '**/api/file-share/browser/entries?*', { uri: 'galaris://', entries: [processUri, runUri].map((uri, index) => ({

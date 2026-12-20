@@ -258,7 +258,7 @@ import type { ConversationWork } from '../types'
 import CompactWorkOperations from './CompactWorkOperations.vue'
 import InternalAgentAvatar from './InternalAgentAvatar.vue'
 
-const props = withDefaults(defineProps<{ roomId: string; fromMessageId?: string | null; conversationAgentId?: number | null; viewerAgentId?: number | null; canRead?: boolean; showBack?: boolean; embedded?: boolean }>(), {
+const props = withDefaults(defineProps<{ roomId: string; fromMessageId?: string | null; waitingForMessages?: boolean; conversationAgentId?: number | null; viewerAgentId?: number | null; canRead?: boolean; showBack?: boolean; embedded?: boolean }>(), {
   fromMessageId: null,
   conversationAgentId: null,
   viewerAgentId: null,
@@ -298,7 +298,6 @@ let scrollVisibilityFrame: number | null = null
 let workScrollResizeObserver: ResizeObserver | null = null
 let pendingBottomScroll = false
 let subscribed = false
-let agentNamesLoaded = false
 const createdWorkIdsAwaitingRefresh = new Set<string>()
 const WORK_PAGE_SIZE = 10
 const WORK_BOTTOM_THRESHOLD = 24
@@ -389,16 +388,23 @@ function workDisplayLabel(work: ConversationWork): string {
   return t('chat.delegatedWorkLabel', { agent: workAgentName(work), title: work.label })
 }
 
-async function loadAgentNames(): Promise<void> {
-  if (agentNamesLoaded) return
+watch([
+  () => props.canRead && work_items.value.some(work => work.agent_id != null),
+  () => props.viewerAgentId,
+  () => privilegeStore.privileges,
+], async ([assigned], _, onCleanup) => {
+  agentNames.value.clear()
+  if (!assigned) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
   try {
-    const catalog = await chatService.recipients()
+    const catalog = await chatService.recipients('', null, controller.signal)
+    if (controller.signal.aborted) return
     agentNames.value = new Map(catalog.agents.map(agent => [agent.agent_id, agent.display_name]))
-    agentNamesLoaded = true
   } catch {
     // The work item list remains usable with the translated agent ID as a fallback.
   }
-}
+})
 
 function formatTimestamp(work: Work): string {
   const timestamp = displayedAt(work)
@@ -590,6 +596,9 @@ async function load(reset = true, scrollAfterLoad = false): Promise<void> {
     return
   }
   loading.value = true
+  // An empty room can still have managed work. Wait for the first message
+  // page to distinguish it from a room whose boundary is not known yet.
+  if (props.waitingForMessages) return
   try {
     const knownIds = new Set(work_items.value.map(work => work.id))
     const requestedPageSize = reset ? WORK_PAGE_SIZE : Math.max(WORK_PAGE_SIZE, page.value * WORK_PAGE_SIZE)
@@ -858,7 +867,7 @@ async function deleteWork(work: Work): Promise<void> {
 watch(() => props.canRead && work_items.value.length > 0, value => emit('has-items', value), { immediate: true, flush: 'sync' })
 
 watch(
-  () => [props.roomId, props.fromMessageId, props.viewerAgentId, props.canRead] as const,
+  () => [props.roomId, props.fromMessageId, props.viewerAgentId, props.canRead, props.waitingForMessages] as const,
   ([roomId, , viewerAgentId, canRead], previous) => {
     clearRefresh()
     if (roomId !== previous?.[0] || viewerAgentId !== previous?.[2] || canRead !== previous?.[3]) {
@@ -870,10 +879,7 @@ watch(
     workExpansionOverrides.value = {}
     createdWorkIdsAwaitingRefresh.clear()
     showScrollToBottom.value = false
-    if (canRead) {
-      subscribe()
-      void loadAgentNames()
-    }
+    if (canRead) subscribe()
     else unsubscribe()
     page.value = 1
     void load(true, true)

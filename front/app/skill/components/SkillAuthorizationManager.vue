@@ -249,11 +249,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { QTableProps } from 'quasar'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { useActiveCatalogueReader } from '@/core/util/facade'
 import { AgentAvatar } from '@/app/agent'
 import { AgentSelect } from '@/app/agent'
 
@@ -266,7 +267,7 @@ import {
   type SkillCategoryAuthorizationState,
   type SkillGlobalAuthorizationState,
 } from '../services/skillService'
-import { useSkillStore } from '../stores/skillStore'
+import { captureAccess, useSkillStore } from '../stores/skillStore'
 import SkillPolicyToggle from './SkillPolicyToggle.vue'
 
 type FilterState = 'active' | 'inactive' | 'all'
@@ -289,6 +290,11 @@ const canManageAllAgents = computed(() => (
   privilegeStore.hasPrivilege(privileges.AGENT_MANAGE_ALL)
 ))
 const store = useSkillStore()
+const active = useActiveCatalogueReader(() => canAssign.value || undefined, () => {
+  const agents = store.retainAgents()
+  const catalogue = store.retainCatalogue()
+  return () => { agents(); catalogue() }
+})
 
 const filterAgentId = ref<number | null>(null)
 const filterSkillId = ref<number | null>(null)
@@ -298,6 +304,8 @@ const filterState = ref<FilterState>('all')
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const ready = ref(false)
+let authorizationRead: AbortController | undefined
+let needsAuthorizations = true
 const defaultPagination = { page: 1, rowsPerPage: 50 }
 
 const agentOptions = computed(() =>
@@ -425,22 +433,30 @@ function authorizationRowKey(row: SkillAuthorization): string {
 }
 
 async function loadAuthorizations(): Promise<void> {
+  needsAuthorizations = true
+  if (!ready.value || !active.value || !canAssign.value) return
+  authorizationRead?.abort()
+  const request = new AbortController()
+  authorizationRead = request
   loading.value = true
   loadError.value = null
   try {
-    authorizations.value = (
-      await skillService.getAuthorizations(
-        filterAgentId.value,
-        filterSkillId.value,
-        filterCategoryId.value,
-      )
-    ).data.authorizations
+    const { data } = await skillService.getAuthorizations(
+      filterAgentId.value, filterSkillId.value, filterCategoryId.value, request.signal,
+    )
+    if (request.signal.aborted) return
+    authorizations.value = data.authorizations
+    needsAuthorizations = false
   } catch (error) {
+    if (request.signal.aborted) return
     console.error('Error loading skill authorizations:', error)
     loadError.value = t('skills.auth.loadError')
     authorizations.value = []
   } finally {
-    loading.value = false
+    if (authorizationRead === request) {
+      authorizationRead = undefined
+      loading.value = false
+    }
   }
 }
 
@@ -491,13 +507,16 @@ async function onGlobalState(
   row: SkillAuthorization,
   state: SkillGlobalAuthorizationState,
 ): Promise<void> {
+  const current = captureAccess(store)
   try {
     const result = (
       await skillService.setGlobalAuthorization(row.skill_id, row.agent_id, state)
     ).data
+    if (!current()) return
     applyGlobalResult(result)
     $q.notify({ type: 'positive', message: t('skills.auth.updated') })
   } catch (error) {
+    if (!current()) return
     console.error('Error updating global skill authorization:', error)
     $q.notify({ type: 'negative', message: t('skills.auth.updateError') })
     void loadAuthorizations()
@@ -508,13 +527,16 @@ async function onAgentState(
   row: SkillAuthorization,
   state: SkillAuthorizationState,
 ): Promise<void> {
+  const current = captureAccess(store)
   try {
     const result = (
       await skillService.setAgentAuthorization(row.skill_id, row.agent_id, state)
     ).data
+    if (!current()) return
     applyResult(row, result)
     $q.notify({ type: 'positive', message: t('skills.auth.updated') })
   } catch (error) {
+    if (!current()) return
     console.error('Error updating agent skill authorization:', error)
     $q.notify({ type: 'negative', message: t('skills.auth.updateError') })
     void loadAuthorizations()
@@ -526,13 +548,16 @@ async function onCategoryState(
   state: SkillCategoryAuthorizationState,
 ): Promise<void> {
   if (row.category_id === null) return
+  const current = captureAccess(store)
   try {
     const result = (
       await skillService.setCategoryAuthorization(row.category_id, row.agent_id, state)
     ).data
+    if (!current()) return
     applyCategoryResult(result)
     $q.notify({ type: 'positive', message: t('skills.auth.updated') })
   } catch (error) {
+    if (!current()) return
     console.error('Error updating skill category authorization:', error)
     $q.notify({ type: 'negative', message: t('skills.auth.updateError') })
     void loadAuthorizations()
@@ -541,10 +566,10 @@ async function onCategoryState(
 
 function loadSession(): void {
   const agent = Number(sessionStorage.getItem(SESSION_AGENT_KEY))
-  if (Number.isFinite(agent) && agent > 0) filterAgentId.value = agent
   const skill = Number(sessionStorage.getItem(SESSION_SKILL_KEY))
-  if (Number.isFinite(skill) && skill > 0) filterSkillId.value = skill
   const category = Number(sessionStorage.getItem(SESSION_CATEGORY_KEY))
+  if (Number.isFinite(agent) && agent > 0) filterAgentId.value = agent
+  if (Number.isFinite(skill) && skill > 0) filterSkillId.value = skill
   if (Number.isFinite(category) && category > 0) filterCategoryId.value = category
 }
 
@@ -566,11 +591,16 @@ watch(
 
 watch(
   () => ({
+    agents: store.agents,
     skills: store.skills.map(skill => `${skill.id}:${skill.category_id ?? 'none'}:${skill.enabled}`),
     categories: store.categories.map(category => `${category.id}:${category.label}`),
   }),
   () => {
-    if (!ready.value) return
+    if (!ready.value) { needsAuthorizations = true; return }
+    if (filterAgentId.value !== null && !agentOptions.value.some(option => option.value === filterAgentId.value)) {
+      filterAgentId.value = null
+      return
+    }
     if (
       filterSkillId.value !== null
       && !skillOptions.value.some(option => option.value === filterSkillId.value)
@@ -589,13 +619,33 @@ watch(
   },
 )
 
-onMounted(async () => {
+// A hidden KeepAlive panel no longer has an active reader to clean up.
+watch(() => store.accessRevision, () => {
+  authorizationRead?.abort()
+  authorizations.value = []
+  loadError.value = null
+  needsAuthorizations = true
+}, { flush: 'sync' })
+
+watch(() => active.value && canAssign.value, async (visible, _, cleanup) => {
+  if (!visible) return
+  let current = true
+  cleanup(() => {
+    current = false
+    ready.value = false
+    authorizationRead?.abort()
+    if (!canAssign.value) {
+      authorizations.value = []
+      needsAuthorizations = true
+    }
+  })
   try {
     await Promise.all([
       store.fetchAgents(),
       store.fetchSkills(),
       store.fetchCategories(),
     ])
+    if (!current) return
     loadSession()
     if (!agentOptions.value.some(option => option.value === filterAgentId.value)) {
       filterAgentId.value = null
@@ -607,13 +657,14 @@ onMounted(async () => {
       filterCategoryId.value = null
     }
   } catch (error) {
+    if (!current) return
     console.error('Error loading skill authorization filters:', error)
     loadError.value = t('skills.auth.loadError')
-  } finally {
-    ready.value = true
-    await loadAuthorizations()
   }
-})
+  if (!current) return
+  ready.value = true
+  if (needsAuthorizations) await loadAuthorizations()
+}, { immediate: true, flush: 'sync' })
 </script>
 
 <style scoped>

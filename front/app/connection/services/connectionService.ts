@@ -4,11 +4,27 @@ import type { ServiceIcon } from '@/app/services'
 import { invalidateSessionReads } from '@/core/util/facade'
 import { CONNECTIONS_CHANGED_EVENT } from '../contracts'
 
-function connectionsChanged<T>(response: T): T {
-    invalidateSessionReads('connection-options')
-    invalidateSessionReads('calendar-connections')
-    invalidateSessionReads('file-schemes')
+export function notifyConnectionsChanged(owner: 'agent' | 'personal' = 'agent'): void {
+    // These projections only include agent-owned connections.
+    if (owner === 'agent') {
+        invalidateSessionReads('connection-options')
+        invalidateSessionReads('console-availability')
+        invalidateSessionReads('calendar-connections')
+        invalidateSessionReads('file-schemes')
+    }
     window.dispatchEvent(new Event(CONNECTIONS_CHANGED_EVENT))
+}
+
+function connectionsChanged<T>(response: T): T {
+    notifyConnectionsChanged()
+    return response
+}
+
+function parametersChanged<T>(connectionId: number, names: string[], response: T): T {
+    // The configuration may be committed separately after creating the account.
+    invalidateSessionReads('calendar-connections', String(connectionId))
+    invalidateSessionReads('file-schemes')
+    if (names.includes('host')) invalidateSessionReads('console-availability')
     return response
 }
 
@@ -76,13 +92,16 @@ export const personalConnections = {
     },
     async create(userId: number, draft: PersonalDraft) {
         const { data } = await api.post<{ id: number }>('/connections', { ...draft, user_id: userId })
-        return connectionsChanged(data.id)
+        notifyConnectionsChanged('personal')
+        return data.id
     },
     async update(id: number, changes: Partial<Omit<PersonalDraft, 'service_id'>>) {
-        connectionsChanged(await api.patch(`/connections/personal/${id}`, changes))
+        await api.patch(`/connections/personal/${id}`, changes)
+        notifyConnectionsChanged('personal')
     },
     async remove(id: number) {
-        connectionsChanged(await api.delete(`/connections/personal/${id}`))
+        await api.delete(`/connections/personal/${id}`)
+        notifyConnectionsChanged('personal')
     },
 }
 
@@ -99,8 +118,8 @@ export interface PermissionConnectionOption extends Connection {
     service_can_disable: boolean
 }
 
-export async function permissionConnectionOptions(skip: number, limit: number): Promise<PermissionConnectionOption[]> {
-    return (await api.get<PermissionConnectionOption[]>('/connections/permission-options', { params: { skip, limit } })).data
+export async function permissionConnectionOptions(skip: number, limit: number, signal?: AbortSignal): Promise<PermissionConnectionOption[]> {
+    return (await api.get<PermissionConnectionOption[]>('/connections/permission-options', { params: { skip, limit }, signal })).data
 }
 
 /** Result of saving a draft or adopting an existing connection for an action. */
@@ -295,6 +314,11 @@ export function saveConnectionScope(connectionId: number, agentId: number,
     const write = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(() => {
         if (generation !== sessionGeneration()) throw new SupersededSessionError()
         return api.put<void>(`/connections/${connectionId}/${parameter}`, { value }, config)
+    }).then(response => {
+        if (parameter === 'management-scope' && generation === sessionGeneration()) {
+            invalidateSessionReads('file-schemes', String(agentId))
+        }
+        return response
     })
     connectionScopeWrites.set(key, write)
     const cleanup = () => {
@@ -367,6 +391,7 @@ export default {
 
     createOrUpdateParam(param: ConnectionParamCreate): Promise<AxiosResponse<ConnectionParam>> {
         return api.post(`/connections/${param.connection_id}/params`, param)
+            .then(response => parametersChanged(param.connection_id, [param.param_name], response))
     },
 
     createOrUpdateParamsBulk(
@@ -375,6 +400,7 @@ export default {
     ): Promise<AxiosResponse<ConnectionParam[]>> {
         const payload: ConnectionParamBulkCreate = { connection_id: connectionId, params }
         return api.post(`/connections/${connectionId}/params/bulk`, payload)
+            .then(response => parametersChanged(connectionId, Object.keys(params), response))
     },
 
     updateParam(
@@ -383,10 +409,12 @@ export default {
         update: ConnectionParamUpdate
     ): Promise<AxiosResponse<ConnectionParam>> {
         return api.patch(`/connections/${connectionId}/params/${paramName}`, update)
+            .then(response => parametersChanged(connectionId, [paramName], response))
     },
 
     deleteParam(connectionId: number, paramName: string): Promise<AxiosResponse<void>> {
         return api.delete(`/connections/${connectionId}/params/${paramName}`)
+            .then(response => parametersChanged(connectionId, [paramName], response))
     },
 
     findAgentsByParam(

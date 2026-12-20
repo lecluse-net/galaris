@@ -224,7 +224,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useQuasar, type QTableColumn } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { apiErrorDetail } from '@/core/api'
-import { JsonEditor, Markdown, startVisiblePolling } from '@/core/util'
+import { JsonEditor, Markdown } from '@/core/util'
+import { createVisiblePoller } from '@/core/util/facade'
 import { labPreviewText as previewText } from '../textPresentation'
 import LabValueEditor from './LabValueEditor.vue'
 import LabParameterEditor from './LabParameterEditor.vue'
@@ -356,19 +357,38 @@ async function refreshDataset() {
 }
 watch(() => mechanism, () => { datasetId.value = null; dataset.value = null; caseDialog.value = false; runDialog.value = false; reviewOpen.value = false; reviewId.value = null; void reload() }, { immediate: true })
 watch(datasetId, () => { caseDialog.value = false; runDialog.value = false; comparisonOpen.value = false; void refreshDataset().catch(report) })
-const stopPolling = startVisiblePolling(async () => {
-  const id = datasetId.value, key = mechanism
-  if (!id || !runs.value.some(active)) return
-  const history = await api.runs(key, id)
-  if (id !== datasetId.value || key !== mechanism) return
-  runs.value = history
-  if (runDialog.value && selectedRun.value) {
-    const runId = selectedRun.value.id
-    const result = await api.run(key, runId)
-    if (selectedRun.value?.id === runId && runDialog.value) selectedRun.value = result
-  }
-}, 2000, document, report)
-onBeforeUnmount(() => { generation++; stopPolling(); dismissError?.() })
+const hasActiveRuns = computed(() => dataset.value?.id === datasetId.value && runs.value.some(active))
+const polling = createVisiblePoller(pollRuns, () => hasActiveRuns.value ? 2000 : null)
+let pollRead: AbortController | undefined
+let pendingDetail: string | undefined
+async function pollRuns(): Promise<void> {
+  const id = datasetId.value, key = mechanism, revision = generation
+  if (!id || (!hasActiveRuns.value && !pendingDetail)) return
+  const request = new AbortController()
+  pollRead = request
+  const current = () => !request.signal.aborted && revision === generation && key === mechanism && id === datasetId.value
+  try {
+    if (hasActiveRuns.value) {
+      const history = await api.runs(key, id, request.signal)
+      if (!current()) return
+      runs.value = history
+      pendingDetail = runDialog.value ? selectedRun.value?.id : undefined
+    }
+    if (!pendingDetail || !runDialog.value || pendingDetail !== selectedRun.value?.id) return
+    // History may finish while hidden. Queue the final detail even if the run has ended.
+    if (document.hidden) { void polling.refresh(); return }
+    const runId = pendingDetail, opened = runRequest
+    pendingDetail = undefined
+    const result = await api.run(key, runId, request.signal)
+    if (current() && opened === runRequest && selectedRun.value?.id === runId && runDialog.value) selectedRun.value = result
+  } catch (reason) {
+    if (current()) report(reason)
+  } finally { pollRead = undefined }
+}
+watch(hasActiveRuns, polling.schedule)
+watch(datasetId, () => { pendingDetail = undefined; pollRead?.abort() })
+watch(runDialog, open => { if (!open) pendingDetail = undefined })
+onBeforeUnmount(() => { generation++; polling.stop(); pollRead?.abort(); dismissError?.() })
 function openName(kind: 'dataset' | 'item') { nameKind.value = kind; newName.value = ''; nameDialog.value = true }
 async function createNamed() { await action(async () => {
   if (nameKind.value === 'dataset') {

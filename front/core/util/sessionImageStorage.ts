@@ -8,91 +8,172 @@ interface StoredImage {
   savedAt: number
 }
 
+interface Usage { session: string; count: number; bytes: number }
+
 const storeName = 'images'
+const usageName = 'usage'
 const maxEntries = 512
 const maxBytes = 64 * 1024 * 1024
 let database: Promise<IDBDatabase> | undefined
+let missedWrite = false
 
 function openDatabase(): Promise<IDBDatabase> {
-  database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('galaris-session-images', 1)
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore(storeName, { keyPath: ['scope', 'key'] })
+  if (database) return database
+  const request = indexedDB.open('galaris-session-images', 2)
+  database = new Promise<IDBDatabase>((resolve, reject) => {
+    let blocked = false
+    // Only the first opener behind a v1 tab gets a blocked event. Later tabs queue silently.
+    const skip = () => { blocked = true; reject(new Error('Avatar cache unavailable')) }
+    const timeout = setTimeout(skip, 1_000)
+    request.onblocked = skip
+    request.onupgradeneeded = ({ oldVersion }) => {
+      const images = oldVersion ? request.transaction!.objectStore(storeName)
+        : request.result.createObjectStore(storeName, { keyPath: ['scope', 'key'] })
+      images.createIndex('oldest', 'savedAt')
+      images.createIndex('group', ['group', 'key'])
+      const usage = request.result.createObjectStore(usageName)
+      if (!oldVersion) return
+      // Cache invalidations may have been skipped while an old tab blocked the upgrade.
+      if (blocked) { images.clear(); return }
+      const previous: IDBRequest<StoredImage[]> = images.getAll()
+      previous.onsuccess = () => {
+        const all = previous.result
+        if (all[0]) usage.put({ session: all[0].session, count: all.length,
+          bytes: all.reduce((sum, image) => sum + image.blob.size, 0) }, 'current')
+      }
     }
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      db.onversionchange = () => { db.close(); database = undefined }
+      db.onclose = () => { database = undefined }
+      const ready = () => {
+        clearTimeout(timeout)
+        if (blocked) database = Promise.resolve(db)
+        resolve(db)
+      }
+      if (!missedWrite) return ready()
+      // A late open of an existing v2 database skips migration. Never reuse missed invalidations.
+      const purge = db.transaction([storeName, usageName], 'readwrite')
+      purge.objectStore(storeName).clear()
+      purge.objectStore(usageName).clear()
+      purge.oncomplete = () => { missedWrite = false; ready() }
+      purge.onabort = () => { clearTimeout(timeout); db.close(); database = undefined; reject(purge.error) }
+    }
+    request.onerror = () => { clearTimeout(timeout); database = undefined; reject(request.error) }
   })
   return database
 }
 
 async function transaction<T>(
-  mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>,
+  action: 'read' | 'save' | 'purge', operation: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T | undefined> {
+  let connection: IDBDatabase | undefined
   try {
     const db = await openDatabase()
-    return await new Promise<T>((resolve, reject) => {
-      const tx = db.transaction(storeName, mode)
+    connection = db
+    const current = database
+    return await new Promise<T | undefined>((resolve, reject) => {
+      const tx = db.transaction([storeName, usageName], action === 'read' ? 'readonly' : 'readwrite')
       tx.onabort = () => reject(tx.error)
       const request = operation(tx.objectStore(storeName))
-      tx.oncomplete = () => resolve(request.result)
+      tx.oncomplete = () => resolve(current === database ? request.result : undefined)
     })
   } catch {
     // The in-memory cache still works when storage is unavailable or full.
+    if (!connection && action !== 'read') missedWrite = true
+    if (connection && action === 'purge') {
+      // Disallow queued reads of the old data and start empty on the next successful open.
+      missedWrite = true
+      connection.close()
+      database = undefined
+    }
     return undefined
   }
 }
 
 export function readStoredImage(scope: string, key: string): Promise<StoredImage | undefined> {
-  return transaction('readonly', store => store.get([scope, key]))
+  return transaction('read', store => store.get([scope, key]))
 }
 
-export async function discardStoredImage(image: StoredImage): Promise<void> {
-  await transaction('readwrite', store => {
-    const key = [image.scope, image.key]
-    const request: IDBRequest<StoredImage | undefined> = store.get(key)
+// Keep totals and portraits in the same transaction, including replacement and eviction.
+async function update(action: 'save' | 'purge', change: (images: IDBObjectStore, usage: Usage, commit: () => void) => void): Promise<void> {
+  await transaction(action, images => {
+    const totals = images.transaction.objectStore(usageName)
+    const request: IDBRequest<Usage | undefined> = totals.get('current')
+    request.onsuccess = () => {
+      const usage = request.result ?? { session: '', count: 0, bytes: 0 }
+      change(images, usage, () => totals.put(usage, 'current'))
+    }
+    return request
+  })
+}
+
+function remove(store: IDBObjectStore, usage: Usage, image: StoredImage): void {
+  store.delete([image.scope, image.key])
+  usage.count--
+  usage.bytes -= image.blob.size
+}
+
+export function discardStoredImage(image: StoredImage): Promise<void> {
+  return update('purge', (store, usage, commit) => {
+    if (usage.session !== image.session) return
+    const request: IDBRequest<StoredImage | undefined> = store.get([image.scope, image.key])
     request.onsuccess = () => {
       const current = request.result
       if (current?.session === image.session && current.version === image.version && current.savedAt === image.savedAt) {
-        store.delete(key)
+        remove(store, usage, current)
+        commit()
       }
     }
-    return request
   })
 }
 
-export async function saveStoredImage(image: Omit<StoredImage, 'savedAt'>, isCurrent: () => boolean): Promise<void> {
+export async function saveStoredImage(image: Omit<StoredImage, 'savedAt'>, isCurrent: () => boolean, savedAt = Date.now()): Promise<void> {
   if (!image.blob.size || image.blob.size > maxBytes) return
-  await transaction('readwrite', store => {
-    const request: IDBRequest<StoredImage[]> = store.getAll()
-    request.onsuccess = () => {
-      if (!isCurrent()) return
-      let bytes = image.blob.size
-      let count = 1
-      for (const entry of request.result.sort((a, b) => b.savedAt - a.savedAt)) {
-        if (entry.scope === image.scope && entry.key === image.key) continue
-        if (entry.session !== image.session || count >= maxEntries || bytes + entry.blob.size > maxBytes) {
-          store.delete([entry.scope, entry.key])
-        } else {
-          count++
-          bytes += entry.blob.size
-        }
-      }
-      store.put({ ...image, savedAt: Date.now() })
+  await update('save', (store, usage, commit) => {
+    if (!isCurrent()) return
+    if (usage.session !== image.session) {
+      store.clear()
+      usage.session = image.session
+      usage.count = usage.bytes = 0
     }
-    return request
+    const save = () => {
+      if (!isCurrent()) { store.transaction.abort(); return }
+      store.put({ ...image, savedAt })
+      usage.count++
+      usage.bytes += image.blob.size
+      commit()
+    }
+    const fits = () => usage.count < maxEntries && usage.bytes + image.blob.size <= maxBytes
+    const request: IDBRequest<StoredImage | undefined> = store.get([image.scope, image.key])
+    request.onsuccess = () => {
+      if (request.result) remove(store, usage, request.result)
+      if (fits()) return save()
+      const oldest = store.index('oldest').openCursor()
+      oldest.onsuccess = () => {
+        const row = oldest.result
+        if (!row) { store.transaction.abort(); return }
+        remove(store, usage, row.value)
+        if (fits()) save()
+        else row.continue()
+      }
+    }
   })
 }
 
-export async function removeStoredImages(session: string, target?: { group: string; key: string }): Promise<void> {
-  await transaction('readwrite', store => {
-    const request: IDBRequest<StoredImage[]> = store.getAll()
-    request.onsuccess = () => {
-      for (const entry of request.result) {
-        if (entry.session === session && (!target || (entry.group === target.group && entry.key === target.key))) {
-          store.delete([entry.scope, entry.key])
-        }
-      }
+export function removeStoredImages(session: string, target?: { group: string; key: string }): Promise<void> {
+  return update('purge', (store, usage, commit) => {
+    if (usage.session !== session) return
+    if (!target) {
+      store.clear()
+      usage.count = usage.bytes = 0
+      commit()
+      return
     }
-    return request
+    const request: IDBRequest<StoredImage[]> = store.index('group').getAll([target.group, target.key])
+    request.onsuccess = () => {
+      for (const entry of request.result) remove(store, usage, entry)
+      commit()
+    }
   })
 }

@@ -1,10 +1,13 @@
 import { toRaw } from 'vue'
-import { hasStoreCatalogueRead, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
+import {
+    hasStoreCatalogueRead, hasStoreCatalogueReader, invalidateStoreCatalogue, loadStoreCatalogue, onSessionReadInvalidation,
+    retainStoreCatalogue, storeCatalogueReadState, withSessionScope,
+} from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import { isAxiosError } from 'axios'
 import { sessionGeneration } from '@/core/api'
 import connectionService, {
-    permissionConnectionOptions, type PermissionConnectionOption,
+    notifyConnectionsChanged, permissionConnectionOptions, type PermissionConnectionOption,
     type ConnectionCreate,
     type ConnectionUpdate,
     type ConnectionParamCreate,
@@ -14,7 +17,6 @@ import connectionService, {
     type RefreshToolCatalogsResponse
 } from '../services/connectionService'
 import type { Connection, ConnectionParam } from '../services/connectionService'
-import { CONNECTIONS_CHANGED_EVENT } from '../contracts'
 
 export type { Connection, ConnectionParam, ConnectionParamsResponse }
 
@@ -53,12 +55,21 @@ export const useConnectionStore = withSessionScope(defineStore('connection', {
         error: null
     }),
     actions: {
+        retainPermissionOptions(): () => void {
+            return retainStoreCatalogue(this, 'permission-options', () => {
+                if (storeCatalogueReadState(this, 'permission-options').pending) this.dropPermissionOptions()
+            })
+        },
+        dropPermissionOptions(): void {
+            invalidateStoreCatalogue(this, 'permission-options')
+            this.permissionOptions = null
+        },
         loadPermissionOptions(force = false): Promise<void> {
-            return loadStoreCatalogue(this, 'permission-options', async current => {
+            return loadStoreCatalogue(this, 'permission-options', async (current, signal) => {
                 const limit = 500
                 const rows: PermissionConnectionOption[] = []
                 for (let skip = 0; current(); skip += limit) {
-                    const page = await permissionConnectionOptions(skip, limit)
+                    const page = await permissionConnectionOptions(skip, limit, signal)
                     rows.push(...page)
                     if (page.length < limit) break
                 }
@@ -113,7 +124,7 @@ export const useConnectionStore = withSessionScope(defineStore('connection', {
             }
             this.paramsCache = {}
             this.configuredParamsCache = {}
-            window.dispatchEvent(new Event(CONNECTIONS_CHANGED_EVENT))
+            notifyConnectionsChanged()
         },
         // =====================================================================
         // Actions for Connection (parent table).
@@ -370,8 +381,13 @@ export const useConnectionStore = withSessionScope(defineStore('connection', {
     }
 }), {
     subscribe(store) {
-        return onSessionReadInvalidation('connection-options', () => {
-            if (hasStoreCatalogueRead(store, 'permission-options')) void store.loadPermissionOptions(true).catch(() => undefined)
+        const privileges = onSessionReadInvalidation('privileges', () => store.dropPermissionOptions())
+        const options = onSessionReadInvalidation('connection-options', () => {
+            if (hasStoreCatalogueReader(store, 'permission-options') && hasStoreCatalogueRead(store, 'permission-options')) {
+                void store.loadPermissionOptions(true).catch(() => undefined)
+            }
+            else store.dropPermissionOptions()
         })
+        return () => { privileges(); options() }
     },
     flags: {"fetchConnectionOverview":"loading","fetchConnections":"loading","fetchConnection":"loading","createConnection":"loading","updateConnection":"loading","deleteConnection":"loading","refreshToolCatalogs":"loading","fetchConnectionParams":"loading","getSingleParam":"loading","createOrUpdateParam":"loading","createOrUpdateParamsBulk":"loading","updateParam":"loading","deleteParam":"loading"} })

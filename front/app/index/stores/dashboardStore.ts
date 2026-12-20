@@ -3,6 +3,7 @@ import { nextTick, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
 import { useAuthorizeStore, usePrivilegeStore, privileges } from '@/core/authorize'
 import { useAuthStore } from '@/core/user'
+import { isCatalogueAccessDenied } from '@/core/util/facade'
 import { dashboardService, type DashboardData } from '../services/dashboardService'
 
 const CACHE_TTL_MS = 30_000
@@ -23,7 +24,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
   const loading = ref(false)
   const error = ref<unknown>(null)
   const cache = new Map<string, { data: DashboardData; expires: number }>()
-  const pending = new Map<string, Promise<DashboardData>>()
+  const pending = new Map<string, { response: Promise<DashboardData>; controller: AbortController; force: boolean }>()
   let revision = 0
   let selection = 0
   let observedSession = sessionGeneration()
@@ -35,11 +36,15 @@ export const useDashboardStore = defineStore('dashboard', () => {
     )
   }
 
-  function reset(): void {
+  function invalidate(): void {
     revision++
-    selection++
     cache.clear()
+    for (const request of pending.values()) request.controller.abort()
     pending.clear()
+  }
+
+  function reset(): void {
+    invalidate()
     data.value = null
     availableMonths.value = []
     error.value = null
@@ -51,7 +56,7 @@ export const useDashboardStore = defineStore('dashboard', () => {
     const active = data.value !== null || loading.value
     reset()
     if (active) void nextTick(() => {
-      if (!disposed && canRead()) void fetchDashboard()
+      if (!disposed && canRead() && !loading.value && !data.value) void selectMonth(selectedMonth.value)
     })
   }
 
@@ -77,6 +82,8 @@ export const useDashboardStore = defineStore('dashboard', () => {
   async function load(month: string, force: boolean): Promise<void> {
     sessionChanged()
     if (disposed || !canRead()) return
+    // A user refresh supersedes comparisons still being computed, even for this month.
+    if (force && !pending.get(month)?.force) invalidate()
     const requestSelection = ++selection
     const requestRevision = revision
     const session = sessionGeneration()
@@ -84,39 +91,44 @@ export const useDashboardStore = defineStore('dashboard', () => {
     const current = () => currentScope() && requestSelection === selection
     selectedMonth.value = month
     error.value = null
-    // A manual refresh also invalidates cached comparisons and available months.
-    if (force) cache.clear()
     const cached = cache.get(month)
     if (cached && cached.expires > Date.now()) {
       cache.delete(month)
       cache.set(month, cached)
       data.value = cached.data
+      if (!availableMonths.value.includes(month)) availableMonths.value = [month, ...availableMonths.value]
       loading.value = false
       return
     }
     cache.delete(month)
     if (data.value?.month !== month) data.value = null
     loading.value = true
-    let response = pending.get(month)
-    if (!response) {
-      response = dashboardService.getDashboard(month)
-      pending.set(month, response)
+    let request = pending.get(month)
+    if (!request) {
+      const controller = new AbortController()
+      request = { controller, response: dashboardService.getDashboard(month, controller.signal), force }
+      pending.set(month, request)
     }
     try {
-      const result = await response
+      const result = await request.response
       if (!currentScope()) return
-      availableMonths.value = result.available_months
       // Only the owner of this shared response inserts it into the cache.
-      if (pending.get(month) === response) {
+      if (pending.get(month) === request) {
         cache.delete(month)
         cache.set(month, { data: result, expires: Date.now() + CACHE_TTL_MS })
         while (cache.size > CACHE_MONTHS) cache.delete(cache.keys().next().value!)
       }
-      if (current()) data.value = result
+      if (current()) {
+        data.value = result
+        availableMonths.value = result.available_months
+      }
     } catch (reason) {
-      if (current()) error.value = reason
+      if (current()) {
+        if (isCatalogueAccessDenied(reason)) reset()
+        error.value = reason
+      }
     } finally {
-      if (currentScope() && pending.get(month) === response) pending.delete(month)
+      if (currentScope() && pending.get(month) === request) pending.delete(month)
       if (current()) loading.value = false
     }
   }

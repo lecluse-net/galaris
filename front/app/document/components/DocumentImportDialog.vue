@@ -60,7 +60,8 @@ import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
 import { useQuasar, type QTableColumn } from 'quasar'
-import { AUTH_TOKEN_CHANGED_EVENT, apiErrorDetail, sessionGeneration } from '@/core/api'
+import { apiErrorDetail, sessionGeneration } from '@/core/api'
+import { onReadSessionChanged, retainStoreCatalogue, useActiveCatalogueReader } from '@/core/util/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { solaireCss } from '@/core/util'
 import ResourcePicker from '@/resourcePicker.vue'
@@ -88,6 +89,10 @@ watch(locale, registerImportMessages, { immediate: true, flush: 'sync' })
 const items = ref<ImportItem[]>([]), pickerOpen = ref(false), busy = ref(false), currentFile = ref('')
 const owner = ref<DocumentOwnerOption | null>(null)
 const formatStore = useDocumentFormatStore()
+const activeReader = useActiveCatalogueReader(
+  () => open.value || busy.value ? 'import-formats' : undefined,
+  key => retainStoreCatalogue(formatStore, key),
+)
 const formats = computed(() => formatStore.importFormats)
 const loading = ref(false), loadError = ref(false), pagination = ref({ page: 1, rowsPerPage: 50 })
 const archiveOptions = computed(() => [
@@ -216,10 +221,17 @@ async function run(): Promise<void> {
   } finally { busy.value = false; currentFile.value = ''; if (!disposed) emit('progress', '') }
 }
 watch(() => props.files, files => { addLocalFiles(files); if (files.length) emit('filesConsumed') }, { immediate: true })
-watch(open, value => { if (value && !busy.value) void loadOptions() }, { immediate: true })
-function resetSession(): void { open.value = false; pickerOpen.value = false; items.value = []; owner.value = null; ++optionsGeneration }
-window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, resetSession)
-onBeforeUnmount(() => { disposed = true; ++optionsGeneration; window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, resetSession) })
+watch(() => open.value && activeReader.value, value => {
+  if (value && !busy.value) void loadOptions()
+}, { immediate: true })
+const stopSession = onReadSessionChanged(() => {
+  open.value = false
+  pickerOpen.value = false
+  items.value = []
+  owner.value = null
+  ++optionsGeneration
+})
+onBeforeUnmount(() => { disposed = true; ++optionsGeneration; stopSession() })
 </script>
 <style scoped>
 .document-import-dialog { width: 880px; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); }

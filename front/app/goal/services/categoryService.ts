@@ -2,8 +2,8 @@ import { api } from '@/core/api'
 import type { GoalCategory } from '../types'
 
 export const categoryService = {
-  async list(): Promise<GoalCategory[]> {
-    return (await api.get<GoalCategory[]>('/goals/categories')).data
+  async list(signal?: AbortSignal): Promise<GoalCategory[]> {
+    return (await api.get<GoalCategory[]>('/goals/categories', { signal })).data
   },
   async create(label: string): Promise<GoalCategory> {
     return (await api.post<GoalCategory>('/goals/categories', { label })).data

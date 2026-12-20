@@ -13,6 +13,6 @@ export interface AgentSelectionOption {
   teams?: AgentSelectionTeam[]
 }
 
-export async function getAgentSelection(scope: AgentSelectionScope): Promise<AgentSelectionOption[]> {
-  return (await api.get<AgentSelectionOption[]>('/agents/selection', { params: { scope } })).data
+export async function getAgentSelection(scope: AgentSelectionScope, signal?: AbortSignal): Promise<AgentSelectionOption[]> {
+  return (await api.get<AgentSelectionOption[]>('/agents/selection', { params: { scope }, signal })).data
 }

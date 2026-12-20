@@ -10,31 +10,31 @@ export function useTopicRefs() {
 
   async function resolveTopicRefs(ids: Array<string | null | undefined>): Promise<void> {
     if (disposed) return
-    const normalized = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))]
-    for (const id of normalized) { observed.delete(id); observed.add(id) }
+    const requested = new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))
+    for (const id of requested) { observed.delete(id); observed.add(id) }
     while (observed.size > 1024) observed.delete(observed.values().next().value!)
-    if (!normalized.length) return
+    if (!requested.size) return
     const request = epoch, generation = sessionGeneration()
     try {
-      const refs = await topicService.refs(normalized)
+      const refs = await topicService.refs([...requested])
       if (disposed || request !== epoch || generation !== sessionGeneration()) return
-      titles.value = {
-        // A refreshed catalogue may omit deleted or newly unauthorized topics.
-        ...Object.fromEntries(Object.entries(titles.value).filter(([id]) => !normalized.includes(id))),
-        ...Object.fromEntries(refs.map(topic => [topic.id, topic.title])),
-      }
-      titles.value = Object.fromEntries(Object.entries(titles.value).filter(([id]) => observed.has(id)))
+      // A refreshed catalogue may omit deleted or newly unauthorized topics.
+      const next = { ...titles.value }
+      for (const id of Object.keys(next)) if (!observed.has(id) || requested.has(id)) delete next[id]
+      for (const topic of refs) if (observed.has(topic.id)) next[topic.id] = topic.title
+      titles.value = next
     } catch {
       // Monitoring remains usable when compact Topic labels are not authorized.
     }
   }
 
-  function invalidate(): void {
+  const unsubscribe = onSessionReadInvalidation('topic-references', () => {
     epoch++
     titles.value = {}
+  })
+  const stopRefresh = onSessionReadInvalidation('topic-catalogues', () => {
     void resolveTopicRefs([...observed])
-  }
-  const unsubscribe = onSessionReadInvalidation('topic-references', invalidate)
+  })
   function sessionChanged(): void {
     const next = sessionGeneration()
     if (next === session) return
@@ -45,6 +45,7 @@ export function useTopicRefs() {
   onScopeDispose(() => {
     disposed = true; epoch++
     unsubscribe()
+    stopRefresh()
     window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged)
     window.removeEventListener('storage', sessionChanged)
   })

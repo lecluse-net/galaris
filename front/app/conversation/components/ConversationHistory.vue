@@ -243,8 +243,9 @@
 </template>
 
 <script setup lang="ts">
-import { HistoryToolbar, MetricCard, startVisiblePolling, type SolaireColor } from '@/core/util'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { HistoryToolbar, MetricCard, type SolaireColor } from '@/core/util'
+import { createVisiblePoller, isCatalogueAccessDenied } from '@/core/util/facade'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { QTableColumn, QTableProps } from 'quasar'
 import { AgentAvatar, AgentSelect } from '@/app/agent'
@@ -299,10 +300,8 @@ const detailLoading = ref(false)
 const detailError = ref('')
 const callsLoading = ref(false)
 const callsError = ref('')
-let listRequest = 0
-let listPending = 0
-let roundRequest = 0
-let callsRequest = 0
+let listRequest: AbortController | undefined
+let detailRequest: AbortController | undefined
 const { resolveTopicRefs, topicTitle } = useTopicRefs()
 
 const columns = computed<QTableColumn<ConversationMessage>[]>(() => [
@@ -328,26 +327,35 @@ const metrics = computed<ConversationMetric[]>(() => [
 ])
 const detailTitle = computed(() => t('conversation.history.detail.turn'))
 
-let stopPolling: (() => void) | undefined
-onMounted(() => {
-  void refresh()
-  stopPolling = startVisiblePolling(async () => {
-    if (listPending) return
-    await refresh(false)
-    if (detailOpen.value && selectedMessage.value?.round_id && selectedRoundIsActive()) {
-      await Promise.all([refreshSelectedRound(false), refreshSelectedCalls(false)])
-    }
-  }, 3000)
-})
-onBeforeUnmount(() => { stopPolling?.(); listRequest++; roundRequest++; callsRequest++ })
+function activeRound(status?: string | null): boolean {
+  return ['FROZEN', 'CLAIMED', 'RUNNING'].includes(status || '')
+}
 
-async function refresh(showLoading = true): Promise<void> {
-  const request = ++listRequest
-  listPending++
-  if (showLoading) {
-    loading.value = true
-    error.value = ''
-  }
+// Chat hints only cover subscribed rooms. Recheck the cross-channel history
+// within 15 s at rest and keep 3 s updates during activity or admission.
+const poller = createVisiblePoller(readHistory, () => {
+  const active = summary.value.ready || summary.value.running
+    || messages.value.some(item => !item.round_status || activeRound(item.round_status))
+    || (detailOpen.value && activeRound(selectedRound.value?.status))
+  return active ? 3_000 : 15_000
+})
+onMounted(() => { void refresh() })
+onBeforeUnmount(() => {
+  poller.stop()
+  listRequest?.abort()
+  detailRequest?.abort()
+})
+watch(detailOpen, open => { if (!open) detailRequest?.abort() })
+
+function refresh(): Promise<void> {
+  listRequest?.abort()
+  loading.value = true
+  error.value = ''
+  return poller.refresh()
+}
+
+async function readHistory(): Promise<void> {
+  const request = listRequest = new AbortController()
   try {
     const page = await conversationService.listMessages({
       page: pagination.value.page,
@@ -359,21 +367,46 @@ async function refresh(showLoading = true): Promise<void> {
       errorsOnly: errorsOnly.value,
       dateFrom: dateFrom.value,
       dateTo: dateTo.value,
-    })
-    if (request !== listRequest) return
+    }, request.signal)
+    if (request.signal.aborted) return
+    error.value = ''
     messages.value = page.items
     void resolveTopicRefs(page.items.map(item => item.topic_id))
     summary.value = page.summary
     pagination.value = { page: page.page, rowsPerPage: page.page_size, rowsNumber: page.total }
-    const refreshedSelection = page.items.find(item => item.id === selectedMessage.value?.id)
-    if (refreshedSelection) selectedMessage.value = refreshedSelection
+    if (!detailOpen.value || !selectedMessage.value) return
+    const previous = selectedMessage.value
+    const next = page.items.find(item => item.id === previous.id)
+    if (next && next.round_id !== previous.round_id) {
+      openDetail(next)
+      return
+    }
+    if (next) selectedMessage.value = next
+    // The final list response can precede the last detail and usage response.
+    // Reconcile that transition once even when the new row is already terminal.
+    if (next && next.round_status !== previous.round_status) {
+      refreshDetail(false)
+    } else if (!detailRequest && (activeRound(next?.round_status) || activeRound(selectedRound.value?.status))) {
+      refreshDetail(false)
+    }
   } catch (reason) {
-    if (showLoading && request === listRequest) {
+    if (request.signal.aborted) return
+    const denied = isCatalogueAccessDenied(reason)
+    if (denied) {
+      detailOpen.value = false
+      selectedMessage.value = null
+      selectedRound.value = null
+      selectedCalls.value = []
+      messages.value = []
+      summary.value = { idle: 0, ready: 0, running: 0, errors: 0 }
+      pagination.value.rowsNumber = 0
+    }
+    if (loading.value || denied) {
       error.value = reason instanceof Error ? reason.message : t('conversation.history.loadError')
     }
   } finally {
-    listPending--
-    if (request === listRequest) loading.value = false
+    listRequest = undefined
+    if (!request.signal.aborted) loading.value = false
   }
 }
 
@@ -410,7 +443,8 @@ function onRequest(request: TableRequest): void {
   void refresh()
 }
 
-async function openDetail(message: ConversationMessage): Promise<void> {
+function openDetail(message: ConversationMessage): void {
+  detailRequest?.abort()
   selectedMessage.value = message
   selectedRound.value = null
   selectedCalls.value = []
@@ -422,74 +456,65 @@ async function openDetail(message: ConversationMessage): Promise<void> {
     callsLoading.value = false
     return
   }
-  void refreshSelectedRound(true)
-  void refreshSelectedCalls(true)
+  refreshDetail(true)
 }
 
-function selectedRoundIsActive(): boolean {
-  const statuses = [selectedRound.value?.status, selectedMessage.value?.round_status]
-    .filter((status): status is string => Boolean(status))
-  return statuses.length > 0
-    && statuses.every(status => ['FROZEN', 'CLAIMED', 'RUNNING'].includes(status))
-}
-
-async function refreshSelectedRound(showLoading: boolean): Promise<void> {
+function refreshDetail(showLoading: boolean): void {
   const roundId = selectedMessage.value?.round_id
   if (!roundId) return
-  const request = ++roundRequest
+  detailRequest?.abort()
+  const request = detailRequest = new AbortController()
+  void Promise.all([
+    refreshSelectedRound(roundId, showLoading, request.signal),
+    refreshSelectedCalls(roundId, showLoading, request.signal),
+  ]).finally(() => {
+    if (detailRequest === request) detailRequest = undefined
+  })
+}
+
+async function refreshSelectedRound(roundId: string, showLoading: boolean, signal: AbortSignal): Promise<void> {
   if (showLoading) detailLoading.value = true
   try {
-    const round = await conversationService.getRound(roundId)
-    if (
-      request === roundRequest
-      && detailOpen.value
-      && selectedMessage.value?.round_id === roundId
-    ) {
+    const round = await conversationService.getRound(roundId, signal)
+    if (!signal.aborted) {
+      const wasActive = activeRound(selectedRound.value?.status)
       selectedRound.value = round
       detailError.value = ''
+      if (wasActive !== activeRound(round.status)) poller.schedule()
     }
   } catch (reason) {
-    if (
-      showLoading
-      && request === roundRequest
-      && selectedMessage.value?.round_id === roundId
-    ) {
+    if (signal.aborted) return
+    const denied = isCatalogueAccessDenied(reason)
+    if (denied) selectedRound.value = null
+    if (showLoading || denied) {
       detailError.value = reason instanceof Error
         ? reason.message
         : t('conversation.history.detail.loadError')
     }
   } finally {
-    if (request === roundRequest) detailLoading.value = false
+    if (!signal.aborted) detailLoading.value = false
   }
 }
 
-async function refreshSelectedCalls(showLoading: boolean): Promise<void> {
-  const roundId = selectedMessage.value?.round_id
-  if (!roundId) return
-  const request = ++callsRequest
+async function refreshSelectedCalls(roundId: string, showLoading: boolean, signal: AbortSignal): Promise<void> {
   if (showLoading) callsLoading.value = true
   try {
-    const calls = await conversationService.llmCalls(roundId)
-    if (
-      request === callsRequest
-      && detailOpen.value
-      && selectedMessage.value?.round_id === roundId
-    ) {
+    const calls = await conversationService.llmCalls(roundId, signal)
+    if (!signal.aborted) {
       selectedCalls.value = calls
       callsError.value = ''
     }
   } catch (reason) {
-    if (
-      showLoading
-      && request === callsRequest
-      && selectedMessage.value?.round_id === roundId
-    ) {
+    if (signal.aborted) return
+    const denied = isCatalogueAccessDenied(reason)
+    if (denied) selectedCalls.value = []
+    if (showLoading || denied) {
       callsError.value = reason instanceof Error
         ? reason.message
         : t('conversation.history.detail.llmLoadError')
     }
   } finally {
-    if (request === callsRequest) callsLoading.value = false
+    if (!signal.aborted) callsLoading.value = false
   }
 }
 
@@ -502,13 +527,14 @@ async function onRoundDeleted(): Promise<void> {
 }
 
 function onRoundTopicUpdated(round: ConversationRoundDetailData): void {
+  if (selectedMessage.value?.round_id !== round.id) return
+  if (detailRequest && detailOpen.value) refreshDetail(false)
+  if (listRequest) void refresh()
   selectedRound.value = round
   messages.value = messages.value.map(message => (
     message.round_id === round.id ? { ...message, topic_id: round.topic_id } : message
   ))
-  if (selectedMessage.value?.round_id === round.id) {
-    selectedMessage.value = { ...selectedMessage.value, topic_id: round.topic_id }
-  }
+  selectedMessage.value = { ...selectedMessage.value, topic_id: round.topic_id }
   void resolveTopicRefs([round.topic_id])
 }
 
@@ -539,7 +565,7 @@ function responsePreview(message: ConversationMessage): string {
 }
 
 function isMessageAwaitingResponse(message: ConversationMessage): boolean {
-  return ['FROZEN', 'CLAIMED', 'RUNNING'].includes(message.round_status || '')
+  return activeRound(message.round_status)
     && !message.response_text?.trim()
     && !message.response_error?.trim()
 }

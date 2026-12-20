@@ -1,5 +1,5 @@
 import { toRaw } from 'vue'
-import { withSessionScope } from '@/core/util/facade'
+import { isCatalogueAccessDenied, withSessionScope } from '@/core/util/facade'
 /**
  * Pinia store for onboarding state.
  *
@@ -29,7 +29,7 @@ interface OnboardingState {
   error: unknown
 }
 
-const reads = new WeakMap<object, symbol>()
+const reads = new WeakMap<object, { session: string; controller: AbortController; promise: Promise<void> }>()
 
 export const useOnboardingStore = withSessionScope(defineStore('onboarding', {
   state: (): OnboardingState => ({
@@ -110,14 +110,14 @@ export const useOnboardingStore = withSessionScope(defineStore('onboarding', {
     /**
      * Fetch onboarding state for every module.
      */
-    async fetchOverview(): Promise<void> {
-      const request = Symbol('overview'), session = sessionGeneration()
-      reads.set(toRaw(this), request)
-      const current = () => reads.get(toRaw(this)) === request && session === sessionGeneration()
-      this.loading = true
-      this.error = null
-      try {
-        const response = await onboardingService.getOverview()
+    fetchOverview(): Promise<void> {
+      const owner = toRaw(this), session = sessionGeneration()
+      const pending = reads.get(owner)
+      if (pending?.session === session) return pending.promise
+      pending?.controller.abort()
+      const controller = new AbortController()
+      const current = () => !controller.signal.aborted && session === sessionGeneration()
+      const promise = onboardingService.getOverview(controller.signal).then(response => {
         if (!current()) return
         this.$patch((state) => {
           state.languageConfigured = response.language_configured
@@ -128,31 +128,33 @@ export const useOnboardingStore = withSessionScope(defineStore('onboarding', {
           state.skills = response.skills
           state.processes = response.processes
         })
-      } catch (error) {
+      }).catch(error => {
         if (!current()) return
+        if (isCatalogueAccessDenied(error)) this.$reset()
         this.error = error
         console.error('Error fetching onboarding overview:', error)
-      } finally {
+      }).finally(() => {
+        if (reads.get(owner)?.controller !== controller) return
+        reads.delete(owner)
         if (current()) this.loading = false
-      }
+      })
+      reads.set(owner, { session, controller, promise })
+      this.loading = true
+      this.error = null
+      return promise
     },
 
     /**
      * Reset the store state.
      */
     clearState(): void {
-      reads.delete(toRaw(this))
-      this.$patch((state) => {
-        state.languageConfigured = null
-        state.llmProvider = null
-        state.tools = null
-        state.connections = null
-        state.agents = null
-        state.skills = null
-        state.processes = null
-        state.error = null
-        state.loading = false
-      })
+      const owner = toRaw(this)
+      reads.get(owner)?.controller.abort()
+      reads.delete(owner)
+      this.$reset()
     },
   },
-}))
+}), {
+  reset: store => store.clearState(),
+  subscribe: store => () => store.clearState(),
+})

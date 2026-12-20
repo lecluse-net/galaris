@@ -12,7 +12,7 @@
 
         <ProviderConfigPanel
           v-model:adding-chat-gpt="addingChatGpt"
-          :item="selectedItem"
+          :item="configurationItem"
           :detail="selectedDetail"
           :saving="saving || chatGptAssignmentSaving"
           :testing="testing"
@@ -80,7 +80,7 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
@@ -90,6 +90,7 @@ import ProviderDeviceDialog from './ProviderDeviceDialog.vue'
 import ProviderModelsPanel from './ProviderModelsPanel.vue'
 import CustomProviderDialog from './CustomProviderDialog.vue'
 import { useLLMProviderStore } from '../stores/llmProviderStore'
+import { captureLlmAccess, useLlmCatalogues } from '../stores/catalogues'
 import llmProviderService from '../services/llmProviderService'
 import type {
   LLMModelInfo,
@@ -107,6 +108,7 @@ const emit = defineEmits<{
 const store = useLLMProviderStore()
 const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.LLM_PROVIDER_EDIT))
+const canReadProviders = computed(() => canEdit.value || privilegeStore.hasPrivilege(privileges.LLM_PROVIDER_ACCESS))
 const canReadModels = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_MODEL_ACCESS, privileges.LLM_MODEL_EDIT, privileges.LLM_PROFILE_ACCESS, privileges.LLM_PROFILE_EDIT]))
 const $q = useQuasar()
 const { t } = useI18n()
@@ -142,6 +144,15 @@ const pendingSaves = new Map<string, PendingSave>()
 const selectedItem = computed<ProviderCatalogItem | null>(() =>
   store.catalogItems.find(item => item.key === selectedKey.value) || null,
 )
+
+// Keep only the public field definitions for a mounted draft after access is lost.
+// Resource loads and writes always require a selection from the authorized catalogue.
+const configurationItem = computed<ProviderCatalogItem | null>(previous => {
+  if (selectedItem.value) return selectedItem.value
+  if (!store.accessRevision || canReadProviders.value || !previous || previous.is_custom
+    || previous.key !== selectedKey.value) return null
+  return { ...previous, connection: null, chatgpt_connections: null, chatgpt_max_concurrent_calls: null }
+})
 
 function chooseSelection(): void {
   if (selectedKey.value && store.catalogItems.some(item => item.key === selectedKey.value)) return
@@ -265,6 +276,7 @@ async function saveProvider(draft: ProviderConfigurationDraft, automatic = false
 }
 
 async function persistProvider({ item, draft, automatic }: PendingSave): Promise<void> {
+  const current = captureLlmAccess(store)
   const generation = selectionGeneration
   try {
     let provider: LLMProvider
@@ -298,6 +310,7 @@ async function persistProvider({ item, draft, automatic }: PendingSave): Promise
     } else {
       return
     }
+    if (!current()) return
     if (selectedKey.value === item.key) {
       detailRequest?.abort()
       selectedDetail.value = provider
@@ -611,21 +624,32 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error || '')
 }
 
-watch(selectedKey, () => {
-  deviceDialog.value?.close()
-  void loadSelection(selectedItem.value)
-})
+watch(() => store.accessRevision, () => { pendingSaves.clear() })
 
-onMounted(async () => {
-  initialLoading.value = true
+useLlmCatalogues(() => canReadProviders.value && canReadModels.value, [[store, 'llms']], () => {
+  void store.fetchLLMs().catch(() => undefined)
+}, false)
+const active = useLlmCatalogues(() => canReadProviders.value, [[store, 'catalog']], async () => {
+  const current = captureLlmAccess(store)
+  if (!store.catalogItems.length) initialLoading.value = true
   try {
     await Promise.all([store.fetchCatalog(), ...(canReadModels.value ? [store.fetchLLMs()] : [])])
-    chooseSelection()
+    if (current()) chooseSelection()
   } catch (error) {
     $q.notify({ type: 'negative', message: errorMessage(error) || t('llm.notify.fetchProvidersError') })
   } finally {
-    initialLoading.value = false
+    if (current()) initialLoading.value = false
   }
+})
+
+// Other tabs can repopulate the shared catalogue while this panel is hidden.
+const visibleSelection = computed<string | undefined>(previous => {
+  if (!selectedItem.value) return undefined
+  return active.value && canReadProviders.value ? selectedItem.value.key : previous
+})
+watch(visibleSelection, key => {
+  deviceDialog.value?.close()
+  void loadSelection(key ? selectedItem.value : null)
 })
 
 onUnmounted(() => {

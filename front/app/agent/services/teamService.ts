@@ -11,8 +11,8 @@ export interface TeamAgent {
 }
 
 export const teamService = {
-  async agents(): Promise<TeamAgent[]> {
-    return (await api.get<TeamAgent[]>('/agents/teams/agents')).data
+  async agents(signal?: AbortSignal): Promise<TeamAgent[]> {
+    return (await api.get<TeamAgent[]>('/agents/teams/agents', { signal })).data
   },
   async membership(team: number, agent: number, present: boolean): Promise<void> {
     await api.put(`/agents/teams/${team}/members/${agent}`, { present })

@@ -566,8 +566,8 @@
 <script setup lang="ts">
 import { showConfirmationDialog } from '@/core/util'
 import { navigationIcon } from '@/core/navigation'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { apiErrorDetail } from '@/core/api'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { isAxiosError } from 'axios'
 import type { QTableProps } from 'quasar'
 import { useQuasar } from 'quasar'
@@ -576,6 +576,7 @@ import { useRoute } from 'vue-router'
 
 import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
+import { useActiveCatalogueReader } from '@/core/util/facade'
 import { PageHeader, formatFileSize } from '@/core/util'
 import { CodeEditor } from '@/core/util'
 import { Markdown } from '@/core/util'
@@ -585,7 +586,7 @@ import PersonalSkillManager from '../components/PersonalSkillManager.vue'
 import SkillOwnershipDialog from '../components/SkillOwnershipDialog.vue'
 import SkillRowMenu from '../components/SkillRowMenu.vue'
 import { skillService, type Skill, type SkillFile } from '../services/skillService'
-import { useSkillStore } from '../stores/skillStore'
+import { captureAccess, useSkillStore } from '../stores/skillStore'
 
 import SkillViewerDialog from '../components/SkillViewerDialog.vue'
 interface SkillGroup {
@@ -617,8 +618,13 @@ watch(canAssign, allowed => {
   if (!allowed && tab.value === 'authorizations') tab.value = 'skills'
 }, { immediate: true })
 
+const catalogueVisible = computed(() => tab.value === 'skills' && privilegeStore.hasAnyPrivilege([
+  privileges.SKILL_ACCESS, privileges.SKILL_EDIT, privileges.SKILL_ASSIGN,
+]))
+const active = useActiveCatalogueReader(() => catalogueVisible.value || undefined, () => store.retainCatalogue())
+
 async function refreshCatalogue(): Promise<void> {
-  try { await store.fetchSkills(true) }
+  try { await store.refreshCatalogue() }
   catch { $q.notify({ type: 'negative', message: t('skills.error') }) }
 }
 
@@ -647,6 +653,22 @@ const importOptions = reactive({
   label: '',
   overwrite: false,
   category_id: null as number | null,
+})
+
+let editorSession = sessionGeneration()
+watch(() => store.accessRevision, () => {
+  const previous = editorSession
+  editorSession = sessionGeneration()
+  viewerDialog.value = false
+  if (importing.value) importDialog.value = false
+  if (previous === editorSession && canEdit.value) return
+  importDialog.value = false
+  categoryManagerDialog.value = false
+  ownershipSkill.value = null
+  editorDialog.value = false
+  editingSkill.value = null
+  editorOriginalMarkdown.value = ''
+  Object.assign(editorForm, { code: '', label: '', markdown: '', category_id: null })
 })
 
 const categoryOptions = computed(() =>
@@ -856,9 +878,10 @@ function openCreate(): void {
 
 async function openEdit(skill: Skill): Promise<void> {
   const request = ++editorGeneration
+  const current = captureAccess(store)
   try {
     const { data } = await skillService.getFileContent(skill.id, 'SKILL.md')
-    if (request !== editorGeneration) return
+    if (request !== editorGeneration || !current()) return
     editingSkill.value = skill
     editorOriginalMarkdown.value = data.content
     Object.assign(editorForm, {
@@ -870,12 +893,13 @@ async function openEdit(skill: Skill): Promise<void> {
     editorTab.value = 'source'
     editorDialog.value = true
   } catch (error) {
-    if (request === editorGeneration) notifyError(error)
+    if (request === editorGeneration && current()) notifyError(error)
   }
 }
 
 async function saveEditor(): Promise<void> {
   const request = editorGeneration, skill = editingSkill.value
+  const current = captureAccess(store)
   const draft = { ...editorForm }
   if (
     requiredRule(editorForm.code) !== true
@@ -889,18 +913,20 @@ async function saveEditor(): Promise<void> {
         label: draft.label,
         ...(markdownChanged ? { markdown: draft.markdown } : {}),
       })
+      if (!current()) return
       if (draft.category_id !== skill.category_id) {
         await store.assignCategory(skill.id, draft.category_id)
+        if (!current()) return
       }
       $q.notify({ type: 'positive', message: t('skills.updated') })
     } else {
       await store.createSkill(draft)
-      await store.fetchCategories()
+      if (!current()) return
       $q.notify({ type: 'positive', message: t('skills.created') })
     }
     if (request === editorGeneration) editorDialog.value = false
   } catch (error) {
-    notifyError(error)
+    if (current()) notifyError(error)
   }
 }
 
@@ -999,6 +1025,7 @@ function removeImportFile(index: number): void {
 
 async function submitImport(): Promise<void> {
   if (!importFiles.value.length || importing.value) return
+  const current = captureAccess(store)
   const files = [...importFiles.value]
   const singleFile = files.length === 1
   const options = {
@@ -1013,11 +1040,12 @@ async function submitImport(): Promise<void> {
   try {
     for (const file of files) {
       try {
-        const result = await store.importSkill(file, options)
+        const result = await store.importSkill(file, options, false)
         imported.push({ file, result })
       } catch (error) {
         failures.push({ file, error })
       }
+      if (!current()) return
     }
 
     let categoryFailures = 0
@@ -1029,9 +1057,13 @@ async function submitImport(): Promise<void> {
           categoryFailures += 1
           console.error('Error assigning category after skill import:', error)
         }
+        if (!current()) return
       }
     }
 
+    // Include successful imports even when other files have to be retried.
+    if (imported.length) await store.refreshCategories()
+    if (!current()) return
     if (failures.length) {
       importFiles.value = failures.map(({ file }) => file)
       $q.notify({
@@ -1089,7 +1121,6 @@ function confirmDelete(skill: Skill): void {
   }).onOk(async () => {
     try {
       await store.deleteSkill(skill.id)
-      await store.fetchCategories()
       $q.notify({ type: 'positive', message: t('skills.deleted') })
     } catch (error) {
       notifyError(error)
@@ -1097,17 +1128,19 @@ function confirmDelete(skill: Skill): void {
   })
 }
 
-onMounted(async () => {
+watch(() => active.value && catalogueVisible.value, async (visible, _, cleanup) => {
+  if (!visible) return
+  let current = true
+  cleanup(() => { current = false })
   try {
     await Promise.all([
       store.fetchSkills(),
-      store.fetchAgents(),
       store.fetchCategories(),
     ])
   } catch (error) {
-    notifyError(error)
+    if (current) notifyError(error)
   }
-})
+}, { immediate: true, flush: 'sync' })
 </script>
 
 <style scoped>

@@ -148,6 +148,42 @@ test('a first message keeps temporary identifiers local and loads its resources 
 })
 
 for (const width of [1440, 390]) {
+  test(`a delayed conversation download keeps the new room and its draft at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    let downloads = 0
+    await page.route('**/app/chat/components/ConversationMessages.vue', async route => {
+      downloads++
+      await pending
+      await route.continue()
+    })
+    const composer = page.getByPlaceholder('Write a message…')
+    try {
+      await conversation(page, ['CHAT_SEND'], null, null, { route: '/chat' })
+      const first = page.locator('.room-item').filter({ hasText: 'Conversation a' })
+      await expect(first).toBeVisible()
+      expect(downloads).toBe(0)
+      await first.click()
+      await expect(page.locator('.conversation-pane').getByRole('status').filter({ hasText: 'Loading' })).toBeVisible()
+      await composer.fill('Draft in A')
+      if (width < 1024) await page.getByRole('button', { name: 'Details', exact: true }).click()
+      await page.locator('.room-item').filter({ hasText: 'Conversation b' }).click()
+      await expect(page.locator('.conversation-title')).toHaveText('Conversation b')
+      await expect(composer).toHaveValue('')
+      await composer.fill('Draft in B')
+      await composer.press('F2')
+      await expect(page.getByRole('button', { name: 'Add 😀', exact: true })).toBeFocused()
+    } finally { release() }
+    await expect(page.locator('.conversation-pane')).toContainText('Content room-b')
+    await expect(page.locator('.conversation-pane')).not.toContainText('Content room-a')
+    await expect(page.getByRole('button', { name: 'Add 😀', exact: true })).toBeInViewport()
+    await page.keyboard.press('Escape')
+    await expect(composer).toBeFocused()
+    await expect(composer).toHaveValue('Draft in B')
+    expect(downloads).toBe(1)
+  })
+
   test(`browser history returns to visited conversations and the Chat home at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })
     await conversation(page, ['CHAT_SEND'], null, null, { route: '/chat' })
@@ -697,6 +733,37 @@ for (const section of [
     await expect(header).toHaveAttribute('aria-expanded', 'false')
   })
 }
+
+test('work waits for the initial message boundary and requests agent names only for assigned work', async ({ page }) => {
+  const boundaries = []
+  let catalogues = 0
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  const item = { id: 'work-a', label: 'Assigned work', status: 'SUCCESS', agent_id: 8, data: {}, revision: 1,
+    tree_parent_id: null, created_at: '2026-09-01T12:00:00Z' }
+  let items = []
+  await page.route('**/api/chat/rooms/room-a/work?*', route => {
+    boundaries.push(new URL(route.request().url()).searchParams.get('from_message_id'))
+    return route.fulfill({ json: { items, total: items.length, page: 1, page_size: 10 } })
+  })
+  await jsonRoute(page, '**/api/work/activity', [])
+  page.on('request', request => { if (new URL(request.url()).pathname === '/api/chat/recipients') catalogues++ })
+  try {
+    await conversation(page, ['CHAT_SEND', 'WORK_ACCESS'], null, async route => {
+      await pending
+      await route.fulfill({ json: { items: [], total: 0 } })
+    }, { waitForConversation: false })
+    await expect(page.locator('.agent-work_items-panel')).toBeAttached()
+    release()
+    await expect.poll(() => boundaries).toEqual(['message-room-a'])
+    expect(catalogues).toBe(0)
+    await jsonRoute(page, '**/api/chat/recipients?*', { agents: [{ agent_id: 8, display_name: 'Synthetic colleague' }] })
+    items = [item]
+    await page.evaluate(() => window.testApp.emitSocket('work.update', { data: {} }))
+    await expect(page.locator('.agent-work-row')).toContainText('Synthetic colleague')
+    expect(catalogues).toBe(1)
+  } finally { release() }
+})
 
 test('work update bursts keep one room work read in flight and reconcile after a failure', async ({ page }) => {
   const work = { id: 'work-a', label: 'Initial work', status: 'SUCCESS', agent_id: null, data: {}, revision: 1,

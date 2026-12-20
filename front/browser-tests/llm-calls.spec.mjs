@@ -3,19 +3,32 @@ import { call } from './data.mjs'
 
 test('activity invalidations refresh totals from the journal and clear them on access loss', async ({ page }) => {
   let total = 1234
-  await jsonRoute(page, '**/api/agents/selection*', [])
+  const avatars = []
+  await jsonRoute(page, '**/api/agents/selection*', [7, 8, 9].map(id => ({
+    id, label: `Agent ${id}`, has_avatar: true,
+  })))
+  await page.route('**/api/agents/*/avatar?*', route => {
+    avatars.push(Number(new URL(route.request().url()).pathname.split('/').at(-2)))
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' })
+  })
+  await jsonRoute(page, '**/api/llm-providers/llms*', [])
   await jsonRoute(page, '**/api/llm-calls/running*', [])
   await page.route('**/api/llm-calls/history*', route => route.fulfill({ json: {
-    items: [], page: 1, page_size: 50, total: 0,
+    items: [{ ...call, agent_id: total === 1234 ? 7 : 8 }], page: 1, page_size: 50, total: 1,
     summary: { completed: total, errors: 0, running: 0, total_cost: 0, total_inference_cost: 0 },
   } }))
   await mount(page, 'app/llm/components/LlmActivityPanel.vue', { privileges: ['LLM_CALL_ACCESS'] })
   await expect(page.getByText('1234', { exact: true })).toBeVisible()
+  await expect(page.getByRole('img', { name: 'Agent 7' })).toBeVisible()
+  expect(avatars).toEqual([7])
   total = 1235
   await page.evaluate(() => window.testApp.emitSocket('llm_call.invalidate', { data: {} }))
   await expect(page.getByText('1235', { exact: true })).toBeVisible()
+  await expect(page.getByRole('img', { name: 'Agent 8' })).toBeVisible()
+  expect(avatars).toEqual([7, 8])
   await setPrivileges(page, [])
   await expect(page.getByText('1235', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('img', { name: 'Agent 8' })).toHaveCount(0)
 })
 
 test('work call invalidations coalesce, replay during a read and discard late results after a switch', async ({ page }) => {

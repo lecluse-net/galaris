@@ -82,7 +82,7 @@
 import { computed, onBeforeUnmount, reactive, watch } from 'vue'
 import { type QTableColumn } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { formatDollars } from '@/core/util/facade'
+import { formatDollars, onSessionReadInvalidation } from '@/core/util/facade'
 import { agentService } from '@/app/agent/facade'
 import type { AgentUsage } from '../services/dashboardService'
 
@@ -91,7 +91,7 @@ const { agents } = defineProps<{ agents: AgentUsage[] }>()
 const { t, locale } = useI18n()
 const avatarUrls = reactive<Record<number, string>>({})
 const loadingAvatarIds = new Set<number>()
-const avatarRequests = new AbortController()
+let avatarRequests = new AbortController()
 
 watch(
   () => agents.map(agent => `${agent.agent_id}:${agent.has_avatar}`).join(','),
@@ -99,9 +99,22 @@ watch(
   { immediate: true },
 )
 
-onBeforeUnmount(() => {
+function clearAvatars(): void {
   avatarRequests.abort()
-  for (const url of Object.values(avatarUrls)) URL.revokeObjectURL(url)
+  loadingAvatarIds.clear()
+  for (const [id, url] of Object.entries(avatarUrls)) {
+    URL.revokeObjectURL(url)
+    delete avatarUrls[Number(id)]
+  }
+}
+const stopAvatars = onSessionReadInvalidation('agent-avatar', key => {
+  if (key !== undefined) return
+  clearAvatars()
+  avatarRequests = new AbortController()
+})
+onBeforeUnmount(() => {
+  stopAvatars()
+  clearAvatars()
 })
 
 const columns = computed<QTableColumn[]>(() => [
@@ -116,6 +129,7 @@ const columns = computed<QTableColumn[]>(() => [
 ])
 
 async function syncAvatars(): Promise<void> {
+  const { signal } = avatarRequests
   const expectedIds = new Set(
     agents.filter(agent => agent.has_avatar).map(agent => agent.agent_id),
   )
@@ -129,16 +143,16 @@ async function syncAvatars(): Promise<void> {
     if (!agent.has_avatar || avatarUrls[agent.agent_id] || loadingAvatarIds.has(agent.agent_id)) return
     loadingAvatarIds.add(agent.agent_id)
     try {
-      const url = await agentService.getAvatarBlobUrl(agent.agent_id, avatarRequests.signal)
-      if (avatarRequests.signal.aborted || !agents.some(item => item.agent_id === agent.agent_id && item.has_avatar)) {
+      const url = await agentService.getAvatarBlobUrl(agent.agent_id, signal)
+      if (signal.aborted || !agents.some(item => item.agent_id === agent.agent_id && item.has_avatar)) {
         URL.revokeObjectURL(url)
       } else {
         avatarUrls[agent.agent_id] = url
       }
     } catch (error) {
-      if (!avatarRequests.signal.aborted) console.error(`Failed to load dashboard avatar for agent ${agent.agent_id}:`, error)
+      if (!signal.aborted) console.error(`Failed to load dashboard avatar for agent ${agent.agent_id}:`, error)
     } finally {
-      loadingAvatarIds.delete(agent.agent_id)
+      if (!signal.aborted) loadingAvatarIds.delete(agent.agent_id)
     }
   }))
 }

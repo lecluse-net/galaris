@@ -32,9 +32,8 @@ export interface AccountBudget {
 }
 
 export interface ManagedAccountBudget extends AccountBudget { can_configure: boolean; can_manage_credits: boolean }
-interface BudgetOverview { account: AccountBudget; can_configure_own: boolean; can_request_credit: boolean }
+export interface BudgetOverview { account: AccountBudget; can_configure_own: boolean; can_request_credit: boolean }
 interface AccountsPage { items: ManagedAccountBudget[]; total: number }
-export const budgetChanged = 'galaris:inference-budget-changed'
 
 export const budgetService = {
   async me(signal?: AbortSignal): Promise<BudgetOverview> {

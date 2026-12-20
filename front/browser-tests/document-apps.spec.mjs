@@ -359,10 +359,10 @@ test('narrow document panels keep embedded form controls reachable while scrolli
   await jsonRoute(page, '**/api/documents/doc-a/attachments?*', [])
   await jsonRoute(page, /\/api\/documents\/doc-a(?:\?.*)?$/, { item: { ...document, content_profile: 'document', media_type: 'text/html', payload: { text: content(app) } }, agent_id: 7 })
   await mount(page, 'app/document/components/DocumentEditor.vue', { props: { documentId: 'doc-a', agentId: 7 }, privileges: ['DOCUMENT_EDIT'] })
-  await page.locator('.document-editor').evaluate(element => {
-    const panel = document.createElement('div')
+  // Keep the editor and its teleport anchors inside the same scroll container.
+  const panel = page.locator('#app')
+  await panel.evaluate(panel => {
     panel.style.cssText = 'margin-top:300px;height:700px;overflow:auto;scroll-padding-top:1rem'
-    element.before(panel); panel.append(element)
   })
   const runtime = page.frameLocator('.document-application-frame').frameLocator('iframe')
   for (const width of [320, 980]) {
@@ -372,14 +372,14 @@ test('narrow document panels keep embedded form controls reachable while scrolli
     await expect(runtime.locator('output')).toHaveText('Response ' + width)
   }
   for (const fullscreen of [true, false]) {
-    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click()
+    const command = fullscreen ? 'Fullscreen' : 'Exit fullscreen'
+    await page.getByRole('button', { name: command, exact: true }).click()
     await runtime.getByRole('textbox', { name: 'Answer' }).fill('Fullscreen ' + fullscreen)
     await runtime.getByRole('button', { name: 'Submit', exact: true }).click()
     await expect(runtime.locator('output')).toHaveText('Fullscreen ' + fullscreen)
   }
   // Closing an editor must restore the scroll container's own configuration.
-  expect(await page.locator('.document-editor').evaluate(element => {
-    const panel = element.parentElement
+  expect(await panel.evaluate(panel => {
     window.testApp.unmount()
     return panel.style.scrollPaddingTop
   })).toBe('1rem')

@@ -1,4 +1,4 @@
-import { reactive, toRaw } from 'vue'
+import { getCurrentInstance, onActivated, onDeactivated, reactive, ref, toRaw, watch } from 'vue'
 import { isAxiosError } from 'axios'
 import type { Pinia, StateTree, StoreDefinition, StoreGeneric, _GettersTree } from 'pinia'
 import { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
@@ -7,8 +7,50 @@ export interface StoreRequestState { pending: number; error: unknown }
 const requests = new WeakMap<object, Record<string, StoreRequestState>>()
 const requestVersions = new WeakMap<object, Map<string, symbol>>()
 
-interface CatalogueRead { pending?: Promise<void>; loaded: boolean }
+interface CatalogueRead {
+  loadedAt?: number
+  pending?: Promise<void>
+  replacement?: Promise<void>
+  controller?: AbortController
+}
 const catalogueReads = new WeakMap<object, Map<string, CatalogueRead>>()
+const catalogueReaders = new WeakMap<object, Map<string, number>>()
+
+/** Components own their subscriptions, independently from session-owned data. */
+export function retainStoreCatalogue(store: object, key: string, onUnused?: () => void): () => void {
+  const identity = toRaw(store)
+  let readers = catalogueReaders.get(identity)
+  if (!readers) { readers = new Map(); catalogueReaders.set(identity, readers) }
+  readers.set(key, (readers.get(key) ?? 0) + 1)
+  let released = false
+  return () => {
+    if (released || catalogueReaders.get(identity) !== readers) return
+    released = true
+    const remaining = readers.get(key)! - 1
+    if (remaining) readers.set(key, remaining)
+    else {
+      readers.delete(key)
+      onUnused?.()
+    }
+  }
+}
+
+export function hasStoreCatalogueReader(store: object, key: string): boolean {
+  return catalogueReaders.get(toRaw(store))?.has(key) ?? false
+}
+
+/** Leave the snapshot cached while a view is hidden, but stop live refreshes. */
+export function useActiveCatalogueReader<T>(source: () => T | undefined, retain: (value: T) => () => void) {
+  const active = ref(true)
+  if (getCurrentInstance()) {
+    onDeactivated(() => { active.value = false })
+    onActivated(() => { active.value = true })
+  }
+  watch(() => active.value ? source() : undefined, (value, _, cleanup) => {
+    if (value !== undefined) cleanup(retain(value))
+  }, { immediate: true, flush: 'sync' })
+  return active
+}
 
 export interface CatalogueReadState {
   pending: boolean
@@ -32,6 +74,9 @@ function catalogueReadState(identity: object, key: string): CatalogueReadState {
 }
 
 function clearCatalogueStates(identity: object): void {
+  const reads = catalogueReads.get(identity)
+  catalogueReads.delete(identity)
+  for (const entry of reads?.values() ?? []) entry.controller?.abort()
   for (const state of catalogueStates.get(identity)?.values() ?? []) Object.assign(state, emptyCatalogueState())
 }
 
@@ -40,35 +85,42 @@ export function isCatalogueAccessDenied(error: unknown): boolean {
   return status === 401 || status === 403
 }
 
-/** Deduplicate catalogue reads while the store itself owns the reactive data. */
+/** A maximum age is checked only on reads. Zero joins an in-flight refresh, while force supersedes it. */
 export function loadStoreCatalogue(
-  store: object, key: string, load: (current: () => boolean) => Promise<void>, force = false,
-  clearOnDenied?: () => void,
+  store: object, key: string, load: (current: () => boolean, signal: AbortSignal) => Promise<void>, force = false,
+  clearOnDenied?: () => void, maxAgeMs = Infinity,
 ): Promise<void> {
   const identity = toRaw(store)
   let reads = catalogueReads.get(identity)
   if (!reads) { reads = new Map(); catalogueReads.set(identity, reads) }
   const existing = reads.get(key)
+  // Keep the most recently used snapshots last, including cache hits.
+  if (existing) { reads.delete(key); reads.set(key, existing) }
   if (!force && existing?.pending) return existing.pending
-  if (!force && existing?.loaded) return Promise.resolve()
+  if (!force && existing?.loadedAt !== undefined) {
+    if (maxAgeMs === Infinity) return Promise.resolve()
+    const age = Date.now() - existing.loadedAt
+    if (age >= 0 && age < maxAgeMs) return Promise.resolve()
+  }
 
   const session = sessionGeneration()
-  const entry: CatalogueRead = { loaded: existing?.loaded ?? false }
+  const controller = new AbortController()
+  const entry: CatalogueRead = { loadedAt: existing?.loadedAt, controller }
   const state = catalogueReadState(identity, key)
   const current = () => session === sessionGeneration()
     && catalogueReads.get(identity)?.get(key) === entry
   reads.set(key, entry)
   const pending = Promise.resolve().then(async () => {
-    if (!current()) return
+    if (!current()) return entry.replacement
     try {
-      await load(current)
+      await load(current, controller.signal)
       if (current()) {
-        entry.loaded = true
+        entry.loadedAt = Date.now()
         Object.assign(state, { hasSnapshot: true, accessDenied: false, error: null })
       }
     } catch (error) {
       if (current()) {
-        entry.loaded = false
+        delete entry.loadedAt
         if (isCatalogueAccessDenied(error)) {
           state.accessDenied = true
           state.hasSnapshot = false
@@ -78,23 +130,32 @@ export function loadStoreCatalogue(
         throw error
       }
     }
+    return entry.replacement
   }).finally(() => {
     delete entry.pending
+    delete entry.controller
     if (current()) state.pending = false
   })
   entry.pending = pending
+  // A mounted view may still be awaiting its first read to choose a default.
+  if (existing?.pending && hasStoreCatalogueReader(store, key)) existing.replacement = pending
+  existing?.controller?.abort()
   state.pending = true
   return pending
 }
 
-export function invalidateStoreCatalogue(store: object, key: string, updatedInPlace = false): void {
+/** Pass true for in-place edits and 'discard' when removing the data and its diagnostics. */
+export function invalidateStoreCatalogue(store: object, key: string, mode: boolean | 'discard' = false): void {
   const identity = toRaw(store)
   const reads = catalogueReads.get(identity)
   if (!reads) return
-  if (updatedInPlace && reads.get(key)?.loaded) reads.set(key, { loaded: true })
+  const previous = reads.get(key)
+  if (mode === true && previous?.loadedAt !== undefined) reads.set(key, { loadedAt: previous.loadedAt })
   else reads.delete(key)
+  previous?.controller?.abort()
   const state = catalogueStates.get(identity)?.get(key)
-  if (state) state.pending = false
+  if (state && mode === 'discard') Object.assign(state, emptyCatalogueState())
+  else if (state) state.pending = false
 }
 
 export function hasStoreCatalogueRead(store: object, key: string): boolean {
@@ -105,9 +166,35 @@ export function hasStoreCatalogueRead(store: object, key: string): boolean {
 
 export function activeStoreCatalogueKeys(store: object): string[] {
   const identity = toRaw(store)
-  return Array.from(catalogueReads.get(identity) ?? [])
-    .filter(([key, entry]) => Boolean(entry.pending || catalogueStates.get(identity)?.get(key)?.hasSnapshot))
-    .map(([key]) => key)
+  const states = catalogueStates.get(identity)
+  // A mounted reader must request its data again after a session or privilege
+  // reset. An unrelated write cannot reauthorize it.
+  return Array.from(catalogueReaders.get(identity)?.keys() ?? []).filter(key => {
+    const state = states?.get(key)
+    return state && (state.pending || state.hasSnapshot || state.error !== null)
+  })
+}
+
+/** Unobserved projections can only keep a bounded set of completed, valid snapshots. */
+export function pruneStoreCatalogues(store: object, drop: (key: string) => void, keep = 0): void {
+  const identity = toRaw(store)
+  const states = catalogueStates.get(identity)
+  if (!states) return
+  const retained = new Set(catalogueReaders.get(identity)?.keys())
+  if (keep > 0) {
+    for (const [key, read] of Array.from(catalogueReads.get(identity) ?? []).reverse()) {
+      if (retained.has(key) || read.loadedAt === undefined || read.pending) continue
+      retained.add(key)
+      if (--keep === 0) break
+    }
+  }
+  for (const [key, state] of states) {
+    if (retained.has(key)) continue
+    invalidateStoreCatalogue(store, key)
+    states.delete(key)
+    Object.assign(state, emptyCatalogueState())
+    drop(key)
+  }
 }
 
 /** Per-action diagnostics; aggregate loading flags remain compatible with existing consumers. */
@@ -137,7 +224,7 @@ export function withSessionScope<Id extends string, S extends StateTree, G exten
   options: {
     flags?: Partial<Record<keyof A, string>>
     reset?: (store: ReturnType<typeof definition>) => void
-    subscribe?: (store: ReturnType<typeof definition>) => () => void
+    subscribe?: (store: ReturnType<typeof definition>, reset: () => void) => () => void
   } = {},
 ): StoreDefinition<Id, S, G, A> {
   const installed = new WeakSet<object>()
@@ -157,7 +244,6 @@ export function withSessionScope<Id extends string, S extends StateTree, G exten
       for (const flag of new Set(Object.values(flags ?? {}))) (store as StoreGeneric)[flag] = active.has(flag)
     }
     function reset(): void {
-      catalogueReads.delete(identity)
       clearCatalogueStates(identity)
       pending.clear()
       latest.clear()
@@ -203,7 +289,7 @@ export function withSessionScope<Id extends string, S extends StateTree, G exten
     }, true)
     window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged)
     window.addEventListener('storage', sessionChanged)
-    const unsubscribeCatalogue = options.subscribe?.(store)
+    const unsubscribeCatalogue = options.subscribe?.(store, reset)
     const dispose = store.$dispose
     store.$dispose = () => {
       unsubscribe()
@@ -213,7 +299,7 @@ export function withSessionScope<Id extends string, S extends StateTree, G exten
       window.removeEventListener('storage', sessionChanged)
       requests.delete(identity)
       requestVersions.delete(identity)
-      catalogueReads.delete(identity)
+      catalogueReaders.delete(identity)
       clearCatalogueStates(identity)
       catalogueStates.delete(identity)
       dispose()

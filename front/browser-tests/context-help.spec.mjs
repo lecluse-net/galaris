@@ -34,6 +34,28 @@ for (const action of ['Got it', 'Permanently dismiss this help']) {
   })
 }
 
+test('successive help keys share one account read until expiry or a return from another tab', async ({ page }) => {
+  await page.clock.install()
+  let reads = 0
+  await page.route(endpoint, route => {
+    const keys = [[], ['tools'], ['tools', 'calendar']]
+    return route.fulfill({ json: keys[Math.min(reads++, keys.length - 1)] })
+  })
+  await mount(page, component, { props })
+  await expect(help(page)).toContainText(props.helpText)
+  const visit = helpKey => page.evaluate(helpKey => window.testApp.setProps({ helpKey, helpText: 'Help for ' + helpKey }), helpKey)
+  await visit('documents')
+  await expect(help(page)).toContainText('Help for documents')
+  await page.clock.fastForward(61_000)
+  await visit('tools')
+  await expect(help(page)).toHaveCount(0)
+  expect(reads).toBe(2)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await visit('calendar')
+  await expect(help(page)).toHaveCount(0)
+  await expect.poll(() => reads).toBe(3)
+})
+
 test('a failed dismissal stays visible and can be retried', async ({ page }) => {
   let attempts = 0
   await page.route(`${endpoint}/*`, route => route.fulfill({ status: ++attempts === 1 ? 503 : 204 }))
@@ -98,12 +120,15 @@ test('help remains usable in French on a narrow screen in both themes', async ({
   await page.setViewportSize({ width: 360, height: 740 })
   await page.route(`${endpoint}/*`, route => route.fulfill({ status: 204 }))
   await mount(page, component, { props, locale: 'fr' })
-  await page.evaluate(async () => {
+  const toolsHelp = await page.evaluate(async () => {
     const { default: messages } = await import('/app/services/i18n.ts')
-    await window.testApp.setProps({ helpKey: 'tools', helpText: messages.fr.contextHelpPages.tools })
+    const helpText = messages.fr.contextHelpPages.tools
+    await window.testApp.setProps({ helpKey: 'tools', helpText })
+    return helpText
   })
   const banner = page.getByRole('complementary', { name: 'Aide contextuelle' })
-  await expect(banner).toContainText('Model Context Protocol')
+  await expect(banner).toContainText(toolsHelp)
+  await expect(banner).not.toContainText(props.helpText)
   await page.screenshot({ path: test.info().outputPath('help-mobile-light.png'), fullPage: true })
   await page.evaluate(() => window.testApp.dark(true))
   await page.screenshot({ path: test.info().outputPath('help-mobile-dark.png'), fullPage: true })

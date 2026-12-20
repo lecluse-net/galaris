@@ -241,12 +241,34 @@ const api: AxiosInstance = axios.create({
     }
 })
 
+// A direct link can mount a reader before the initial cookie exchange has
+// completed. Wait for that exchange only. The caller can still abort, and
+// public routes and failures keep their usual HTTP response handling.
+function waitForRestoration(refresh: Promise<string>, signal: RetryableRequestConfig['signal']): Promise<void> {
+    return new Promise(resolve => {
+        function finish(): void {
+            signal?.removeEventListener?.('abort', finish)
+            resolve()
+        }
+        if (signal?.aborted) return finish()
+        signal?.addEventListener?.('abort', finish, { once: true })
+        refresh.then(finish, finish)
+    })
+}
+
 // Add the JWT to authenticated requests.
-api.interceptors.request.use((config: RetryableRequestConfig) => {
+api.interceptors.request.use(async (config: RetryableRequestConfig) => {
     if (config._sessionGeneration !== undefined && config._sessionGeneration !== sessionGeneration()) {
         throw new SupersededSessionError()
     }
     config._sessionGeneration = sessionGeneration()
+    let token = getStoredAccessToken()
+    if (!token && refreshInFlight && config.method === 'get' && !config.headers.Authorization
+        && !isAuthenticationRequest(config.url) && config.url !== '/auth/registration-status') {
+        await waitForRestoration(refreshInFlight, config.signal)
+        if (config._sessionGeneration !== sessionGeneration()) throw new SupersededSessionError()
+        token = getStoredAccessToken()
+    }
     // Let the browser generate the multipart boundary. Keeping the instance-wide
     // application/json header would serialize FormData and drop uploaded files.
     if (config.data instanceof FormData) {
@@ -254,7 +276,6 @@ api.interceptors.request.use((config: RetryableRequestConfig) => {
         config._deferUpdate = event => event.preventDefault()
         window.addEventListener('galaris:before-update', config._deferUpdate)
     }
-    const token = getStoredAccessToken()
     if (token) {
         config.headers.Authorization = `Bearer ${token}`
     }
@@ -294,7 +315,14 @@ api.interceptors.response.use(
             config._retriedAfterRefresh = true
             const generation = sessionGeneration()
             try {
-                const token = await refreshAccessToken()
+                // A slower request can report the same expired token after a
+                // sibling already completed the renewal for this generation.
+                const active = getStoredAccessToken()
+                const used = config.headers.Authorization
+                const missedRefresh = used == null ? config.method === 'get'
+                    : typeof used === 'string' && used.startsWith('Bearer ') && used !== `Bearer ${active}`
+                const token = active && config._sessionGeneration === generation && missedRefresh
+                    ? active : await refreshAccessToken()
                 if (generation !== sessionGeneration()) throw new SupersededSessionError()
                 config.headers.Authorization = `Bearer ${token}`
             } catch (refreshError) {

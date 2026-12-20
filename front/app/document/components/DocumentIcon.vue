@@ -14,7 +14,6 @@
 </template>
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { privileges, usePrivilegeStore } from '@/core/authorize'
 import type { DocumentFormat } from '../types'
 import { documentFormat as getDocumentFormat, formatDisplayLabel } from '../documentFormats'
 import { useI18n } from 'vue-i18n'
@@ -29,15 +28,12 @@ const { documentId, title, size = '22px', readonly = false, plain = false, docum
 const { t, locale } = useI18n()
 const $q = useQuasar()
 const store = useDocumentIcons()
-const privilegeStore = usePrivilegeStore()
-const canReadIcons = computed(() => privilegeStore.hasAnyPrivilege([
-  privileges.DOCUMENT_ACCESS, privileges.DOCUMENT_EDIT, privileges.DOCUMENT_ADMIN,
-]))
+const canReadIcons = computed(() => store.canReadIcons)
 const customIcon = computed(() => canReadIcons.value ? store.icons[documentId] : undefined)
 const open = ref(false)
-watch(() => [documentId, store.session, canReadIcons.value], () => {
+watch(() => [documentId, store.session, canReadIcons.value], (_, __, onCleanup) => {
   open.value = false
-  if (canReadIcons.value) store.ensure(documentId)
+  if (canReadIcons.value) onCleanup(store.retain(documentId))
 }, { immediate: true })
 function showPicker(): void { store.ensure(documentId); open.value = true }
 async function save(icon: string | null): Promise<boolean> {

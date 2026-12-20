@@ -1,4 +1,4 @@
-import { test, expect, mount } from './fixtures.mjs'
+import { test, expect, mount, setPrivileges } from './fixtures.mjs'
 
 const manifest = {
   code: 'example.studio', version: '1.0.0',
@@ -170,8 +170,20 @@ test('development samples show their manifest and can be activated from Plugins'
 })
 
 test('a catalogue release goes through the same signed preview before installation', async ({ page }) => {
-  await page.route('**/api/plugins', route => route.fulfill({ json: [] }))
-  await page.route('**/api/plugins/catalog', route => route.fulfill({ json: [preview] }))
+  const release = { ...preview, installed: true, active: false, selected: false, forced: false }
+  let catalogueReads = 0, inventoryReads = 0, installed = false
+  await page.route('**/api/plugins', route => {
+    inventoryReads++
+    return route.fulfill({ json: installed ? [release] : [] })
+  })
+  await page.route('**/api/plugins/catalog', route => {
+    catalogueReads++
+    return route.fulfill({ json: installed ? [{ ...preview, manifest: { ...manifest, version: '1.1.0' } }] : [preview] })
+  })
+  await page.route('**/api/plugins/install', route => {
+    installed = true
+    return route.fulfill({ json: release })
+  })
   await page.route(`**/api/plugins/catalog/${preview.digest}`, route => route.fulfill({
     contentType: 'application/zip', body: 'Synthetic signed archive transport fixture',
   }))
@@ -188,4 +200,20 @@ test('a catalogue release goes through the same signed preview before installati
   await expect(dialog.getByText('Premier Service', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Installer', exact: true })).toBeEnabled()
   expect(inspected).toBe(true)
+  await dialog.getByRole('button', { name: 'Installer', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('article', { name: 'Studio de test' })).toBeVisible()
+  expect([inventoryReads, catalogueReads]).toEqual([2, 1])
+  await page.getByRole('button', { name: 'Catalogue', exact: true }).click()
+  await dialog.getByRole('combobox', { name: 'Version à installer' }).click()
+  await expect(page.getByRole('option', { name: /Studio de test.*1\.1\.0/ })).toBeVisible()
+  expect([inventoryReads, catalogueReads]).toEqual([2, 2])
+  await setPrivileges(page, [])
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('article', { name: 'Studio de test' })).toHaveCount(0)
+  installed = false
+  await setPrivileges(page, ['PLUGIN_ACCESS'])
+  await expect(page.getByText('Aucun plugin installé.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Catalogue', exact: true })).toHaveCount(0)
+  expect([inventoryReads, catalogueReads]).toEqual([3, 2])
 })

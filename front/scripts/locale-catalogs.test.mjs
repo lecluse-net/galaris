@@ -4,8 +4,8 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import ts from 'typescript'
-import { selectCatalogLocale } from '../localeCatalogs.ts'
-import { readLocaleCatalog } from '../catalogData.ts'
+import { localeCatalogs } from '../localeCatalogs.ts'
+import { selectCatalogLocale } from '../catalogData.ts'
 import { deepMergeMessages } from '../core/i18n/merge.ts'
 
 function evaluate(file, source = readFileSync(file, 'utf8')) {
@@ -24,34 +24,39 @@ function catalogs(directory) {
   })
 }
 
-test('language selection preserves every shipped message, including imported and local constants', () => {
-  for (const layer of ['app', 'bridge', 'core']) {
-    for (const file of catalogs(fileURLToPath(new URL('../' + layer, import.meta.url)))) {
-      const source = readFileSync(file, 'utf8')
-      const full = evaluate(file, source).default
-      for (const locale of ['en', 'fr', 'zh']) {
-        const selected = evaluate(file, selectCatalogLocale(source, file, locale)).default
-        assert.deepEqual(selected, full[locale], `${file}: ${locale}`)
-      }
-    }
+test('unsupported catalog shapes and missing locales fail explicitly', () => {
+  assert.throws(() => selectCatalogLocale({ en: {} }, 'i18n.ts', 'fr'), /missing locale fr/)
+  for (const invalid of [null, 'data', { en: [] }]) {
+    assert.throws(() => selectCatalogLocale(invalid, 'i18n.ts', 'en'), /Invalid catalog/)
   }
 })
 
-test('unsupported catalog shapes and missing locales fail explicitly', () => {
-  assert.throws(() => selectCatalogLocale('export default { en: {} }', 'i18n.ts', 'fr'), /missing locale fr/)
-  assert.throws(() => selectCatalogLocale('export default data', 'i18n.ts', 'en'), /must default-export an object/)
-})
-
-test('generated JSON preserves the complete merged catalogs and Chinese English fallback', () => {
+test('the synchronous fallback and lazy assets preserve every shipped message, including shared constants', () => {
   const root = fileURLToPath(new URL('..', import.meta.url))
   const files = ['app', 'core', 'bridge'].flatMap(layer => catalogs(join(root, layer))).sort()
-  for (const locale of ['fr', 'zh']) {
+  const modules = files.map(file => evaluate(file).default)
+  const plugin = localeCatalogs()
+  plugin.configResolved({ root, command: 'build' })
+  for (const locale of ['en', 'fr', 'zh']) {
     const expected = evaluate(join(root, `core/i18n/locales/${locale}.ts`)).default
-    for (const file of files) {
-      const full = evaluate(file).default
+    for (const full of modules) {
       if (locale === 'zh') deepMergeMessages(expected, full.en)
       deepMergeMessages(expected, full[locale])
     }
-    assert.deepEqual(readLocaleCatalog(root, locale), expected)
+    const watched = new Set()
+    const assets = []
+    const source = plugin.load.call({
+      addWatchFile: file => watched.add(file),
+      emitFile: asset => assets.push(asset),
+    }, plugin.resolveId(`virtual:galaris-locale-${locale}`))
+    for (const file of files) assert.ok(watched.has(file), `Missing ${locale} input: ${file}`)
+    if (locale === 'en') {
+      assert.equal(assets.length, 0)
+      assert.deepEqual(evaluate('en.ts', source).default, expected)
+    } else {
+      assert.equal(assets.length, 1)
+      assert.equal(assets[0].name, `locale-${locale}.json`)
+      assert.deepEqual(JSON.parse(assets[0].source), expected)
+    }
   }
 })

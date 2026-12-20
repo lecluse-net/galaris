@@ -42,8 +42,8 @@ export const paramsService = {
     /**
      * Return every parameter name and value.
      */
-    getParamsList(): Promise<AxiosResponse<ParamsListResponse>> {
-        return api.get('/params')
+    getParamsList(signal?: AbortSignal): Promise<AxiosResponse<ParamsListResponse>> {
+        return api.get('/params', { signal })
     },
 
     /**

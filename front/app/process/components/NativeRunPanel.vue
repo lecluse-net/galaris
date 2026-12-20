@@ -124,7 +124,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { formatDollars } from '@/core/util/facade'
+import { createVisiblePoller, formatDollars } from '@/core/util/facade'
 import { isAxiosError } from 'axios'
 import { copyToClipboard, useQuasar, type QTableColumn } from 'quasar'
 import { showConfirmationDialog } from '@/core/util'
@@ -153,8 +153,9 @@ const activityLoading = ref(false), activityPending = ref(false), nodeLoading = 
 const canvas = useTemplateRef<InstanceType<typeof BpmnCanvas>>('canvas')
 const childSize = ref(50), bodyPath = ref<string[]>([])
 const pagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
-let generation = 0, timer: ReturnType<typeof setTimeout> | undefined, nodeGeneration = 0, activityGeneration = 0
-let eventTimer: ReturnType<typeof setTimeout> | undefined, refreshPending = false, inspectionRefreshPending = false
+let generation = 0, nodeGeneration = 0, activityGeneration = 0
+let monitor: ReturnType<typeof createVisiblePoller>
+let eventTimer: ReturnType<typeof setTimeout> | undefined, inspectionRefreshPending = false
 let metricsLoading = false, metricsPending = false
 const pendingCommands = new Map<string, { key: string; revision: number }>()
 const retryKeys = new Map<string, string>()
@@ -204,9 +205,9 @@ function inspectActivity(activity: RunActivity): void {
   selectNode(activity.node_key, activity.occurrence_id)
 }
 function message(value: unknown): string { return value instanceof Error ? value.message : t('nativeProcesses.error') }
-async function refresh(): Promise<void> {
-  if (loading.value) { refreshPending = true; return }
-  clearTimeout(timer)
+function refresh(): Promise<void> { return monitor.refresh() }
+async function readRun(): Promise<void> {
+  clearTimeout(eventTimer); eventTimer = undefined
   const token = generation, id = props.runId
   loading.value = true
   void refreshMetrics()
@@ -218,13 +219,7 @@ async function refresh(): Promise<void> {
     error.value = ''
     if (selectedNode.value) { inspectionRefreshPending = true; refreshInspection() }
   } catch (cause) { if (token === generation) error.value = message(cause) }
-  finally {
-    if (token === generation) {
-      loading.value = false
-      if (refreshPending) { refreshPending = false; void refresh() }
-      else if (!terminal.value) timer = setTimeout(() => void refresh(), 2000)
-    }
-  }
+  finally { if (token === generation) loading.value = false }
 }
 async function refreshMetrics(): Promise<void> {
   if (metricsLoading) { metricsPending = true; return }
@@ -237,7 +232,11 @@ async function refreshMetrics(): Promise<void> {
   finally {
     if (token === generation) {
       metricsLoading = false
-      if (metricsPending) { metricsPending = false; void refreshMetrics() }
+      if (metricsPending) {
+        metricsPending = false
+        if (document.hidden) void refresh()
+        else void refreshMetrics()
+      }
     }
   }
 }
@@ -245,6 +244,7 @@ function runChanged(payload: unknown): void {
   if (!payload || typeof payload !== 'object' || !('data' in payload)) return
   const data = payload.data
   if (!data || typeof data !== 'object' || !('id' in data) || data.id !== props.runId) return
+  if (document.hidden) { void refresh(); return }
   // Coalesce a burst without postponing refresh indefinitely during busy runs.
   if (eventTimer !== undefined) return
   eventTimer = setTimeout(() => { eventTimer = undefined; void refresh() }, 100)
@@ -252,6 +252,7 @@ function runChanged(payload: unknown): void {
 function reconnect(): void { void refresh() }
 function refreshInspection(): void {
   if (!inspectionRefreshPending || !selectedNode.value || activityPending.value || nodeLoading.value) return
+  if (document.hidden) { void refresh(); return }
   inspectionRefreshPending = false
   void loadActivity(activityPage.value?.page ?? 1, selectedOccurrence.value, true)
 }
@@ -351,6 +352,7 @@ async function loadActivity(page: number, preferred: string | null = null, backg
     if (token !== generation || request !== activityGeneration) return
     activityPage.value = result
     selectedOccurrence.value = preferred ?? result.items[0]?.id ?? null
+    if (background && document.hidden) { void refresh(); return }
     await loadNode(background)
   } catch { if (token === generation && request === activityGeneration) nodeError.value = true }
   finally { if (token === generation && request === activityGeneration) { activityLoading.value = false; activityPending.value = false } }
@@ -378,7 +380,13 @@ function requestPage(value: { pagination: { page: number; rowsPerPage: number } 
 }
 watch(bodyPath, clearInspection, { flush: 'sync' })
 watch([activityPending, nodeLoading], refreshInspection)
-watch(() => [props.runId, props.agentId], () => { generation++; clearInspection(); clearTimeout(timer); clearTimeout(eventTimer); eventTimer = undefined; refreshPending = false; loading.value = false; mutating.value = false; run.value = null; bodyPath.value = []; childSize.value = 50;
+watch(() => [props.runId, props.agentId], () => {
+  generation++; clearInspection(); clearTimeout(eventTimer); eventTimer = undefined
+  monitor?.stop()
+  // WebSocket hints can be missed. Reconcile visible, non-terminal runs every
+  // two seconds and immediately after reconnect or returning to the tab.
+  monitor = createVisiblePoller(readRun, () => terminal.value ? null : 2000)
+  loading.value = false; mutating.value = false; run.value = null; bodyPath.value = []; childSize.value = 50;
   pendingCommands.clear();
   retryKeys.clear();
   metricsLoading = false; metricsPending = false; metricsError.value = '';
@@ -391,7 +399,7 @@ onMounted(() => {
   websocket.onConnect(reconnect)
 })
 onBeforeUnmount(() => {
-  generation++; clearInspection(); clearTimeout(timer); clearTimeout(eventTimer); refreshPending = false; metricsPending = false
+  generation++; clearInspection(); monitor.stop(); clearTimeout(eventTimer); metricsPending = false
   websocket.offEvent('process_run', 'update', runChanged)
   websocket.offEvent('process_run', 'delete', runChanged)
   websocket.offConnect(reconnect)

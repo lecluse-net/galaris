@@ -27,14 +27,15 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { QTableColumn } from 'quasar'
 import { fileIndexService, type FileIndexPage } from '../services/fileIndexService'
-import { startVisiblePolling } from '@/core/util/facade'
+import { createVisiblePoller, isCatalogueAccessDenied } from '@/core/util/facade'
 const { agentId, editable } = defineProps<{ agentId: number; editable: boolean }>()
 const { t } = useI18n()
 const root = ref(''), busy = ref(false), loading = ref(false), error = ref(false)
 const data = ref<FileIndexPage | null>(null)
 const pagination = ref({ page: 1, rowsPerPage: 50, rowsNumber: 0 })
-let generation = 0
-let disposed = false
+let request: AbortController | undefined
+let displayedPage = 0
+let displayedSize = 0
 const columns = computed<QTableColumn[]>(() => [
   { name: 'root', label: t('dream.indexing.root'), field: 'root_uri', align: 'left' },
   { name: 'status', label: t('dream.indexing.state'), field: 'status', align: 'left' },
@@ -43,18 +44,40 @@ const columns = computed<QTableColumn[]>(() => [
   { name: 'error', label: t('dream.indexing.failure'), field: 'error_type', align: 'left' },
   { name: 'actions', label: '', field: 'id' },
 ])
-async function load() {
-  if (loading.value || disposed) return
-  const token = ++generation, owner = agentId
+// Indexing has no browser progress stream. Follow active work every 5 s and
+// discover runs started elsewhere within 30 s while the panel stays visible.
+const poller = createVisiblePoller(read, () => {
+  const page = data.value
+  return page?.pending_repairs || page?.runs.some(run => ['queued', 'running', 'retry'].includes(run.status))
+    ? 5_000 : 30_000
+})
+async function read() {
+  const current = request = new AbortController()
+  const owner = agentId
   loading.value = true
   try {
-  const result = await fileIndexService.list(owner, pagination.value.page, pagination.value.rowsPerPage)
-  if (disposed || token !== generation || owner !== agentId) return
-  data.value = result
-  pagination.value.rowsNumber = result.total
-  error.value = false
-  } catch { if (token === generation) error.value = true }
-  finally { if (token === generation) loading.value = false }
+    const result = await fileIndexService.list(owner, pagination.value.page, pagination.value.rowsPerPage, current.signal)
+    if (current.signal.aborted || owner !== agentId) return
+    data.value = result
+    displayedPage = pagination.value.page
+    displayedSize = pagination.value.rowsPerPage
+    pagination.value.rowsNumber = result.total
+    error.value = false
+  } catch (reason) {
+    if (current.signal.aborted || owner !== agentId) return
+    if (isCatalogueAccessDenied(reason) || displayedPage !== pagination.value.page || displayedSize !== pagination.value.rowsPerPage) {
+      data.value = null
+    }
+    error.value = true
+  } finally {
+    request = undefined
+    loading.value = false
+  }
+}
+function load() {
+  // A page change or successful write supersedes an older background snapshot.
+  request?.abort()
+  return poller.refresh()
 }
 async function start() {
   const owner = agentId
@@ -77,8 +100,13 @@ function requested({ pagination: next }: { pagination: { page: number; rowsPerPa
   pagination.value = { ...pagination.value, ...next }
   void load()
 }
-watch(() => agentId, () => { generation++; data.value = null; root.value = ''; loading.value = false; pagination.value.page = 1; void load() })
+watch(() => agentId, () => {
+  data.value = null
+  error.value = false
+  root.value = ''
+  pagination.value.page = 1
+  void load()
+})
 onMounted(() => { void load() })
-const stopPolling = startVisiblePolling(load, 5000)
-onBeforeUnmount(() => { disposed = true; generation++; stopPolling() })
+onBeforeUnmount(() => { request?.abort(); poller.stop() })
 </script>

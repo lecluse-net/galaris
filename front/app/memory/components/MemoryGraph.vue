@@ -470,6 +470,7 @@ let resizeObserver: ResizeObserver | null = null
 let previousBodyOverflow: string | null = null
 let loadGeneration = 0
 let rootController: AbortController | null = null
+let invalidationPending = false
 const thumbnailBudget = clientThumbnailBudget()
 const thumbnailKeys = new Map<string, string>()
 const thumbnails = new GraphThumbnails(scheduleThumbnails, thumbnailBudget * 2)
@@ -920,7 +921,8 @@ function clearGraphData(): void {
   edgesTruncated.value = false
 }
 
-async function loadInitial(options: { preserveView?: boolean } = {}): Promise<void> {
+async function loadInitial(options: { preserveView?: boolean; afterInvalidation?: boolean } = {}): Promise<void> {
+  invalidationPending = false
   const preserveView = options.preserveView === true
   const preservedSelection = preserveView ? selectedNodeId.value : null
   if (preserveView && threeScene && threeHasMap.value) threeCamera = threeScene.view
@@ -966,13 +968,29 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
     loading.value = true
   }
   try {
+    if (options.afterInvalidation) {
+      // Revoke the old graph immediately, then share a single state and root
+      // read for a burst of related document and memory notifications.
+      invalidationPending = true
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer)
+          controller.signal.removeEventListener('abort', done)
+          resolve()
+        }
+        const timer = setTimeout(done, 80)
+        controller.signal.addEventListener('abort', done)
+      })
+      if (generation !== loadGeneration) return
+      invalidationPending = false
+    }
     if (!preserveView) {
       const context: GraphContext = { agent_id: agentId, query, topic_item_id: topicItemId, contact_item_id: contactItemId }
       const session = sessionGeneration()
       const transport = {
-        readGraphState: (context: GraphContext) => {
+        readGraphState: (context: GraphContext, signal?: AbortSignal) => {
           if (session !== sessionGeneration()) return Promise.reject(new SupersededSessionError())
-          return memoryService.readGraphState(context)
+          return memoryService.readGraphState(context, signal)
         },
         saveGraphState: (context: GraphContext, patch: import('../graphState').GraphStatePatch) => {
           if (session !== sessionGeneration()) return Promise.reject(new SupersededSessionError())
@@ -991,7 +1009,7 @@ async function loadInitial(options: { preserveView?: boolean } = {}): Promise<vo
       }, failure => { if (persistence === current) viewStateError.value = failure })
       persistence = current
       try {
-        const preferences = await current.load()
+        const preferences = await current.load(controller.signal)
         if (generation !== loadGeneration) return
         applyPreferences(preferences)
       } catch (failure) {
@@ -1106,11 +1124,12 @@ function reload(): void {
 }
 
 function invalidateAccess(): void {
+  if (invalidationPending) return
   stagePresentation()
   nodes.value = new Map()
   edges.value = new Map()
   closeInspector()
-  void loadInitial()
+  void loadInitial({ afterInvalidation: true })
 }
 
 function onGraphSessionChange(): void {

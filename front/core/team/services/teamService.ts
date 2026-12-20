@@ -16,8 +16,8 @@ export const teamService = {
     const { data } = await api.get<HumanSelection[]>('/teams/human-selection', { params: { self_only: true }, signal })
     return data.find(item => item.id === userId)?.teams ?? []
   },
-  async list(userId?: number): Promise<Team[]> {
-    return (await api.get<Team[]>('/teams', { params: { user_id: userId } })).data
+  async list(userId?: number, signal?: AbortSignal): Promise<Team[]> {
+    return (await api.get<Team[]>('/teams', { params: { user_id: userId }, signal })).data
   },
   async save(data: TeamWrite, id?: number): Promise<Team> {
     const response = id ? await api.put<Team>(`/teams/${id}`, data) : await api.post<Team>('/teams', data)

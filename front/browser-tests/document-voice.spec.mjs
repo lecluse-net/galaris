@@ -188,6 +188,8 @@ for (const simple of [false, true]) for (const editable of [true, false]) test(`
 
 test('My profile saves the selected profile and voice without administrative privileges', async ({ page }) => {
   await jsonRoute(page, '**/api/auth/mfa/status', { enabled: false, setup_pending: false, recovery_codes_remaining: 0 })
+  await page.route('**/api/llm/me/chatgpt', route => route.request().method() === 'GET'
+    ? route.fulfill({ contentType: 'application/json', body: 'null' }) : route.fallback())
   await jsonRoute(page, '**/api/llm/me/options?include_native_voices=false', { profiles: [{ id: 7, label: 'Personal profile' }], current_profile_id: 7, voices: [{ id: 9, label: 'My voice' }] })
   await page.route('**/api/llm/me/native-voices', route => route.fulfill({ status: 503 }))
   let saved

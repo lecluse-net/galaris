@@ -1,4 +1,4 @@
-import { test, expect, mount, jsonRoute, selectDocumentContext } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, selectDocumentContext, setPrivileges } from './fixtures.mjs'
 import { agent } from './data.mjs'
 
 async function agentFixtures(page) {
@@ -175,10 +175,9 @@ for (const width of [390, 1440]) {
     await generate.click()
     await expect(instructions).toHaveValue('')
     await instructions.fill('Realistic human portrait, natural light.')
-    await generationDialog.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
-    await testInfo.attach('avatar-instructions-light', { body: await generationDialog.screenshot(), contentType: 'image/png' })
+    await testInfo.attach('avatar-instructions-light', { body: await generationDialog.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
     await page.evaluate(() => window.testApp.dark(true))
-    await testInfo.attach('avatar-instructions-dark', { body: await generationDialog.screenshot(), contentType: 'image/png' })
+    await testInfo.attach('avatar-instructions-dark', { body: await generationDialog.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
     await submit.click()
     await expect(page.getByText(/Synthetic generation failure/)).toBeVisible()
     await expect(instructions).toHaveValue('Realistic human portrait, natural light.')
@@ -203,8 +202,7 @@ for (const width of [390, 1440]) {
       await close()
       await edit('Alice Example').click()
       await expect(dialog.locator('.agent-dialog-avatar img')).toHaveJSProperty('naturalWidth', 1)
-      await dialog.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
-      await testInfo.attach('generated-avatar', { body: await dialog.screenshot(), contentType: 'image/png' })
+      await testInfo.attach('generated-avatar', { body: await dialog.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
     } finally { release() }
   })
 }
@@ -326,10 +324,23 @@ test('models load on demand without losing the saved profile, voice or identity 
   await jsonRoute(page, '**/api/agents/titles?*', [{ id: 1, label: 'agent_titles.ms', gender: 'F' }])
   await jsonRoute(page, '**/api/harnesses/catalog?*', [])
   await jsonRoute(page, '**/api/harnesses/agents/7', { harness_id: null })
-  await jsonRoute(page, '**/api/params', { params: [] })
+  let paramReads = 0
+  await page.route('**/api/params', route => {
+    paramReads++
+    return route.fulfill({ json: { params: [] } })
+  })
   await jsonRoute(page, '**/api/llm-profiles', { profiles: [{ id: 4, label: 'Saved profile' }, { id: 5, label: 'Backup profile' }], current_profile_id: 4 })
-  await jsonRoute(page, '**/api/llm-providers/llms', [{ id: 12, llm_provider_id: 3, service_capabilities: ['realtime_conversation'], label: 'Realtime model', provider_name: 'Synthetic provider' }])
-  let release, voiceReads = 0
+  let release, voiceReads = 0, modelReads = 0
+  const models = [{ id: 12, llm_provider_id: 3, service_capabilities: ['realtime_conversation'], label: 'Realtime model', provider_name: 'Synthetic provider' }]
+  await page.route('**/api/llm-providers/llms', route => {
+    if (route.request().method() === 'POST') {
+      const added = { ...route.request().postDataJSON(), id: 13, provider_name: 'Synthetic provider' }
+      models.push(added)
+      return route.fulfill({ json: added })
+    }
+    modelReads++
+    return route.fulfill({ json: models })
+  })
   const pending = new Promise(resolve => { release = resolve })
   await page.route('**/api/llm-providers/3/resources?*', async route => {
     voiceReads++
@@ -342,12 +353,12 @@ test('models load on demand without losing the saved profile, voice or identity 
     writes.push(data)
     return route.fulfill({ json: { ...saved, ...data } })
   })
-  await mount(page, 'app/index/pages/agent.vue', { privileges: ['AGENT_EDIT', 'LLM_PROFILE_ACCESS', 'LLM_MODEL_ACCESS', 'LLM_PROVIDER_ACCESS'] })
+  await mount(page, 'app/index/pages/agent.vue', { privileges: ['AGENT_EDIT', 'LLM_PROFILE_ACCESS', 'LLM_MODEL_EDIT', 'LLM_PROVIDER_ACCESS'] })
   try {
     await page.getByRole('button', { name: 'Edit agent', exact: true }).click()
     const dialog = page.getByRole('dialog')
     await dialog.getByLabel('First name *', { exact: true }).fill('Lyra')
-    expect(voiceReads).toBe(0)
+    expect([modelReads, voiceReads]).toEqual([0, 0])
     await dialog.getByRole('tab', { name: 'Models', exact: true }).click()
     await expect(dialog.getByLabel('Primary profile', { exact: true })).toHaveValue('Saved profile')
     await expect(dialog.getByLabel('Secondary profile (fallback)', { exact: true })).toHaveValue('Backup profile')
@@ -355,9 +366,27 @@ test('models load on demand without losing the saved profile, voice or identity 
     await dialog.getByRole('tab', { name: 'General', exact: true }).click()
     await expect(dialog.getByLabel('First name *', { exact: true })).toHaveValue('Lyra')
     await dialog.getByRole('tab', { name: 'Models', exact: true }).click()
-    expect(voiceReads).toBe(1)
+    expect([modelReads, voiceReads]).toEqual([1, 1])
     release()
     await expect(dialog.getByLabel('Voice / TTS', { exact: true })).toHaveValue('Echo')
+    await dialog.getByRole('tab', { name: 'General', exact: true }).click()
+    // A configured voice can be saved while the agent is being edited.
+    await page.evaluate(async () => {
+      const { useLLMProviderStore } = await import('/app/llm/facade.ts')
+      await useLLMProviderStore(window.testApp.pinia).createLLM({
+        llm_provider_id: 3, code: 'synthetic-speech', llm_name: 'voice:spring', label: 'Spring voice',
+        resource_type: 'voice', primary_capability: 'speech', service_capabilities: ['speech'],
+      })
+    })
+    await expect(dialog.getByLabel('First name *', { exact: true })).toHaveValue('Lyra')
+    expect([modelReads, voiceReads]).toEqual([1, 1])
+    await dialog.getByRole('tab', { name: 'Models', exact: true }).click()
+    const voice = dialog.getByLabel('Voice / TTS', { exact: true })
+    await expect(voice).toHaveValue('Echo')
+    await voice.click()
+    await expect(page.getByText('Spring voice', { exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    expect([modelReads, voiceReads, paramReads]).toEqual([2, 2, 0])
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     expect(writes).toMatchObject([{ first_name: 'Lyra', profile_id: 4, fallback_profile_id: 5, voice: saved.voice }])
@@ -373,8 +402,110 @@ test('models load on demand without losing the saved profile, voice or identity 
   } finally { release() }
 })
 
+for (const owner of [true, false]) {
+  test(`losing global agent management ${owner ? 'preserves an owned draft and drops unavailable choices' : 'closes another manager’s private form'}`, async ({ page }) => {
+    await agentFixtures(page)
+    const delegate = { id: 2, email: 'delegate@example.invalid', display_name: 'Other manager', is_current_user: false }
+    const opened = owner ? agent : { ...agent, user_id: 2, user: delegate, is_owner: false }
+    let global = true, managerReads = 0
+    const writes = []
+    await page.route('**/api/agents?*', route => route.fulfill({ json: [global || owner ? opened : {
+      id: opened.id, first_name: opened.first_name, last_name: opened.last_name, is_owner: false,
+    }] }))
+    await page.route('**/api/agents/managers', route => {
+      managerReads++
+      return route.fulfill({ json: global ? [agent.user, delegate] : [agent.user] })
+    })
+    await page.route('**/api/agents/7', route => {
+      const data = route.request().postDataJSON()
+      writes.push(data)
+      return route.fulfill({ json: { ...opened, ...data } })
+    })
+    await jsonRoute(page, '**/api/agents/titles?*', [{ id: 1, label: 'agent_titles.ms', gender: 'F' }])
+    await jsonRoute(page, '**/api/harnesses/catalog?*', [])
+    await jsonRoute(page, '**/api/llm-profiles', { profiles: [], current_profile_id: null })
+    await jsonRoute(page, '**/api/llm-providers/llms', [])
+    await mount(page, 'app/index/components/AgentWorkspace.vue', {
+      privileges: ['AGENT_EDIT', 'AGENT_MANAGE_ALL', 'LLM_PROFILE_ACCESS'],
+    })
+    await page.getByRole('button', { name: 'Edit agent', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    const first = dialog.getByLabel('First name *', { exact: true })
+    const manager = dialog.getByLabel('Human manager *', { exact: true })
+    await first.fill('Lyra')
+    if (owner) {
+      await manager.click()
+      await page.getByRole('option', { name: /Other manager/ }).click()
+    }
+    await expect(manager).toHaveValue(/Other manager/)
+    await dialog.getByRole('tab', { name: 'Models', exact: true }).click()
+    await expect(dialog.getByLabel('Primary profile', { exact: true })).toBeVisible()
+    global = false
+    await setPrivileges(page, ['AGENT_EDIT'])
+    if (!owner) {
+      await expect(dialog).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Edit agent', exact: true })).toHaveCount(0)
+      expect(writes).toEqual([])
+      return
+    }
+    await expect(first).toHaveValue('Lyra')
+    await expect(manager).toHaveValue(/Test User/)
+    await expect.poll(() => managerReads).toBe(2)
+    const save = dialog.getByRole('button', { name: 'Edit', exact: true })
+    await setPrivileges(page, ['AGENT_ACCESS'])
+    await expect(manager).toHaveValue(/Test User/)
+    await expect(save).toHaveCount(0)
+    expect(managerReads).toBe(2)
+    await setPrivileges(page, ['AGENT_EDIT'])
+    await save.click()
+    await expect(dialog).toHaveCount(0)
+    expect(writes).toMatchObject([{ first_name: 'Lyra', user_id: 1 }])
+  })
+}
+
 const endpoint = { id: '98b34442-5102-4392-b348-428c75c7b544', provider_code: 'openai_messages', name: 'External Test Endpoint', containerized: false, enabled: true }
 const defaultHarness = 'Internal harness + Claude Agent'
+
+test('an open agent draft keeps an authorized harness choice and drops it on revocation', async ({ page }) => {
+  await agentFixtures(page)
+  await jsonRoute(page, '**/api/agents?*', [])
+  await jsonRoute(page, '**/api/agents/managers', [agent.user])
+  let reads = 0
+  await page.route('**/api/harnesses/catalog?*', route => {
+    reads++
+    return route.fulfill({ json: [endpoint] })
+  })
+  await mount(page, 'app/index/components/AgentWorkspace.vue', { privileges: ['AGENT_EDIT'] })
+  await page.getByRole('button', { name: 'New Agent', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const selection = dialog.getByLabel('Harness', { exact: true })
+  const code = dialog.getByLabel('Agent code', { exact: true })
+  await code.fill('synthetic-draft')
+  await selection.click()
+  await page.getByRole('option', { name: endpoint.name }).click()
+  await expect(selection).toHaveValue(endpoint.name)
+  await setPrivileges(page, ['AGENT_EDIT', 'WORK_EDIT'])
+  await expect.poll(() => reads).toBe(2)
+  await expect(selection).toHaveValue(endpoint.name)
+  await setPrivileges(page, [])
+  // Revoking both read and edit access hides the entire directory.
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'New Agent', exact: true })).toHaveCount(0)
+  expect(reads).toBe(2)
+  await setPrivileges(page, ['AGENT_EDIT'])
+  await expect(selection).toBeEnabled()
+  await expect(selection).toHaveValue(defaultHarness)
+  await expect(code).toHaveValue('synthetic-draft')
+  expect(reads).toBe(3)
+  // A new session with the same grants must not inherit another draft.
+  await jsonRoute(page, '**/api/auth/me', { id: 2, email: 'next-owner@example.invalid', language: 'en' })
+  await page.evaluate(() => window.testApp.auth.setToken('next-session'))
+  await expect(dialog).toHaveCount(0)
+  await page.getByRole('button', { name: 'New Agent', exact: true }).click()
+  await expect(code).toHaveValue('')
+  await expect(selection).toHaveValue(defaultHarness)
+  expect(reads).toBe(4)
+})
 
 test('legacy embedded agents share one default and can switch to an external endpoint and back', async ({ page }) => {
   await agentFixtures(page)
@@ -581,6 +712,7 @@ test('agent creation defaults to the combined harness and accepts an empty last 
   await dialog.getByLabel('Agent code', { exact: true }).fill('lyra')
   await dialog.getByLabel('Title *', { exact: true }).click()
   await expect(page.getByRole('option').first()).toBeVisible()
+  await dialog.evaluate(element => Promise.allSettled(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
   await page.keyboard.press('End')
   await page.getByRole('option', { name: 'Ms (F)', exact: true }).click()
   await dialog.getByLabel('First name *', { exact: true }).fill('   ')

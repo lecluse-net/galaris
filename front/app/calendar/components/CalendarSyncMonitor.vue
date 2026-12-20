@@ -21,6 +21,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { apiErrorDetail, isCancelledRequest } from '@/core/api'
+import { createVisiblePoller } from '@/core/util/facade'
 import { calendarService, type SyncRun } from '../services/calendarService'
 import CalendarSyncDetails from './CalendarSyncDetails.vue'
 const { calendarId, initialRunId = null, showTrigger = true, autoStart = false } = defineProps<{ calendarId: number; initialRunId?: string | null; showTrigger?: boolean; autoStart?: boolean }>()
@@ -34,17 +35,24 @@ const pending = ref(Boolean(initialRunId))
 const canStart = computed(() => !requesting.value && !active.value && !pending.value)
 defineExpose({ start, requesting, canStart })
 let generation = 0, alive = true, initialized = false
-let timer: ReturnType<typeof setTimeout> | undefined, controller = new AbortController()
+let monitor: ReturnType<typeof createVisiblePoller> | undefined
+let controller = new AbortController()
 const observedActive = new Set<string>()
 const format = (value: string) => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value))
-async function poll(): Promise<void> {
-  if (!alive || loading.value) return
-  clearTimeout(timer)
+function poll(): Promise<void> {
+  // Sync history has no push feed. Follow live runs every second while visible
+  // and check for other clients' synchronizations every five seconds when idle.
+  monitor ??= createVisiblePoller(readHistory, () => active.value || pending.value ? 1000 : 5000)
+  return monitor.refresh()
+}
+async function readHistory(): Promise<void> {
   const version = generation, requested = requestedId.value
   loading.value = true
   try {
     let rows = await calendarService.syncRuns(calendarId, 0, controller.signal, undefined, recentRunLimit)
+    if (!alive || version !== generation) return
     if (requested && !rows.some(row => row.id === requested)) {
+      if (document.hidden) return
       const selected = await calendarService.syncRuns(calendarId, 0, controller.signal, requested, 1)
       rows = [...selected, ...rows].slice(0, recentRunLimit)
     }
@@ -65,10 +73,7 @@ async function poll(): Promise<void> {
   } catch (caught) {
     if (alive && version === generation && !isCancelledRequest(caught)) error.value = apiErrorDetail(caught) || t('agenda.error')
   } finally {
-    if (alive && version === generation) {
-      loading.value = false
-      timer = setTimeout(() => { void poll() }, active.value || pending.value ? 1000 : 5000)
-    }
+    if (alive && version === generation) loading.value = false
   }
 }
 async function start(): Promise<void> {
@@ -89,7 +94,8 @@ async function start(): Promise<void> {
   } finally { if (alive && version === generation) requesting.value = false }
 }
 function resetRead(): void {
-  generation++; controller.abort(); controller = new AbortController(); clearTimeout(timer)
+  generation++; controller.abort(); controller = new AbortController()
+  monitor?.stop(); monitor = undefined
   loading.value = false
 }
 watch(() => [calendarId, initialRunId] as const, () => {

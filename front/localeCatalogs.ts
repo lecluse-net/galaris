@@ -1,25 +1,5 @@
-import ts from 'typescript'
 import type { Plugin } from 'vite'
 import { readLocaleCatalog } from './catalogData.ts'
-
-/** Select a language before bundling, keeping the existing module catalogs editable. */
-export function selectCatalogLocale(source: string, fileName: string, locale: string): string {
-  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true)
-  const statement = file.statements.find(ts.isExportAssignment)
-  const catalog = statement?.expression
-  if (!statement || !catalog || !ts.isObjectLiteralExpression(catalog)) {
-    throw new Error(`${fileName}: locale catalog must default-export an object`)
-  }
-  const property = catalog.properties.find(item => ts.isPropertyAssignment(item)
-    && !ts.isComputedPropertyName(item.name) && item.name.getText(file).replace(/^['"]|['"]$/g, '') === locale)
-  if (!property || !ts.isPropertyAssignment(property)) {
-    throw new Error(`${fileName}: missing locale ${locale}`)
-  }
-  // Preserve imports and local constants; the bundler removes unused languages.
-  return source.slice(0, statement.getStart(file))
-    + `export default ${property.initializer.getText(file)};`
-    + source.slice(statement.end)
-}
 
 export function localeCatalogs(): Plugin {
   let root = process.cwd()
@@ -30,13 +10,15 @@ export function localeCatalogs(): Plugin {
     enforce: 'pre',
     configResolved(config) { root = config.root; development = config.command === 'serve' },
     resolveId(id) {
-      if (id === `${prefix}fr` || id === `${prefix}zh`) return '\0' + id
+      if (id === `${prefix}en` || id === `${prefix}fr` || id === `${prefix}zh`) return '\0' + id
     },
     load(id) {
       if (!id.startsWith('\0' + prefix)) return
       const locale = id.slice(('\0' + prefix).length)
+      if (development && locale !== 'en') return `export default ${JSON.stringify(`/@galaris-locales/locale-${locale}.json`)}`
       const source = JSON.stringify(readLocaleCatalog(root, locale, file => this.addWatchFile(file)))
-      if (development) return `export default ${JSON.stringify(`/@galaris-locales/locale-${locale}.json`)}`
+      // The English fallback must be synchronous even when a language download fails.
+      if (locale === 'en') return `export default ${source}`
       const asset = this.emitFile({ type: 'asset', name: `locale-${locale}.json`,
         originalFileName: `core/i18n/catalogs/${locale}.json`, source })
       return `export default import.meta.ROLLUP_FILE_URL_${asset}`
@@ -52,13 +34,6 @@ export function localeCatalogs(): Plugin {
           response.end(source)
         } catch (error) { next(error) }
       })
-    },
-    transform(source, id) {
-      const [fileName, query] = id.split('?')
-      const locale = new URLSearchParams(query).get('galaris-locale')
-      if (!locale || !fileName?.endsWith('/i18n.ts')) return
-      if (!['en', 'fr', 'zh'].includes(locale)) throw new Error(`Unsupported catalog locale: ${locale}`)
-      return { code: selectCatalogLocale(source, fileName, locale), map: null }
     },
   }
 }

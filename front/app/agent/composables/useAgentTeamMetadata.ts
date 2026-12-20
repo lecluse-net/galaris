@@ -1,5 +1,5 @@
-import { computed, watch } from 'vue'
-import { useAgentStore } from '../stores/agentStore'
+import { computed, ref, watch } from 'vue'
+import { useAgentSelectionReader } from './useAgentChoices'
 import type { AgentSelectionOption, AgentSelectionScope } from '../services/agentSelectionService'
 
 /** Display metadata only: the consumer remains responsible for eligible choices. */
@@ -7,17 +7,20 @@ export function useAgentTeamMetadata(
   scope: () => AgentSelectionScope = () => 'management',
   provided: () => readonly AgentSelectionOption[] | undefined = () => undefined,
 ) {
-  const store = useAgentStore()
+  const opened = ref(false)
+  const { store, active } = useAgentSelectionReader(() => opened.value && provided() === undefined ? scope() : undefined)
   const metadata = computed(() => store.selections[scope()] ?? [])
-  let opened = false
-  function close(): void { opened = false }
+  function close(): void { opened.value = false }
   async function open(): Promise<void> {
-    opened = true
-    if (provided() !== undefined) return
+    opened.value = true
+    if (!active.value || provided() !== undefined) return
     try {
       await store.loadSelection(scope())
     } catch { /* Preserve eligible choices; retry grouping on reopening. */ }
   }
-  watch([scope, () => store.selections[scope()]], ([, agents]) => { if (opened && !agents) void open() })
+  // The store refreshes retained scopes. Clearing a snapshot on logout is not a request.
+  watch([scope, () => provided() !== undefined, active], () => {
+    if (opened.value) void open()
+  })
   return { metadata, open, close }
 }

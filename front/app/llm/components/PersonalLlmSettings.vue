@@ -47,8 +47,10 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QForm } from 'quasar'
+import { useAuthStore } from '@/core/user'
 import PersonalChatGptConnection from './PersonalChatGptConnection.vue'
 import { useLLMProfileStore } from '../stores/llmProfileStore'
+import { useLlmCatalogues } from '../stores/catalogues'
 import service, { type NativeVoiceOptions, type PersonalLlmPreferences } from '../services/personalLlmService'
 
 const props = defineProps<{ userId?: number; embedded?: boolean; disabled?: boolean }>()
@@ -56,6 +58,7 @@ const emit = defineEmits<{ draft: [value: PersonalLlmPreferences | null] }>()
 const { t } = useI18n()
 const values = ref<PersonalLlmPreferences>({ profile_id: null, voice_llm_id: null, voice_mode: 'tts', voice_code: null })
 let initial: PersonalLlmPreferences = { ...values.value }
+const auth = useAuthStore()
 const profiles = useLLMProfileStore()
 const options = computed(() => profiles.personalOptions ?? { profiles: [], current_profile_id: null, voices: [] })
 const nativeVoices = ref<NativeVoiceOptions>({ native_voices: [] })
@@ -139,6 +142,9 @@ async function save(): Promise<void> {
   catch { if (current === generation) error.value = t('personalVoice.settingsError') }
   finally { if (current === generation) saving.value = false }
 }
+useLlmCatalogues(() => auth.isAuthenticated, [[profiles, 'personal-options']], () => {
+  void profiles.loadPersonalOptions().catch(() => { error.value = t('personalVoice.settingsError') })
+}, false)
 watch(() => props.userId, load, { immediate: true })
 watch(values, value => {
   saved.value = false

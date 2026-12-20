@@ -531,6 +531,7 @@ for (const width of [1440, 390]) test(`tree folders collapse and reopen on repea
   await reports.click()
   if (width === 390) await page.getByRole('button', { name: 'Show locations', exact: true }).click()
   await expect(tree.getByText('Archive', { exact: true })).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('galaris:auth-token-changed', { detail: 'renewed' })))
   await reports.click()
   await expect(tree.getByText('Archive', { exact: true })).toBeHidden()
   await expect(page.locator('.file-main').getByRole('button', { name: 'Open Notes.txt', exact: true })).toBeVisible()

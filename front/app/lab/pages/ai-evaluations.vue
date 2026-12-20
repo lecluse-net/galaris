@@ -9,7 +9,7 @@
       </template>
     </PageHeader>
 
-    <div class="lab-tab-content">
+    <div v-if="grantedRevision !== null" :key="grantedRevision" class="lab-tab-content">
       <template v-if="labTab === 'work_items'">
     <q-expansion-item :label="t('evaluation.contract.diagnosisBenchmarks')" icon="science" class="q-mb-md">
       <LabWorkbench mechanism="work_analysis" :can-edit="canEdit" class="q-pa-md" />
@@ -301,6 +301,7 @@ import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { usePrivilegeStore } from '@/core/authorize'
 import { PageHeader, richTextExcerpt, EditorialContent } from '@/core/util'
+import { retainStoreCatalogue, useActiveCatalogueReader } from '@/core/util/facade'
 import { workResourceUri } from '@/app/work/interface'
 import LabWorkbench from '../components/LabWorkbench.vue'
 import EvaluationAnalysisPanel from '../components/EvaluationAnalysisPanel.vue'
@@ -314,6 +315,21 @@ const { t, locale } = useI18n()
 const $q = useQuasar()
 const store = useEvaluationStore()
 const privilegeStore = usePrivilegeStore()
+const canRead = computed(() => privilegeStore.loaded && privilegeStore.hasAnyPrivilege(labSectionPrivileges[section]))
+// The page and its workbench share one subscription, including kept-alive views.
+const activeView = useActiveCatalogueReader(
+  () => canRead.value ? 'config' : undefined,
+  key => {
+    const release = retainStoreCatalogue(store, key)
+    void store.loadConfig().catch(() => undefined)
+    return release
+  },
+)
+// A check that returns the same grants must not destroy an open experiment.
+const grantedRevision = computed<number | null>(previous => {
+  if (!activeView.value || !privilegeStore.loaded) return previous ?? null
+  return canRead.value ? store.accessRevision : null
+})
 const canEdit = computed(() => (
   privilegeStore.hasPrivilege(labSectionPrivileges[section][1])
 ))
@@ -346,18 +362,25 @@ const filteredWorkItems = computed(() => {
   })
 })
 
+watch(() => store.accessRevision, () => {
+  candidateDialog.value = false
+  candidateSearch.value = ''
+  removeWorkDialog.value = false
+  workToRemove.value = null
+})
 watch(candidateSearch, search => {
-  if (candidateDialog.value) void store.loadCandidates(search)
+  if (candidateDialog.value && canEdit.value && activeView.value) void store.loadCandidates(search)
 })
 watch(() => store.selectedWorkId, () => {
   userContext.value = ''
 })
 
-watch([() => section, () => privilegeStore.loaded], ([active, loaded]) => {
-  if (active === 'work_items' && loaded && privilegeStore.hasAnyPrivilege(labSectionPrivileges.work_items)) void load()
+watch([() => section, grantedRevision], ([active, revision]) => {
+  if (active === 'work_items' && revision !== null) void load()
 }, { immediate: true })
 
 async function load(): Promise<void> {
+  if (!canRead.value || !activeView.value) return
   try {
     await store.loadAll()
   } catch (error) {

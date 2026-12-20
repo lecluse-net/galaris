@@ -1,7 +1,133 @@
-import { test, expect, mount, jsonRoute } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
 const harness = 'test-support/browser/AgentAvatarHarness.vue'
+
+async function seedPreviousPortraitCache(page, keepOpen = false) {
+  await page.goto('/test-support/browser/index.html')
+  await page.evaluate(async hold => {
+    const database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('galaris-session-images', 1)
+      request.onupgradeneeded = () => request.result.createObjectStore('images', { keyPath: ['scope', 'key'] })
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    await new Promise((resolve, reject) => {
+      const tx = database.transaction('images', 'readwrite')
+      tx.oncomplete = resolve
+      tx.onabort = () => reject(tx.error)
+      for (const scope of ['chat', 'management']) tx.objectStore('images').put({
+        scope, key: 'first', group: 'agent', session: 'synthetic', savedAt: 1, blob: new Blob(['image']),
+      })
+    })
+    if (hold) window.closeLegacyCache = () => database.close()
+    else database.close()
+  }, keepOpen)
+}
+
+test('portrait cache migrates existing entries and enforces both limits across replacements and removals', async ({ page }) => {
+  await seedPreviousPortraitCache(page)
+  const result = await page.evaluate(async () => {
+    const { readStoredImage, saveStoredImage, discardStoredImage, removeStoredImages } = await import('/core/util/sessionImageStorage.ts')
+    const read = key => readStoredImage('chat', key)
+    const save = (key, blob, version) => saveStoredImage({ group: 'agent', scope: 'chat', session: 'synthetic', key, blob, version }, () => true)
+    const original = await read('first')
+    const migrated = await original?.blob.text()
+    await save('first', new Blob(['new']), 'replacement')
+    await discardStoredImage(original)
+    const replaced = await (await read('first'))?.blob.text()
+    await removeStoredImages('synthetic', { group: 'agent', key: 'first' })
+    const cleared = !(await read('first')) && !(await readStoredImage('management', 'first'))
+    const small = new Blob(['x'])
+    await save('0', small)
+    await Promise.all(Array.from({ length: 512 }, (_, index) => save(String(index + 1), small)))
+    const bounded = !(await read('0')) && Boolean(await read('512'))
+    const unit = new Blob([new Uint8Array(1024 * 1024)])
+    await save('full', new Blob(Array(64).fill(unit)))
+    const full = !(await read('512')) && (await read('full'))?.blob.size
+    await save('full', small)
+    await save('next', small)
+    const reused = Boolean(await read('full')) && Boolean(await read('next'))
+    return { migrated, replaced, cleared, bounded, full, reused }
+  })
+  expect(result).toEqual({ migrated: 'image', replaced: 'new', cleared: true, bounded: true, full: 64 * 1024 * 1024, reused: true })
+})
+
+test('an older tab cannot stall portraits or restore an image invalidated during the upgrade', async ({ page }) => {
+  await seedPreviousPortraitCache(page, true)
+  await page.evaluate(async () => {
+    const storage = await import('/core/util/sessionImageStorage.ts')
+    await storage.removeStoredImages('synthetic', { group: 'agent', key: 'first' })
+  })
+  const peer = await page.context().newPage()
+  await peer.goto('/test-support/browser/index.html')
+  const delayed = await peer.evaluate(async () => {
+    const storage = await import('/core/util/sessionImageStorage.ts')
+    return Boolean(await storage.readStoredImage('chat', 'first'))
+  })
+  expect(delayed).toBe(false)
+  await peer.close()
+  await page.evaluate(() => window.closeLegacyCache())
+  await expect.poll(() => page.evaluate(async () => {
+    const storage = await import('/core/util/sessionImageStorage.ts')
+    await storage.saveStoredImage({
+      scope: 'chat', key: 'new', group: 'agent', session: 'synthetic', blob: new Blob(['portrait']),
+    }, () => true)
+    return [Boolean(await storage.readStoredImage('chat', 'new')), Boolean(await storage.readStoredImage('chat', 'first'))]
+  })).toEqual([true, false])
+})
+
+test('portrait storage retries after an IndexedDB open error without a page reload', async ({ page }) => {
+  await page.goto('/test-support/browser/index.html')
+  const result = await page.evaluate(async () => {
+    const storage = await import('/core/util/sessionImageStorage.ts')
+    const run = request => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const name = 'galaris-session-images'
+    const newer = await run(indexedDB.open(name, 100))
+    newer.close()
+    const missing = await storage.readStoredImage('chat', 'first')
+    await run(indexedDB.deleteDatabase(name))
+    await storage.saveStoredImage({
+      scope: 'chat', key: 'first', group: 'agent', session: 'synthetic', blob: new Blob(['portrait']),
+    }, () => true)
+    const stored = await storage.readStoredImage('chat', 'first')
+    return [Boolean(missing), await stored?.blob.text()]
+  })
+  expect(result).toEqual([false, 'portrait'])
+})
+
+test('a failed portrait purge invalidates already queued disk reads without discarding a cancelled replacement', async ({ page }) => {
+  await seedPreviousPortraitCache(page)
+  const result = await page.evaluate(async () => {
+    const storage = await import('/core/util/sessionImageStorage.ts')
+    const read = () => storage.readStoredImage('chat', 'first')
+    const original = await read()
+    let active = true
+    await storage.saveStoredImage({ ...original, blob: new Blob(['cancelled']) }, () => {
+      const current = active
+      active = false
+      return current
+    })
+    const preserved = await (await read())?.blob.text()
+    const transaction = IDBDatabase.prototype.transaction
+    IDBDatabase.prototype.transaction = function (...args) {
+      const tx = transaction.apply(this, args)
+      if (tx.mode === 'readwrite') {
+        IDBDatabase.prototype.transaction = transaction
+        queueMicrotask(() => tx.abort())
+      }
+      return tx
+    }
+    const [, queued] = await Promise.all([
+      storage.removeStoredImages('synthetic', { group: 'agent', key: 'first' }), read(),
+    ])
+    return [preserved, Boolean(queued), Boolean(await read())]
+  })
+  expect(result).toEqual(['image', false, false])
+})
 
 for (const width of [390, 1440]) {
   test(`replacing and deleting a user's photo updates chat, share and selection views (${width}px)`, async ({ page }) => {
@@ -41,6 +167,8 @@ for (const width of [390, 1440]) {
 }
 
 test('both authorized avatar endpoints reuse their own portraits after a full page reload', async ({ page }) => {
+  const started = Date.UTC(2026, 0, 1)
+  await page.clock.setFixedTime(new Date(started))
   await page.addInitScript(() => {
     if (!localStorage.getItem('galaris:session-generation')) {
       localStorage.setItem('access_token', 'component-test')
@@ -62,14 +190,30 @@ test('both authorized avatar endpoints reuse their own portraits after a full pa
     return removed ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: 'image/png', body: png })
   })
   async function expectPortraits(expectedReads) {
-    await mount(page, harness, { props: { showChat: true } })
+    await mount(page, harness, { props: { showChat: true }, privileges: ['AGENT_ACCESS', 'CONVERSATION_ACCESS'] })
     const portraits = page.getByRole('img', { name: 'Test Agent' })
     await expect(portraits).toHaveCount(3)
     await expect.poll(() => portraits.evaluateAll(images => images.map(image => image.naturalWidth))).toEqual([1, 1, 1])
     expect([management, chat]).toEqual([expectedReads, expectedReads])
   }
   await expectPortraits(1)
+  await page.clock.setFixedTime(new Date(started + 59_000))
   await expectPortraits(1)
+
+  // Restoring from disk must not buy another minute in memory.
+  await page.clock.setFixedTime(new Date(started + 60_001))
+  const portraits = page.getByRole('img', { name: 'Test Agent' })
+  await page.evaluate(() => window.testApp.setProps({ showManagement: false, showChat: false }))
+  await expect(portraits).toHaveCount(0)
+  await page.evaluate(() => window.testApp.setProps({ showManagement: true, showChat: true }))
+  await expect(portraits).toHaveCount(3)
+  expect([management, chat]).toEqual([2, 2])
+  await setPrivileges(page, [])
+  await expect(portraits).toHaveCount(0)
+  await page.evaluate(() => window.testApp.setProps({ showChat: false, hasAvatar: false }))
+  await expect(page.locator('.management-avatars')).toHaveText('TATA')
+  expect([management, chat]).toEqual([2, 2])
+  await expectPortraits(3)
 
   await page.evaluate(() => window.testApp.setProps({ showManagement: false, showChat: false }))
   await page.evaluate(async () => {
@@ -77,15 +221,84 @@ test('both authorized avatar endpoints reuse their own portraits after a full pa
     clearStoredSession()
     saveAccessToken('second-user')
   })
-  await expectPortraits(2)
+  await expectPortraits(4)
   await page.evaluate(() => window.testApp.setProps({ showManagement: false, showChat: false }))
   await page.evaluate(async () => {
     const { agentService } = await import('/app/agent/services/agentService.ts')
     await agentService.deleteAvatar(7)
   })
   await mount(page, harness, { props: { showChat: true } })
-  await expect.poll(() => [management, chat]).toEqual([3, 3])
+  await expect.poll(() => [management, chat]).toEqual([5, 5])
   await expect(page.getByRole('img', { name: 'Test Agent' })).toHaveCount(0)
+})
+
+test('a same-role privilege refresh rechecks only visible portraits with retained access', async ({ page }) => {
+  let management = 0, chat = 0
+  await page.route(/\/api\/agents\/7\/avatar(?:\?.*)?$/, route => {
+    management++
+    return route.fulfill({ contentType: 'image/png', body: png })
+  })
+  await page.route('**/api/chat/agents/7/avatar', route => {
+    chat++
+    return route.fulfill({ contentType: 'image/png', body: png })
+  })
+  await mount(page, harness, { props: { showChat: true }, privileges: ['CHAT_ACCESS', 'TEAM_ACCESS', 'DOCUMENT_ACCESS'] })
+  const portraits = page.getByRole('img', { name: 'Test Agent' })
+  await expect(portraits).toHaveCount(3)
+  expect([management, chat]).toEqual([1, 1])
+  await setPrivileges(page, ['CHAT_ACCESS', 'TEAM_ACCESS'])
+  await expect.poll(() => [management, chat]).toEqual([2, 2])
+  await expect(portraits).toHaveCount(3)
+  await page.evaluate(() => window.testApp.setProps({ hasAvatar: false }))
+  await expect(portraits).toHaveCount(1)
+  await setPrivileges(page, ['CHAT_ACCESS', 'TEAM_ACCESS', 'DOCUMENT_ACCESS'])
+  await expect.poll(() => chat).toBe(3)
+  await expect(portraits).toHaveCount(1)
+  expect(management).toBe(2)
+  await page.evaluate(() => window.testApp.setProps({ hasAvatar: true }))
+  await expect(portraits).toHaveCount(3)
+  await setPrivileges(page, ['TEAM_ACCESS'])
+  await expect(page.locator('.chat-avatar img')).toHaveCount(0)
+  await expect(page.locator('.management-avatars img')).toHaveCount(2)
+  expect([management, chat]).toEqual([4, 3])
+})
+
+test('a change in another tab rechecks local privileges once and restores only authorized portraits', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('access_token', 'component-test')
+    localStorage.setItem('galaris:session-generation', 'peer-privilege-test')
+  })
+  const privileges = ['CHAT_ACCESS', 'TEAM_ACCESS', 'DOCUMENT_ACCESS']
+  let management = 0, chat = 0, localChecks = 0, peerChecks = 0
+  await page.route(/\/api\/agents\/7\/avatar(?:\?.*)?$/, route => {
+    management++
+    return route.fulfill({ contentType: 'image/png', body: png })
+  })
+  await page.route('**/api/chat/agents/7/avatar', route => {
+    chat++
+    return route.fulfill({ contentType: 'image/png', body: png })
+  })
+  await mount(page, harness, { props: { showChat: true }, privileges })
+  const portraits = page.getByRole('img', { name: 'Test Agent' })
+  await expect(portraits).toHaveCount(3)
+  const peer = await page.context().newPage()
+  try {
+    await mount(peer, harness, { props: { showManagement: false }, privileges })
+    peer.on('request', request => { if (request.url().endsWith('/api/authorize/my-privileges')) peerChecks++ })
+    await page.route('**/api/authorize/my-privileges', route => {
+      localChecks++
+      return route.fulfill({ json: ['TEAM_ACCESS'] })
+    })
+    // A peer signals a change. Only the local server response determines access.
+    await setPrivileges(peer, ['CHAT_ACCESS', 'TEAM_ACCESS'])
+    await expect(page.locator('.chat-avatar img')).toHaveCount(0)
+    await expect(page.locator('.management-avatars img')).toHaveCount(2)
+    await expect.poll(() => page.evaluate(() => {
+      const { privileges } = window.testApp
+      return ['TEAM_ACCESS', 'CHAT_ACCESS', 'DOCUMENT_ACCESS'].map(code => privileges.hasPrivilege(code))
+    })).toEqual([true, false, false])
+    expect([management, chat, localChecks, peerChecks]).toEqual([2, 1, 1, 1])
+  } finally { await peer.close() }
 })
 
 test('text and phone histories display and reuse portraits without the administration catalogue', async ({ page }, testInfo) => {
@@ -140,7 +353,7 @@ test('owner and activity avatars share missing results and see a newly uploaded 
     reads++
     return uploaded ? route.fulfill({ contentType: 'image/png', body: png }) : route.fulfill({ status: 404 })
   })
-  await mount(page, harness)
+  await mount(page, harness, { privileges: ['TEAM_ACCESS', 'DOCUMENT_ACCESS'] })
   await expect.poll(() => reads).toBe(1)
   await expect(page.locator('.management-avatars')).toHaveText('TATA')
   await page.evaluate(() => window.testApp.mount({
@@ -153,9 +366,13 @@ test('owner and activity avatars share missing results and see a newly uploaded 
     await agentService.uploadAvatar(7, new File(['synthetic'], 'avatar.png', { type: 'image/png' }))
   })
   await expect(page.getByRole('img', { name: 'Test Agent' })).toHaveJSProperty('naturalWidth', 1)
+  expect(reads).toBe(2)
+  await setPrivileges(page, ['TEAM_ACCESS'])
+  await expect.poll(() => reads).toBe(3)
+  await expect(page.getByRole('img', { name: 'Test Agent' })).toHaveJSProperty('naturalWidth', 1)
   await page.evaluate(component => window.testApp.mount({ component }), harness)
   await expect(page.getByRole('img', { name: 'Test Agent' })).toHaveCount(2)
-  expect(reads).toBe(2)
+  expect(reads).toBe(3)
 })
 
 test('management avatars reuse cached bytes across mounts while each consumer owns its image URL', async ({ page }) => {
@@ -228,6 +445,44 @@ test('successful avatar replacement invalidates both authorized endpoints and lo
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('galaris:auth-token-changed', { detail: 'new-session' })))
   await expect(page.locator('img')).toHaveCount(3)
   expect([management, chat]).toEqual([3, 3])
+})
+
+test('a deletion in another tab refreshes mounted portraits and stops a late chat response from restoring the old image', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('access_token', 'component-test')
+    localStorage.setItem('galaris:session-generation', 'peer-avatar-test')
+  })
+  let removed = false, release, management = 0, chat = 0
+  await page.route(/\/api\/agents\/7\/avatar(?:\?.*)?$/, route => {
+    management++
+    return removed ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: 'image/png', body: png })
+  })
+  await page.route('**/api/chat/agents/7/avatar', async route => {
+    chat++
+    if (removed) return route.fulfill({ status: 404 })
+    await new Promise(resolve => { release = resolve })
+    await route.fulfill({ contentType: 'image/png', body: png })
+  })
+  await mount(page, harness, { props: { showChat: true } })
+  await expect(page.locator('.management-avatars img')).toHaveCount(2)
+  await expect.poll(() => Boolean(release)).toBe(true)
+  const peer = await page.context().newPage()
+  await peer.route('**/api/agents/7/avatar', route => {
+    removed = true
+    return route.fulfill({ status: 204 })
+  })
+  await peer.goto('/test-support/browser/index.html')
+  await peer.evaluate(async () => {
+    const { agentService } = await import('/app/agent/services/agentService.ts')
+    await agentService.deleteAvatar(7)
+  })
+  await expect.poll(() => [management, chat]).toEqual([2, 2])
+  release()
+  await expect(page.locator('img')).toHaveCount(0)
+  await peer.close()
+  await mount(page, harness, { props: { showChat: true } })
+  await expect.poll(() => [management, chat]).toEqual([3, 3])
+  await expect(page.locator('img')).toHaveCount(0)
 })
 
 test('chat access cannot populate the management cache and removing an avatar clears existing consumers', async ({ page }) => {

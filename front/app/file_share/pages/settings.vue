@@ -12,9 +12,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { sessionGeneration } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { PageHeader } from '@/core/util'
 import FileIndexSettings from '../components/FileIndexSettings.vue'
@@ -23,11 +24,12 @@ const { t } = useI18n()
 const privilegeStore = usePrivilegeStore()
 const canIndex = computed(() => privilegeStore.hasAnyPrivilege([privileges.FILE_INDEX_ACCESS, privileges.FILE_INDEX_RUN]))
 const selectedAgentId = ref<number | null>(null)
-const session = ref(0)
-function sessionChanged(): void {
+const session = ref<string | undefined>(sessionGeneration())
+const stopSession = onReadSessionChanged(authenticated => {
+  const next = authenticated ? sessionGeneration() : undefined
+  if (next === session.value) return
+  session.value = next
   selectedAgentId.value = null
-  session.value++
-}
-onMounted(() => window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged))
-onBeforeUnmount(() => window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged))
+})
+onBeforeUnmount(stopSession)
 </script>

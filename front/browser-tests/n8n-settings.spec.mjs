@@ -103,8 +103,21 @@ test('n8n setup preserves failed saves, retries diagnostics and keeps advanced s
   await expect(page.getByLabel('Webhook authentication secret', { exact: true })).toHaveValue(/^[a-f0-9]{64}$/)
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(page.getByLabel('Webhook authentication secret', { exact: true })).toHaveValue('')
+  let automaticReads = 0
+  await page.route('**/api/n8n/settings', route => {
+    automaticReads++
+    return route.fulfill({ json: { galaris_base_url: 'https://automatic.example.test' } })
+  })
   await mount(page, 'core/params/components/PreferencesSectionPage.vue', { props: { section: 'process' }, privileges: ['PROCESS_CONFIG_ACCESS', 'PROCESS_CONFIG_EDIT'] })
   await expect(page.getByText('http://galaris.internal:8000', { exact: true })).toBeVisible()
+  await expect(button).toBeEnabled()
+  expect(automaticReads).toBe(0)
+  await page.getByText('Advanced addresses and authentication', { exact: true }).click()
+  const address = page.getByLabel('Galaris URL as seen from n8n', { exact: true })
+  await address.clear()
+  await expect(page.getByText('https://automatic.example.test', { exact: true })).toBeVisible()
+  expect(automaticReads).toBe(1)
+  await address.fill('http://galaris.internal:8000')
   await button.click()
   await expect.poll(() => Boolean(pendingTest)).toBe(true)
   await setPrivileges(page, ['PROCESS_CONFIG_ACCESS'])

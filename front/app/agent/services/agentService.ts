@@ -2,13 +2,15 @@ import api from '@/core/api'
 import { invalidateSessionImages, invalidateSessionReads, readSessionImage } from '@/core/util/facade'
 import type { AxiosResponse } from 'axios'
 
-async function readAll<T>(path: string): Promise<AxiosResponse<T[]>> {
+async function readAll<T>(path: string, signal?: AbortSignal): Promise<AxiosResponse<T[]>> {
     const limit = 500
-    const response = await api.get<T[]>(path, { params: { skip: 0, limit } })
+    const response = await api.get<T[]>(path, { params: { skip: 0, limit }, signal })
+    if (response.data.length < limit) return response
     const data = [...response.data]
     let size = response.data.length
     while (size === limit) {
-        const page = await api.get<T[]>(path, { params: { skip: data.length, limit } })
+        signal?.throwIfAborted()
+        const page = await api.get<T[]>(path, { params: { skip: data.length, limit }, signal })
         data.push(...page.data)
         size = page.data.length
     }
@@ -114,7 +116,7 @@ export type AgentUpdate = Partial<Omit<AgentCreate, 'code' | 'work_harness_id'>>
 
 // Title service
 export const titleService = {
-    getTitles: () => readAll<Title>('/agents/titles'),
+    getTitles: (signal?: AbortSignal) => readAll<Title>('/agents/titles', signal),
     getTitle(id: number): Promise<AxiosResponse<Title>> {
         return api.get(`/agents/titles/${id}`)
     },
@@ -156,12 +158,12 @@ export const agentService = {
         invalidateSessionReads('agent-catalogue')
         return response
     },
-    getAgents: () => readAll<Agent>('/agents'),
+    getAgents: (signal?: AbortSignal) => readAll<Agent>('/agents', signal),
     getAgent(id: number, signal?: AbortSignal): Promise<AxiosResponse<Agent>> {
         return api.get(`/agents/${id}`, { signal })
     },
-    getManagers(): Promise<AxiosResponse<AgentManagerInfo[]>> {
-        return api.get('/agents/managers')
+    getManagers(signal?: AbortSignal): Promise<AxiosResponse<AgentManagerInfo[]>> {
+        return api.get('/agents/managers', { signal })
     },
     async createAgent(agent: AgentCreate): Promise<AxiosResponse<Agent>> {
         const response = await api.post('/agents', agent, { headers: { 'X-Editorial-Profile-Version': '1' } })
@@ -170,12 +172,14 @@ export const agentService = {
     },
     async updateAgent(id: number, agent: AgentUpdate): Promise<AxiosResponse<Agent>> {
         const response = await api.put(`/agents/${id}`, agent, { headers: { 'X-Editorial-Profile-Version': '1' } })
+        if (agent.agent_driver !== undefined) invalidateSessionReads('console-availability')
         await invalidateSessionImages('agent-avatar', String(id))
         invalidateSessionReads('agent-selection')
         return response
     },
     async deleteAgent(id: number): Promise<AxiosResponse<void>> {
         const response = await api.delete(`/agents/${id}`)
+        invalidateSessionReads('console-availability')
         await invalidateSessionImages('agent-avatar', String(id))
         invalidateSessionReads('agent-selection')
         return response

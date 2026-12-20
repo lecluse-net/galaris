@@ -32,8 +32,9 @@ export const conversationService = {
     dateFrom?: string | null
     dateTo?: string | null
     errorsOnly?: boolean
-  }): Promise<ConversationMessagePage> {
+  }, signal?: AbortSignal): Promise<ConversationMessagePage> {
     const response = await api.get<ConversationMessagePage>('/conversations/messages', {
+      signal,
       params: {
         page: params.page ?? 1,
         page_size: params.pageSize ?? 50,
@@ -51,9 +52,10 @@ export const conversationService = {
     return response.data
   },
 
-  async getRound(roundId: string): Promise<ConversationRoundDetail> {
+  async getRound(roundId: string, signal?: AbortSignal): Promise<ConversationRoundDetail> {
     const response = await api.get<ConversationRoundDetail>(
       `/conversations/rounds/${encodeURIComponent(roundId)}`,
+      { signal },
     )
     return response.data
   },
@@ -80,8 +82,9 @@ export const conversationService = {
     await api.delete(`/conversations/rounds/${encodeURIComponent(roundId)}`)
   },
 
-  async llmCalls(roundId: string): Promise<LLMCall[]> {
+  async llmCalls(roundId: string, signal?: AbortSignal): Promise<LLMCall[]> {
     const response = await api.get<LLMCall[]>('/llm-calls', {
+      signal,
       params: {
         conversation_round_id: roundId,
         limit: 500,

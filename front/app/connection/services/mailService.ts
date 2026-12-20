@@ -1,4 +1,5 @@
-import api from '@/core/api'
+import api, { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
+import { createSessionReadCache } from '@/core/util/facade'
 import type { AxiosResponse } from 'axios'
 
 export interface MailConnectionStatus {
@@ -114,6 +115,12 @@ export interface MailDeliveryQuery {
   limit?: number
 }
 
+// Eligibility may change independently of the connection. Share only concurrent reads.
+const approverReads = createSessionReadCache<AxiosResponse<MailApproverOption[]>>({
+  group: 'mail-approvers', sessionEvent: AUTH_TOKEN_CHANGED_EVENT, sessionKey: sessionGeneration,
+  maxAgeMs: 0, maxEntries: 1,
+})
+
 export const mailService = {
   async personalMailboxes(connectionId: number, signal: AbortSignal): Promise<MailFolderOption[]> {
     const { data } = await api.get<Omit<MailFolderOption, 'label'>[]>(`/connections/${connectionId}/mail`, { signal })
@@ -128,8 +135,8 @@ export const mailService = {
   getInbound(id: string, signal?: AbortSignal): Promise<AxiosResponse<MailInboundDetail>> {
     return api.get(`/mail/inbound/${id}`, { signal })
   },
-  status(): Promise<AxiosResponse<MailStatus>> {
-    return api.get('/mail/status')
+  status(signal?: AbortSignal): Promise<AxiosResponse<MailStatus>> {
+    return api.get('/mail/status', { signal })
   },
   testConnection(connectionId: number): Promise<AxiosResponse<MailConnectionTestResult>> {
     return api.post(`/mail/connections/${connectionId}/test`)
@@ -140,8 +147,10 @@ export const mailService = {
   listDeliveryAgents(): Promise<AxiosResponse<MailDeliveryAgentOption[]>> {
     return api.get('/mail/outbound/agents')
   },
-  listApprovers(): Promise<AxiosResponse<MailApproverOption[]>> {
-    return api.get('/mail/approvers')
+  async listApprovers(signal?: AbortSignal): Promise<AxiosResponse<MailApproverOption[]>> {
+    const response = await approverReads.read('all', sharedSignal =>
+      api.get<MailApproverOption[]>('/mail/approvers', { signal: sharedSignal }), signal)
+    return { ...response, data: response.data.map(user => ({ ...user })) }
   },
   getDelivery(deliveryId: string): Promise<AxiosResponse<MailDeliveryDetail>> {
     return api.get(`/mail/outbound/${deliveryId}`)

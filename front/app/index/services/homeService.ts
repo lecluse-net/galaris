@@ -64,8 +64,9 @@ interface HomeIncidentPage {
   total: number
 }
 
-async function getRecentConversations(): Promise<HomeConversation[]> {
+async function getRecentConversations(signal: AbortSignal): Promise<HomeConversation[]> {
   const response = await api.get<HomeConversationPage>('/chat/rooms', {
+    signal,
     params: {
       page: 1,
       page_size: 50,
@@ -75,15 +76,17 @@ async function getRecentConversations(): Promise<HomeConversation[]> {
   return response.data.items.filter(room => room.messenger_active)
 }
 
-async function getRecentWorkItems(): Promise<HomeRecentWork[]> {
+async function getRecentWorkItems(signal: AbortSignal): Promise<HomeRecentWork[]> {
   const response = await api.get<HomeWorkPage>('/work/recent', {
+    signal,
     params: { skip: 0, limit: 8 },
   })
   return response.data.items
 }
 
-async function getRecentProcesses(): Promise<HomeRecentProcess[]> {
+async function getRecentProcesses(signal: AbortSignal): Promise<HomeRecentProcess[]> {
   const response = await api.get<HomeProcessPage>('/processes/runs', {
+    signal,
     params: {
       page: 1,
       page_size: 8,
@@ -94,15 +97,17 @@ async function getRecentProcesses(): Promise<HomeRecentProcess[]> {
   return response.data.items
 }
 
-async function getRecentMemories(): Promise<HomeRecentMemory[]> {
+async function getRecentMemories(signal: AbortSignal): Promise<HomeRecentMemory[]> {
   const response = await api.get<HomeRecentMemory[]>('/memory/recent', {
+    signal,
     params: { limit: 8 },
   })
   return response.data
 }
 
-async function getRecentIncidents(): Promise<HomeIncidentPage> {
+async function getRecentIncidents(signal: AbortSignal): Promise<HomeIncidentPage> {
   const response = await api.get<HomeIncidentPage>('/incidents/recent', {
+    signal,
     params: { page_size: 5 },
   })
   return response.data

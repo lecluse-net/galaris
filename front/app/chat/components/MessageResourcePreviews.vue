@@ -295,7 +295,7 @@
 import { WorkingDocumentIcon as DocumentIcon, WorkingDocumentThumbnail } from '@/core/util'
 import { RichText, richTextExcerpt } from '@/core/util'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import {
@@ -834,10 +834,10 @@ function scheduleRealtimeRefresh(): void {
   }, 180)
 }
 
-function onSessionChanged(event: Event): void {
-  sessionAvailable = Boolean((event as CustomEvent<string | null>).detail)
+const stopSession = onReadSessionChanged(authenticated => {
+  sessionAvailable = authenticated
   void load()
-}
+})
 
 function prettyJson(content: string): string {
   try {
@@ -865,7 +865,6 @@ watch(dialogOpen, open => {
 })
 
 onMounted(() => {
-  window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
   observer = new IntersectionObserver(entries => {
     visible = entries.some(entry => entry.isIntersecting)
     if (visible) showTasks.value = true
@@ -883,7 +882,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   observer?.disconnect()
   controller?.abort()
-  window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
+  stopSession()
   generation += 1
   if (realtimeTimer) clearTimeout(realtimeTimer)
   clearImages()

@@ -5,6 +5,7 @@ import { useAuthStore } from '@/core/user/facade'
 import { goalService } from '../services/goalService'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { sessionGeneration } from '@/core/api'
+import { onReadSessionChanged, onSessionReadInvalidation } from '@/core/util/facade'
 import type {
   Goal,
   GoalCreate,
@@ -42,6 +43,9 @@ function reconcileGoalList(current: Goal[], incoming: Goal[]): Goal[] {
 
 /** Shared behavior with isolated state for a modal opened from another resource. */
 export function createGoalState() {
+  const access = usePrivilegeStore()
+  const canReadGoals = () => access.hasAnyPrivilege([privileges.GOAL_ACCESS, privileges.GOAL_EDIT])
+  const accessRevision = ref(0)
   const goals = ref<Goal[]>([])
   const currentGoal = ref<GoalDetail | null>(null)
   const treeGoals = ref<GoalTreeNode[]>([])
@@ -112,7 +116,7 @@ export function createGoalState() {
     if (settings.value === null) settingsLoading.value = true
     settingsError.value = null
     try {
-      const result = await goalService.getSettings(usePrivilegeStore().hasAnyPrivilege([privileges.GOAL_CONFIG_ACCESS, privileges.GOAL_CONFIG_EDIT]))
+      const result = await goalService.getSettings(access.hasAnyPrivilege([privileges.GOAL_CONFIG_ACCESS, privileges.GOAL_CONFIG_EDIT]))
       if (current()) settings.value = result
       return result
     } catch (caught) {
@@ -334,6 +338,8 @@ export function createGoalState() {
   }
 
   function scheduleRefresh(changes: Partial<Refresh> = { list: true, tree: true }): void {
+    // A settings-only reader receives schedule events but cannot read Goals.
+    if (!canReadGoals()) return
     for (const key of Object.keys(changes) as (keyof Refresh)[]) {
       pendingRefresh[key] ||= Boolean(changes[key])
     }
@@ -344,6 +350,10 @@ export function createGoalState() {
       refreshRunning = true
       const refresh = pendingRefresh
       pendingRefresh = { list: false, tree: false, detail: false, cycles: false }
+      if (!canReadGoals()) {
+        refreshRunning = false
+        return
+      }
       const selectedId = currentGoal.value?.id
       // Settled reads retain each view's error and keep one failed endpoint from
       // preventing updates elsewhere. Events arriving in flight form one next batch.
@@ -455,9 +465,45 @@ export function createGoalState() {
     isSubscribed.value = false
   }
 
-  onScopeDispose(unsubscribe)
+  function clearAccess(): void {
+    accessRevision.value++
+    unsubscribe()
+    goals.value = []
+    treeGoals.value = []
+    summary.value = { ...EMPTY_SUMMARY }
+    total.value = 0
+    page.value = 0
+    trackingLlmConfigured.value = null
+    settings.value = null
+    settingsError.value = null
+    treeError.value = null
+    error.value = null
+    categoryFilter.value = null
+    agentFilter.value = null
+    search.value = ''
+  }
+  const stopSession = onReadSessionChanged(clearAccess)
+  const stopAccess = onSessionReadInvalidation('privileges', (_, refreshed) => {
+    // Work and Process grants can change while inspecting a cycle. Keep the
+    // current Goal only if the same role retained its full read scope.
+    if (refreshed && [privileges.GOAL_ACCESS, privileges.GOAL_EDIT].some(code => refreshed(code) === 'retained')
+        && refreshed(privileges.AGENT_MANAGE_ALL) !== 'revoked') {
+      if (refreshed(privileges.GOAL_CONFIG_ACCESS) === 'revoked' || refreshed(privileges.GOAL_CONFIG_EDIT) === 'revoked') {
+        requests.settings++
+        settings.value = null
+      }
+      return
+    }
+    clearAccess()
+  })
+  onScopeDispose(() => {
+    stopSession()
+    stopAccess()
+    unsubscribe()
+  })
 
   return {
+    accessRevision,
     goals,
     currentGoal,
     clearSelection,

@@ -92,21 +92,21 @@ export interface PrivilegeListAction {
 // ==================== Service ====================
 
 export const authorizeService = {
-    async assignmentRoleOptions(): Promise<Role[]> {
-        return (await api.get<Role[]>('/authorize/role-options')).data
+    async assignmentRoleOptions(signal?: AbortSignal): Promise<Role[]> {
+        return (await api.get<Role[]>('/authorize/role-options', { signal })).data
     },
     async assignmentUserOptions(q: string): Promise<AssignmentUserOption[]> {
         return (await api.get<AssignmentUserOption[]>('/authorize/assignment-user-options', { params: { q } })).data
     },
     // ---------- Privileges ----------
-    async listPrivileges(): Promise<Privilege[]> {
-        const response: AxiosResponse<Privilege[]> = await api.get('/authorize/privileges')
+    async listPrivileges(signal?: AbortSignal): Promise<Privilege[]> {
+        const response: AxiosResponse<Privilege[]> = await api.get('/authorize/privileges', { signal })
         return response.data
     },
 
     // ---------- Privilege Lists ----------
-    async listPrivilegeLists(): Promise<PrivilegeList[]> {
-        const response: AxiosResponse<PrivilegeList[]> = await api.get('/authorize/privilege-lists')
+    async listPrivilegeLists(signal?: AbortSignal): Promise<PrivilegeList[]> {
+        const response: AxiosResponse<PrivilegeList[]> = await api.get('/authorize/privilege-lists', { signal })
         return response.data
     },
 
@@ -139,8 +139,8 @@ export const authorizeService = {
     },
 
     // ---------- Roles ----------
-    async listRoles(): Promise<RoleWithPrivileges[]> {
-        const response: AxiosResponse<RoleWithPrivileges[]> = await api.get('/authorize/roles')
+    async listRoles(signal?: AbortSignal): Promise<RoleWithPrivileges[]> {
+        const response: AxiosResponse<RoleWithPrivileges[]> = await api.get('/authorize/roles', { signal })
         return response.data
     },
 

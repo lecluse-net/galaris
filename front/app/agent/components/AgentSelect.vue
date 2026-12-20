@@ -69,13 +69,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isAxiosError } from 'axios'
 import AgentAvatar from './AgentAvatar.vue'
 import AgentTeamSelect from './AgentTeamSelect.vue'
-import { useAgentStore } from '../stores/agentStore'
-import { AUTH_TOKEN_CHANGED_EVENT, apiErrorDetail, isCancelledRequest } from '@/core/api'
+import { useAgentSelectionReader } from '../composables/useAgentChoices'
+import { apiErrorDetail, isCancelledRequest } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import type { AgentSelectionScope } from '../services/agentSelectionService'
 
 defineOptions({ inheritAttrs: false })
@@ -97,16 +98,19 @@ const { options, allLabel, label, scope = 'management', useRemembered = true } =
   scope?: AgentSelectionScope
 }>()
 const model = defineModel<number | null>({ required: true })
-const agentStore = useAgentStore()
+const popupOpen = ref(false)
+const { store: agentStore, active } = useAgentSelectionReader(() =>
+  popupOpen.value || model.value !== null ? scope : undefined,
+)
 const authorized = computed(() => agentStore.selections[scope] ?? [])
 const loading = ref(false)
 const failed = ref(false)
 const failureDetail = ref('')
 let request = 0
-let popupOpen = false
+let signedOut = false
 let defaultPending = useRemembered && model.value === null
 const { t } = useI18n()
-const allowedIds = computed(() => new Set(authorized.value.map(agent => agent.id)))
+const positions = computed(() => new Map(authorized.value.map((agent, index) => [agent.id, index])))
 const allowedOptions = computed(() => {
   if (options === undefined) {
     const choices: AgentSelectOption[] = authorized.value.map(agent => ({
@@ -114,14 +118,22 @@ const allowedOptions = computed(() => {
     }))
     return allLabel ? [{ label: allLabel, value: null }, ...choices] : choices
   }
-  const positions = new Map(authorized.value.map((agent, index) => [agent.id, index]))
-  return options
-    .filter(option => option.value === null || allowedIds.value.has(option.value))
-    .sort((left, right) => {
-      if (left.value === null) return right.value === null ? 0 : -1
-      if (right.value === null) return 1
-      return (positions.get(left.value) ?? 0) - (positions.get(right.value) ?? 0)
-    })
+  const choices: AgentSelectOption[] = []
+  for (const option of options) {
+    if (option.value === null) {
+      choices.push(option)
+      continue
+    }
+    const position = positions.value.get(option.value)
+    if (position === undefined) continue
+    const hasAvatar = authorized.value[position]?.has_avatar
+    choices.push(option.hasAvatar === undefined && hasAvatar !== undefined ? { ...option, hasAvatar } : option)
+  }
+  return choices.sort((left, right) => {
+    if (left.value === null) return right.value === null ? 0 : -1
+    if (right.value === null) return 1
+    return (positions.value.get(left.value) ?? 0) - (positions.value.get(right.value) ?? 0)
+  })
 })
 const selectedOption = computed(
   () => allowedOptions.value.find(option => option.value === model.value) ?? null,
@@ -151,13 +163,14 @@ function applyDefault(): void {
 }
 
 async function refresh(): Promise<void> {
+  if (!active.value || signedOut) return
   const current = ++request
   loading.value = true
   failed.value = false
   try {
     await agentStore.loadSelection(scope)
     if (current !== request || !agentStore.selections[scope]) return
-    if (model.value !== null && !allowedIds.value.has(model.value)) model.value = null
+    if (model.value !== null && !positions.value.has(model.value)) model.value = null
     applyDefault()
   } catch (error) {
     if (current !== request || isCancelledRequest(error)) return
@@ -181,25 +194,25 @@ function cancelRefresh(): void {
 function invalidate(): void {
   cancelRefresh()
   failed.value = false
-  if (popupOpen || model.value !== null || (defaultPending && agentStore.selectedAgentId !== null)) void refresh()
+  if (popupOpen.value || model.value !== null || (defaultPending && agentStore.selectedAgentId !== null)) void refresh()
 }
 function open(): void {
-  popupOpen = true
+  popupOpen.value = true
   void refresh()
 }
 function close(): void {
-  popupOpen = false
+  popupOpen.value = false
   cancelRefresh()
 }
-watch(() => scope, invalidate, { immediate: true })
+watch([() => scope, active], invalidate, { immediate: true })
 watch(model, value => {
   applyDefault()
-  if (value !== null && !allowedIds.value.has(value) && !loading.value) void refresh()
+  if (value !== null && !positions.value.has(value) && !loading.value) void refresh()
 })
 watch(allowedOptions, applyDefault)
 watch(() => agentStore.selections[scope], (agents, previous) => {
-  if (agents && model.value !== null && !allowedIds.value.has(model.value)) model.value = null
-  if (!agents && previous && !agentStore.selectionErrors[scope] && (popupOpen || model.value !== null)) void refresh()
+  if (agents && model.value !== null && !positions.value.has(model.value)) model.value = null
+  if (!agents && previous && !agentStore.selectionErrors[scope] && (popupOpen.value || model.value !== null)) void refresh()
 })
 watch(() => agentStore.selectionErrors[scope], error => {
   if (!error) { failed.value = false; return }
@@ -207,12 +220,12 @@ watch(() => agentStore.selectionErrors[scope], error => {
   failureDetail.value = [t('agent.selectionLoadError'), apiErrorDetail(error)].filter(Boolean).join(' ')
   if (isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) model.value = null
 })
+const unsubscribeSession = onReadSessionChanged(authenticated => {
+  signedOut = !authenticated
+  invalidate()
+})
 onBeforeUnmount(() => {
   cancelRefresh()
-  window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, invalidate)
-})
-
-onMounted(() => {
-  window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, invalidate)
+  unsubscribeSession()
 })
 </script>

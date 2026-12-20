@@ -12,7 +12,7 @@
 import { documentService } from '@/app/document'
 
 import { onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import { attachmentReference, browserResourceKind, queuePreview } from '@/core/util'
 import { memoryService } from '../services/memoryService'
 import type { MemoryItem } from '../types'
@@ -28,6 +28,7 @@ let visible = false
 let sessionAvailable = true
 let controller: AbortController | undefined
 let observer: IntersectionObserver | undefined
+let unsubscribeSession: (() => void) | undefined
 
 function reset(): void {
   controller?.abort()
@@ -80,8 +81,8 @@ async function load(): Promise<void> {
   }
 }
 
-function onSessionChanged(event: Event): void {
-  sessionAvailable = Boolean((event as CustomEvent<string | null>).detail)
+function onSessionChanged(authenticated: boolean): void {
+  sessionAvailable = authenticated
   reset()
   void load()
 }
@@ -93,7 +94,7 @@ watch(() => [props.item.id, props.item.node_kind, props.item.revision, props.ite
 })
 onMounted(() => {
   if (!container.value) return
-  window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
+  unsubscribeSession = onReadSessionChanged(onSessionChanged)
   observer = new IntersectionObserver(entries => {
     visible = entries.some(entry => entry.isIntersecting)
     if (visible) void load()
@@ -105,7 +106,7 @@ onBeforeUnmount(() => {
   unsubscribeThumbnailReady()
   observer?.disconnect()
   reset()
-  window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
+  unsubscribeSession?.()
 })
 </script>
 

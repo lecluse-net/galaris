@@ -285,7 +285,7 @@
       </q-tab-panel>
     </q-tab-panels>
 
-    <q-dialog v-model="detailOpen">
+    <q-dialog v-model="detailOpen" @hide="clearClosedDetail">
       <q-card class="incident-dialog galaris-dialog-card">
         <q-card-section class="galaris-dialog-title row items-center justify-between">
           <div class="col">
@@ -367,7 +367,7 @@
 
 <script setup lang="ts">
 import { navigationIcon } from '@/core/navigation'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { sessionGeneration } from '@/core/api'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -416,8 +416,9 @@ const saving = ref(false)
 const purging = ref(false)
 const deletingPatternId = ref<string | null>(null)
 const purgePending = computed(() => purging.value || deletingPatternId.value !== null)
-let listVersion = 0
-let detailVersion = 0
+let listRead: AbortController | undefined
+let detailRead: AbortController | undefined
+let disposed = false
 
 const kindOptions = computed(() => ([
   { label: t('incidents.kinds.llm'), value: 'llm' },
@@ -448,19 +449,39 @@ const patternColumns = computed<QTableColumn<FailurePattern>[]>(() => [
   { name: 'actions', label: '', field: 'id', align: 'right', style: 'width: 48px' },
 ])
 
+function clearClosedDetail(): void {
+  if (!detailOpen.value) selectedIncident.value = null
+}
+
+function clearJournal(): void {
+  listRead?.abort()
+  detailRead?.abort()
+  loading.value = false
+  detailLoading.value = false
+  error.value = ''
+  incidents.value = []
+  patterns.value = []
+  selectedIncident.value = null
+  patternForm.value = null
+  detailOpen.value = false
+  patternOpen.value = false
+  incidentPagination.value = { ...incidentPagination.value, page: 1, rowsNumber: 0 }
+  patternPagination.value = { ...patternPagination.value, page: 1, rowsNumber: 0 }
+}
+
+onBeforeUnmount(() => {
+  disposed = true
+  listRead?.abort()
+  detailRead?.abort()
+})
+watch(detailOpen, open => { if (!open) detailRead?.abort() })
 watch([() => privilegeStore.loaded, canAccess], ([loaded, allowed]) => {
   if (!loaded || !allowed) {
-    listVersion++
-    detailVersion++
-    incidents.value = []
-    patterns.value = []
-    selectedIncident.value = null
-    detailOpen.value = false
-    patternOpen.value = false
+    clearJournal()
     if (loaded) void router.replace('/')
-  } else void loadIncidents()
+  } else refresh()
 }, { immediate: true })
-watch(tab, value => void (value === 'incidents' ? loadIncidents() : loadPatterns()))
+watch(tab, refresh)
 
 function refresh(): void {
   void (tab.value === 'incidents' ? loadIncidents() : loadPatterns())
@@ -484,15 +505,7 @@ function confirmPurge(): void {
       $q.notify({ type: 'positive', message: t('params.logs.incidents.success') })
       if (route !== router.currentRoute.value || !canAccess.value) return
 
-      detailVersion++
-      selectedIncident.value = null
-      detailOpen.value = false
-      patternOpen.value = false
-      patternForm.value = null
-      incidents.value = []
-      patterns.value = []
-      incidentPagination.value = { ...incidentPagination.value, page: 1, rowsNumber: 0 }
-      patternPagination.value = { ...patternPagination.value, page: 1, rowsNumber: 0 }
+      clearJournal()
       refresh()
     } catch {
       if (session === sessionGeneration()) {
@@ -552,13 +565,20 @@ function requestPatterns(request: TableRequest): void {
   void loadPatterns()
 }
 
-async function loadIncidents(): Promise<void> {
-  if (!privilegeStore.loaded || !canAccess.value) return
-  const version = ++listVersion
+function beginListRead() {
+  listRead?.abort()
+  listRead = new AbortController()
+  const { signal } = listRead
   const session = sessionGeneration()
-  const current = () => version === listVersion && session === sessionGeneration() && canAccess.value
+  const current = () => !signal.aborted && session === sessionGeneration() && canAccess.value
   loading.value = true
   error.value = ''
+  return { signal, current }
+}
+
+async function loadIncidents(): Promise<void> {
+  if (disposed || tab.value !== 'incidents' || !privilegeStore.loaded || !canAccess.value) return
+  const { signal, current } = beginListRead()
   try {
     const response = await incidentService.listIncidents({
       page: incidentPagination.value.page,
@@ -566,7 +586,7 @@ async function loadIncidents(): Promise<void> {
       kind: incidentKind.value || undefined,
       recovered: recoveryFilter.value === null ? undefined : recoveryFilter.value === 'recovered',
       search: (incidentSearch.value || '').trim() || undefined,
-    })
+    }, signal)
     if (!current()) return
     const lastPage = Math.max(1, Math.ceil(response.data.total / incidentPagination.value.rowsPerPage))
     if (incidentPagination.value.page > lastPage) {
@@ -584,12 +604,8 @@ async function loadIncidents(): Promise<void> {
 }
 
 async function loadPatterns(): Promise<void> {
-  if (!privilegeStore.loaded || !canAccess.value) return
-  const version = ++listVersion
-  const session = sessionGeneration()
-  const current = () => version === listVersion && session === sessionGeneration() && canAccess.value
-  loading.value = true
-  error.value = ''
+  if (disposed || tab.value !== 'patterns' || !privilegeStore.loaded || !canAccess.value) return
+  const { signal, current } = beginListRead()
   try {
     const response = await incidentService.listPatterns({
       page: patternPagination.value.page,
@@ -597,7 +613,7 @@ async function loadPatterns(): Promise<void> {
       kind: patternKind.value || undefined,
       status: patternStatus.value || undefined,
       search: (patternSearch.value || '').trim() || undefined,
-    })
+    }, signal)
     if (!current()) return
     const lastPage = Math.max(1, Math.ceil(response.data.total / patternPagination.value.rowsPerPage))
     if (patternPagination.value.page > lastPage) {
@@ -619,15 +635,17 @@ function openIncidentFromRow(_event: Event, row: FailureIncident): void {
 }
 
 async function openIncident(row: FailureIncident): Promise<void> {
-  if (purging.value) return
-  const version = ++detailVersion
+  if (purging.value || !privilegeStore.loaded || !canAccess.value) return
+  detailRead?.abort()
+  detailRead = new AbortController()
+  const { signal } = detailRead
   const session = sessionGeneration()
-  const current = () => version === detailVersion && session === sessionGeneration() && canAccess.value
+  const current = () => !signal.aborted && detailOpen.value && session === sessionGeneration() && canAccess.value
   detailOpen.value = true
   detailLoading.value = true
   selectedIncident.value = null
   try {
-    const response = await incidentService.getIncident(row.id)
+    const response = await incidentService.getIncident(row.id, signal)
     if (current()) selectedIncident.value = response.data
   } catch {
     if (!current()) return

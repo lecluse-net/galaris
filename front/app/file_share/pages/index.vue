@@ -46,9 +46,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import { AgentSelect, getAgentSelection, useAgentChoices } from '@/app/agent'
+import { AgentSelect, useAgentChoices } from '@/app/agent'
 import { PageHeader } from '@/core/util'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { sessionGeneration } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import AgentFileBrowser from '../components/AgentFileBrowser.vue'
 import WorkspaceAccountPicker from '@/WorkspaceAccountPicker.vue'
 import { useWorkspaceAccounts, type WorkspaceAccount } from '@/workspaceAccounts'
@@ -66,7 +67,8 @@ function pageStyle(offset: number, height: number): { height: string } {
 }
 const choices = useAgentChoices()
 const agents = computed(() => choices.agents)
-const loading = ref(true), error = ref(false), session = ref(0)
+const loading = ref(true), error = ref(false)
+const session = ref<string | undefined>(sessionGeneration())
 const agentId = computed<number | null>({
   get: () => typeof route.query.agent_id === 'string'
     ? agents.value.find(agent => String(agent.id) === route.query.agent_id)?.id ?? null : null,
@@ -102,16 +104,19 @@ async function loadAgents(): Promise<void> {
   const request = new AbortController(); controller = request
   loading.value = true; error.value = false
   try {
-    await getAgentSelection('management', request.signal)
+    await choices.fetchAgents(request.signal)
   } catch { if (!request.signal.aborted) error.value = true }
   finally { if (!request.signal.aborted) loading.value = false }
 }
-function sessionChanged(event: Event): void {
-  session.value++; controller?.abort()
-  if ((event as CustomEvent<string | null>).detail) void loadAgents()
-}
-onMounted(() => { void loadAgents(); window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })
-onBeforeUnmount(() => { controller?.abort(); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, sessionChanged) })
+const stopSession = onReadSessionChanged(authenticated => {
+  const next = authenticated ? sessionGeneration() : undefined
+  if (next === session.value) return
+  session.value = next
+  if (authenticated) void loadAgents()
+  else controller?.abort()
+})
+onMounted(() => { void loadAgents() })
+onBeforeUnmount(() => { controller?.abort(); stopSession() })
 </script>
 
 <style scoped>

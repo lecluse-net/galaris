@@ -151,6 +151,8 @@ test('saving after a failed restoration reloads the revision and preserves curre
   }
   const controller = new GraphStatePersistence(context, transport, () => {}, error => failures.push(error))
   await assert.rejects(controller.load(), /unavailable/)
+  await controller.flush()
+  assert.equal(reads, 1, 'Closing a view without edits must not retry loading the revision')
   controller.stagePositions([['new-node', { x: 12, y: 34 }]])
   controller.stagePreferences({ hidden_entity_kinds: ['file'] })
   await controller.flush()

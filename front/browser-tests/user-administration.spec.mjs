@@ -31,6 +31,62 @@ test('the user directory combines text, role, team and status on the server', as
   expect(requests.at(-1)).not.toHaveProperty('search')
 })
 
+test('directory filters refresh on reopening after hidden changes and privilege revocation', async ({ page }) => {
+  const reads = { roles: 0, teams: 0 }
+  const role = { id: 11, code: 'SYNTHETIC_READER', display_name: 'Reader' }
+  let team = 'Research'
+  await jsonRoute(page, '**/api/auth/users?*', [])
+  await page.route('**/api/authorize/role-options', route => {
+    reads.roles++
+    return route.fulfill({ json: [role] })
+  })
+  await page.route('**/api/teams', route => {
+    reads.teams++
+    return route.fulfill({ json: [{ id: 21, name: team }] })
+  })
+  await jsonRoute(page, '**/api/authorize/roles', [{ ...role, privileges: [] }])
+  await jsonRoute(page, '**/api/authorize/privilege-lists', [])
+  await jsonRoute(page, '**/api/authorize/privileges', [])
+  await page.route('**/api/authorize/roles/11', route => {
+    expect(route.request().method()).toBe('PUT')
+    Object.assign(role, route.request().postDataJSON())
+    return route.fulfill({ json: role })
+  })
+  const privileges = ['READ_USER', 'READ_ASSIGNMENT', 'TEAM_ACCESS']
+  await mount(page, 'core/user/pages/users.vue', { route: '/users', privileges: [...privileges, 'MANAGE_ROLE'] })
+  const filter = name => page.getByRole('combobox', { name, exact: true })
+  async function checkOptions(expectedReads) {
+    const expected = { roles: expectedReads, teams: expectedReads }
+    await expect.poll(() => reads).toEqual(expected)
+    for (const [field, label] of [['Role', role.display_name], ['Team', team]]) {
+      await filter(field).click()
+      await expect(page.getByRole('option', { name: label, exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+    }
+    expect(reads).toEqual(expected)
+  }
+  await checkOptions(1)
+  await page.getByRole('tab', { name: 'Roles', exact: true }).click()
+  await page.getByRole('button', { name: 'Edit role', exact: true }).click()
+  team = 'Updated research'
+  await page.evaluate(() => window.testApp.emitSocket('user_avatar.changed', { data: {} }))
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox', { name: 'Display name', exact: true }).fill('Updated reader')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Updated reader', exact: true })).toBeVisible()
+  expect(reads).toEqual({ roles: 1, teams: 1 })
+  await page.getByRole('tab', { name: 'Users', exact: true }).click()
+  await checkOptions(2)
+  await setPrivileges(page, ['READ_USER'])
+  await expect(filter('Role')).toHaveCount(0)
+  await expect(filter('Team')).toHaveCount(0)
+  expect(reads).toEqual({ roles: 2, teams: 2 })
+  role.display_name = 'Restored reader'
+  team = 'Restored research'
+  await setPrivileges(page, privileges)
+  await checkOptions(3)
+})
+
 async function stubUserModels(page, userId) {
   await jsonRoute(page, '**/api/llm/me/options?include_native_voices=false', {
     profiles: [{ id: 17, label: 'Research profile' }], current_profile_id: null, voices: [],
@@ -130,6 +186,48 @@ for (const width of [1440, 390]) {
     await expect(dialog.getByLabel('LLM profile', { exact: true })).toBeEnabled()
   })
 }
+
+test('editing my own assignments updates the account menu and revokes active privileges', async ({ page }) => {
+  const editor = { id: 11, code: 'synthetic-editor', display_name: 'Editor' }
+  const reader = { id: 12, code: 'synthetic-reader', display_name: 'Reader' }
+  let assignments = [{ id: 111, user_id: 1, role_id: editor.id, role: editor, is_default: true }]
+  await jsonRoute(page, '**/api/authorize/role-options', [editor, reader])
+  await page.route('**/api/authorize/users/1/assignments', route => route.fulfill({ json: assignments }))
+  await page.route('**/api/authorize/assignments', route => {
+    expect(route.request().postDataJSON()).toEqual({ user_id: 1, role_id: reader.id })
+    const assignment = { id: 112, user_id: 1, role_id: reader.id, is_default: false }
+    assignments.push({ ...assignment, role: reader })
+    return route.fulfill({ status: 201, json: assignment })
+  })
+  await page.route('**/api/authorize/assignments/111', route => {
+    expect(route.request().method()).toBe('DELETE')
+    assignments = assignments.filter(item => item.id !== 111)
+    return route.fulfill({ status: 204 })
+  })
+  await mount(page, 'core/user/components/UserAdminAccess.vue', {
+    shell: true, role: editor, privileges: ['MANAGE_ASSIGNMENT'],
+    props: { userId: 1, disabled: false, eligibleManager: true,
+      modelValue: { role_ids: [], team_ids: [], managed_team_ids: [], default_role_id: null } },
+  })
+  const account = page.getByRole('button', { name: 'My account', exact: true })
+  const menu = page.locator('.user-menu-popup')
+  const add = page.getByRole('button', { name: 'Add assignment', exact: true })
+  await add.click()
+  await page.getByRole('menuitem', { name: 'Reader (synthetic-reader)', exact: true }).click()
+  await account.click()
+  await expect(menu.getByText('Reader', { exact: true })).toBeVisible()
+  await expect(menu.getByText('Editor', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
+
+  await jsonRoute(page, '**/api/authorize/my-privileges', [])
+  await page.getByRole('button', { name: 'Remove assignment Editor (synthetic-editor)' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'OK', exact: true }).click()
+  await expect(add).toHaveCount(0)
+  await account.click()
+  await expect(menu.getByText('Reader', { exact: true })).toBeVisible()
+  await expect(menu.getByText('Editor', { exact: true })).toHaveCount(0)
+})
 
 test('creates a user with assignments and teams, then manages their saved access', async ({ page }, testInfo) => {
   const roles = [

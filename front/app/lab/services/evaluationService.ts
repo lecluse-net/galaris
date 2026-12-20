@@ -109,8 +109,8 @@ export interface WorkAnalysis {
 }
 
 export const evaluationService = {
-  config(): Promise<AxiosResponse<LabConfig>> {
-    return api.get('/evaluation/config')
+  config(signal?: AbortSignal): Promise<AxiosResponse<LabConfig>> {
+    return api.get('/evaluation/config', { signal })
   },
   candidates(search = ''): Promise<AxiosResponse<LabWorkSummary[]>> {
     return api.get('/evaluation/candidates', { params: { search: search || undefined, limit: 50 } })

@@ -76,6 +76,8 @@
                 </q-list>
               </q-menu>
             </q-btn><q-btn v-if="canCustomizeSelectedRoom" flat round icon="settings" :aria-label="t('chat.roomPreferences.open')" @click="preferencesDialog=true" /><VoiceCallPanel v-if="store.viewerAgentId === null && store.selectedRoom.agent_active && canCall && store.callAvailable" :room-id="store.selectedRoom.id" :language="locale" :active-call-id="store.activeCall?.call_id" :stopping-call-id="store.stoppingCallId" :ended-call-id="store.endedCallId" :mobile="$q.screen.lt.md" @error="reportError" @starting="store.prepareCallStart" @stopping="store.markCallStopping" @ended="refreshAfterCallEnded" /></q-toolbar>
+          <!-- Keep the composer and its anchored menus in place until the thread mounts. -->
+          <q-space v-if="!messageTimeline?.scrollToBottom" />
           <ConversationMessages ref="messageTimeline" :store="store" :deep="deep" :visible="conversationSurfaceVisible"
             :allow-reply="canWriteSelectedRoom" :can-fork-deep="canCreateRoom" :forking-deep="forkingDeep"
             :can-insert-mcp-table="canInsertMcpTable" :can-read-documents="canReadDocuments" :can-edit-documents="canEditDocuments"
@@ -200,7 +202,7 @@
             </div>
           </q-expansion-item>
           <q-expansion-item v-if="store.selectedRoom" v-model="workItemsExpanded" dense-toggle expand-separator icon="psychology" :label="t('chat.work_items')" class="sidebar-accordion-item" :class="{ 'sidebar-accordion-item--open': workItemsExpanded }" header-class="sidebar-accordion-header">
-            <div class="sidebar-section-content"><AgentWorkItemsPanel @has-items="workItemsExpanded = $event" ref="agentWorkItemsPanel" embedded :room-id="store.selectedRoom.id" :from-message-id="visibleFromMessageId" :conversation-agent-id="store.selectedRoom.agent_id" :viewer-agent-id="store.viewerAgentId" :can-read="canReadWorkItems" /></div>
+            <div class="sidebar-section-content"><AgentWorkItemsPanel @has-items="workItemsExpanded = $event" ref="agentWorkItemsPanel" embedded :room-id="store.selectedRoom.id" :from-message-id="visibleFromMessageId" :waiting-for-messages="store.loadingSelectedRoom && !visibleFromMessageId" :conversation-agent-id="store.selectedRoom.agent_id" :viewer-agent-id="store.viewerAgentId" :can-read="canReadWorkItems" /></div>
           </q-expansion-item>
           <q-expansion-item v-if="store.selectedRoom" v-model="processesExpanded" dense-toggle expand-separator icon="schema" :label="t('chat.processes')" class="sidebar-accordion-item" :class="{ 'sidebar-accordion-item--open': processesExpanded }" header-class="sidebar-accordion-header">
             <div class="sidebar-section-content"><ConversationProcessesPanel @has-items="processesExpanded = $event" ref="conversationProcessesPanel" :room-id="store.selectedRoom.id" :from-message-id="visibleFromMessageId" :viewer-agent-id="store.viewerAgentId" :can-read="canReadProcesses" /></div>
@@ -232,8 +234,14 @@ import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { websocket } from '@/core/websocket'
 import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
-import RoomList from '../components/RoomList.vue'; import ConversationMessages from '../components/ConversationMessages.vue'; import Composer from '../components/Composer.vue'; import AgentWorkItemsPanel from '../components/AgentWorkItemsPanel.vue'; import VoiceCallPanel from '../components/VoiceCallPanel.vue'; import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
+import RoomList from '../components/RoomList.vue'
+import Composer from '../components/Composer.vue'
+import VoiceCallPanel from '../components/VoiceCallPanel.vue'
+import InternalAgentAvatar from '../components/InternalAgentAvatar.vue'
 import { defineAsyncView, usePageSnapshot } from '@/core/util/facade'
+const loadMessagesView = () => import('../components/ConversationMessages.vue')
+const ConversationMessages = defineAsyncView(loadMessagesView)
+const AgentWorkItemsPanel = defineAsyncView(() => import('../components/AgentWorkItemsPanel.vue'))
 const RoomPreferencesDialog = defineAsyncView(() => import('../components/RoomPreferencesDialog.vue'))
 import { useDeepConversation } from '../useDeepConversation'
 const RoomCreateDialog = defineAsyncView(() => import('../components/RoomCreateDialog.vue'))
@@ -276,25 +284,33 @@ const deepActivityItems = computed(() => [...(deepRoom.value?.submissions ?? [])
   return deepFilter.value !== 'errors' || item.state === 'failed' || item.state === 'interrupted'
 }))
 
-async function goToDeep(messageId: string, submissionId: string): Promise<void> {
-  const roomId = store.selectedRoom?.id
+const deepDestination = shallowRef<{ messageId: string; submissionId: string } | null>(null)
+function goToDeep(messageId: string, submissionId: string): void {
   deep.openActivity(submissionId)
   mobileView.value = 'conversation'
-  messageTimeline.value?.beginNavigation()
+  deepDestination.value = { messageId, submissionId }
+}
+
+// A selection can arrive before the first timeline download or during a retry.
+// Only the latest destination may request more history in the current room.
+watch([deepDestination, messageTimeline], async ([destination, timeline], _, onCleanup) => {
+  if (!destination || !timeline?.beginNavigation) return
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  const { messageId, submissionId } = destination
+  timeline.beginNavigation()
   while (store.hasOlderMessages) {
-    await nextTick()
-    if (store.selectedRoom?.id !== roomId) return
-    if (await messageTimeline.value?.goToDeepSubmission(submissionId)) return
+    if (await timeline.goToDeepSubmission(submissionId) || cancelled) return
     if (store.messages.some(message => message.id === messageId)) break
     const size = store.messages.length
     await store.loadOlderMessages()
-    if (store.selectedRoom?.id !== roomId || store.messages.length === size) return
+    await nextTick()
+    if (cancelled || store.messages.length === size) return
   }
-  await nextTick()
-  if (!await messageTimeline.value?.goToDeepSubmission(submissionId)) {
-    await messageTimeline.value?.goToMessage(messageId)
+  if (!await timeline.goToDeepSubmission(submissionId) && !cancelled) {
+    await timeline.goToMessage(messageId)
   }
-}
+}, { flush: 'post' })
 
 async function forkDeep(submissionId: string): Promise<void> {
   const roomId = store.selectedRoom?.id
@@ -750,7 +766,14 @@ function reportError(error:unknown){$q.notify({type:'negative',message:apiErrorD
 async function copyRoomId():Promise<void>{const roomId=store.selectedRoom?.id;if(!roomId)return;try{await copyToClipboard(roomId);$q.notify({type:'positive',icon:'content_copy',message:t('chat.roomIdCopied'),timeout:1600})}catch{$q.notify({type:'negative',message:t('chat.copyRoomIdError')})}}
 function refreshAfterCallEnded(){void store.refreshSelected().catch(()=>undefined)}
 function refreshMessageTopics(change:MessageTopicChange){store.applyMessageTopicChange(change);void report(()=>store.refreshSelected())}
-async function scrollInitialChatZonesToBottom():Promise<void>{await nextTick();await messageTimeline.value?.scrollToBottom();agentWorkItemsPanel.value?.scrollToBottom();conversationProcessesPanel.value?.scrollToBottom();conversationDocumentsPanel.value?.scrollToBottom()}
+async function scrollInitialChatZonesToBottom(): Promise<void> {
+  await nextTick()
+  // Both deferred views also scroll on their own first mount.
+  await messageTimeline.value?.scrollToBottom?.()
+  agentWorkItemsPanel.value?.scrollToBottom?.()
+  conversationProcessesPanel.value?.scrollToBottom()
+  conversationDocumentsPanel.value?.scrollToBottom()
+}
 async function searchRooms(value:string){roomSearch.value=value;await report(()=>store.loadRooms(value))}
 async function toggleExternalRooms(value:boolean){await report(()=>store.loadRooms(roomSearch.value,value))}
 async function toggleArchivedRooms(value:boolean){await report(()=>store.loadRooms(roomSearch.value,store.includeExternalRooms,value))}
@@ -828,6 +851,7 @@ async function toggleMute(){if(!store.selectedRoom)return;await report(async()=>
 async function toggleDeviceNotifications():Promise<void>{try{if(inboxStore.subscribed){await inboxStore.disablePush();$q.notify({type:'positive',message:t('chat.notifications.disabled')});return}const enabled=await inboxStore.enablePush();if(enabled)$q.notify({type:'positive',message:t('chat.notifications.enabled')});else if(inboxStore.permission==='denied')$q.notify({type:'warning',message:t('chat.notifications.denied')})}catch(error){reportError(error)}}
 watch(() => store.rooms.length > 0, value => { conversationsExpanded.value = value || roomFiltersVisible.value }, { immediate: true })
 watch(() => store.selectedRoom?.id ?? null, () => {
+  deepDestination.value = null
   replyingTo.value = null
   selectedTopicId.value = null
 })
@@ -845,6 +869,9 @@ function startChat() {
   startupFailed.value = false
   void report(async () => {
     const directLink = Boolean(requestedRoomId(route.query.room))
+    // Overlap the thread download with status and room lookup on a deep link.
+    // The async view owns retries if the download fails.
+    if (directLink) void loadMessagesView().catch(() => undefined)
     try { await store.initialize({ directLink }) }
     catch (error) {
       if (documentPageDisposed) return

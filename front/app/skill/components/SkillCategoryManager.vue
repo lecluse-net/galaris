@@ -43,7 +43,8 @@
           <q-item v-for="category in store.categories" :key="category.id">
             <q-item-section>
               <q-input
-                v-model="draftLabels[category.id]"
+                :model-value="draftLabels[category.id] ?? category.label"
+                @update:model-value="draftLabels[category.id] = String($event ?? '')"
                 dense
                 borderless
                 :aria-label="t('skills.categories.label')"
@@ -124,7 +125,7 @@ import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 
 import type { SkillCategory } from '../services/skillService'
-import { useSkillStore } from '../stores/skillStore'
+import { captureAccess, useSkillStore } from '../stores/skillStore'
 
 const open = defineModel<boolean>({ default: false })
 const $q = useQuasar()
@@ -134,14 +135,11 @@ const newLabel = ref('')
 const draftLabels = reactive<Record<number, string>>({})
 const categoryToDelete = ref<SkillCategory | null>(null)
 
-watch(
-  () => store.categories,
-  categories => {
-    for (const key of Object.keys(draftLabels)) delete draftLabels[Number(key)]
-    for (const category of categories) draftLabels[category.id] = category.label
-  },
-  { deep: true, immediate: true },
-)
+watch(() => store.accessRevision, () => {
+  categoryToDelete.value = null
+  newLabel.value = ''
+  for (const key of Object.keys(draftLabels)) delete draftLabels[Number(key)]
+})
 
 function canSave(category: SkillCategory): boolean {
   const label = draftLabels[category.id]?.trim() || ''
@@ -151,11 +149,14 @@ function canSave(category: SkillCategory): boolean {
 async function createCategory(): Promise<void> {
   const label = newLabel.value.trim()
   if (!label) return
+  const current = captureAccess(store)
   try {
     await store.createCategory(label)
-    newLabel.value = ''
+    if (!current()) return
+    if (newLabel.value.trim() === label) newLabel.value = ''
     $q.notify({ type: 'positive', message: t('skills.categories.created') })
   } catch (error) {
+    if (!current()) return
     console.error('Error creating skill category:', error)
     $q.notify({ type: 'negative', message: t('skills.categories.error') })
   }
@@ -164,23 +165,32 @@ async function createCategory(): Promise<void> {
 async function saveCategory(category: SkillCategory): Promise<void> {
   const label = draftLabels[category.id]?.trim() || ''
   if (!label || label === category.label) return
+  const current = captureAccess(store)
   try {
     await store.updateCategory(category.id, label)
+    if (!current()) return
+    if (draftLabels[category.id]?.trim() === label) delete draftLabels[category.id]
     $q.notify({ type: 'positive', message: t('skills.categories.updated') })
   } catch (error) {
+    if (!current()) return
     console.error('Error updating skill category:', error)
-    draftLabels[category.id] = category.label
+    if (draftLabels[category.id]?.trim() === label) delete draftLabels[category.id]
     $q.notify({ type: 'negative', message: t('skills.categories.error') })
   }
 }
 
 async function deleteCategory(): Promise<void> {
-  if (!categoryToDelete.value) return
+  const category = categoryToDelete.value
+  if (!category) return
+  const current = captureAccess(store)
   try {
-    await store.deleteCategory(categoryToDelete.value.id)
-    categoryToDelete.value = null
+    await store.deleteCategory(category.id)
+    if (!current()) return
+    delete draftLabels[category.id]
+    if (categoryToDelete.value === category) categoryToDelete.value = null
     $q.notify({ type: 'positive', message: t('skills.categories.deleted') })
   } catch (error) {
+    if (!current()) return
     console.error('Error deleting skill category:', error)
     $q.notify({ type: 'negative', message: t('skills.categories.error') })
   }

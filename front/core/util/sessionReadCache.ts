@@ -1,16 +1,19 @@
 import type { AxiosResponse } from 'axios'
 
 interface CacheControl { clear: (key?: string) => void; sessionChanged: (event: Event) => void }
+/** Available only while dispatching a successful same-role privilege refresh. */
+export type RefreshedPrivilege = (code: string) => 'retained' | 'revoked' | undefined
+type InvalidationListener = (key?: string, refreshed?: RefreshedPrivilege) => void
 const groups = new Map<string, Set<CacheControl>>()
-const listeners = new Map<string, Set<(key?: string) => void>>()
+const listeners = new Map<string, Set<InvalidationListener>>()
 const sessionEvents = new Set<string>()
 
-export function invalidateSessionReads(group: string, key?: string): void {
+export function invalidateSessionReads(group: string, key?: string, refreshed?: RefreshedPrivilege): void {
   for (const cache of groups.get(group) ?? []) cache.clear(key)
-  for (const listener of listeners.get(group) ?? []) listener(key)
+  for (const listener of listeners.get(group) ?? []) listener(key, refreshed)
 }
 
-export function onSessionReadInvalidation(group: string, listener: (key?: string) => void): () => void {
+export function onSessionReadInvalidation(group: string, listener: InvalidationListener): () => void {
   const subscribers = listeners.get(group) ?? new Set()
   listeners.set(group, subscribers)
   subscribers.add(listener)
@@ -28,6 +31,7 @@ interface CacheOptions<T> {
   maxEntries: number
   maxBytes?: number
   size?: (value: T) => number
+  isFresh?: (value: T, requestedVersion?: string) => boolean
 }
 
 /** Bounded, session-local reads. Callers choose freshness and own mutable copies/URLs. */
@@ -40,7 +44,7 @@ export function createSessionReadCache<T>(options: CacheOptions<T>): {
     readers: number
     version?: string
   }
-  const values = new Map<string, { value: T; expires: number; bytes: number; version?: string }>()
+  const values = new Map<string, { value: T; loadedAt: number; expires: number; bytes: number; version?: string }>()
   const pending = new Map<string, PendingRead>()
   let bytes = 0
   function remove(key: string): void {
@@ -80,9 +84,10 @@ export function createSessionReadCache<T>(options: CacheOptions<T>): {
     const limit = options.maxBytes ?? Infinity
     const maxAgeMs = typeof options.maxAgeMs === 'function' ? options.maxAgeMs(key, value) : options.maxAgeMs
     if (maxAgeMs <= 0 || size > limit) return
-    for (const [id, entry] of values) if (entry.expires <= Date.now()) remove(id)
+    const now = Date.now()
+    for (const [id, entry] of values) if (entry.expires <= now || now < entry.loadedAt) remove(id)
     remove(key)
-    values.set(key, { value, expires: Date.now() + maxAgeMs, bytes: size, version })
+    values.set(key, { value, loadedAt: now, expires: now + maxAgeMs, bytes: size, version })
     bytes += size
     while (values.size > options.maxEntries || bytes > limit) {
       const oldest = values.keys().next().value
@@ -95,7 +100,9 @@ export function createSessionReadCache<T>(options: CacheOptions<T>): {
       synchronizeSession()
       signal?.throwIfAborted()
       const cached = values.get(key)
-      if (cached && cached.expires > Date.now() && (version === undefined || version === cached.version)) {
+      const now = Date.now()
+      if (cached && cached.loadedAt <= now && now < cached.expires && (version === undefined || version === cached.version)
+        && options.isFresh?.(cached.value, version) !== false) {
         await Promise.resolve()
         synchronizeSession()
         signal?.throwIfAborted()

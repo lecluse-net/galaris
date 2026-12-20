@@ -368,7 +368,7 @@ import { FileContextMenu } from '@/core/util'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, watch } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { apiErrorDetail, AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { apiErrorDetail } from '@/core/api'
 import { browserResourceKind, FullscreenPreview, isolatedBrowserResourceUrl, TextResourcePreview, shouldOpenInline, model3dFormat, Model3dThumbnail, Model3dViewer, queuePreview, type Model3dSource } from '@/core/util'
 import { TopicBadge, useTopicRefs, type TopicAssignmentChangeScope } from '@/app/topic'
 import SafeMessageContent from './SafeMessageContent.vue'
@@ -376,7 +376,7 @@ import McpResultCard from './McpResultCard.vue'
 import InteractionChoice from './InteractionChoice.vue'
 import InternalAgentAvatar from './InternalAgentAvatar.vue'
 import InternalParticipantAvatar from './InternalParticipantAvatar.vue'
-import { defineAsyncView } from '@/core/util/facade'
+import { defineAsyncView, onReadSessionChanged } from '@/core/util/facade'
 const AgentExecutionTrace = defineAsyncView(() => import('./AgentExecutionTrace.vue'))
 import DeepExecutionTrace from './DeepExecutionTrace.vue'
 import ChatExecutionDetails from './ChatExecutionDetails.vue'
@@ -913,11 +913,12 @@ function resetMedia(): void {
   previewFile.value = null
 }
 
-async function onMediaSessionChanged(): Promise<void> {
+let mediaSessionActive = true
+const stopMediaSession = onReadSessionChanged(authenticated => {
+  mediaSessionActive = authenticated
   resetMedia()
-  await nextTick()
-  if (timelineElement.value) observeAttachmentVisibility()
-}
+  if (authenticated) void nextTick(() => { if (timelineElement.value) observeAttachmentVisibility() })
+})
 
 function reconcileMedia(): void {
   const scopeKey = `${props.roomId}:${props.viewerAgentId ?? 'user'}`
@@ -957,6 +958,7 @@ function reconcileMedia(): void {
 
 function observeAttachmentVisibility(): void {
   attachmentVisibilityObserver?.disconnect()
+  if (!mediaSessionActive) return
   const elements = [...timelineElement.value?.querySelectorAll<HTMLElement>('[data-attachment-id]') ?? []]
   const mountedFiles = new Set(elements.map(element => element.dataset.attachmentId))
   for (const fileId of nearbyFileIds) if (!mountedFiles.has(fileId)) nearbyFileIds.delete(fileId)
@@ -997,6 +999,7 @@ function observeAttachmentVisibility(): void {
 }
 
 function loadMedia(files: readonly MessengerFile[]): void {
+  if (!mediaSessionActive) return
   const roomId = props.roomId
   const viewerAgentId = props.viewerAgentId
   const currentGeneration = generation
@@ -1089,14 +1092,13 @@ watch(
   },
 )
 onMounted(() => {
-  window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionEvent)
   timelineResizeObserver = new ResizeObserver(() => emit('layoutChanged'))
   if (timelineElement.value) timelineResizeObserver.observe(timelineElement.value)
   observeMessageVisibility()
   observeAttachmentVisibility()
 })
 onBeforeUnmount(() => {
-  window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionEvent)
+  stopMediaSession()
   timelineResizeObserver?.disconnect()
   timelineResizeObserver = null
   messageVisibilityObserver?.disconnect()
@@ -1113,7 +1115,6 @@ onBeforeUnmount(() => {
   }
   speechContext = null
 })
-function onSessionEvent(): void { void onMediaSessionChanged().catch(error => console.error('Session refresh failed', error)) }
 </script>
 <style scoped>
 .model3d-attachment { display: block; width: 260px; max-width: 100%; height: 180px; overflow: hidden; border-radius: 8px; }

@@ -257,12 +257,23 @@ for (const mode of ['document', 'simple', 'mobile', 'fullscreen']) test(`the int
 })
 
 test('the internal picker supports dismissal, retry and discards a selection after the content changes', async ({ page }) => {
+  let schemeReads = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/file-share/browser/schemes') schemeReads++
+  })
   await pickerFixtures(page)
   await mount(page, 'core/util/components/RichTextEditor.vue', { props: { modelValue: '<p>Unchanged</p>', toolbarMode: 'full' } })
   await openPicker(page)
   await page.locator('.q-dialog__backdrop').click({ position: { x: 2, y: 2 } })
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect(await lastValue(page)).toBeUndefined()
+  // A connection change invalidates the closed picker. Its next opening must
+  // expose a failed refresh rather than offering obsolete locations.
+  await page.evaluate(async () => {
+    const { notifyConnectionsChanged } = await import('/app/connection/services/connectionService.ts')
+    notifyConnectionsChanged()
+  })
+  expect(schemeReads).toBe(1)
   await page.route('**/api/file-share/browser/schemes?*', route => route.fulfill({ status: 503, json: { detail: 'Unavailable' } }))
   await page.getByRole('button', { name: 'Galaris link', exact: true }).click()
   await expect(page.getByRole('alert')).toBeVisible()
@@ -279,4 +290,5 @@ test('the internal picker supports dismissal, retry and discards a selection aft
   await page.getByRole('button', { name: 'Select Synthetic goal', exact: true }).click()
   await page.getByRole('button', { name: 'Select', exact: true }).click()
   await expect(page.locator('[data-editor-surface] a')).toHaveText('Synthetic goal')
+  expect(schemeReads).toBe(3)
 })

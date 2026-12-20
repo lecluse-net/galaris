@@ -123,7 +123,7 @@ export const labWorkbenchService = {
   },
   async review(key: LabKey, id: string, campaign_id?: string) { return (await api.get<ReviewQueue>(`${base(key)}/runs/${id}/human-review`, { params: { campaign_id } })).data },
   async submitReview(key: LabKey, id: string, data: ReviewSubmission) { return (await api.post<ReviewQueue>(`${base(key)}/runs/${id}/human-review`, data)).data },
-  async descriptors() { return (await api.get<LabDescriptor[]>('/evaluation/mechanisms')).data },
+  async descriptors(signal?: AbortSignal) { return (await api.get<LabDescriptor[]>('/evaluation/mechanisms', { signal })).data },
   async datasets(key: LabKey) { return (await api.get<LabDataset[]>(`${base(key)}/datasets`)).data },
   async createDataset(key: LabKey, name: string) { return (await api.post<LabDataset>(`${base(key)}/datasets`, { name })).data },
   async saveDataset(key: LabKey, dataset: LabDataset) {
@@ -145,8 +145,8 @@ export const labWorkbenchService = {
   async expected(key: LabKey, id: string, value: LabInput) {
     return (await api.post<{ output: unknown }>(`${base(key)}/cases/${id}/generate-expected`, { input_data: value })).data
   },
-  async runs(key: LabKey, dataset: string) { return (await api.get<LabRun[]>(`${base(key)}/datasets/${dataset}/runs`, { params: { limit: 500 } })).data },
-  async run(key: LabKey, id: string) { return (await api.get<LabRun>(`${base(key)}/runs/${id}`)).data },
+  async runs(key: LabKey, dataset: string, signal?: AbortSignal) { return (await api.get<LabRun[]>(`${base(key)}/datasets/${dataset}/runs`, { params: { limit: 500 }, signal })).data },
+  async run(key: LabKey, id: string, signal?: AbortSignal) { return (await api.get<LabRun>(`${base(key)}/runs/${id}`, { signal })).data },
   async start(key: LabKey, dataset: string, llm_id: number, judge_llm_id: number, repetitions = 1, max_cost: number | null = null) {
     return (await api.post<LabRun>(`${base(key)}/datasets/${dataset}/runs`, { llm_id, judge_llm_id, repetitions, max_cost })).data
   },

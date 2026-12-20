@@ -308,13 +308,13 @@
 
 <script setup lang="ts">
 import { navigationIcon } from '@/core/navigation'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatDollars } from '@/core/util/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { useAuthStore } from '@/core/user'
 import { PageHeader, ResourceDetailDialog, useResourceDetail } from '@/core/util'
-import { useOnboardingStore } from '@/app/onboarding'
+import { useOnboardingStore, useSetupAccess } from '@/app/onboarding'
 import { useDashboardStore } from '../stores/dashboardStore'
 import DashboardMetricCard from './DashboardMetricCard.vue'
 import {
@@ -341,6 +341,7 @@ const authStore = useAuthStore()
 const privilegeStore = usePrivilegeStore()
 const { id: selectedWorkId, target: selectedWorkTarget } = useResourceDetail('work')
 const onboardingStore = useOnboardingStore()
+const { canConfigureSetup } = useSetupAccess()
 const dashboardStore = useDashboardStore()
 const unreadConversations = ref<HomeConversation[]>([])
 const conversationActivities = ref<HomeActivity[]>([])
@@ -408,13 +409,7 @@ const homeLoading = computed(() => (
   || incidentLoading.value
   || dashboardStore.loading
 ))
-const activityAccessKey = computed(() => [
-  canReadChat.value,
-  canReadWorkItems.value,
-  canReadProcesses.value,
-  canReadMemory.value,
-  canReadIncidents.value,
-].join(':'))
+let activityRequest: AbortController
 function formatDate(value: string): string {
   return new Intl.DateTimeFormat(locale.value, {
     dateStyle: 'medium',
@@ -463,17 +458,13 @@ function incidentKindLabel(kind: string): string {
 }
 
 async function loadConversations(): Promise<void> {
-  if (!canReadChat.value) {
-    unreadConversations.value = []
-    conversationActivities.value = []
-    unreadError.value = false
-    return
-  }
-  if (unreadLoading.value) return
+  const { signal } = activityRequest
+  if (!canReadChat.value || unreadLoading.value || signal.aborted) return
   unreadLoading.value = true
   unreadError.value = false
   try {
-    const rooms = await homeService.getRecentConversations()
+    const rooms = await homeService.getRecentConversations(signal)
+    if (signal.aborted) return
     unreadConversations.value = rooms.filter(room => room.unread_count > 0)
     conversationActivities.value = rooms.flatMap((room): HomeActivity[] => {
       if (!room.last_message) return []
@@ -488,19 +479,22 @@ async function loadConversations(): Promise<void> {
       }]
     })
   } catch (error) {
+    if (signal.aborted) return
     unreadError.value = true
     unreadConversations.value = []
     conversationActivities.value = []
     console.error('Unable to load recent conversations:', error)
   } finally {
-    unreadLoading.value = false
+    if (!signal.aborted) unreadLoading.value = false
   }
 }
 
 async function loadDomainActivities(): Promise<void> {
+  const { signal } = activityRequest
+  if (signal.aborted || domainActivityLoading.value) return
   const requests: Array<Promise<HomeActivity[]>> = []
   if (canReadWorkItems.value) {
-    requests.push(homeService.getRecentWorkItems().then(work_items => work_items.map(work => ({
+    requests.push(homeService.getRecentWorkItems(signal).then(work_items => work_items.map(work => ({
       key: `work:${work.id}`,
       kind: 'work' as const,
       title: work.label,
@@ -510,7 +504,7 @@ async function loadDomainActivities(): Promise<void> {
     }))))
   }
   if (canReadProcesses.value) {
-    requests.push(homeService.getRecentProcesses().then(processes => processes.map(process => ({
+    requests.push(homeService.getRecentProcesses(signal).then(processes => processes.map(process => ({
       key: `process:${process.id}`,
       kind: 'process' as const,
       title: process.process_label || process.workflow_id || t('index.actionCenter.recent.processFallback'),
@@ -520,7 +514,7 @@ async function loadDomainActivities(): Promise<void> {
     }))))
   }
   if (canReadMemory.value) {
-    requests.push(homeService.getRecentMemories().then(memories => memories.map(memory => ({
+    requests.push(homeService.getRecentMemories(signal).then(memories => memories.map(memory => ({
       key: `memory:${memory.id}`,
       kind: 'memory' as const,
       title: memory.title,
@@ -529,52 +523,41 @@ async function loadDomainActivities(): Promise<void> {
       to: '/memory',
     }))))
   }
-  if (!requests.length) {
-    domainActivities.value = []
-    domainActivityError.value = false
-    return
-  }
+  if (!requests.length) return
 
   domainActivityLoading.value = true
   domainActivityError.value = false
   try {
     const results = await Promise.allSettled(requests)
+    if (signal.aborted) return
     domainActivities.value = results.flatMap(result => (
       result.status === 'fulfilled' ? result.value : []
     ))
     domainActivityError.value = results.some(result => result.status === 'rejected')
   } finally {
-    domainActivityLoading.value = false
+    if (!signal.aborted) domainActivityLoading.value = false
   }
 }
 
 async function loadIncidents(): Promise<void> {
-  if (!canReadIncidents.value) {
-    recentIncidents.value = []
-    incidentTotal.value = 0
-    incidentError.value = false
-    return
-  }
-  if (incidentLoading.value) return
+  const { signal } = activityRequest
+  if (!canReadIncidents.value || incidentLoading.value || signal.aborted) return
   incidentLoading.value = true
   incidentError.value = false
   try {
-    const result = await homeService.getRecentIncidents()
+    const result = await homeService.getRecentIncidents(signal)
+    if (signal.aborted) return
     recentIncidents.value = result.items
     incidentTotal.value = result.total
   } catch (error) {
+    if (signal.aborted) return
     recentIncidents.value = []
     incidentTotal.value = 0
     incidentError.value = true
     console.error('Unable to load recent incidents:', error)
   } finally {
-    incidentLoading.value = false
+    if (!signal.aborted) incidentLoading.value = false
   }
-}
-
-async function loadDashboardMetrics(): Promise<void> {
-  if (!canSeeDashboard.value || dashboardStore.loading) return
-  await dashboardStore.fetchDashboard()
 }
 
 async function refreshHomeData(): Promise<void> {
@@ -582,18 +565,39 @@ async function refreshHomeData(): Promise<void> {
     loadConversations(),
     loadDomainActivities(),
     loadIncidents(),
-    loadDashboardMetrics(),
   ])
 }
 
-function refresh(): void {
-  void onboardingStore.fetchOverview()
-  void refreshHomeData()
+async function refresh(): Promise<void> {
+  if (canSeeDashboard.value) void dashboardStore.fetchDashboard()
+  if (canConfigureSetup.value) {
+    // The setup check may replace this page. Its next mount owns the activity reads.
+    const request = activityRequest
+    void onboardingStore.fetchOverview()
+    await nextTick()
+    if (request.signal.aborted) return
+  }
+  await refreshHomeData()
 }
 
+watch(canSeeDashboard, allowed => {
+  if (allowed) void dashboardStore.selectMonth(dashboardStore.selectedMonth)
+}, { immediate: true })
+
 watch(
-  [() => privilegeStore.loaded, activityAccessKey],
-  ([loaded]) => {
+  [() => privilegeStore.loaded, () => authStore.user?.id, canReadChat, canReadWorkItems,
+    canReadProcesses, canReadMemory, canReadIncidents],
+  ([loaded], _, cleanup) => {
+    const request = new AbortController()
+    activityRequest = request
+    cleanup(() => request.abort())
+    unreadConversations.value = []
+    conversationActivities.value = []
+    domainActivities.value = []
+    recentIncidents.value = []
+    incidentTotal.value = 0
+    unreadLoading.value = domainActivityLoading.value = incidentLoading.value = false
+    unreadError.value = domainActivityError.value = incidentError.value = false
     if (loaded) void refreshHomeData()
   },
   { immediate: true },

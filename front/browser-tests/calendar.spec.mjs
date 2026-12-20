@@ -1,4 +1,4 @@
-import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPageHidden, setPrivileges } from './fixtures.mjs'
 import { agent, document, goal, result } from './data.mjs'
 
 const id = '00000000-0000-0000-0000-000000000091'
@@ -65,15 +65,53 @@ async function start(page, options = {}) {
 
 test('a sole new calendar source initializes in one request', async ({ page }) => {
   await calendar(page)
-  let reads = 0
+  let source = feed, optionReads = 0, denied = false
+  const reads = []
+  await page.route('**/api/calendars/connection-options', route => {
+    optionReads++
+    if (denied) return route.fulfill({ status: 403, json: { detail: 'Synthetic access denied' } })
+    return route.fulfill({ json: source ? [{ id: source.connection_id, agent_id: source.agent_id, label: source.label }] : [] })
+  })
   await page.route('**/api/calendars?*', route => {
-    reads++
     const connection = new URL(route.request().url()).searchParams.get('connection_id')
-    return route.fulfill({ json: connection === '42' ? [feed] : [] })
+    reads.push(connection)
+    return route.fulfill({ json: source && connection === String(source.connection_id) ? [source] : [] })
   })
   await start(page)
-  await expect(page.getByRole('checkbox', { name: feed.label, exact: true })).toBeVisible()
-  expect(reads).toBe(1)
+  const initial = page.getByRole('checkbox', { name: feed.label, exact: true })
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
+  await expect(initial).toBeVisible()
+  expect(reads).toEqual(['42'])
+  expect(optionReads).toBe(1)
+
+  // Another session can replace a connection and even remove the last source.
+  source = { ...feed, id: 10, connection_id: 43, label: 'Replacement calendar' }
+  await refresh.click()
+  const replacement = page.getByRole('checkbox', { name: source.label, exact: true })
+  await expect(replacement).toBeChecked()
+  await expect(initial).toHaveCount(0)
+  source = null
+  await refresh.click()
+  await expect(replacement).toHaveCount(0)
+  source = feed
+  await refresh.click()
+  await expect(initial).toBeChecked()
+  expect(reads).toEqual(['42', '43', '42'])
+  expect(optionReads).toBe(4)
+
+  const appointment = page.getByRole('button', { name: /Prepare synthetic review/ })
+  await expect(appointment).toBeVisible()
+  denied = true
+  await refresh.click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Synthetic access denied' })).toBeVisible()
+  await expect(initial).toHaveCount(0)
+  await expect(appointment).toHaveCount(0)
+  expect(reads).toHaveLength(3)
+  denied = false
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(appointment).toBeVisible()
+  expect(reads).toEqual(['42', '43', '42', '42'])
+  expect(optionReads).toBe(6)
 })
 
 for (const mode of ['complete', 'missing', 'fallback']) test(`calendar groups existing source reads and preserves initialization and retry: ${mode}`, async ({ page }) => {
@@ -889,6 +927,7 @@ for (const width of [390, 1440]) test(`synchronized agenda opens its exact conne
 })
 
 test('a new synchronization cannot be replaced by an older history response', async ({ page }) => {
+  await page.clock.install()
   let held, reads = 0
   const current = { id: 'synthetic-current-run', state: 'running', stage: 'read', started_at: event.start, finished_at: null, progress: null }
   await page.route('**/api/calendars/9/sync-runs?*', route => {
@@ -903,6 +942,15 @@ test('a new synchronization cannot be replaced by an older history response', as
   await held.fulfill({ json: [{ ...current, id: 'synthetic-old-run', state: 'success' }] }).catch(() => {})
   await expect(page.getByRole('status')).toContainText('In progress')
   await expect(page.getByRole('button', { name: 'New synchronization', exact: true })).toBeDisabled()
+  await setPageHidden(page, true)
+  const beforeHiding = reads
+  Object.assign(current, { state: 'success', stage: 'complete', finished_at: event.end, progress: syncProgress({ calendar_changed: true }) })
+  await page.clock.fastForward(60_000)
+  expect(reads).toBe(beforeHiding)
+  await setPageHidden(page, false)
+  await expect(page.getByRole('button', { name: /Completed/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'New synchronization', exact: true })).toBeEnabled()
+  expect(await page.evaluate(() => window.testApp.events.filter(event => event.name === 'changed').length)).toBe(1)
 })
 
 for (const width of [390, 1440]) test(`synchronization monitoring follows the requested run, live counters and retained failures at ${width}px`, async ({ page }, testInfo) => {
@@ -1000,16 +1048,12 @@ test('a stable calendar slows background reads and catches external changes on r
   expect(model.queries.length - reads).toBe(0)
   await page.clock.fastForward(30_000)
   await expect.poll(() => model.stateReads.length).toBe(3)
-  const setHidden = hidden => page.evaluate(value => {
-    Object.defineProperty(document, 'hidden', { value, configurable: true })
-    document.dispatchEvent(new Event('visibilitychange'))
-  }, hidden)
-  await setHidden(true)
+  await setPageHidden(page, true)
   const beforeHiding = model.queries.length
   model.events = [{ ...event, summary: 'Updated elsewhere' }]
   await page.clock.fastForward(120_000)
   expect(model.queries.length).toBe(beforeHiding)
-  await setHidden(false)
+  await setPageHidden(page, false)
   await expect(page.getByRole('button', { name: /Updated elsewhere/ })).toBeVisible()
 })
 

@@ -6,15 +6,16 @@ import * as thumbnailEvents from './util/resourceThumbnailEvents.ts'
 import { sessionReadCache, sessionResources } from '../test-support/session-read-cache.mjs'
 import * as documentFormatRegistry from '../app/document/formatRegistry.ts'
 
-function setup() {
+function setup({ token = 'test-token', get } = {}) {
   const events = new EventTarget()
   const entered = deferred()
   const response = deferred()
-  const storage = new Map([['access_token', 'test-token']])
+  const storage = new Map(token ? [['access_token', token]] : [])
   const transport = axios.create({
     adapter: 'fetch',
     env: {
       fetch: async request => {
+        if (get && request.method === 'GET') return get(request)
         entered.resolve(request)
         return new Promise((resolve, reject) => {
           request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
@@ -100,6 +101,45 @@ test('explicit cancellation still interrupts a waiting request', async () => {
   await client.entered.promise
   controller.abort()
   await rejected
+})
+
+test('a cold protected read waits for cookie restoration while public login, cancellation and logout remain independent', async () => {
+  for (const outcome of ['restored', 'superseded', 'unavailable']) {
+    const requests = []
+    const client = setup({ token: null, get: request => {
+      requests.push([new URL(request.url).pathname, request.headers.get('authorization')])
+      return new Response('{}')
+    } })
+    const restore = client.refreshAccessToken()
+    await client.entered.promise
+    const read = client.api.get('/chat/status')
+    const accounts = client.api.get('/auth/users')
+    const controller = new AbortController()
+    const cancelled = client.api.get('/documents', { signal: controller.signal })
+    const interrupted = assert.rejects(cancelled, error => client.isCancelledRequest(error))
+    await client.api.get('/auth/registration-status')
+    controller.abort()
+    await interrupted
+    assert.deepEqual(requests, [['/api/auth/registration-status', null]])
+    if (outcome === 'superseded') {
+      client.saveAccessToken('another-account')
+      client.response.resolve(new Response('{"access_token":"restored"}'))
+      await Promise.all([restore, read, accounts].map(result => assert.rejects(result, client.SupersededSessionError)))
+      assert.equal(requests.length, 1)
+    } else {
+      if (outcome === 'restored') {
+        client.response.resolve(new Response('{"access_token":"restored"}'))
+        await restore
+      } else {
+        const outage = new Error('Synthetic outage')
+        client.response.reject(outage)
+        await assert.rejects(restore, error => error.cause === outage)
+      }
+      await Promise.all([read, accounts])
+      const expected = outcome === 'restored' ? 'Bearer restored' : null
+      assert.deepEqual(requests.slice(1).sort(), [['/api/auth/users', expected], ['/api/chat/status', expected]])
+    }
+  }
 })
 
 test('a late response from the previous session is rejected', async () => {

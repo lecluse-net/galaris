@@ -73,9 +73,12 @@ usePageTitle()
 const router = useRouter()
 const access = usePrivilegeStore()
 const { findByRoute } = useNavigation()
-watch(() => authStore.isAuthenticated && access.loaded, (ready, _, onCleanup) => {
+function canPreloadRoutes(): boolean {
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
-  if (!ready || connection?.saveData) return
+  return !document.hidden && navigator.onLine && !connection?.saveData
+}
+watch(() => authStore.isAuthenticated && access.loaded, (ready, _, onCleanup) => {
+  if (!ready || !canPreloadRoutes()) return
   let cancelled = false
   let cancelIdle: () => void
   function schedule(callback: () => void) {
@@ -89,7 +92,7 @@ watch(() => authStore.isAuthenticated && access.loaded, (ready, _, onCleanup) =>
     }
   }
   async function warm(path: string) {
-    if (cancelled || route.path === path || !findByRoute(path)) return
+    if (cancelled || !canPreloadRoutes() || route.path === path || !findByRoute(path)) return
     const target = router.resolve(path)
     if (target.matched.at(-1)?.path !== path) return
     try { await loadRouteLocation(target) } catch { /* Navigation can retry the download. */ }

@@ -434,10 +434,6 @@
     },
     {
       "source": "app/index",
-      "target": "core/params"
-    },
-    {
-      "source": "app/index",
       "target": "core/settings"
     },
     {

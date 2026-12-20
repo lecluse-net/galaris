@@ -49,7 +49,7 @@
 
 <script setup lang="ts">
 import { DialogHeader } from '@/core/util'
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { harnessBrand } from '../branding'
@@ -68,6 +68,14 @@ const search = ref<string | null>('')
 const editing = ref(false)
 const selected = ref<HarnessCatalogEntry | null>(null)
 const editorSession = ref(0)
+watch(() => !privilegeStore.loading && !privilegeStore.hasAnyPrivilege([
+  privileges.HARNESS_CONFIG_ACCESS, privileges.HARNESS_CONFIG_EDIT,
+]), revoked => {
+  if (revoked) {
+    editing.value = false
+    selected.value = null
+  }
+})
 function openEditor(entry: HarnessCatalogEntry | null): void {
   if (!entry && !canEdit.value) return
   selected.value = entry

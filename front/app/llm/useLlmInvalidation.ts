@@ -1,45 +1,38 @@
 import { watch } from 'vue'
 import { sessionGeneration } from '@/core/api'
+import { createVisiblePoller } from '@/core/util/facade'
 import { websocket } from '@/core/websocket'
 
 /** Native notices carry no journal data. Re-read only the active authorized scope. */
-export function useLlmInvalidation(scope: () => string | null, reload: () => Promise<void>): void {
+export function useLlmInvalidation(
+  scope: () => string | null,
+  reload: () => Promise<void>,
+  recoveryMs: number | null = null,
+): void {
   watch(scope, (key, _, onCleanup) => {
     if (!key) return
     const session = sessionGeneration()
-    let active = true
-    let pending = false
-    let reading = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const current = () => active && session === sessionGeneration() && key === scope()
+    const current = () => session === sessionGeneration() && key === scope()
+    // A recovery or a return to the tab already covers all queued notices.
+    const monitor = createVisiblePoller(() => {
+      clearTimeout(timer)
+      timer = undefined
+      return current() ? reload() : undefined
+    }, () => recoveryMs, document)
+    monitor.schedule()
     function schedule(): void {
       if (!current()) return
-      pending = true
-      if (reading || document.hidden) return
-      timer ??= setTimeout(() => { void flush() }, 250)
+      if (document.hidden) { void monitor.refresh(); return }
+      timer ??= setTimeout(() => { timer = undefined; void monitor.refresh() }, 250)
     }
-    async function flush(): Promise<void> {
-      timer = undefined
-      if (!current() || document.hidden) return
-      pending = false
-      reading = true
-      try {
-        await reload()
-      } finally {
-        reading = false
-        if (pending) schedule()
-      }
-    }
-    const resume = () => { if (!document.hidden && pending) schedule() }
     websocket.onEvent('llm_call', 'invalidate', schedule)
     websocket.onConnect(schedule)
-    document.addEventListener('visibilitychange', resume)
     onCleanup(() => {
-      active = false
-      if (timer !== undefined) clearTimeout(timer)
+      monitor.stop()
+      clearTimeout(timer)
       websocket.offConnect(schedule)
       websocket.offEvent('llm_call', 'invalidate', schedule)
-      document.removeEventListener('visibilitychange', resume)
     })
   }, { immediate: true })
 }

@@ -57,6 +57,7 @@ for (const [width, dark] of [[1440, false], [390, true]]) test(`resource citatio
   await destination.close()
 
   const entry = { uri, name: 'Agreement.txt', is_collection: false, media_type: 'text/plain', size: 24, capabilities: ['info', 'read'] }
+  await jsonRoute(page, '**/api/connections/shared?kind=file*', [])
   await jsonRoute(page, '**/api/file-share/browser/schemes?*', [{ scheme: 'chat', label: 'Chat', capabilities: ['info', 'read'], native: false, root_listable: false }])
   await page.route('**/api/file-share/browser/entries?*', route => route.fulfill({ json: {
     uri: new URL(route.request().url()).searchParams.get('uri'), entries: [entry], next_cursor: null, truncated: false,

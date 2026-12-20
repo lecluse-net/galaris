@@ -111,22 +111,22 @@ export interface HarnessWorkBlockers {
 }
 
 export const harnessService = {
-    pipelineOptions(): Promise<AxiosResponse<Pick<HarnessExecutionConfiguration, 'provider_code' | 'label' | 'pipeline_policy'>[]>> {
-        return api.get('/harnesses/pipeline-options')
+    pipelineOptions(signal?: AbortSignal): Promise<AxiosResponse<Pick<HarnessExecutionConfiguration, 'provider_code' | 'label' | 'pipeline_policy'>[]>> {
+        return api.get('/harnesses/pipeline-options', { signal })
     },
-    executionConfigurations(): Promise<AxiosResponse<HarnessExecutionConfiguration[]>> {
-        return api.get('/harnesses/execution-configurations')
+    executionConfigurations(signal?: AbortSignal): Promise<AxiosResponse<HarnessExecutionConfiguration[]>> {
+        return api.get('/harnesses/execution-configurations', { signal })
     },
     saveExecutionConfiguration(code: string, expectedRevision: number, policy: HarnessExecutionPolicy): Promise<AxiosResponse<HarnessExecutionConfiguration>> {
         return api.put(`/harnesses/execution-configurations/${encodeURIComponent(code)}`, {
             expected_revision: expectedRevision, policy,
         })
     },
-    catalog(enabledOnly = false): Promise<AxiosResponse<HarnessCatalogEntry[]>> {
-        return api.get('/harnesses/catalog', { params: { enabled_only: enabledOnly } })
+    catalog(enabledOnly = false, signal?: AbortSignal): Promise<AxiosResponse<HarnessCatalogEntry[]>> {
+        return api.get('/harnesses/catalog', { params: { enabled_only: enabledOnly }, signal })
     },
-    catalogEntry(harnessId: string): Promise<AxiosResponse<HarnessCatalogEntry>> {
-        return api.get(`/harnesses/catalog/${harnessId}`)
+    catalogEntry(harnessId: string, signal?: AbortSignal): Promise<AxiosResponse<HarnessCatalogEntry>> {
+        return api.get(`/harnesses/catalog/${harnessId}`, { signal })
     },
     createCatalogEntry(data: HarnessCatalogCreate): Promise<AxiosResponse<HarnessCatalogEntry>> {
         return api.post('/harnesses/catalog', data)

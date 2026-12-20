@@ -82,7 +82,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { settings } from '@/core/settings'
-import { solaireCss } from '@/core/util'
+import { solaireCss } from '@/core/util/facade'
 
 const { t } = useI18n()
 const version = computed(() => settings.APP_VERSION || t('index.about.unknownVersion'))

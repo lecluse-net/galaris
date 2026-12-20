@@ -190,7 +190,7 @@ for (const width of [390, 1280]) {
   })
 }
 
-test('chat reuses one room page, refreshes on return and discards it after scope changes', async ({ page }) => {
+test('chat reuses one room page, refreshes on return and discards it after scope or clock changes', async ({ page }) => {
   const rooms = [{ ...room }]
   const { requests } = await home(page, { shell: true, connected: true, privileges: [], rooms })
   const original = page.getByText('Project outline', { exact: true })
@@ -199,21 +199,22 @@ test('chat reuses one room page, refreshes on return and discards it after scope
   await page.evaluate(() => {
     window.testApp.router.addRoute({ path: '/away', component: { render: () => null } })
   })
-  for (const revoked of [false, true]) {
+  for (const scenario of ['recent', 'revoked', 'clock reset']) {
     await page.evaluate(() => window.testApp.navigate('/away'))
     const row = page.getByText(rooms[0].label, { exact: true })
     await expect(row).toHaveCount(0)
-    if (revoked) await page.evaluate(() => window.testApp.emitSocket('chat.scope_changed', {}))
+    if (scenario === 'revoked') await page.evaluate(() => window.testApp.emitSocket('chat.scope_changed', {}))
+    if (scenario === 'clock reset') await page.clock.setSystemTime(new Date('2026-10-01T12:00:00Z'))
     const pending = page.waitForRequest('**/api/chat/rooms?*')
     let resume
     const gate = new Promise(resolve => { resume = resolve })
     await page.route('**/api/chat/rooms?*', async route => { await gate; await route.fallback() }, { times: 1 })
-    rooms[0].label = revoked ? 'New scope' : 'Renamed project'
+    rooms[0].label = `Project after ${scenario} return`
     await page.evaluate(() => window.testApp.navigate('/chat'))
     await pending
     try {
-      if (revoked) await expect(row).toHaveCount(0)
-      else await expect(row).toBeVisible()
+      if (scenario === 'recent') await expect(row).toBeVisible()
+      else await expect(row).toHaveCount(0)
     } finally { resume() }
     await expect(page.getByText(rooms[0].label, { exact: true })).toBeVisible()
   }

@@ -8,11 +8,16 @@ const activityComponent = 'app/index/components/DashboardLiveActivity.vue'
 const activityPrivileges = ['WORK_ACCESS', 'LLM_CALL_ACCESS']
 const avatar = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
 
-async function activityRoutes(page, agents = []) {
-  const reads = { work_items: 0, calls: 0, avatars: 0 }
-  await page.route('**/api/work/active?*', route => { reads.work_items++; return route.fulfill({ json: [] }) })
+const activeWork = (id, agent = id) => ({
+  id: `work-${id}`, label: `Synthetic work ${id}`, agent_id: agent, status: 'EXEC', paused: false,
+  objective: '<p>Synthetic activity</p>', created_at: '2026-11-01T12:00:00Z', updated_at: '2026-11-01T12:00:00Z',
+})
+
+async function activityRoutes(page, agents = [], workItems = []) {
+  const reads = { work_items: 0, calls: 0, agents: 0, avatars: 0 }
+  await page.route('**/api/work/active?*', route => { reads.work_items++; return route.fulfill({ json: workItems }) })
   await page.route('**/api/llm-calls/running?*', route => { reads.calls++; return route.fulfill({ json: [] }) })
-  await jsonRoute(page, '**/api/agents/selection?scope=management', agents)
+  await page.route('**/api/agents/selection?scope=management', route => { reads.agents++; return route.fulfill({ json: agents }) })
   await page.route('**/api/agents/*/avatar?*', route => {
     reads.avatars++
     return route.fulfill({ contentType: 'image/png', body: avatar })
@@ -29,23 +34,45 @@ async function observeAvatarUrls(page) {
   })
 }
 
-test('activity preloads every avatar once and reopening reuses the shared image cache', async ({ page }) => {
+test('activity shares avatars only for displayed agents and reuses their bytes on reopening', async ({ page }) => {
   await page.clock.install()
+  await page.addInitScript(() => {
+    localStorage.setItem('access_token', 'component-test')
+    localStorage.setItem('galaris:session-generation', 'activity-avatar-test')
+  })
   await observeAvatarUrls(page)
   const agents = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, label: `Synthetic agent ${i}`, has_avatar: true, updated_at: '2026-11-01T12:00:00Z' }))
-  const reads = await activityRoutes(page, agents)
+  const rows = []
+  const reads = await activityRoutes(page, agents, rows)
   await mount(page, activityComponent, { privileges: activityPrivileges })
-  await expect.poll(() => page.evaluate(() => window.avatarUrls.created)).toBe(12)
-  expect(reads.avatars).toBe(12)
-  await expect(page.locator('.activity-item')).toHaveCount(0)
+  await expect(page.locator('.activity-empty')).toHaveCount(2)
+  expect(reads.agents).toBe(0)
+  expect(reads.avatars).toBe(0)
+  rows.push(activeWork(1), activeWork(2, 1))
   await page.evaluate(() => window.testApp.emitSocket('work.restore', { data: {} }))
-  await expect.poll(() => reads.work_items).toBe(2)
-  expect(reads.avatars).toBe(12)
+  await expect(page.locator('.activity-avatar img')).toHaveCount(2)
+  expect(reads).toEqual({ work_items: 2, calls: 1, agents: 1, avatars: 1 })
   await page.clock.fastForward(120_000)
   await page.evaluate(component => window.testApp.mount({ component }), activityComponent)
-  await expect.poll(() => page.evaluate(() => window.avatarUrls.created)).toBe(24)
-  expect(reads.avatars).toBe(12)
-  expect(await page.evaluate(() => window.avatarUrls.revoked)).toBe(12)
+  await expect(page.locator('.activity-avatar img')).toHaveCount(2)
+  expect(reads.avatars).toBe(1)
+  expect(await page.evaluate(() => window.avatarUrls)).toEqual({ created: 2, revoked: 1 })
+  const catalogues = reads.agents
+  const peer = await page.context().newPage()
+  await peer.route('**/api/agents/*/avatar', route => route.fulfill({ status: 204 }))
+  await peer.goto('/test-support/browser/index.html')
+  await peer.evaluate(async () => {
+    const { agentService } = await import('/app/agent/services/agentService.ts')
+    for (const id of [12, 1]) await agentService.uploadAvatar(id, new File(['synthetic'], 'avatar.png', { type: 'image/png' }))
+  })
+  await expect.poll(() => reads.avatars).toBe(2)
+  await expect(page.locator('.activity-avatar img')).toHaveCount(2)
+  expect(reads.agents).toBe(catalogues)
+  await peer.close()
+  rows.length = 0
+  await page.evaluate(() => window.testApp.emitSocket('work.cleanup', { data: {} }))
+  await expect(page.locator('.activity-empty')).toHaveCount(2)
+  expect(await page.evaluate(() => window.avatarUrls.revoked)).toBe(3)
 })
 
 test('activity discards a read from former privileges and reconciles restored access without waiting for polling', async ({ page }) => {
@@ -57,7 +84,7 @@ test('activity discards a read from former privileges and reconciles restored ac
   await page.route('**/api/work/active?*', async route => {
     const previous = ++reads === 1
     await (previous ? old : current)
-    await route.fulfill({ json: [{ id: previous ? 'old-work' : 'current-work',
+    await route.fulfill({ json: [activeWork(1), { id: previous ? 'old-work' : 'current-work',
       label: previous ? 'Obsolete activity' : 'Current activity', status: 'EXEC', paused: false,
       objective: '<p>Synthetic activity</p>', created_at: '2026-11-01T12:00:00Z', updated_at: '2026-11-01T12:00:00Z' }] }).catch(error => {
         if (!previous) throw error
@@ -69,15 +96,22 @@ test('activity discards a read from former privileges and reconciles restored ac
   await setPrivileges(page, ['WORK_ACCESS'])
   await expect.poll(() => reads).toBe(2)
   await expect(page.getByText('Obsolete activity', { exact: true })).toHaveCount(0)
+  await page.evaluate(row => {
+    window.testApp.emitSocket('work.create', { data: row })
+    window.testApp.emitSocket('work.delete', { data: { id: 'work-1' } })
+  }, activeWork(2))
   releaseOld()
   releaseCurrent()
   await expect(page.getByText('Current activity', { exact: true })).toBeVisible()
+  await expect(page.getByText('Synthetic work 2', { exact: true })).toBeVisible()
+  await expect(page.getByText('Synthetic work 1', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Obsolete activity', { exact: true })).toHaveCount(0)
   expect(reads).toBe(2)
 })
 
 test('activity coalesces call invalidations during an older read and shows the latest authorized calls', async ({ page }) => {
   await page.clock.install()
-  await activityRoutes(page)
+  const activity = await activityRoutes(page)
   let release, reads = 0
   const firstRead = new Promise(resolve => { release = resolve })
   await page.route('**/api/llm-calls/running?*', async route => {
@@ -92,7 +126,7 @@ test('activity coalesces call invalidations during an older read and shows the l
       input_tokens: 0, output_tokens: 0, total_tokens: 0, cache_read_tokens: 0, cost: 0,
     }] })
   })
-  await mount(page, activityComponent, { privileges: ['LLM_CALL_ACCESS'] })
+  await mount(page, activityComponent, { privileges: activityPrivileges })
   await expect.poll(() => reads).toBe(1)
   await page.evaluate(() => {
     window.testApp.emitSocket('llm_call.invalidate', { data: {} })
@@ -102,6 +136,7 @@ test('activity coalesces call invalidations during an older read and shows the l
   release()
   await expect(page.getByText('New authorized call', { exact: true })).toBeVisible()
   expect(reads).toBe(2)
+  expect(activity.work_items).toBe(1)
 })
 
 test('activity pauses periodic reads while hidden and reconciles immediately on return', async ({ page }, info) => {
@@ -133,7 +168,8 @@ test('activity pauses periodic reads while hidden and reconciles immediately on 
 test('leaving activity cancels queued avatar reads and retains no late Blob URL', async ({ page }) => {
   await page.clock.install()
   await observeAvatarUrls(page)
-  await activityRoutes(page, Array.from({ length: 12 }, (_, i) => ({ id: i + 1, label: `Synthetic agent ${i}`, has_avatar: true })))
+  const agents = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, label: `Synthetic agent ${i}`, has_avatar: true }))
+  await activityRoutes(page, agents, agents.map(agent => activeWork(agent.id)))
   let release, reads = 0
   const gate = new Promise(resolve => { release = resolve })
   await page.route('**/api/agents/*/avatar?*', async route => {
@@ -148,6 +184,33 @@ test('leaving activity cancels queued avatar reads and retains no late Blob URL'
   await page.clock.runFor(5000)
   expect(reads).toBe(2)
   expect(await page.evaluate(() => window.avatarUrls.created - window.avatarUrls.revoked)).toBe(0)
+})
+
+test('refreshing the administrator home checks setup and updates each visible source once', async ({ page }) => {
+  const reads = { overview: 0, work: 0, dashboard: 0 }
+  const ready = { has_data: true, has_privilege: true, show: false }
+  await jsonRoute(page, '**/api/auth/me/help-dismissals', ['onboarding.welcome'])
+  await page.route('**/api/onboarding/overview', route => {
+    reads.overview++
+    return route.fulfill({ json: { language_configured: true, ...Object.fromEntries(
+      ['llm_provider', 'agents', 'connections', 'tools', 'skills', 'processes'].map(key => [key, ready]),
+    ) } })
+  })
+  await page.route('**/api/work/recent?*', route => route.fulfill({ json: { items: [activeWork(++reads.work)] } }))
+  await page.route('**/api/dashboard?*', route => {
+    const month = new URL(route.request().url()).searchParams.get('month')
+    return route.fulfill({ json: { month, available_months: [month], totals: totals(++reads.dashboard + 16),
+      previous_totals: totals(0), daily_usage: [], agents: [] } })
+  })
+  await mount(page, 'app/index/pages/index.vue', {
+    role: { id: 1, code: 'admin' }, privileges: ['LLM_PROVIDER_EDIT', 'WORK_ACCESS', 'DASHBOARD_ACCESS'],
+  })
+  await expect(page.getByText('Synthetic work 1', { exact: true })).toBeVisible()
+  await expect(page.getByText('$17.00', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: 'Refresh home' }).click()
+  await expect(page.getByText('Synthetic work 2', { exact: true })).toBeVisible()
+  await expect(page.getByText('$18.00', { exact: true }).first()).toBeVisible()
+  expect(reads).toEqual({ overview: 2, work: 2, dashboard: 2 })
 })
 
 test('dashboard month navigation reuses data, refresh bypasses cache and revoked access clears it', async ({ page }) => {

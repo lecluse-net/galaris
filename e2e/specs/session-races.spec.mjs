@@ -1,6 +1,6 @@
 import { seedAccount } from '../account.mjs'
 import { createDocument } from '../documents.mjs'
-import { leaveLoadingDocument, observeSubscriptions } from '../document-subscription-race.mjs'
+import { globalSubscriptions, leaveLoadingDocument, observeSubscriptions } from '../document-subscription-race.mjs'
 import { test, expect } from '@playwright/test'
 
 async function signIn(page, fixture) {
@@ -12,13 +12,29 @@ async function signIn(page, fixture) {
   await expect(page).toHaveURL(/\/(?:welcome)?$/)
 }
 
+// Read-only navigation needs a real session, but repeated password logins
+// would compete with the login and recovery tests for the server's IP quota.
+// Each context starts with its own empty browser storage.
+let readerToken
+async function openReader(page, request) {
+  if (!readerToken) {
+    const { email, password } = await seedAccount()
+    const response = await request.post('/api/auth/login-json', { data: { email, password } })
+    expect(response.status()).toBe(200)
+    readerToken = (await response.json()).access_token
+  }
+  await page.addInitScript(token => localStorage.setItem('access_token', token), readerToken)
+  await page.goto('/')
+  await expect(page.locator('.user-menu-wrapper').first()).toBeVisible()
+}
+
 test('page subscriptions stop on navigation while global message notifications remain active', async ({ page, request }) => {
   const subscriptions = observeSubscriptions(page)
-  const fixture = await seedAccount()
-  await signIn(page, fixture)
+  await page.clock.install()
+  await openReader(page, request)
   await expect.poll(subscriptions.ready).toBe(true)
   await page.locator('a[href="/params"]').first().click()
-  await expect.poll(subscriptions).toEqual(['chat.personal_message', 'chat.scope_changed'])
+  await expect.poll(subscriptions).toEqual(globalSubscriptions)
   const consumers = [
     { path: '/goal', event: 'goal.update' },
     { path: '/documents', event: 'document.invalidate' },
@@ -33,18 +49,23 @@ test('page subscriptions stop on navigation while global message notifications r
       if (tab) await page.getByRole('tab', { name: tab, exact: true }).click()
       await expect.poll(subscriptions).toContain(event)
       await page.locator('a[href="/params"]').first().click()
-      await expect.poll(subscriptions).toEqual(['chat.personal_message', 'chat.scope_changed'])
+      if (path === '/documents') {
+        // A complete library snapshot keeps its invalidation listeners for
+        // at most 30 seconds. Its lifetime must end even without a new event.
+        await expect(page).toHaveURL(/\/params$/)
+        await page.clock.fastForward(30_001)
+      }
+      await expect.poll(subscriptions).toEqual(globalSubscriptions)
     }
   }
 })
 
 test('leaving goals during its initial load does not leave an orphan live subscription', async ({ page, request }) => {
   const subscriptions = observeSubscriptions(page)
-  const fixture = await seedAccount()
-  await signIn(page, fixture)
+  await openReader(page, request)
   await expect.poll(subscriptions.ready).toBe(true)
   await page.locator('a[href="/params"]').first().click()
-  await expect.poll(subscriptions).toEqual(['chat.personal_message', 'chat.scope_changed'])
+  await expect.poll(subscriptions).toEqual(globalSubscriptions)
   let release
   const gate = new Promise(resolve => { release = resolve })
   let intercepted
@@ -65,7 +86,7 @@ test('leaving goals during its initial load does not leave an orphan live subscr
     await page.locator('a[href="/params"]').first().click()
     release()
     await fulfilled
-    await expect.poll(subscriptions).toEqual(['chat.personal_message', 'chat.scope_changed'])
+    await expect.poll(subscriptions).toEqual(globalSubscriptions)
   } finally { release() }
 })
 
@@ -85,18 +106,23 @@ test('leaving a loading document editor does not restore its subscription after 
 })
 
 test('Dream live monitoring follows page navigation without reconnecting the socket', async ({ page, request }) => {
-  const fixture = await seedAccount()
+  const subscriptions = observeSubscriptions(page)
   const frames = []
   let connections = 0
+  let polls = 0
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname === '/socket.io/' && url.searchParams.get('transport') === 'polling') polls++
+  })
   page.on('websocket', socket => {
     if (!socket.url().includes('/socket.io/')) return
     connections++
-    socket.on('framesent', ({ payload }) => frames.push(String(payload)))
+    socket.on('framesent', ({ payload }) => {
+      if (typeof payload === 'string' && payload.startsWith('42["room.display"')) frames.push(payload)
+    })
   })
-  await signIn(page, fixture)
-  // Wait for Engine.IO's transport upgrade, so page subscriptions travel over
-  // the observed WebSocket instead of the initial HTTP polling transport.
-  await expect.poll(() => frames.includes('5')).toBe(true)
+  await openReader(page, request)
+  await expect.poll(subscriptions.ready).toBe(true)
   const initialConnections = connections
   for (const [path, room] of [['/dream', 'DreamRoom:monitoring'], ['/goal', null], ['/dream', 'DreamRoom:monitoring']]) {
     frames.length = 0
@@ -106,6 +132,62 @@ test('Dream live monitoring follows page navigation without reconnecting the soc
     await expect(page.locator('.q-page').first()).toBeVisible()
   }
   expect(connections).toBe(initialConnections)
+  expect(polls).toBe(0)
+})
+
+for (const failure of ['closed', 'silent']) {
+  test(`a ${failure} WebSocket proxy still delivers page subscriptions over HTTP`, async ({ page, request }) => {
+    const subscriptions = observeSubscriptions(page)
+    let attempts = 0
+    await page.routeWebSocket('**/socket.io/**', async socket => {
+      attempts++
+      if (failure === 'closed') await socket.close({ code: 1008, reason: 'Unsupported transport' })
+    })
+    await openReader(page, request)
+    await expect.poll(() => attempts).toBeGreaterThan(0)
+    await page.locator('a[href="/goal"]').first().click()
+    await expect.poll(subscriptions).toContain('goal.update')
+    await page.locator('a[href="/params"]').first().click()
+    await expect.poll(subscriptions).toEqual(globalSubscriptions)
+  })
+}
+
+test('Chat recovers a change made during disconnection without losing the current draft', async ({ page, context, request }) => {
+  const fixture = await seedAccount()
+  await signIn(page, fixture)
+  const room = fixture.rooms[0]
+  // Browsers can keep an existing localhost socket alive in offline mode.
+  // Relay the real connection and explicitly close it during the outage.
+  let connection
+  await page.routeWebSocket('**/socket.io/**', socket => {
+    socket.connectToServer()
+    connection = socket
+  })
+  await page.goto(`/chat?room=${room}`)
+  const title = page.locator('.conversation-title')
+  const composer = page.locator('.composer-fields textarea')
+  await expect(title).toHaveText(/^Browser /)
+  const saved = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname === `/api/chat/rooms/${room}/draft`)
+  const draft = 'Keep this draft through the interruption'
+  await composer.fill(draft)
+  expect((await saved).ok()).toBe(true)
+  const token = await page.evaluate(() => localStorage.getItem('access_token'))
+  const label = 'Renamed during disconnection'
+  await expect.poll(() => Boolean(connection)).toBe(true)
+  await context.setOffline(true)
+  try {
+    await connection.close({ code: 1001, reason: 'Connection interrupted' })
+    // The test request uses a separate connection to the real API.
+    const changed = await request.patch(`/api/chat/rooms/${room}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { label, show_last_message: true },
+    })
+    expect(changed.ok(), await changed.text()).toBe(true)
+    await expect(title).not.toHaveText(label)
+  } finally { await context.setOffline(false) }
+  await expect(title).toHaveText(label)
+  await expect(composer).toHaveValue(draft)
 })
 
 test('a failed identity lookup keeps login open with its diagnostic and allows retry', async ({ page, request }) => {
@@ -166,15 +248,16 @@ test('a delayed identity response cannot restore account A after account B signs
 })
 
 test('goals, processes, documents and settings load their authorized production pages', async ({ page, request }) => {
-  const fixture = await seedAccount()
   const failures = []
   page.on('pageerror', error => failures.push(error.message))
-  await signIn(page, fixture)
+  await openReader(page, request)
   for (const path of ['/goal', '/process', '/documents', '/memory', '/params']) {
     // Exercise the application's navigation, preserving the document and its
     // active requests as a real menu click does.
     await page.locator(`a[href="${path}"]`).first().click()
-    await expect(page).toHaveURL(new RegExp(`${path}$`))
+    // At desktop size the library selects the first document and records its
+    // identifier in the query, sometimes before navigation has settled.
+    await expect(page).toHaveURL(url => url.pathname === path)
     await expect(page.locator('.user-menu-wrapper').first()).toBeVisible()
     await expect(page.locator('.q-page').first()).toBeVisible()
     await expect(page.locator('input[type=password]')).toHaveCount(0)

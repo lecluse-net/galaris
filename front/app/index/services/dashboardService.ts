@@ -56,8 +56,8 @@ export interface DashboardData {
 }
 
 export const dashboardService = {
-  async getDashboard(month: string): Promise<DashboardData> {
-    const response = await api.get<DashboardData>('/dashboard', { params: { month } })
+  async getDashboard(month: string, signal?: AbortSignal): Promise<DashboardData> {
+    const response = await api.get<DashboardData>('/dashboard', { params: { month }, signal })
     return response.data
   },
 }

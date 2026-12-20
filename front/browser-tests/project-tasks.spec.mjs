@@ -1,4 +1,4 @@
-import { test, expect, mount, jsonRoute } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 for (const legacy of [false, true]) {
   test(`parent changes can be cancelled or saved alone and with the title (${legacy ? 'legacy' : 'current'} API)`, async ({ page }) => {
@@ -78,6 +78,56 @@ for (const legacy of [false, true]) {
     expect(moves).toHaveLength(legacy ? 2 : 0)
   })
 }
+
+test('access-token renewal preserves a pending task edit, its draft and its retry event', async ({ page }) => {
+  const task = { id: 8, title: 'Check packaging', status: 'NEW', status_label: 'New', priority: 'NORMAL',
+    start_date: null, due_date: null, parent_id: null, ancestors: [], lock_version: 1, progress: 0, comments: [], attachments: [],
+    relations: [], topics: [], can_write: true, resource_uri: 'galaris://task/8' }
+  const edits = []
+  let renewals = 0, details = 0, catalogues = 0
+  await page.route('**/api/auth/refresh', route => route.fulfill({
+    json: { access_token: 'renewed-' + ++renewals, token_type: 'bearer' },
+  }))
+  await page.route('**/api/project/catalog', route => {
+    catalogues++
+    return route.fulfill({ json: { projects: [], principals: [], trackers: [], categories: [], statuses: [] } })
+  })
+  await page.route('**/api/project/get', route => { details++; return route.fulfill({ json: task }) })
+  await page.route('**/api/project/edit', route => {
+    const command = route.request().postDataJSON()
+    edits.push(command)
+    if (edits.length === 1) return route.fulfill({ status: 401, json: { detail: 'Expired' } })
+    if (edits.length === 2) return route.fulfill({ status: 503, json: { detail: 'Write unavailable' } })
+    task.title = command.title
+    task.lock_version++
+    return route.fulfill({ json: { id: task.id } })
+  })
+  await mount(page, 'app/project/components/TaskDialog.vue', {
+    props: { taskId: task.id }, privileges: ['PROJECT_ACCESS', 'PROJECT_EDIT'],
+  })
+  const title = page.getByRole('textbox', { name: 'Task title' })
+  const save = page.getByRole('button', { name: 'Save', exact: true })
+  await expect(title).toHaveValue(task.title)
+  await expect(save).toBeDisabled()
+  await title.fill('Verify packing slips')
+  await save.click()
+  await expect(page.getByRole('alert')).toContainText('Write unavailable')
+  await expect(save).toBeEnabled()
+  await page.evaluate(async () => (await import('/core/api.ts')).refreshAccessToken())
+  await expect(title).toHaveValue('Verify packing slips')
+  await save.click()
+  await expect.poll(() => task.lock_version).toBe(2)
+  await expect(title).toBeEditable()
+  await expect(save).toBeDisabled()
+  await expect(title).toHaveValue('Verify packing slips')
+  expect(renewals).toBe(2)
+  expect(edits[0].event_id).toBeTruthy()
+  expect(edits).toEqual([edits[0], edits[0], edits[0]])
+  // Opening and reconciling each save are the only reasons to read again.
+  await expect.poll(() => [details, catalogues]).toEqual([3, 3])
+  await setPrivileges(page, [])
+  await expect(title).toHaveCount(0)
+})
 
 test('a failed topic assignment after creation identifies the saved task and can be retried on reopening', async ({ page }) => {
   const topic = { id: 'release', revision: 1, title: 'Release notes', description: '', keywords: [] }

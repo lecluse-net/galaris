@@ -21,6 +21,7 @@
             :model-value="form.agent_id ?? null"
             @update:model-value="value => form.agent_id = value ?? undefined"
             :load-agents="false"
+            :use-remembered="!initial"
             :label="$t('work.form.assignedAgent')"
             filled
             emit-value
@@ -67,10 +68,11 @@
           color="solaire-green"
           icon="play_arrow"
           :label="$t('work.form.createAndRun')"
+          :disable="!!initial && !form.agent_id"
           :loading="loading"
           @click="onSubmit(true)"
         />
-        <q-btn v-if="canEdit" :label="isEdit ? $t('common.edit') : $t('common.create')" color="primary" :loading="loading" @click="onSubmit()" />
+        <q-btn v-if="canEdit" :disable="!!initial && !form.agent_id" :label="isEdit ? $t('common.edit') : $t('common.create')" color="primary" :loading="loading" @click="onSubmit()" />
       </q-card-actions>
     </q-card>
   </q-dialog>
@@ -94,6 +96,7 @@ interface FormData {
 
 const props = defineProps<{
   modelValue: boolean
+  initial?: { label: string; objective: string; agent_id?: number }
   work?: Work | null
   loading?: boolean
 }>()
@@ -114,6 +117,7 @@ const defaultForm: FormData = {
   label: '',
   agent_id: undefined,
   objective: '',
+  ...props.initial,
   forced_route: null,
   forced_effort: null
 }
@@ -156,7 +160,7 @@ watch(() => props.modelValue, (open) => {
 })
 
 function onSubmit(runAfterCreate = false) {
-  if (!form.value.label.trim()) return
+  if (!form.value.label.trim() || (props.initial && !form.value.agent_id)) return
 
   const data: WorkCreate | WorkUpdate = {
     ...(isEdit.value && props.work ? { expected_revision: props.work.revision } : {}),

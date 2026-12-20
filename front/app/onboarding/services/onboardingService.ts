@@ -41,8 +41,8 @@ export interface OnboardingOverviewResponse {
  * Fetch onboarding state for all modules.
  * @returns A promise containing the state of every module.
  */
-async function getOverview(): Promise<OnboardingOverviewResponse> {
-  const response = await api.get<OnboardingOverviewResponse>('/onboarding/overview')
+async function getOverview(signal?: AbortSignal): Promise<OnboardingOverviewResponse> {
+  const response = await api.get<OnboardingOverviewResponse>('/onboarding/overview', { signal })
   return response.data
 }
 

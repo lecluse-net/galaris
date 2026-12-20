@@ -26,6 +26,8 @@ export async function loadFilePages(
   if (restart) state.cursor = null
   let cursor = state.cursor
   const cursors = new Set(cursor ? [cursor] : [])
+  const entries = new Map<string, FileEntry>()
+  let published: FileEntry[] | undefined
   state.loading = true
   state.error = false
   state.incomplete = false
@@ -33,9 +35,14 @@ export async function loadFilePages(
     do {
       const result = await fetchPage(cursor)
       if (signal.aborted) return
-      const entries = new Map((cursor ? state.entries : []).map(entry => [entry.uri, entry]))
+      // Reindex only when resuming or when a metadata refresh replaced the list in flight.
+      if (cursor && state.entries !== published) {
+        entries.clear()
+        for (const entry of state.entries) entries.set(entry.uri, entry)
+      }
       for (const entry of result.entries) entries.set(entry.uri, entry)
-      state.entries = [...entries.values()]
+      published = [...entries.values()]
+      state.entries = published
       if (!cursor) state.version++
       if (!cursor || result.ancestors?.length) state.ancestors = result.ancestors ?? []
       // Providers can report truncation without a usable continuation.
@@ -88,7 +95,8 @@ export function useFileDirectories(agentId: number, management: boolean, recomme
     if (pending) return pending.completion
     const controller = new AbortController()
     const { signal } = controller
-    const limit = recommendedLimit(uri)
+    // The managed root already scans 500 records per call. Keep the first page small.
+    const limit = recommendedLimit(uri) ?? (uri === 'file://' ? 500 : undefined)
     const completion = loadFilePages(directory(uri),
       cursor => fileBrowserService.list(agentId, uri, cursor, signal, management, cursor ? limit : undefined),
       signal, restart)

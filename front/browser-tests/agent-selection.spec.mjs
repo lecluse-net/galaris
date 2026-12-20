@@ -209,8 +209,31 @@ for (const unavailable of ['unauthorized', 'absent', 'disabled']) {
   })
 }
 
+test('custom portrait hints override the authorized default without loading absent portraits', async ({ page }) => {
+  const reads = []
+  await jsonRoute(page, '**/api/agents/selection?*', [{ ...selections[0], has_avatar: true }, selections[1], groupedAgents[2]])
+  await page.route(url => /^\/api\/agents\/\d+\/avatar$/.test(url.pathname), route => {
+    reads.push(new URL(route.request().url()).pathname)
+    return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" />' })
+  })
+  await mount(page, harness, { props: { page: 'portraits', options: [
+    options[0], { ...options[1], hasAvatar: false }, { ...options[2], hasAvatar: true }, groupedChoices[3],
+  ] } })
+  await page.getByRole('combobox').click()
+  await expect(page.getByRole('option', { name: 'Bob Exemple', exact: true }).getByAltText('Bob Exemple')).toBeVisible()
+  await page.getByRole('option', { name: 'Charlie Libre', exact: true }).click()
+  await expect(page.getByRole('listbox')).toHaveCount(0)
+  await expect(page.getByText('Charlie Libre', { exact: true })).toBeVisible()
+  expect(reads).toEqual(['/api/agents/8/avatar'])
+})
+
 test('token renewal keeps the remembered agent, while logout clears it', async ({ page }) => {
   await fixtures(page)
+  let reads = 0
+  await page.route('**/api/agents/selection?scope=management', route => {
+    reads++
+    return route.fulfill({ json: selections })
+  })
   await mount(page, harness, { props: { page: 'first', options } })
   await choose(page, 'Bob Exemple')
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('galaris:auth-token-changed', { detail: 'renewed' })))
@@ -223,6 +246,7 @@ test('token renewal keeps the remembered agent, while logout clears it', async (
   })
   await expect(page.getByText('All agents', { exact: true })).toBeVisible()
   expect(await page.evaluate(() => window.testApp.events)).toEqual([])
+  expect(reads).toBe(1)
 })
 
 test('a remembered default waits for options without reloading authorization', async ({ page }) => {

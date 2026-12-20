@@ -14,8 +14,8 @@ export type { RenderedDocumentResolver } from './renderedDocument'
 export { groupMemberOptions, includeUnavailableMembers } from './groupMemberOptions'
 export type { MemberChoice, MemberTeam, MemberTeams } from './groupMemberOptions'
 export { usePersonMemberships } from './personMemberships'
-export { createSessionReadCache, createSessionResponseCache, invalidateSessionReads, onSessionReadInvalidation } from './sessionReadCache'
-export { createSessionCatalogueCache, invalidateSessionImages, readSessionImage, onReadSessionChanged } from './sessionResources'
+export { createSessionReadCache, createSessionResponseCache, invalidateSessionReads, onSessionReadInvalidation, type RefreshedPrivilege } from './sessionReadCache'
+export { broadcastImageChange, createSessionCatalogueCache, invalidateSessionImages, notifyPrivilegeChange, onPeerImageChange, readSessionImage, onReadSessionChanged } from './sessionResources'
 export { queuePreview } from './previewQueue'
 export { saveBlobAsResource } from './resourceViewer'
 export { createEditorialMatcher } from './editorialSearch'
@@ -50,8 +50,9 @@ export { registerResourceViewer, findResourceViewer } from './resourceViewers'
 export type { ResourceViewerContribution, ResourceViewerSource } from './resourceViewers'
 export { defineAsyncView }
 export { usePageSnapshot } from './pageSnapshot'
-export { startVisiblePolling } from './visiblePolling'
-export { withSessionScope, storeRequests, storeRequestFailure, storeCatalogueReadState, isCatalogueAccessDenied, loadStoreCatalogue, invalidateStoreCatalogue, hasStoreCatalogueRead, activeStoreCatalogueKeys } from './sessionStore'
+export { createVisiblePoller, startVisiblePolling } from './visiblePolling'
+export { withSessionScope, storeRequests, storeRequestFailure, storeCatalogueReadState, isCatalogueAccessDenied, loadStoreCatalogue, invalidateStoreCatalogue, hasStoreCatalogueRead, activeStoreCatalogueKeys, pruneStoreCatalogues } from './sessionStore'
+export { retainStoreCatalogue, hasStoreCatalogueReader, useActiveCatalogueReader } from './sessionStore'
 
 /** Keep document export independent of the utility component catalogue. */
 export async function preparePortableDocumentSnapshot(...args: Parameters<typeof import('./documentSnapshot').preparePortableDocumentSnapshot>): Promise<string> {

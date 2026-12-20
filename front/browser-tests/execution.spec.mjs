@@ -564,6 +564,11 @@ test('an agent lookup failure preserves the selected value and can recover on re
   await expect(page.locator('.q-field__native')).toContainText('Alice Example')
   await page.route('**/api/agents/selection?scope=management', route => route.fulfill({ status: 503, json: { detail: 'Temporarily unavailable' } }))
   await select.click()
+  // Reopening a valid catalogue is a cache hit. Exercise a failed live refresh instead.
+  await page.evaluate(async () => {
+    const { invalidateSessionReads } = await import('/core/util/sessionReadCache.ts')
+    invalidateSessionReads('agent-selection')
+  })
   await expect(page.getByText('Temporarily unavailable', { exact: false })).toBeVisible()
   expect(await page.evaluate(() => window.testApp.events.filter(event => event.name === 'update:modelValue'))).toEqual([])
   await page.keyboard.press('Escape')

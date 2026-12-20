@@ -1,18 +1,19 @@
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
-import { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
-import { onSessionReadInvalidation } from '@/core/util/facade'
+import { sessionGeneration } from '@/core/api'
+import { onReadSessionChanged, onSessionReadInvalidation } from '@/core/util/facade'
+import { canRecheckAgentPortrait } from '@/agentAvatarAccess'
 import { chatService } from './services/chatService'
 
 interface AvatarEntry {
   users: number
   url: Ref<string>
-  blob: Blob | null
   request: AbortController | null
 }
 
 // Bound by mounted consumers, never retained across a visit to another page.
 const avatars = new Map<number, AvatarEntry>()
 let unsubscribe: (() => void) | undefined
+let unsubscribeSession: (() => void) | undefined
 let session: string | null = sessionGeneration()
 
 function clear(entry: AvatarEntry): void {
@@ -20,39 +21,29 @@ function clear(entry: AvatarEntry): void {
   entry.request = null
   if (entry.url.value) URL.revokeObjectURL(entry.url.value)
   entry.url.value = ''
-  entry.blob = null
 }
 
-async function load(id: number, entry: AvatarEntry, keepImage = false): Promise<void> {
-  if (!keepImage) clear(entry)
+async function load(id: number, entry: AvatarEntry): Promise<void> {
+  clear(entry)
   const request = new AbortController()
   entry.request = request
   try {
     const blob = await chatService.agentAvatarBlob(id, request.signal)
-    if (!request.signal.aborted && avatars.get(id) === entry && entry.blob !== blob) {
-      if (entry.url.value) URL.revokeObjectURL(entry.url.value)
-      entry.url.value = blob ? URL.createObjectURL(blob) : ''
-      entry.blob = blob
-    }
+    if (blob && !request.signal.aborted && avatars.get(id) === entry) entry.url.value = URL.createObjectURL(blob)
   } catch {
     // Initials remain available when the image request fails.
-    if (!request.signal.aborted && avatars.get(id) === entry) {
-      if (entry.url.value) URL.revokeObjectURL(entry.url.value)
-      entry.url.value = ''
-      entry.blob = null
-    }
   } finally {
     if (entry.request === request) entry.request = null
   }
 }
 
-function onSessionChanged(event: Event): void {
-  const next = (event as CustomEvent<string | null>).detail ? sessionGeneration() : null
+function onSessionChanged(authenticated: boolean): void {
+  const next = authenticated ? sessionGeneration() : null
   if (next === session) return
   session = next
   for (const [id, entry] of avatars) {
-    clear(entry)
-    if (session !== null) void load(id, entry)
+    if (session === null) clear(entry)
+    else void load(id, entry)
   }
 }
 
@@ -61,17 +52,27 @@ function acquire(id: number): AvatarEntry {
   if (!entry) {
     if (!avatars.size) {
       session = sessionGeneration()
-      window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
-      unsubscribe = onSessionReadInvalidation('agent-avatar', key => {
-        for (const [id, current] of avatars) if (key === undefined || key === String(id)) void load(id, current)
+      unsubscribeSession = onReadSessionChanged(onSessionChanged)
+      unsubscribe = onSessionReadInvalidation('agent-avatar', (key, refreshed) => {
+        if (key === undefined) {
+          const recheck = canRecheckAgentPortrait(refreshed, true)
+          for (const [id, current] of avatars) {
+            if (recheck && (current.url.value || current.request)) void load(id, current)
+            else clear(current)
+          }
+        } else {
+          const current = avatars.get(Number(key))
+          if (current) void load(Number(key), current)
+        }
       })
     }
-    entry = { users: 0, url: ref(''), blob: null, request: null }
+    entry = { users: 0, url: ref(''), request: null }
     avatars.set(id, entry)
     void load(id, entry)
-  } else if (!entry.request) {
-    // Keep the visible image while the endpoint cache supplies a newly mounted bubble.
-    void load(id, entry, true)
+  } else if (!entry.request && !entry.url.value && session !== null) {
+    // Bubbles share the mounted image until invalidation or last release.
+    // A previous failure or missing portrait can still be retried.
+    void load(id, entry)
   }
   entry.users++
   return entry
@@ -82,7 +83,8 @@ function release(id: number, entry: AvatarEntry): void {
   clear(entry)
   avatars.delete(id)
   if (!avatars.size) {
-    window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionChanged)
+    unsubscribeSession?.()
+    unsubscribeSession = undefined
     unsubscribe?.()
     unsubscribe = undefined
   }

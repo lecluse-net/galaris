@@ -111,14 +111,14 @@ export const incidentService = {
   purgePattern(id: string): Promise<AxiosResponse<void>> {
     return api.delete(`/incidents/patterns/${id}`)
   },
-  listIncidents(params: IncidentFilters): Promise<AxiosResponse<Page<FailureIncident>>> {
-    return api.get('/incidents', { params })
+  listIncidents(params: IncidentFilters, signal?: AbortSignal): Promise<AxiosResponse<Page<FailureIncident>>> {
+    return api.get('/incidents', { params, signal })
   },
-  getIncident(id: string): Promise<AxiosResponse<FailureIncidentDetail>> {
-    return api.get(`/incidents/${id}`)
+  getIncident(id: string, signal?: AbortSignal): Promise<AxiosResponse<FailureIncidentDetail>> {
+    return api.get(`/incidents/${id}`, { signal })
   },
-  listPatterns(params: PatternFilters): Promise<AxiosResponse<Page<FailurePattern>>> {
-    return api.get('/incidents/patterns', { params })
+  listPatterns(params: PatternFilters, signal?: AbortSignal): Promise<AxiosResponse<Page<FailurePattern>>> {
+    return api.get('/incidents/patterns', { params, signal })
   },
   updatePattern(
     id: string,

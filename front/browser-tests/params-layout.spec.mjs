@@ -204,7 +204,7 @@ for (const [section, catalogs] of Object.entries(sectionCatalogs)) {
     if (section === 'process') await expect(page.getByLabel('n8n URL', { exact: true })).toBeVisible()
     if (section === 'janus') await expect(page.locator('input')).toHaveCount(1)
     if (section === 'logs') {
-      for (const label of ['Purge processed work_items', 'Archive LLM calls', 'Empty the error log']) {
+      for (const label of ['Purge processed work items', 'Archive LLM calls', 'Empty the error log']) {
         await expect(page.getByRole('button', { name: label, exact: true })).toBeVisible()
       }
     }
@@ -213,7 +213,9 @@ for (const [section, catalogs] of Object.entries(sectionCatalogs)) {
     for (const label of labels) await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     const opened = page.locator('.q-expansion-item--expanded > .q-expansion-item__container > .q-item:visible')
-    while (await opened.count()) await opened.first().locator('.q-expansion-item__toggle-icon').click()
+    // Close nested sections before their parents. Collapsing the parent
+    // starts a transition that can move its remaining controls offscreen.
+    while (await opened.count()) await opened.last().press('Enter')
     await expect(page.locator('.q-expansion-item__content:visible')).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath(`${section}-mobile-dark.png`), fullPage: true })
   })

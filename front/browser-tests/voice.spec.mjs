@@ -1,4 +1,4 @@
-import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
+import { test, expect, mount, jsonRoute, setPageHidden, setPrivileges } from './fixtures.mjs'
 
 test.use({ permissions: ['microphone'], launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } })
 
@@ -62,6 +62,7 @@ test('audio administration honors edit permissions and confirms force hangup wit
 })
 
 test('a pending audio deletion retains content and follows recovery across temporary API failures', async ({ page }) => {
+  await page.clock.install()
   await audioAdministration(page)
   let polls = 0
   await page.route('**/api/voice/conversations/turns/*/deletion', route => {
@@ -78,6 +79,10 @@ test('a pending audio deletion retains content and follows recovery across tempo
   await expect(page.getByText('Deletion requested: audio shutdown and cleanup in progress.')).toBeVisible()
   await expect(page.getByText('Synthetic audio input', { exact: true })).toBeVisible()
   await expect(page.getByText('Synthetic transport cleanup', { exact: true })).toBeVisible()
+  await setPageHidden(page, true)
+  await page.clock.fastForward(60_000)
+  expect(polls).toBe(1)
+  await setPageHidden(page, false)
   await expect.poll(() => page.evaluate(() => window.testApp.events.filter(event => event.name === 'deleted').length), { timeout: 10000 }).toBe(1)
   expect(polls).toBe(3)
 })

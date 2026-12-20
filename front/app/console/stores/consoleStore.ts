@@ -1,12 +1,12 @@
 import { toRaw } from 'vue'
-import { withSessionScope, storeRequestFailure } from '@/core/util/facade'
+import { isCatalogueAccessDenied, onSessionReadInvalidation, withSessionScope, storeRequestFailure } from '@/core/util/facade'
 import { sessionGeneration } from '@/core/api'
 import { defineStore } from 'pinia'
 import { consoleService, type EmbeddedProvisionResult, type ExecutorStatus } from '../services/consoleService'
 
 interface ConsoleState {
   availability: boolean | null
-  availabilityLoading: boolean
+  availabilityState: 'idle' | 'loading' | 'ready' | 'failed'
   availabilityRequestId: number
   status: ExecutorStatus | null
   loading: boolean
@@ -20,7 +20,7 @@ const statusReads = new WeakMap<object, symbol>()
 export const useConsoleStore = withSessionScope(defineStore('console-executor', {
   state: (): ConsoleState => ({
     availability: null,
-    availabilityLoading: false,
+    availabilityState: 'idle',
     availabilityRequestId: 0,
     status: null,
     loading: false,
@@ -30,18 +30,20 @@ export const useConsoleStore = withSessionScope(defineStore('console-executor', 
   }),
   actions: {
     async loadAvailability(force = false): Promise<void> {
-      if (!force && (this.availabilityLoading || this.availability !== null)) return
+      if (!force && this.availabilityState !== 'idle') return
       const requestId = ++this.availabilityRequestId
       const session = sessionGeneration()
       const current = () => session === sessionGeneration() && requestId === this.availabilityRequestId
-      this.availabilityLoading = true
+      this.availabilityState = 'loading'
       try {
         const { data } = await consoleService.availability()
-        if (current()) this.availability = data.in_use
-      } catch {
-        if (current()) this.availability = false
-      } finally {
-        if (current()) this.availabilityLoading = false
+        if (!current()) return
+        this.availability = data.in_use
+        this.availabilityState = 'ready'
+      } catch (error) {
+        if (!current()) return
+        if (isCatalogueAccessDenied(error)) this.availability = null
+        this.availabilityState = 'failed'
       }
     },
     async refresh(): Promise<void> {
@@ -82,7 +84,7 @@ export const useConsoleStore = withSessionScope(defineStore('console-executor', 
         const { data } = await consoleService.provision(agentId)
         if (session !== sessionGeneration()) return data
         this.lastProvision = data
-        await this.loadAvailability(true)
+        await this.loadAvailability()
         if (session === sessionGeneration()) await this.refresh()
         return data
       } finally {
@@ -90,4 +92,24 @@ export const useConsoleStore = withSessionScope(defineStore('console-executor', 
       }
     },
   },
-}), { flags: { refresh: 'loading', action: 'actionLoading', provision: 'actionLoading' } })
+}), {
+  flags: { refresh: 'loading', action: 'actionLoading', provision: 'actionLoading' },
+  subscribe(store) {
+    // Only the authorized navigation predicate may restart a failed probe.
+    const recover = () => {
+      if (store.availabilityState === 'failed') store.availabilityState = 'idle'
+    }
+    const invalidate = () => {
+      store.availabilityRequestId++
+      store.availabilityState = 'idle'
+    }
+    window.addEventListener('focus', recover)
+    window.addEventListener('online', recover)
+    const unsubscribe = onSessionReadInvalidation('console-availability', invalidate)
+    return () => {
+      unsubscribe()
+      window.removeEventListener('focus', recover)
+      window.removeEventListener('online', recover)
+    }
+  },
+})

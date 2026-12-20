@@ -25,8 +25,8 @@ export default {
   async preferences(userId?: number): Promise<PersonalLlmPreferences> {
     return (await api.get<PersonalLlmPreferences>(preferencesUrl(userId))).data
   },
-  async options(): Promise<PersonalLlmOptions> {
-    return (await api.get<PersonalLlmOptions>('/llm/me/options', { params: { include_native_voices: false } })).data
+  async options(signal?: AbortSignal): Promise<PersonalLlmOptions> {
+    return (await api.get<PersonalLlmOptions>('/llm/me/options', { params: { include_native_voices: false }, signal })).data
   },
   async nativeVoices(): Promise<NativeVoiceOptions> {
     return (await api.get<NativeVoiceOptions>('/llm/me/native-voices')).data

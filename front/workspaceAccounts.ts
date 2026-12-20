@@ -1,7 +1,8 @@
 /** Compose the signed-in user, service catalogue and connection scopes for workspace views. */
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
 import { useAuthStore } from '@/core/user'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
+import { retainStoreCatalogue, useActiveCatalogueReader } from '@/core/util/facade'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { useServiceStore } from '@/app/services/facade'
 import { CONNECTIONS_CHANGED_EVENT, personalConnections, type PersonalConnection, type FileGrant } from '@/app/connection'
@@ -27,6 +28,11 @@ export function useWorkspaceAccounts({ files, enabled }: { files?: Ref<boolean>;
   const canManage = computed(() => access.hasPrivilege(privileges.CONNECTION_EDIT))
   const canBrowse = computed(() => access.hasAnyPrivilege([privileges.FILE_ACCESS, privileges.FILE_EDIT]))
   const owner = computed(() => auth.user?.id)
+  const active = useActiveCatalogueReader(
+    () => enabled?.value !== false && owner.value && canView.value && (!files || (files.value && canBrowse.value))
+      ? 'connection-options' : undefined,
+    key => retainStoreCatalogue(catalogue, key),
+  )
   const services = computed(() => catalogue.connectionOptions.filter(service => service.can_disable
     && (service.has_mail || service.has_calendar || service.has_carddav || service.has_file_share)))
   const managementScope = computed(() => {
@@ -64,7 +70,7 @@ export function useWorkspaceAccounts({ files, enabled }: { files?: Ref<boolean>;
     grants.value = []
     failed.value = loading.value = false
     const user = owner.value
-    if (enabled?.value === false || !user || (files ? !files.value || !canBrowse.value : !canView.value)) return
+    if (!active.value || enabled?.value === false || !user || (files ? !files.value || !canBrowse.value : !canView.value)) return
     loading.value = true
     const personal = async () => {
       if (!canView.value) return
@@ -89,8 +95,14 @@ export function useWorkspaceAccounts({ files, enabled }: { files?: Ref<boolean>;
     failed.value = results.some(result => result.status === 'rejected')
     loading.value = false
   }
-  function reset() { session.value++ }
-  watch([owner, canView, canManage, managementScope, canBrowse, session, () => enabled?.value, () => files?.value,
+  let generation = sessionGeneration()
+  function reset(event: Event) {
+    const next = sessionGeneration()
+    if (generation === next && (event as CustomEvent).detail !== null) return
+    generation = next
+    session.value++
+  }
+  watch([owner, canView, canManage, managementScope, canBrowse, active, session, () => enabled?.value, () => files?.value,
     () => files?.value && access.hasPrivilege(privileges.FILE_EDIT)], reload, { immediate: true, flush: 'sync' })
   onMounted(() => {
     window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, reset)

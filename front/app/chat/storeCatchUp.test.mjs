@@ -4,22 +4,39 @@ import { setImmediate } from 'node:timers/promises'
 import * as pinia from 'pinia'
 import * as vue from 'vue'
 import { deferred, loadTypescript } from '../../test-support/load-typescript.mjs'
+import { sessionReadCache, sessionResources } from '../../test-support/session-read-cache.mjs'
 import { applyConversationRuntimeEvent } from './runtimeState.ts'
 import { emptyAIResult } from '../work/facade.ts'
 import { reconcileRealtimeCall } from './voiceCall.ts'
 
+function changeSession() {
+  window.generation++
+  window.dispatchEvent(new CustomEvent('auth', { detail: 'new-session' }))
+}
+
 async function setup(t, service, canCall = false, listeners = new Map()) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: new Date('2026-09-06T00:00:00Z') })
   const originalWindow = globalThis.window
-  globalThis.window = new EventTarget()
+  globalThis.window = Object.assign(new EventTarget(), { generation: 1 })
+  const api = { AUTH_TOKEN_CHANGED_EVENT: 'auth', getStoredAccessToken: () => 'test',
+    sessionGeneration: () => String(window.generation) }
   const liveState = loadTypescript(new URL('./liveState.ts', import.meta.url), {
     '../work/facade.ts': { currentAIResponse: result => result.result },
+  })
+  const chatService = { status: async () => ({ enabled: false }), ...service }
+  const instance = pinia.createPinia()
+  const authorize = { privileges: {}, usePrivilegeStore: () => ({
+    hasPrivilege: () => canCall, hasAnyPrivilege: () => false, loaded: false,
+  }) }
+  const availability = loadTypescript(new URL('./availability.ts', import.meta.url), {
+    pinia: { getActivePinia: () => instance }, vue, '@/core/api': api, '@/core/authorize': authorize, './services/chatService': { chatService },
   })
   const { useChatStore } = loadTypescript(new URL('./stores/chat.ts', import.meta.url), {
     pinia, vue,
     axios: { isAxiosError: error => error?.isAxiosError === true },
-    '@/core/authorize': { usePrivilegeStore: () => ({ hasPrivilege: () => canCall }) },
-    '@/core/api': { AUTH_TOKEN_CHANGED_EVENT: 'auth', getStoredAccessToken: () => 'test' },
+    '@/core/authorize': authorize,
+    '@/core/api': api,
+    '@/core/util/facade': sessionResources(api, sessionReadCache(window), window),
     '@/userAvatarEvents': { observeUserAvatarChanges(refresh) {
       listeners.set('user_avatar.changed', () => refresh(() => true))
       return () => listeners.delete('user_avatar.changed')
@@ -29,11 +46,12 @@ async function setup(t, service, canCall = false, listeners = new Map()) {
       onEvent(subject, action, callback) { listeners.set(`${subject}.${action}`, callback) },
       offEvent(subject, action) { listeners.delete(`${subject}.${action}`) }, onConnect(callback) { listeners.set('connect', callback) }, offConnect() {}, joinRoom() {}, leaveRoom() {},
     } },
-    '../services/chatService': { chatService: { status: async () => ({ enabled: false }), ...service } },
+    '../services/chatService': { chatService },
+    '../availability': availability,
     '../liveState': liveState, '../runtimeState': { applyConversationRuntimeEvent }, '../voiceCall': { reconcileRealtimeCall },
   })
-  const store = useChatStore(pinia.createPinia())
-  t.after(() => { store.$dispose(); globalThis.window = originalWindow })
+  const store = useChatStore(instance)
+  t.after(() => { store.$dispose(); pinia.disposePinia(instance); globalThis.window = originalWindow })
   await store.initialize()
   store.selectedRoom = { id: 'room' }
   store.liveRound = { room_id: 'room', round_id: 'round', active: true, success: true, ai_result: { result: 'Response' } }
@@ -157,6 +175,7 @@ test('visible read acknowledgements share in-flight work and skip already read h
   })
   store.messages = [{ id: 'older' }, { id: 'newer' }]
   const first = store.markSelectedRoomRead('newer')
+  window.dispatchEvent(new CustomEvent('auth', { detail: 'renewed' }))
   const repeated = Array.from({ length: 9 }, () => store.markSelectedRoomRead('newer'))
   blocked.resolve()
   assert.equal((await Promise.all([first, ...repeated])).filter(Boolean).length, 1)
@@ -223,10 +242,10 @@ test('read cursors reset when reopening the same room or changing sessions, and 
   await store.markSelectedRoomRead('message')
   await store.selectRoom(room)
   await store.markSelectedRoomRead('message')
-  window.dispatchEvent(new Event('auth'))
+  changeSession()
   await store.markSelectedRoomRead('message')
   assert.equal(reads, 3)
-  window.dispatchEvent(new Event('auth'))
+  changeSession()
   denied = true
   await store.markSelectedRoomRead('message')
   assert.equal(store.selectedRoom, null)
@@ -342,6 +361,7 @@ test('overlapping optional controls share pending reads while every room project
   }, true, listeners)
   try {
     await store.selectRoom(room)
+    window.dispatchEvent(new CustomEvent('auth', { detail: 'renewed' }))
     for (let index = 0; index < 9; index++) await store.refreshSelected()
     assert.equal(store.messages[0].text, 'Fresh 10')
     assert.deepEqual(counts, { room: 10, messages: 10, activity: 10, commands: 1, activeCall: 1, callStatus: 1 })
@@ -432,7 +452,7 @@ for (const transition of ['reopen', 'room', 'session', 'reconnect', 'call-start'
     else if (transition === 'reconnect') listeners.get('connect')()
     else if (transition === 'call-event') listeners.get('chat.call')({ data: { room_id: 'room', call_id: 'old', status: 'ended' } })
     else {
-      if (transition === 'session') window.dispatchEvent(new Event('auth'))
+      if (transition === 'session') changeSession()
       if (transition === 'call-start') store.prepareCallStart()
       if (transition === 'call-stop') store.markCallStopping('old')
       await store.refreshSelected()

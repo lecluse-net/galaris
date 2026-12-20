@@ -225,8 +225,8 @@ watch(detailDialog, open => { if (!open) { detailOpenRequest++; emit('close') } 
 watch(() => store.currentItem, item => {
   if (detailDialog.value && item && item.node_kind !== 'folder' && editingId.value === null) prepareEditor(item)
 })
-watch(() => store.detailLoading, loading => {
-  if (!loading && store.currentItem === null) detailDialog.value = false
+watch([() => store.detailLoading, () => store.currentItem], ([loading, item]) => {
+  if (!loading && item === null) detailDialog.value = false
 })
 const detailTab = ref<'memory' | 'links' | 'history'>('memory')
 const currentContentIsText = computed(() => store.currentItem?.content_type === 'text'
@@ -243,6 +243,9 @@ const editingId = ref<string | null>(null)
 const linkDialog = ref(false)
 const linkedItemTitles = reactive<Record<string, string>>({})
 const selectedFinding = ref<MemoryFinding | null>(null)
+watch(() => store.findings, rows => {
+  if (selectedFinding.value && !rows.some(row => row.id === selectedFinding.value?.id)) selectedFinding.value = null
+})
 const workSourcePattern = /^work:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i
 const displayedSources = computed(() => (
   store.currentItem?.source_refs.map(ref => ({
@@ -261,7 +264,15 @@ const editor = reactive({
   mediaType: 'text/html', contentType: 'text',
 })
 const editorBase = ref<MemoryItemDetail | null>(null)
-let documentRefreshRequest = 0
+let documentRefreshTimer: ReturnType<typeof setTimeout> | undefined
+let documentRefreshController: AbortController | undefined
+
+function cancelDocumentRefresh(): void {
+  clearTimeout(documentRefreshTimer)
+  documentRefreshTimer = undefined
+  documentRefreshController?.abort()
+  documentRefreshController = undefined
+}
 
 function mergeDocumentMemory(latest: MemoryItemDetail): void {
   const base = editorBase.value
@@ -282,25 +293,36 @@ function mergeDocumentMemory(latest: MemoryItemDetail): void {
   editorBase.value = latest
 }
 
-async function onDocumentMemoryUpdate(response: { data: { id: string } }): Promise<void> {
+function onObservedEvent(response: { data: { id: string } }): void {
+  if (response.data.id !== store.currentItem?.id || store.currentItem?.node_kind !== 'document'
+    || !detailDialog.value || editorSaving.value || store.saving || documentRefreshTimer !== undefined) return
+  documentRefreshController?.abort()
+  documentRefreshTimer = setTimeout(() => {
+    documentRefreshTimer = undefined
+    void onDocumentMemoryUpdate(response.data.id)
+  }, 80)
+}
+
+async function onDocumentMemoryUpdate(id: string): Promise<void> {
   const current = store.currentItem
   const agentId = store.selectedAgentId
   if (!detailDialog.value || editorSaving.value || store.saving || agentId === null
     || current?.node_kind !== 'document'
-    || response.data.id !== current.id) return
-  const request = ++documentRefreshRequest
-  const stillCurrent = (): boolean => request === documentRefreshRequest && detailDialog.value
+    || id !== current.id) return
+  documentRefreshController = new AbortController()
+  const { signal } = documentRefreshController
+  const stillCurrent = (): boolean => !signal.aborted && detailDialog.value
     && store.selectedAgentId === agentId && store.currentItem?.id === current.id
     && !editorSaving.value && !store.saving
   try {
-    const latest = await memoryService.getItem(current.id, agentId)
+    const latest = await memoryService.getItem(current.id, agentId, undefined, signal)
     if (!stillCurrent() || latest.lock_version < (store.currentItem?.lock_version ?? 0)) return
     mergeDocumentMemory(latest)
     store.currentItem = latest
   } catch (error) {
     if (!stillCurrent() || isCancelledRequest(error)) return
-    if (isAxiosError(error) && [403, 404].includes(error.response?.status ?? 0)) {
-      store.currentItem = null
+    if (isAxiosError(error) && [401, 403, 404].includes(error.response?.status ?? 0)) {
+      store.discardUnavailableDetail()
       detailDialog.value = false
     }
     notifyError(error)
@@ -309,10 +331,10 @@ async function onDocumentMemoryUpdate(response: { data: { id: string } }): Promi
 
 websocket.onEvent('document', 'update', onObservedEvent)
 onBeforeUnmount(() => {
-  documentRefreshRequest++
+  cancelDocumentRefresh()
   websocket.offEvent('document', 'update', onObservedEvent)
 })
-watch([detailDialog, () => store.selectedAgentId, editingId], () => { documentRefreshRequest++ })
+watch([detailDialog, () => store.selectedAgentId, editingId, () => store.currentItem?.id], cancelDocumentRefresh)
 
 const dreamDraftChanged = computed(() => {
   const item = store.currentItem
@@ -326,15 +348,12 @@ async function onDreamCompleted(id: string): Promise<void> {
   const agentId = store.selectedAgentId
   dreamRefreshing.value = true
   try {
-    const item = await store.openItem(id)
-    if (detailDialog.value && store.currentItem?.id === id && store.selectedAgentId === agentId) {
-      prepareEditor(item)
+    await store.openItem(id)
+    if (detailDialog.value && store.currentItem?.id === id && store.selectedAgentId === agentId && !store.detailLoading) {
+      prepareEditor(store.currentItem)
       dreamMediaRevision.value++
     }
-    if (agentId !== null) {
-      const findings = await memoryService.listFindings(agentId)
-      if (store.selectedAgentId === agentId) store.findings = findings
-    }
+    if (detailDialog.value && store.selectedAgentId === agentId) await store.loadFindings(true)
   } catch (error) { notifyError(error) }
   finally { dreamRefreshing.value = false }
 }
@@ -378,6 +397,7 @@ async function resolveFinding(
 }
 
 function notifyError(error?: unknown): void {
+  if (isCancelledRequest(error)) return
   const detail = apiErrorDetail(error)
   $q.notify({
     type: 'negative',
@@ -394,10 +414,10 @@ async function openDetail(id: string): Promise<void> {
   editingId.value = null
   detailTab.value = 'memory'
   try {
-    const item = await store.openItem(id)
-    if (request !== detailOpenRequest || !detailDialog.value) return
-    if (item.node_kind === 'folder') detailDialog.value = false
-    else prepareEditor(item)
+    await store.openItem(id)
+    if (request !== detailOpenRequest || !detailDialog.value || store.detailLoading || store.currentItem?.id !== id) return
+    if (store.currentItem.node_kind === 'folder') detailDialog.value = false
+    else prepareEditor(store.currentItem)
   } catch (error) {
     if (request !== detailOpenRequest || store.detailError !== error) return
     detailDialog.value = false
@@ -486,17 +506,16 @@ function confirmForget(item: MemoryItem): void {
 }
 async function onSharingChanged(): Promise<void> {
   if (!store.currentItem) return
-  try { await store.openItem(store.currentItem.id); await store.search(); emit('changed') }
+  try { await store.openItem(store.currentItem.id); await store.search({ refreshFindings: true }); emit('changed') }
   catch (error) { notifyError(error) }
 }
 watch(() => [props.itemId, props.agentId] as const, ([id, agentId]) => {
   sourceWorkId.value = null
   store.selectedAgentId = agentId
   void openDetail(id)
-  if (!props.state) void store.search().catch(notifyError)
+  if (!props.state || props.graphContext) void store.loadFindings().catch(notifyError)
 }, { immediate: true })
-onBeforeUnmount(() => { detailOpenRequest++; detailDialog.value = false })
-function onObservedEvent(event: Parameters<typeof onDocumentMemoryUpdate>[0]): void { void onDocumentMemoryUpdate(event).catch(error => console.error('Live refresh failed', error)) }
+onBeforeUnmount(() => { detailOpenRequest++; detailDialog.value = false; store.closeDetail() })
 </script>
 <style scoped>
 .memory-detail { width: 980px; max-width: 96vw; height: min(760px, 88vh); }

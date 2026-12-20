@@ -40,6 +40,7 @@ class LLMCallService {
     dateFrom?: string | null,
     dateTo?: string | null,
     deepRoom?: string | null,
+    signal?: AbortSignal,
   ): Promise<LLMCallPage> {
     const response = await api.get<LLMCallPage>('/llm-calls/history', {
       params: {
@@ -50,6 +51,7 @@ class LLMCallService {
         date_to: dateTo || undefined,
         deep_room_id: deepRoom || undefined,
       },
+      signal,
     })
     return response.data
   }

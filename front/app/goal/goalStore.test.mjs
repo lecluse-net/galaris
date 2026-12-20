@@ -7,6 +7,11 @@ import { loadTypescript, deferred } from '../../test-support/load-typescript.mjs
 function setup(overrides = {}) {
   const requests = new Map()
   const events = new Map()
+  const invalidations = new Map()
+  function observeAccess(name, listener) {
+    invalidations.set(name, listener)
+    return () => invalidations.delete(name)
+  }
   const calls = { list: 0, tree: 0, detail: 0, cycles: 0 }
   const service = {
     get(id) { calls.detail++; const request = deferred(); requests.set(id, request); return request.promise },
@@ -18,6 +23,10 @@ function setup(overrides = {}) {
   const { useGoalStore } = loadTypescript(new URL('./stores/goalStore.ts', import.meta.url), {
     vue, pinia,
     '@/core/api': { sessionGeneration: () => 'test' },
+    '@/core/util/facade': {
+      onSessionReadInvalidation: observeAccess,
+      onReadSessionChanged: listener => observeAccess('session', listener),
+    },
     '@/core/websocket': { websocket: {
       createWebsocket() {},
       onEvent(resource, action, listener) { events.set(`${resource}:${action}`, listener) },
@@ -30,8 +39,35 @@ function setup(overrides = {}) {
       usePrivilegeStore: () => ({ hasAnyPrivilege: () => true }) },
     '../services/goalService': { goalService: service },
   })
-  return { store: useGoalStore(pinia.createPinia()), requests, events, calls }
+  return { store: useGoalStore(pinia.createPinia()), requests, events, calls, invalidations }
 }
+
+test('revocation removes previous Goal summaries, private filters and late results even after leaving the view', async () => {
+  const tree = deferred()
+  const { store, invalidations } = setup({ tree: () => tree.promise })
+  store.subscribe()
+  store.goals = [{ id: 'A', title: 'Private Goal' }]
+  store.total = 1
+  store.summary.active = 1
+  store.categoryFilter = 4
+  store.settings = { schedule: [{ id: 8 }] }
+  const pending = store.fetchTree()
+  invalidations.get('privileges')?.()
+  tree.resolve({ items: [{ id: 'A' }] })
+  await pending
+  assert.deepEqual(store.goals, [])
+  assert.deepEqual(store.treeGoals, [])
+  assert.equal(store.total, 0)
+  assert.equal(store.summary.active, 0)
+  assert.equal(store.categoryFilter, null)
+  assert.equal(store.settings, null)
+  store.unsubscribe()
+  store.goals = [{ id: 'B' }]
+  invalidations.get('session')?.(false)
+  assert.deepEqual(store.goals, [])
+  store.$dispose()
+  assert.equal(invalidations.size, 0)
+})
 
 test('late detail response cannot replace the selected Goal or its cycles', async () => {
   const { store, requests } = setup()

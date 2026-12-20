@@ -1,4 +1,4 @@
-import { invalidateStoreCatalogue, loadStoreCatalogue, withSessionScope, storeRequestFailure } from '@/core/util/facade'
+import { invalidateStoreCatalogue, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope, storeRequestFailure } from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import { sessionGeneration, SupersededSessionError } from '@/core/api'
 
@@ -54,10 +54,10 @@ export const useParamsStore = withSessionScope(defineStore('params', {
         async fetchParams(force = false): Promise<void> {
             const reportFailure = storeRequestFailure(this, 'fetchParams')
             try {
-                await loadStoreCatalogue(this, 'params', async current => {
+                await loadStoreCatalogue(this, 'params', async (current, signal) => {
                     this.error = null
                     try {
-                        const { data } = await paramsService.getParamsList()
+                        const { data } = await paramsService.getParamsList(signal)
                         if (current()) this.params = data.params
                     } catch (error) {
                         if (!current() || (error instanceof DOMException && error.name === 'AbortError')) throw error
@@ -110,4 +110,7 @@ export const useParamsStore = withSessionScope(defineStore('params', {
             }
         }
     }
-}), { flags: {"fetchParams":"loading","updateParam":"loading"} })
+}), {
+    flags: { fetchParams: 'loading', updateParam: 'loading' },
+    subscribe: (_, reset) => onSessionReadInvalidation('privileges', reset),
+})

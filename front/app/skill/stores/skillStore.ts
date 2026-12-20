@@ -1,5 +1,8 @@
 import { toRaw } from 'vue'
-import { hasStoreCatalogueRead, invalidateStoreCatalogue, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope } from '@/core/util/facade'
+import {
+    hasStoreCatalogueRead, hasStoreCatalogueReader, invalidateStoreCatalogue, loadStoreCatalogue,
+    onSessionReadInvalidation, retainStoreCatalogue, withSessionScope,
+} from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import { sessionGeneration } from '@/core/api'
 import { useAgentStore } from '@/app/agent'
@@ -16,6 +19,7 @@ import {
 } from '../services/skillService'
 
 interface SkillState {
+    accessRevision: number
     skills: Skill[]
     categories: SkillCategory[]
     currentSkill: Skill | null
@@ -28,6 +32,12 @@ interface SkillState {
 }
 
 const selections = new WeakMap<object, symbol>()
+
+export function captureAccess(store: Pick<SkillState, 'accessRevision'>): () => boolean {
+    const revision = store.accessRevision, session = sessionGeneration()
+    return () => store.accessRevision === revision && session === sessionGeneration()
+}
+
 function beginSelection(store: object): () => boolean {
     const selection = Symbol('skill-selection'), session = sessionGeneration()
     selections.set(toRaw(store), selection)
@@ -36,6 +46,7 @@ function beginSelection(store: object): () => boolean {
 
 export const useSkillStore = withSessionScope(defineStore('skill', {
     state: (): SkillState => ({
+        accessRevision: 0,
         skills: [],
         categories: [],
         currentSkill: null,
@@ -52,8 +63,9 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
     },
     actions: {
         async setSkillEnabled(skill: Skill, enabled: boolean): Promise<void> {
+            const current = captureAccess(this)
             const result = await skillService.setSkillEnabled(skill.id, enabled, skill.revision)
-            this._replaceSkill(result.data)
+            if (current()) this._replaceSkill(result.data)
         },
         _replaceSkill(skill: Skill): void {
             invalidateStoreCatalogue(this, 'skills', true)
@@ -62,33 +74,60 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
             else this.skills.splice(index, 1, skill)
             if (this.currentSkill?.id === skill.id) this.currentSkill = skill
         },
+        retainCatalogue(): () => void {
+            const skills = retainStoreCatalogue(this, 'skills')
+            const categories = retainStoreCatalogue(this, 'categories')
+            return () => { skills(); categories() }
+        },
         fetchSkills(force = false): Promise<void> {
-            return loadStoreCatalogue(this, 'skills', async current => {
-                const { data } = await skillService.getSkills()
+            return loadStoreCatalogue(this, 'skills', async (current, signal) => {
+                const { data } = await skillService.getSkills(signal)
                 if (current()) this.skills = data
             }, force, () => { this.skills = [] })
         },
+        retainAgents(): () => void {
+            return retainStoreCatalogue(useAgentStore(), 'skill-agents')
+        },
         fetchAgents(force = false): Promise<void> {
-            return useAgentStore().loadSkillAgents(async () => (await skillService.getAgents()).data, force)
+            return useAgentStore().loadSkillAgents(async signal => (await skillService.getAgents(signal)).data, force)
         },
         fetchCategories(force = false): Promise<void> {
-            return loadStoreCatalogue(this, 'categories', async current => {
-                const { data } = await skillService.getCategories()
+            return loadStoreCatalogue(this, 'categories', async (current, signal) => {
+                const { data } = await skillService.getCategories(signal)
                 if (current()) this.categories = data
             }, force, () => { this.categories = [] })
         },
         async refreshCategories(): Promise<void> {
-            if (hasStoreCatalogueRead(this, 'categories')) await this.fetchCategories(true).catch(() => undefined)
+            if (!hasStoreCatalogueReader(this, 'categories')) {
+                invalidateStoreCatalogue(this, 'categories')
+                this.categories = []
+            } else {
+                await this.fetchCategories(true).catch(() => undefined)
+            }
+        },
+        async refreshCatalogue(): Promise<void> {
+            if (hasStoreCatalogueReader(this, 'skills')) {
+                await Promise.all([this.fetchSkills(true), this.fetchCategories(true)])
+            } else {
+                invalidateStoreCatalogue(this, 'skills')
+                invalidateStoreCatalogue(this, 'categories')
+                this.skills = []
+                this.categories = []
+            }
         },
         async createCategory(label: string): Promise<SkillCategory> {
+            const current = captureAccess(this)
             const result = (await skillService.createCategory(label)).data
+            if (!current()) return result.category
             invalidateStoreCatalogue(this, 'categories', true)
             this.categories.push(result.category)
             this.categories.sort((left, right) => left.label.localeCompare(right.label))
             return result.category
         },
         async updateCategory(id: number, label: string): Promise<SkillCategory> {
+            const current = captureAccess(this)
             const result = (await skillService.updateCategory(id, label)).data
+            if (!current()) return result.category
             invalidateStoreCatalogue(this, 'categories', true)
             invalidateStoreCatalogue(this, 'skills', true)
             const index = this.categories.findIndex(category => category.id === id)
@@ -100,7 +139,9 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
             return result.category
         },
         async deleteCategory(id: number): Promise<void> {
+            const current = captureAccess(this)
             await skillService.deleteCategory(id)
+            if (!current()) return
             invalidateStoreCatalogue(this, 'categories', true)
             invalidateStoreCatalogue(this, 'skills', true)
             this.categories = this.categories.filter(category => category.id !== id)
@@ -115,8 +156,10 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
             skillId: number,
             categoryId: number | null,
         ): Promise<Skill> {
+            const current = captureAccess(this)
             const previousCategoryId = this.skills.find(skill => skill.id === skillId)?.category_id
             const result = (await skillService.assignCategory(skillId, categoryId)).data
+            if (!current()) return result.skill
             this._replaceSkill(result.skill)
 
             if (previousCategoryId !== undefined && previousCategoryId !== result.skill.category_id) {
@@ -135,9 +178,11 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
             return result.skill
         },
         async createSkill(data: SkillCreate): Promise<Skill> {
+            const current = captureAccess(this)
             this.loading = true
             try {
                 const skill = (await skillService.createSkill(data)).data
+                if (!current()) return skill
                 this._replaceSkill(skill)
                 if (skill.category_id != null) await this.refreshCategories()
                 return skill
@@ -150,9 +195,11 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
             }
         },
         async updateSkill(id: number, data: SkillUpdate): Promise<Skill> {
+            const current = captureAccess(this)
             this.loading = true
             try {
                 const skill = (await skillService.updateSkill(id, data)).data
+                if (!current()) return skill
                 this._replaceSkill(skill)
                 if ('category_id' in data) await this.refreshCategories()
                 return skill
@@ -165,9 +212,11 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
             }
         },
         async deleteSkill(id: number): Promise<void> {
+            const current = captureAccess(this)
             this.loading = true
             try {
                 await skillService.deleteSkill(id)
+                if (!current()) return
                 invalidateStoreCatalogue(this, 'skills', true)
                 this.skills = this.skills.filter(skill => skill.id !== id)
                 if (this.currentSkill?.id === id) this.clearCurrent()
@@ -183,12 +232,15 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
         async importSkill(
             file: File,
             options: { code?: string; label?: string; overwrite?: boolean },
+            refreshCounts = true,
         ): Promise<SkillImportResult> {
+            const current = captureAccess(this)
             this.loading = true
             try {
                 const result = (await skillService.importSkill(file, options)).data
+                if (!current()) return result
                 this._replaceSkill(result.skill)
-                await this.refreshCategories()
+                if (refreshCounts) await this.refreshCategories()
                 return result
             } catch (error) {
                 this.error = error
@@ -199,10 +251,11 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
             }
         },
         async rescan(): Promise<SkillRescanResult> {
+            const current = captureAccess(this)
             this.loading = true
             try {
                 const result = (await skillService.rescan()).data
-                await Promise.all([this.fetchSkills(true), this.fetchCategories(true)])
+                if (current()) await this.refreshCatalogue()
                 return result
             } catch (error) {
                 this.error = error
@@ -273,9 +326,25 @@ export const useSkillStore = withSessionScope(defineStore('skill', {
 }), {
     flags: { fetchSkills: 'loading', createSkill: 'loading', updateSkill: 'loading',
         deleteSkill: 'loading', importSkill: 'loading', rescan: 'loading' },
-    subscribe(store) {
-        return onSessionReadInvalidation('agent-selection', () => {
-            if (hasStoreCatalogueRead(useAgentStore(), 'skill-agents')) void store.fetchAgents(true).catch(() => undefined)
+    reset(store) {
+        const revision = store.accessRevision + 1
+        selections.delete(toRaw(store))
+        store.$reset()
+        store.accessRevision = revision
+    },
+    subscribe(store, reset) {
+        function refreshAgents(accessChanged = false): void {
+            const agents = useAgentStore()
+            if (!hasStoreCatalogueRead(agents, 'skill-agents')) return
+            const active = hasStoreCatalogueReader(agents, 'skill-agents')
+            if (!active || accessChanged) agents.clearSkillAgents()
+            if (active) void store.fetchAgents(true).catch(() => undefined)
+        }
+        const privileges = onSessionReadInvalidation('privileges', () => {
+            reset()
+            refreshAgents(true)
         })
+        const selections = onSessionReadInvalidation('agent-selection', () => refreshAgents())
+        return () => { privileges(); selections() }
     },
 })

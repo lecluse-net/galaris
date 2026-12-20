@@ -26,9 +26,9 @@
   </section>
 </template>
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AUTH_TOKEN_CHANGED_EVENT } from '@/core/api'
+import { onReadSessionChanged } from '@/core/util/facade'
 import { LibraryIcon, CopyResourceReference, ResourceDetailDialog, richLinkTarget, type ResourceDetailTarget } from '@/core/util'
 import { documentService, type DocumentFolderEntry } from '../services/documentService'
 const { folderId = null, agentId = null, selection = false } = defineProps<{ folderId?: string | null; agentId?: number | null; selection?: boolean }>()
@@ -38,9 +38,13 @@ const folder = ref<DocumentFolderEntry | null>(null), entries = ref<DocumentFold
 const query = ref(''), page = ref(1), pageSize = ref(50), total = ref(0), loading = ref(false), error = ref(false)
 const target = shallowRef<ResourceDetailTarget | null>(null)
 let request: AbortController | undefined
+let sessionAvailable = true
 async function load(): Promise<void> {
-  request?.abort(); const current = new AbortController(); request = current
-  loading.value = true; error.value = false; entries.value = []; folder.value = null; total.value = 0
+  request?.abort()
+  loading.value = sessionAvailable; error.value = false; entries.value = []; folder.value = null; total.value = 0
+  if (!sessionAvailable) return
+  const current = new AbortController()
+  request = current
   try {
     const result = await documentService.folderCollection(folderId, agentId, { query: query.value || '', limit: pageSize.value, offset: (page.value - 1) * pageSize.value }, current.signal)
     if (current.signal.aborted) return
@@ -58,9 +62,12 @@ watch(() => [folderId, agentId, query.value, pageSize.value], () => {
   else void load()
 }, { immediate: true })
 watch(page, () => { void load() })
-onMounted(() => window.addEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionEvent))
-onBeforeUnmount(() => { request?.abort(); window.removeEventListener(AUTH_TOKEN_CHANGED_EVENT, onSessionEvent) })
-function onSessionEvent(): void { void load().catch(error => console.error('Session refresh failed', error)) }
+const stopSession = onReadSessionChanged(authenticated => {
+  sessionAvailable = authenticated
+  target.value = null
+  void load()
+})
+onBeforeUnmount(() => { request?.abort(); stopSession() })
 </script>
 <style scoped>
 .folder-collection { min-width: 0; }

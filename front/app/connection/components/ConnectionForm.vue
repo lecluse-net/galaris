@@ -117,6 +117,7 @@
             />
             <ConnectionParamInput
               v-else
+              :key="param.type === 'user' ? approverContext : param.name"
               :model-value="effectiveParamValue(param.name)"
               :name="param.name"
               :definition="param"
@@ -318,7 +319,8 @@ import { ConnectionParamInput, ServiceFilterSelect, type ConnectionParamDef, typ
 import WorkspaceUserSelect from '@/WorkspaceUserSelect.vue'
 import { AgentSelect } from '@/app/agent'
 import { consoleService } from '@/app/console/facade'
-import { mailService, type MailApproverOption } from '@/app/connection/services/mailService'
+import { mailService } from '@/app/connection/services/mailService'
+import { useMailApprovers } from '../useMailApprovers'
 import connectionService, { type ConnectionActionResult, type PersonalDraft } from '../services/connectionService'
 import MailFolderAccess from './MailFolderAccess.vue'
 import McpOAuthConnection from './McpOAuthConnection.vue'
@@ -452,12 +454,6 @@ const deploymentCommands = computed(() => authorizedKeysDeploymentCommands(gener
 const mailAction = ref<'test' | null>(null)
 const showMailTestResult = ref(false)
 const mailTestResult = ref('')
-const approvers = ref<MailApproverOption[]>([])
-const approversLoading = ref(false)
-const approverOptions = computed(() => approvers.value.map(user => ({
-  value: String(user.id),
-  label: user.label === user.email ? user.email : `${user.label} · ${user.email}`,
-})))
 
 const isEdit = computed(() => !!form.value.id)
 
@@ -601,20 +597,18 @@ const isValidForm = computed(() => {
     || selectedAgentIsInternal.value
 })
 
-async function loadApprovers(): Promise<void> {
-  if (approvers.value.length || approversLoading.value) return
-  approversLoading.value = true
-  try {
-    approvers.value = (await mailService.listApprovers()).data
-  } catch (error) {
-    $q.notify({
-      type: 'negative',
-      message: `${t('connection.mail.approversError')}: ${consoleErrorMessage(error)}`,
-    })
-  } finally {
-    approversLoading.value = false
-  }
-}
+const { choices: approverOptions, loading: approversLoading, contextKey: approverContext } = useMailApprovers(
+  () => connectionParameters.value.some(param => param.type === 'user' && !param.options?.length)
+    && `${form.value.service_id}:${form.value.id}`,
+  users => users.map(user => ({
+    value: String(user.id),
+    label: user.label === user.email ? user.email : `${user.label} · ${user.email}`,
+  })),
+  error => $q.notify({
+    type: 'negative',
+    message: `${t('connection.mail.approversError')}: ${consoleErrorMessage(error)}`,
+  }),
+)
 
 function initParamsFromSchema() {
   const values: Record<string, string> = {}
@@ -952,7 +946,6 @@ watch(() => [props.connection, props.connectionParams] as const, ([newConnection
 
 watch(() => selectedTool.value, () => {
   if (!props.connection) initParamsFromSchema()
-  if (selectedTool.value?.has_mail && (!props.personal || schemaParameters.value.some(p => p.name === 'approver_user_id'))) void loadApprovers()
 }, { immediate: true })
 
 onBeforeUnmount(() => { consoleContext += 1 })

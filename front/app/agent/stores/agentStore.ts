@@ -1,4 +1,7 @@
-import { hasStoreCatalogueRead, invalidateStoreCatalogue, loadStoreCatalogue, onSessionReadInvalidation, withSessionScope, storeRequestFailure } from '@/core/util/facade'
+import {
+    hasStoreCatalogueRead, hasStoreCatalogueReader, invalidateStoreCatalogue,
+    loadStoreCatalogue, onSessionReadInvalidation, retainStoreCatalogue, storeRequestFailure, withSessionScope,
+} from '@/core/util/facade'
 import { defineStore } from 'pinia'
 import { sessionGeneration } from '@/core/api'
 import { useTeamStore } from '@/core/team/facade'
@@ -8,6 +11,7 @@ import { getAgentSelection as readAgentSelection, type AgentSelectionOption, typ
 import { teamService, type TeamAgent } from '../services/teamService'
 
 interface AgentState {
+    accessRevision: number
     agents: Agent[]
     titles: Title[]
 
@@ -30,8 +34,15 @@ function cancelled(error: unknown): boolean {
     return error instanceof DOMException && error.name === 'AbortError'
 }
 
+function captureAgentAccess(store: Pick<AgentState, 'accessRevision'>): () => boolean {
+    const session = sessionGeneration()
+    const revision = store.accessRevision
+    return () => session === sessionGeneration() && revision === store.accessRevision
+}
+
 export const useAgentStore = withSessionScope(defineStore('agent', {
     state: (): AgentState => ({
+        accessRevision: 0,
         agents: [],
         titles: [],
 
@@ -83,11 +94,11 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
                 ? this.selectedAgentId : agents[0]?.id ?? null
         },
         loadSelection(scope: AgentSelectionScope, force = false): Promise<void> {
-            return loadStoreCatalogue(this, `selection:${scope}`, async current => {
+            return loadStoreCatalogue(this, `selection:${scope}`, async (current, signal) => {
                 this.selectionLoading[scope] = true
                 delete this.selectionErrors[scope]
                 try {
-                    const agents = await readAgentSelection(scope)
+                    const agents = await readAgentSelection(scope, signal)
                     if (current()) this.selections[scope] = agents
                 } catch (error) {
                     if (!current()) return
@@ -98,22 +109,47 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
                 }
             }, force, () => { delete this.selections[scope] })
         },
-        refreshSelections(): void {
+        refreshSelections(accessChanged = false): void {
+            if (accessChanged) {
+                this.accessRevision++
+                invalidateStoreCatalogue(this, 'agents', 'discard')
+                if (this.agents.length) this.agents = []
+                this.currentAgent = null
+            }
             for (const scope of ['catalogue', 'management', 'dialogue', 'teams'] as const) {
-                if (hasStoreCatalogueRead(this, `selection:${scope}`)) {
+                const key = `selection:${scope}`
+                if (!hasStoreCatalogueReader(this, key)) {
+                    invalidateStoreCatalogue(this, key)
+                    delete this.selections[scope]
+                    delete this.selectionLoading[scope]
+                    delete this.selectionErrors[scope]
+                } else if (hasStoreCatalogueRead(this, key)) {
+                    if (accessChanged) delete this.selections[scope]
                     void this.loadSelection(scope, true).catch(() => undefined)
                 }
             }
+            if (!hasStoreCatalogueRead(this, 'team-members')) return
+            if (!hasStoreCatalogueReader(this, 'team-members')) {
+                invalidateStoreCatalogue(this, 'team-members')
+                this.teamMembers = []
+            } else {
+                if (accessChanged) this.teamMembers = []
+                void this.loadTeamMembers(true).catch(() => undefined)
+            }
         },
         loadTeamMembers(force = false): Promise<void> {
-            return loadStoreCatalogue(this, 'team-members', async current => {
-                const members = await teamService.agents()
+            return loadStoreCatalogue(this, 'team-members', async (current, signal) => {
+                const members = await teamService.agents(signal)
                 if (current()) this.teamMembers = members
             }, force, () => { this.teamMembers = [] })
         },
-        loadSkillAgents(read: () => Promise<SkillAgentOption[]>, force = false): Promise<void> {
-            return loadStoreCatalogue(this, 'skill-agents', async current => {
-                const agents = await read()
+        clearSkillAgents(): void {
+            invalidateStoreCatalogue(this, 'skill-agents')
+            this.skillAgents = []
+        },
+        loadSkillAgents(read: (signal: AbortSignal) => Promise<SkillAgentOption[]>, force = false): Promise<void> {
+            return loadStoreCatalogue(this, 'skill-agents', async (current, signal) => {
+                const agents = await read(signal)
                 if (current()) this.skillAgents = agents
             }, force, () => { this.skillAgents = [] })
         },
@@ -127,10 +163,10 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
         async fetchTitles(force = false): Promise<void> {
             const reportFailure = storeRequestFailure(this, 'fetchTitles')
             try {
-                await loadStoreCatalogue(this, 'titles', async current => {
+                await loadStoreCatalogue(this, 'titles', async (current, signal) => {
                     this.error = null
                     try {
-                        const { data } = await titleService.getTitles()
+                        const { data } = await titleService.getTitles(signal)
                         if (current()) this.titles = data
                     } catch (error) {
                         if (!current() || cancelled(error)) throw error
@@ -221,13 +257,27 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
         },
 
         // ==================== AGENTS ====================
+        retainAgents(): () => void {
+            return retainStoreCatalogue(this, 'agents')
+        },
+        async refreshAgentDirectory(): Promise<void> {
+            if (hasStoreCatalogueReader(this, 'agents')) {
+                await this.fetchAgents(true)
+            } else {
+                invalidateStoreCatalogue(this, 'agents', 'discard')
+                this.agents = []
+                this.currentAgent = null
+            }
+        },
         async fetchAgents(force = false): Promise<void> {
             const reportFailure = storeRequestFailure(this, 'fetchAgents')
+            // Search providers need a current result only until their read completes.
+            const release = hasStoreCatalogueReader(this, 'agents') ? undefined : this.retainAgents()
             try {
-                await loadStoreCatalogue(this, 'agents', async current => {
+                await loadStoreCatalogue(this, 'agents', async (current, signal) => {
                     this.error = null
                     try {
-                        const { data } = await agentService.getAgents()
+                        const { data } = await agentService.getAgents(signal)
                         if (current()) this.agents = data
                     } catch (error) {
                         if (!current() || cancelled(error)) throw error
@@ -237,16 +287,18 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
                 }, force, () => { this.agents = [] })
             } catch (error) {
                 if (!cancelled(error)) reportFailure(error)
-            }
+            } finally { release?.() }
         },
         async fetchAgent(id: number): Promise<void> {
+            const current = captureAgentAccess(this)
             const reportFailure = storeRequestFailure(this, 'fetchAgent')
             this.loading = true
             this.error = null
             try {
                 const response = await agentService.getAgent(id)
-                this.currentAgent = response.data
+                if (current()) this.currentAgent = response.data
             } catch (error) {
+                if (!current()) return
                 this.error = error
                 console.error('Error fetching agent:', error)
                 reportFailure(error)
@@ -255,12 +307,12 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
             }
         },
         async createAgent(agent: AgentCreate): Promise<Agent> {
-            const session = sessionGeneration()
+            const current = captureAgentAccess(this)
             this.loading = true
             this.error = null
             try {
                 const response = await agentService.createAgent(agent)
-                if (session !== sessionGeneration()) return response.data
+                if (!current()) return response.data
                 invalidateStoreCatalogue(this, 'agents', true)
                 this.agents.push(response.data)
                 return response.data
@@ -273,12 +325,12 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
             }
         },
         async updateAgent(id: number, agent: AgentUpdate): Promise<Agent> {
-            const session = sessionGeneration()
+            const current = captureAgentAccess(this)
             this.loading = true
             this.error = null
             try {
                 const response = await agentService.updateAgent(id, agent)
-                if (session !== sessionGeneration()) return response.data
+                if (!current()) return response.data
                 const index = this.agents.findIndex(agent => agent.id === id)
                 const previous = this.agents[index]
                 const changedAccess = previous !== undefined && (
@@ -298,7 +350,7 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
                         agent.has_avatar = saved.has_avatar
                     }
                 }
-                if (changedAccess) await this.fetchAgents()
+                if (changedAccess) await this.refreshAgentDirectory()
                 return saved
             } catch (error) {
                 this.error = error
@@ -309,12 +361,12 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
             }
         },
         async deleteAgent(id: number): Promise<void> {
-            const session = sessionGeneration()
+            const current = captureAgentAccess(this)
             this.loading = true
             this.error = null
             try {
                 await agentService.deleteAgent(id)
-                if (session !== sessionGeneration()) return
+                if (!current()) return
                 invalidateStoreCatalogue(this, 'agents', true)
                 this.agents = this.agents.filter(agent => agent.id !== id)
                 for (const scope of ['catalogue', 'management', 'dialogue', 'teams'] as const) {
@@ -333,29 +385,40 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
 }), {
     flags: {"fetchTitles":"loading","fetchTitle":"loading","createTitle":"loading","updateTitle":"loading","deleteTitle":"loading","fetchGroups":"loading","fetchAgents":"loading","fetchAgent":"loading","createAgent":"loading","updateAgent":"loading","deleteAgent":"loading"},
     subscribe(store) {
-        const selections = onSessionReadInvalidation('agent-selection', () => {
-            store.refreshSelections()
-            if (hasStoreCatalogueRead(store, 'team-members')) void store.loadTeamMembers(true).catch(() => undefined)
-        })
+        const privileges = onSessionReadInvalidation('privileges', () => store.refreshSelections(true))
+        const selections = onSessionReadInvalidation('agent-selection', () => store.refreshSelections())
         const catalogue = onSessionReadInvalidation('agent-catalogue', () => {
-            if (hasStoreCatalogueRead(store, 'agents')) void store.fetchAgents(true)
+            if (hasStoreCatalogueRead(store, 'agents')) void store.refreshAgentDirectory()
         })
-        return () => { selections(); catalogue() }
+        return () => { privileges(); selections(); catalogue() }
     },
 })
 
-/** Compatibility for consumers that need a detached snapshot or a cancellable read. */
+/** A cancelled caller stops waiting without aborting the shared transport. */
+export async function waitForAgentSelection(
+    store: ReturnType<typeof useAgentStore>, scope: AgentSelectionScope, signal?: AbortSignal,
+): Promise<void> {
+    signal?.throwIfAborted()
+    const session = sessionGeneration()
+    const key = `selection:${scope}`
+    const release = retainStoreCatalogue(store, key)
+    try {
+        const load = store.loadSelection(scope)
+        if (signal) {
+            await new Promise<void>((resolve, reject) => {
+                const abort = () => reject(signal.reason)
+                signal.addEventListener('abort', abort, { once: true })
+                void load.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+            })
+        } else await load
+        signal?.throwIfAborted()
+        if (session !== sessionGeneration()) throw new DOMException('Session changed', 'AbortError')
+    } finally { release() }
+}
+
+/** Compatibility for callers that edit or keep detached snapshots. */
 export async function getAgentSelection(scope: AgentSelectionScope, signal?: AbortSignal): Promise<AgentSelectionOption[]> {
-    signal?.throwIfAborted()
     const store = useAgentStore()
-    const load = store.loadSelection(scope)
-    if (signal) {
-        await new Promise<void>((resolve, reject) => {
-            const abort = () => reject(signal.reason)
-            signal.addEventListener('abort', abort, { once: true })
-            void load.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
-        })
-    } else await load
-    signal?.throwIfAborted()
+    await waitForAgentSelection(store, scope, signal)
     return (store.selections[scope] ?? []).map(option => ({ ...option, teams: option.teams?.map(team => ({ ...team })) }))
 }

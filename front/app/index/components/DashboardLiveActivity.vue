@@ -173,11 +173,11 @@
 
 <script setup lang="ts">
 import { ResourceDetailDialog, richTextExcerpt, useResourceDetail } from '@/core/util'
-import { startVisiblePolling } from '@/core/util/facade'
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { isCatalogueAccessDenied, onPeerImageChange, onSessionReadInvalidation, startVisiblePolling } from '@/core/util/facade'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { agentService } from '@/app/agent/facade'
-import { getAgentSelection, useAgentChoices } from '@/app/agent'
+import { useAgentChoices } from '@/app/agent'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { formatBilledCost, LlmCallTokenBadge, useLlmCallProgress } from '@/app/llm'
 import { llmCallService } from '@/app/llm/facade'
@@ -190,8 +190,6 @@ import DashboardSectionHeader from './DashboardSectionHeader.vue'
 
 const MAX_ITEMS = 5
 const { t } = useI18n()
-const choices = useAgentChoices()
-const agents = computed(() => choices.agents)
 const privilegeStore = usePrivilegeStore()
 const canReadWorkItems = computed(() => privilegeStore.hasAnyPrivilege([privileges.WORK_ACCESS, privileges.WORK_EDIT]))
 const canReadCalls = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
@@ -199,17 +197,8 @@ const work_items = ref<Work[]>([])
 const { id: selectedWorkId, target: selectedWorkTarget } = useResourceDetail('work')
 const calls = ref<LLMCall[]>([])
 const agentAvatarUrls = reactive<Record<number, string>>({})
-const workItemsLoading = ref(true)
-const callsLoading = ref(true)
-const workItemsError = ref(false)
-const callsError = ref(false)
-let refreshInFlight = false
-let callsInvalidated = false
-let activityRevision = 0
-let activityRequest: AbortController | undefined
 let disposed = false
 let stopPolling: (() => void) | undefined
-const avatarController = new AbortController()
 
 const activeWorkItems = computed(() => work_items.value
   .filter(work => isWorkStatusAction(work.status) && !work.paused)
@@ -220,6 +209,22 @@ const runningCalls = computed(() => calls.value
   .filter(call => call.status === 'running')
   .sort((a, b) => b.started_at.localeCompare(a.started_at))
   .slice(0, MAX_ITEMS))
+
+const displayedIds = computed<Set<number>>(previous => {
+  const ids = new Set<number>()
+  for (const row of [...activeWorkItems.value, ...runningCalls.value]) {
+    if (row.agent_id) ids.add(row.agent_id)
+  }
+  return previous && previous.size === ids.size && [...ids].every(id => previous.has(id)) ? previous : ids
+})
+const choices = useAgentChoices(undefined, () => displayedIds.value.size > 0)
+const agents = computed(() => {
+  const ids = displayedIds.value
+  return ids.size ? choices.agents.filter(agent => ids.has(agent.id)) : []
+})
+const visibleAvatars = computed(() => new Map(
+  agents.value.filter(agent => agent.has_avatar).map(agent => [agent.id, agent.updated_at]),
+))
 
 function activityDate(work: Work): string {
   return work.updated_at || work.created_at || ''
@@ -299,43 +304,77 @@ function compactText(value: string): string {
   return normalized.length > 180 ? `${normalized.slice(0, 177)}…` : normalized
 }
 
-async function refreshActivity(): Promise<void> {
-  if (disposed || refreshInFlight) return
-  refreshInFlight = true
-  callsInvalidated = false
-  const revision = activityRevision
-  const request = new AbortController()
-  activityRequest = request
-  const [workResult, callResult] = await Promise.allSettled([
-    canReadWorkItems.value ? workService.getActive(MAX_ITEMS, request.signal) : Promise.resolve([]),
-    canReadCalls.value ? llmCallService.getRunning(MAX_ITEMS, undefined, undefined, request.signal) : Promise.resolve([]),
-  ])
-  if (activityRequest === request) activityRequest = undefined
-  refreshInFlight = false
-  if (disposed) return
-  if (revision !== activityRevision) return refreshActivity()
+// An invalidation only affects its own panel and can be newer than a pending snapshot.
+function activityReader<T extends { id: string }>(
+  allowed: ComputedRef<boolean>, rows: Ref<T[]>, read: (signal: AbortSignal) => Promise<T[]>,
+) {
+  const loading = ref(allowed.value)
+  const error = ref(false)
+  let pending: AbortController | undefined
+  let invalidated = false
+  const changed = new Set<string>()
+  function recordChange(id: string): void {
+    if (pending) changed.add(id)
+  }
+  async function refresh(): Promise<void> {
+    if (disposed || !allowed.value || pending) return
+    const request = new AbortController()
+    pending = request
+    invalidated = false
+    try {
+      const result = await read(request.signal)
+      if (request.signal.aborted || invalidated) return
+      // Socket updates and deletions received during this read take precedence.
+      rows.value = changed.size
+        ? [...rows.value.filter(row => changed.has(row.id)), ...result.filter(row => !changed.has(row.id))]
+        : result
+      error.value = false
+    } catch (reason) {
+      if (request.signal.aborted || invalidated) return
+      if (isCatalogueAccessDenied(reason)) rows.value = []
+      error.value = true
+      console.error('Failed to load dashboard activity:', reason)
+    } finally {
+      if (pending === request) {
+        pending = undefined
+        changed.clear()
+        loading.value = false
+        if (invalidated && !document.hidden) void refresh()
+      }
+    }
+  }
+  function invalidate(): void {
+    if (!allowed.value) return
+    invalidated = true
+    if (!document.hidden) void refresh()
+  }
+  watch(allowed, enabled => {
+    pending?.abort()
+    pending = undefined
+    changed.clear()
+    rows.value = []
+    loading.value = enabled
+    error.value = false
+    if (enabled && !document.hidden) void refresh()
+  })
+  onBeforeUnmount(() => pending?.abort())
+  return { loading, error, refresh, invalidate, recordChange }
+}
+const { loading: workItemsLoading, error: workItemsError, refresh: refreshWork, invalidate: onWorkRefresh, recordChange: recordWork } =
+  activityReader(canReadWorkItems, work_items, signal => workService.getActive(MAX_ITEMS, signal))
+const { loading: callsLoading, error: callsError, refresh: refreshCalls, invalidate: onCallInvalidate, recordChange: recordCall } =
+  activityReader(canReadCalls, calls, signal => llmCallService.getRunning(MAX_ITEMS, undefined, undefined, signal))
 
-  if (workResult.status === 'fulfilled') {
-    work_items.value = workResult.value
-    workItemsError.value = false
-  } else {
-    workItemsError.value = true
-    console.error('Failed to load active work items:', workResult.reason)
-  }
-  if (callResult.status === 'fulfilled') {
-    calls.value = callResult.value
-    callsError.value = false
-  } else {
-    callsError.value = true
-    console.error('Failed to load running LLM calls:', callResult.reason)
-  }
-  workItemsLoading.value = false
-  callsLoading.value = false
-  // An invalidation can describe a commit newer than the HTTP snapshot.
-  if (callsInvalidated && canReadCalls.value && !document.hidden) void refreshActivity()
+async function refreshActivity(): Promise<void> {
+  if (disposed || document.hidden) return
+  if (needsLabels) loadAgentLabels()
+  else reconcileAvatars()
+  await Promise.all([refreshWork(), refreshCalls()])
 }
 
 function upsertWork(work: Work): void {
+  if (!canReadWorkItems.value) return
+  recordWork(work.id)
   const index = work_items.value.findIndex(item => item.id === work.id)
   if (!isWorkStatusAction(work.status) || work.paused) {
     if (index >= 0) work_items.value.splice(index, 1)
@@ -346,6 +385,8 @@ function upsertWork(work: Work): void {
 }
 
 function upsertCall(call: LLMCall): void {
+  if (!canReadCalls.value) return
+  recordCall(call.id)
   const index = calls.value.findIndex(item => item.id === call.id)
   if (call.status !== 'running') {
     if (index >= 0) calls.value.splice(index, 1)
@@ -365,56 +406,69 @@ const onWorkCreate = (response: { data?: Work } | Work) => upsertWork(eventData<
 const onWorkUpdate = (response: { data?: Work } | Work) => upsertWork(eventData<Work>(response))
 const onWorkDelete = (response: { data?: { id: string } } | { id: string }) => {
   const { id } = eventData(response)
+  recordWork(id)
   work_items.value = work_items.value.filter(work => work.id !== id)
 }
-const onWorkRefresh = () => { void refreshActivity() }
 const onCallCreate = (response: { data?: LLMCall } | LLMCall) => upsertCall(eventData(response))
 const onCallUpdate = (response: { data?: LLMCall } | LLMCall) => upsertCall(eventData(response))
 useLlmCallProgress(id => calls.value.find(call => call.id === id), upsertCall)
 const onCallDelete = (response: { data?: { id: string } } | { id: string }) => {
   const { id } = eventData(response)
+  recordCall(id)
   calls.value = calls.value.filter(call => call.id !== id)
 }
-const onCallCleanup = () => { void refreshActivity() }
-const onCallInvalidate = () => {
-  if (!canReadCalls.value || document.hidden) return
-  callsInvalidated = true
-  void refreshActivity()
+let needsLabels = false
+function loadAgentLabels(): void {
+  needsLabels = displayedIds.value.size > 0
+  if (!needsLabels || document.hidden) return
+  needsLabels = false
+  void choices.fetchAgents().catch(error => {
+    if (disposed) return
+    needsLabels = !isCatalogueAccessDenied(error)
+    console.error('Could not load managed agent labels:', error)
+  })
 }
+watch(displayedIds, loadAgentLabels)
 
-async function loadAgents(): Promise<void> {
-  try { await getAgentSelection('management', avatarController.signal) }
-  catch (error) {
-    if (!avatarController.signal.aborted) console.error('Could not load managed agent labels:', error)
-    return
+const portraits = new Map<number, { version?: string | null; controller: AbortController }>()
+function releaseAvatar(id: number): void {
+  portraits.get(id)?.controller.abort()
+  portraits.delete(id)
+  const url = agentAvatarUrls[id]
+  if (url) URL.revokeObjectURL(url)
+  delete agentAvatarUrls[id]
+}
+function reconcileAvatars(): void {
+  const visible = visibleAvatars.value
+  for (const [id, request] of portraits) {
+    if (!visible.has(id) || request.version !== visible.get(id)) releaseAvatar(id)
   }
-  if (disposed) return
-  await Promise.all(agents.value.map(async agent => {
-    if (!agent.has_avatar || agentAvatarUrls[agent.id]) return
-    try {
-      const url = await agentService.getAvatarBlobUrl(agent.id, avatarController.signal, agent.updated_at)
-      if (disposed) URL.revokeObjectURL(url)
-      else agentAvatarUrls[agent.id] = url
-    } catch (error) {
-      if (!avatarController.signal.aborted) console.error(`Failed to load avatar for agent ${agent.id}:`, error)
-    }
-  }))
+  if (document.hidden || choices.loading) return
+  for (const [id, version] of visible) {
+    if (portraits.has(id)) continue
+    const controller = new AbortController()
+    portraits.set(id, { version, controller })
+    void agentService.getAvatarBlobUrl(id, controller.signal, version).then(url => {
+      if (controller.signal.aborted) {
+        if (url) URL.revokeObjectURL(url)
+      } else agentAvatarUrls[id] = url
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      if (!isCatalogueAccessDenied(error)) portraits.delete(id)
+      console.error(`Failed to load avatar for agent ${id}:`, error)
+    })
+  }
 }
-
-watch([canReadWorkItems, canReadCalls], () => {
-  activityRevision++
-  activityRequest?.abort()
-  work_items.value = []
-  calls.value = []
-  workItemsLoading.value = true
-  callsLoading.value = true
-  workItemsError.value = false
-  callsError.value = false
-  void refreshActivity()
+watch(visibleAvatars, reconcileAvatars)
+const unsubscribeAvatars = onSessionReadInvalidation('agent-avatar', key => {
+  // Local mutations also refresh the catalogue, which supplies the replacement revision.
+  for (const id of portraits.keys()) if (key === undefined || key === String(id)) releaseAvatar(id)
+})
+const unsubscribePeerAvatars = onPeerImageChange('agent-avatar', key => {
+  if (visibleAvatars.value.has(Number(key))) reconcileAvatars()
 })
 onMounted(() => {
   void refreshActivity()
-  void loadAgents()
   websocket.createWebsocket()
   websocket.onEvent('work', 'create', onWorkCreate)
   websocket.onEvent('work', 'update', onWorkUpdate)
@@ -424,15 +478,15 @@ onMounted(() => {
   websocket.onEvent('llm_call', 'create', onCallCreate)
   websocket.onEvent('llm_call', 'update', onCallUpdate)
   websocket.onEvent('llm_call', 'delete', onCallDelete)
-  websocket.onEvent('llm_call', 'cleanup', onCallCleanup)
+  websocket.onEvent('llm_call', 'cleanup', onCallInvalidate)
   websocket.onEvent('llm_call', 'invalidate', onCallInvalidate)
   stopPolling = startVisiblePolling(refreshActivity, 15_000)
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   disposed = true
-  activityRequest?.abort()
-  avatarController.abort()
+  unsubscribeAvatars()
+  unsubscribePeerAvatars()
   websocket.offEvent('work', 'create', onWorkCreate)
   websocket.offEvent('work', 'update', onWorkUpdate)
   websocket.offEvent('work', 'delete', onWorkDelete)
@@ -441,10 +495,10 @@ onUnmounted(() => {
   websocket.offEvent('llm_call', 'create', onCallCreate)
   websocket.offEvent('llm_call', 'update', onCallUpdate)
   websocket.offEvent('llm_call', 'delete', onCallDelete)
-  websocket.offEvent('llm_call', 'cleanup', onCallCleanup)
+  websocket.offEvent('llm_call', 'cleanup', onCallInvalidate)
   websocket.offEvent('llm_call', 'invalidate', onCallInvalidate)
   stopPolling?.()
-  Object.values(agentAvatarUrls).forEach(url => URL.revokeObjectURL(url))
+  for (const id of portraits.keys()) releaseAvatar(id)
 })
 </script>
 

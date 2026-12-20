@@ -1,5 +1,9 @@
-import { api } from '@/core/api'
-import { createSessionCatalogueCache, invalidateSessionReads } from '@/core/util/facade'
+import { api, AUTH_TOKEN_CHANGED_EVENT, sessionGeneration } from '@/core/api'
+import { usePrivilegeStore } from '@/core/authorize/facade'
+import {
+  createSessionCatalogueCache, createSessionReadCache, invalidateSessionReads, isCatalogueAccessDenied,
+  onSessionReadInvalidation,
+} from '@/core/util/facade'
 import type {
   Topic,
   TopicContent,
@@ -13,8 +17,31 @@ import type {
 } from '../types'
 
 const references = createSessionCatalogueCache<TopicRef[]>('topic-references', 60_000)
-function topicChanged<T>(value: T): T {
+const keywordReads = createSessionReadCache<string[]>({
+  group: 'topic-keywords', sessionEvent: AUTH_TOKEN_CHANGED_EVENT, sessionKey: sessionGeneration,
+  maxAgeMs: 60_000, maxEntries: 1, maxBytes: 256 * 1024,
+  size: items => items.reduce((size, item) => size + item.length * 2 + 8, 0),
+})
+let keywordGrants: readonly string[] | undefined
+function stopKeywordListeners(): void {
+  window.removeEventListener('focus', invalidateKeywords)
+  window.removeEventListener('online', invalidateKeywords)
+}
+function invalidateKeywords(): void {
+  stopKeywordListeners()
+  keywordGrants = undefined
+  invalidateSessionReads('topic-keywords')
+}
+function refreshTopicCatalogues(): void {
+  invalidateKeywords()
   invalidateSessionReads('topic-references')
+  // Only edits and changed grants trigger new requests. A denial must clear labels without retrying.
+  invalidateSessionReads('topic-catalogues')
+}
+onSessionReadInvalidation('privileges', refreshTopicCatalogues)
+
+function topicChanged<T>(value: T): T {
+  refreshTopicCatalogues()
   return value
 }
 
@@ -29,13 +56,18 @@ export const topicService = {
     const uniqueIds = [...new Set(ids.filter(Boolean))].sort()
     if (!uniqueIds.length) return []
     const result: TopicRef[] = []
-    for (let offset = 0; offset < uniqueIds.length; offset += 500) {
-      const batch = uniqueIds.slice(offset, offset + 500)
-      result.push(...await references.read(JSON.stringify(batch), async signal => {
-        const params = new URLSearchParams()
-        for (const id of batch) params.append('ids', id)
-        return (await api.get<TopicRef[]>('/topics/refs', { params, signal })).data
-      }))
+    try {
+      for (let offset = 0; offset < uniqueIds.length; offset += 500) {
+        const batch = uniqueIds.slice(offset, offset + 500)
+        result.push(...await references.read(JSON.stringify(batch), async signal => {
+          const params = new URLSearchParams()
+          for (const id of batch) params.append('ids', id)
+          return (await api.get<TopicRef[]>('/topics/refs', { params, signal })).data
+        }))
+      }
+    } catch (error) {
+      if (isCatalogueAccessDenied(error)) invalidateSessionReads('topic-references')
+      throw error
     }
     return result
   },
@@ -88,9 +120,23 @@ export const topicService = {
     return response.data
   },
 
+  invalidateKeywords,
   async listKeywords(): Promise<string[]> {
-    const response = await api.get<string[]>('/topics/keywords')
-    return response.data
+    // The previous list may have expired. Its focus listener must not cancel the fresh request.
+    stopKeywordListeners()
+    const access = usePrivilegeStore()
+    const grants = access.privileges
+    if (grants !== keywordGrants) {
+      invalidateKeywords()
+      keywordGrants = grants
+    }
+    const rows = await keywordReads.read('all', async signal =>
+      (await api.get<string[]>('/topics/keywords', { signal })).data)
+    if (grants !== access.privileges || grants !== keywordGrants) throw new DOMException('Access changed', 'AbortError')
+    // Other clients can edit topics without a browser notification. Revalidate on the next opening.
+    window.addEventListener('focus', invalidateKeywords, { once: true })
+    window.addEventListener('online', invalidateKeywords, { once: true })
+    return rows.slice()
   },
 
   async create(data: TopicInput): Promise<Topic> {

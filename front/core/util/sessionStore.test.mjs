@@ -118,6 +118,27 @@ test('an obsolete request cannot clear a new session loading flag or publish its
   store.$dispose()
 })
 
+test('a mounted reader waits for a forced replacement before selecting from its catalogue', async () => {
+  const { retainStoreCatalogue, loadStoreCatalogue } = sessionStoreScope()
+  const store = { options: [] }
+  const release = retainStoreCatalogue(store, 'options')
+  const started = deferred(), refresh = deferred()
+  const initial = loadStoreCatalogue(store, 'options', async (_, signal) => {
+    started.resolve()
+    await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+  }).then(() => store.options[0])
+  await started.promise
+  const replacement = loadStoreCatalogue(store, 'options', async current => {
+    const options = await refresh.promise
+    if (current()) store.options = options
+  }, true)
+  await new Promise(resolve => setImmediate(resolve))
+  refresh.resolve(['Current option'])
+  await replacement
+  assert.equal(await initial, 'Current option')
+  release()
+})
+
 test('synchronous query actions used by a reactive view never create request state or rerender loops', async () => {
   const { withSessionScope, storeRequests } = sessionStoreScope()
   const store = withSessionScope(defineStore('render-query', {

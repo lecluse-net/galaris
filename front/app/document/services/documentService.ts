@@ -318,8 +318,8 @@ async createDocument(data: DocumentCreate): Promise<DocumentRecord> {
     return response.data
   },
 
-async readImportFormats(): Promise<DocumentImportFormats> {
-    return (await api.get<DocumentImportFormats>('/documents/import-formats')).data
+async readImportFormats(signal?: AbortSignal): Promise<DocumentImportFormats> {
+    return (await api.get<DocumentImportFormats>('/documents/import-formats', { signal })).data
   },
 
 async expandArchive(file?: File, source?: { uri: string; agent_id: number }): Promise<DocumentArchiveContents> {

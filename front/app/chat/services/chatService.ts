@@ -12,6 +12,13 @@ import type { ChatEditorContext, ActiveCall, ChatCommandCatalog, ChatIdentityMap
 
 const base = '/chat'
 
+// Navigation, preferences and the chat page may all open in the same session.
+// Share only concurrent reads. Reopening must pick up changed server settings.
+const statusReads = createSessionReadCache<MessengerStatus>({
+  sessionEvent: AUTH_TOKEN_CHANGED_EVENT, sessionKey: sessionGeneration,
+  group: 'chat-status', maxAgeMs: 0, maxEntries: 1,
+})
+
 function messageContext(editor: ChatEditorContext | null, documentId: string | null, focus: DocumentFocus | null): ChatEditorContext | null {
   return editor ?? (documentId ? {
     object_uri: 'document://' + documentId,
@@ -86,7 +93,10 @@ export const chatService = {
   },
   async interaction(roomId: string, interactionId: string): Promise<MessengerInteraction> { return (await api.get<MessengerInteraction>(`${base}/rooms/${roomId}/interactions/${interactionId}`)).data },
   async answerInteraction(roomId: string, interactionId: string, optionId: string): Promise<MessengerInteraction> { return (await api.post<MessengerInteraction>(`${base}/rooms/${roomId}/interactions/${interactionId}/answer`, { option_id: optionId })).data },
-  async status(): Promise<MessengerStatus> { return (await api.get<MessengerStatus>(`${base}/status`)).data },
+  status(): Promise<MessengerStatus> {
+    return statusReads.read('current', async signal => (await api.get<MessengerStatus>(`${base}/status`, { signal })).data)
+  },
+  invalidateStatus(): void { invalidateSessionReads('chat-status') },
   async inbox(): Promise<ChatInboxSummary> { return (await api.get<ChatInboxSummary>(`${base}/inbox`)).data },
   async pushConfiguration(): Promise<PushConfiguration> { return (await api.get<PushConfiguration>(`${base}/push/configuration`)).data },
   async registerPushSubscription(subscription: PushSubscriptionPayload): Promise<PushSubscriptionRead> { return (await api.post<PushSubscriptionRead>(`${base}/push/subscriptions`, subscription)).data },
@@ -97,7 +107,11 @@ export const chatService = {
   async setIdentityMapping(toolId: number, externalId: string): Promise<ChatIdentityMapping> { return (await api.put<ChatIdentityMapping>(`${base}/identities/${toolId}`, { external_id: externalId })).data },
   async clearIdentityMapping(toolId: number): Promise<void> { await api.delete(`${base}/identities/${toolId}`) },
   async viewerAgents(): Promise<ChatViewerAgent[]> { return (await api.get<ChatViewerAgent[]>(`${base}/viewer-agents`)).data },
-  async recipients(search = '', objectUri: string | null = null): Promise<RecipientCatalog> { return (await api.get<RecipientCatalog>(`${base}/recipients`, { params: { search, ...(objectUri ? { object_uri: objectUri } : {}) } })).data },
+  async recipients(search = '', objectUri: string | null = null, signal?: AbortSignal): Promise<RecipientCatalog> {
+    return (await api.get<RecipientCatalog>(`${base}/recipients`, {
+      params: { search, ...(objectUri ? { object_uri: objectUri } : {}) }, signal,
+    })).data
+  },
   recipientPage: agentDialogueService.page,
   agentAvatarBlob: agentDialogueService.avatarBlob,
   async rooms(page = 1, pageSize = 50, search = '', agentId: number | null = null, includeExternal = false, includeArchived = false, recentDays: number | null = null, objectUri: string | null = null, unreadOnly = false, participant?: string): Promise<Page<MessengerRoom>> { return (await api.get<Page<MessengerRoom>>(`${base}/rooms`, { params: { page, page_size: pageSize, search, agent_id: agentId, include_external: includeExternal, include_archived: includeArchived, ...(recentDays === null ? {} : { recent_days: recentDays }), ...(objectUri ? { object_uri: objectUri } : {}), ...(unreadOnly ? { unread_only: true } : {}), ...(participant ? { participant } : {}) } })).data },
