@@ -35,6 +35,17 @@ enum OwnerKind {
 use super::formats::Format;
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum RequestedFormat {
+    Native(Format),
+    Plugin(String),
+}
+
+impl Default for RequestedFormat {
+    fn default() -> Self { Self::Native(Format::Text) }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Input {
     owner_kind: OwnerKind,
@@ -42,7 +53,7 @@ pub(super) struct Input {
     actor_agent_id: Option<i32>,
     title: String,
     #[serde(default)]
-    pub(super) document_format: Format,
+    pub(super) document_format: RequestedFormat,
     #[serde(default)]
     folder: String,
     import_from: Option<super::import::Reference>,
@@ -140,7 +151,7 @@ pub(super) async fn managed(
         }
         if reference.document().is_none() {
             let (format, prepared) = reference.prepare_file(&state, &actor).await?;
-            input.document_format = format;
+            input.document_format = RequestedFormat::Native(format);
             imported = Some(prepared);
         }
     }
@@ -150,11 +161,11 @@ pub(super) async fn managed(
         lock_managed_agent(&mut tx, &actor, reference.agent_id).await?;
         if let Some(id) = reference.document() {
             let (format, prepared) = reference.copy_document(&mut tx, &actor, id, new_id).await?;
-            input.document_format = format;
+            input.document_format = RequestedFormat::Native(format);
             imported = Some(prepared);
         }
     }
-    if !matches!(input.document_format, Format::Data)
+    if !matches!(input.document_format, RequestedFormat::Native(Format::Data))
         && (!super::safety::safe_text(title) || !super::safety::safe_text(&folder))
     {
         return Err(invalid(
@@ -188,33 +199,35 @@ pub(super) async fn managed(
     };
     // At creation the private document has precisely one owner and no grants.
     let mine = owner.agent.is_some() || owner.user == Some(actor.user.id);
-    let created = persist(
-        &mut tx,
-        Some(actor.user.id),
-        new_id,
-        NewDocument {
-            owner,
-            title,
-            folder: &folder,
-            format: input.document_format,
-            initial_source,
-            purpose: Purpose::Ordinary,
-        },
-    )
-    .await?;
-    let id = created.id;
+    let is_data = matches!(input.document_format, RequestedFormat::Native(Format::Data));
+    let id = new_id;
+    let upload = match input.document_format {
+        RequestedFormat::Native(format) => {
+            persist(&mut tx, Some(actor.user.id), id, NewDocument {
+                owner, title, folder: &folder, format, initial_source, purpose: Purpose::Ordinary,
+            }).await?;
+            None
+        }
+        RequestedFormat::Plugin(code) => {
+            Some(super::plugin_content::create(
+                &mut tx, id, actor.user.id, owner.user, owner.agent, title, &folder, &code,
+            ).await?)
+        }
+    };
     let mut projection: Value = sqlx::query_scalar(concat!("SELECT ", include_str!("public-fields.sql"),
         " FROM public.documents d CROSS JOIN (SELECT $2::boolean AS allowed, $2::boolean AS can_write, 0 AS global_access) a WHERE d.id = $1"
     )).bind(id).bind(mine).fetch_one(&mut *tx).await?;
     super::source::normalize_dates(&mut projection)?;
-    let mut facts = vec![crate::core::events::Fact::DocumentCreated];
-    if let Some(prepared) = imported {
-        facts.push(crate::core::events::Fact::DocumentImported);
+    use crate::core::events::Fact;
+    if let Some(upload) = upload {
+        upload.commit(tx, Fact::DocumentCreated).await?;
+    } else if let Some(prepared) = imported {
+        let facts = vec![Fact::DocumentCreated, Fact::DocumentImported];
         prepared.finish(tx, id, limit, &mut projection, facts).await?;
     } else {
-        crate::core::events::commit(tx, facts).await?;
+        crate::core::events::commit(tx, vec![Fact::DocumentCreated]).await?;
     }
-    if !matches!(input.document_format, Format::Data)
+    if !is_data
         && crate::app::memory::enqueue_document_projection(&state.pool, id)
             .await
             .is_err()

@@ -146,8 +146,62 @@ async fn save(
         }
         return Ok(Json(output));
     }
-    let format_version = super::super::managed_write::lock_head(&mut tx, id).await?
-        .and_then(|head| head.native_data_version).ok_or_else(unavailable)?;
+    let head = super::super::managed_write::lock_head(&mut tx, id).await?.ok_or_else(unavailable)?;
+    if head.document_format.contains('.') {
+        let current = editor.public(&mut tx, id).await?;
+        if current["access"]["can_write"] != true {
+            return Err(forbidden("Document write access denied."));
+        }
+        if edit.expected_revision.is_some_and(|version| version != head.revision)
+            || edit.payload.is_some() && edit.expected_revision.is_none()
+            || edit.expected_lock_version.is_some_and(|version| version != head.lock_version)
+        {
+            return Err(conflict("The document changed while it was being edited."));
+        }
+        if edit.payload.is_none() && edit.media_type.is_none() && edit.content_type.is_none() {
+            use crate::core::events::Fact;
+            if edit.expected_lock_version.is_none() {
+                return Err(conflict("Read the current document before editing metadata."));
+            }
+            let title = edit.title.as_deref().map(super::super::text_edit::title).transpose()?
+                .filter(|value| current["title"] != *value);
+            let keywords = edit.keywords.map(normalize_keywords).transpose()?
+                .map(|values| json!(values)).filter(|values| current["keywords"] != *values);
+            let mut facts = Vec::new();
+            if title.is_some() || keywords.is_some() {
+                if current["deletion_protected"] == true {
+                    return Err(forbidden("Protected document metadata."));
+                }
+                sqlx::query("UPDATE public.documents SET title=coalesce($2,title),
+                    keywords=coalesce($3,keywords),updated_at=now(),updated_by=$4,
+                    lock_version=lock_version+1 WHERE id=$1")
+                    .bind(id).bind(title).bind(&keywords).bind(editor.user)
+                    .execute(&mut *tx).await?;
+                facts.extend([Fact::DocumentUpdated, Fact::DocumentMetadataChanged]);
+                if title.is_some() { facts.push(Fact::DocumentRenamed); }
+                if keywords.is_some() { facts.push(Fact::DocumentKeywordsChanged); }
+            }
+            return finish(&state,tx,&editor,id,facts).await;
+        }
+        if edit.title.is_some() || edit.keywords.is_some()
+            || !matches!(edit.media_type.as_deref(), None | Some("image/png"))
+            || !matches!(edit.content_type.as_deref(), None | Some("binary"))
+        {
+            return Err(invalid("Expected a binary PNG edit."));
+        }
+        let Some(Payload { base64: Some(data), text: None }) = edit.payload else {
+            return Err(invalid("Expected base64 document content."));
+        };
+        let bytes = STANDARD.decode(data).map_err(|_| invalid("Invalid base64 document."))?;
+        let upload = super::super::plugin_content::revise(
+            &mut tx, id, editor.user, editor.selected, &head.document_format, bytes,
+        ).await?;
+        let output = editor.public(&mut tx, id).await?;
+        upload.commit(tx, crate::core::events::Fact::DocumentContentRevised).await?;
+        super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+        return Ok(Json(output));
+    }
+    let format_version = head.native_data_version.ok_or_else(unavailable)?;
     let mut row = editor.record(&mut tx, id).await?;
     if !row.can_write {
         return Err(forbidden("Document write access denied."));
@@ -243,6 +297,37 @@ async fn restore(
         tx.commit().await?;
         return restore_text(&state, &actor, &headers, id, revision,
             input.expected_revision, editor, source).await;
+    }
+    if head.document_format.contains('.') {
+        let editor = Editor::for_restore(&mut tx, &actor, id).await?;
+        if head.revision != input.expected_revision {
+            return Err(conflict("The document changed while restoring."));
+        }
+        let source = editor.sealed_revision(&mut tx, id, revision).await?;
+        let file = source.file_id.ok_or_else(unavailable)?;
+        let metadata = source.metadata.ok_or_else(unavailable)?.0;
+        let current = editor.public(&mut tx, id).await?;
+        if current["format_version"] != metadata.format_version
+            || source.content_type.as_deref() != Some("binary")
+            || source.media_type.as_deref() != Some("image/png")
+            || source.content.is_some()
+        {
+            return Err(conflict("Incompatible historical document."));
+        }
+        let bytes = super::super::source::read_content(
+            &mut tx, source.provider_code.as_deref(), source.resource_id.as_deref(), None, Some(file),
+        ).await?;
+        if hex::encode(Sha256::digest(&bytes)) != metadata.content_hash {
+            return Err(conflict("Historical document hash mismatch."));
+        }
+        let upload = super::super::plugin_content::revise(
+            &mut tx, id, editor.user, editor.selected, &head.document_format, bytes,
+        ).await?;
+        let output = editor.public(&mut tx, id).await?;
+        upload.commit(tx, crate::core::events::Fact::DocumentRevisionRestored).await?;
+        super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+        super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
+        return Ok(Json(output));
     }
     let format_version = head.native_data_version.ok_or_else(unavailable)?;
     let editor = Editor::for_restore(&mut tx, &actor, id).await?;
@@ -442,6 +527,7 @@ struct SealedMetadata {
 struct SealedRevision {
     metadata: Option<DbJson<SealedMetadata>>,
     provider_code: Option<String>,
+    resource_id: Option<String>,
     content_type: Option<String>,
     media_type: Option<String>,
     file_id: Option<Uuid>,

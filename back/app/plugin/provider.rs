@@ -1,4 +1,4 @@
-//! Effective Provider definitions are signed data, never Python entry points.
+//! Effective signed provider definitions.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,8 +29,6 @@ pub(crate) struct ProviderPolicy {
     pub(super) is_dev: bool,
     pub(super) catalogue_directory: PathBuf,
     pub(super) sample_directory: PathBuf,
-    pub(super) python_packages: Option<Arc<BTreeMap<String, String>>>,
-    pub(super) python_digests: Option<Arc<BTreeSet<String>>>,
     pub(super) catalogue: Option<Arc<CatalogueCache>>,
 }
 
@@ -93,8 +91,6 @@ impl ProviderPolicy {
             is_dev: env_label == "dev",
             catalogue_directory,
             sample_directory: PathBuf::from("/app/plugins/sample"),
-            python_packages: None,
-            python_digests: None,
             catalogue,
         })
     }
@@ -109,8 +105,7 @@ impl ProviderPolicy {
             .map_err(|_| {
                 sqlx::Error::Protocol("Plugin watermark is unreadable or invalid".into())
             })?;
-        // A configured remote authority must not be bypassed on a Rust
-        // cutover that forgot to mount the last watermark established by Python.
+        // Require a verified index whenever a remote authority is configured.
         accepted.map(Some).ok_or_else(|| {
             sqlx::Error::Protocol("Configured plugin watermark is unavailable".into())
         })
@@ -232,7 +227,7 @@ fn provider_endpoint(value: &str) -> Option<Url> {
 }
 
 fn normalize_endpoint(value: &str) -> String {
-    // Python str.strip also recognizes the four ASCII record separators.
+    // Trim whitespace and the four ASCII record separators.
     value
         .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
         .trim_end_matches('/')
@@ -367,7 +362,7 @@ pub(crate) enum EndpointMatch {
     Ambiguous,
 }
 
-/// Match a legacy configured endpoint to an effective signed declaration
+/// Match a configured endpoint to an effective signed declaration
 /// without guessing authority from a label or choosing between two claims.
 pub(crate) async fn match_endpoint(
     db: &mut PgConnection,
@@ -394,7 +389,7 @@ pub(crate) async fn match_endpoint(
 
 /// Hold inside a real transaction across definition resolution and the
 /// dependent configuration or execution admission. Plugin mutations take
-/// the matching exclusive transaction lock used by the Python registry.
+/// the matching exclusive transaction lock.
 pub(crate) async fn fence(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended('plugin-releases',0))")
         .execute(db)
@@ -438,13 +433,13 @@ pub(super) async fn effective(
     };
     let candidates: Vec<_> = selected.iter().filter(|row| {
         row.manifest().is_some_and(|manifest| {
-            manifest.native_providers()
+            manifest.provider_members().next().is_some()
                 && (manifest.host_supported(&policy.host_version)
                     || policy.forced(row.forced_host.as_deref()))
                 && !watermark.as_ref().is_some_and(|index| index.is_revoked(&row.digest))
                 && code.is_none_or(|code| {
                     manifest.provider_members()
-                        .is_some_and(|mut members| members.any(|item| item.code == code))
+                        .any(|item| item.code == code)
                 })
         })
     }).collect();

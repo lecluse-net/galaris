@@ -1,5 +1,5 @@
 {
-  "format_version": 2,
+  "format_version": 1,
   "code": "sample.preview",
   "version": "1.0.0",
   "label": { "fr": "Sample Conversion", "en": "Sample Preview Converter" },

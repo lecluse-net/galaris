@@ -246,6 +246,10 @@ agent_database_tests() {
                 exit 0
             fi
             if [ "$1" = "--filter" ]; then
+                if [[ "app::plugin::provider_tests::postgres_signed_provider_http_install_activate_replace_and_withdraw" == *"$4"* || "$4" == *"provider_router::tests::signed"* ]]; then
+                    printf "%s\n" "0.2.0" > /opt/galaris-version
+                    export PLUGIN_TRUSTED_PUBLISHERS="$2" PLUGIN_EXECUTABLE_PUBLISHERS="$3"
+                fi
                 filtered_tests "$4"
                 exit 0
             fi
@@ -340,6 +344,14 @@ checkout_database_test() {
 }
 
 if [[ "$scope" == "--agent-browser" ]]; then
+    plugin_test=false
+    for spec in "${playwright[@]}"; do
+        if [[ "${spec##*/}" == plugin-release-lifecycle.spec.mjs ]]; then
+            plugin_test=true
+            export GALARIS_BUILD_VERSION=0.3.2
+            break
+        fi
+    done
     pinned=false
     if [[ -n "${GALARIS_RELEASE_RUST_IMAGE:-}${GALARIS_RELEASE_FRONTEND_IMAGE:-}" ]]; then
         [[ "${GALARIS_RELEASE_RUST_IMAGE:-}" =~ ^sha256:[0-9a-f]{64}$ &&
@@ -360,6 +372,10 @@ if [[ "$scope" == "--agent-browser" ]]; then
         fi
     done
     "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 postgres
+    if "$plugin_test"; then
+        compose+=(-f compose.rust-plugin-tests.yaml)
+        "${compose[@]}" run --rm --no-deps --user 0:0 --entrypoint chown backend 65534:65534 /data/plugin-test-storage
+    fi
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
     reader=$(database -q < back/tests/agent/seed.sql)
     "${compose[@]}" up --no-build --detach --wait --wait-timeout 90 backend agent-ui

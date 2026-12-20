@@ -71,9 +71,9 @@ pub(crate) async fn test_saved_connection(state: &AppState, id: i32) -> Option<b
     let mut db = state.pool.acquire().await.ok()?;
     let (agent, code, values) = crate::app::connection::runtime::file_diagnostic(&mut db, id)
         .await.ok()??;
-    let client = values.and_then(|values| accounts::transport(
-        values, agent, id, &code, state.encryption.as_deref(),
-    ));
+    let client = accounts::active_transport(
+        &mut db, values?, agent, id, &code, state.encryption.as_deref(),
+    ).await.ok()?;
     drop(db);
     Some(match client {
         Some(dav) => dav.browse("", true).await.is_ok(),
@@ -167,7 +167,11 @@ impl Account<'_> {
         Ok(())
     }
     fn descriptor(&self, entry: &Entry) -> Value {
-        connected_descriptor(self.scheme, entry)
+        let mut result = connected_descriptor(self.scheme, entry);
+        if matches!(self.client, Transport::Plugin(_)) {
+            result["capabilities"] = if entry.directory { json!(["info","list"]) } else { json!(["info","read","copy"]) };
+        }
+        result
     }
 }
 
@@ -394,6 +398,7 @@ pub(super) async fn content(
         Transport::Samba(client) => {
             return samba_content(state, actor, &account, client, preview, headers).await;
         }
+        Transport::Plugin(files) => files.open(account.path).await,
         Transport::Nextcloud(dav) => dav.open(account.path).await,
         Transport::Affine(blobs) => blobs.open(account.path).await,
     }
@@ -622,7 +627,7 @@ pub(super) async fn mutate(
     match &account.client {
         Transport::Nextcloud(dav) => dav.mutate(&entry, name.as_deref()).await,
         Transport::Samba(smb) => smb.mutate(&entry, name.as_deref()).await,
-        Transport::Affine(_) => return Err(missing()),
+        Transport::Plugin(_) | Transport::Affine(_) => return Err(missing()),
     }
     .map_err(error)?;
 

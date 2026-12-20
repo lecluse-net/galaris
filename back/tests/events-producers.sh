@@ -76,7 +76,7 @@ check chat_room_preferences_are_personal_durable_and_fence_push chat.room.update
 check web_editor_discovers_mailboxes_for_exact_managed_account_only mail.outbound.submitting=1
 check chat_mail_approval_reviews_once_and_preserves_uncertain_delivery mail.outbound.approved=1 \
     mail.outbound.rejected=1
-check coexist_plugin_mutations_keep_samples_and_signed_selection_separate plugin.activated=1 \
+check plugin_mutations_keep_samples_and_signed_selection_separate plugin.activated=1 \
     plugin.deactivated=1 plugin.installed=1 plugin.removed=1
 check contact_forget_http_preserves_shares_counts_only_purged_bytes_and_fails_closed contact.forgotten=2
 check contact_http_preserves_private_scope_coordinates_and_identity_snapshot contact.created=2 \

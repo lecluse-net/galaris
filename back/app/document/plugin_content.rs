@@ -1,0 +1,196 @@
+//! Binary document storage stays native even when its editor is withdrawn.
+use super::attachment_metadata::upload::storage_error;
+use crate::{
+    app::plugin,
+    core::{
+        events::{self, Fact},
+        http::ApiError,
+        params::stored_value_in,
+        storage::{DiskIdentity, FileRegistration, StagedFile, configured_file_root},
+        websocket,
+    },
+};
+use axum::http::StatusCode;
+use serde_json::json;
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+
+pub(super) struct Upload {
+    file: Uuid,
+    stage: StagedFile,
+    disk: DiskIdentity,
+}
+
+fn invalid() -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid PNG document.")
+}
+
+async fn resolve(tx: &mut Tx<'_>, code: &str) -> Result<i32, ApiError> {
+    plugin::provider::fence(tx).await?;
+    plugin::document_formats(tx)
+        .await?
+        .into_iter()
+        .find(|format| format.code == code)
+        .map(|format| format.version)
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Document editor unavailable."))
+}
+
+fn validate(bytes: &[u8]) -> Result<(), ApiError> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().map_err(|_| invalid())?;
+    let info = reader.info();
+    if info.width > 2048 || info.height > 2048 || info.animation_control.is_some() {
+        return Err(invalid());
+    }
+    let mut frame = vec![0; reader.output_buffer_size().ok_or_else(invalid)?];
+    reader.next_frame(&mut frame).map_err(|_| invalid())?;
+    reader.finish().map_err(|_| invalid())?;
+    Ok(())
+}
+
+impl Upload {
+    async fn stage(tx: &mut Tx<'_>, user: i32, bytes: Vec<u8>) -> Result<Self, ApiError> {
+        let quota = super::text_edit::source_limit(
+            stored_value_in(&mut **tx, "MEMORY_RESOURCE_MAX_BYTES").await?,
+        )
+        .min(8 * 1024 * 1024);
+        if bytes.len() > quota {
+            return Err(invalid());
+        }
+        let bytes = tokio::task::spawn_blocking(move || {
+            validate(&bytes)?;
+            Ok::<_, ApiError>(bytes)
+        })
+        .await
+        .map_err(|_| ApiError::internal())??;
+        let root = configured_file_root().ok_or_else(ApiError::internal)?;
+        let disk = DiskIdentity::select(tx, &root)
+            .await
+            .map_err(storage_error)?;
+        let mut stage = disk.stage(quota as u64).await.map_err(storage_error)?;
+        stage.write(&bytes).await.map_err(storage_error)?;
+        let file = Uuid::new_v4();
+        FileRegistration {
+            id: file,
+            name: "document.png",
+            media_type: "image/png",
+            size_bytes: stage.size(),
+            sha256: &stage.sha256(),
+            created_by: Some(user),
+        }
+        .register(tx, None)
+        .await?;
+        Ok(Self { file, stage, disk })
+    }
+
+    pub(super) async fn commit(self, tx: Tx<'_>, fact: Fact) -> Result<(), ApiError> {
+        events::commit_with(tx, vec![fact], move |tx| {
+            StagedFile::commit_uploads(tx, [(self.stage, self.disk, self.file)], storage_error)
+        })
+        .await
+    }
+}
+
+async fn record(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    user: i32,
+    agent: Option<i32>,
+    topic: &str,
+) -> Result<(), ApiError> {
+    let notice: serde_json::Value = sqlx::query_scalar(
+        "INSERT INTO public.document_revisions
+          (id,document_id,revision,provider_code,resource_id,file_id,storage_kind,content_hash,
+           document_content_version,content_type,media_type,format_version,filename,title,metadata,author_user_id,author_agent_id)
+         SELECT $2,id,revision,provider_code,resource_id,file_id,storage_kind,content_hash,
+                true,content_type,media_type,format_version,filename,title,metadata,$3,$4
+         FROM public.documents WHERE id=$1
+         RETURNING jsonb_build_object('id',document_id,'node_kind','document','revision',revision,'media_type',media_type)"
+    ).bind(id).bind(Uuid::new_v4()).bind(agent.is_none().then_some(user)).bind(agent)
+        .fetch_one(&mut **tx).await?;
+    websocket::notify(tx, topic, None, notice).await?;
+    Ok(())
+}
+
+pub(super) async fn create(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    user: i32,
+    owner: Option<i32>,
+    agent: Option<i32>,
+    title: &str,
+    folder: &str,
+    code: &str,
+) -> Result<Upload, ApiError> {
+    let version = resolve(tx, code).await?;
+    let bytes = tokio::task::spawn_blocking(|| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(960, 640)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .map_err(|_| ApiError::internal())?;
+        Ok::<_, ApiError>(out.into_inner())
+    })
+    .await
+    .map_err(|_| ApiError::internal())??;
+    let upload = Upload::stage(tx, user, bytes).await?;
+    let share = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO public.share_configs(id,resource_kind,created_by) VALUES($1,'document',$2)",
+    )
+    .bind(share)
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
+    let metadata = if folder.is_empty() {
+        json!({})
+    } else {
+        json!({"document_path":folder})
+    };
+    sqlx::query(
+        "INSERT INTO public.documents(id,share_id,share_kind,title,owner_user_id,owner_agent_id,
+           document_format,format_version,provider_code,resource_id,file_id,storage_kind,content_type,media_type,
+           filename,content_hash,size_bytes,metadata,created_by)
+         VALUES($1,$2,'document',$3,$4,$5,$6,$7,'native',$8::uuid::text,$8,'file','binary','image/png',
+                'document.png',$9,$10,$11,$12)"
+    ).bind(id).bind(share).bind(title).bind(owner).bind(agent).bind(code).bind(version)
+        .bind(upload.file).bind(upload.stage.sha256()).bind(upload.stage.size() as i64)
+        .bind(metadata).bind(user).execute(&mut **tx).await?;
+    record(tx, id, user, agent, "document.create").await?;
+    Ok(upload)
+}
+
+pub(super) async fn revise(
+    tx: &mut Tx<'_>,
+    id: Uuid,
+    user: i32,
+    agent: Option<i32>,
+    code: &str,
+    bytes: Vec<u8>,
+) -> Result<Upload, ApiError> {
+    let version = resolve(tx, code).await?;
+    let upload = Upload::stage(tx, user, bytes).await?;
+    let changed = sqlx::query(
+        "UPDATE public.documents SET resource_id=$2::uuid::text,file_id=$2,content_hash=$3,
+         size_bytes=$4,revision=revision+1,lock_version=lock_version+1,updated_at=now()
+         WHERE id=$1 AND document_format=$5 AND format_version=$6 AND storage_kind='file'
+           AND provider_code='native' AND content_type='binary' AND media_type='image/png'",
+    )
+    .bind(id)
+    .bind(upload.file)
+    .bind(upload.stage.sha256())
+    .bind(upload.stage.size() as i64)
+    .bind(code)
+    .bind(version)
+    .execute(&mut **tx)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Incompatible document format.",
+        ));
+    }
+    record(tx, id, user, agent, "document.update").await?;
+    Ok(upload)
+}

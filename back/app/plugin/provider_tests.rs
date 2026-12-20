@@ -54,8 +54,6 @@ pub(crate) fn fixture_policy() -> ProviderPolicy {
         is_dev: false,
         catalogue_directory: std::env::temp_dir().join(Uuid::new_v4().simple().to_string()),
         sample_directory: std::env::temp_dir().join(Uuid::new_v4().simple().to_string()),
-        python_packages: None,
-        python_digests: None,
         catalogue: None,
     }
 }
@@ -73,7 +71,7 @@ pub(crate) fn fixture_archive(
     let definition =
         json!({"base_url":endpoint,"auth_type":auth_type,"protocol":"chat_completions"});
     let definition = serde_json::to_vec(&definition).unwrap();
-    zip(code, version, 3, &definition, &definition, false)
+    zip(code, version, 1, &definition, &definition, false)
 }
 
 pub(crate) fn fixture_archive_with_aliases(
@@ -90,7 +88,7 @@ pub(crate) fn fixture_archive_with_aliases(
         "aliases":aliases,
     }))
     .unwrap();
-    zip(code, version, 3, &definition, &definition, false)
+    zip(code, version, 1, &definition, &definition, false)
 }
 
 fn zip(
@@ -107,12 +105,11 @@ fn zip(
         "minimum_galaris_version":"0.1.0", "maximum_galaris_version_exclusive":"0.3.0",
         "contributions":[{
             "family":"llm_provider", "code":code, "label":labels,
-            "contract_version":if format == 3 {2} else {1},
+            "contract_version":1,
             "sha256":hex::encode(Sha256::digest(declared)),
         }],
     })).unwrap();
-    let extension = if format == 3 { "json" } else { "py" };
-    let backend = format!("backend/{code}.{extension}");
+    let backend = format!("backend/{code}.json");
     signed_zip(&manifest, &[(backend.as_str(), stored)], extra)
 }
 
@@ -149,14 +146,14 @@ fn content_bundle(code: &str, data: &[u8], module: Option<&[u8]>) -> Vec<u8> {
         entry["version"] = json!(1);
         entry["frontend_sha256"] = json!(hex::encode(Sha256::digest(module)));
         vec![
-            (format!("backend/{code}.py"), data),
+            (format!("backend/{code}.json"), data),
             (format!("frontend/{code}.mjs"), module),
         ]
     } else {
         vec![(format!("data/{code}.json"), data)]
     };
     let manifest = serde_json::to_vec(&json!({
-        "format_version":2, "code":code, "version":"3.0.0", "label":labels, "description":labels,
+        "format_version":1, "code":code, "version":"3.0.0", "label":labels, "description":labels,
         "minimum_galaris_version":"0.1.0", "maximum_galaris_version_exclusive":"0.3.0",
         "contributions":[entry],
     }))
@@ -178,7 +175,7 @@ fn templates_require_json_and_document_assets_do_not_execute_the_backend() {
         InvalidArchive::Invalid
     );
     let js = b"export default {}";
-    let bundle = content_bundle(code, b"raise NotImplementedError()", Some(js));
+    let bundle = content_bundle(code, br#"{"codec":"png"}"#, Some(js));
     let verified = archive::read(&bundle, &policy.publishers).unwrap();
     assert_eq!(verified.frontend[code].as_slice(), js);
     assert!(verified.templates.is_empty());
@@ -186,7 +183,7 @@ fn templates_require_json_and_document_assets_do_not_execute_the_backend() {
 }
 
 #[test]
-fn signed_definition_binds_exact_endpoint_and_auth_without_executing_legacy_python() {
+fn signed_definition_binds_exact_endpoint_and_auth() {
     let code = "synthetic.provider";
     let policy = fixture_policy();
     let archive = fixture_archive(
@@ -210,14 +207,15 @@ fn signed_definition_binds_exact_endpoint_and_auth_without_executing_legacy_pyth
         archive::read(&archive, &Default::default()).unwrap_err(),
         InvalidArchive::Untrusted,
     );
-    let legacy = b"raise NotImplementedError('not executed')";
-    let archive = zip(code, "1.0.0", 2, legacy, legacy, false);
-    let candidate = archive::read(&archive, &policy.publishers).unwrap();
-    assert!(!candidate.manifest.native_providers() && candidate.providers.is_empty());
+    let unknown = zip(code, "1.0.0", 2, b"{}", b"{}", false);
+    assert_eq!(
+        archive::read(&unknown, &policy.publishers).unwrap_err(),
+        InvalidArchive::Invalid
+    );
 }
 
 #[test]
-fn signed_aliases_match_only_declared_endpoints_with_python_normalization() {
+fn signed_aliases_match_only_declared_endpoints() {
     let policy = fixture_policy();
     let base = "https://provider.example.invalid/v1";
     let alias = "https://alias.example.invalid/Legacy/V1";
@@ -278,7 +276,7 @@ fn signed_aliases_match_only_declared_endpoints_with_python_normalization() {
     };
     let signed = source(alias);
     let altered = source("https://altered.example.invalid/v1");
-    let bundle = zip("synthetic.provider", "1.0.0", 3, &signed, &altered, false);
+    let bundle = zip("synthetic.provider", "1.0.0", 1, &signed, &altered, false);
     assert_eq!(
         archive::read(&bundle, &policy.publishers).unwrap_err(),
         InvalidArchive::Signature
@@ -292,11 +290,11 @@ fn rejects_changed_member_undeclared_member_and_unsafe_provider_definition() {
     let valid = br#"{"base_url":"https://provider.example.invalid/v1","auth_type":"api_key","protocol":"chat_completions"}"#;
     for (archive, error) in [
         (
-            zip(code, "1.0.0", 3, valid, b"{}", false),
+            zip(code, "1.0.0", 1, valid, b"{}", false),
             InvalidArchive::Signature,
         ),
         (
-            zip(code, "1.0.0", 3, valid, valid, true),
+            zip(code, "1.0.0", 1, valid, valid, true),
             InvalidArchive::Invalid,
         ),
         (
@@ -391,7 +389,12 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
             .unwrap(),
         "rust_test"
     );
-    let editor = token(&pool, "editor", &["PLUGIN_EDIT"]).await;
+    let editor = token(
+        &pool,
+        "editor",
+        &["PLUGIN_EDIT", "DOCUMENT_ACCESS", "DOCUMENT_EDIT"],
+    )
+    .await;
     let reader = token(&pool, "reader", &["PLUGIN_ACCESS"]).await;
     let policy = fixture_policy();
     let state = AppState {
@@ -402,7 +405,9 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/plugins", listener.local_addr().unwrap());
-    let app = router::routes(Ok(policy.clone())).with_state(state.clone());
+    let app = router::routes(Ok(policy.clone()))
+        .merge(crate::app::document::routes())
+        .with_state(state.clone());
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -464,14 +469,6 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
         )
         .await
     };
-    let legacy = b"# historical executable is not a native definition";
-    let historical = zip(&code, "0.9.0", 2, legacy, legacy, false);
-    let blocked = inspect(&historical).await;
-    assert_eq!(blocked["compatibility"], "legacy_executable");
-    assert_eq!(
-        install(&historical, &blocked, StatusCode::CONFLICT).await["detail"],
-        "legacy_executable"
-    );
     let first = inspect(&bytes).await;
     assert_eq!(first["compatibility"], "supported");
     let catalogue = format!("{base}/catalog");
@@ -592,12 +589,16 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
         .await
         .unwrap();
     assert_eq!(
-        provider::match_endpoint(&mut altered, &policy, &supplied_alias).await.unwrap(),
+        provider::match_endpoint(&mut altered, &policy, &supplied_alias)
+            .await
+            .unwrap(),
         EndpointMatch::Unique(resolved.clone()),
     );
     altered.rollback().await.unwrap();
     assert_eq!(
-        provider::match_endpoint(&mut conn, &policy, &supplied_alias).await.unwrap(),
+        provider::match_endpoint(&mut conn, &policy, &supplied_alias)
+            .await
+            .unwrap(),
         EndpointMatch::Ambiguous,
     );
     change_other("deactivate").await;
@@ -717,21 +718,14 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
         StatusCode::NOT_FOUND,
     )
     .await;
-    // Simulate an executable installed under the historical catalogue policy.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let coexist = format!("http://{}/api/plugins", listener.local_addr().unwrap());
-    let app = router::configured_routes(Ok(policy.clone()), true).with_state(state);
-    let coexist_server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
     let drawing = format!("synthetic.drawing-{}", Uuid::new_v4().simple());
     let js = b"export default {}";
-    let document = content_bundle(&drawing, b"# trusted fixture", Some(js));
+    let document = content_bundle(&drawing, br#"{"codec":"png"}"#, Some(js));
     let bundled = archive::read(&document, &policy.publishers).unwrap();
     let asset_url = format!("{base}/assets/{}/{drawing}.mjs", bundled.digest);
     let installed = receive(
         client
-            .post(format!("{coexist}/install"))
+            .post(format!("{base}/install"))
             .bearer_auth(&editor)
             .multipart(
                 upload(&document)
@@ -744,66 +738,111 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     assert_eq!(installed["installed"], true);
     assert_eq!(installed["active"], false);
     assert_eq!(installed["selected"], false);
-    for endpoint in [&base, &coexist] {
-        let activate = |token: &str| {
-            client
-                .post(format!("{endpoint}/{drawing}/3.0.0/activate"))
-                .bearer_auth(token)
-                .json(&json!({"host_identity":policy.host_identity}))
-        };
-        receive(activate(&reader), StatusCode::FORBIDDEN).await;
-        let error = receive(activate(&editor), StatusCode::CONFLICT).await;
-        assert_eq!(error["detail"], "unsupported_runtime");
-    }
-    // A previous installation could have selected the release. A separate
-    // durable event is still needed before the browser can access the asset.
-    let release: i32 = sqlx::query_scalar(
-        "UPDATE public.plugin_releases SET active=true
-         WHERE code=$1 AND digest=$2 AND installed AND NOT active RETURNING id",
-    )
-    .bind(&drawing)
-    .bind(&bundled.digest)
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap();
     receive(client.get(&asset_url), StatusCode::NOT_FOUND).await;
-    sqlx::query("INSERT INTO public.plugin_events (release_id, operation, forced) VALUES($1, 'activated', false)")
-        .bind(release).execute(&mut *conn).await.unwrap();
+    let activate = |token: &str| {
+        client
+            .post(format!("{base}/{drawing}/3.0.0/activate"))
+            .bearer_auth(token)
+            .json(&json!({"host_identity":policy.host_identity}))
+    };
+    receive(activate(&reader), StatusCode::FORBIDDEN).await;
+    let selected = receive(activate(&editor), StatusCode::OK).await;
+    assert_eq!(selected["active"], true);
+    let release: i32 =
+        sqlx::query_scalar("SELECT id FROM public.plugin_releases WHERE code=$1 AND active")
+            .bind(&drawing)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
     let response = client.get(&asset_url).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["cache-control"], "no-store");
     assert_eq!(response.bytes().await.unwrap().as_ref(), js);
-    // A coexistence reader additionally requires a live generation from the
-    // API process. An unlocked file left behind after a crash is not enough.
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let asset = format!("{coexist}/assets/{}/{drawing}.mjs", bundled.digest);
-    let detail = format!("{coexist}/{drawing}");
-    receive(client.get(&asset), StatusCode::NOT_FOUND).await;
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&policy.catalogue_directory)
+    let root = crate::core::storage::configured_file_root().unwrap();
+    assert!(root.starts_with(std::env::temp_dir()));
+    std::fs::create_dir_all(&root).unwrap();
+    sqlx::query("INSERT INTO public.file_stores(id,code) VALUES(gen_random_uuid(),'disk') ON CONFLICT(code) DO NOTHING")
+        .execute(&pool).await.unwrap();
+    let store: Uuid = sqlx::query_scalar("SELECT id FROM public.file_stores WHERE code='disk'")
+        .fetch_one(&pool)
+        .await
         .unwrap();
-    let mut snapshot = std::fs::OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(policy.catalogue_directory.join(".python-active.json"))
+    let marker = root.join(".store-uuid");
+    if marker.exists() {
+        assert_eq!(
+            std::fs::read_to_string(marker).unwrap().trim(),
+            store.to_string()
+        );
+    } else {
+        std::fs::write(marker, store.to_string()).unwrap();
+    }
+    let owner: i32 =
+        sqlx::query_scalar("SELECT user_id FROM public.user_tokens WHERE token_hash=$1")
+            .bind(hex::encode(Sha256::digest(editor.as_bytes())))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let documents = format!("{}/documents", base.trim_end_matches("/plugins"));
+    let formats = async || {
+        receive(
+            client
+                .get(format!("{documents}/formats"))
+                .bearer_auth(&editor),
+            StatusCode::OK,
+        )
+        .await
+    };
+    assert!(
+        formats()
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["code"] == drawing)
+    );
+    let created = receive(client.post(&documents).bearer_auth(&editor).json(&json!({
+        "owner_kind":"user","owner_id":owner,"title":"Synthetic drawing","document_format":drawing
+    })), StatusCode::CREATED).await;
+    let url = format!("{documents}/{}", created["id"].as_str().unwrap());
+    let mut image = Cursor::new(Vec::new());
+    image::RgbaImage::new(12, 12)
+        .write_to(&mut image, image::ImageFormat::Png)
         .unwrap();
-    snapshot.lock().unwrap();
-    snapshot
-        .write_all(&serde_json::to_vec(&[&bundled.digest]).unwrap())
-        .unwrap();
-    let published = receive(client.get(&detail).bearer_auth(&reader), StatusCode::OK).await;
-    assert_eq!(published["releases"][0]["active"], true);
-    let module = client.get(&asset).send().await.unwrap();
-    assert_eq!(module.status(), StatusCode::OK);
-    assert_eq!(module.bytes().await.unwrap().as_ref(), js);
-    drop(snapshot);
-    receive(client.get(&asset), StatusCode::NOT_FOUND).await;
-    let stopped = receive(client.get(&detail).bearer_auth(&reader), StatusCode::OK).await;
-    assert_eq!(stopped["releases"][0]["active"], false);
-    assert_eq!(stopped["releases"][0]["selected"], true);
-    coexist_server.abort();
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let edit = |bytes: &[u8]| {
+        client
+            .patch(&url)
+            .bearer_auth(&editor)
+            .header("x-editorial-profile-version", "1")
+            .json(&json!({"expected_revision":1,"payload":{"base64":STANDARD.encode(bytes)}}))
+    };
+    receive(edit(b"invalid"), StatusCode::UNPROCESSABLE_ENTITY).await;
+    assert_eq!(
+        receive(edit(image.get_ref()), StatusCode::OK).await["revision"],
+        2
+    );
+    receive(edit(image.get_ref()), StatusCode::CONFLICT).await;
+    let rename = || {
+        client.patch(&url).bearer_auth(&editor).json(
+            &json!({"expected_lock_version":2,"title":"Updated drawing","keywords":["drawing"]}),
+        )
+    };
+    let renamed = receive(rename(), StatusCode::OK).await;
+    assert_eq!(renamed["revision"], 2);
+    assert_eq!(renamed["title"], "Updated drawing");
+    receive(rename(), StatusCode::CONFLICT).await;
+    let restore = |revision: i32, expected: i32| {
+        client
+            .post(format!("{url}/content-revisions/{revision}/restore"))
+            .bearer_auth(&editor)
+            .json(&json!({"expected_revision":expected}))
+    };
+    assert_eq!(
+        receive(restore(1, 2), StatusCode::OK).await["content_hash"],
+        created["content_hash"]
+    );
+    assert_eq!(receive(restore(2, 3), StatusCode::OK).await["revision"], 4);
+    std::fs::create_dir_all(&policy.catalogue_directory).unwrap();
     let catalogue_key = SigningKey::from_bytes(&[29; 32]);
     let cache = CatalogueCache::new(
         &policy.catalogue_directory,
@@ -832,20 +871,39 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
         Some(body)
     };
     let invalid = async |url, limit| response(url, limit, &[0; 64]);
-    assert!(super::maintenance::refresh(&pool, &withdrawn, invalid).await.is_err());
-    assert!(sqlx::query_scalar::<_, bool>(
-        "SELECT active AND NOT revoked FROM public.plugin_releases WHERE id=$1"
-    ).bind(release).fetch_one(&mut *conn).await.unwrap());
+    assert!(
+        super::maintenance::refresh(&pool, &withdrawn, invalid)
+            .await
+            .is_err()
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT active AND NOT revoked FROM public.plugin_releases WHERE id=$1"
+        )
+        .bind(release)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+    );
     let valid = async |url, limit| response(url, limit, &signature);
-    super::maintenance::refresh(&pool, &withdrawn, valid).await.unwrap();
-    let (active, revoked, retained): (bool, bool, Vec<u8>) = sqlx::query_as(
-        "SELECT active, revoked, archive FROM public.plugin_releases WHERE id=$1"
-    ).bind(release).fetch_one(&mut *conn).await.unwrap();
+    super::maintenance::refresh(&pool, &withdrawn, valid)
+        .await
+        .unwrap();
+    let (active, revoked, retained): (bool, bool, Vec<u8>) =
+        sqlx::query_as("SELECT active, revoked, archive FROM public.plugin_releases WHERE id=$1")
+            .bind(release)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
     assert!(!active && revoked);
     assert_eq!(retained, document);
     // Network failure and startup replay both retain the signed withdrawal.
-    super::maintenance::refresh(&pool, &withdrawn, async |_, _| None).await.unwrap();
-    super::registry::apply_revocations(&pool, &withdrawn).await.unwrap();
+    super::maintenance::refresh(&pool, &withdrawn, async |_, _| None)
+        .await
+        .unwrap();
+    super::registry::apply_revocations(&pool, &withdrawn)
+        .await
+        .unwrap();
     let receipts: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM public.plugin_events WHERE release_id=$1 AND operation='revoked'",
     )
@@ -854,6 +912,26 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     .await
     .unwrap();
     assert_eq!(receipts, 1);
+    receive(restore(1, 4), StatusCode::CONFLICT).await;
+    assert!(
+        !formats()
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["code"] == drawing)
+    );
+    let source = client
+        .get(format!("{url}/source"))
+        .bearer_auth(&editor)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(source.status(), StatusCode::OK);
+    assert_eq!(
+        source.bytes().await.unwrap().as_ref(),
+        image.get_ref().as_slice()
+    );
     std::fs::remove_dir_all(&policy.catalogue_directory).unwrap();
     receive(client.get(&asset_url), StatusCode::NOT_FOUND).await;
     server.abort();
@@ -908,7 +986,7 @@ rest_config:
 
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL rust_test"]
-async fn postgres_coexist_plugin_mutations_keep_samples_and_signed_selection_separate() {
+async fn postgres_plugin_mutations_keep_samples_and_signed_selection_separate() {
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -940,7 +1018,7 @@ async fn postgres_coexist_plugin_mutations_keep_samples_and_signed_selection_sep
     .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/plugins", listener.local_addr().unwrap());
-    let app = router::configured_routes(Ok(policy.clone()), true).with_state(AppState {
+    let app = router::routes(Ok(policy.clone())).with_state(AppState {
         pool: pool.clone(),
         encryption: None,
         secure_cookies: false,
@@ -1070,4 +1148,52 @@ async fn postgres_coexist_plugin_mutations_keep_samples_and_signed_selection_sep
     assert_eq!(events, ["removed", "deactivated", "activated", "installed"]);
     server.abort();
     std::fs::remove_dir_all(&policy.sample_directory).unwrap();
+}
+
+#[test]
+fn signed_protocols_limit_preview_types_and_readable_files() {
+    let policy = fixture_policy();
+    let code = "synthetic.files";
+    let labels = json!({"en":"Fixture","fr":"Exemple"});
+    let build = |family: &str, config: Value| {
+        let bytes = serde_json::to_vec(&config).unwrap();
+        let manifest = serde_json::to_vec(&json!({
+            "format_version":1,"code":code,"version":"1.0.0","label":labels,"description":labels,
+            "minimum_galaris_version":"0.1.0","maximum_galaris_version_exclusive":"1.0.0",
+            "contributions":[{"family":family,"code":code,"label":labels,"contract_version":1,
+                "sha256":hex::encode(Sha256::digest(&bytes))}]
+        }))
+        .unwrap();
+        let zip = signed_zip(
+            &manifest,
+            &[("backend/synthetic.files.json", &bytes)],
+            false,
+        );
+        archive::read(&zip, &policy.publishers)
+    };
+    let files = |name| {
+        build(
+            "file_share_protocol",
+            json!({"transport":"http_bearer","names":[name]}),
+        )
+    };
+    assert_eq!(files("note.txt").unwrap().files[code], ["note.txt"]);
+    for name in [
+        "..",
+        "/secret",
+        "a?b",
+        "a#b",
+        "%2f",
+        "https://other.invalid",
+    ] {
+        assert_eq!(files(name).unwrap_err(), InvalidArchive::Invalid);
+    }
+    let preview = |kind| {
+        build(
+            "preview_converter",
+            json!({"converter":kind,"extension":".note"}),
+        )
+    };
+    assert_eq!(preview("utf8").unwrap().previews[".note"], code);
+    assert_eq!(preview("html").unwrap_err(), InvalidArchive::Invalid);
 }

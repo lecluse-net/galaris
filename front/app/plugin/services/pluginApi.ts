@@ -2,7 +2,7 @@ import api from '@/core/api'
 import { isAxiosError } from 'axios'
 
 export type PluginCompatibility = 'supported' | 'host_version' | 'untrusted_publisher' | 'unsupported_service'
-  | 'native_publisher_required' | 'legacy_executable' | 'revoked' | 'unsupported_runtime'
+  | 'native_publisher_required' | 'revoked' | 'unsupported_runtime'
 export type PluginAction = 'activate' | 'deactivate' | 'remove'
 
 export interface LocalizedPluginText {
@@ -26,8 +26,6 @@ interface PluginIdentity {
 export interface PluginManifest extends PluginIdentity {
   minimum_galaris_version: string
   maximum_galaris_version_exclusive: string
-  python_requirements?: string[]
-  runtime_requirements?: { code: string; image: string }[]
 }
 
 export interface PluginPreview {

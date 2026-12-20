@@ -36,6 +36,9 @@ pub(super) struct VerifiedArchive {
     pub providers: Vec<ProviderDeclaration>,
     pub templates: BTreeMap<String, Vec<u8>>,
     pub frontend: BTreeMap<String, Vec<u8>>,
+    pub documents: Vec<super::DocumentFormat>,
+    pub previews: BTreeMap<String, String>,
+    pub files: BTreeMap<String, Vec<String>>,
     pub presets: Vec<serde_json::Value>,
     pub presets_supported: bool,
 }
@@ -133,13 +136,18 @@ pub(super) fn read(
     let mut providers = Vec::new();
     let mut templates = BTreeMap::new();
     let mut frontend = BTreeMap::new();
+    let mut documents = Vec::new();
+    let mut previews = BTreeMap::new();
+    let mut files = BTreeMap::new();
     let mut presets = Vec::new();
     let mut presets_supported = true;
     for item in manifest.members() {
         let (path, expected) = match &item {
             Member::Template(code, hash) => (format!("data/{code}.json"), *hash),
             Member::Frontend(code, hash) => (format!("frontend/{code}.mjs"), *hash),
-            Member::Backend(code, hash) => (format!("backend/{code}.py"), *hash),
+            Member::Document(code, hash, ..)
+            | Member::Preview(code, hash)
+            | Member::Files(code, hash) => (format!("backend/{code}.json"), *hash),
             Member::Provider(asset) => (format!("backend/{}.json", asset.code), asset.sha256),
             Member::Preset(code, hash) => (format!("services/{code}.yaml"), *hash),
         };
@@ -161,7 +169,38 @@ pub(super) fn read(
                 ProviderDeclaration::from_member(item.code, item.label, &digest, &data)
                     .ok_or(InvalidArchive::ProviderDefinition)?,
             ),
-            Member::Backend(..) => {} // The Python source is never parsed or run.
+            Member::Document(code, _, version, label) => {
+                let format = super::DocumentFormat::parse(code, version, label, &digest, &data)
+                    .ok_or(InvalidArchive::Invalid)?;
+                documents.push(format);
+            }
+            Member::Preview(code, _) => {
+                let config: Preview =
+                    serde_json::from_slice(&data).map_err(|_| InvalidArchive::Invalid)?;
+                if config.converter != "utf8"
+                    || !config.extension.starts_with('.')
+                    || !safe_name(&config.extension[1..])
+                    || previews.contains_key(&config.extension)
+                {
+                    return Err(InvalidArchive::Invalid);
+                }
+                previews.insert(config.extension, code.to_owned());
+            }
+            Member::Files(code, _) => {
+                let config: Files =
+                    serde_json::from_slice(&data).map_err(|_| InvalidArchive::Invalid)?;
+                let mut unique = std::collections::BTreeSet::new();
+                if config.transport != "http_bearer"
+                    || !(1..=16).contains(&config.names.len())
+                    || config
+                        .names
+                        .iter()
+                        .any(|name| !safe_name(name) || !unique.insert(name))
+                {
+                    return Err(InvalidArchive::Invalid);
+                }
+                files.insert(code.to_owned(), config.names);
+            }
             Member::Preset(code, _) => {
                 let (preset, supported) = super::presets::parse(
                     &data,
@@ -186,7 +225,35 @@ pub(super) fn read(
         providers,
         templates,
         frontend,
+        documents,
+        previews,
+        files,
         presets,
         presets_supported,
     })
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preview {
+    converter: String,
+    extension: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Files {
+    transport: String,
+    names: Vec<String>,
+}
+
+fn safe_name(value: &str) -> bool {
+    value.len() <= 128
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }

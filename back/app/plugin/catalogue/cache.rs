@@ -1,4 +1,4 @@
-//! Persist the exact signed index in the Python-compatible per-origin cache.
+//! Persist the exact signed index in the per-origin cache.
 
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},

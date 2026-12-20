@@ -65,14 +65,13 @@ impl Contribution {
         !matches!(self, Self::ServicePreset(_) | Self::DataTemplate(_))
     }
 
-    fn normalize(&mut self, plugin: &str, format_version: u32) -> bool {
+    fn normalize(&mut self, plugin: &str) -> bool {
         let is_preset = matches!(self, Self::ServicePreset(_));
-        let native_provider = format_version == 3 && matches!(self, Self::LlmProvider(_));
-        if !is_preset && format_version != 2 && !native_provider {
-            return false;
-        }
         let (code, label, contract_version, sha256) = match self {
             Self::DocumentFormat(format) => {
+                if format.code.len() > 80 {
+                    return false;
+                }
                 strip(&mut format.frontend_sha256);
                 if !(1..=99_999).contains(&format.version) || !digest(&format.frontend_sha256) {
                     return false;
@@ -97,7 +96,7 @@ impl Contribution {
         };
         strip(code);
         strip(sha256);
-        contract_version == (if native_provider { 2 } else { 1 })
+        contract_version == 1
             && digest(sha256)
             && label.normalize()
             && if is_preset {
@@ -114,32 +113,6 @@ impl Contribution {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct RuntimeRequirement {
-    code: String,
-    image: String,
-}
-
-impl RuntimeRequirement {
-    fn normalize(&mut self) -> bool {
-        strip(&mut self.code);
-        strip(&mut self.image);
-        self.image.len() <= 255
-            && plugin_code(&self.code)
-            && self
-                .image
-                .split_once("@sha256:")
-                .is_some_and(|(image, hash)| {
-                    digest(hash)
-                        && image.bytes().next().is_some_and(lower_alphanumeric)
-                        && image
-                            .bytes()
-                            .all(|byte| lower_alphanumeric(byte) || b".:/_-".contains(&byte))
-                })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
     format_version: u32,
     pub(super) code: String,
@@ -149,10 +122,6 @@ pub(super) struct Manifest {
     minimum_galaris_version: String,
     maximum_galaris_version_exclusive: String,
     contributions: Vec<Contribution>,
-    #[serde(default)]
-    python_requirements: Vec<String>,
-    #[serde(default)]
-    runtime_requirements: Vec<RuntimeRequirement>,
 }
 
 impl Manifest {
@@ -168,40 +137,23 @@ impl Manifest {
         let valid_range = version(&self.minimum_galaris_version)
             .zip(version(&self.maximum_galaris_version_exclusive))
             .is_some_and(|(min, max)| min < max);
-        if !matches!(self.format_version, 1..=3)
+        if self.format_version != 1
             || !plugin_code(&self.code)
             || !self.label.normalize()
             || !self.description.normalize()
             || version(&self.version).is_none()
             || !valid_range
             || !(1..=16).contains(&self.contributions.len())
-            || self.python_requirements.len() > 20
-            || self.runtime_requirements.len() > 8
-        {
-            return false;
-        }
-        if (!self.python_requirements.is_empty() || !self.runtime_requirements.is_empty())
-            && (self.format_version != 2
-                || !self.contributions.iter().any(Contribution::is_executable))
         {
             return false;
         }
         let mut distinct = BTreeSet::new();
         for item in &mut self.contributions {
-            if !item.normalize(&self.code, self.format_version) || !distinct.insert(item.code()) {
+            if !item.normalize(&self.code) || !distinct.insert(item.code()) {
                 return false;
             }
         }
-        let mut distinct = BTreeSet::new();
-        for item in &mut self.runtime_requirements {
-            if !item.normalize() || !distinct.insert(&item.code) {
-                return false;
-            }
-        }
-        self.python_requirements.iter_mut().all(|item| {
-            strip(item);
-            python_requirement(item)
-        })
+        true
     }
 
     pub(super) fn host_supported(&self, host: &str) -> bool {
@@ -211,26 +163,15 @@ impl Manifest {
         })
     }
 
-    pub(super) fn provider_members(&self) -> Option<impl Iterator<Item = ProviderMember<'_>>> {
-        (self.format_version >= 2
-            && self
-                .contributions
-                .iter()
-                .all(|item| matches!(item, Contribution::LlmProvider(_))))
-        .then(|| {
-            self.contributions.iter().filter_map(|item| match item {
-                Contribution::LlmProvider(asset) => Some(ProviderMember {
-                    code: &asset.code,
-                    label: &asset.label.en,
-                    sha256: &asset.sha256,
-                }),
-                _ => None,
-            })
+    pub(super) fn provider_members(&self) -> impl Iterator<Item = ProviderMember<'_>> {
+        self.contributions.iter().filter_map(|item| match item {
+            Contribution::LlmProvider(asset) => Some(ProviderMember {
+                code: &asset.code,
+                label: &asset.label.en,
+                sha256: &asset.sha256,
+            }),
+            _ => None,
         })
-    }
-
-    pub(super) fn native_providers(&self) -> bool {
-        self.format_version == 3 && self.provider_members().is_some()
     }
 
     pub(super) fn file_protocols(&self) -> Vec<String> {
@@ -251,25 +192,11 @@ impl Manifest {
 
     pub(super) fn file_protocol_labels(&self) -> impl Iterator<Item = (&str, &str)> {
         self.contributions.iter().filter_map(|item| match item {
-            Contribution::FileShareProtocol(asset) => Some((asset.code.as_str(), asset.label.en.as_str())),
+            Contribution::FileShareProtocol(asset) => {
+                Some((asset.code.as_str(), asset.label.en.as_str()))
+            }
             _ => None,
         })
-    }
-
-    pub(super) fn python_format(&self) -> bool {
-        matches!(self.format_version, 1 | 2)
-    }
-
-    pub(super) fn python_requirements(&self) -> &[String] {
-        &self.python_requirements
-    }
-
-    pub(super) fn runtime_requirements(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.runtime_requirements.iter().map(|item| (item.code.as_str(), item.image.as_str()))
-    }
-
-    pub(super) fn requires_runtime(&self) -> bool {
-        !self.python_requirements.is_empty() || !self.runtime_requirements.is_empty()
     }
 
     pub(super) fn members(&self) -> impl Iterator<Item = Member<'_>> {
@@ -279,10 +206,10 @@ impl Manifest {
                     (Member::Template(&asset.code, &asset.sha256), None)
                 }
                 Contribution::DocumentFormat(asset) => (
-                    Member::Backend(&asset.code, &asset.sha256),
+                    Member::Document(&asset.code, &asset.sha256, asset.version, &asset.label),
                     Some(Member::Frontend(&asset.code, &asset.frontend_sha256)),
                 ),
-                Contribution::LlmProvider(asset) if self.format_version == 3 => (
+                Contribution::LlmProvider(asset) => (
                     Member::Provider(ProviderMember {
                         code: &asset.code,
                         label: &asset.label.en,
@@ -290,10 +217,11 @@ impl Manifest {
                     }),
                     None,
                 ),
-                Contribution::PreviewConverter(asset)
-                | Contribution::LlmProvider(asset)
-                | Contribution::FileShareProtocol(asset) => {
-                    (Member::Backend(&asset.code, &asset.sha256), None)
+                Contribution::PreviewConverter(asset) => {
+                    (Member::Preview(&asset.code, &asset.sha256), None)
+                }
+                Contribution::FileShareProtocol(asset) => {
+                    (Member::Files(&asset.code, &asset.sha256), None)
                 }
                 Contribution::ServicePreset(asset) => {
                     (Member::Preset(&asset.code, &asset.sha256), None)
@@ -306,7 +234,9 @@ impl Manifest {
 
 pub(super) enum Member<'a> {
     Template(&'a str, &'a str),
-    Backend(&'a str, &'a str),
+    Document(&'a str, &'a str, u32, &'a Labels),
+    Preview(&'a str, &'a str),
+    Files(&'a str, &'a str),
     Frontend(&'a str, &'a str),
     Provider(ProviderMember<'a>),
     Preset(&'a str, &'a str),
@@ -364,20 +294,4 @@ pub(super) fn version(value: &str) -> Option<[u32; 3]> {
         *output = part.parse().ok()?;
     }
     parts.next().is_none().then_some(parsed)
-}
-
-fn python_requirement(value: &str) -> bool {
-    value.len() <= 128
-        && value.split_once("==").is_some_and(|(package, version)| {
-            let valid = |value: &str, extra: &[u8]| {
-                value
-                    .bytes()
-                    .next()
-                    .is_some_and(|byte| byte.is_ascii_alphanumeric())
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || extra.contains(&byte))
-            };
-            valid(package, b"_.-") && valid(version, b"_.+!-")
-        })
 }

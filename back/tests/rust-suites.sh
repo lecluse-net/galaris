@@ -163,7 +163,7 @@ event_consumer_cases=(
     app::agent::team_membership::tests::postgres_agent_team_membership_http_preserves_roles_projection_and_audit
     app::skill::router::tests::postgres_skill_ownership_replays_receipts_and_revokes_earlier_owners_and_grants
     core::user::session_reads::postgres_auth_session_reads_recheck_credentials
-    app::plugin::provider_tests::postgres_coexist_plugin_mutations_keep_samples_and_signed_selection_separate
+    app::plugin::provider_tests::postgres_plugin_mutations_keep_samples_and_signed_selection_separate
 )
 
 # The instrumented binary and the PostgreSQL fixtures share a container.

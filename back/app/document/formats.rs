@@ -79,11 +79,28 @@ async fn formats(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
-) -> Result<Json<&'static [Value]>, ApiError> {
+) -> Result<Json<Vec<Value>>, ApiError> {
     authorize::require_any(
         &state.pool, &actor, &headers, &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
     ).await?;
-    Ok(Json(catalogue()))
+    let mut formats = catalogue().to_vec();
+    let mut db = state.pool.acquire().await?;
+    let plugins = crate::app::plugin::document_formats(&mut db).await.unwrap_or_else(|error| {
+        tracing::warn!(?error, "Document plugins unavailable");
+        Vec::new()
+    });
+    for plugin in plugins {
+        let mut item = json!({
+            "code":plugin.code, "provider":plugin.code, "version":plugin.version,
+            "contract_version":1,"storage_kind":"file","media_type":"image/png","icon":"brush",
+            "capabilities":{"editor":"native","preview":"native","embed":"fallback","pdf":"fallback",
+                "thumbnail":"fallback","native_export":"native","import":"unavailable"},
+            "capability_complete":false,"qualification":"not_run","import_extensions":[".png"]
+        });
+        if let Some(editor) = plugin.editor { item["plugin_editor"] = editor; }
+        formats.push(item);
+    }
+    Ok(Json(formats))
 }
 
 pub(super) fn catalogue() -> &'static [Value] {

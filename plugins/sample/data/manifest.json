@@ -1,5 +1,5 @@
 {
-  "format_version": 2,
+  "format_version": 1,
   "code": "sample.data",
   "version": "1.0.0",
   "label": { "fr": "Sample Données", "en": "Sample Data" },

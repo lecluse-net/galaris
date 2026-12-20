@@ -4,7 +4,7 @@
 
 The HTTP API manages signed archives and installed releases. To build an archive, see
 the [authoring guide with examples](plugin-authoring.md) and the [bundle contract](plugin-bundles.md).
-Request and response schemas are in the [registry contracts](../../../back/app/plugin/mod.rs)
+Request and response schemas are in the [registry contracts](../../../back/app/plugin/registry.rs)
 and routes are in the [plugin router](../../../back/app/plugin/router.rs).
 
 ## Routes and authorization

@@ -15,7 +15,7 @@ CROSS JOIN LATERAL (
     SELECT split_part(ltrim(substring(source.uri FROM strpos(source.uri,'://') + 3), '/'), '/', 1) AS name
 ) prefix
 WHERE c.agent_id=$1 AND c.active AND s.code=source.scheme
-  AND s.file_share_config->>'service' IN ('nextcloud','samba' /* metadata only */)
+  AND (s.file_share_config->>'service' IN ('nextcloud','samba' /* metadata only */) /* signed protocols */)
   AND s.code NOT IN ('console','chat','image','mail','file','galaris','document','data',
                      'http','https','memory','workspace','processus','messenger')
   AND nullif(s.mail_config,'null'::jsonb) IS NULL

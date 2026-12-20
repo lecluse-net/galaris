@@ -1,5 +1,5 @@
 {
-  "format_version": 2,
+  "format_version": 1,
   "code": "sample.provider",
   "version": "1.0.0",
   "label": { "fr": "Sample Fournisseur IA", "en": "Sample AI Provider" },

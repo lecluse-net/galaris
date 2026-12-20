@@ -8,7 +8,7 @@ and tests remain authoritative; plans describe extensions still open.
 | Need | Reference |
 |---|---|
 | Service catalog contract | [Services](service-catalog.md) |
-| Create a declarative plugin bundle | [Plugins](plugin-bundles.md) |
+| Create a signed plugin bundle | [Plugins](plugin-bundles.md) |
 | Choose an extension point and adapt a sample | [Plugin authoring](plugin-authoring.md) |
 | Inspect, install and activate a plugin over HTTP | [Plugin API](plugin-api.md) |
 | Find modules, routes, models and tools | [Generated map](../architecture/generated/project-map.md) |

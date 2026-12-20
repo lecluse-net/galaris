@@ -130,3 +130,88 @@ pub(super) async fn presets(policy: &ProviderPolicy) -> Vec<Value> {
     }
     presets
 }
+
+use axum::{
+    Json, Router,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get as http_get, post},
+};
+
+pub(super) fn routes() -> Router<crate::core::http::AppState> {
+    Router::new()
+        .route("/api/plugin-samples/rest/status", http_get(status))
+        .route("/api/plugin-samples/storage/note.txt", http_get(note))
+        .route("/api/plugin-samples/provider/v1/models", http_get(models))
+        .route(
+            "/api/plugin-samples/provider/v1/chat/completions",
+            post(completion),
+        )
+        .route("/api/plugin-samples/mcp/", post(mcp))
+}
+
+fn authenticate(headers: &HeaderMap) -> Result<(), StatusCode> {
+    if headers
+        .get("authorization")
+        .is_some_and(|value| value == "Bearer sample-token")
+    {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+async fn status(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    authenticate(&headers)?;
+    Ok(Json(json!({"value":"sample-ok"})))
+}
+
+async fn note(headers: HeaderMap) -> Result<&'static str, StatusCode> {
+    authenticate(&headers)?;
+    Ok("sample-ok\n")
+}
+
+async fn models(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    authenticate(&headers)?;
+    Ok(Json(
+        json!({"object":"list","data":[{"id":"sample-model","object":"model","created":0,"owned_by":"sample"}]}),
+    ))
+}
+
+async fn completion(headers: HeaderMap) -> Result<Json<Value>, StatusCode> {
+    authenticate(&headers)?;
+    Ok(Json(json!({
+        "id":"sample-completion","object":"chat.completion","created":0,"model":"sample-model",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"sample-ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}
+    })))
+}
+
+async fn mcp(Json(request): Json<Value>) -> Response {
+    let Some(method) = request["method"]
+        .as_str()
+        .filter(|_| request["jsonrpc"] == "2.0")
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(id) = request.get("id") else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let result = match method {
+        "initialize" => json!({
+            "protocolVersion":"2025-06-18","capabilities":{"tools":{}},
+            "serverInfo":{"name":"Sample MCP","version":"1.0.0"}
+        }),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools":[{
+            "name":"sample_value","description":"Return a synthetic value.",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+            "annotations":{"readOnlyHint":true}
+        }]}),
+        "tools/call" if request["params"]["name"] == "sample_value" => {
+            json!({"content":[{"type":"text","text":"sample-ok"}]})
+        }
+        _ => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown method or tool"}})).into_response(),
+    };
+    Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+}

@@ -97,8 +97,9 @@ fn rejects_duplicate_identities_malformed_manifests_and_shared_publisher_authori
         "sha256": "b".repeat(64),
         "frontend_sha256": "e".repeat(64)
     });
-    assert_eq!(verify(&key, &native).unwrap_err(), InvalidIndex::Contents);
     native["releases"][0]["manifest"]["format_version"] = json!(2);
+    assert_eq!(verify(&key, &native).unwrap_err(), InvalidIndex::Contents);
+    native["releases"][0]["manifest"]["format_version"] = json!(1);
     assert!(verify(&key, &native).is_ok());
     native["releases"][0]["manifest"]["contributions"][0]["code"] = json!("other.studio.design");
     assert_eq!(verify(&key, &native).unwrap_err(), InvalidIndex::Contents);
@@ -144,7 +145,7 @@ fn expired_catalogue_keeps_revocations_and_requires_a_newer_complete_series() {
 }
 
 #[test]
-fn cache_reads_the_python_envelope_and_keeps_revocations_across_reopening() {
+fn cache_reads_the_signed_envelope_and_keeps_revocations_across_reopening() {
     struct Fixture(PathBuf);
 
     impl Drop for Fixture {
@@ -170,8 +171,8 @@ fn cache_reads_the_python_envelope_and_keeps_revocations_across_reopening() {
     let digest = "a".repeat(64);
     let mut previous = index(2);
     previous["revoked"] = json!([digest]);
-    let python_envelope = sign(&key, &previous);
-    fs::write(&disk_path, &python_envelope).unwrap();
+    let signed_envelope = sign(&key, &previous);
+    fs::write(&disk_path, &signed_envelope).unwrap();
 
     let current = time("2026-01-01T10:30:00Z");
     let cache = CatalogueCache::new(&fixture.0, origin.trim_end_matches('/'), public);
@@ -179,7 +180,7 @@ fn cache_reads_the_python_envelope_and_keeps_revocations_across_reopening() {
     assert!(snapshot.is_revoked(&digest));
     let snapshot = cache.accept(&sign(&key, &index(3)), || current).unwrap().unwrap();
     assert!(snapshot.is_revoked(&digest));
-    assert_eq!(fs::read(&disk_path).unwrap(), python_envelope);
+    assert_eq!(fs::read(&disk_path).unwrap(), signed_envelope);
 
     let mut next = index(4);
     next["issued_at"] = json!("2026-01-01T11:00:00Z");

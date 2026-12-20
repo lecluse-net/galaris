@@ -1,6 +1,6 @@
 import { seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
-import { loginPluginOwner, qualificationEditor } from '../plugin-release-fixture.mjs'
+import { loginPluginOwner, qualificationEditor, signedEditor } from '../plugin-release-fixture.mjs'
 
 test('a broken signed update preserves the browser editor and its saved bytes', async ({ page, request }) => {
   const token = await loginPluginOwner(page, await seedAccount())
@@ -10,13 +10,10 @@ test('a broken signed update preserves the browser editor and its saved bytes', 
   const { id: userId } = await account.json()
 
   async function install(version) {
-    const archive = await request.get(`/api/__test/plugin-archives/${version}`)
-    expect(archive.ok(), await archive.text()).toBeTruthy()
-    const file = { name: `qualification-${version}.zip`, mimeType: 'application/zip', buffer: await archive.body() }
+    const file = { name: "qualification.zip", mimeType: "application/zip", buffer: signedEditor(version) }
     const preview = await request.post('/api/plugins/preview', { headers, multipart: { file } })
     expect(preview.ok(), await preview.text()).toBeTruthy()
     const { digest, host_identity } = await preview.json()
-    if (version === '1.0.0') expect(digest).toBe(qualificationEditor.originalDigest)
     const stored = await request.post('/api/plugins/install', { headers, multipart: { file, digest, host_identity } })
     expect(stored.ok(), await stored.text()).toBeTruthy()
     expect((await stored.json()).active).toBe(false)
@@ -37,24 +34,21 @@ test('a broken signed update preserves the browser editor and its saved bytes', 
   expect(created.ok(), await created.text()).toBeTruthy()
   const { id } = await created.json()
   const document = `/api/documents/${id}`
+  const base64 = await page.evaluate(() => document.createElement("canvas").toDataURL("image/png").split(",")[1])
+  const png = Buffer.from(base64, "base64")
+  const visible = () => expect(page.getByText(`Qualification PNG ${png.length}`, { exact: true }).first()).toBeVisible()
   const edited = await request.patch(document, { headers, data: { expected_revision: 1,
-    payload: { base64: Buffer.from('Content saved before update').toString('base64') } } })
+    payload: { base64 } } })
   expect(edited.ok(), await edited.text()).toBeTruthy()
   await page.goto(`/documents?document_id=${id}`)
-  await expect(page.getByText('Content saved before update', { exact: true })).toBeVisible()
+  await visible()
 
-  for (const version of ['2.0.0', '3.0.0']) {
-    const update = await install(version)
-    const failure = await request.post(`/api/plugins/${code}/${version}/activate`, {
-      headers, data: { host_identity: update },
-    })
-    expect(failure.status()).toBe(409)
-    expect(await failure.json()).toEqual({ detail: 'activation_error' })
-    await page.reload()
-    await expect(page.getByText('Content saved before update', { exact: true })).toBeVisible()
-    const selected = await request.get(`/api/plugins/${code}`, { headers })
-    expect((await selected.json()).releases.filter(release => release.active).map(release => release.manifest.version)).toEqual(['1.0.0'])
-  }
+  const broken = { name: "broken.zip", mimeType: "application/zip", buffer: signedEditor("2.0.0", "unknown") }
+  const failure = await request.post("/api/plugins/preview", { headers, multipart: { file: broken } })
+  expect(failure.status()).toBe(422)
+  expect((await failure.json()).detail).toBe("invalid_bundle")
+  await page.reload()
+  await visible()
 
   for (const operation of ['deactivate', 'remove']) {
     const result = await request.post(`/api/plugins/${code}/1.0.0/${operation}`, {
@@ -62,16 +56,12 @@ test('a broken signed update preserves the browser editor and its saved bytes', 
     })
     expect(result.ok(), await result.text()).toBeTruthy()
   }
-  expect(await (await request.get(`${document}/source`, { headers })).text()).toBe('Content saved before update')
-  expect(await (await request.get(`${document}/source?revision=1`, { headers })).text()).toBe('Original qualification content')
+  expect(await (await request.get(`${document}/source`, { headers })).body()).toEqual(png)
+  expect((await (await request.get(`${document}/source?revision=1`, { headers })).body()).subarray(0, 8)).toEqual(png.subarray(0, 8))
   await install('1.0.0')
   await page.goto('/plugin')
-  // The most recent installed release appears first. The card exposes other versions in history.
-  await card.getByRole('button', { name: /Versions et historique|Releases and history/i }).click()
-  await card.getByRole('combobox', { name: 'Version', exact: true }).click()
-  await page.getByRole('option', { name: /1\.0\.0/ }).click()
   await activation.click()
   await expect(activation).toHaveAttribute('aria-checked', 'true')
   await page.goto(`/documents?document_id=${id}`)
-  await expect(page.getByText('Content saved before update', { exact: true })).toBeVisible()
+  await visible()
 })

@@ -1,6 +1,6 @@
 ---
 name: galaris-plugin-author
-description: Concevoir ou créer un plugin Galaris. À utiliser pour choisir une façade publique, créer un bundle signé de fiches de Service ou développer une contribution native telle qu’un codec, un éditeur de document ou un adaptateur.
+description: Concevoir ou créer un plugin Galaris. À utiliser pour préparer une archive signée de fiches de Service, modèles JSON, éditeurs PNG, fournisseurs IA, aperçus UTF-8 ou protocoles de fichiers en lecture seule.
 ---
 
 # Créer un plugin Galaris
@@ -12,18 +12,22 @@ Les Samples se trouvent dans `plugins/sample`. Garder les points d’entrée bac
 frontend ainsi que les données dans le même dossier de plugin et la même archive
 de version.
 
-- **Archive signée.** Copier REST ou MCP pour une fiche. Utiliser Dessin (ZIP), Fournisseur IA, Conversion ou Données pour le manifeste 2. Garder le code de plugin stable et
+- **Archive signée.** Copier REST ou MCP pour une fiche. Utiliser Dessin (ZIP), Fournisseur IA, Conversion, Partage ou Données avec le même manifeste 1. Garder le code de plugin stable et
   qualifié par l'éditeur. Déclarer chaque contribution et sa version de contrat. Les
   réglages d'un compte et ses secrets passent par les paramètres standard de Connexion.
-  Utiliser `plugins.sample.package` pour calculer les empreintes et signer. La clé
+  Utiliser `python -m plugins.sample.package build CLE.pem DOSSIER SORTIE.zip`
+  dans l’environnement de signature pour calculer les empreintes et signer. La clé
   privée reste chez le signataire. Présenter l'archive, son origine et les actions
   administratives séparément.
-  Déclarer les dépendances Python exactes et les services externes épinglés par
-  empreinte. Une contribution exécutable exige un éditeur explicitement approuvé
-  par l’opérateur. Garder le code backend et les modules compilés dans le même ZIP.
-- **Contribution native.** Suivre la façade et la composition du Sample correspondant.
-  Pour Documents, fournir le même code, fournisseur et numéro de format dans les deux
-  points d'entrée. L'éditeur binaire reçoit `DocumentContentSource`, envoie la révision
+  Déclarer les capacités Rust dans `backend/<code>.json`. Les documents PNG ajoutent
+  `frontend/<code>.mjs` dans le même ZIP. Les modules web, fournisseurs, protocoles
+  de fichiers et aperçus exigent un éditeur autorisé dans `PLUGIN_EXECUTABLE_PUBLISHERS`.
+  Le serveur lit ces déclarations sans exécuter de script du ZIP. Un nouveau codec ou
+  transport nécessite une évolution de l’hôte. Vérifier les [contrats par famille](../../../docs/fr/dev/plugin-bundles.md).
+- **Éditeur PNG.** Compiler Dessin avec `node plugins/sample/drawing/build.mjs DOSSIER`
+  depuis le conteneur frontend. Signer le dossier produit. Le module exporte
+  `createFormat(host)` et s’exécute dans l’origine de Galaris. Examiner son code avant
+  de lui accorder cette confiance. L’éditeur reçoit `DocumentContentSource`, envoie la révision
   lue et garde le brouillon après un échec. Le lecteur historique et la capture sont
   en lecture seule. Documents possède les révisions, les droits et la source originale.
 - **Façade à ouvrir.** Décrire le port manquant, son propriétaire et un scénario

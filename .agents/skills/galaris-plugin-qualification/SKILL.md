@@ -14,9 +14,9 @@ ainsi qu'un environnement Docker isolé.
   de l'import doit garder une seule version. Tester installation inactive, activation,
   accès refusé, retrait et persistance des copies locales. En dev, la dérogation ne
   couvre que la plage de version hôte.
-  Pour le manifeste 2, vérifier le refus sans autorisation d’exécution, le refus
-  si une dépendance manque et la conservation de la génération précédente après
-  un échec de chargement. Tester le vrai module frontend dans Chromium.
+  Pour les extensions soumises à autorisation supplémentaire, vérifier le refus sans
+  approbation de l’éditeur et la conservation de la version active après conflit.
+  Tester le vrai module frontend dans Chromium.
 - **Document.** Tester des entrées valides et invalides avec la qualification de codec.
   Dans l'application, créer, enregistrer et relire une révision, injecter un conflit ou
   un refus d'écriture puis retrouver le brouillon. Vérifier aperçu inerte, accès selon
@@ -27,4 +27,14 @@ ainsi qu'un environnement Docker isolé.
 
 Associer les résultats à la version et à l'empreinte de l'archive quand elle existe.
 Dans le compte rendu, distinguer ce qui a été testé par le codec, l'API et le navigateur.
-La déclaration d'une capacité et un TCK incomplet ne constituent pas une certification.
+Les tests génériques utilisent des données synthétiques. Vérifier aussi l’archive livrée
+via l’[API du registre](../../../docs/fr/dev/plugin-api.md) et exercer chaque contribution
+depuis son domaine. Une activation réussie ne valide pas le rendu du module JavaScript.
+
+Depuis le dépôt, exécuter les contrôles pertinents.
+
+```bash
+make tests ARGS='app::plugin::'
+make tests-front-components ARGS='plugins.spec.mjs document-formats.spec.mjs --project chromium'
+make tests-e2e ARGS='plugin-release-lifecycle.spec.mjs --project chromium'
+```

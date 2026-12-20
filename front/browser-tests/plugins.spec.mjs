@@ -30,7 +30,7 @@ test('inspect an archive, install it inactive and manage its release after reope
       return route.fulfill({ status: 422, json: { detail: 'invalid_signature' } })
     }
     if (previewAttempts === 2) {
-      return route.fulfill({ json: { ...preview, compatibility: 'legacy_executable' } })
+      return route.fulfill({ json: { ...preview, compatibility: 'native_publisher_required' } })
     }
     return route.fulfill({ json: preview })
   })
@@ -65,7 +65,7 @@ test('inspect an archive, install it inactive and manage its release after reope
   await expect(dialog.getByRole('alert')).toContainText('La signature ou une empreinte est invalide.')
   await expect(dialog.getByRole('button', { name: 'Installer', exact: true })).toBeDisabled()
   await dialog.getByRole('button', { name: 'Réessayer', exact: true }).click()
-  await expect(dialog.getByText('Cette version utilise l’ancien contrat Python.', { exact: false })).toBeVisible()
+  await expect(dialog.getByText('Cet éditeur doit être autorisé', { exact: false })).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Installer', exact: true })).toBeDisabled()
   await expect(dialog.getByRole('checkbox', { name: /Forcer/ })).toHaveCount(0)
   await dialog.locator('input[type=file]').setInputFiles({

@@ -371,17 +371,16 @@ le téléchargement de source et le catalogue avec erreur/retry ; les suites exi
 conservent les garanties d'aperçu, d'impression et d'export PDF. Voir le
 [contrat des formats](document-formats.md) pour distinguer capacité déclarée et qualification.
 
-`app/document/tests/test_sample_drawing.py` relit les pixels historiques, compare deux
-versions et leurs zones, et vérifie les refus d'accès. `chat-document-workspace.spec.mjs`
-vérifie que le Chat envoie la version effectivement chargée dans l'historique.
-`app/plugin/tests/test_plugins.py` couvre la reprise après redémarrage du worker Process,
-les révocations persistantes, les attestations du catalogue et la reprise des Connexions
-après retrait d'un protocole. `plugin-release-lifecycle.spec.mjs` éprouve la conservation
-de l'éditeur et de ses révisions après un échec de chargement Python ou JavaScript.
+`back/app/plugin/provider_tests.rs` exerce le registre HTTP sur PostgreSQL jetable, les refus
+d’accès, le remplacement et le retrait des versions, les modèles JSON et les révocations.
+Le parcours Dessin vérifie le stockage du PNG, le refus des conflits et la récupération
+de la source après révocation. `plugins.spec.mjs` et `document-formats.spec.mjs` exercent
+l’administration et la conservation du brouillon dans Chromium avec une API simulée.
 
-`app/services/tests/test_action_authorizations.py` exerce le Sample MCP monté
-sur Streamable HTTP, la lecture du formulaire, le filtrage et le refus lorsque
-l’outil n’est plus actif. `app/chat/tests/test_attachment_http.py` vérifie que
+`make tests-e2e ARGS="plugin-release-lifecycle.spec.mjs --project chromium"` installe un ZIP
+signé sur une instance isolée et vérifie la réouverture après un refus de mise à jour et une réinstallation.
+
+`app/chat/tests/test_attachment_http.py` vérifie que
 l’historique restitue le tableau initial sans appel réseau et que le filtre reste
 lié à la conversation. `chat-document-workspace.spec.mjs` vérifie que le tableau
 filtré est sauvegardé en HTML éditable, relu et transmis à l’export PDF.

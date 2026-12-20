@@ -82,7 +82,7 @@ pub(crate) async fn file_diagnostic(
                 SELECT FROM public.agents a WHERE c.agent_id=a.id AND a.deleted_at IS NULL
             )
          ) account ON true
-         WHERE c.id=$1 AND s.file_share_config->>'service' IN ('nextcloud','samba')"
+         WHERE c.id=$1 AND (s.file_share_config->>'service' IN ('nextcloud','samba') OR strpos(s.file_share_config->>'service', '.')>0)"
     ))
     .bind(id)
     .fetch_optional(db)

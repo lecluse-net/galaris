@@ -28,9 +28,9 @@ def build(source: Path, key: Ed25519PrivateKey) -> bytes:
         if family == "service_preset" and re.fullmatch(r"[a-z][a-z0-9-]*", code):
             entries = {"sha256": f"services/{code}.yaml"}
         elif family == "document_format" and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code):
-            entries = {"sha256": f"backend/{code}.py", "frontend_sha256": f"frontend/{code}.mjs"}
+            entries = {"sha256": f"backend/{code}.json", "frontend_sha256": f"frontend/{code}.mjs"}
         elif family in {"llm_provider", "preview_converter", "file_share_protocol"} and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code):
-            entries = {"sha256": f"backend/{code}.py"}
+            entries = {"sha256": f"backend/{code}.json"}
         elif family == "data_template" and re.fullmatch(r"[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+", code):
             entries = {"sha256": f"data/{code}.json"}
         else:

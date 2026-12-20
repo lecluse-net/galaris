@@ -120,6 +120,7 @@ pub(super) async fn source(
             };
             return Ok((name, info, source));
         }
+        Transport::Plugin(account) => account.browse(path, false).await,
         Transport::Nextcloud(account) => account.browse(path, false).await,
         Transport::Samba(account) => account.browse(path, false).await,
     }
@@ -131,6 +132,7 @@ pub(super) async fn source(
     }
     let source = if download {
         Some(match transport {
+            Transport::Plugin(account) => stream(account.open(path).await.ok_or_else(unavailable)?, limit).await?,
             Transport::Nextcloud(account) => {
                 stream(account.open(path).await.ok_or_else(unavailable)?, limit).await?
             }

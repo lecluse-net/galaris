@@ -72,7 +72,7 @@ async fn bridges(
     });
     let mut list = BUILT_INS.clone();
     for (code, label) in crate::app::plugin::active_file_protocols(&state.pool).await? {
-        list.push(json!({"service":code,"label":label,"supports_share":false,"params":[],"indexing_modes":["excluded","known_uris"]}));
+        list.push(json!({"service":code,"label":label,"supports_share":false,"params":[{"key":"token","type":"password","label":"Token","required":true}],"indexing_modes":["excluded"]}));
     }
     Ok(Json(list))
 }

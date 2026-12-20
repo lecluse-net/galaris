@@ -75,6 +75,7 @@ mod media_console;
 mod test_support;
 pub(crate) use media_admission::{documentation_sources_match, media_analysis_admission_sql};
 mod connected;
+mod plugin_files;
 mod personal;
 pub(crate) use personal::resource as personal_uri;
 pub(crate) use connected::{probe_remote_media, prove_connected_in};

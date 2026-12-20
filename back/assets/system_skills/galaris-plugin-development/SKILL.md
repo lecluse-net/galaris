@@ -20,7 +20,7 @@ guides with `file_read`, continuing at `next_offset` as needed:
 - `galaris://documentation/docs/en/dev/plugin-authoring.md` for selecting a Sample, preparing
   a source directory and packaging it.
 - `galaris://documentation/docs/en/dev/plugin-bundles.md` for manifest fields, trust and the
-  entry points of executable contributions.
+  accepted files for each contribution.
 - `galaris://documentation/docs/en/dev/plugin-api.md` for preview, install, activate and remove,
   with request examples.
 - `galaris://documentation/docs/en/dev/document-formats.md` and
@@ -33,14 +33,34 @@ The same paths under `docs/fr` provide French guides. With an authorized checkou
 matching implementation in `plugins/sample/` and its tests. Documentation access does not give
 access to checkout files. If the checkout is absent, use the inline examples in the guides.
 
+## Choose a supported contribution
+
+The Rust host reads declarations from the ZIP. A new backend algorithm, codec or transport
+requires a host change. Never package server scripts. A release can combine up to 16
+contributions with distinct codes.
+
+| Family | Input and observable result |
+|---|---|
+| `service_preset` | `services/<code>.yaml` publishes a preset that users copy to configure a Service. |
+| `data_template` | `data/<code>.json` provides a downloadable template. |
+| `document_format` | Declare `{"codec":"png"}` and a format version. Supply `frontend/<code>.mjs` exporting `createFormat(host)` for editing and rendering. |
+| `llm_provider` | Declare a Chat Completions endpoint with `base_url`, `auth_type` and `protocol` set to `chat_completions`. |
+| `preview_converter` | Declare a suffix and the `utf8` converter for plain-text attachment previews up to 16 KiB. |
+| `file_share_protocol` | Declare `http_bearer` and up to 16 root file names for read-only access. Map the secret `token` on the Connection. |
+
+The last four families use `backend/<code>.json` and require both publisher trust
+(`PLUGIN_TRUSTED_PUBLISHERS`) and explicit authorization (`PLUGIN_EXECUTABLE_PUBLISHERS`).
+The browser runs editor code in the Galaris origin. Review the source before granting trust.
+
 ## Produce the deliverable
 
 1. Identify the publisher-qualified code, release version, compatible host range and contribution
-   codes. Use manifest version 1 for Service presets alone and version 2 for other families.
-   Keep labels and descriptions in French and English. Put endpoints and account values in
-   standard Connection parameters. Exclude credentials and private keys from source and ZIP.
+   codes. Use manifest version 1 and contract version 1 for all six families.
+   Keep labels and descriptions in French and English. Use standard Connection parameters
+   for account-specific settings. Exclude credentials and private keys from source and ZIP.
 2. Write the manifest, contribution files and tests into the authorized workspace. If a shell
-   and the packager are available, build with `python -m plugins.sample.package build`. It fills
+   and the packager are available, run
+   `python -m plugins.sample.package build KEY.pem SOURCE_DIRECTORY OUTPUT.zip`. It fills
    in payload hashes and signs the exact manifest bytes with the publisher's Ed25519 key.
    Use only an authorized signing environment and key. When signing is unavailable, deliver
    the source and reproducible commands for the publisher. Label an unsigned package as source.

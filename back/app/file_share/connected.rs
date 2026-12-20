@@ -7,7 +7,10 @@ use sqlx::{PgConnection, PgPool};
 use std::{collections::BTreeMap, sync::{Arc, LazyLock}};
 
 fn lookup_sql(with_account: bool) -> String {
-    let mut route = include_str!("connected_binding.sql").replace("/* metadata only */", ",'affine'");
+    let mut route = include_str!("connected_binding.sql")
+        .replace("/* metadata only */", ",'affine'")
+        .replace("/* signed protocols */", "OR strpos(s.file_share_config->>'service', '.')>0")
+        .replace("/* connection values */", ",s.file_share_config->>'service' AS protocol /* connection values */");
     if with_account {
         route = route
             .replace("/* connection values */", &format!(", {}", runtime::FILE_PROTOCOL_VALUES_SQL))
@@ -23,11 +26,11 @@ pub(super) async fn binding(
     uri: &str,
 ) -> Result<Option<MediaBinding>, sqlx::Error> {
     static LOOKUP: LazyLock<String> = LazyLock::new(|| lookup_sql(false));
-    sqlx::query_as(&LOOKUP)
-        .bind(agent)
-        .bind(uri)
-        .fetch_optional(db)
-        .await
+    use sqlx::{FromRow, Row};
+    let Some(row) = sqlx::query(&LOOKUP).bind(agent).bind(uri).fetch_optional(&mut *db).await? else { return Ok(None); };
+    let protocol: String = row.try_get("protocol")?;
+    if protocol.contains('.') && crate::app::plugin::file_names(db, &protocol).await?.is_none() { return Ok(None); }
+    Ok(Some(MediaBinding::from_row(&row)?))
 }
 
 /// The credential snapshot must be the one covered by the binding stamp.
@@ -42,7 +45,7 @@ pub(super) async fn bound_account(
     use sqlx::FromRow;
     static LOOKUP: LazyLock<String> = LazyLock::new(|| lookup_sql(true));
     let Some((scheme, _)) = uri.split_once("://") else { return Ok(None) };
-    let Some(row) = sqlx::query(&LOOKUP).bind(agent).bind(uri).fetch_optional(db).await? else {
+    let Some(row) = sqlx::query(&LOOKUP).bind(agent).bind(uri).fetch_optional(&mut *db).await? else {
         return Ok(None);
     };
     let binding = MediaBinding::from_row(&row)?;
@@ -50,7 +53,7 @@ pub(super) async fn bound_account(
         return Ok(None);
     }
     let values = ProtocolValues::from_row(&row)?;
-    Ok(transport(values, Some(agent), binding.connection_id, scheme, encryption)
+    Ok(active_transport(db, values, Some(agent), binding.connection_id, scheme, encryption).await?
         .map(|client| (binding, client)))
 }
 
@@ -279,6 +282,7 @@ pub(crate) async fn probe_remote_media(
 }
 
 pub(super) enum Transport {
+    Plugin(super::plugin_files::Files),
     Samba(crate::bridge::samba::Client),
     Nextcloud(crate::bridge::nextcloud::WebDav),
     Affine(crate::bridge::affine::Blobs),
@@ -291,6 +295,7 @@ impl Transport {
         list: bool,
     ) -> Result<Vec<crate::bridge::nextcloud::Entry>, axum::http::StatusCode> {
         match self {
+            Self::Plugin(files) => files.browse(path, list).await,
             Self::Nextcloud(dav) => dav.browse(path, list).await,
             Self::Samba(client) => client.browse(path, list).await,
             Self::Affine(_) => Err(axum::http::StatusCode::UNPROCESSABLE_ENTITY),
@@ -299,6 +304,7 @@ impl Transport {
     pub(super) async fn readable(&self, path: &str) -> Option<()> {
         match self {
             Self::Samba(client) => client.browse(path, false).await.ok().map(|_| ()),
+            Self::Plugin(files) => files.browse(path, false).await.ok().map(|_| ()),
             Self::Nextcloud(client) => client.readable(path).await,
             Self::Affine(client) => client.readable(path).await,
         }
@@ -307,7 +313,7 @@ impl Transport {
         match self {
             Self::Samba(client) => client.checksum(path).await,
             Self::Nextcloud(client) => client.checksum(path).await,
-            Self::Affine(_) => None,
+            Self::Affine(_) | Self::Plugin(_) => None,
         }
     }
 }
@@ -358,6 +364,7 @@ pub(crate) async fn prove_connected_in(
                     && binding(tx, agent, uri).await?.as_ref() == Some(&current),
             );
         }
+        Transport::Plugin(files) => files.open(path).await,
         Transport::Nextcloud(dav) => dav.open(path).await,
         Transport::Affine(blobs) => blobs.open(path).await,
     }
@@ -377,4 +384,21 @@ pub(crate) async fn prove_connected_in(
     Ok(left == 0
         && bool::from(digest.as_slice().ct_eq(&hash.finalize()[..]))
         && binding(tx, agent, uri).await?.as_ref() == Some(&current))
+}
+
+pub(super) async fn active_transport(
+    db: &mut PgConnection,
+    values: ProtocolValues,
+    agent: Option<i32>,
+    id: i32,
+    code: &str,
+    encryption: Option<&Encryption>,
+) -> Result<Option<Transport>, sqlx::Error> {
+    if let Some(protocol) = values.config["service"].as_str().filter(|s| s.contains('.')) {
+        let Some(names) = crate::app::plugin::file_names(db, protocol).await? else {
+            return Ok(None);
+        };
+        return Ok(super::plugin_files::Files::new(values, names, encryption).map(Transport::Plugin));
+    }
+    Ok(transport(values,agent,id,code,encryption))
 }

@@ -207,7 +207,7 @@ async fn upload(
         serde_json::from_slice(&data).map_err(|_| invalid("Invalid document creation"))?;
     let file = file.ok_or_else(|| invalid("An uploaded file is required."))?;
     let (format, prepared) = convert::prepare(&state, file, limit).await?;
-    input.document_format = format;
+    input.document_format = create::RequestedFormat::Native(format);
     create::managed(state, actor, headers, input, Some(prepared)).await
 }
 

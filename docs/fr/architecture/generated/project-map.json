@@ -1399,6 +1399,15 @@
       },
       {
         "files": [
+          "back/app/document/formats.rs",
+          "back/app/document/plugin_content.rs",
+          "back/app/document/text_attachments.rs"
+        ],
+        "source": "app.document",
+        "target": "app.plugin"
+      },
+      {
+        "files": [
           "back/app/document/references/process.rs"
         ],
         "source": "app.document",
@@ -1741,7 +1750,8 @@
           "back/app/file_share/console_browser/reads.rs",
           "back/app/file_share/indexing/start.rs",
           "back/app/file_share/indexing/traversal.rs",
-          "back/app/file_share/personal.rs"
+          "back/app/file_share/personal.rs",
+          "back/app/file_share/plugin_files.rs"
         ],
         "source": "app.file_share",
         "target": "app.connection"
@@ -1837,6 +1847,7 @@
       },
       {
         "files": [
+          "back/app/file_share/connected.rs",
           "back/app/file_share/discovery.rs"
         ],
         "source": "app.file_share",
@@ -1900,7 +1911,8 @@
         "files": [
           "back/app/file_share/browser.rs",
           "back/app/file_share/connected.rs",
-          "back/app/file_share/personal.rs"
+          "back/app/file_share/personal.rs",
+          "back/app/file_share/plugin_files.rs"
         ],
         "source": "app.file_share",
         "target": "bridge.nextcloud"
@@ -1952,7 +1964,8 @@
           "back/app/file_share/console_proof.rs",
           "back/app/file_share/indexing/start.rs",
           "back/app/file_share/indexing/traversal.rs",
-          "back/app/file_share/media_console.rs"
+          "back/app/file_share/media_console.rs",
+          "back/app/file_share/plugin_files.rs"
         ],
         "source": "app.file_share",
         "target": "core.params"
@@ -4186,7 +4199,8 @@
       {
         "files": [
           "back/app/plugin/mod.rs",
-          "back/app/plugin/router.rs"
+          "back/app/plugin/router.rs",
+          "back/app/plugin/samples.rs"
         ],
         "source": "app.plugin",
         "target": "core.http"
@@ -6900,7 +6914,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 449,
+      "domain_edges": 450,
       "fan_in": [
         {
           "count": 39,
@@ -7459,6 +7473,16 @@
         },
         {
           "count": 4,
+          "module": "app.plugin",
+          "modules": [
+            "app.document",
+            "app.file_share",
+            "app.llm",
+            "app.services"
+          ]
+        },
+        {
+          "count": 4,
           "module": "app.realtime",
           "modules": [
             "app.lab",
@@ -7510,15 +7534,6 @@
           "modules": [
             "app.llm",
             "app.mcp",
-            "app.services"
-          ]
-        },
-        {
-          "count": 3,
-          "module": "app.plugin",
-          "modules": [
-            "app.file_share",
-            "app.llm",
             "app.services"
           ]
         },
@@ -8119,6 +8134,25 @@
         },
         {
           "count": 13,
+          "module": "app.document",
+          "modules": [
+            "app.agent",
+            "app.browser",
+            "app.connection",
+            "app.conversation",
+            "app.file_share",
+            "app.goal",
+            "app.harness",
+            "app.image",
+            "app.memory",
+            "app.plugin",
+            "app.process",
+            "app.share",
+            "app.signals"
+          ]
+        },
+        {
+          "count": 13,
           "module": "app.process",
           "modules": [
             "app.agent",
@@ -8134,24 +8168,6 @@
             "app.signals",
             "app.work",
             "bridge.n8n"
-          ]
-        },
-        {
-          "count": 12,
-          "module": "app.document",
-          "modules": [
-            "app.agent",
-            "app.browser",
-            "app.connection",
-            "app.conversation",
-            "app.file_share",
-            "app.goal",
-            "app.harness",
-            "app.image",
-            "app.memory",
-            "app.process",
-            "app.share",
-            "app.signals"
           ]
         },
         {
@@ -12220,7 +12236,6 @@
           "models.rs",
           "operations.rs",
           "presets.rs",
-          "preview.rs",
           "privileges.rs",
           "provider.rs",
           "provider_tests.rs",
@@ -12550,6 +12565,7 @@
           "models.rs",
           "owner_options.rs",
           "ownership.rs",
+          "plugin_content.rs",
           "privilege_migration.rs",
           "privileges.rs",
           "projection.rs",
@@ -13058,6 +13074,7 @@
           "pdf.rs",
           "pdf_insights.rs",
           "personal.rs",
+          "plugin_files.rs",
           "privileges.rs",
           "process_directory.rs",
           "resource_directory.rs",
@@ -19393,7 +19410,7 @@
         "declared_path": "/api/plugins",
         "file": "back/app/plugin/router.rs",
         "handler": "inventory",
-        "line": 37,
+        "line": 36,
         "method": "GET",
         "module": "app.plugin"
       },
@@ -19401,7 +19418,7 @@
         "declared_path": "/api/plugins/catalog",
         "file": "back/app/plugin/router.rs",
         "handler": "catalogue",
-        "line": 38,
+        "line": 37,
         "method": "GET",
         "module": "app.plugin"
       },
@@ -19409,7 +19426,7 @@
         "declared_path": "/api/plugins/catalog/{digest}",
         "file": "back/app/plugin/router.rs",
         "handler": "download",
-        "line": 39,
+        "line": 38,
         "method": "GET",
         "module": "app.plugin"
       },
@@ -19417,7 +19434,7 @@
         "declared_path": "/api/plugins/{code}",
         "file": "back/app/plugin/router.rs",
         "handler": "detail",
-        "line": 40,
+        "line": 39,
         "method": "GET",
         "module": "app.plugin"
       },
@@ -19425,7 +19442,7 @@
         "declared_path": "/api/plugins/preview",
         "file": "back/app/plugin/router.rs",
         "handler": "preview",
-        "line": 41,
+        "line": 40,
         "method": "POST",
         "module": "app.plugin"
       },
@@ -19433,7 +19450,7 @@
         "declared_path": "/api/plugins/install",
         "file": "back/app/plugin/router.rs",
         "handler": "install",
-        "line": 42,
+        "line": 41,
         "method": "POST",
         "module": "app.plugin"
       },
@@ -19441,7 +19458,7 @@
         "declared_path": "/api/plugins/{code}/{version}/{operation}",
         "file": "back/app/plugin/router.rs",
         "handler": "change",
-        "line": 43,
+        "line": 42,
         "method": "POST",
         "module": "app.plugin"
       },
@@ -19449,7 +19466,7 @@
         "declared_path": "/api/plugins/{code}/templates/{template_code}",
         "file": "back/app/plugin/router.rs",
         "handler": "template",
-        "line": 405,
+        "line": 373,
         "method": "GET",
         "module": "app.plugin"
       },
@@ -19457,8 +19474,24 @@
         "declared_path": "/api/plugins/assets/{digest}/{filename}",
         "file": "back/app/plugin/router.rs",
         "handler": "asset",
-        "line": 409,
+        "line": 377,
         "method": "GET",
+        "module": "app.plugin"
+      },
+      {
+        "declared_path": "/api/plugin-samples/provider/v1/chat/completions",
+        "file": "back/app/plugin/samples.rs",
+        "handler": "completion",
+        "line": 146,
+        "method": "POST",
+        "module": "app.plugin"
+      },
+      {
+        "declared_path": "/api/plugin-samples/mcp/",
+        "file": "back/app/plugin/samples.rs",
+        "handler": "mcp",
+        "line": 150,
+        "method": "POST",
         "module": "app.plugin"
       },
       {
@@ -26208,7 +26241,6 @@
       "PLUGIN_CATALOG_REMOTE_PUBLIC_KEY",
       "PLUGIN_CATALOG_REMOTE_URL",
       "PLUGIN_EXECUTABLE_PUBLISHERS",
-      "PLUGIN_RUNTIME_BINDINGS",
       "PLUGIN_TRUSTED_PUBLISHERS",
       "POSTGRES_DB",
       "POSTGRES_HOST",
@@ -26249,7 +26281,6 @@
       "PLUGIN_CATALOG_REMOTE_PUBLIC_KEY",
       "PLUGIN_CATALOG_REMOTE_URL",
       "PLUGIN_EXECUTABLE_PUBLISHERS",
-      "PLUGIN_RUNTIME_BINDINGS",
       "PLUGIN_TRUSTED_PUBLISHERS",
       "POSTGRES_MODE",
       "PROCESS_PYTHON_RUNNER_TOKEN",

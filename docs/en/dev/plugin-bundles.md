@@ -2,19 +2,19 @@
 
 # Plugin bundles
 
-Manifest version `1` supports [Service presets](service-catalog.md).
-A release may contain multiple presets. Selecting a release publishes them in the local
-catalogue in one transaction. Saving a preset in the Service editor creates an independent
-copy. Existing Services, connections and authorizations follow their ordinary workflows.
+A signed archive can combine the six families in the
+contribution contracts below. For [Service presets](service-catalog.md),
+activation publishes the presets in the local catalogue in one transaction.
+Saving a preset creates an independent copy.
 The [authoring guide](plugin-authoring.md) includes the reference sources and signing commands.
 The [Plugin API](plugin-api.md) documents the preview, installation and activation routes.
 
 ## Prepare an archive
 
-The ZIP contains a UTF-8 `manifest.json`, its binary Ed25519 signature `manifest.sig`,
-and a standalone `services/<code>.yaml` file for each contribution. Sign the exact
-manifest bytes with the publisher's private key. Record the SHA-256 of each preset's
-exact bytes in its manifest entry.
+The ZIP contains a UTF-8 `manifest.json`, its binary Ed25519 signature `manifest.sig`
+and the declared files. Sign the exact manifest bytes after computing the SHA-256
+of each file. The server reads archives without extraction. Limits are 2 MiB for
+the ZIP, 4 MiB expanded and 512 KiB per file.
 
 The manifest contains the following fields.
 
@@ -25,13 +25,11 @@ The manifest contains the following fields.
 | `version` | Stable `MAJOR.MINOR.PATCH` version |
 | `label`, `description` | Objects with `en` and `fr` text |
 | `minimum_galaris_version`, `maximum_galaris_version_exclusive` | Inclusive lower and exclusive upper bounds |
-| `contributions` | For each preset, `family: service_preset`, its `code`, bilingual `label`, `contract_version: 1` and hexadecimal `sha256` |
+| `contributions` | 1 to 16 entries with distinct codes, each with `family`, `code`, bilingual `label`, `contract_version: 1`, hexadecimal `sha256` and family-specific fields |
 
-Each YAML preset follows the Service catalogue contract, including its `catalog`
+Each YAML Service preset follows the catalogue contract, including its `catalog`
 metadata and at least one available protocol. Its code must match the contribution.
-Galaris adds provenance to the published preset. The limits are 2 MiB compressed,
-4 MiB expanded and 16 presets. The installer reads files directly without extraction
-and validates definitions using the portable Service rules.
+Galaris adds provenance to the published preset.
 
 Configure `PLUGIN_TRUSTED_PUBLISHERS` in the backend environment. The JSON value maps
 each plugin code's first segment to a raw 32-byte Ed25519 public key encoded in hex.
@@ -53,71 +51,31 @@ Rebuild the image when switching branches to expose the new revision. An image
 without a known revision accepts this exception for the lifetime of the current
 process. The installer always verifies integrity, publisher trust and preset contracts.
 
-## Add executable contributions
+## Contribution contracts
 
-Use `format_version: 2` to combine Service presets, data templates and executable contributions in
-one ZIP. The contribution family determines the file paths and digests.
+Use `format_version: 1` for all six families, including mixed releases. Each entry
+declares its code, bilingual label, `contract_version: 1` and the SHA-256 of the primary file.
+Except for Service presets, use the plugin code itself or append a dot-separated suffix.
 
-| Family | Files and contract `1` |
+| Family | File and behavior |
 |---|---|
-| `document_format` | `backend/<code>.py` and `frontend/<code>.mjs`. Declare the format `version`, Python SHA-256 in `sha256` and browser module SHA-256 in `frontend_sha256`. |
-| `llm_provider` | `backend/<code>.py` and `sha256`. `plugin_provider(context)` returns a `ProviderProfile`. |
-| `preview_converter` | `backend/<code>.py` and `sha256`. `plugin_converter(context)` returns a `PreviewConverter`. |
-| `file_share_protocol` | `backend/<code>.py` and `sha256`. `plugin_file_share_protocol(context)` returns a `FileShareBridge` whose `service` matches the contribution code. |
-| `data_template` | `data/<code>.json` and `sha256`. After activation, download the source and import it through Documents. The copy owns its permissions and revisions. |
+| `service_preset` | `services/<code>.yaml` supplies a Service preset. |
+| `data_template` | `data/<code>.json` contains data to import. |
+| `document_format` | `backend/<code>.json` contains `{"codec":"png"}`. Declare the format version and `frontend_sha256` for `frontend/<code>.mjs`. |
+| `llm_provider` | `backend/<code>.json` declares `base_url`, `auth_type` (`api_key` or `optional_api_key`), `protocol: "chat_completions"` and optional `aliases`. |
+| `preview_converter` | `backend/<code>.json` can declare `{"converter":"utf8","extension":".sample-note"}`. UTF-8 notes up to 16 KiB are served as plain text. |
+| `file_share_protocol` | `backend/<code>.json` can declare `{"transport":"http_bearer","names":["note.txt"]}`. The protocol reads up to 16 root names using HEAD and GET without redirects. |
 
-Executable contribution codes are the plugin code or a dot-qualified child. The
-JSON list in `PLUGIN_EXECUTABLE_PUBLISHERS` identifies publishers the operator trusts
-to run code in the Galaris server and browser. Loading follows signature verification
-and explicit activation.
+For the last four families also authorize the publisher in the JSON list
+`PLUGIN_EXECUTABLE_PUBLISHERS`. Rust validates declarations. The browser imports the active
+public module exporting `createFormat(host)` and runs it in the application origin.
+Only authorize trusted publishers. Signatures establish provenance without verifying
+browser behavior.
 
-A file sharing protocol becomes selectable in Services as `<code>.file_share`.
-A preset in the same ZIP can already reference it. The `FileShareBridge` declares
-roles and builds a transport with the Service URL and the resolved Connection
-parameters. For a read-only transport, set `writable=False` and reject uploads
-in the adapter. The standard connection test can call `resource_list` with a limit
-of one entry. Deactivation withdraws the protocol and the operations that depend
-on it. Services and Connections retain their parameters.
-
-`plugin_format(context)` returns a binary `DocumentFormatDefinition` matching the
-declared code, provider and version. The browser module exports `createFormat(host)`
-and returns `editor`, `snapshot` and optional `preview` and `embed`. `host` supplies `vue`,
-`useI18n`, `solaire`, `saveBlobAsResource` and the `QBanner`, `QBtn`, `QBtnToggle`,
-`QSpace`, and `QSpinner` components under `host.quasar`. The editor receives
-`DocumentContentSource`. The browser module is public while active.
-The [frontend facade](../../../front/app/document/pluginHost.ts) lists the Vue functions
-the host provides on demand.
-
-Plugins that use the shared toolbar get the component from `host.DocumentToolbar`.
-Declare a minimum Galaris version that provides it and verify that the editor opens on
-that version. [Toolbar contract](document-formats.md)
-
-To let another document show the format in Embed mode, declare `embed` in the codec's
-surfaces and return the `embed` component from `createFormat(host)`. It receives the authorized
-read-only source. An editor can compose its own references with `host.DocumentLink`,
-`host.DocumentCard` and `host.DocumentEmbed`. [Reference contract](document-references.md)
-
-`python_requirements` accepts exact versions of preinstalled dependencies.
-`runtime_requirements` entries declare a `code` and digest-pinned `image`. The
-operator starts the corresponding service and maps the same `image` and a `url`
-per code in `PLUGIN_RUNTIME_BINDINGS`. Galaris checks for HTTP 200 at `/health`
-before loading and passes resolved URLs in `context.endpoints`. The development
-override covers the Galaris version range only.
-
-The API publishes prepared registries after the transaction. The Process worker
-reads the PostgreSQL selection at startup and reconciles it every two seconds.
-It withdraws obsolete contributions before preparing replacements. Operations
-already in progress can finish.
-
-Before selecting a release, Chromium loads each self-contained module in a fresh
-context with no application access or network requests and checks the `createFormat`
-export. An import failure preserves the previous selection and records an event.
-Calling `createFormat(host)`, mounting the editor and exercising interactions still
-require qualification in the assembled frontend. Diagnostics in `/data/update-diagnostics`
-retain the stage, release version and redacted cause of loading and installation failures.
-At startup, the API checks selected archives and their dependencies before accepting
-requests. Deactivation withdraws contributions and browser modules. The original
-documents, their revisions and local configurations are preserved.
+Documents retains PNG files and revisions after removal. Images must have a single frame
+up to 2,048 pixels per side and 8 MiB within the instance quota. File sharing uses the
+Service HTTPS endpoint and a secret Connection parameter mapped to `token`. The development
+fixture also accepts HTTP on 127.0.0.1.
 
 ## Populate the catalogue
 
@@ -148,27 +106,3 @@ deactivates affected releases. The registry retains the block by digest after in
 expiry, a catalogue outage or uninstallation. A revoked digest can no longer be
 imported manually or reactivated. Documents, revisions, local Services and Connections
 retain their data.
-
-### Stage a declarative publication
-
-The publisher uses the keys in `PLUGIN_TRUSTED_PUBLISHERS` to verify ZIPs.
-For each `<name>.zip`, supply `<name>.qualification.json` and its binary Ed25519
-signature `<name>.qualification.sig` from an authority separate from the publisher
-and catalogue. The attestation has `format_version: 1`, `digest` (ZIP SHA-256),
-`source_repository` (HTTPS), `source_commit` (Git hash), `report_digest` (SHA-256
-of the report retained by the qualifier), and `checks` containing
-`bundle`, `compatibility`, `permissions`, `localization`, and `lifecycle`.
-
-```bash
-python -m app.plugin.publication ./candidates ./next-catalogue \
-  --catalogue-key catalogue.pem --qualification-key qualification-public.hex \
-  --previous ./current-catalogue --revoke "$revoked_digest"
-```
-
-Omit `--previous` and `--revoke` for a first publication. The publisher creates a new
-signed directory, continues the previous sequence and revocations, and stages
-digest-addressed archives with their attestations. The operator publishes
-`index.json`, `index.sig`, and `archives/` after review. Executable contributions
-use the channel for publishers explicitly approved by the operator. Third-party
-isolation and official hosting remain in the
-[plugin plan](../../../_bmad-output/backlog/story-infrastructure-plugins-galaris.md).

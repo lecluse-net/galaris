@@ -570,7 +570,7 @@ async fn summary_projection(
     Ok((projected, pending))
 }
 
-fn title(value: &str) -> Result<&str, ApiError> {
+pub(super) fn title(value: &str) -> Result<&str, ApiError> {
     let title = value.trim();
     if title.is_empty() || value.chars().count() > 500 || title.contains('\0') || !safe_text(title)
     {
@@ -579,7 +579,7 @@ fn title(value: &str) -> Result<&str, ApiError> {
     Ok(title)
 }
 
-fn source_limit(value: Option<String>) -> usize {
+pub(super) fn source_limit(value: Option<String>) -> usize {
     value
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|limit| *limit >= 1024)

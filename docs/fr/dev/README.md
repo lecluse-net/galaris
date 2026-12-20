@@ -8,7 +8,7 @@ font foi ; les plans décrivent les extensions encore ouvertes.
 | Besoin | Référence |
 |---|---|
 | Contrat du catalogue de services | [Services](service-catalog.md) |
-| Créer un bundle de plugin déclaratif | [Plugins](plugin-bundles.md) |
+| Créer un bundle de plugin signé | [Plugins](plugin-bundles.md) |
 | Choisir une façade et reproduire un Sample | [Guide auteur de plugins](plugin-authoring.md) |
 | Inspecter, installer et activer un plugin par HTTP | [API Plugins](plugin-api.md) |
 | Trouver modules, routes, modèles et outils | [Cartographie générée](../architecture/generated/project-map.md) |

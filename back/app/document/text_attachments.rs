@@ -52,17 +52,31 @@ async fn read(
     let (entry, descriptor, size, sha256) = super::attachment_metadata::open(
         &state, &actor, &headers, document, attachment, input.agent_id,
     ).await?;
-    // With no matching converter the original file is the preview. The
-    // coexistence proxy keeps plugin conversion requests on their Python host.
-    let name = entry.name;
-    let media_type = entry.media_type;
+    let mut name = entry.name;
+    let mut media_type = entry.media_type;
+    let mut file = tokio::fs::File::from_std(descriptor);
+    if preview && size <= 16_384 && name.contains('.') {
+        if crate::app::plugin::preview_matches(&state.pool, &name).await.unwrap_or_else(|error| {
+            tracing::warn!(?error, "Preview plugins unavailable");
+            false
+        }) {
+            use tokio::io::{AsyncReadExt,AsyncSeekExt};
+            let mut bytes = Vec::new();
+            (&mut file).take(16_385).read_to_end(&mut bytes).await.map_err(|_| ApiError::internal())?;
+            file.rewind().await.map_err(|_| ApiError::internal())?;
+            if bytes.len() <= 16_384 && std::str::from_utf8(&bytes).is_ok() {
+                name = "preview.txt".into();
+                media_type = "text/plain".into();
+            }
+        }
+    }
     let mime = if media_type.starts_with("text/") && !media_type.contains(';') {
         Cow::Owned(format!("{media_type}; charset=utf-8"))
     } else {
         Cow::Borrowed(media_type.as_str())
     };
     file_response::serve(
-        tokio::fs::File::from_std(descriptor),
+        file,
         Representation {
             name: &name,
             media_type: &mime,

@@ -22,6 +22,7 @@ mod export_pdf;
 pub(crate) mod file_change;
 mod folder_collections;
 mod formats;
+mod plugin_content;
 pub(crate) mod file_browser;
 mod file_search;
 mod goal_tracking;

@@ -346,16 +346,16 @@ covers contributed editing, inert fallback, source downloads and catalogue retry
 existing suites retain preview, printing and PDF export guarantees. See the
 [format contract](document-formats.md) for declarations versus qualification.
 
-`app/document/tests/test_sample_drawing.py` reads historical pixels, compares versions
-and regions, and checks access denials. `chat-document-workspace.spec.mjs` verifies that
-Chat submits the revision loaded in history. `app/plugin/tests/test_plugins.py` covers
-Process worker restart recovery, durable revocation, catalogue attestations and
-preserved Connections after protocol removal. `plugin-release-lifecycle.spec.mjs`
-checks that the editor and its revisions survive Python and JavaScript loading failures.
+`back/app/plugin/provider_tests.rs` covers the HTTP registry with disposable PostgreSQL,
+access denials, replacement, removal, JSON templates and revocation. The drawing journey
+checks PNG persistence, conflicts and source recovery after revocation. `plugins.spec.mjs`
+and `document-formats.spec.mjs` exercise administration and draft preservation in Chromium
+with a simulated API.
 
-`app/services/tests/test_action_authorizations.py` exercises the mounted Sample MCP
-over Streamable HTTP, form retrieval, filtering and refusal when the tool is no longer
-enabled. `app/chat/tests/test_attachment_http.py` verifies that history restores the
+`make tests-e2e ARGS="plugin-release-lifecycle.spec.mjs --project chromium"` installs a signed ZIP
+on an isolated instance and checks reopening after an update rejection and reinstallation.
+
+`app/chat/tests/test_attachment_http.py` verifies that history restores the
 initial table without a network call and that filtering stays bound to its room.
 `chat-document-workspace.spec.mjs` checks that the filtered table is saved as editable
 HTML, restored on reopening and included in the PDF export request.

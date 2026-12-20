@@ -6,12 +6,11 @@ mod manifest;
 mod models;
 mod operations;
 mod presets;
-mod preview;
 mod privileges;
 mod samples;
 mod maintenance;
 pub(crate) use maintenance::serve_catalogue;
-pub(crate) use presets::{active_contributions, active_file_protocols};
+pub(crate) use presets::{active_contributions, active_file_protocols, document_formats, file_names, preview_matches, DocumentFormat};
 pub(crate) mod provider;
 #[cfg(test)]
 pub(crate) mod provider_tests;

@@ -27,16 +27,6 @@
       }) }}</dd>
       <dt class="text-weight-medium q-mt-sm">{{ t('plugins.signer') }}</dt>
       <dd class="q-ml-none text-caption text-break">{{ preview.signer }}</dd>
-      <template v-if="preview.manifest.python_requirements?.length">
-        <dt class="text-weight-medium q-mt-sm">{{ t('plugins.dependencies') }}</dt>
-        <dd v-for="requirement in preview.manifest.python_requirements" :key="requirement" class="q-ml-none text-caption">{{ requirement }}</dd>
-      </template>
-      <template v-if="preview.manifest.runtime_requirements?.length">
-        <dt class="text-weight-medium q-mt-sm">{{ t('plugins.runtimeDependencies') }}</dt>
-        <dd v-for="requirement in preview.manifest.runtime_requirements" :key="requirement.code" class="q-ml-none text-caption text-break">
-          {{ requirement.code }} · {{ requirement.image }}
-        </dd>
-      </template>
     </dl>
   </div>
 </template>

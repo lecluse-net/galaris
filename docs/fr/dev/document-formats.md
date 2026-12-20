@@ -64,13 +64,12 @@ n’accorde aucun droit et les outils vérifient la révision et les permissions
 
 ## Façade et responsabilités
 
-Le package public `app.document` et sa façade exportent `DocumentFormatDefinition`,
-`register_document_format`, `document_formats`, `document_format_definition`,
-`document_format_catalogue`, `document_source`, `extract_document_content` et
-`remap_document_references`. Les modules natifs et les plugins signés utilisent ce contrat.
-L'enregistrement refuse collisions, codes historiques réservés et versions incompatibles.
-Le chargement des formats d'archives est réservé aux signatures d'éditeurs autorisés
-selon le [contrat des bundles](plugin-bundles.md).
+Le serveur Rust expose les formats actifs sur `GET /api/documents/formats`.
+Pour ajouter un éditeur PNG, suivre le [contrat des bundles](plugin-bundles.md).
+La contribution `document_format` déclare le codec PNG dans un fichier JSON
+et fournit un module JavaScript qui exporte `createFormat(host)`. Le serveur
+valide les images et le navigateur charge l’éditeur signé à la demande.
+Un autre codec nécessite une modification du serveur Rust.
 
 Documents conserve identité, propriétaires, ACL, classement, révisions, conflits et
 publication des contenus. Les Process restent propriétaires de leurs définitions BPMN
@@ -195,11 +194,10 @@ une priorité, une détection MIME/nom et un composant. Il s'applique à la surf
 `ResourceAttachments`. Le lecteur reçoit une source autorisée, pas un chemin serveur.
 Il nettoie ses requêtes et ressources au changement de contexte.
 
-Les convertisseurs serveur réutilisent `core.preview.PreviewConverter` : sélection
-déterministe, version, source préservée et dérivé temporaire nettoyé à la sortie.
-Les aperçus de PJ (`preview=true`) et leur génération de miniatures utilisent ce port.
-Un téléchargement ordinaire conserve les octets originaux. Les miniatures sont des
-dérivés dispensables, soumis aux ACL de leur source.
+Pour les pièces jointes de Texte, une contribution active `preview_converter`
+peut servir en texte brut un fichier UTF-8 de 16 Kio maximum dont le nom se termine
+par l’extension déclarée. La requête utilise `preview=true`. Le téléchargement
+ordinaire conserve les octets originaux et les droits du document s’appliquent.
 
 Les formats déclarent leurs extensions d'import et MIME. Un contenu textuel natif
 est validé par son codec ; un format binaire conserve ses octets. Les conversions
@@ -237,25 +235,15 @@ plages HTML qui conservent les attributs et la structure.
 
 ## Qualification d'un format
 
-`qualify_document_format` exécute des `FormatExample` synthétiques avec résultats
-attendus indépendants : validation, extraction, références, remappage et source invalide.
-Il accepte également des exemples binaires. Les erreurs sont rapportées sans contenu.
-Ce TCK de codec ne prétend pas vérifier les droits ni l'interface.
+Exécuter `make tests-document-formats` pour les parcours documentaires communs.
+Pour un éditeur signé, compléter avec les [tests du registre et du navigateur](plugin-authoring.md).
+Le scénario `plugin-release-lifecycle.spec.mjs` charge un module synthétique, vérifie
+la réouverture après refus d’une mise à jour et retrouve la source après retrait.
 
-`document_format_conformance` agrège des `FormatSuiteEvidence` pour le code, le fournisseur,
-la version et le SHA-256 exact de l'implémentation. Les suites requises sont : codec,
-cycle documentaire, permissions, concurrence, assets, import, aperçu, intégration,
-miniature, PDF, source native, navigateur et absence du plugin. Une suite manquante,
-vide, échouée, dupliquée ou d'une autre implémentation ne passe pas. Les capacités
-déclarées et les preuves de qualification restent distinctes ; le catalogue courant
-n'annonce pas automatiquement les rapports locaux comme certification installée.
-
-`make tests-document-formats` exécute la batterie documentaire backend dans une base
-éphémère, puis les parcours navigateur ciblés. Les sorties réelles font foi : un arrêt
-ou une erreur n'est jamais un succès. Les contributions de test `example.outline`,
-`example.binary` et `example.note` vérifient l'extension sans ajouter de format produit.
-Un futur plugin devra fournir ses exemples, ses tests de rendu et les preuves des
-autres suites ; cette batterie du dépôt ne certifie pas du code tiers inconnu.
+Tester également le ZIP à livrer avec ses propres exemples. Vérifier les droits,
+les conflits de révision, le maintien du brouillon et les rendus déclarés.
+Associer les résultats au code, à la version et au SHA-256 du ZIP. Le catalogue
+indique les capacités déclarées et ne certifie pas les modules tiers.
 
 ## Migration et limites
 

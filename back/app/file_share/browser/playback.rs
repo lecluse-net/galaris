@@ -168,6 +168,7 @@ pub(in crate::app::file_share) async fn serve(
                 .pop()
                 .ok_or_else(missing)?,
         ),
+        Transport::Plugin(_) => return Err(missing()),
         Transport::Affine(_) => affine_info(&account).await?,
     };
     let media = descriptor["media_type"]
@@ -193,7 +194,7 @@ pub(in crate::app::file_share) async fn serve(
             let upstream = match &account.client {
                 Transport::Nextcloud(client) => client.open_range(account.path, selected).await,
                 Transport::Affine(client) => client.open_range(account.path, selected).await,
-                Transport::Samba(_) => None,
+                Transport::Plugin(_) | Transport::Samba(_) => None,
             }
             .ok_or_else(missing)?;
             let skip = provider_skip(upstream.status(), upstream.headers(), span, size, etag)

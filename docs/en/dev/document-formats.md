@@ -62,13 +62,12 @@ check both revision and permissions.
 
 ## Facade and ownership
 
-The public `app.document` package and facade export `DocumentFormatDefinition`,
-`register_document_format`, `document_formats`, `document_format_definition`,
-`document_format_catalogue`, `document_source`, `extract_document_content` and
-`remap_document_references`. Native modules and signed plugins use the same contract.
-Registration rejects collisions, reserved historical codes and incompatible versions.
-Archive-loaded formats require signatures from publishers authorized by the
-[bundle contract](plugin-bundles.md).
+The Rust server exposes active formats at `GET /api/documents/formats`.
+To add a PNG editor, follow the [bundle contract](plugin-bundles.md).
+A `document_format` contribution declares the PNG codec in JSON and supplies
+a JavaScript module exporting `createFormat(host)`. The server validates images
+and the browser loads the signed editor on demand. A different codec requires
+a change to the Rust server.
 
 Documents owns identity, owners, ACLs, classification, revisions, conflicts and content
 publication. Process retains BPMN definitions and Memory retains private memories.
@@ -185,11 +184,10 @@ contract in `@/core/util` accepts a code, provider, version, priority, MIME/name
 and component. It applies to shared `ResourceAttachments`. Readers receive an authorized
 source rather than a server path, and clean up requests and resources on context changes.
 
-Server converters reuse `core.preview.PreviewConverter`: deterministic selection,
-version, preserved source and temporary derivatives cleaned on context exit.
-Attachment previews (`preview=true`) and thumbnail generation use this port.
-Ordinary downloads preserve original bytes. Thumbnails are disposable derivatives
-subject to their source ACLs.
+For Text document attachments, an active `preview_converter` contribution
+can serve a UTF-8 file of up to 16 KiB as plain text when its name ends with
+the declared extension. Request it with `preview=true`. Ordinary downloads
+preserve the original bytes and document access controls apply.
 
 Formats declare import extensions and MIME. Native textual content is validated by its
 codec; binary formats preserve bytes. Existing Office/PDF conversions and media imports
@@ -222,24 +220,15 @@ and works on text ranges that preserve HTML structure and attributes.
 
 ## Format qualification
 
-`qualify_document_format` executes synthetic `FormatExample` cases with independently
-specified expected results: validation, extraction, references, remapping and invalid
-content. Binary examples are supported. Diagnostics exclude source content. This codec
-TCK does not claim to test permissions or UI behavior.
+Run `make tests-document-formats` for common document workflows.
+For signed editors, also run the [registry and browser tests](plugin-authoring.md).
+The `plugin-release-lifecycle.spec.mjs` scenario loads a synthetic module,
+checks reopening after a rejected update and retrieves the source after removal.
 
-`document_format_conformance` aggregates `FormatSuiteEvidence` for the exact code, provider,
-version and implementation SHA-256. Required suites cover codec, lifecycle, permissions,
-concurrency, assets, import, preview, embedding, thumbnail, PDF, native source, browser
-and missing-plugin behavior. Missing, empty, failed, duplicated or stale evidence never
-passes. Declared capabilities remain separate from qualification evidence; the current
-catalogue does not automatically publish local reports as installed certification.
-
-`make tests-document-formats` runs backend documentary suites with ephemeral PostgreSQL,
-then selected browser workflows. Actual results remain authoritative: interrupted or
-failed runs are not successful. Test contributions `example.outline`, `example.binary`
-and `example.note` prove extensibility without adding product formats. Future plugins
-must supply their own examples, rendering tests and other suite evidence; this repository
-battery does not certify unknown third-party code.
+Test the actual release ZIP with its own examples. Check permissions, revision
+conflicts, draft retention and declared renderers. Record results against the code,
+version and ZIP SHA-256. The catalogue lists declared capabilities and does not
+certify third-party modules.
 
 ## Migration and limits
 
