@@ -65,3 +65,21 @@ test('entry points precede directories, documents and details, and deep director
   }
   assert(next.points.every(([, point]) => Object.values(point).every(Number.isFinite)))
 })
+
+test('siblings occupy a rear hemisphere with distinct sightlines', () => {
+  const nodes = Array.from({ length: 65 }, (_, i) => ({ id: String(i), entity_kind: 'directory', relation_count: 2 }))
+  const edges = nodes.slice(1).map(node => ({ source_item_id: '0', target_item_id: node.id, relation_type: 'parent_of' }))
+  const request = { generation: 1, nodes, edges, branches: [], positions: [['0', { x: 0, y: 0 }]] }
+  const points = new Map(layoutGraph3d(request).points)
+  const center = points.get('0')
+  const offsets = nodes.slice(1).map(({ id }) => {
+    const p = points.get(id)
+    return [p.x - center.x, p.y - center.y, p.z - center.z]
+  })
+  const radius = Math.hypot(...offsets[0])
+  assert(offsets.every(([x, y, z]) => z < 0 && Math.abs(Math.hypot(x, y, z) - radius) < 1e-6))
+  assert(offsets.some(([, , z]) => z < -0.9 * radius))
+  assert(offsets.some(([, , z]) => z > -0.3 * radius))
+  assert.equal(new Set(offsets.map(([x, y]) => Math.atan2(y, x))).size, offsets.length)
+  assert.deepEqual(new Map(layoutGraph3d({ ...request, edges: edges.toReversed() }).points), points)
+})

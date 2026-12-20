@@ -52,7 +52,9 @@ nodes AS (
         CASE WHEN m.node_kind='directory' THEN jsonb_build_object(
             'resource_scheme',split_part(m.primary_url,'://',1),
             'resource_root',m.primary_url ~* '^[a-z][a-z0-9+.-]*:///?$')
-        WHEN m.node_kind IN ('attachment','file') THEN
+        WHEN m.node_kind='attachment' THEN
+            jsonb_build_object('resource_media_type',m.file_media_type,'resource_uri',m.primary_url)
+        WHEN m.node_kind='file' THEN
             jsonb_build_object('resource_media_type',m.file_media_type)
         ELSE '{}'::jsonb END
     ELSE jsonb_build_object(

@@ -42,7 +42,9 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/api/documents/{document_id}/thumbnail",
-            post(document).layer(DefaultBodyLimit::max(72_001_024)),
+            post(document)
+                .get(current_thumbnail)
+                .layer(DefaultBodyLimit::max(72_001_024)),
         )
         .route(
             "/api/documents/{document_id}/attachments/{attachment_id}/thumbnail",
@@ -244,6 +246,37 @@ impl Reader {
         tx.commit().await?;
         Ok(())
     }
+}
+
+async fn current_thumbnail(
+    State(state): State<AppState>,
+    actor: Actor,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    query: Result<Query<Context>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Query(context) = query.map_err(|_| invalid())?;
+    let reader = Reader {
+        state,
+        actor,
+        headers,
+        document: id,
+        agent: context.agent_id,
+    };
+    let (tx, row) = reader.lookup(reader.agent.is_none(), false).await?;
+    tx.commit().await?;
+    let Some(key) = row.thumbnail_id else {
+        return Ok(empty());
+    };
+    let Some(bytes) = cached(id, key).await else {
+        return Ok(empty());
+    };
+    let (tx, current) = reader.lookup(reader.agent.is_none(), false).await?;
+    tx.commit().await?;
+    if current.thumbnail_id != Some(key) || current.content_hash != row.content_hash {
+        return Ok(empty());
+    }
+    Ok(response(bytes))
 }
 
 async fn document(

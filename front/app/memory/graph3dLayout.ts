@@ -25,8 +25,7 @@ function depthSeed(id: string): number {
   return (hash >>> 0) / 0xffffffff - 0.5
 }
 
-/** Retain the established lateral map and give the 3D display its own depth.
- * Entry points face the camera; real children and knowledge details follow. */
+/** Legacy pages use the same rear hemispheres as the server layout. */
 export function layoutGraph3d(request: Graph3dLayoutRequest): Graph3dLayoutResult {
   const layout = new GraphBranchLayout()
   for (const [id, point] of request.positions) layout.positions.set(id, point)
@@ -39,11 +38,12 @@ export function layoutGraph3d(request: Graph3dLayoutRequest): Graph3dLayoutResul
     const point = layout.positions.get(node.id)!
     points.set(node.id, retained.get(node.id) ?? { x: point.x, y: -point.y,
       z: retainedDepths.get(node.id) ?? -graphNodeLevel(node) * GRAPH_DEPTH_STEP
-        + depthSeed(node.id) * (100 + graphNodeLevel(node) * 50) })
+        + depthSeed(node.id) * Math.max(240, Math.hypot(point.x, point.y) * 1.4) })
   }
   // Follow confirmed resource parentage without treating the whole graph as a
   // tree. Cycles and multiple parents are resolved deterministically for display.
-  const children = new Map<string, string[]>()
+  const saved = new Set(request.positions.map(([id]) => id))
+  const children = new Map<string, { saved: string[]; incoming: string[] }>()
   const parents = new Map<string, string>()
   const candidates = [...request.edges].filter(edge => !edge.suggested && edge.source_item_id !== edge.target_item_id
     && byId.has(edge.source_item_id) && byId.has(edge.target_item_id))
@@ -53,25 +53,39 @@ export function layoutGraph3d(request: Graph3dLayoutRequest): Graph3dLayoutResul
   for (const edge of candidates) {
     const source = byId.get(edge.source_item_id)!, target = byId.get(edge.target_item_id)!
     if (parents.has(target.id) || edge.relation_type !== 'parent_of' && graphNodeLevel(source) >= graphNodeLevel(target)) continue
-    if (!children.has(edge.source_item_id)) children.set(edge.source_item_id, [])
-    children.get(edge.source_item_id)!.push(edge.target_item_id)
     parents.set(edge.target_item_id, edge.source_item_id)
   }
-  const queue = request.nodes.filter(node => !parents.has(node.id)).map(node => node.id).sort()
-  const placed = new Set(queue)
+  for (const branch of request.branches) {
+    for (const id of branch.memberIds) if (!parents.has(id)) parents.set(id, branch.anchorId)
+  }
+  for (const [child, parent] of parents) {
+    if (retained.has(child)) continue
+    // Reconstruct an XY-only visit separately from newly discovered siblings.
+    if (!children.has(parent)) children.set(parent, { saved: [], incoming: [] })
+    const batches = children.get(parent)!
+    const batch = saved.has(child) ? batches.saved : batches.incoming
+    batch.push(child)
+  }
+  const queue = request.nodes.filter(node => retained.has(node.id) || !parents.has(node.id)).map(node => node.id)
   for (let index = 0; index < queue.length; index++) {
     const id = queue[index]!
-    for (const child of children.get(id) ?? []) if (!placed.has(child)) {
-      placed.add(child); queue.push(child)
-      if (retained.has(child)) continue
-      const parent = points.get(id)!, source = byId.get(id)!, node = byId.get(child)!
-      const point = points.get(child)!, seed = depthSeed(child)
-      const distance = Math.hypot(point.x - parent.x, point.y - parent.y)
-      // Keep the previous file distribution. Only depth changes, following the
-      // actual link's lateral length, rather than a spiral or fixed planes.
-      const gap = Math.max(180, Math.min(560, distance * 0.7))
-        * (1 + Math.max(0, graphNodeLevel(node) - graphNodeLevel(source) - 1) * 0.15)
-      points.set(child, { ...point, z: retainedDepths.get(child) ?? parent.z - gap * (1 + seed * 0.2) })
+    const batches = children.get(id)
+    if (!batches) continue
+    const parent = points.get(id)!
+    for (const siblings of [batches.saved, batches.incoming]) {
+      if (!siblings.length) continue
+      siblings.sort()
+      const phase = depthSeed(siblings[0]!) * 2 * Math.PI
+      const radius = 220 + 55 * Math.sqrt(siblings.length)
+      for (const [i, child] of siblings.entries()) {
+        queue.push(child)
+        const area = (i + 0.5) / siblings.length
+        const angle = phase + i * Math.PI * (3 - Math.sqrt(5))
+        const lateral = radius * Math.sqrt(area)
+        const x = parent.x + lateral * Math.cos(angle), y = parent.y - lateral * Math.sin(angle)
+        layout.positions.set(child, { x, y: -y })
+        points.set(child, { x, y, z: retainedDepths.get(child) ?? parent.z - radius * Math.sqrt(1 - area) })
+      }
     }
   }
   return { generation: request.generation, positions: [...layout.positions],

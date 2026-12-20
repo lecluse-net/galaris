@@ -1125,12 +1125,14 @@ Un message invite à affiner la recherche si cette sélection est tronquée et s
 sur les mots recherchés si la recherche sémantique est indisponible. Sans texte, la liste
 parcourt tous les souvenirs sans date correspondant aux filtres, plus les correspondances temporelles.
 
-En zoomant suffisamment, les fichiers, pièces jointes et documents HTML visibles affichent leur miniature,
-plus grande, à la place du carré turquoise. Les aperçus déjà prêts s'affichent en priorité ;
-les aperçus manquants sont calculés progressivement. Le nombre d'images s'adapte
-aux capacités du client ; les images éloignées sont masquées et conservées en cache pour
-le retour à proximité. Une miniature indisponible conserve le carré. Un aperçu obtenu dans
-le détail apparaît aussi dans le graphe. Les miniatures gardent leurs proportions dans une
+En zoomant sur un fichier, une pièce jointe ou un document, vous voyez sa miniature dès
+que l’espace le permet. Le graphe utilise les aperçus déjà disponibles sur le serveur
+ou reçus dans la fiche. Il demande la génération des miniatures manquantes et remplace
+chaque icône dès que l’image est prête. Le serveur conserve ces images pour les prochaines
+visites. La génération peut nécessiter de lire un fichier sur son service distant.
+Si elle échoue, l’icône reste visible.
+Le nombre d’images visibles dépend des capacités de votre appareil.
+Les miniatures gardent leurs proportions dans une
 limite de 320 × 320 pixels ; le graphe affiche directement ces images sans les recompresser.
 Leur chargement ne déplace pas les nœuds.
 Les fichiers audio portent une note de musique dans leur carré turquoise. Les jeux de données
@@ -1147,12 +1149,15 @@ File Share, sujets et contacts, puis dossiers/répertoires, documents et détail
 Tous les répertoires connus se chargent dès l'ouverture. Approchez un répertoire pour
 charger ses fichiers connus, par pages de 500 au maximum ; les branches
 visitées sont retrouvées à la réouverture. Leur profondeur suit les distances locales,
-sans grands étages fixes. Un lien disparaît si l'un de ses nœuds passe derrière la caméra.
+sans grands étages fixes. Pour les grandes branches, le graphe affiche une partie des
+enfants et leurs liens, puis en révèle davantage à l’approche sans déplacer les nœuds.
+Un petit point coloré sur le bord représente un voisin hors champ, même après
+le passage de la caméra. Survolez ce point pour lire son titre ou cliquez pour ouvrir le nœud.
 La carte utilise les SVG de dossiers, glyphes de fichiers et médias, bordures,
 couleurs, courbures et différences d'épaisseur des relations. Les
 liens sont épaissis pour mieux les voir et les longs liens utilisent davantage de segments
 pour conserver leur courbe. Les libellés n'ont pas de fond.
-Les nœuds éloignés sont environ deux fois plus petits que les nœuds proches.
+Les nœuds éloignés rétrécissent avec la distance et restent repérables.
 En 3D, un clic gauche sans déplacement ouvre le nœud. Maintenez le bouton gauche et
 glissez pour tourner autour du nœud visé, sans le recentrer à l'écran. Si le clic commence
 sur le fond, le glissement déplace le graphe jusqu'au relâchement, sans rotation.

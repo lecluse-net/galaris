@@ -2541,8 +2541,9 @@ tall and deep graphs remain fully visible, centered and fill desktop/mobile view
 including at large coordinates; empty and single-node graphs keep a finite camera pose.
 Desktop/mobile cases protect the first page appearing while the next one is pending,
 preserved navigation, retry after an error, known directories on opening, loading their
-files when approaching and reopening them. A link with an endpoint
-behind the camera stays absent until fit. `graph3dChildren.test.mjs` checks bounded
+files when approaching and reopening them. Zoom keeps markers for off-screen neighbors
+and progressively reveals crowded branches without drawing links to omitted children.
+`graph3dChildren.test.mjs` checks bounded
 concurrency, cursors, complete pagination of nearby directories, stopping subsequent pages
 outside the view and discarded stale responses. `graphRefresh.test.mjs` protects merging
 differences, unchanged records, concurrent responses and confirmed deletions. Desktop/mobile

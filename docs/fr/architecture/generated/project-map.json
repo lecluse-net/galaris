@@ -1828,6 +1828,7 @@
         "files": [
           "back/app/file_share/catalogue_binding.rs",
           "back/app/file_share/catalogue_probe.rs",
+          "back/app/file_share/catalogue_resources/preview.rs",
           "back/app/file_share/catalogue_resources/preview/providers.rs",
           "back/app/file_share/index_search.rs"
         ],
@@ -17317,10 +17318,18 @@
         "module": "app.document"
       },
       {
+        "declared_path": "/api/documents/{document_id}/thumbnail",
+        "file": "back/app/document/thumbnail.rs",
+        "handler": "current_thumbnail",
+        "line": 43,
+        "method": "GET",
+        "module": "app.document"
+      },
+      {
         "declared_path": "/api/documents/{document_id}/attachments/{attachment_id}/thumbnail",
         "file": "back/app/document/thumbnail.rs",
         "handler": "attachment::read",
-        "line": 47,
+        "line": 49,
         "method": "GET",
         "module": "app.document"
       },
@@ -17453,10 +17462,18 @@
         "module": "app.dream"
       },
       {
+        "declared_path": "/api/file-share/items/{item_id}/thumbnail",
+        "file": "back/app/file_share/catalogue_resources/preview.rs",
+        "handler": "indexed_thumbnail",
+        "line": 29,
+        "method": "GET",
+        "module": "app.file_share"
+      },
+      {
         "declared_path": "/api/file-share/items/{item_id}/resources/{entry_id}/content",
         "file": "back/app/file_share/catalogue_resources/preview.rs",
         "handler": "content",
-        "line": 29,
+        "line": 33,
         "method": "GET",
         "module": "app.file_share"
       },
@@ -17464,7 +17481,7 @@
         "declared_path": "/api/file-share/items/{item_id}/resources/{entry_id}/thumbnail",
         "file": "back/app/file_share/catalogue_resources/preview.rs",
         "handler": "thumbnail",
-        "line": 33,
+        "line": 37,
         "method": "GET",
         "module": "app.file_share"
       },

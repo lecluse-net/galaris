@@ -27,6 +27,10 @@ struct ThumbnailRoot(PathBuf);
 fn routes_at(root: PathBuf) -> Router<AppState> {
     Router::new()
         .route(
+            "/api/file-share/items/{item_id}/thumbnail",
+            get(indexed_thumbnail),
+        )
+        .route(
             "/api/file-share/items/{item_id}/resources/{entry_id}/content",
             get(content),
         )
@@ -96,7 +100,7 @@ struct Request<'a> {
     expected: Option<(&'a str, &'a str, &'a str)>,
     agent: i32,
     item: Uuid,
-    entry: Uuid,
+    entry: Option<Uuid>,
 }
 
 #[derive(PartialEq)]
@@ -106,28 +110,64 @@ struct Snapshot {
     metadata: Value,
 }
 
-impl Snapshot {
-    fn key(&self, agent: i32) -> String {
-        let l = &self.location;
+impl Location {
+    fn key(&self, agent: i32, metadata: &Value) -> String {
         format!(
             "memory-file:v1:{agent}:{}:{}:{}:{}",
-            l.binding_stamp,
-            l.uri,
-            l.file_sha256.as_deref().unwrap_or("None"),
-            version(&self.metadata)
+            self.binding_stamp,
+            self.uri,
+            self.file_sha256.as_deref().unwrap_or("None"),
+            version(metadata)
         )
     }
-    fn check(&self, limit: u64) -> Result<(), ApiError> {
-        if self.metadata["size"]
-            .as_u64()
-            .is_some_and(|size| size > limit)
-            || (self.location.file_sha256.is_some()
-                && self.location.fingerprint_version.as_ref() != Some(&version(&self.metadata)))
+    fn check(&self, metadata: &Value, limit: u64) -> Result<(), ApiError> {
+        if metadata["size"].as_u64().is_some_and(|size| size > limit)
+            || (self.file_sha256.is_some()
+                && self.fingerprint_version.as_ref() != Some(&version(metadata)))
         {
             return Err(unavailable());
         }
         Ok(())
     }
+}
+
+// Graph navigation uses the authorized index, never inspect() or a provider.
+// The detail routes still require a live check before opening a resource.
+async fn indexed_thumbnail(
+    State(state): State<AppState>,
+    actor: Actor,
+    axum::Extension(ThumbnailRoot(root)): axum::Extension<ThumbnailRoot>,
+    Path(item): Path<Uuid>,
+    query: Result<Query<Options>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let agent = options(query)?.agent_id;
+    let request = Request {
+        state: &state,
+        actor: &actor,
+        expected: None,
+        agent,
+        item,
+        entry: None,
+    };
+    let (db, location) = request.locate().await?;
+    db.commit().await?;
+    location.check(&location.descriptor, LIMIT)?;
+    if location.source_version.as_ref() != Some(&version(&location.descriptor)) {
+        return Err(unavailable());
+    }
+    let Some(image) = cache::read(&root, &location.key(agent, &location.descriptor)).await else {
+        return Ok((
+            StatusCode::NO_CONTENT,
+            [(header::CACHE_CONTROL, "private, no-store")],
+        )
+            .into_response());
+    };
+    let (db, current) = request.locate().await?;
+    db.commit().await?;
+    if current != location {
+        return Err(unavailable());
+    }
+    Ok(thumbnail_response(image))
 }
 
 impl Request<'_> {
@@ -167,6 +207,21 @@ impl Request<'_> {
             .fetch_optional(&mut *db)
             .await?
             .ok_or_else(unavailable)?;
+        // Never initiate external archive verification from a graph read.
+        if self.entry.is_none()
+            && location.journal
+            && !crate::app::messenger::check_archive(
+                &mut db,
+                self.agent,
+                location.connection_id,
+                &location.uri,
+                self.state.encryption.as_deref(),
+                &[],
+            )
+            .await?
+        {
+            return Err(unavailable());
+        }
         if let Some(expected) = self.expected
             && expected
                 != (
@@ -193,7 +248,7 @@ impl Request<'_> {
             name,
             metadata,
         };
-        snapshot.check(limit)?;
+        snapshot.location.check(&snapshot.metadata, limit)?;
         Ok((snapshot, file))
     }
 
@@ -269,7 +324,7 @@ impl Request<'_> {
         force: bool,
     ) -> Result<Option<Vec<u8>>, ApiError> {
         let (snapshot, _) = self.inspect(false, LIMIT).await?;
-        let key = snapshot.key(self.agent);
+        let key = snapshot.location.key(self.agent, &snapshot.metadata);
         let _guard = cache::generation(&key).await;
         if !force && let Some(data) = cache::read(root, &key).await {
             self.recheck(&snapshot).await?;
@@ -330,7 +385,7 @@ async fn content(
         expected: None,
         agent: q.agent_id,
         item,
-        entry,
+        entry: Some(entry),
     };
     let _slot = slot()?;
     let (_, file) = timeout(Duration::from_secs(120), request.load(LIMIT))
@@ -379,7 +434,7 @@ async fn thumbnail(
         expected: None,
         agent: q.agent_id,
         item,
-        entry,
+        entry: Some(entry),
     };
     let _slot = slot()?;
     let image = timeout(
@@ -389,14 +444,18 @@ async fn thumbnail(
     .await
     .map_err(|_| unavailable())??
     .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Thumbnail unavailable"))?;
-    Ok((
+    Ok(thumbnail_response(image))
+}
+
+fn thumbnail_response(image: Vec<u8>) -> Response {
+    (
         [
             (header::CONTENT_TYPE, "image/webp"),
             (header::CACHE_CONTROL, "private, no-store"),
         ],
         image,
     )
-        .into_response())
+        .into_response()
 }
 
 pub(crate) async fn catalogue_thumbnail(
@@ -414,7 +473,7 @@ pub(crate) async fn catalogue_thumbnail(
         expected: Some(expected),
         agent,
         item,
-        entry,
+        entry: Some(entry),
     };
     let _slot = slot()?;
     Ok(timeout(
@@ -458,7 +517,7 @@ pub(in crate::app::file_share) async fn indexed_descriptor(
         expected: None,
         agent,
         item,
-        entry,
+        entry: Some(entry),
     };
     let Ok((snapshot, _)) = request.inspect(false, u64::MAX).await else {
         return None;

@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
-pub(super) const VERSION: i32 = 1;
+pub(super) const VERSION: i32 = 2;
 type Points = HashMap<Uuid, [f64; 3]>;
 
 pub(super) async fn page(
@@ -190,7 +190,7 @@ async fn resolve(
     }
     sqlx::query("INSERT INTO public.memory_graph_positions(id,view_id,node_key,x,y,z,layout_version)
         SELECT gen_random_uuid(),$1,k,x,y,z,$6 FROM unnest($2::uuid[],$3::float8[],$4::float8[],$5::float8[]) AS p(k,x,y,z)
-        ON CONFLICT(view_id,node_key) DO UPDATE SET z=excluded.z, layout_version=excluded.layout_version")
+        ON CONFLICT(view_id,node_key) DO UPDATE SET x=excluded.x, y=excluded.y, z=excluded.z, layout_version=excluded.layout_version")
         .bind(view).bind(missing).bind(x).bind(y).bind(z).bind(VERSION).execute(db).await?;
     Ok(points)
 }

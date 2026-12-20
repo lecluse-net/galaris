@@ -5,12 +5,14 @@ import {
 } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { GraphPoint3d } from './graph3dLayout'
-import { graphFrontier, graphRegions, type GraphRegion, type GraphDensity } from './graphRegions'
+import { crowdedBranches, graphFrontier, graphRegions, omittedSiblings, spaceGraphMarkers, type GraphRegion, type GraphDensity } from './graphRegions'
 import { fitGraph3d } from './graph3dCamera'
 import { graphHiddenDiameter, graphHiddenItems, type GraphHiddenItems } from './graphVisibility'
 import type { MemoryGraphNode, MemoryGraphEdge } from './types'
 import { Graph3dGlyphs } from './graph3dGlyphs'
 import { markerVertexShader, markerFragmentShader, linkVertexShader, linkFragmentShader } from './graph3dShaders'
+
+const overviewDirection = new Vector3(0, 0.45, 1).normalize()
 
 export interface Graph3dMarker {
   id: string
@@ -33,8 +35,8 @@ export interface Graph3dLink {
   width: number; opacity: number; curvature: number; overviewStyle: { width: number; opacity: number }
 }
 export interface Graph3dCamera { position: [number, number, number]; target: [number, number, number]; layout_version?: number }
-export interface Graph3dProjection { id: string; x: number; y: number; depth: number; size: number; near: boolean }
-export interface Graph3dPreview { url: string; aspect: number; nativeSize: number }
+export interface Graph3dProjection { id: string; x: number; y: number; depth: number; size: number; near: boolean; fog: number; compact?: boolean }
+export interface Graph3dPreview { url: string; aspect: number }
 interface SpatialCell {
   bounds: Box3
   displayed: Graph3dMarker[]
@@ -81,8 +83,8 @@ export class MemoryGraphScene {
   private readonly glyphs = new Graph3dGlyphs(() => this.schedule())
   private readonly linkGeometry = new InstancedBufferGeometry()
   private readonly linkMaterial = new ShaderMaterial({ vertexShader: linkVertexShader, fragmentShader: linkFragmentShader,
-    transparent: true, depthWrite: false, uniforms: { originHigh: { value: new Vector3() }, originLow: { value: new Vector3() },
-      viewport: { value: new Vector2(1, 1) }, cameraNear: { value: 0.001 }, detailed: { value: 0 } } })
+    transparent: true, depthWrite: false, uniforms: {
+      viewport: { value: new Vector2(1, 1) }, densityGain: { value: 1 }, detailed: { value: 0 } } })
   private readonly links: Mesh
   private linkOverview = true
   private readonly overlay: HTMLDivElement
@@ -107,6 +109,7 @@ export class MemoryGraphScene {
   private displayById = new Map<string, Graph3dMarker>()
   private sourceLinks: Graph3dLink[] = []
   private linkPaints: LinkPaint[] = []
+  private crowded: ReturnType<typeof crowdedBranches> = new Map()
   private linkBuffersDirty = true
   private visibleLinks = 0
   private frontierDirty = true
@@ -114,10 +117,11 @@ export class MemoryGraphScene {
   private readonly buckets = new Map<string, Graph3dProjection[]>()
   private readonly elements = new Map<string, HTMLDivElement>()
   private readonly images = new Map<string, HTMLImageElement>()
-  private readonly imageBounds = new Map<string, { w: number; h: number }>()
   private markers: Graph3dMarker[] = []
   private byId = new Map<string, Graph3dMarker>()
   private projections = new Map<string, Graph3dProjection>()
+  private readonly edgeMarkers = new Map<string, Graph3dProjection>()
+  private readonly edgeSlots = new Set<number>()
   private capacity = 0
   private linkCapacity = 0
   private width = 1
@@ -149,8 +153,8 @@ export class MemoryGraphScene {
   private hiddenItems: GraphHiddenItems = { mass: new Map(), count: new Map(), hiddenCount: 0, unloadedCount: 0 }
   private visibilityDirty = true
   private displayedIds = new Set<string>()
+  private crowdedView = false
   private representationEdges: readonly MemoryGraphEdge[] = []
-  private readonly massTransitions = new Map<string, { from: number; to: number; start: number }>()
 
   constructor(private readonly host: HTMLElement, callbacks: {
     camera: () => void; select: (id: string) => void; failure: () => void; groupTitle: (count: number) => string
@@ -244,23 +248,26 @@ export class MemoryGraphScene {
     if (!markers.length) {
       this.pointer = null; this.touchPointers.clear(); this.navigationDepth = null
       this.geometry.instanceCount = 0
-      this.projections.clear(); this.buckets.clear(); this.imageBounds.clear()
+      this.projections.clear(); this.buckets.clear()
       this.overlay.replaceChildren(); this.elements.clear(); this.images.clear()
       this.renderer.clear()
     }
     this.regions = graphRegions(this.markers, representation.nodes)
     this.cells = []
-    this.detailStep = -1
+    if (fit || !markers.length) this.detailStep = -1
     if (markers.length > this.capacity) {
+      // Three.js caches the instance limit on first draw. Release the old
+      // bindings before replacing attributes so later pages render in full.
+      this.geometry.dispose()
       this.capacity = 2 ** Math.ceil(Math.log2(Math.max(16, markers.length)))
-      for (const [name, components] of [['center', 3], ['tint', 3], ['appearance', 3], ['border', 4], ['glyph', 2], ['borderWidth', 1]] as const) {
+      for (const [name, components] of [['center', 2], ['tint', 3], ['appearance', 4], ['border', 4], ['glyph', 2], ['borderWidth', 1]] as const) {
         this.geometry.setAttribute(name, new InstancedBufferAttribute(new Float32Array(this.capacity * components), components).setUsage(DynamicDrawUsage))
       }
     }
     this.fitPoints = [...bounds]
     this.fitDirty = true
     const navigationScale = this.fitDistance
-    const direction = fit ? new Vector3(0, 0.15, 1).normalize() : this.camera.position.clone().sub(this.controls.target).normalize()
+    const direction = fit ? overviewDirection.clone() : this.camera.position.clone().sub(this.controls.target).normalize()
     this.updateFit(direction)
     if (preserveView && !fit) {
       this.overview = false
@@ -315,10 +322,10 @@ export class MemoryGraphScene {
     this.schedule()
   }
   fit(): void {
-    this.frameFit(new Vector3(0, 0.15, 1).normalize())
+    this.frameFit(overviewDirection.clone())
   }
   private updateFit(direction: Vector3): void {
-    if (direction.lengthSq() < 1e-12) direction.set(0, 0.15, 1).normalize()
+    if (direction.lengthSq() < 1e-12) direction.copy(overviewDirection)
     if (!this.fitDirty && direction.distanceToSquared(this.fitDirection) < 1e-12) return
     let diameter = 0
     for (const marker of this.markers) diameter = Math.max(diameter, graphHiddenDiameter(marker.size, marker.hiddenMass))
@@ -338,6 +345,8 @@ export class MemoryGraphScene {
     this.camera.updateProjectionMatrix()
   }
   private frameFit(direction: Vector3): void {
+    this.detailStep = -1
+    this.crowdedView = false
     this.updateFit(direction)
     this.overview = true
     this.openedCells.clear()
@@ -371,7 +380,8 @@ export class MemoryGraphScene {
       direction = new Vector3((2 * (pointer.x - rect.left) / this.width - 1) * tangent * this.camera.aspect,
         (1 - 2 * (pointer.y - rect.top) / this.height) * tangent, -1).applyQuaternion(this.camera.quaternion).normalize()
       const id = this.pick(pointer.x, pointer.y)
-      if (id) distance = Math.max(this.camera.near, -this.projections.get(id)!.depth)
+      const pointed = id && this.projections.get(id)
+      if (pointed) distance = Math.max(this.camera.near, -pointed.depth)
     }
     const floor = this.fitDistance / 1000
     // The minimum step crosses a nearby object's plane rather than approaching
@@ -438,10 +448,10 @@ export class MemoryGraphScene {
   private paint(): void {
     this.camera.updateMatrixWorld()
     this.clipMatrix.copy(this.camera.projectionMatrix)
-    this.clipMatrix.elements[0]! *= this.width / (this.width + 160)
-    this.clipMatrix.elements[5]! *= this.height / (this.height + 160)
     this.frustum.setFromProjectionMatrix(this.clipMatrix.multiply(this.camera.matrixWorldInverse))
     this.updateFrontier()
+    const nearIds = new Set<string>()
+    for (const point of this.projections.values()) if (point.near) nearIds.add(point.id)
     this.projections.clear(); this.buckets.clear()
     const centers = this.geometry.getAttribute('center') as InstancedBufferAttribute | undefined
     const tints = this.geometry.getAttribute('tint') as InstancedBufferAttribute | undefined
@@ -449,10 +459,7 @@ export class MemoryGraphScene {
     const borders = this.geometry.getAttribute('border') as InstancedBufferAttribute | undefined
     const glyphs = this.geometry.getAttribute('glyph') as InstancedBufferAttribute | undefined
     const borderWidths = this.geometry.getAttribute('borderWidth') as InstancedBufferAttribute | undefined
-    let count = 0, represented = 0, closestDepth = Infinity
-    const origin = this.camera.position
-    this.linkMaterial.uniforms.originHigh!.value.set(Math.fround(origin.x), Math.fround(origin.y), Math.fround(origin.z))
-    this.linkMaterial.uniforms.originLow!.value.set(origin.x - Math.fround(origin.x), origin.y - Math.fround(origin.y), origin.z - Math.fround(origin.z))
+    let count = 0, represented = 0, closestDepth = Infinity, individuals = 0
     for (const cell of this.cells) {
       if (!this.frustum.intersectsBox(cell.bounds)) continue
       for (const marker of cell.displayed) {
@@ -460,67 +467,102 @@ export class MemoryGraphScene {
         this.projected.set(p.x, p.y, p.z).project(this.camera)
         if (this.projected.z < -1 || this.projected.z > 1) continue
         const x = (this.projected.x + 1) * this.width / 2, y = (1 - this.projected.y) * this.height / 2
-        if (x < -80 || x > this.width + 80 || y < -80 || y > this.height + 80) continue
-        // Local depth determines the two sizes; orbiting does not grow all nodes.
+        if (x < 0 || x > this.width || y < 0 || y > this.height) continue
+        // Bound perspective scaling so distant nodes remain pickable during flight.
         const matrix = this.camera.matrixWorldInverse.elements
         const depth = matrix[2]! * p.x + matrix[6]! * p.y + matrix[10]! * p.z + matrix[14]!
         closestDepth = Math.min(closestDepth, -depth)
-        const near = this.fitDistance / Math.max(this.camera.near, -depth) >= 1.8
-        const size = marker.size * (near ? 1.1 : 0.56)
-        const projection = { id: marker.id, x, y, depth, size, near }
+        const perspective = this.fitDistance / Math.max(this.camera.near, -depth)
+        const near = perspective >= (nearIds.has(marker.id) ? 1.65 : 1.8)
+        if (!marker.grouped) individuals++
+        const depthScale = perspective * perspective
+        const size = Math.max(8, marker.size * Math.min(1.1, Math.max(0.32, 0.62 * depthScale)))
+        const projection = { id: marker.id, x, y, depth, size, near, fog: 0 }
         this.projections.set(marker.id, projection)
-        const key = `${Math.floor(x / 80)},${Math.floor(y / 80)}`
-        if (!this.buckets.has(key)) this.buckets.set(key, [])
-        this.buckets.get(key)!.push(projection)
-        centers?.setXYZ(count, p.x - origin.x, p.y - origin.y, p.z - origin.z)
-        const paint = this.markerPaint(marker)
-        tints?.setXYZ(count, ...paint.fill)
-        const selected = marker.id === this.selected
-        const shape = marker.symbol === 'circle' ? 0 : marker.symbol === 'diamond' ? 1 : marker.symbol === 'roundRect' ? 2 : 3
-        const opacity = selected || this.neighbors.has(marker.id) ? 1
-          : marker.opacity * (this.selected && this.displayById.has(this.selected) ? 0.32 : 1)
-        const glyph = shape === 3 ? this.glyphs.get(marker.symbol) : null
-        // Anchor links with a circle while the icon is loading.
-        appearances?.setXYZ(count, selected ? size * 1.12 : size, shape === 3 && !glyph ? 0 : shape, opacity)
-        borders?.setXYZW(count, ...(selected ? paint.selectedBorder : paint.border))
-        borderWidths?.setX(count, selected && marker.borderWidth > 0 ? 4 : marker.borderWidth)
-        glyphs?.setXY(count, glyph?.index ?? 0, glyph?.colored ?? 0)
-        count++
-        represented += 1 + (this.proxyCells.has(marker.id) ? marker.grouped : 0)
       }
     }
-    // A saved camera can point beyond the current graph. Only recover on
-    // restoration, so users can still navigate freely through empty space.
+    this.crowdedView = individuals > (this.crowdedView ? 90 : 100)
+    const omitted = omittedSiblings(this.crowded, this.projections, this.displayById, this.selected,
+      this.overview ? 0 : this.fitDistance, this.density, this.displayedIds, this.crowdedView)
+    for (const id of omitted) this.projections.delete(id)
     if (this.checkRestoredView) {
       this.checkRestoredView = false
-      if (this.markers.length && ![...this.projections.values()].some(point => this.inViewport(point))) {
+      // Only recover empty views on restoration, never during free navigation.
+      if (this.markers.length && !this.projections.size) {
         this.fit()
         return
       }
     }
     if (this.visibilityDirty || this.projections.size !== this.displayedIds.size
       || [...this.projections.keys()].some(id => !this.displayedIds.has(id))) {
-      const displayed = new Set(this.projections.keys())
-      const hidden = graphHiddenItems(this.visibilityNodes,
-        this.representationEdges, displayed, this.representatives)
-      const now = performance.now()
-      const animate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches && displayed.size <= 500
-      for (const id of this.massTransitions.keys()) if (!displayed.has(id) || !animate) this.massTransitions.delete(id)
-      if (animate) for (const id of displayed) {
-        const mass = hidden.mass.get(id) ?? 0
-        if (this.displayedIds.has(id) && mass !== (this.hiddenItems.mass.get(id) ?? 0)) {
-          this.massTransitions.set(id, { from: this.massAt(id, now), to: mass, start: now })
-        }
-      }
-      this.displayedIds = displayed
-      this.hiddenItems = hidden
+      this.displayedIds = new Set(this.projections.keys())
+      this.hiddenItems = graphHiddenItems(this.visibilityNodes,
+        this.representationEdges, this.displayedIds, this.representatives)
       this.visibilityDirty = false
       this.cameraChanged = true
     }
+    // Transparent quads share clip depth. Blend from back to front and use
+    // the middle 80% of visible distances so a lone outlier cannot flatten the view.
+    const layers = [...this.projections.values()].sort((a, b) => a.depth - b.depth)
+    const trim = Math.floor(layers.length / 10)
+    const front = -(layers[layers.length - 1 - trim]?.depth ?? -1)
+    const back = -(layers[trim]?.depth ?? -1)
+    const span = Math.max(back - front, front * 0.18)
+    const focus = this.selected && this.displayById.has(this.selected)
+    // Keep isolated endpoints legible, especially in small graphs.
+    const haze = Math.min(1, Math.max(0.35, layers.length / 64))
+    for (const projection of layers) {
+      const { id, depth } = projection
+      const distance = Math.min(1, Math.max(0, (-depth - front) / span))
+      const neighbor = this.neighbors.has(id)
+      const strength = id === this.selected ? 0 : neighbor ? 0.35 : haze
+      projection.fog = distance * (2 - distance) * strength
+      // Preserve perspective even when near markers hit the screen-size cap.
+      // In sparse views keep the geometric scale stable as other nodes leave the frame.
+      const base = Math.max(8, projection.size * (1 - 0.56 * projection.fog * haze))
+      projection.compact = base < 12
+      projection.size = graphHiddenDiameter(base, this.hiddenItems.mass.get(id) ?? 0) * (id === this.selected ? 1.12 : 1)
+    }
+    spaceGraphMarkers(layers, this.width, this.height, this.selected)
+    for (const projection of layers) {
+      const { id, x, y, size } = projection
+      const marker = this.displayById.get(id)!
+      const selected = id === this.selected
+      const neighbor = this.neighbors.has(id)
+      this.indexMarker(projection)
+      centers?.setXY(count, x, y)
+      const paint = this.markerPaint(marker)
+      tints?.setXYZ(count, ...paint.fill)
+      const shape = marker.symbol === 'circle' ? 0 : marker.symbol === 'diamond' ? 1 : marker.symbol === 'roundRect' ? 2 : 3
+      const opacity = selected || neighbor ? 1 : focus ? 0.45 : 0.6 + 0.4 * marker.opacity
+      const glyph = shape === 3 ? this.glyphs.get(marker.symbol) : null
+      // Anchor links with a circle while the icon is loading.
+      appearances?.setXYZW(count, size, shape === 3 && (!glyph || projection.compact || size < 12) ? 0 : shape,
+        Math.max(0.2, opacity * (1 - 0.78 * projection.fog)), projection.fog)
+      borders?.setXYZW(count, ...(selected ? paint.selectedBorder : paint.border))
+      borderWidths?.setX(count, selected && marker.borderWidth > 0 ? 4 : marker.borderWidth)
+      glyphs?.setXY(count, glyph?.index ?? 0, glyph?.colored ?? 0)
+      count++
+      represented += 1 + (this.proxyCells.has(marker.id) ? marker.grouped : 0)
+    }
+    this.paintLinks(omitted)
+    this.paintOverlay()
+    // Collapse only quads replaced by a visible image, including transparent previews.
     let index = 0
-    for (const point of this.projections.values()) {
-      point.size = graphHiddenDiameter(point.size, this.massAt(point.id, performance.now()))
-      appearances?.setX(index++, point.size * (point.id === this.selected ? 1.12 : 1))
+    for (const point of layers) {
+      if (this.images.has(point.id)) appearances?.setX(index, 0)
+      index++
+    }
+    // Each displayed node has at most one instance, either here or in the scene.
+    for (const point of this.edgeMarkers.values()) {
+      const paint = this.markerPaint(this.displayById.get(point.id)!)
+      this.indexMarker(point)
+      centers?.setXY(count, point.x, point.y)
+      tints?.setXYZ(count, ...paint.fill)
+      appearances?.setXYZW(count, point.size, 0, 1, 0)
+      borders?.setXYZW(count, ...paint.border)
+      borderWidths?.setX(count, point.id === this.selected ? 2 : 1)
+      count++
     }
     this.geometry.instanceCount = count
     this.navigationDepth = Number.isFinite(closestDepth) ? Math.max(this.camera.near, closestDepth) : null
@@ -530,13 +572,12 @@ export class MemoryGraphScene {
     if (this.zoom <= 1.2) this.linkOverview = true
     else if (this.zoom >= 1.5) this.linkOverview = false
     this.linkMaterial.uniforms.detailed!.value = Number(!this.linkOverview)
-    this.linkMaterial.uniforms.cameraNear!.value = this.camera.near
-    this.paintLinks()
-    this.paintOverlay()
+    this.linkMaterial.uniforms.densityGain!.value = Math.max(this.linkOverview ? 0.45 : 0,
+      Math.min(1, Math.sqrt(200 / Math.max(1, this.visibleLinks))))
     this.renderer.render(this.scene, this.camera)
-    if (this.massTransitions.size) this.schedule()
     // Renderer evidence, available to the existing browser harness.
-    this.host.dataset.graph3dNodes = String(count)
+    this.host.dataset.graph3dNodes = String(this.projections.size)
+    this.host.dataset.graph3dEdgeMarkers = String(this.edgeMarkers.size)
     this.host.dataset.graph3dLinks = String(this.visibleLinks)
     this.host.dataset.graph3dLinkSegments = String(this.linkGeometry.instanceCount * 4)
     this.host.dataset.graph3dDrawCalls = String(this.renderer.info.render.calls)
@@ -568,16 +609,12 @@ export class MemoryGraphScene {
     return count && !this.proxyCells.has(marker.id) ? this.hiddenTitle(marker.title, count, compact) : marker.title
   }
 
-  private massAt(id: string, now: number): number {
-    const transition = this.massTransitions.get(id)
-    if (!transition) return this.hiddenItems.mass.get(id) ?? 0
-    const progress = Math.min(1, (now - transition.start) / 320)
-    if (progress >= 1) this.massTransitions.delete(id)
-    return transition.from + (transition.to - transition.from) * (1 - (1 - progress) ** 3)
-  }
-
   private updateFrontier(): void {
-    const step = Math.min(40, Math.floor(Math.log2(this.zoom) * 2))
+    const level = Math.log2(this.zoom) * 2
+    // A small retreat after crossing a zoom boundary should not immediately
+    // fold the cells that just opened.
+    const step = level < this.detailStep && level > this.detailStep - 0.2
+      ? this.detailStep : Math.min(40, Math.floor(level))
     if (!this.frontierDirty && this.detailStep === step) return
     this.detailStep = step
     const scale = this.height * 2 ** (step / 2) / (2 * Math.tan(this.camera.fov * Math.PI / 360) * this.fitDistance)
@@ -659,6 +696,7 @@ export class MemoryGraphScene {
   }
 
   private rebuildLinks(representatives: ReadonlyMap<string, string>): void {
+    this.crowded = crowdedBranches(this.sourceLinks, representatives)
     this.linkPaints = []
     this.linkBuffersDirty = true
     this.neighbors.clear()
@@ -680,11 +718,8 @@ export class MemoryGraphScene {
       if (active) this.neighbors.add(source.id === focus ? target.id : source.id)
       const opacity = (value: number): number => active ? Math.max(value, 0.85) : focus ? value * 0.18 : value
       this.colors.set(edge.color)
-      const start = [source.point.x, source.point.y, source.point.z]
-      const end = [target.point.x, target.point.y, target.point.z]
       this.linkPaints.push({ source: source.id, target: target.id, curvature: edge.curvature, chunks: 0,
-        attributes: { startHigh: start.map(Math.fround), startLow: start.map(value => value - Math.fround(value)),
-          endHigh: end.map(Math.fround), endLow: end.map(value => value - Math.fround(value)),
+        attributes: { endpoints: [0, 0, 0, 0], endpointFog: [0, 0],
           tint: [this.colors.r, this.colors.g, this.colors.b], suggestion: [Number(edge.suggested)], curvature: [edge.curvature],
           appearance: [edge.overviewStyle.width, edge.width, opacity(edge.overviewStyle.opacity), opacity(edge.opacity)] } })
       pairs.set(key, { paint: this.linkPaints.at(-1)!, count: 1 })
@@ -697,19 +732,59 @@ export class MemoryGraphScene {
     }
   }
 
-  private inViewport(point: Graph3dProjection | undefined): point is Graph3dProjection {
-    // Projections include a margin for partial markers and previews. Only the
-    // actual viewport can anchor a link or validate a restored camera.
-    return !!point && point.x >= 0 && point.x <= this.width && point.y >= 0 && point.y <= this.height
+  private indexMarker(point: Graph3dProjection): void {
+    const key = `${Math.floor(point.x / 80)},${Math.floor(point.y / 80)}`
+    if (!this.buckets.has(key)) this.buckets.set(key, [])
+    this.buckets.get(key)!.push(point)
   }
 
-  private paintLinks(): void {
+  private edgeMarker(id: string): Graph3dProjection {
+    const existing = this.edgeMarkers.get(id)
+    if (existing) return existing
+    const p = this.displayById.get(id)!.point
+    // Camera-space bearings remain finite when crossing the camera plane.
+    const relative = this.projected.set(p.x, p.y, p.z).applyMatrix4(this.camera.matrixWorldInverse)
+    const dx = relative.x
+    const dy = Math.hypot(dx, relative.y) < this.camera.near ? 1 : -relative.y
+    const horizontal = Math.abs(dx) / Math.max(1, this.width / 2 - 9)
+    const vertical = Math.abs(dy) / Math.max(1, this.height / 2 - 9)
+    const scale = 1 / Math.max(horizontal, vertical)
+    const point = { id, x: this.width / 2 + dx * scale, y: this.height / 2 + dy * scale,
+      size: 10, depth: relative.z, near: false, fog: 0 }
+    // Separate neighbors sharing a bearing without scanning the entire perimeter.
+    const axis = horizontal > vertical ? 'y' : 'x'
+    const side = axis === 'y' ? (dx < 0 ? 0 : 1) : (dy < 0 ? 2 : 3)
+    const length = axis === 'y' ? this.height : this.width
+    const middle = Math.round(length / 24)
+    const slot = Math.round((point[axis] - length / 2) / 12)
+    for (let step = 0; step < 13; step++) {
+      const offset = slot + (step % 2 ? (step + 1) / 2 : -step / 2)
+      const position = length / 2 + offset * 12
+      const key = (middle + offset) * 4 + side
+      if (position < 12 || position > length - 12 || this.edgeSlots.has(key)) continue
+      this.edgeSlots.add(key)
+      point[axis] = position
+      break
+    }
+    this.edgeMarkers.set(id, point)
+    return point
+  }
+
+  private paintLinks(omitted: ReadonlySet<string>): void {
+    this.edgeMarkers.clear()
+    this.edgeSlots.clear()
     let count = 0
     this.visibleLinks = 0
     for (const link of this.linkPaints) {
-      const source = this.projections.get(link.source), target = this.projections.get(link.target)
+      let source = this.projections.get(link.source), target = this.projections.get(link.target)
       let chunks = 0
-      if (this.inViewport(source) && this.inViewport(target)) {
+      if ((source || target) && !omitted.has(link.source) && !omitted.has(link.target)) {
+        source ??= this.edgeMarker(link.source)
+        target ??= this.edgeMarker(link.target)
+        const ends = link.attributes.endpoints!
+        const fog = link.attributes.endpointFog!
+        fog[0] = source.fog; fog[1] = target.fog
+        ends[0] = source.x; ends[1] = source.y; ends[2] = target.x; ends[3] = target.y
         const length = Math.hypot(target.x - source.x, target.y - source.y)
         // The quadratic's chord error is at most abs(bend) / (2 * segments^2).
         // Target 0.75 CSS px, with four-segment steps and hysteresis.
@@ -721,17 +796,18 @@ export class MemoryGraphScene {
       }
       if (chunks !== link.chunks) { link.chunks = chunks; this.linkBuffersDirty = true }
     }
-    if (!this.linkBuffersDirty) return
+    if (!count) { this.linkGeometry.instanceCount = 0; return }
     if (count > this.linkCapacity) {
       // Reuse GPU buffers across regrouping; release the old allocation before
       // growing it, since replacing attributes alone does not free GPU memory.
       this.linkGeometry.dispose()
       this.linkCapacity = 2 ** Math.ceil(Math.log2(Math.max(16, count)))
-      for (const [name, components] of [['startHigh', 3], ['startLow', 3], ['endHigh', 3], ['endLow', 3], ['tint', 3], ['suggestion', 1], ['appearance', 4], ['curvature', 1], ['curveRange', 2]] as const) {
+      for (const [name, components] of [['endpoints', 4], ['endpointFog', 2], ['tint', 3], ['suggestion', 1], ['appearance', 4], ['curvature', 1], ['curveRange', 2]] as const) {
         this.linkGeometry.setAttribute(name, new InstancedBufferAttribute(new Float32Array(this.linkCapacity * components), components).setUsage(DynamicDrawUsage))
       }
     }
     for (const [name, attribute] of Object.entries(this.linkGeometry.attributes)) {
+      if (name !== 'endpoints' && name !== 'endpointFog' && !this.linkBuffersDirty) continue
       if (!(attribute instanceof InstancedBufferAttribute)) continue
       let index = 0
       for (const link of this.linkPaints) {
@@ -759,9 +835,9 @@ export class MemoryGraphScene {
   }
 
   private paintOverlay(): void {
-    this.imageBounds.clear()
     const aliveLabels = new Set<string>(), aliveImages = new Set<string>()
-    const occupied: { x: number; y: number; w: number; h: number }[] = []
+    const markers = [...this.projections.values()]
+    const occupied = [...this.edgeMarkers.values()].map(({ x, y, size }) => ({ x, y, w: size, h: size }))
     const intersects = (x: number, y: number, w: number, h: number): boolean => occupied.some(rect =>
       Math.abs(rect.x - x) < (rect.w + w) / 2 + 4 && Math.abs(rect.y - y) < (rect.h + h) / 2 + 4)
     const representsHidden = (id: string): boolean => (this.hiddenItems.count.get(id) ?? 0) > 0
@@ -771,26 +847,15 @@ export class MemoryGraphScene {
       return representsHidden(point.id) || point.near || this.previews.has(point.id) || marker.priority >= 8 || marker.grouped || point.id === this.selected
     }).sort((a, b) =>
       (a.id === this.selected ? -100 : -this.displayById.get(a.id)!.priority)
-      - (b.id === this.selected ? -100 : -this.displayById.get(b.id)!.priority))
+      - (b.id === this.selected ? -100 : -this.displayById.get(b.id)!.priority)
+      || (this.projections.size > 24 ? b.depth - a.depth : 0))
     for (const point of ordered) {
       const marker = this.displayById.get(point.id)!
       const preview = this.previews.get(marker.id)
-      let imageSize = 0
       if (preview && point.near) {
-        let clearance = preview.nativeSize
-        for (let bx = Math.floor((point.x - 332) / 80); bx <= Math.floor((point.x + 332) / 80); bx++) {
-          for (let by = Math.floor((point.y - 332) / 80); by <= Math.floor((point.y + 332) / 80); by++) {
-            for (const neighbor of this.buckets.get(`${bx},${by}`) ?? []) if (neighbor.id !== point.id) {
-              clearance = Math.min(clearance, Math.max(0,
-                Math.max(Math.abs(neighbor.x - point.x), Math.abs(neighbor.y - point.y)) - neighbor.size / 2 - 12))
-            }
-          }
-        }
-        const localZoom = this.fitDistance / Math.max(this.camera.near, -point.depth)
-        imageSize = Math.min(preview.nativeSize, graphHiddenDiameter(56, this.massAt(marker.id, performance.now())) * Math.max(1, localZoom / 3), clearance)
-        const w = preview.aspect >= 1 ? imageSize : imageSize * preview.aspect
-        const h = preview.aspect >= 1 ? imageSize / preview.aspect : imageSize
-        if (imageSize >= 24 && !intersects(point.x, point.y, w, h)) {
+        const w = preview.aspect >= 1 ? point.size : point.size * preview.aspect
+        const h = preview.aspect >= 1 ? point.size / preview.aspect : point.size
+        if (!intersects(point.x, point.y, w, h)) {
           let img = this.images.get(marker.id)
           if (!img) {
             img = document.createElement('img'); img.alt = ''; img.draggable = false
@@ -798,24 +863,45 @@ export class MemoryGraphScene {
             this.images.set(marker.id, img); this.overlay.append(img)
           }
           if (img.getAttribute('src') !== preview.url) img.src = preview.url
+          img.style.opacity = String(1 - 0.78 * point.fog)
+          img.style.filter = point.fog ? `saturate(${1 - 0.55 * point.fog})` : ''
           Object.assign(img.style, { left: `${point.x}px`, top: `${point.y}px`, width: `${w}px`, height: `${h}px` })
           occupied.push({ x: point.x, y: point.y, w, h }); aliveImages.add(marker.id)
-          this.imageBounds.set(marker.id, { w, h })
-        } else imageSize = 0
+        }
       }
       const alwaysLabel = point.id === this.selected || representsHidden(point.id) && this.projections.size <= 24
         || marker.priority >= 40 && !this.proxyCells.has(marker.id)
+      if (!alwaysLabel && point.fog > 0.75 && marker.priority < 10 && !representsHidden(point.id)) continue
       if (!alwaysLabel && aliveLabels.size >= Math.min(80, Math.max(12, this.width * this.height / 15000))) continue
       if (!alwaysLabel && !representsHidden(point.id) && ordinaryLabels >= (this.zoom < 1.8 ? 12 : 60)) continue
       if (!alwaysLabel && !point.near && marker.priority < 8 && !marker.grouped && marker.id !== this.selected) continue
       const badge = this.proxyCells.has(marker.id) && marker.symbol === 'circle' && point.size >= 32
       const title = badge ? String(marker.grouped + 1) : marker.title
       const w = Math.min(180, this.width - 8, title.length * 7 + 8), h = 20
-      const x = Math.max(w / 2 + 4, Math.min(this.width - w / 2 - 4, point.x))
-      const offset = Math.max(point.size, imageSize) / 2 + h / 2 + 4
+      let x = Math.max(w / 2 + 4, Math.min(this.width - w / 2 - 4, point.x))
+      const offset = point.size / 2 + h / 2 + 4
       const desiredY = badge ? point.y : point.y + offset + h / 2 <= this.height ? point.y + offset : point.y - offset
-      const y = alwaysLabel ? Math.max(h / 2, Math.min(this.height - h / 2, desiredY)) : desiredY
-      if (y - h / 2 < 0 || y + h / 2 > this.height || !alwaysLabel && intersects(x, y, w, h)) continue
+      let y = alwaysLabel ? Math.max(h / 2, Math.min(this.height - h / 2, desiredY)) : desiredY
+      const free = (cx: number, cy: number) => cx >= w / 2 && cx <= this.width - w / 2
+        && cy >= h / 2 && cy <= this.height - h / 2 && !intersects(cx, cy, w, h)
+        && !markers.some(other => other !== point
+          && Math.abs(other.x - cx) < (other.size + w) / 2 + 3
+          && Math.abs(other.y - cy) < (other.size + h) / 2 + 3)
+      if (!free(x, y)) {
+        const side = (point.size + w) / 2 + 5
+        const candidates: [number, number][] = [
+          [x, point.y - offset], [point.x + side, point.y], [point.x - side, point.y],
+          [point.x + side, point.y + offset], [point.x - side, point.y + offset],
+          [point.x + side, point.y - offset], [point.x - side, point.y - offset],
+        ]
+        if (alwaysLabel) for (const extra of [h, 2 * h, 3 * h]) {
+          candidates.push([x, point.y + offset + extra], [x, point.y - offset - extra],
+            [point.x + side + extra, point.y], [point.x - side - extra, point.y])
+        }
+        const alternative = !badge && candidates.find(([cx, cy]) => free(cx, cy))
+        if (alternative) { x = alternative[0]; y = alternative[1] }
+        else if (!alwaysLabel) continue
+      }
       let label = this.elements.get(marker.id)
       if (!label) {
         label = document.createElement('div')
@@ -824,6 +910,7 @@ export class MemoryGraphScene {
         this.elements.set(marker.id, label); this.overlay.append(label)
       }
       label.textContent = title
+      label.style.opacity = String(1 - 0.42 * point.fog)
       label.setAttribute('aria-label', marker.title)
       label.style.fontWeight = badge ? '700' : ''
       label.style.background = badge ? 'rgba(255,255,255,0.93)' : ''
@@ -847,7 +934,7 @@ export class MemoryGraphScene {
     if (this.pointer) { this.pointer.moved = true; return }
     if (!event.isPrimary || event.button !== 0) return
     const nodeId = this.pick(event.clientX, event.clientY)
-    const marker = nodeId ? this.displayById.get(nodeId) : null
+    const marker = nodeId && !this.edgeMarkers.has(nodeId) ? this.displayById.get(nodeId) : null
     const pivot = marker ? new Vector3(marker.point.x, marker.point.y, marker.point.z) : this.controls.target.clone()
     // The capture listener chooses the native gesture before OrbitControls
     // handles this press. Keep that choice until release, independent of hover.
@@ -956,8 +1043,9 @@ export class MemoryGraphScene {
       for (let by = Math.floor((y - 160) / 80); by <= Math.floor((y + 160) / 80); by++) {
         for (const point of this.buckets.get(`${bx},${by}`) ?? []) {
           const d = Math.hypot(point.x - x, point.y - y)
-          const preview = this.imageBounds.get(point.id)
-          const hit = preview ? Math.abs(x - point.x) <= preview.w / 2 && Math.abs(y - point.y) <= preview.h / 2 : d <= Math.max(8, point.size / 2)
+          const hit = this.images.has(point.id)
+            ? Math.max(Math.abs(x - point.x), Math.abs(y - point.y)) <= Math.max(8, point.size / 2)
+            : d <= Math.max(8, point.size / 2)
           if (hit && (d < distance || d === distance && point.depth > (nearest?.depth ?? -Infinity))) {
             nearest = point; distance = d
           }
@@ -976,11 +1064,12 @@ export class MemoryGraphScene {
       if (id) { event.preventDefault(); this.activate(id) }
     } else if (event.key.startsWith('Arrow')) {
       event.preventDefault()
-      const ids = [...this.projections.keys()]
+      const ids = [...this.projections.keys(), ...this.edgeMarkers.keys()]
       if (!ids.length) return
       const index = this.selected ? ids.indexOf(this.selected) : -1
       const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
-      this.selected = ids[(index + step + ids.length) % ids.length]!
+      const start = index < 0 && step < 0 ? 0 : index
+      this.selected = ids[(start + step + ids.length) % ids.length]!
       this.frontierDirty = true
       const marker = this.displayById.get(this.selected)
       this.host.setAttribute('aria-description', marker ? this.markerTitle(marker) : '')
@@ -1010,7 +1099,8 @@ export class MemoryGraphScene {
     this.regions = []
     this.displayById.clear(); this.proxyCells.clear(); this.openedCells.clear(); this.foldedCells.clear(); this.sourceLinks = []; this.linkPaints = []
     this.elements.clear(); this.images.clear()
-    this.imageBounds.clear()
+    this.edgeMarkers.clear()
+    this.crowded.clear()
     this.pointer = null; this.touchPointers.clear()
     this.onCamera = () => undefined
   }

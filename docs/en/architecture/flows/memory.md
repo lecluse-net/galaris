@@ -732,15 +732,32 @@ same cursor with the standard 500-root limit before placing nodes. `defer_resour
 defers only their files, loaded on approach in pages of at most 500 with two concurrent
 requests. Moving away stops subsequent pages. A context change cancels reads. One SQL query
 per batch reads nodes, links, counts and saved 3D positions. Navigation and restoration use
-the agent's local data. Only explicitly opening a resource can contact its service.
-The graph reuses previews received in the detail view.
+the agent's local data.
+The graph reuses detail previews and reads the server cache for nearby visible nodes.
+Each read checks source permissions and uses the indexed file version, the current
+document thumbnail or the attachment with `cached_only`. On a miss, the graph requests
+generation through the same services as item details. File generation may contact the
+provider. Each result replaces its icon independently. For pending attachments, the
+graph checks only the cache at increasing intervals, up to twenty times while the node
+remains visible. Errors leave the icon in place.
 
 The server computes missing positions. A worker handles legacy responses without 3D
 coordinates. Personal coordinates survive paging, zoom, unfolding
 and detail closing. The graph uses shared GPU buffers, instanced markers and ribbons,
-a spatial index and a bounded atlas. Only visible markers are drawn; a link disappears if
-either endpoint is behind the camera. Ordinary titles avoid collisions and thumbnails remain
-bounded by their native dimensions. Rendering stops at rest.
+a spatial index and a bounded atlas. Links and markers share screen coordinates.
+After spatial grouping, the graph samples children in stable order. The initial ratio
+depends on the distinct child count before grouping. It stays at 100% through 100 children,
+follows a power curve down to 5% at 10,000 children and stays at 5% thereafter. The graph
+uses the share of the budget corresponding to symbols in view, multiplied by the square root
+of local zoom. To limit converging links on large branches, each parent starts with a cap
+of 70, 100 or 150 symbols depending on density. Each doubling of zoom adds 10% of the
+initial cap, up to 40% extra. With more than 100 individual markers in view, a shared
+screen grid reserves space across branches, starting with the selection. Ordinary labels
+also avoid nearby symbols in dense views. Omitted children trigger no links or preview
+requests. Each retained off-screen neighbor has one selectable edge marker, including
+behind the camera. Edge markers never trigger expansion or preview loading. Links
+with both endpoints outside the view are hidden. Ordinary titles avoid collisions. Each visible thumbnail
+replaces its icon and its longest side matches the icon's screen size. Rendering stops at rest.
 
 Branches with at least eight exclusive leaves fold into counted groups; shared nodes stay
 visible. Dense cells form display groups with aggregated relations without changing canonical

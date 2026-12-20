@@ -2756,8 +2756,9 @@ graphes larges, hauts et profonds sont entiers, centrés et utilisent le viewpor
 y compris avec de grandes coordonnées ; les graphes vides et à un seul nœud gardent une pose finie.
 Les cas desktop/mobile protègent l'affichage d'une première page pendant l'attente de la
 suivante, la navigation conservée, le réessai après erreur, les répertoires connus dès
-l'ouverture et leurs fichiers à l'approche, puis leur réouverture. Un lien dont une
-extrémité est derrière la caméra reste absent jusqu'au recentrage. `graph3dChildren.test.mjs`
+l'ouverture et leurs fichiers à l'approche, puis leur réouverture. Le zoom conserve
+un repère pour les voisins hors champ et révèle progressivement les enfants des branches
+denses sans tracer de lien vers les enfants écartés. `graph3dChildren.test.mjs`
 vérifie concurrence bornée, curseurs, pagination complète des dossiers proches, arrêt des pages
 suivantes hors champ et rejet des réponses obsolètes. `graphRefresh.test.mjs` protège la fusion
 des différences, les données inchangées, les réponses concurrentes et les suppressions confirmées.

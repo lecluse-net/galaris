@@ -729,11 +729,20 @@ filters. The fields rearrange on smaller screens.
 In **Graph**, memories load without a time range filter or a global node cap.
 The overview loads memories and directories in batches of up to 4,000 nodes.
 The graph uses smaller batches for densely connected nodes. Zooming reveals
-indexed files. Navigation never contacts remote services. A moved or deleted file
+indexed files. Generating a missing preview may contact the remote service. A moved or deleted file
 may therefore remain visible until the next synchronization. Opening the resource
 checks its availability and access permissions.
 In the overview, nearby nodes of the same kind form groups in dense areas. Directories
 stay separate by share. Zoom in or open a group to reveal its contents.
+The graph keeps all children for nodes with up to 100 children. Above that count,
+the overview fraction gradually decreases to 5% at 10,000 children and stays there.
+This fraction applies to the visible part of the branch. In Automatic mode, a large
+branch shows at most 100 symbols initially and up to 140 as you zoom in.
+When more than 100 individual markers are in view, the graph also hides overlapping
+markers across branches and their links. It favors the selection, then structural
+nodes and, for equal priorities, the closest nodes.
+Moving closer reveals more children as space opens up. The selected node keeps
+priority. Zooming out reduces the number of symbols again.
 Use **Graph density** next to the zoom controls to choose **Sparse** for fewer symbols
 or **Detailed** for more. The initial setting is **Automatic**. Thicker links between
 groups can represent several relationships of the same kind, direction and status.
@@ -756,15 +765,19 @@ while the tab is visible. It preserves the camera, positions, filters and open b
 including after reconnection. Previously loaded directories are also refreshed. A temporary
 failure leaves the graph usable; session or access changes still remove protected data.
 When zoomed out, titles prioritize structural nodes and those with the most connections.
-Symbols have two base display sizes: distant and near. Beyond the near zoom threshold,
+Symbols shrink with distance. Each off-screen neighbor of a visible node remains
+connected to it by a link ending at a small colored dot on the graph boundary.
+Click the dot or select it with the arrow keys and press Enter.
+Beyond the near zoom threshold,
 further zoom spreads their positions without enlarging them. Other titles remain filtered to
 avoid overlaps, including at maximum zoom; hovering or selecting reveals them.
 Memories with exactly the same relationships to topics, contacts or other structural
-anchors are grouped with a count. Only visible nodes are drawn. Minimum zoom fits the entire
+anchors are grouped with a count. Minimum zoom fits the entire
 graph to the window and always centers it after panning; zoom can reach one million times
-this framing. The graph reuses thumbnails already received when viewing item details.
-Previews grow later, depending on neighbor spacing, up to their actual pixel
-dimensions. Hiding a kind reframes the remaining nodes while keeping their 3D positions.
+this framing. As you approach a node, the graph reuses its thumbnail or requests one.
+Each image appears as soon as it is ready and there is room for it.
+Each preview replaces its icon at the same size and retains its proportions.
+Hiding a kind reframes the remaining nodes while keeping their 3D positions.
 Root directories keep their titles visible even when zoomed out. Memory stores the Service's
 label as their title, falling back to its scheme, such as `nextcloud://`, when no label exists.
 Synchronization repairs old “.” and “/” titles while preserving valid custom titles.

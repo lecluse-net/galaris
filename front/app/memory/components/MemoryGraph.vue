@@ -353,7 +353,7 @@ import MemoryGraphNodeDetail from './MemoryGraphNodeDetail.vue'
 import { memoryService } from '../services/memoryService'
 import { graphBranches, GraphBranchLayout, BRANCH_OPEN_ZOOM, BRANCH_CLOSE_ZOOM } from '../graphBranches'
 import { GraphThumbnails, type GraphThumbnailCandidate } from '../graphThumbnails'
-import { onThumbnailReady } from '@/core/util'
+import { onThumbnailReady, queuePreview } from '@/core/util'
 import { GraphStatePersistence, type GraphPreferences, type GraphContext } from '../graphState'
 import type { MemoryGraphScene, Graph3dCamera, Graph3dPreview } from '../graph3dScene'
 import type { Graph3dLayoutResult, GraphPoint3d } from '../graph3dLayout'
@@ -473,7 +473,7 @@ let rootController: AbortController | null = null
 let invalidationPending = false
 const thumbnailBudget = clientThumbnailBudget()
 const thumbnailKeys = new Map<string, string>()
-const thumbnails = new GraphThumbnails(scheduleThumbnails, thumbnailBudget * 2)
+const thumbnails = new GraphThumbnails(paintThreeThumbnails, thumbnailBudget * 2)
 const unsubscribeThumbnailReady = onThumbnailReady(ready => {
   if (ready.agentId !== agentId) return
   const node = ready.itemId ? nodes.value.get(ready.itemId)
@@ -741,11 +741,11 @@ function nodePaintStyle(node: MemoryGraphNode, selected: boolean, palette: CSSSt
   }
 }
 
-function edgePaintStyle(edge: MemoryGraphEdge, overviewMode: boolean, opacityScale: number, palette: CSSStyleDeclaration) {
+function edgePaintStyle(edge: MemoryGraphEdge, overviewMode: boolean, palette: CSSStyleDeclaration) {
   return {
     color: palette.getPropertyValue(`--solaire-${edgeAccent(edge.relation_type)}-accent`).trim(),
-    opacity: (overviewMode ? 0.5 : edge.suggested ? 0.38 : isStructuralEdge(edge.relation_type) ? 0.86 : 0.62) * opacityScale,
-    width: reducedLinkWidth((overviewMode ? 0.5 : edge.suggested ? 0.8 + edge.confidence
+    opacity: overviewMode ? (edge.suggested ? 0.48 : 0.72) : edge.suggested ? 0.38 : isStructuralEdge(edge.relation_type) ? 0.86 : 0.62,
+    width: overviewMode ? 1.4 : reducedLinkWidth((edge.suggested ? 0.8 + edge.confidence
       : isStructuralEdge(edge.relation_type) ? 2 + edge.confidence * 1.8 : 0.9 + edge.confidence * 1.4) * LINK_WIDTH_SCALE),
     type: edge.suggested ? 'dashed' as const : 'solid' as const,
   }
@@ -1425,20 +1425,19 @@ async function renderGraph3d(fit = false, preserveView = false): Promise<void> {
   })
   instance.setDensity(density.value)
   instance.setTheme($q.dark.isActive ? solaire.gray.light : solaire.gray.dark)
-  const edgeOpacityScale = Math.min(1, Math.sqrt(200 / Math.max(1, renderedEdges.value.length)))
   const curvatures = parallelEdgeCurvatures()
   const edgeStyles = new Map<string, ReturnType<typeof edgePaintStyle>>()
   instance.setData(markers, renderedEdges.value.map(edge => {
     const key = `${edge.relation_type}:${edge.confidence}:${edge.suggested}`
     if (!edgeStyles.has(key)) {
-      edgeStyles.set(key, edgePaintStyle(edge, false, edgeOpacityScale, palette))
-      edgeStyles.set(key + ':overview', edgePaintStyle(edge, true, edgeOpacityScale, palette))
+      edgeStyles.set(key, edgePaintStyle(edge, false, palette))
+      edgeStyles.set(key + ':overview', edgePaintStyle(edge, true, palette))
     }
     const detail = edgeStyles.get(key)!
     const overview = edgeStyles.get(key + ':overview')!
     return { source: edge.source_item_id, target: edge.target_item_id, ...detail, type: edge.relation_type,
       width: detail.width * 1.25, curvature: curvatures.get(edge.id) ?? 0.22,
-      overviewStyle: { width: overview.width * 2.25, opacity: overview.opacity }, suggested: edge.suggested }
+      overviewStyle: { width: overview.width, opacity: overview.opacity }, suggested: edge.suggested }
   }),
   markers.map(marker => marker.point), fit || !threeHasMap.value, {
     nodes: [...nodes.value.values()], edges: [...edges.value.values()], representatives: hiddenRepresentatives.value,
@@ -1488,13 +1487,15 @@ function updateThreeThumbnails(): void {
       || (node.node_kind !== 'file' && node.node_kind !== 'attachment' && node.node_kind !== 'document')) continue
     if (point.x < 0 || point.x > viewportSize.width || point.y < 0 || point.y > viewportSize.height) continue
     const key = thumbnailKey(node)
-    if (!thumbnails.url(key)) continue
     candidates.push({ node, key, distance: selectedNodeId.value === id ? -1
       : Math.hypot(point.x - viewportSize.width / 2, point.y - viewportSize.height / 2) })
   }
   thumbnailKeys.clear()
   const wanted = candidates.sort((a, b) => a.distance - b.distance).slice(0, thumbnailBudget)
   for (const candidate of wanted) thumbnailKeys.set(candidate.node.id, candidate.key)
+  const agent = agentId
+  thumbnails.update(instance.zoom > 1 ? wanted : [], (node, signal, mode) =>
+    queuePreview(() => memoryService.graphThumbnail(node, agent, signal, mode), signal))
   paintThreeThumbnails()
 }
 
@@ -1502,7 +1503,7 @@ function paintThreeThumbnails(): void {
   const previews = new Map<string, Graph3dPreview>()
   for (const [id, key] of thumbnailKeys) {
     const url = thumbnails.url(key)
-    if (url) previews.set(id, { url, aspect: thumbnails.aspect(key), nativeSize: thumbnails.longestSide(key) })
+    if (url) previews.set(id, { url, aspect: thumbnails.aspect(key) })
   }
   threeScene?.setPreviews(previews)
 }

@@ -68,9 +68,7 @@ pub(super) fn place(
 ) -> Points {
     nodes.sort_by_key(|n| n.key);
     levels.extend(nodes.iter().map(|n| (n.key, n.level)));
-    if nodes.iter().any(|n| !xy.contains_key(&n.key)) {
-        lateral(&nodes, &edges, &mut xy, prior);
-    }
+    let groups = branches(&nodes, &edges);
     let mut parents = BTreeMap::new();
     for edge in &edges {
         let (a, b) = (edge.source, edge.target);
@@ -85,6 +83,20 @@ pub(super) fn place(
         let best = parents.entry(b).or_insert(rank);
         *best = rank.min(*best);
     }
+    // A confirmed group of peers can also have a display parent, even
+    // when the underlying relation points from the leaf to the hub.
+    for (&anchor, members) in &groups {
+        for &member in members {
+            if !points.contains_key(&member) {
+                parents
+                    .entry(member)
+                    .or_insert((true, levels[&anchor], anchor));
+            }
+        }
+    }
+    if nodes.iter().any(|n| !xy.contains_key(&n.key)) {
+        lateral(&nodes, &edges, &mut xy, prior, groups);
+    }
     let mut children: HashMap<_, Vec<_>> = HashMap::new();
     for (&child, &(_, _, parent)) in &parents {
         children.entry(parent).or_default().push(child);
@@ -98,19 +110,31 @@ pub(super) fn place(
     for node in nodes {
         let [x, y] = xy[&node.key];
         let level = f64::from(node.level);
-        points.entry(node.key).or_insert([
-            x,
-            y,
-            -320. * level + seed(node.key) * (100. + 50. * level),
-        ]);
+        let spread = (x.hypot(y) * 1.4).max(240.);
+        points
+            .entry(node.key)
+            .or_insert([x, y, -320. * level + seed(node.key) * spread]);
     }
     while let Some(parent) = queue.pop_front() {
         let [px, py, pz] = points[&parent];
-        for child in children.remove(&parent).unwrap_or_default() {
-            let p = points.get_mut(&child).unwrap();
-            let gap = ((p[0] - px).hypot(p[1] - py) * 0.7).clamp(180., 560.)
-                * (1. + f64::from((levels[&child] - levels[&parent] - 1).max(0)) * 0.15);
-            p[2] = (pz - gap * (1. + seed(child) * 0.2)).max(-1e15);
+        let Some(siblings) = children.remove(&parent) else {
+            continue;
+        };
+        // Uniform projected disk lifted onto the rear hemisphere. Rotate
+        // each incoming batch independently so later pages do not repeat it.
+        let phase = seed(siblings[0]) * std::f64::consts::TAU;
+        let count = siblings.len() as f64;
+        let radius = 220. + 55. * count.sqrt();
+        for (i, child) in siblings.into_iter().enumerate() {
+            let area = (i as f64 + 0.5) / count;
+            let angle = phase + i as f64 * std::f64::consts::PI * (3. - 5_f64.sqrt());
+            let lateral = radius * area.sqrt();
+            let point = [
+                px + lateral * angle.cos(),
+                py + lateral * angle.sin(),
+                pz - radius * (1. - area).sqrt(),
+            ];
+            points.insert(child, point.map(|v| v.clamp(-1e15, 1e15)));
             queue.push_back(child);
         }
     }
@@ -180,8 +204,13 @@ fn branches(nodes: &[Node], edges: &[Edge]) -> BTreeMap<Uuid, Vec<Uuid>> {
     groups
 }
 
-fn lateral(nodes: &[Node], edges: &[Edge], xy: &mut Anchors, prior: usize) {
-    let groups = branches(nodes, edges);
+fn lateral(
+    nodes: &[Node],
+    edges: &[Edge],
+    xy: &mut Anchors,
+    prior: usize,
+    groups: BTreeMap<Uuid, Vec<Uuid>>,
+) {
     let leaves: HashSet<_> = groups.values().flatten().copied().collect();
     let regions: Vec<_> = nodes.iter().filter(|n| !leaves.contains(&n.key)).collect();
     let indices: HashMap<_, _> = regions
@@ -322,5 +351,51 @@ fn settle(bodies: &mut [Body], springs: &[(usize, usize, f64)], prior: usize) {
             b.point[0] = (b.point[0] + dx * scale).clamp(-1e15, 1e15);
             b.point[1] = (b.point[1] + dy * scale).clamp(-1e15, 1e15);
         }
+    }
+}
+
+#[test]
+fn graph_roots_hemispheres_preserve_parent_and_separate_successive_pages() {
+    let root = Uuid::from_u128(1);
+    let center = [20., 40., 60.];
+    let mut points = Points::from([(root, center)]);
+    for start in [2, 66] {
+        let ids = (start..start + 64).map(Uuid::from_u128);
+        let nodes = ids
+            .clone()
+            .map(|key| Node {
+                key,
+                level: 1,
+                structural: true,
+                degree: 1,
+                memory: false,
+            })
+            .collect();
+        let edges = ids
+            .clone()
+            .map(|target| Edge {
+                source: root,
+                target,
+                kind: "parent_of".into(),
+                suggested: false,
+            })
+            .collect();
+        let anchors = ids.clone().map(|k| (k, [0., 0.])).collect();
+        let previous = points.clone();
+        points = place(nodes, edges, anchors, points, HashMap::from([(root, 0)]), 0);
+        for (key, point) in previous {
+            assert_eq!(points[&key], point);
+        }
+        let mut radii = ids.map(|id| {
+            let [x, y, z] = points[&id];
+            assert!(z < center[2]);
+            (x - center[0]).hypot(y - center[1]).hypot(z - center[2])
+        });
+        let radius = radii.next().unwrap();
+        assert!(radii.all(|r| (r - radius).abs() < 1e-6));
+    }
+    let mut seen = HashSet::new();
+    for [x, y, _] in points.values() {
+        assert!(seen.insert((x.to_bits(), y.to_bits())));
     }
 }

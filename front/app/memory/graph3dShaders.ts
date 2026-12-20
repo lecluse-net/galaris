@@ -1,26 +1,26 @@
 // Screen-sized marker and link quads keep the existing two node sizes while
 // supporting the 2D graph's SVGs, outlines and per-relation CSS pixel widths.
 export const markerVertexShader = `
-  attribute vec3 center;
+  attribute vec2 center;
   attribute vec3 tint;
-  attribute vec3 appearance;
+  attribute vec4 appearance;
   attribute vec4 border;
   attribute vec2 glyph;
   attribute float borderWidth;
   uniform vec2 viewport;
   varying vec2 local;
   varying vec3 color;
-  varying vec2 style;
+  varying vec3 style;
   varying vec4 outline;
   varying vec2 icon;
   varying vec2 edge;
   void main() {
-    vec4 clip = projectionMatrix * vec4(mat3(viewMatrix) * center, 1.0);
+    vec4 clip = vec4(center / viewport * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
     clip.xy += position.xy * appearance.x * 2.0 / viewport * clip.w;
     gl_Position = clip;
     local = position.xy * 2.0;
     color = tint;
-    style = appearance.yz;
+    style = appearance.yzw;
     outline = border;
     icon = glyph;
     edge = vec2(borderWidth, appearance.x);
@@ -31,7 +31,7 @@ export const markerFragmentShader = `
   uniform sampler2D glyphAtlas;
   varying vec2 local;
   varying vec3 color;
-  varying vec2 style;
+  varying vec3 style;
   varying vec4 outline;
   varying vec2 icon;
   varying vec2 edge;
@@ -74,38 +74,31 @@ export const markerFragmentShader = `
       float stroke = edge.x > 0.0 ? smoothstep(-edge.x - 0.75, -edge.x + 0.75, d) : 0.0;
       gl_FragColor = vec4(mix(color, outline.rgb, stroke), coverage * style.y);
     }
+    float luminance = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(luminance), 0.55 * style.z);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `
 
 export const linkVertexShader = `
-  attribute vec3 startHigh;
-  attribute vec3 startLow;
-  attribute vec3 endHigh;
-  attribute vec3 endLow;
+  attribute vec4 endpoints;
+  attribute vec2 endpointFog;
   attribute vec3 tint;
   attribute vec4 appearance;
   attribute float suggestion;
   attribute float curvature;
   attribute vec2 curveRange;
-  uniform vec3 originHigh;
-  uniform vec3 originLow;
   uniform vec2 viewport;
-  uniform float cameraNear;
   uniform float detailed;
+  uniform float densityGain;
   varying vec3 color;
   varying vec3 style;
   varying vec2 local;
   void main() {
-    vec3 a = mat3(viewMatrix) * ((startHigh - originHigh) + (startLow - originLow));
-    vec3 b = mat3(viewMatrix) * ((endHigh - originHigh) + (endLow - originLow));
-    // A relation is visible only while both nodes are in front of the camera.
-    float hidden = max(step(-cameraNear, a.z), step(-cameraNear, b.z));
-    vec4 ac = projectionMatrix * vec4(a, 1.0);
-    vec4 bc = projectionMatrix * vec4(b, 1.0);
-    vec2 start = ac.xy / max(ac.w, cameraNear);
-    vec2 end = bc.xy / max(bc.w, cameraNear);
+    // Both endpoints use the same projected CSS coordinates as their markers.
+    vec2 start = endpoints.xy / viewport * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
+    vec2 end = endpoints.zw / viewport * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
     vec2 delta = (end - start) * viewport * 0.5;
     float lengthPx = max(length(delta), 0.0001);
     vec2 normal = vec2(-delta.y, delta.x) / lengthPx;
@@ -121,12 +114,7 @@ export const linkVertexShader = `
     float width = mix(appearance.x, appearance.y, detailed);
     vec2 screen = mix(start, end, t);
     vec2 offset = normal * (2.0 * bend * t * (1.0 - t)) + side * position.y * (width + 1.0);
-    // Screen-space interpolation also keeps widths and dashes uniform between
-    // endpoints at different depths; their depth still participates in clipping.
-    vec4 clip = vec4(screen + offset * 2.0 / viewport,
-      mix(ac.z / max(ac.w, cameraNear), bc.z / max(bc.w, cameraNear), t), 1.0);
-    if (hidden > 0.5) clip = vec4(2.0, 2.0, 2.0, 1.0);
-    gl_Position = clip;
+    gl_Position = vec4(screen + offset * 2.0 / viewport, 0.0, 1.0);
     // Simpson's approximation keeps dash spacing continuous through joins and
     // through detail changes, without a CPU tessellation on camera movement.
     float arc = lengthPx * t;
@@ -139,7 +127,8 @@ export const linkVertexShader = `
     }
     local = vec2(arc, position.y * (width + 1.0));
     color = tint;
-    style = vec3(width, mix(appearance.z, appearance.w, detailed), suggestion);
+    float visibility = 1.0 - mix(0.35, 0.72, detailed) * mix(endpointFog.x, endpointFog.y, t);
+    style = vec3(width, min(1.0, mix(appearance.z, appearance.w, detailed) * densityGain) * visibility, suggestion);
   }
 `
 

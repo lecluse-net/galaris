@@ -17,7 +17,7 @@ tests remain authoritative for behavior.
 - 114 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 879 detected HTTP/WebSocket handlers;
+- 881 detected HTTP/WebSocket handlers;
 - 253 detected DbAdmin tables;
 - 219 detected native MCP tools;
 - 66 detected Vue pages.
@@ -360,7 +360,7 @@ tests remain authoritative for behavior.
 | `app.file_share` | `app.image` | `back/app/file_share/pdf_insights.rs` |
 | `app.file_share` | `app.llm` | `back/app/file_share/discovery.rs`, `back/app/file_share/managed/passages.rs` |
 | `app.file_share` | `app.memory` | `back/app/file_share/console_browser/native/data.rs`, `back/app/file_share/downloads.rs` |
-| `app.file_share` | `app.messenger` | `back/app/file_share/catalogue_binding.rs`, `back/app/file_share/catalogue_probe.rs`, `back/app/file_share/catalogue_resources/preview/providers.rs`, `back/app/file_share/index_search.rs` |
+| `app.file_share` | `app.messenger` | `back/app/file_share/catalogue_binding.rs`, `back/app/file_share/catalogue_probe.rs`, `back/app/file_share/catalogue_resources/preview.rs`, `back/app/file_share/catalogue_resources/preview/providers.rs`, `back/app/file_share/index_search.rs` |
 | `app.file_share` | `app.plugin` | `back/app/file_share/discovery.rs` |
 | `app.file_share` | `app.process` | `back/app/file_share/downloads.rs` |
 | `app.file_share` | `app.services` | `back/app/file_share/discovery.rs`, `back/app/file_share/documentation_navigation.rs` |
@@ -1755,7 +1755,8 @@ No cyclic component detected.
 | POST | `/api/documents/{id}/summary/regenerate` | `app.document` | `regenerate` | `back/app/document/summary_http.rs:45` |
 | GET | `/api/documents/{document_id}/attachments/{attachment_id}` | `app.document` | `read` | `back/app/document/text_attachments.rs:27` |
 | POST | `/api/documents/{document_id}/thumbnail` | `app.document` | `document` | `back/app/document/thumbnail.rs:43` |
-| GET | `/api/documents/{document_id}/attachments/{attachment_id}/thumbnail` | `app.document` | `attachment::read` | `back/app/document/thumbnail.rs:47` |
+| GET | `/api/documents/{document_id}/thumbnail` | `app.document` | `current_thumbnail` | `back/app/document/thumbnail.rs:43` |
+| GET | `/api/documents/{document_id}/attachments/{attachment_id}/thumbnail` | `app.document` | `attachment::read` | `back/app/document/thumbnail.rs:49` |
 | GET | `/api/dream/events` | `app.dream` | `catalog` | `back/app/dream/events/api.rs:18` |
 | PUT | `/api/dream/events` | `app.dream` | `publish` | `back/app/dream/events/api.rs:18` |
 | POST | `/api/dream/events/simulate` | `app.dream` | `simulate` | `back/app/dream/events/api.rs:19` |
@@ -1772,8 +1773,9 @@ No cyclic component detected.
 | GET | `/api/dream/receipts/{receipt_id}` | `app.dream` | `detail` | `back/app/dream/receipts.rs:36` |
 | GET | `/api/dream/topic-assignment` | `app.dream` | `super::topic::audit` | `back/app/dream/receipts.rs:37` |
 | GET | `/api/dream/memory/{item_id}/actions` | `app.dream` | `super::actions::available` | `back/app/dream/receipts.rs:38` |
-| GET | `/api/file-share/items/{item_id}/resources/{entry_id}/content` | `app.file_share` | `content` | `back/app/file_share/catalogue_resources/preview.rs:29` |
-| GET | `/api/file-share/items/{item_id}/resources/{entry_id}/thumbnail` | `app.file_share` | `thumbnail` | `back/app/file_share/catalogue_resources/preview.rs:33` |
+| GET | `/api/file-share/items/{item_id}/thumbnail` | `app.file_share` | `indexed_thumbnail` | `back/app/file_share/catalogue_resources/preview.rs:29` |
+| GET | `/api/file-share/items/{item_id}/resources/{entry_id}/content` | `app.file_share` | `content` | `back/app/file_share/catalogue_resources/preview.rs:33` |
+| GET | `/api/file-share/items/{item_id}/resources/{entry_id}/thumbnail` | `app.file_share` | `thumbnail` | `back/app/file_share/catalogue_resources/preview.rs:37` |
 | GET | `/api/file-share/items/{item_id}/resources` | `app.file_share` | `list` | `back/app/file_share/catalogue_resources.rs:24` |
 | PATCH | `/api/file-share/browser/entry` | `app.file_share` | `rename` | `back/app/file_share/console_browser.rs:156` |
 | DELETE | `/api/file-share/browser/entry` | `app.file_share` | `remove` | `back/app/file_share/console_browser.rs:156` |

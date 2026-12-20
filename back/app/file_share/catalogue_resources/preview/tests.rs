@@ -101,8 +101,11 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
     }
 
     let gets = Arc::new(AtomicUsize::new(0));
+    let probes = Arc::new(AtomicUsize::new(0));
+    let requests = probes.clone();
     let seen = gets.clone();
     let provider=Router::new().fallback(move |request:axum::extract::Request|{
+        requests.fetch_add(1, Ordering::SeqCst);
         let seen=seen.clone();
         async move{
             if request.method().as_str()=="GET"{
@@ -161,6 +164,22 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
     let client = client.inner().unwrap();
     let content = format!("{root}/content?agent_id={agent}&preview=false");
     let thumbnail = format!("{root}/thumbnail?agent_id={agent}&cached_only=true");
+    let graph = format!(
+        "{}/thumbnail?agent_id={agent}",
+        root.split("/resources/").next().unwrap()
+    );
+    let before = probes.load(Ordering::SeqCst);
+    assert_eq!(
+        client
+            .get(&graph)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(probes.load(Ordering::SeqCst), before);
     assert_eq!(
         client
             .get(&content)
@@ -200,6 +219,24 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
         .join(format!("{digest}.webp"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     image::RgbImage::new(1, 1).save(&path).unwrap();
+    let before = probes.load(Ordering::SeqCst);
+    let hit = client.get(&graph).bearer_auth(&token).send().await.unwrap();
+    assert_eq!(hit.status(), StatusCode::OK);
+    assert_eq!(
+        hit.bytes().await.unwrap().as_ref(),
+        std::fs::read(&path).unwrap()
+    );
+    assert_eq!(
+        client
+            .get(&graph)
+            .bearer_auth(&outsider)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(probes.load(Ordering::SeqCst), before);
     let cached = client
         .get(&thumbnail)
         .bearer_auth(&token)
@@ -249,6 +286,16 @@ async fn postgres_file_catalogue_validates_live_content_and_rejects_replaced_byt
         StatusCode::NOT_FOUND
     );
     assert_eq!(gets.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        client
+            .get(&graph)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(
         client
             .get(&thumbnail)

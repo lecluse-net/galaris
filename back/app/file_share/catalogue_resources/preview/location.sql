@@ -15,9 +15,11 @@ LEFT JOIN LATERAL (
                CASE WHEN starts_with(e.uri,b.service_code||'://mail/account/') THEN 'mail/' ELSE '' END AS mail_prefix
     ) source CROSS JOIN LATERAL (/* mail binding */) mail
 ) receipt ON receipt.connection_id=e.connection_id
-WHERE e.present AND e.id=$3 AND node.id=$2 AND split_part(e.uri,'://',1)=b.service_code
+WHERE e.present AND ($3::uuid IS NULL OR e.id=$3) AND node.id=$2 AND split_part(e.uri,'://',1)=b.service_code
 AND coalesce((e.descriptor->>'is_collection')::boolean,false)=false
 AND CASE WHEN e.uri COLLATE "C" ~ '^[^:]+://(mail/)?account/[0-9]+/indexed/'
     THEN receipt.stamp IS NOT NULL
     ELSE (SELECT count(*) FROM public.connections active
           WHERE active.agent_id=e.agent_id AND active.service_id=service.id AND active.active)=1 END
+ORDER BY CASE WHEN e.uri=node.primary_url THEN 0 ELSE 1 END, e.uri
+LIMIT 1

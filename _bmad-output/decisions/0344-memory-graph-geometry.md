@@ -18,9 +18,10 @@ Directory markers carry
 only the service scheme and root flag for grouping. Graph state uses the same
 local scope, including document sharing and ownership. A position never grants access.
 
-The graph represents the last indexed state. Navigation and restoration never
-replay library reads or probe providers. The browser only reuses previews already
-obtained by a detail view. A remote rename, deletion or permission change can lag
+The graph represents the last indexed state. Geometry reads use the local projection.
+Nearby visible nodes reuse authorized thumbnails. Missing previews are generated
+through the detail services, which may contact the provider. Each preview appears
+independently when ready. A remote rename, deletion or permission change can lag
 in the graph until the projection changes. Opening a resource still uses its own
 access policy.
 

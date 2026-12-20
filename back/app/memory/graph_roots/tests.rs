@@ -217,7 +217,7 @@ async fn postgres_memory_graph_roots_http() -> Result<(), Box<dyn std::error::Er
     .fetch_all(&f.pool)
     .await?;
     assert_eq!(stored.len(), 3);
-    assert!(stored.contains(&(first, z, 1)));
+    assert!(stored.contains(&(first, z, super::geometry::VERSION)));
     assert_eq!(
         read(json!({"agent_id":f.agent,"geometry_3d":true,"query":"unmatchedsynthetic"})).await?["xyz"],
         json!([])

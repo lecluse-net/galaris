@@ -392,6 +392,9 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         StatusCode::UNPROCESSABLE_ENTITY);
     let print = |token:&str,html:&str,version:i32| client.post(format!("{base}/{id}/thumbnail"))
         .bearer_auth(token).json(&json!({"html":html,"revision":1,"lock_version":version})).send();
+    let graph_thumbnail = format!("{base}/{id}/thumbnail");
+    assert_eq!(status(&graph_thumbnail, &no_document_privilege).await, StatusCode::FORBIDDEN);
+    assert_eq!(status(&graph_thumbnail, &reader_token).await, StatusCode::NO_CONTENT);
     assert_eq!(print(&no_document_privilege, &html, 1).await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(print(&reader_token, &html, 2).await.unwrap().status(), StatusCode::CONFLICT);
     assert_eq!(print(&owner_token, "", 1).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -446,6 +449,9 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
         store.files.push(file);
         sqlx::query("UPDATE documents SET thumbnail_id=$2 WHERE id=$1")
             .bind(id).bind(key).execute(&pool).await.unwrap();
+        let graph=client.get(&graph_thumbnail).bearer_auth(&reader_token).send().await.unwrap();
+        assert_eq!(graph.status(), StatusCode::OK);
+        assert_eq!(graph.bytes().await.unwrap().as_ref(), b"synthetic print");
         let cached=print(&reader_token,&html,1).await.unwrap();
         assert_eq!(cached.status(), StatusCode::OK);
         assert_eq!(cached.headers()[header::CONTENT_TYPE], "image/webp");

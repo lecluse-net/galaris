@@ -1,9 +1,9 @@
 import { graphPage, type GraphResponse } from '../graphGeometry'
 import { api } from '@/core/api'
-import { attachmentReference } from '@/core/util/facade'
-import { thumbnailReady } from '@/core/util/facade'
+import { isAxiosError } from 'axios'
+import { attachmentReference, browserResourceKind, thumbnailReady } from '@/core/util/facade'
 import type { GraphContext, GraphState, GraphStatePatch } from '../graphState'
-import type { CatalogueResource, MemoryItem, MemoryItemCreate, MemoryItemDetail, MemoryItemUpdate, MemoryGraphCursor, MemoryFinding, MemoryGraphPage, MemoryFilterOptions, MemoryLink, MemoryNodeKind, MemoryRevision, MemoryRankedItem, MemoryRelationType, MemorySearchPage, MemorySortField } from '../types'
+import type { CatalogueResource, MemoryItem, MemoryItemCreate, MemoryItemDetail, MemoryItemUpdate, MemoryGraphCursor, MemoryGraphNode, MemoryFinding, MemoryGraphPage, MemoryFilterOptions, MemoryLink, MemoryNodeKind, MemoryRevision, MemoryRankedItem, MemoryRelationType, MemorySearchPage, MemorySortField } from '../types'
 import { documentService } from '@/app/document/facade'
 
 export type MemoryDreamAction = 'describe' | 'read_document' | 'thumbnail' | 'findings' | 'structure'
@@ -60,6 +60,53 @@ async runDreamAction(id: string, agentId: number, action: MemoryDreamAction, nod
       }
     }
     return response.data
+  },
+
+async graphThumbnail(node: MemoryGraphNode, agentId: number, signal: AbortSignal, mode: 'cache' | 'generate' | 'poll'): Promise<Blob | null | 'pending'> {
+    if (node.node_kind === 'document') {
+      if (mode === 'generate') return documentService.documentThumbnail(node.id, agentId, signal)
+      try {
+        return await documentService.cachedDocumentThumbnail(node.id, agentId, signal)
+      } catch (error) {
+        // A server from before the cache route supports only the snapshot POST.
+        if (isAxiosError(error) && error.response?.status === 405) return null
+        throw error
+      }
+    }
+    if (node.node_kind === 'attachment') {
+      if (!node.resource_uri && mode === 'cache') {
+        const item = await this.getItem(node.id, agentId, undefined, signal)
+        const uri = item.primary_url ?? item.metadata.resource_uri
+        if (typeof uri === 'string') node.resource_uri = uri
+      }
+      const ref = attachmentReference(node.resource_uri ?? '')
+      if (!ref) return null
+      try {
+        return await documentService.documentAttachmentThumbnailBlob(ref[0], ref[1], agentId, signal, mode !== 'generate')
+      } catch (error) {
+        // Attachment generation runs asynchronously and returns 404 until published.
+        if (!isAxiosError<Blob>(error) || error.response?.status !== 404) throw error
+        const body = error.response.data
+        if (!(body instanceof Blob) || (JSON.parse(await body.text()) as { detail?: string }).detail !== 'Thumbnail pending') throw error
+        return mode === 'cache' ? null : 'pending'
+      }
+    }
+    if (node.node_kind !== 'file') return null
+    if (mode === 'generate') {
+      const resource = (await this.fileResources(node.id, agentId, signal, 1))[0]
+      if (!resource || browserResourceKind(resource.media_type, resource.name) === 'audio') return null
+      return this.fileResourceThumbnail(node.id, resource.id, agentId, signal)
+    }
+    try {
+      const response = await api.get<Blob>(`/file-share/items/${node.id}/thumbnail`, {
+        params: { agent_id: agentId }, responseType: 'blob', signal,
+      })
+      return response.status === 204 ? null : response.data
+    } catch (error) {
+      // Only a missing route on older servers has an empty 404. Preserve resource denials.
+      if (isAxiosError<Blob>(error) && error.response?.status === 404 && error.response.data.size === 0) return null
+      throw error
+    }
   },
 
 async fileResources(itemId: string, agentId: number, signal?: AbortSignal, limit = 500): Promise<CatalogueResource[]> {

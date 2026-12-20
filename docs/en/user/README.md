@@ -970,11 +970,12 @@ to refine the search when this selection is truncated and indicates fallback to 
 when semantic search is unavailable. With no text, the list browses all undated memories matching
 the filters, plus calendar matches.
 
-At a close zoom, visible files, attachments and HTML documents show their thumbnail instead of
-the turquoise square, at a larger size. Ready previews load first; missing previews are
-generated progressively. Image counts adapt to client capabilities;
-distant images are hidden and cached for reuse when returning nearby. Unavailable previews
-keep the square. A preview obtained in the details also appears in the graph.
+Zoom in on a file, attachment or document to see its thumbnail when space permits.
+The graph uses previews already available on the server or received from item details.
+It requests missing thumbnails and replaces each icon as soon as the image is ready.
+The server caches generated images for later visits. Generation may read a file from
+its remote service. If it fails, the icon stays visible.
+The number of visible previews depends on your device.
 Thumbnails retain their proportions within 320 × 320 pixels; the graph displays these
 images directly without recompressing them. Loading thumbnails preserves node positions.
 Audio files display a musical note inside their turquoise square. Datasets keep their
@@ -990,11 +991,14 @@ The **Graph** tab displays the 3D map exclusively.
 then folders/directories, documents and details. All known directories load on opening.
 Approach a directory to load its known files, in pages of at most 500;
 visited branches return when reopening. Their depth follows
-local distances rather than distant fixed levels. A link disappears when either node
-passes behind the camera. The map uses folder SVGs, file and media glyphs, borders,
+local distances. Large branches show a subset of children and their links. Approaching
+reveals more children without moving nodes. A small
+colored dot on the edge represents an off-screen neighbor, even after the camera
+passes it. Hover over the dot to read its title or click to open the node.
+The map uses folder SVGs, file and media glyphs, borders,
 relation colors, curves and relative widths. Links are thicker for visibility, and long links use
 more segments to preserve their curve. Labels have no background.
-Distant nodes are roughly half the size of nearby nodes.
+Distant nodes shrink with distance and remain visible.
 In 3D, a left click without movement opens the node. Hold the left button and drag to
 orbit the pointed node without centering it on screen. If the press starts on the background,
 dragging pans the graph until release without rotating. Panning follows mouse movement near

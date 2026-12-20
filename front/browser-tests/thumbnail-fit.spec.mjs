@@ -7,8 +7,7 @@ const node = (id, kind = 'file') => ({ id, title: `Synthetic ${id}`, node_kind: 
   has_relations: false, relation_count: 0 })
 const chart = page => page.locator('.memory-graph__chart--3d')
 const images = page => chart(page).locator('img')
-// The graph consumes previews from the item viewer. It must not issue its
-// own file, document or thumbnail requests while navigating the scene.
+// Count cache reads separately from previews already shared by the item viewer.
 function trackResourceReads(page) {
   const reads = []
   page.on('request', request => {
@@ -62,14 +61,15 @@ for (const cores of [2, 16]) test(`an 84-file directory loads every visible thum
     },
   })
   const reads = trackResourceReads(page)
+  await page.route('**/api/file-share/items/*/thumbnail?*', route =>
+    route.fulfill({ contentType: 'image/webp', body: bytes }))
   await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
   // The draw count only includes markers in the frustum, excluding the
   // directory and the two framing points outside this close-up.
   await expect(chart(page)).toHaveAttribute('data-graph3d-nodes', String(files.length))
-  await sharePreviews(page, files, bytes)
-  await expect(images(page)).toHaveCount(84)
+  await expect(images(page)).toHaveCount(84, { timeout: 15000 })
   await expect.poll(() => images(page).evaluateAll(elements => elements.every(image => image.naturalWidth === 320))).toBe(true)
-  expect(reads).toEqual([])
+  expect([...reads].sort()).toEqual(files.map(item => `/api/file-share/items/${item.id}/thumbnail`).sort())
   const rectangles = await images(page).evaluateAll(elements => elements.map(image => {
     const rect = image.getBoundingClientRect()
     return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
@@ -91,7 +91,7 @@ for (const cores of [2, 16]) test(`an 84-file directory loads every visible thum
   await expect(images(page)).toHaveCount(0)
   await pan(-1)
   await expect(images(page)).toHaveCount(84)
-  expect(reads).toEqual([])
+  expect(reads).toHaveLength(84)
 })
 
 for (const width of [1920, 390]) for (const [shape, sourceWidth, sourceHeight] of [
@@ -117,7 +117,11 @@ for (const width of [1920, 390]) for (const [shape, sourceWidth, sourceHeight] o
     await expect(image).toHaveJSProperty('naturalWidth', sourceWidth)
     await expect(image).toHaveJSProperty('naturalHeight', sourceHeight)
     const rect = await image.boundingBox()
-    expect(rect.width / rect.height).toBeCloseTo(sourceWidth / sourceHeight, 2)
+    // Measure the short side in CSS pixels. Dividing by a rounded few-pixel
+    // panorama height amplifies Chromium's 1/64 px layout rounding.
+    const scale = Math.max(rect.width, rect.height) / Math.max(sourceWidth, sourceHeight)
+    const shortSide = Math.min(sourceWidth, sourceHeight) * scale
+    expect(Math.abs(Math.min(rect.width, rect.height) - shortSide)).toBeLessThanOrEqual(1 / 64)
     expect(rect.width).toBeLessThanOrEqual(sourceWidth + 0.01)
     expect(rect.height).toBeLessThanOrEqual(sourceHeight + 0.01)
     const actual = await image.evaluate(async image => [...new Uint8Array(await (await fetch(image.src)).arrayBuffer())])

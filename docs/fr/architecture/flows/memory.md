@@ -780,15 +780,36 @@ la limite ordinaire de 500 racines avant de calculer les positions.
 500 au maximum avec deux requêtes concurrentes. S’éloigner arrête les pages suivantes.
 Changer de contexte annule les lectures. Une requête SQL par lot lit les nœuds, les liens,
 les compteurs et les positions 3D enregistrées. La navigation et la reprise utilisent les
-données locales de l’agent. Seule l’ouverture explicite d’une ressource peut contacter
-son service. Le graphe réutilise les miniatures reçues dans la fiche.
+données locales de l’agent. Le graphe réutilise les miniatures reçues dans la fiche et lit le cache serveur
+pour les nœuds proches et visibles. Il vérifie les droits de la source et utilise la version
+indexée du fichier, la miniature courante du document ou la pièce jointe avec `cached_only`.
+En cas d’absence, il demande la génération via les mêmes services que la fiche.
+La génération d’un aperçu de fichier peut contacter le fournisseur. Chaque résultat
+remplace son icône indépendamment. Pour les pièces jointes en cours de traitement,
+le graphe vérifie uniquement le cache à intervalles croissants, au plus vingt fois
+et tant que le nœud reste visible. Un échec conserve l’icône.
 
 Le serveur calcule les positions manquantes. Un worker gère les anciennes réponses sans
 coordonnées 3D. Les coordonnées personnelles survivent aux pages,
 au zoom, au dépliage et à la fermeture du détail. Le graphe utilise des buffers GPU partagés,
-des marqueurs et rubans instanciés, un index spatial et un atlas borné. Seuls les marqueurs
-visibles sont dessinés ; un lien disparaît si une extrémité est derrière la caméra. Les titres
-ordinaires évitent les collisions et les miniatures restent bornées par leurs dimensions natives.
+des marqueurs et rubans instanciés, un index spatial et un atlas borné. Les liens et les
+marqueurs partagent les mêmes coordonnées à l’écran. Après le regroupement spatial,
+le graphe échantillonne les enfants dans un ordre stable. Le ratio de départ dépend du nombre
+d’enfants distincts avant regroupement. Il vaut 100 % jusqu’à 100 enfants, décroît suivant
+une loi de puissance jusqu’à 5 % à 10 000 enfants et reste ensuite à 5 %. Le graphe
+applique la part du budget correspondant aux symboles dans le champ et la multiplie par
+la racine carrée du zoom local. Pour les grandes branches, un second plafond par parent
+limite les faisceaux de liens. Il part de 70, 100 ou 150 symboles selon la densité et
+augmente de 10 % de sa valeur initiale par doublement du zoom, jusqu’à 40 % de plus.
+Au-delà de 100 marqueurs individuels dans le champ,
+une grille commune aux branches réserve la place des symboles projetés, en commençant
+par la sélection. Les titres ordinaires évitent aussi les symboles voisins en vue dense.
+Un enfant écarté ne génère ni lien ni demande de miniature. Chaque voisin retenu hors champ d’un
+nœud visible a un seul point sélectionnable en bordure, même derrière la caméra.
+Ces points ne déclenchent ni dépliage ni chargement de miniatures. Les liens dont
+les deux extrémités sont hors champ restent masqués. Les titres
+ordinaires évitent les collisions. Chaque miniature visible remplace son icône et son
+côté le plus long reprend la taille de cette icône à l’écran.
 Le rendu s’arrête au repos.
 
 Les branches d’au moins huit feuilles exclusives se replient avec un compteur ; les nœuds

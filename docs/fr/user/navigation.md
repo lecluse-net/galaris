@@ -794,11 +794,20 @@ complètent ces filtres. Les champs se réorganisent sur les petits écrans.
 Dans **Graphe**, les souvenirs se chargent sans filtre de période ni plafond global de nœuds.
 La vue d’ensemble charge les souvenirs et les répertoires par lots de 4 000 nœuds au maximum.
 Si les relations sont trop nombreuses, le graphe charge des lots plus petits.
-Le zoom révèle les fichiers déjà indexés. La navigation ne contacte aucun service distant.
+Le zoom révèle les fichiers déjà indexés. La génération d’une miniature manquante peut contacter le service distant.
 Un fichier déplacé ou supprimé peut donc rester visible jusqu’à la prochaine synchronisation.
 L’ouverture de la ressource vérifie sa disponibilité et les droits d’accès.
 En vue d’ensemble, les nœuds proches de même nature se regroupent dans les zones denses.
 Les répertoires restent séparés par partage. Zoomez ou ouvrez un groupe pour en voir le détail.
+Jusqu’à 100 enfants par nœud, le graphe les conserve tous. Au-delà, la proportion
+retenue en vue d’ensemble diminue progressivement jusqu’à 5 % à partir de 10 000 enfants.
+Cette proportion s’applique à la partie visible de la branche. En mode automatique,
+une grande branche affiche au plus 100 symboles au départ et jusqu’à 140 en zoomant.
+Si plus de 100 symboles individuels sont dans le champ, le graphe masque aussi les symboles
+qui se chevauchent entre branches, ainsi que leurs liens. Il privilégie la sélection,
+puis les nœuds structurants et, à priorité égale, les plus proches.
+En vous rapprochant de la branche, vous en voyez davantage à mesure que l’espace se libère.
+Le nœud sélectionné reste prioritaire. Le dézoom réduit de nouveau le nombre de symboles.
 Dans **Densité du graphe**, à côté du zoom, choisissez **Épurée** pour réduire le nombre
 de symboles ou **Détaillée** pour en voir davantage. **Automatique** est le réglage initial.
 Les liens plus épais entre groupes peuvent représenter plusieurs relations de même type,
@@ -823,15 +832,19 @@ les filtres et les branches ouvertes, y compris après reconnexion. Les dossiers
 sont aussi actualisés. Une erreur temporaire laisse le graphe utilisable ; les changements
 de session ou de droits d'accès continuent à retirer les données protégées.
 En vue éloignée, les titres privilégient les nœuds structurants et les plus connectés.
-Les symboles ont deux tailles de base : éloignée et proche. À partir du zoom proche,
+Les symboles rétrécissent avec la distance. Un voisin hors champ reste relié à son
+nœud visible par un lien qui se termine sur un petit point coloré au bord du graphe.
+Cliquez sur le point ou sélectionnez-le avec les flèches et appuyez sur Entrée.
+À partir du zoom proche,
 zoomer davantage écarte leurs positions sans les agrandir. Les autres titres restent filtrés pour
 éviter les superpositions, y compris au zoom maximal ; le survol ou la sélection les révèle.
 Les souvenirs ayant exactement les mêmes relations avec des sujets, contacts ou autres
-ancres structurantes sont regroupés avec un compteur. Seuls les nœuds visibles sont dessinés.
+ancres structurantes sont regroupés avec un compteur.
 Le dézoom minimal correspond au graphe entier ajusté à la fenêtre, toujours centré après
-déplacement ; le zoom peut atteindre un million de fois ce cadrage. Le graphe réutilise
-les miniatures déjà reçues lors de la consultation des fiches. Ces aperçus grandissent
-plus tard, selon l'espace entre voisins, jusqu'à la taille réelle en pixels de la miniature.
+déplacement ; le zoom peut atteindre un million de fois ce cadrage. À l’approche d’un nœud,
+le graphe réutilise sa miniature ou demande sa génération. Chaque image apparaît dès
+qu’elle est prête et que l’espace le permet. Elle remplace l’icône à la même taille
+et conserve ses proportions.
 Masquer une nature recadre la vue en conservant les coordonnées 3D des autres éléments.
 Les répertoires racines gardent leur titre visible même en vue éloignée. La mémoire enregistre
 le libellé du Service comme titre, ou son schéma sans libellé, par exemple `nextcloud://`.

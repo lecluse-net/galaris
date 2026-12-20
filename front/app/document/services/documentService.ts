@@ -157,6 +157,13 @@ async documentThumbnailSnapshot(id: string, agentId: number | null, signal: Abor
     return { html, revision: item.revision, lock_version: item.lock_version }
   },
 
+async cachedDocumentThumbnail(id: string, agentId: number, signal: AbortSignal): Promise<Blob | null> {
+    const response = await api.get<Blob>(`/documents/${id}/thumbnail`, {
+      params: { agent_id: agentId }, responseType: 'blob', signal,
+    })
+    return response.status === 200 ? response.data : null
+  },
+
 async documentThumbnail(id: string, agentId: number | null, signal: AbortSignal): Promise<Blob | null> {
     const snapshot = await this.documentThumbnailSnapshot(id, agentId, signal)
     if (!snapshot) return null
