@@ -250,25 +250,29 @@ pub(crate) async fn resolve_owner(
 #[derive(FromRow, Serialize)]
 pub(crate) struct CalendarConnectionOption {
     pub(crate) id: i32,
-    pub(crate) agent_id: i32,
+    pub(crate) agent_id: Option<i32>,
     pub(crate) label: String,
 }
 
-/// Feed pickers show existing accounts, including inactive accounts and
-/// invalid historical provider settings that an operator may need to repair.
+/// Keep inactive agent accounts available for repair. The signed-in user's
+/// built-in calendar is provisioned separately from their active providers.
 pub(crate) async fn options_for_manager(
     db: &mut PgConnection,
     user: i32,
     global: bool,
 ) -> Result<Vec<CalendarConnectionOption>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT c.id,c.agent_id,a.first_name || ' ' || a.last_name || kind.suffix AS label
-         FROM public.connections c JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+        "SELECT c.id,c.agent_id,
+                CASE WHEN c.user_id=$1 THEN s.label ELSE a.first_name || ' ' || a.last_name || kind.suffix END AS label
+         FROM public.connections c LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
          JOIN public.services s ON s.id=c.service_id
          CROSS JOIN LATERAL (VALUES (0, s.code='calendar', ''),
                                     (1, s.calendar_config <> 'null'::jsonb, ' · ' || s.label))
                     AS kind(rank, supported, suffix)
-         WHERE (a.user_id=$1 OR $2) AND kind.supported ORDER BY kind.rank,c.id",
+         WHERE kind.supported AND (
+           (a.id IS NOT NULL AND (a.user_id=$1 OR $2)) OR
+           (c.user_id=$1 AND c.active AND kind.rank=1 AND s.code<>'calendar'))
+         ORDER BY kind.rank,c.id",
     )
     .bind(user)
     .bind(global)

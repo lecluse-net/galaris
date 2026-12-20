@@ -128,8 +128,9 @@ async fn postgres_services_calendar_provisions_and_preserves_legacy_account_iden
         [system, account]
     );
     let global = options(&mut tx, None).await.unwrap();
-    assert!(global.iter().any(|option| option.agent_id == other));
-    assert!(!global.iter().any(|option| option.agent_id == deleted));
+    assert!(global.iter().all(|option| option.agent_id.is_some()));
+    assert!(global.iter().any(|option| option.agent_id == Some(other)));
+    assert!(!global.iter().any(|option| option.agent_id == Some(deleted)));
     tx.rollback().await.unwrap();
 }
 

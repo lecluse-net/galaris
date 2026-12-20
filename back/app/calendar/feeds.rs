@@ -117,7 +117,7 @@ impl Feed {
             active: self.active,
             writable: self.writable,
             initialized: self.initialized,
-            actions_enabled: self.actions_enabled,
+            actions_enabled: self.agent_id.is_some() && self.actions_enabled,
             origin,
             url_configured: self.url_encrypted.is_some_and(|url| !url.is_empty()),
             username_configured: self.username_configured,
@@ -205,6 +205,17 @@ pub(super) async fn list(
     scoped(db, user, global, connection, agent, id, None).await
 }
 
+const FEED_SELECT: &str =
+        "SELECT f.id, f.connection_id, c.agent_id, f.label, s.code AS service_code,
+                s.label AS service_label, f.owner_label, f.source_kind, f.timezone,
+                f.is_default, f.active, f.writable, f.initialized, f.actions_enabled, f.url_encrypted,
+                COALESCE(f.username_encrypted <> '', false) AS username_configured,
+                COALESCE(f.password_encrypted <> '', false) AS password_configured,
+                f.last_synced_at, f.last_checked_at, f.last_error, f.sync_interval_hours, f.next_sync_at,
+                f.created_at, f.updated_at
+         FROM public.calendar_feeds f JOIN public.connections c ON c.id=f.connection_id
+         JOIN public.services s ON s.id=c.service_id";
+
 pub(super) async fn scoped(
     db: &mut PgConnection,
     user: i32,
@@ -214,24 +225,16 @@ pub(super) async fn scoped(
     id: Option<i32>,
     delegated: Option<&[i32]>,
 ) -> Result<Vec<Feed>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT f.id, f.connection_id, c.agent_id, f.label, s.code AS service_code,
-                s.label AS service_label, f.owner_label, f.source_kind, f.timezone,
-                f.is_default, f.active, f.writable, f.initialized, f.actions_enabled, f.url_encrypted,
-                COALESCE(f.username_encrypted <> '', false) AS username_configured,
-                COALESCE(f.password_encrypted <> '', false) AS password_configured,
-                f.last_synced_at, f.last_checked_at, f.last_error, f.sync_interval_hours, f.next_sync_at,
-                f.created_at, f.updated_at
-         FROM public.calendar_feeds f JOIN public.connections c ON c.id=f.connection_id
+    sqlx::query_as(&format!(
+        "{FEED_SELECT}
          LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-         JOIN public.services s ON s.id=c.service_id
          WHERE f.deleted_at IS NULL AND ((a.id IS NOT NULL AND (a.user_id=$1 OR $2)) OR c.user_id=$1)
            AND ($3::integer IS NULL OR c.id=$3)
            AND ($4::integer IS NULL OR a.id=$4)
            AND ($5::integer IS NULL OR f.id=$5)
            AND ($6::integer[] IS NULL OR (c.active AND c.id=ANY($6)))
          ORDER BY f.label, f.id",
-    )
+    ))
     .bind(user).bind(global).bind(connection).bind(agent).bind(id).bind(delegated)
     .fetch_all(db).await
 }
@@ -268,6 +271,9 @@ pub(super) async fn update(
     }
     if data.active == Some(false) && before.personal_default() {
         return Err(super::router::invalid("The default personal agenda cannot be disabled"));
+    }
+    if before.agent_id.is_none() && data.actions_enabled == Some(true) {
+        return Err(invalid("Calendar actions require an agent"));
     }
     let mut facts = Vec::new();
     if let Some(active) = data.active && active != before.active {
@@ -406,18 +412,35 @@ async fn insert_default(
     Ok(())
 }
 
-/// The connection facade serializes first opens. An existing list already
-/// proves that no default needs provisioning in this transaction.
+async fn personal_feeds(
+    db: &mut PgConnection,
+    user: i32,
+    native: i32,
+) -> Result<Vec<Feed>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "{FEED_SELECT}
+         WHERE f.deleted_at IS NULL AND c.active AND c.user_id=$1
+           AND (c.id=$2 OR jsonb_typeof(s.calendar_config)='object')
+         ORDER BY (c.id=$2 AND f.is_default) DESC, f.label, f.id"
+    ))
+    .bind(user)
+    .bind(native)
+    .fetch_all(db)
+    .await
+}
+
+/// The connection facade serializes first opens. Connected calendars may
+/// already exist before the user's built-in calendar is provisioned.
 pub(super) async fn personal(
     db: &mut PgConnection,
     user: i32,
 ) -> Result<(Vec<Feed>, bool), sqlx::Error> {
     let (connection, changed) =
         crate::app::connection::ensure_personal(db, user, "calendar").await?;
-    let mut feeds = list(db, user, false, Some(connection), None, None).await?;
-    if feeds.is_empty() {
+    let mut feeds = personal_feeds(db, user, connection).await?;
+    if !feeds.iter().any(|feed| feed.connection_id == connection && feed.is_default) {
         insert_default(db, connection, false).await?;
-        feeds = list(db, user, false, Some(connection), None, None).await?;
+        feeds = personal_feeds(db, user, connection).await?;
     }
     Ok((feeds, changed))
 }
@@ -526,8 +549,8 @@ pub(super) async fn ensure(
     sqlx::query(
         "INSERT INTO public.calendar_feeds
           (connection_id,label,owner_label,source_kind,timezone,is_default,url_encrypted,
-           source_root_encrypted,username_encrypted,password_encrypted,sync_interval_hours)
-         VALUES ($1,$2,$3,$4,$5,true,$6,$6,$7,$8,$9)",
+           source_root_encrypted,username_encrypted,password_encrypted,sync_interval_hours,actions_enabled)
+         VALUES ($1,$2,$3,$4,$5,true,$6,$6,$7,$8,$9,$10)",
     )
     .bind(connection)
     .bind(label)
@@ -538,6 +561,7 @@ pub(super) async fn ensure(
     .bind(secret("username"))
     .bind(secret("password"))
     .bind(interval)
+    .bind(account.agent_id.is_some())
     .execute(&mut *db)
     .await?;
     super::sync::wake(db).await?;

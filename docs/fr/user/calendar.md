@@ -2,6 +2,24 @@
 
 # Agenda et lancements de travaux
 
+Ouvrez **Connaissances → Agenda** (`/calendar`). Le sélecteur **Propriétaire de l’agenda**
+affiche **Moi** par défaut. Votre agenda interne est créé à la première ouverture,
+même si vous n’avez aucun agent. Avec le droit de modification, vous pouvez y créer,
+modifier et supprimer vos rendez-vous. Ouvrez un événement puis **Révisions de
+l’événement** pour consulter son historique.
+
+**Moi** regroupe aussi les agendas des connexions actives de votre compte. Pour en ajouter
+un, ouvrez [Services et connexions](services.md) et choisissez **Moi** comme propriétaire
+de la connexion. Un abonnement iCalendar reste en lecture seule. Si une connexion est
+incomplète, vous pouvez continuer à utiliser l’agenda interne, corriger la connexion puis
+cliquer sur **Réessayer**.
+
+Dans **Propriétaire de l’agenda**, choisissez un agent pour consulter ses agendas, puis **Moi** pour
+revenir au vôtre. Un lien vers l’agenda d’un agent sélectionne cet agent à l’ouverture.
+Les objectifs, les souvenirs datés et les lancements automatiques concernent l’agent sélectionné.
+
+## Agendas des agents
+
 Un événement peut être associé à un contact Galaris de l’agent, de manière facultative.
 Le champ **Contact associé** permet de rechercher et choisir ce contact dans l’éditeur ;
 le détail du rendez-vous permet d’ouvrir sa fiche. Les agents peuvent aussi renseigner
@@ -9,7 +27,7 @@ le détail du rendez-vous permet d’ouvrir sa fiche. Les agents peuvent aussi r
 Pour un événement récurrent, le contact concerne toute la série. Le lien reste local à
 Galaris : il ne crée aucune invitation et n’est pas envoyé au calendrier externe.
 
-Ouvrez **Connaissances → Agenda** (`/calendar`). Chaque agent possède un agenda personnel
+Chaque agent possède un agenda personnel
 sans compte externe. Ses agendas CalDAV et abonnements iCalendar peuvent être affichés avec
 le même calendrier. Les connexions externes se configurent dans **Services & connexions**,
 avec les paramètres standards du protocole.
@@ -78,7 +96,7 @@ les agendas externes seulement, **Synchronisation**. L’agenda interne, **Objec
 **Mémoire** utilise le jaune par défaut. Ces choix sont conservés par utilisateur dans le
 navigateur utilisé, y compris pour **Objectifs** et **Mémoire**.
 
-Sélectionnez l’agent, puis cochez les agendas à afficher. La navigation propose **Mois**,
+Cochez les agendas à afficher pour le propriétaire sélectionné. La navigation propose **Mois**,
 **Semaine**, **Jour** et **Planning**. Utilisez **Aujourd’hui**, les flèches ou le petit
 calendrier pour changer de période. Cliquez sur un jour pour ouvrir son détail ; le bouton
 « autres » donne accès aux rendez-vous supplémentaires d’une journée chargée.
@@ -92,8 +110,9 @@ le bouton de filtre.
 
 ## Créer et modifier un événement
 
-Utilisez **Créer un événement** ou cliquez dans l’espace vide d’une journée pour ouvrir un
-nouveau rendez-vous sur la journée entière. En vue Semaine ou Jour, maintenez le bouton de
+Dans **Planning**, utilisez **Créer un événement** et ajustez la date et les heures proposées.
+Dans **Mois**, cliquez dans une journée pour préparer un événement sur la journée entière.
+En vue Semaine ou Jour, maintenez le bouton de
 la souris sur l’heure de début et relâchez-le sur l’heure de fin : la plage est surlignée,
 puis le formulaire reprend les deux heures choisies. Par exemple, une sélection de 9 h à
 11 h prépare un rendez-vous de deux heures. Un clic simple sur un créneau prépare une heure ;
@@ -114,6 +133,9 @@ Une modification concurrente bloque l’écriture et conserve le brouillon : rec
 version actuelle avant de reprendre. Les abonnements iCalendar restent en lecture seule.
 
 ## Remplacer une notification par un travail
+
+Cette option est réservée aux agendas des agents. Vos rendez-vous personnels ne lancent
+aucun travail automatique.
 
 Dans la modale de création ou de modification, **Action à déclencher** permet de choisir un
 processus accessible à l’agent de l’agenda si vous avez le droit de lancer des processus.
@@ -242,9 +264,9 @@ indique une sauvegarde locale, pas encore une confirmation du fournisseur. Les r
 agenda donnent accès à l’historique et aux erreurs de chaque tentative. En cas de conflit,
 comparez les versions puis choisissez explicitement la version locale ou distante.
 
-`CALENDAR_ACCESS` permet la consultation ; `CALENDAR_EDIT` permet les mutations. La modification
-d’événements exige aussi un agenda inscriptible. Les actions locales restent configurables
-sur un abonnement en lecture seule, avec le droit d’édition Agenda. Ouvrir une Work demande
+`CALENDAR_ACCESS` permet la consultation. `CALENDAR_EDIT` permet de modifier les événements
+si l’agenda autorise l’écriture. Sur les abonnements en lecture seule d’un agent, ce droit
+permet aussi de configurer les actions locales. Ouvrir une Work demande
 les droits Work correspondants. Les paramètres de connexion gardent leurs droits distincts.
 
 ## Objectifs dans l’agenda

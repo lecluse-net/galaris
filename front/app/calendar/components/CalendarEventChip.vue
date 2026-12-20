@@ -8,14 +8,16 @@
         <q-icon v-if="event.memory_event" name="memory" size="12px" :title="t('agenda.memoryLayer')" />
         <q-icon v-if="event.recurring" name="repeat" size="12px" :title="t('agenda.repeated')" />
         <q-icon v-if="event.sync_state === 'pending' || event.sync_state === 'conflict'" :name="event.sync_state === 'conflict' ? 'sync_problem' : 'cloud_upload'" size="12px" :title="t(`agenda.sync.${event.sync_state}`)" />
-        <span v-if="event.memory_event && !compact" class="text-caption">{{ t('agenda.memoryInformational') }}</span>
-        <q-spinner v-else-if="!execution" size="12px" :aria-label="t('agenda.statesLoading')" />
-        <q-icon v-else-if="execution.failed" name="help_outline" size="13px" :title="t('agenda.statesError')" />
-        <template v-else-if="execution.total"><ExecutionBadge v-for="item in stateCounts" :key="item.state" :state="item.state" :count="item.count" :compact="compact" /></template>
-        <span v-else-if="!compact" class="text-caption">{{ t('agenda.noWorkItems') }}</span>
+        <template v-if="!personal">
+          <span v-if="event.memory_event && !compact" class="text-caption">{{ t('agenda.memoryInformational') }}</span>
+          <q-spinner v-else-if="!execution" size="12px" :aria-label="t('agenda.statesLoading')" />
+          <q-icon v-else-if="execution.failed" name="help_outline" size="13px" :title="t('agenda.statesError')" />
+          <template v-else-if="execution.total"><ExecutionBadge v-for="item in stateCounts" :key="item.state" :state="item.state" :count="item.count" :compact="compact" /></template>
+          <span v-else-if="!compact" class="text-caption">{{ t('agenda.noWorkItems') }}</span>
+        </template>
       </div>
     </div>
-    <q-tooltip>{{ event.summary }} · {{ event.calendar_label }}<br />{{ event.memory_event ? t('agenda.memoryInformational') : t('agenda.executions', { count: execution?.total ?? 0 }) }}</q-tooltip>
+    <q-tooltip>{{ event.summary }} · {{ event.calendar_label }}<template v-if="!personal"><br />{{ event.memory_event ? t('agenda.memoryInformational') : t('agenda.executions', { count: execution?.total ?? 0 }) }}</template></q-tooltip>
   </q-btn>
 </template>
 <script setup lang="ts">
@@ -25,7 +27,7 @@ import { solaireCss, type SolaireColor } from '@/core/util'
 import type { CalendarEvent, CalendarReminder, ExecutionState } from '../services/calendarService'
 import ExecutionBadge from './ExecutionBadge.vue'
 export interface EventExecutionSummary { items?: CalendarReminder[]; states?: Partial<Record<ExecutionState, number>>; total: number; failed?: boolean }
-const props = defineProps<{ event: CalendarEvent; timezone: string; color: SolaireColor; dark: boolean; movable: boolean; compact?: boolean; execution?: EventExecutionSummary }>()
+const props = defineProps<{ event: CalendarEvent; timezone: string; color: SolaireColor; dark: boolean; movable: boolean; personal: boolean; compact?: boolean; execution?: EventExecutionSummary }>()
 const emit = defineEmits<{ open: [event: CalendarEvent]; drag: [event: CalendarEvent] }>()
 const { t, locale } = useI18n()
 const colorStyle = computed(() => { const tone = solaireCss[props.color]; return { '--event-bg': props.dark ? tone.dark : tone.light, '--event-accent': tone.accent } })

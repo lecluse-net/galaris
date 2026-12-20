@@ -63,6 +63,115 @@ async function start(page, options = {}) {
   await mount(page, 'app/calendar/pages/index.vue', { route: '/calendar?agent_id=7&date=2026-11-12&view=month&timezone=Europe%2FParis', privileges: ['CALENDAR_EDIT', 'WORK_ACCESS'], ...options })
 }
 
+const personal = { ...feed, id: 12, connection_id: 45, agent_id: null, label: 'Private calendar', actions_enabled: false }
+const appointment = { ...event, event_id: '00000000-0000-0000-0000-000000000094', calendar_id: personal.id, calendar_label: personal.label, summary: 'Personal appointment' }
+
+test('the calendar opens my appointments and switches to an agent and back without mixing owners', async ({ page }) => {
+  const model = await calendar(page, { events: [appointment, event] })
+  await jsonRoute(page, '**/api/calendars/personal', [personal])
+  await jsonRoute(page, `**/api/calendars/12/events/${appointment.event_id}*`, { ...detail, ...appointment })
+  await jsonRoute(page, `**/api/calendars/12/events/${appointment.event_id}/history?*`, [
+    { revision: 1, created_at: appointment.start, ical: detail.ical },
+  ])
+  const route = '/calendar?date=2026-11-12&view=day&timezone=Europe%2FParis'
+  await start(page, { route, privileges: ['CALENDAR_EDIT', 'PROCESS_LAUNCH'] })
+  const owner = page.getByRole('combobox', { name: 'Calendar owner', exact: true })
+  const mine = page.getByRole('button', { name: /Personal appointment/ })
+  const theirs = page.getByRole('button', { name: /Prepare synthetic review/ })
+  await expect(mine).toBeVisible()
+  await expect(theirs).toHaveCount(0)
+  expect(model.queries[0].searchParams.has('agent_id')).toBe(false)
+  expect(model.stateReads).toEqual([])
+  await mine.click()
+  const panel = page.getByRole('dialog')
+  await panel.getByRole('button', { name: 'Event revisions', exact: true }).click()
+  await expect(panel.getByText('Revision 1', { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(panel.getByLabel('Title', { exact: true })).toHaveValue(appointment.summary)
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await owner.click()
+  await page.getByRole('option', { name: 'Alice Example', exact: true }).click()
+  await expect(theirs).toBeVisible()
+  await expect(mine).toHaveCount(0)
+  expect(model.queries.at(-1).searchParams.get('agent_id')).toBe('7')
+  await owner.click()
+  await page.getByRole('option', { name: 'Me', exact: true }).click()
+  await expect(mine).toBeVisible()
+  await expect(theirs).toHaveCount(0)
+  expect(model.queries.at(-1).searchParams.has('agent_id')).toBe(false)
+  expect(model.stateReads.every(read => read.connection_id === feed.connection_id)).toBe(true)
+  await page.evaluate(() => window.testApp.navigate('/calendar?agent_id=7&date=2026-11-12&view=day'))
+  await expect(theirs).toBeVisible()
+  await page.evaluate(path => window.testApp.navigate(path), route)
+  await expect(mine).toBeVisible()
+  await expect(theirs).toHaveCount(0)
+  await page.getByRole('group', { name: 'Calendar view', exact: true }).getByRole('button', { name: 'Schedule', exact: true }).click()
+  await page.getByRole('button', { name: 'Create event', exact: true }).press('Enter')
+  await expect(panel.getByLabel('Title', { exact: true })).toBeEditable()
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click()
+})
+
+test('my calendar includes my connected sources and stays usable when a new one needs repair', async ({ page }) => {
+  const ready = { ...personal, id: 13, connection_id: 46, label: 'Work account', source_kind: 'caldav', is_default: false }
+  const added = { ...ready, id: 14, connection_id: 47, label: 'School dates', source_kind: 'ical', writable: false }
+  const external = { ...appointment, calendar_id: added.id, event_id: '00000000-0000-0000-0000-000000000095', summary: 'School holiday' }
+  const model = await calendar(page, { events: [appointment, external] })
+  await jsonRoute(page, '**/api/agents/selection?*', [])
+  await jsonRoute(page, '**/api/calendars/personal', [personal, ready])
+  await jsonRoute(page, '**/api/calendars/connection-options', [ready, added].map(row => ({
+    id: row.connection_id, agent_id: null, label: row.label,
+  })))
+  const reads = []
+  let repaired = false
+  await page.route('**/api/calendars?*', route => {
+    reads.push(new URL(route.request().url()).searchParams.get('connection_id'))
+    return route.fulfill(repaired ? { json: [added] } : { status: 422, json: { detail: 'Missing source URL' } })
+  })
+  await start(page, { route: '/calendar?date=2026-11-12&view=day' })
+  await expect(page.getByRole('button', { name: /Personal appointment/ })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: ready.label })).toBeChecked()
+  await expect(page.getByRole('alert')).toContainText('Missing source URL')
+  repaired = true
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByRole('button', { name: /School holiday/ })).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(reads).toEqual(['47', '47'])
+  expect(model.queries.at(-1).searchParams.getAll('calendar_ids')).toEqual(['12', '13', '14'])
+  expect(model.queries.at(-1).searchParams.has('agent_id')).toBe(false)
+  expect(model.stateReads).toEqual([])
+  await page.getByRole('checkbox', { name: ready.label }).uncheck()
+  await jsonRoute(page, '**/api/calendars/connection-options', [{ id: ready.connection_id, agent_id: null, label: ready.label }])
+  await page.evaluate(async () => {
+    const { notifyConnectionsChanged } = await import('/app/connection/services/connectionService.ts')
+    notifyConnectionsChanged('personal')
+  })
+  await expect(page.getByRole('checkbox', { name: added.label })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /School holiday/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Personal appointment/ })).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: ready.label })).not.toBeChecked()
+  expect(model.queries.at(-1).searchParams.getAll('calendar_ids')).toEqual(['12'])
+})
+
+test('a user without agents can retry opening their own calendar with read-only privileges', async ({ page }) => {
+  await calendar(page, { events: [appointment] })
+  await jsonRoute(page, '**/api/agents/selection?*', [])
+  await jsonRoute(page, '**/api/calendars/connection-options', [])
+  let unavailable = true
+  await page.route('**/api/calendars/personal', route => route.fulfill(unavailable
+    ? { status: 503, json: { detail: 'Synthetic personal calendar unavailable' } } : { json: [personal] }))
+  await start(page, { route: '/calendar?date=2026-11-12&view=day', privileges: ['CALENDAR_ACCESS', 'MEMORY_ACCESS', 'GOAL_ACCESS'] })
+  await expect(page.getByRole('alert')).toContainText('Synthetic personal calendar unavailable')
+  unavailable = false
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByRole('button', { name: /Personal appointment/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /Create event/ })).toHaveCount(0)
+  await page.getByRole('group', { name: 'Calendar view', exact: true }).getByRole('button', { name: 'Schedule', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Schedule', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Create event', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
 test('a sole new calendar source initializes in one request', async ({ page }) => {
   await calendar(page)
   let source = feed, optionReads = 0, denied = false
@@ -93,6 +202,7 @@ test('a sole new calendar source initializes in one request', async ({ page }) =
   source = null
   await refresh.click()
   await expect(replacement).toHaveCount(0)
+  await expect(page.getByText('Alice Example', { exact: true })).toBeVisible()
   source = feed
   await refresh.click()
   await expect(initial).toBeChecked()
@@ -870,6 +980,44 @@ test('calendar settings save action activation and resolve conflicts using an ex
   await settings.getByRole('button', { name: 'Use remote version', exact: true }).click()
   await page.getByRole('dialog').last().getByRole('button', { name: 'Use remote version', exact: true }).click()
   await expect.poll(() => resolutions).toEqual([{ expected_revision: 3, choice: 'remote' }])
+})
+
+test('a personal calendar edits its own connection and preserves its saved secret', async ({ page }) => {
+  const source = { ...personal, source_kind: 'caldav', is_default: false }
+  const tool = { id: 8, label: 'Synthetic Calendar', code: 'example_calendar', has_calendar: true, can_edit: true, can_disable: true,
+    connection_schema: { params: { login: { label: 'Account login', type: 'string' }, password: { label: 'Secret phrase', type: 'password' } } } }
+  const connection = { id: source.connection_id, user_id: 1, service_id: tool.id, service_label: tool.label, service_code: tool.code,
+    active: true, params: { login: 'owner' }, configured_params: ['password'] }
+  await jsonRoute(page, '**/api/connections/service-options', [tool])
+  await jsonRoute(page, '**/api/connections/overview?*', [])
+  await jsonRoute(page, '**/api/mail/approvers', [])
+  const writes = []
+  let unavailable = true
+  await page.route('**/api/connections/personal?*', route => {
+    expect(new URL(route.request().url()).searchParams.get('managed')).toBe('false')
+    return route.fulfill(unavailable
+      ? { status: 503, json: { detail: 'Synthetic account failure' } }
+      : { json: [{ ...connection, id: 46, params: { login: 'secondary' } }, connection] })
+  })
+  await page.route('**/api/connections/personal/45', route => {
+    writes.push([route.request().method(), route.request().postDataJSON()])
+    return route.fulfill({ status: 204 })
+  })
+  await mount(page, 'app/calendar/components/CalendarSettings.vue', {
+    props: { feeds: [source], initialId: source.id, canEdit: true },
+    user: { id: 1 }, privileges: ['CALENDAR_EDIT', 'CONNECTION_EDIT', 'CONNECTION_MANAGE_ALL'],
+  })
+  await page.getByRole('button', { name: 'Connection parameters', exact: true }).click()
+  const dialog = page.getByRole('dialog').last()
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  unavailable = false
+  await dialog.getByRole('button', { name: 'Retry', exact: true }).click()
+  const login = dialog.getByRole('textbox', { name: /Account login/ })
+  await expect(login).toHaveValue('owner')
+  await login.fill('updated')
+  await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  expect(writes).toEqual([['PATCH', { active: true, params: { login: 'updated' } }]])
 })
 
 for (const width of [390, 1440]) test(`synchronized agenda opens its exact connection dialog with retry and saving at ${width}px`, async ({ page }, testInfo) => {

@@ -20,7 +20,7 @@
         <q-input v-model="label" outlined dense hide-bottom-space :label="t('calendars.label')" :readonly="!canEdit" :maxlength="200" :rules="[value => Boolean(value?.trim()) || t('agenda.required')]" />
           <CalendarColorSelect v-if="colors" v-model="color" :disable="busy" />
           <div class="column items-start">
-          <q-toggle v-model="actionsEnabled" :disable="!canEdit || busy" :label="t('agenda.enableActions')" />
+          <q-toggle v-if="feed.agent_id !== null" v-model="actionsEnabled" :disable="!canEdit || busy" :label="t('agenda.enableActions')" />
           <q-toggle v-if="!feed.is_default" v-model="active" :disable="!canEdit || busy" :label="t('calendars.enabled')" />
           </div>
         <q-btn v-if="canEdit && feed.source_kind === 'internal' && !feed.is_default" color="negative" icon="delete" class="self-start" :label="t('agenda.deleteCalendar')" @click="deleteDialog = true" />
@@ -49,7 +49,7 @@
     </q-card-actions>
     </q-form>
   </q-card></q-dialog>
-  <ResourceDetailDialog v-if="connectionId !== null && canConfigureConnections" :target="{ kind: 'connection', id: String(connectionId), title: '' }" @close="connectionId = null" @changed="emit('changed', false); load()" />
+  <ResourceDetailDialog v-if="connectionId !== null && feed && canConfigureConnections" :target="{ kind: 'connection', id: String(connectionId), agentId: feed.agent_id, title: '' }" @close="connectionId = null" @changed="emit('changed', false); load()" />
   <CalendarConfirmDialog v-if="deleteDialog && feed" :title="t('agenda.deleteCalendar')" :message="t('agenda.deleteCalendarConfirm', { title: calendarLabel(feed, t) })" :confirm="t('agenda.deleteCalendar')" negative :busy="deleting" :error="deleteError" @close="deleteDialog = false" @confirm="deleteCalendar" />
   <CalendarConfirmDialog v-if="resolution" :title="t('agenda.conflicts')" :message="t('agenda.resolveConfirm', { choice: t(resolution.choice === 'local' ? 'agenda.localVersion' : 'agenda.remoteVersion') })" :confirm="t(resolution.choice === 'local' ? 'agenda.keepLocal' : 'agenda.keepRemote')" :busy="resolving" :error="resolveError" @close="resolution = null; resolveError = ''" @confirm="resolve" />
 </template>
@@ -71,9 +71,10 @@ const emit = defineEmits<{ close: []; changed: [refreshFeeds: boolean]; color: [
 const { t } = useI18n(), $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
 const catalogue = useCalendarCatalogueStore()
-const canConfigureConnections = computed(() => privilegeStore.hasAnyPrivilege([privileges.CONNECTION_ACCESS, privileges.CONNECTION_EDIT]))
 const connectionId = ref<number | null>(null)
 const selected = computed(() => props.initialId), feed = computed(() => props.feeds.find(row => row.id === selected.value))
+const canConfigureConnections = computed(() => privilegeStore.hasPrivilege(privileges.CONNECTION_EDIT)
+  || (feed.value?.agent_id !== null && privilegeStore.hasPrivilege(privileges.CONNECTION_ACCESS)))
 const title = computed(() => feed.value ? calendarLabel(feed.value, t) : selected.value === 0 ? t('goal.agenda.layer') : selected.value === -1 ? t('agenda.memoryLayer') : t('agenda.calendar'))
 const sourceLabel = computed(() => feed.value ? calendarSourceLabel(feed.value, t) : selected.value !== undefined ? t('agenda.sources.internal') : '')
 const synchronizable = computed(() => Boolean(feed.value && feed.value.source_kind !== 'internal'))
@@ -109,7 +110,11 @@ async function save(): Promise<void> {
   const savingPanel = panel.value
   try {
     if (feed.value && props.canEdit) {
-      await catalogue.updateFeed(feed.value, { ...(label.value.trim() !== calendarLabel(feed.value, t) ? { label: label.value.trim() } : {}), actions_enabled: actionsEnabled.value, ...(!feed.value.is_default ? { active: active.value } : {}) })
+      await catalogue.updateFeed(feed.value, {
+        ...(label.value.trim() !== calendarLabel(feed.value, t) ? { label: label.value.trim() } : {}),
+        ...(feed.value.agent_id !== null ? { actions_enabled: actionsEnabled.value } : {}),
+        ...(!feed.value.is_default ? { active: active.value } : {}),
+      })
       if (alive) emit('changed', false)
     }
     if (alive) {

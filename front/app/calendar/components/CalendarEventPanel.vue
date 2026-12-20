@@ -10,7 +10,7 @@
           <div class="text-caption">{{ detail.timezone }}</div>
           <div v-if="detail.recurring" class="row items-center q-gutter-sm"><q-icon name="repeat" /><span>{{ t('agenda.repeated') }}</span></div>
           <div v-if="detail.location" class="row items-center q-gutter-sm"><q-icon name="location_on" /><span>{{ detail.location }}</span></div>
-          <div class="row items-center q-gutter-sm"><q-icon name="bolt" color="primary" />
+          <div v-if="feed.agent_id !== null" class="row items-center q-gutter-sm"><q-icon name="bolt" color="primary" />
             <div><div class="text-caption">{{ t('agenda.triggerAction') }}</div>
               <div>{{ detail.process_label ?? t(detail.process_definition_id ? 'agenda.processUnavailable' : 'agenda.defaultWork') }}</div>
             </div>
@@ -25,17 +25,21 @@
           <q-banner v-if="nativeSeries" role="note">{{ t('agenda.nativeSeriesHint') }}</q-banner>
           <div v-if="writable" class="row q-gutter-sm"><q-btn v-if="!nativeSeries" outline color="primary" icon="edit" :label="t('agenda.edit')" :loading="preparingEdit" @click="edit" /><q-btn color="negative" icon="delete" :label="t('agenda.delete')" @click="deleteDialog = true" /></div>
           <q-btn outline color="primary" icon="file_download" :label="t('agenda.downloadIcal')" @click="download" />
+          <q-btn v-if="feed.agent_id === null" color="primary" icon="history" :label="t('agenda.eventHistory')"
+            :aria-expanded="tab === 'history'" @click="tab = tab === 'history' ? 'details' : 'history'" />
         </q-card-section>
-        <q-tabs v-model="tab" dense align="left" active-color="primary"><q-tab name="work_items" :label="t('agenda.work_items')" /><q-tab name="history" :label="t('agenda.eventHistory')" /></q-tabs><q-separator />
-        <q-card-section v-if="tab === 'work_items'"><CalendarEventWorkItems :key="`${detail.event_id}:${detail.revision}`" :feed="feed" :detail="detail" :recurrence-key="event.recurrence_key" :can-edit="canEdit && feed.active && !detail.deleted" @changed="emit('changed')" /></q-card-section>
-        <q-card-section v-else class="q-gutter-y-sm"><q-linear-progress v-if="historyLoading" indeterminate color="primary" /><q-banner v-if="historyError" role="alert">{{ historyError }}<template #action><q-btn outline color="primary" :label="t('agenda.retry')" @click="loadHistory" /></template></q-banner>
+        <template v-if="feed.agent_id !== null">
+          <q-tabs v-model="tab" dense align="left" active-color="primary"><q-tab name="work_items" :label="t('agenda.work_items')" /><q-tab name="history" :label="t('agenda.eventHistory')" /></q-tabs><q-separator />
+          <q-card-section v-if="tab === 'work_items'"><CalendarEventWorkItems :key="`${detail.event_id}:${detail.revision}`" :feed="feed" :detail="detail" :recurrence-key="event.recurrence_key" :can-edit="canEdit && feed.active && !detail.deleted" @changed="emit('changed')" /></q-card-section>
+        </template>
+        <q-card-section v-if="tab === 'history'" class="q-gutter-y-sm"><q-linear-progress v-if="historyLoading" indeterminate color="primary" /><q-banner v-if="historyError" role="alert">{{ historyError }}<template #action><q-btn outline color="primary" :label="t('agenda.retry')" @click="loadHistory" /></template></q-banner>
           <q-expansion-item v-for="row in history" :key="row.revision" :label="t('agenda.revision', { revision: row.revision })" :caption="format(row.created_at)"><pre class="ical">{{ row.ical }}</pre></q-expansion-item>
-          <p v-if="!history.length && !historyLoading">{{ t('agenda.noHistory') }}</p>
+          <p v-if="!history.length && !historyLoading && !historyError">{{ t('agenda.noHistory') }}</p>
           <div class="row q-gutter-sm"><q-btn outline color="primary" :label="t('agenda.newer')" :disable="historyPage === 0 || historyLoading" @click="historyPage--; loadHistory()" /><q-btn outline color="primary" :label="t('agenda.older')" :disable="history.length < 50 || historyLoading" @click="historyPage++; loadHistory()" /></div>
         </q-card-section>
       </template>
     </q-card>
-    <CalendarConfirmDialog v-if="deleteDialog && detail" :title="t('agenda.delete')" :message="t('agenda.deleteConfirm', { title: detail.summary })" :hint="t('agenda.deleteHint')" :confirm="t('agenda.delete')" negative :busy="deleting" :error="deleteError" @close="deleteDialog = false" @confirm="remove">
+    <CalendarConfirmDialog v-if="deleteDialog && detail" :title="t('agenda.delete')" :message="t('agenda.deleteConfirm', { title: detail.summary })" :hint="feed.agent_id === null ? undefined : t('agenda.deleteHint')" :confirm="t('agenda.delete')" negative :busy="deleting" :error="deleteError" @close="deleteDialog = false" @confirm="remove">
       <q-select v-if="detail.recurring" v-model="deleteScope" outlined emit-value map-options :options="scopeOptions" :label="t('agenda.scope')" />
     </CalendarConfirmDialog>
     <ContactResourceDialog v-if="contactOpen && detail?.contact_id" :contact-id="detail.contact_id" @close="contactOpen = false" />

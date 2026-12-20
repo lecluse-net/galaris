@@ -403,8 +403,8 @@
       "route": "/calendar",
       "href": null,
       "description": {
-        "fr": "Consulter les agendas et suivre les travaux de chaque rappel",
-        "en": "Read calendars and track the work item for each reminder"
+        "fr": "Consulter vos agendas et ceux de vos agents",
+        "en": "View your calendars and your agents’ calendars"
       },
       "privilege_groups": [
         [

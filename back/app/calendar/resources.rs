@@ -14,7 +14,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 pub(super) struct Resource {
     id: i32,
     uri: String,
-    agent_id: i32,
+    agent_id: Option<i32>,
     label: String,
     owner_label: Option<String>,
     source_kind: String,
@@ -28,9 +28,7 @@ pub(super) struct Resource {
 const DIRECTORY: &str = "SELECT f.id, 'galaris://calendar/' || f.id AS uri, c.agent_id,
         f.label, f.owner_label, f.source_kind, f.timezone, f.active, f.writable, f.created_at, f.updated_at
     FROM public.calendar_feeds f
-    JOIN public.connections c ON c.id=f.connection_id AND c.active
-    JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-    WHERE f.deleted_at IS NULL";
+    JOIN public.connections c ON c.id=f.connection_id AND c.active";
 
 pub(super) async fn managed(
     db: &mut PgConnection,
@@ -40,7 +38,9 @@ pub(super) async fn managed(
     skip: i64,
     limit: i64,
 ) -> Result<Vec<Resource>, sqlx::Error> {
-    sqlx::query_as(&format!("{DIRECTORY} AND (a.user_id=$1 OR $2)
+    sqlx::query_as(&format!("{DIRECTORY}
+        LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+        WHERE f.deleted_at IS NULL AND (c.user_id=$1 OR (a.id IS NOT NULL AND (a.user_id=$1 OR $2)))
         AND ($3::text='' OR strpos(lower(f.label),lower($3))>0
              OR strpos(lower(f.owner_label),lower($3))>0)
         ORDER BY f.label,f.id OFFSET $4 LIMIT $5"))
@@ -116,6 +116,8 @@ async fn scoped(
 ) -> Result<Vec<Value>, sqlx::Error> {
     sqlx::query_scalar(&format!(
         "SELECT to_jsonb(resource) FROM ({DIRECTORY}
+           JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+           WHERE f.deleted_at IS NULL
            AND ($1::int[] IS NULL OR c.agent_id=ANY($1))
            AND ($2::int IS NULL OR f.id=$2)
            AND ($3::text='' OR strpos(lower(f.label),lower($3))>0
@@ -161,6 +163,14 @@ mod tests {
         let mut tx = pool.begin().await?;
         let owner = agent(&mut tx).await?;
         let reader = agent(&mut tx).await?;
+        let user: i32 = sqlx::query_scalar("SELECT user_id FROM public.agents WHERE id=$1")
+            .bind(owner).fetch_one(&mut *tx).await?;
+        super::super::feeds::personal(&mut tx, user).await?;
+        let personal = managed(&mut tx, user, false, "", 0, 1).await?.remove(0);
+        assert!(personal.agent_id.is_none());
+        let locator = personal.id.to_string();
+        assert!(browse_files(&mut tx, None, Some(&locator), "", 0, 1).await?.is_empty());
+        assert_eq!(fetch(&mut tx, owner, personal.id).await, Err(InferenceError::Forbidden));
         let account: i32 = sqlx::query_scalar(
             "WITH provider AS (
                 INSERT INTO public.services(code,label,description,connection_schema)

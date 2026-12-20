@@ -595,6 +595,86 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
             .status(),
         StatusCode::NOT_FOUND
     );
+
+    // Managing all agents must never confer access to another person's account.
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM privileges WHERE code='AGENT_MANAGE_ALL'")
+        .bind(role).execute(&pool).await?;
+    let other: i32 = sqlx::query_scalar(
+        "INSERT INTO users(email,hashed_password,is_active) VALUES($1,'synthetic',true) RETURNING id",
+    ).bind(format!("other-{email}")).fetch_one(&pool).await?;
+    let service: i32 = sqlx::query_scalar(
+        "INSERT INTO services(code,label,description,connection_schema,calendar_config)
+         VALUES($1,'Additional calendar','',$2,$3) RETURNING id",
+    )
+    .bind(format!("personal-{}", Uuid::new_v4().simple()))
+    .bind(json!({"params":{"url":{"type":"password"}}}))
+    .bind(json!({"settings":{"source_kind":"caldav"},"param_map":{"url":"url"}}))
+    .fetch_one(&pool).await?;
+    let external = async |owner: i32| {
+        sqlx::query_scalar::<_, i32>(
+            "INSERT INTO connections(user_id,service_id,active) VALUES($1,$2,true) RETURNING id",
+        ).bind(owner).bind(service).fetch_one(&pool).await
+    };
+    let account = external(user).await?;
+    let private_account = external(other).await?;
+    let private: i32 = sqlx::query_scalar(
+        "INSERT INTO calendar_feeds(connection_id,label,source_kind)
+         VALUES($1,'Additional calendar','caldav') RETURNING id",
+    ).bind(private_account).fetch_one(&pool).await?;
+    let user_options = async || -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        Ok(read("/connection-options").await?.as_array().unwrap().iter()
+            .filter(|option| option["agent_id"].is_null()).cloned().collect())
+    };
+    let options = user_options().await?;
+    assert_eq!(options.len(), 1);
+    assert_eq!(options[0]["id"], account);
+    let lookup = format!("?connection_id={account}");
+    assert_eq!(get(&lookup).send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(read("/personal").await?, first);
+    sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value) VALUES($1,'url',$2)")
+        .bind(account).bind(key.encrypt("https://calendar.example.invalid/secret"))
+        .execute(&pool).await?;
+    let provider = read(&lookup).await?;
+    assert!(!provider.to_string().contains("secret"));
+    let own: i32 = serde_json::from_value(provider[0]["id"].clone())?;
+    let mine = read("/personal").await?;
+    assert_eq!(mine.as_array().unwrap().len(), 2);
+    assert_eq!(mine[0]["id"], personal);
+    assert_eq!(mine[1]["id"], own);
+    assert_eq!(mine[1]["agent_id"], Value::Null);
+    assert_eq!(mine[1]["actions_enabled"], false);
+    write(Method::PUT, &format!("/{own}"), json!({"actions_enabled":true}),
+        StatusCode::UNPROCESSABLE_ENTITY).await?;
+    let search = read("/resources?query=Additional").await?;
+    assert_eq!(search.as_array().unwrap().len(), 1);
+    assert_eq!(search[0]["id"], own);
+    assert_eq!(read(&format!("/{own}/sync-runs")).await?, json!([]));
+    assert_eq!(read(&format!("/{own}/conflicts")).await?, json!([]));
+    for path in [
+        format!("?connection_id={private_account}"), format!("/{private}"),
+        format!("/{private}/sync-runs"), format!("/{private}/conflicts"),
+    ] {
+        assert_eq!(get(&path).send().await?.status(), StatusCode::NOT_FOUND);
+    }
+
+    let appointment = write(Method::POST, &format!("/{personal}/events"), json!({
+        "summary":"Private meeting","timezone":"UTC",
+        "start":"2030-01-08T09:00:00Z","end":"2030-01-08T10:00:00Z"
+    }), StatusCode::CREATED).await?;
+    let appointment_id = appointment["event_id"].as_str().unwrap();
+    let personal_path = format!("/{personal}/events/{appointment_id}");
+    assert_eq!(read(&format!("{personal_path}/history")).await?[0]["revision"], 1);
+    assert_eq!(get(&format!("{personal_path}/actions")).send().await?.status(), StatusCode::NOT_FOUND);
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM calendar_triggers WHERE event_id=$1)",
+    ).bind(appointment_id.parse::<Uuid>()?).fetch_one(&pool).await?);
+    sqlx::query("UPDATE connections SET active=false WHERE id=$1")
+        .bind(account).execute(&pool).await?;
+    assert_eq!(read("/personal").await?, first);
+    assert!(user_options().await?.is_empty());
+    assert_eq!(read("/resources?query=Additional").await?, json!([]));
+    assert_eq!(get(&format!("/{own}/sync-runs")).send().await?.status(), StatusCode::NOT_FOUND);
     server.abort();
     Ok(())
 }

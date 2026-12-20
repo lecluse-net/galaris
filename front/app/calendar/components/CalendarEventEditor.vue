@@ -18,8 +18,8 @@
                 <template #action><q-btn outline color="primary" :label="t('agenda.retry')" @click="processRetry++" /></template>
               </q-banner>
             </div>
-            <ContactSelect v-if="contactAgentId" v-model="form.contactId" hide-bottom-space :agent-id="contactAgentId" :label="t('agenda.linkedContact')" :disable="Boolean(detail?.recurring && scope !== 'series')" />
-            <p v-if="detail?.recurring" class="text-caption q-ma-none">{{ t('agenda.contactSeriesHint') }}</p>
+            <ContactSelect v-if="ownerAgentId" v-model="form.contactId" hide-bottom-space :agent-id="ownerAgentId" :label="t('agenda.linkedContact')" :disable="Boolean(detail?.recurring && scope !== 'series')" />
+            <p v-if="ownerAgentId && detail?.recurring" class="text-caption q-ma-none">{{ t('agenda.contactSeriesHint') }}</p>
             <q-select v-if="detail?.recurring" v-model="scope" outlined dense :options="scopeOptions" emit-value map-options :label="t('agenda.scope')" @update:model-value="applyScope" />
             <p v-if="detail?.recurring && scope === 'series'" class="text-caption q-ma-none">{{ t('agenda.seriesHint') }}</p>
             <q-checkbox v-model="form.allDay" dense :label="t('agenda.allDay')" />
@@ -55,7 +55,6 @@ const props = defineProps<{ initialSummary?: string; initialDescription?: string
 const emit = defineEmits<{ close: []; saved: [receipt: MutationReceipt]; reload: [] }>()
 const { t } = useI18n(), $q = useQuasar()
 const privilegeStore = usePrivilegeStore()
-const canConfigureProcess = computed(() => privilegeStore.hasAnyPrivilege([privileges.PROCESS_LAUNCH, privileges.PROCESS_ADMIN]))
 const busy = ref(false), error = ref(''), conflict = ref(false)
 const scope = ref<EventScope>(props.detail?.recurring && props.recurrenceKey ? 'occurrence' : 'series')
 const uid = `galaris-${crypto.randomUUID()}`
@@ -64,6 +63,8 @@ onBeforeUnmount(() => { alive = false })
 const form = reactive({ summary: props.initialSummary ?? '', description: props.initialDescription ?? '', location: '', calendarId: props.calendarId ?? props.feeds.find(feed => feed.is_default && feed.writable && feed.active)?.id ?? props.feeds.find(feed => feed.writable && feed.active)?.id ?? null,
   contactId: null as string | null,
   allDay: !props.time, startDate: props.date, endDate: props.date, startTime: props.time ?? '09:00', endTime: props.time ? `${String(Math.min(23, Number(props.time.slice(0, 2)) + 1)).padStart(2, '0')}:${props.time.slice(3)}` : '10:00', timezone: props.timezone, rrule: null as string | null })
+const ownerAgentId = computed(() => props.feeds.find(feed => feed.id === form.calendarId)?.agent_id)
+const canConfigureProcess = computed(() => Boolean(ownerAgentId.value) && privilegeStore.hasAnyPrivilege([privileges.PROCESS_LAUNCH, privileges.PROCESS_ADMIN]))
 const processSelection = ref<number | 'work'>(props.detail?.process_definition_id ?? 'work')
 const processes = ref<CalendarProcessOption[]>([])
 const processLoading = ref(false), processLoadError = ref(false), processRetry = ref(0)
@@ -105,7 +106,6 @@ function applyScope(): void {
   fill(detail); Object.assign(form, draft)
 }
 const calendarOptions = computed(() => props.feeds.filter(feed => feed.writable && feed.active || feed.id === props.detail?.calendar_id).map(feed => ({ value: feed.id, label: calendarLabel(feed, t) })))
-const contactAgentId = computed(() => props.feeds.find(feed => feed.id === form.calendarId)?.agent_id)
 const nativeProvider = computed(() => ['google', 'microsoft'].includes(props.feeds.find(feed => feed.id === form.calendarId)?.source_kind ?? ''))
 const scopeOptions = computed(() => ['occurrence', 'following', 'series'].map(value => ({ value, label: t(`agenda.scopes.${value}`) })))
 function changeStart(field: 'startDate' | 'startTime', value: string): void {
@@ -134,7 +134,7 @@ async function save(): Promise<void> {
         const end = form.allDay ? addDays(form.endDate, 1) : temporal(`${form.endDate}T${form.endTime}`, original?.end)
         if (!start || !end || (form.allDay ? end <= start : Date.parse(end) <= Date.parse(start))) throw new Error('invalidDate')
         data = { summary: form.summary.trim(), description: form.description, location: form.location, start, end, timezone: form.timezone }
-        if (!props.detail || scope.value === 'series') data.contact_id = form.contactId
+        if (ownerAgentId.value && (!props.detail || scope.value === 'series')) data.contact_id = form.contactId
         const processId = processSelection.value === 'work' ? null : processSelection.value
         if (canConfigureProcess.value && scope.value === 'series' && processId !== (props.detail?.process_definition_id ?? null)) {
           data.process_definition_id = processId

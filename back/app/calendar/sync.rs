@@ -280,14 +280,15 @@ async fn discover(
             let inserted = sqlx::query(
                 "INSERT INTO public.calendar_feeds
                     (connection_id,label,source_kind,source_root_encrypted,url_encrypted,
-                     username_encrypted,password_encrypted,timezone,sync_interval_hours,writable)
-                 SELECT $1,s.label,$2,$3,s.href,$4,$5,$6,$7,s.writable
+                     username_encrypted,password_encrypted,timezone,sync_interval_hours,writable,actions_enabled)
+                 SELECT $1,s.label,$2,$3,s.href,$4,$5,$6,$7,s.writable,$11
                  FROM unnest($8::text[],$9::text[],$10::boolean[]) s(label,href,writable)",
             )
             .bind(job.source.connection_id).bind(&job.source.source_kind)
             .bind(&job.source.source_root_encrypted).bind(&job.source.username_encrypted)
             .bind(&job.source.password_encrypted).bind(&job.source.timezone)
             .bind(job.source.sync_interval_hours).bind(labels).bind(hrefs).bind(writable)
+            .bind(job.source.agent_id.is_some())
             .execute(&mut *tx).await?.rows_affected();
             created.extend(std::iter::repeat_n(crate::core::events::Fact::CalendarCreated, inserted as usize));
             progress.calendar_changed |= inserted > 0;

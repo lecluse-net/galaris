@@ -3496,15 +3496,16 @@ Sources: [Mail flow](../architecture/flows/mail.md), [tools](../../../back/bridg
 <a id="calendrier"></a>
 ## 23. Agendas, calendars and reminders
 
-Every agent has a default internal **Personal agenda** without an external account.
-Agents create appointments and reminders through authorized `calendar_*` functions.
+Each user and each agent has a default internal **Personal agenda** without an external
+account. Users see their own calendars under **Me** and can select an agent from the same
+list. Agents create appointments and reminders through authorized `calendar_*` functions.
 Optional connections add CalDAV, Google Calendar, Microsoft 365 / Outlook, Apple iCloud,
 or a read-only private iCalendar subscription. They do not replace the personal default.
 Parameters and OAuth consent belong to connections.
 
 Set `reminder_minutes_before=0` for notification at the event time, or a positive integer for
 advance notice. Moving an event preserves its relative alarm; `clear_reminder=true` removes it.
-Without a specific action, an event launches a work item at its start. Configured alarms or
+On agent calendars, an event without a specific action launches a work item at its start. Configured alarms or
 actions replace that default launch. New internal and synchronized agendas enable launches;
 saved deactivations are preserved. Each occurrence has its own tracking without duplicate
 admission. The work item may start a Process; only its success marks the action processed.
@@ -3512,8 +3513,8 @@ admission. The work item may start a Process; only its success marks the action 
 **Knowledge → Agenda** (`/calendar`, with `/connection/calendars` retained) offers Month/Week/Day/
 Schedule views, recurrence and Work launches per event within management scope, requiring
 `CALENDAR_ACCESS` or `CALENDAR_EDIT`. Work details keep their own
-permissions. Agendas belong to their agent, and MCP function rights and source identities are
-checked again at invocation.
+permissions. Managing agents grants no access to another user's personal calendar.
+MCP function rights and source identities are checked again at invocation.
 
 The **Memory** layer shows dated memories and opens their complete details under Memory
 permissions. It schedules no Work and reserves no availability. **Goals** and **Memory**

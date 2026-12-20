@@ -99,7 +99,7 @@ The [navigation guide](../../user/navigation.md) explains tabs, the account menu
 ## Knowledge → Agenda
 
 - Route : `/calendar`
-- Purpose : Read calendars and track the work item for each reminder
+- Purpose : View your calendars and your agents’ calendars
 - Menu visibility (privileges) : (CALENDAR_ACCESS OR CALENDAR_EDIT)
 - Additional conditions : —
 - Sources : `front/app/calendar/navigation.ts`

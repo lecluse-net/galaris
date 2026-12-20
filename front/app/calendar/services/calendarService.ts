@@ -5,10 +5,10 @@ import type { MemoryAgendaOccurrence } from '@/app/memory'
 export type SyncState = 'local' | 'synced' | 'pending' | 'conflict'
 export type ExecutionState = 'scheduled' | 'cancelled' | 'skipped' | 'pending' | 'dispatch_error' | 'queued' | 'running' | 'judging' | 'waiting' | 'paused' | 'done' | 'error' | 'unavailable'
 export type EventScope = 'series' | 'occurrence' | 'following'
-export interface CalendarConnection { id: number; agent_id: number; label: string }
+export interface CalendarConnection { id: number; agent_id: number | null; label: string }
 export interface CalendarFeed {
   resource_uri?: string
-  id: number; connection_id: number; agent_id: number; label: string; service_label: string; owner_label: string | null
+  id: number; connection_id: number; agent_id: number | null; label: string; service_label: string; owner_label: string | null
   source_kind: 'internal' | 'ical' | 'caldav' | 'google' | 'microsoft' | 'icloud'; timezone: string; writable: boolean; initialized: boolean
   actions_enabled: boolean; is_default: boolean; origin: string; url_configured: boolean; username_configured: boolean
   password_configured: boolean; active: boolean; last_synced_at: string | null; last_checked_at: string | null
@@ -71,7 +71,7 @@ const eventPath = (calendar: number, event: string) => `/calendars/${calendar}/e
 
 export const calendarService = {
   async get(id: number, signal?: AbortSignal): Promise<CalendarFeed> { return (await api.get(`/calendars/${id}`, { signal })).data },
-  async searchResources(query: string): Promise<{ id: number; uri: string; label: string; agent_id: number }[]> {
+  async searchResources(query: string): Promise<{ id: number; uri: string; label: string; agent_id: number | null }[]> {
     return (await api.get('/calendars/resources', { params: { query, limit: 50 } })).data
   },
   async deleteFeed(id: number): Promise<void> { await api.delete(`/calendars/${id}`) },
@@ -82,8 +82,8 @@ export const calendarService = {
   async list(connectionId: number, signal?: AbortSignal): Promise<CalendarFeed[]> { return (await api.get('/calendars', { params: { connection_id: connectionId }, signal })).data },
   async personal(signal?: AbortSignal): Promise<CalendarFeed[]> { return (await api.get('/calendars/personal', { signal })).data },
   async listForAgent(agentId: number, signal?: AbortSignal): Promise<CalendarFeed[]> { return (await api.get('/calendars', { params: { agent_id: agentId }, signal })).data },
-  async events(agent: number, start: string, end: string, calendars: number[], signal?: AbortSignal): Promise<EventWindow> {
-    return (await api.get('/calendars/events', { params: { agent_id: agent, start, end, calendar_ids: calendars }, paramsSerializer: { indexes: null }, signal })).data
+  async events(agent: number | null, start: string, end: string, calendars: number[], signal?: AbortSignal): Promise<EventWindow> {
+    return (await api.get('/calendars/events', { params: { agent_id: agent ?? undefined, start, end, calendar_ids: calendars }, paramsSerializer: { indexes: null }, signal })).data
   },
   async detail(calendar: number, event: string, recurrenceKey?: string, signal?: AbortSignal): Promise<EventDetail> {
     return (await api.get(eventPath(calendar, event), { params: { recurrence_key: recurrenceKey }, signal })).data

@@ -135,14 +135,15 @@ Existing Mail and Calendar connections migrate automatically to custom Services 
 their parameters and history.
 
 For a **CalDAV** source, map its URL and HTTP credentials to standard `url`, `login` and
-`password` parameters in the protocol tab, then enter their values in the agent connection.
+`password` parameters in the protocol tab, then enter their values in the user or agent connection.
 The URL uses the password type because it may contain a private token.
-**Knowledge → Agenda** offers Month, Week, Day and Schedule views, event creation and editing,
-recurrences and Work launches per event. See [Agenda and Work launches](calendar.md).
+**Knowledge → Agenda** opens on **Me**. Manage your appointments and recurring events in Month,
+Week, Day or Schedule view. Select an agent from the same list to see their calendars and
+track work linked to their events. See [Agenda and Work launches](calendar.md).
 Appointments are read from a local replica; remote changes synchronize in the background.
 A pending write is not yet confirmed by the provider. Source kind iCalendar also permits a
-read-only subscription. New internal and synchronized agendas enable Work launches by default;
-saved deactivations are preserved. Without a specific action, each event launches a work item at
+read-only subscription. Only agent calendars can launch work automatically. Launches are
+enabled by default and saved deactivations are preserved. Without a specific action, each event launches a work item at
 its start. Configured VALARM alarms or actions replace that default for the occurrence.
 **Execution history** follows each occurrence separately with
 its work item link and state. Only a successfully completed Work is marked processed. The work item

@@ -339,6 +339,30 @@ async fn postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_le
     ] {
         assert!(terminal.get(transient).is_none());
     }
+
+    // The same provider may also belong to a user. Discovering additional
+    // calendars must not enable scheduled agent work for that account.
+    let personal: i32 = sqlx::query_scalar(
+        "WITH account AS (
+            INSERT INTO connections(user_id,service_id,active)
+            SELECT a.user_id,c.service_id,true FROM calendar_feeds f
+            JOIN connections c ON c.id=f.connection_id JOIN agents a ON a.id=c.agent_id
+            WHERE f.id=$1 RETURNING id
+         ) INSERT INTO calendar_feeds(connection_id,label,source_kind,writable,url_encrypted,is_default,actions_enabled)
+           SELECT id,'Personal provider','caldav',true,$2,true,false FROM account RETURNING id",
+    )
+    .bind(feed)
+    .bind(key.encrypt("https://calendar.example.invalid/collection/"))
+    .fetch_one(&db).await.unwrap();
+    discovery_and_retry(&db, personal, &key).await;
+    let user_job = claim(&db, personal).await.unwrap().unwrap();
+    let mut progress = Progress::default();
+    let snapshot = incoming(vec![remote("appointment", "Private appointment")], true);
+    apply(&db, &user_job, &key, snapshot, &mut progress).await.unwrap();
+    assert_eq!(progress.applied, 1);
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM calendar_triggers WHERE calendar_id=$1)",
+    ).bind(personal).fetch_one(&db).await.unwrap());
 }
 
 async fn discovery_and_retry(db: &PgPool, feed: i32, key: &Encryption) {
@@ -396,5 +420,9 @@ async fn discovery_and_retry(db: &PgPool, feed: i32, key: &Encryption) {
     .await
     .unwrap();
     assert_eq!(outcome, ("error".into(), "success".into(), 3));
+    let enabled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM calendar_feeds WHERE connection_id=$1 AND actions_enabled",
+    ).bind(retry.source.connection_id).fetch_one(db).await.unwrap();
+    assert_eq!(enabled, if retry.source.agent_id.is_some() { 3 } else { 0 });
     due().await;
 }

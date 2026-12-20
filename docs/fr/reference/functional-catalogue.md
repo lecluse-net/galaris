@@ -4427,15 +4427,17 @@ Sources : [flux Mail](../architecture/flows/mail.md), [fonctions](../../../back/
 <a id="calendrier"></a>
 ## 23. Agendas, calendriers et rappels
 
-Chaque agent dispose d’un **Agenda personnel** interne par défaut, sans compte externe.
-Il peut y créer des rendez-vous et des rappels avec les fonctions `calendar_*` autorisées.
+Chaque utilisateur et chaque agent dispose d’un **Agenda personnel** interne par défaut,
+sans compte externe. L’utilisateur retrouve ses agendas sous **Moi** et peut sélectionner
+un agent dans la même liste. L’agent peut créer des rendez-vous et des rappels dans ses
+agendas avec les fonctions `calendar_*` autorisées.
 Les connexions optionnelles ajoutent CalDAV, Google Agenda, Microsoft 365 / Outlook,
 Apple iCloud ou un abonnement iCalendar privé en lecture seule. Elles ne remplacent pas
 le défaut personnel. Les paramètres et accords OAuth appartiennent aux connexions.
 
 `reminder_minutes_before=0` programme une notification à l’heure de l’événement ; une valeur
 positive demande une avance. Déplacer l’événement conserve son alarme relative ;
-`clear_reminder=true` retire le rappel. Sans action particulière, un événement lance une
+`clear_reminder=true` retire le rappel. Sur un agenda d’agent, sans action particulière, un événement lance une
 Work à son début. Les alarmes ou actions configurées remplacent ce lancement par défaut.
 Les nouveaux agendas internes et synchronisés activent les lancements ; une désactivation
 enregistrée reste conservée. Chaque occurrence possède son suivi, sans double admission.
@@ -4444,8 +4446,9 @@ Le travail peut ensuite lancer un Process. Seul son succès marque l'action comm
 **Connaissances → Agenda** (`/calendar`, ancien lien `/connection/calendars` conservé) propose
 les vues mois/semaine/jour/Planning, les récurrences et les lancements de WorkItems par événement
 du périmètre géré, avec `CALENDAR_ACCESS` ou `CALENDAR_EDIT`. Le détail de travail
-conserve ses droits propres. Les agendas sont privés à leur agent ; les fonctions MCP et les
-identités de source sont recontrôlées à l’appel.
+conserve ses droits propres. La gestion des agents ne donne aucun droit sur l’agenda
+personnel d’un autre utilisateur. Les fonctions MCP et les identités de source sont
+recontrôlées à l’appel.
 
 La couche **Mémoire** affiche les souvenirs datés, avec ouverture de leur fiche complète
 et droits Memory. Elle ne programme aucune Work ni réservation. Les couches **Objectifs**

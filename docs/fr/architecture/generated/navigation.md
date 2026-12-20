@@ -99,7 +99,7 @@ Le [guide de navigation](../../user/navigation.md) détaille les onglets, le men
 ## Connaissances → Agenda
 
 - Route : `/calendar`
-- Usage : Consulter les agendas et suivre les travaux de chaque rappel
+- Usage : Consulter vos agendas et ceux de vos agents
 - Visibilité du menu (privilèges) : (CALENDAR_ACCESS OR CALENDAR_EDIT)
 - Conditions supplémentaires : —
 - Sources : `front/app/calendar/navigation.ts`

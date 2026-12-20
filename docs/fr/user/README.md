@@ -143,15 +143,16 @@ personnalisés, sans perte de leurs paramètres et historiques.
 
 Pour une source **CalDAV**, associer dans l’onglet du protocole l’URL et les identifiants HTTP
 aux paramètres standards `url`, `login` et `password`, puis saisir leurs valeurs dans la
-connexion de l’agent. L’URL utilise le type mot de passe car elle peut contenir un jeton privé.
-**Connaissances → Agenda** propose les vues Mois, Semaine, Jour et Planning, la création
-et l’édition des rendez-vous, leurs répétitions et les lancements de WorkItems par événement.
+connexion de l’utilisateur ou de l’agent. L’URL utilise le type mot de passe car elle peut contenir un jeton privé.
+**Connaissances → Agenda** s’ouvre sur **Moi**. Vous pouvez gérer vos rendez-vous et leurs
+répétitions en vue Mois, Semaine, Jour ou Planning. Sélectionnez un agent dans la même
+liste pour ouvrir ses agendas et suivre les travaux liés à ses événements.
 Voir [Agenda et lancements de travaux](calendar.md).
 Les rendez-vous sont consultés dans une copie locale ; les modifications externes sont synchronisées
 en arrière-plan. Une écriture en attente n'est pas encore confirmée chez le fournisseur.
-Le type de source iCalendar permet également un abonnement en lecture seule. Les nouveaux
-agendas internes et synchronisés activent les lancements de travaux par défaut ; une
-désactivation enregistrée reste conservée. Sans action particulière, chaque événement
+Le type de source iCalendar permet également un abonnement en lecture seule. Les lancements
+automatiques concernent uniquement les agendas des agents. Ils sont activés par défaut
+et une désactivation enregistrée reste conservée. Sans action particulière, chaque événement
 déclenche un travail à son début. Les alarmes VALARM ou actions configurées remplacent ce
 lancement par défaut pour l'occurrence concernée. L’**Historique d’exécution** suit séparément chaque occurrence,
 avec le lien vers son travail et son état. Seule un travail terminé avec succès est marquée traitée.

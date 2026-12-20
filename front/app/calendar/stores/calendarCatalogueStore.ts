@@ -1,23 +1,24 @@
 import { defineStore } from 'pinia'
 import {
   activeStoreCatalogueKeys, hasStoreCatalogueReader, invalidateStoreCatalogue, isCatalogueAccessDenied, loadStoreCatalogue,
-  onSessionReadInvalidation, pruneStoreCatalogues, retainStoreCatalogue, withSessionScope,
+  onSessionReadInvalidation, pruneStoreCatalogues, retainStoreCatalogue, storeCatalogueReadState, withSessionScope,
 } from '@/core/util/facade'
 import { sessionGeneration } from '@/core/api'
 import { calendarService, type CalendarConnection, type CalendarFeed } from '../services/calendarService'
 
 const catalogueMaxAgeMs = 300_000
+const feedKey = (agent: number | null) => agent === null ? 'personal' : `agent:${agent}`
 
 // Individual reads can provision a missing feed and lock the account. Bound
 // concurrent probes even when the grouped endpoint is temporarily unavailable.
-async function readSources(connections: CalendarConnection[], grouped: Map<number, CalendarFeed[]>, signal: AbortSignal) {
+async function readSources(connections: CalendarConnection[], signal: AbortSignal, grouped?: Map<number, CalendarFeed[]>) {
   const results: PromiseSettledResult<CalendarFeed[]>[] = []
   let next = 0
   async function worker() {
     while (next < connections.length && !signal.aborted) {
       const index = next++, id = connections[index]!.id
       try {
-        const value = grouped.get(id) ?? await calendarService.list(id, signal)
+        const value = grouped?.get(id) ?? await calendarService.list(id, signal)
         results[index] = { status: 'fulfilled', value }
       } catch (reason) {
         results[index] = { status: 'rejected', reason }
@@ -31,6 +32,7 @@ async function readSources(connections: CalendarConnection[], grouped: Map<numbe
 export const useCalendarCatalogueStore = withSessionScope(defineStore('calendar-catalogue', {
   state: () => ({
     connections: [] as CalendarConnection[],
+    personal: [] as CalendarFeed[],
     byAgent: {} as Partial<Record<number, CalendarFeed[]>>,
     failed: {} as Partial<Record<number, boolean>>,
   }),
@@ -38,12 +40,13 @@ export const useCalendarCatalogueStore = withSessionScope(defineStore('calendar-
     retainConnections(): () => void {
       return retainStoreCatalogue(this, 'connections', () => this.prune(8))
     },
-    retainFeeds(agent: number): () => void {
-      return retainStoreCatalogue(this, `agent:${agent}`, () => this.prune(8))
+    retainFeeds(agent: number | null): () => void {
+      return retainStoreCatalogue(this, feedKey(agent), () => this.prune(8))
     },
     prune(keep = 0): void {
       pruneStoreCatalogues(this, key => {
         if (key === 'connections') this.connections = []
+        else if (key === 'personal') this.personal = []
         else {
           const agent = Number(key.slice('agent:'.length))
           delete this.byAgent[agent]
@@ -79,8 +82,33 @@ export const useCalendarCatalogueStore = withSessionScope(defineStore('calendar-
         }
       }, force === 'refresh' ? 0 : catalogueMaxAgeMs)
     },
-    loadFeeds(agent: number, force: boolean | 'refresh' = false): Promise<void> {
-      return loadStoreCatalogue(this, `agent:${agent}`, async (current, signal) => {
+    loadFeeds(agent: number | null, force: boolean | 'refresh' = false): Promise<void> {
+      if (agent === null) {
+        return loadStoreCatalogue(this, 'personal', async (current, signal) => {
+          // The personal read includes the built-in calendar and existing provider feeds.
+          // Only new accounts still need individual initialization.
+          const [feeds, options] = await Promise.allSettled([calendarService.personal(signal), this.loadConnections()])
+          if (!current()) return
+          if (feeds.status === 'rejected') throw feeds.reason
+          if (options.status === 'rejected') {
+            this.personal = feeds.value
+            throw new Error('Calendar connection options unavailable', { cause: options.reason })
+          }
+          const known = new Set(feeds.value.map(feed => feed.connection_id))
+          const missing = this.connections.filter(row => row.agent_id === null && !known.has(row.id))
+          const results = await readSources(missing, signal)
+          if (!current()) return
+          this.personal = feeds.value.concat(results.flatMap(result => result.status === 'fulfilled'
+            ? result.value.filter(feed => feed.agent_id === null) : []))
+          const failure = results.find(result => result.status === 'rejected')
+          if (failure) {
+            // A denial for one provider must not clear the user's other calendars.
+            if (isCatalogueAccessDenied(failure.reason)) throw new Error('Calendar connection unavailable', { cause: failure.reason })
+            throw failure.reason
+          }
+        }, force === true, () => { this.personal = [] }, force === 'refresh' ? 0 : catalogueMaxAgeMs)
+      }
+      return loadStoreCatalogue(this, feedKey(agent), async (current, signal) => {
         try { await this.loadConnections() }
         catch (error) {
           if (current()) this.failed[agent] = true
@@ -102,7 +130,7 @@ export const useCalendarCatalogueStore = withSessionScope(defineStore('calendar-
             grouped.set(feed.connection_id, rows)
           }
         }
-        const results = await readSources(connections, grouped, signal)
+        const results = await readSources(connections, signal, grouped)
         if (!current()) return
         const previous = this.byAgent[agent] ?? []
         this.byAgent[agent] = results.flatMap((result, index) => {
@@ -121,38 +149,55 @@ export const useCalendarCatalogueStore = withSessionScope(defineStore('calendar-
         }
       }, force === true, () => { delete this.byAgent[agent] }, force === 'refresh' ? 0 : catalogueMaxAgeMs)
     },
+    applyFeedChange(feed: CalendarFeed, saved?: CalendarFeed): void {
+      invalidateStoreCatalogue(this, feedKey(feed.agent_id), true)
+      const rows = feed.agent_id === null ? this.personal : this.byAgent[feed.agent_id]
+      if (!rows) return
+      const index = rows.findIndex(row => row.id === feed.id)
+      if (index !== -1) rows.splice(index, 1, ...(saved ? [saved] : []))
+    },
     async updateFeed(feed: CalendarFeed, data: Parameters<typeof calendarService.updateFeed>[1]): Promise<void> {
       const session = sessionGeneration()
       const saved = await calendarService.updateFeed(feed.id, data)
-      if (session !== sessionGeneration()) return
-      invalidateStoreCatalogue(this, `agent:${feed.agent_id}`, true)
-      const rows = this.byAgent[feed.agent_id]
-      if (rows) this.byAgent[feed.agent_id] = rows.map(row => row.id === feed.id ? saved : row)
+      if (session === sessionGeneration()) this.applyFeedChange(feed, saved)
     },
     async deleteFeed(feed: CalendarFeed): Promise<void> {
       const session = sessionGeneration()
       await calendarService.deleteFeed(feed.id)
-      if (session !== sessionGeneration()) return
-      invalidateStoreCatalogue(this, `agent:${feed.agent_id}`, true)
-      const rows = this.byAgent[feed.agent_id]
-      if (rows) this.byAgent[feed.agent_id] = rows.filter(row => row.id !== feed.id)
+      if (session === sessionGeneration()) this.applyFeedChange(feed)
     },
   },
 }), {
   subscribe(store, reset) {
     const privileges = onSessionReadInvalidation('privileges', reset)
     const connections = onSessionReadInvalidation('calendar-connections', connectionId => {
+      if (connectionId === 'personal') {
+        const open = activeStoreCatalogueKeys(store).includes('personal')
+        if (open || storeCatalogueReadState(store, 'connections').pending) void store.loadConnections(true).catch(() => undefined)
+        else invalidateStoreCatalogue(store, 'connections')
+        if (open) void store.loadFeeds(null, true).catch(() => undefined)
+        else {
+          invalidateStoreCatalogue(store, 'personal', 'discard')
+          store.personal = []
+        }
+        return
+      }
       if (connectionId !== undefined) {
         // Existing feeds are independent of account parameters. A missing feed
         // may now have the parameters required for its initial provisioning.
         const source = store.connections.find(row => row.id === Number(connectionId))
-        if (!source || store.byAgent[source.agent_id]?.some(feed => feed.connection_id === source.id)) return
-        const key = `agent:${source.agent_id}`
+        if (!source) return
+        const feeds = source.agent_id === null ? store.personal : store.byAgent[source.agent_id]
+        if (feeds?.some(feed => feed.connection_id === source.id)) return
+        const key = feedKey(source.agent_id)
         if (hasStoreCatalogueReader(store, key)) void store.loadFeeds(source.agent_id, true).catch(() => undefined)
         else {
           invalidateStoreCatalogue(store, key, 'discard')
-          delete store.byAgent[source.agent_id]
-          delete store.failed[source.agent_id]
+          if (source.agent_id === null) store.personal = []
+          else {
+            delete store.byAgent[source.agent_id]
+            delete store.failed[source.agent_id]
+          }
         }
         return
       }
@@ -160,7 +205,7 @@ export const useCalendarCatalogueStore = withSessionScope(defineStore('calendar-
       // Feed loads join the same options read, including while it is in flight.
       for (const key of activeStoreCatalogueKeys(store)) {
         if (key === 'connections') void store.loadConnections(true).catch(() => undefined)
-        else void store.loadFeeds(Number(key.slice('agent:'.length)), true).catch(() => undefined)
+        else if (key.startsWith('agent:')) void store.loadFeeds(Number(key.slice('agent:'.length)), true).catch(() => undefined)
       }
     })
     return () => { privileges(); connections() }

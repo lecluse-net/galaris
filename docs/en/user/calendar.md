@@ -2,6 +2,22 @@
 
 # Agenda and Work launches
 
+Open **Knowledge → Agenda** (`/calendar`). The **Calendar owner** selector defaults to **Me**.
+Your built-in calendar is created the first time you open Agenda, even if you have no agents.
+With edit access, you can create, edit and delete appointments. Open an event and select
+**Event revisions** to see its history.
+
+**Me** also includes calendars from active connections on your account. To add one, open
+[Services and connections](services.md) and choose **Me** as the connection owner.
+iCalendar subscriptions are read-only. If a connection is incomplete, you can keep using
+your built-in calendar, fix the connection and select **Retry**.
+
+In **Calendar owner**, select an agent
+to view their calendars, then choose **Me** to return to yours. A link to an agent’s calendar
+opens that calendar directly. Goals, dated memories and scheduled actions belong to the selected agent.
+
+## Agent calendars
+
 An event can optionally reference a Galaris Contact belonging to its agent. Use the
 **Linked contact** field to search and select one in the editor; event details can open
 the contact record. Agents can also supply `contact_id` through Calendar tools, or remove
@@ -9,7 +25,7 @@ the link with `clear_contact=True`. For recurring events, the contact applies to
 series. The reference stays local to Galaris: it sends no invitation and is not transmitted
 to the external calendar.
 
-Open **Knowledge → Agenda** (`/calendar`). Every agent has a personal agenda without an
+Every agent has a personal agenda without an
 external account. Its CalDAV calendars and iCalendar subscriptions can be displayed in the
 same workspace. External connections use the standard protocol parameter editors in
 **Services & connections**.
@@ -77,7 +93,7 @@ label. Tabs follow the Goal dialog presentation: **Settings** and, for external 
 only, **Synchronization**. The internal calendar, **Goals** and **Memory** have no
 synchronization information or actions.
 
-Choose an agent, then check the calendars to display. Switch between **Month**, **Week**,
+Check the calendars to display for the selected owner. Switch between **Month**, **Week**,
 **Day** and **Schedule**. Use **Today**, the arrows or the small calendar to change the period.
 Click a date to open its day view; the “more” button opens additional appointments on busy days.
 Month view shows each ISO week number to the left of its row. Week view includes the number
@@ -88,8 +104,9 @@ calendar dates. Mobile opens Schedule by default; the filter button expands cale
 
 ## Create and edit events
 
-Use **Create event** or click a day's empty space to open a new all-day appointment. In Week
-or Day view, press on the starting hour and release on the ending hour: the highlighted range
+In **Schedule**, select **Create event** and adjust the suggested date and times.
+In **Month**, click a day's empty space to prepare an all-day appointment. In Week
+or Day view, press on the starting hour and release on the ending hour. The highlighted range
 fills both times in the form. For example, selecting 9–11 prepares a two-hour appointment.
 A simple slot click prepares one hour; Escape cancels an ongoing selection. The date number
 still opens Day view, and existing events open their details. Enter the title, dates,
@@ -106,6 +123,9 @@ and preserve the draft; reload the current version before continuing. iCalendar 
 remain read-only.
 
 ## Replace a notification with a work item
+
+This option is available only on agent calendars. Your own appointments never launch work
+automatically.
 
 In the create or edit dialog, **Action to trigger** lets users with process launch rights select
 a process available to the calendar's agent. **No process, launch a work** is the default. The
@@ -220,9 +240,9 @@ Reads and edits use the local replica. **Sync pending** means saved locally, awa
 confirmation. Calendar settings provide attempt history and its retained errors. When a
 conflict occurs, compare both versions and explicitly choose the local or remote version.
 
-`CALENDAR_ACCESS` permits reading; `CALENDAR_EDIT` permits mutations. Event edits also require
-a writable calendar. Local Work actions remain configurable on a read-only subscription with
-calendar editing permission. Opening a work item requires its corresponding Work privileges.
+`CALENDAR_ACCESS` permits reading. `CALENDAR_EDIT` lets you edit events on writable calendars.
+This permission also lets you configure local Work actions on an agent’s read-only subscription.
+Opening a work item requires its corresponding Work privileges.
 Connection parameters retain their separate privileges.
 
 ## Goals in the agenda

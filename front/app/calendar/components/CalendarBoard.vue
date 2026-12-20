@@ -52,6 +52,9 @@
       </div>
     </template>
     <template v-else>
+      <div v-if="canCreate" class="q-pa-sm">
+        <q-btn color="primary" icon="add" :label="t('agenda.create')" @click="emit('create', date, '09:00')" />
+      </div>
       <div v-if="!events.length" class="empty-schedule"><q-icon name="event_available" size="44px" /><p>{{ t('agenda.noEvents') }}</p></div>
       <template v-for="day in days" :key="day"><section v-if="byDay(day).length" class="schedule-day">
         <!-- eslint-disable-next-line galaris/ui-conventions -- Keep schedule dates as borderless date navigation. -->
@@ -82,7 +85,17 @@ const positionsMap = computed(() => new Map(props.days.map(day => [day, position
 function byDay(day: string): CalendarEvent[] { return daysMap.value.get(day) ?? [] }
 function positions(day: string) { return positionsMap.value.get(day) ?? [] }
 function label(day: string, options: Intl.DateTimeFormatOptions): string { return new Intl.DateTimeFormat(locale.value, { timeZone: 'UTC', ...options }).format(new Date(`${day}T12:00:00Z`)) }
-function chipProps(event: CalendarEvent) { return { event, timezone: props.timezone, color: props.colors?.[event.calendar_id] ?? defaultCalendarColor(event.calendar_id, Math.max(0, props.feeds.findIndex(feed => feed.id === event.calendar_id))), dark: $q.dark.isActive, movable: !event.goal_event && !event.memory_event && props.canEdit && Boolean(props.feeds.find(feed => feed.id === event.calendar_id)?.writable) && event.sync_state !== 'conflict', execution: props.executions[occurrenceKey(event)] } }
+function chipProps(event: CalendarEvent) {
+  const index = props.feeds.findIndex(feed => feed.id === event.calendar_id)
+  const feed = props.feeds[index]
+  return {
+    event, timezone: props.timezone, dark: $q.dark.isActive,
+    color: props.colors?.[event.calendar_id] ?? defaultCalendarColor(event.calendar_id, Math.max(0, index)),
+    movable: !event.goal_event && !event.memory_event && props.canEdit && Boolean(feed?.writable) && event.sync_state !== 'conflict',
+    personal: feed?.agent_id === null,
+    execution: props.executions[occurrenceKey(event)],
+  }
+}
 function createDay(event: MouseEvent | KeyboardEvent, day: string): void {
   if (props.canCreate && !(event.target as HTMLElement).closest('button, a, input, [role="button"]')) emit('create', day)
 }

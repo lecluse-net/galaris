@@ -1,6 +1,6 @@
 <template>
   <ContactResourceDialog v-if="target.kind === 'contact'" :key="target.id + ':' + target.agentId" :contact-id="target.id" @close="emit('close')" @changed="emit('changed')" />
-  <ConnectionDialog v-else-if="target.kind === 'connection'" :key="target.id" :preview-connection-id="Number(target.id)" @close="emit('close')" @changed="emit('changed')" />
+  <ConnectionDialog v-else-if="target.kind === 'connection'" :key="target.id" :preview-connection-id="Number(target.id)" :preview-personal="target.agentId === null" @close="emit('close')" @changed="emit('changed')" />
   <GoalPreview v-else-if="target.kind === 'goal'" :key="target.id" :preview-goal-id="target.id" @close="emit('close')" />
   <CalendarResourceDialog v-else-if="target.kind === 'calendar'" :key="target.id" :calendar-id="Number(target.id)" @close="emit('close')" />
   <CodeWorkspaceDialog v-else-if="target.kind === 'code'" :key="target.id" :workspace-id="target.id" :title="target.title" @close="emit('close')" />

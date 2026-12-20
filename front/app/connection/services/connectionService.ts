@@ -5,12 +5,13 @@ import { invalidateSessionReads } from '@/core/util/facade'
 import { CONNECTIONS_CHANGED_EVENT } from '../contracts'
 
 export function notifyConnectionsChanged(owner: 'agent' | 'personal' = 'agent'): void {
-    // These projections only include agent-owned connections.
     if (owner === 'agent') {
         invalidateSessionReads('connection-options')
         invalidateSessionReads('console-availability')
         invalidateSessionReads('calendar-connections')
         invalidateSessionReads('file-schemes')
+    } else {
+        invalidateSessionReads('calendar-connections', 'personal')
     }
     window.dispatchEvent(new Event(CONNECTIONS_CHANGED_EVENT))
 }

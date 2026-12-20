@@ -2,15 +2,22 @@
 
 # Agenda local, fournisseurs et exécution des actions
 
-`app.calendar` possède le modèle canonique des agendas internes et externes. Chaque agent
-possède un unique **Agenda** système (`calendar`) créé automatiquement, sans compte
-externe ; il ne peut pas être désactivé ou supprimé. Les anciens agendas internes supplémentaires
+`app.calendar` possède le modèle canonique des agendas internes et externes. Chaque utilisateur
+et chaque agent dispose d’un **Agenda** système (`calendar`) créé automatiquement, sans compte
+externe. Il ne peut pas être désactivé ou supprimé. Les anciens agendas internes supplémentaires
 restent accessibles, sans possibilité d'en créer de nouveaux. `bridge.calendar` traduit
 CalDAV, Google Agenda, Microsoft 365 / Outlook, iCloud et les abonnements iCalendar ;
 la représentation canonique des événements reste **iCalendar** (`VEVENT`,
 récurrences, exceptions et `VALARM`). Un abonnement à un fichier iCalendar est en lecture seule.
 
 ## Configuration et droits
+
+`GET /api/calendars/personal` garantit l’existence de l’agenda interne de l’utilisateur
+connecté et le renvoie en premier, suivi des agendas de ses connexions actives. La valeur
+`agent_id: null` identifie une source personnelle. La liste des connexions permet d’initialiser
+séparément les sources manquantes. La recherche et les journaux respectent le propriétaire
+du compte. Le droit `AGENT_MANAGE_ALL` ne donne aucun accès aux comptes personnels des autres
+utilisateurs. Seuls les agendas des agents peuvent déclencher des travaux.
 
 DbAdmin renomme `agenda` en `calendar` sur la ligne existante. Un ancien fournisseur qui
 occupe ce code reçoit un code `calendar-provider` disponible et conserve ses connexions.
@@ -28,8 +35,8 @@ ses agendas, avec héritage global/local : deux heures par défaut, de 1 à 8760
 Google et Microsoft utilisent le consentement OAuth du compte ; iCloud un mot de passe
 d'application. La configuration détaillée est décrite dans le [parcours Agenda](../../user/calendar.md).
 
-`CALENDAR_ACCESS` ou `CALENDAR_EDIT` autorise la consultation dans le périmètre de gestion
-de l'agent. `CALENDAR_EDIT` autorise les commandes ; les capacités distantes restent
+`CALENDAR_ACCESS` ou `CALENDAR_EDIT` permet de consulter ses agendas et ceux des agents
+que l’on gère. `CALENDAR_EDIT` autorise les commandes. Les capacités distantes restent
 contraignantes. Les fonctions MCP gardent leurs politiques globales/locales et leur connexion
 active. Un calendrier explicite est recoupé avec son agent et sa connexion, avant l'exécution.
 Une désactivation exclut la source et ses actions des workers. Le détail d'une Work conserve
@@ -63,8 +70,10 @@ Aucune migration de données d'agenda n'est requise : cette refonte précède le
 ## Consultation locale par période
 
 L'API et les outils ne contactent jamais le fournisseur pour lire, créer ou modifier un rendez-vous.
-`GET /calendars/events` accepte l'agent et les agendas sélectionnés, avec `period=month`, `week`,
-`day` ou `next30`. `month=YYYY-MM` choisit un autre mois ; des bornes `start`/`end` explicites
+`GET /api/calendars/events` accepte jusqu’à 100 identifiants `calendar_ids` sans `agent_id`
+pour les agendas personnels. La vue d’un agent passe son `agent_id` et les agendas sélectionnés.
+Les périodes disponibles sont `month`, `week`, `day` et `next30`. `month=YYYY-MM` choisit
+un autre mois. Des bornes `start`/`end` explicites
 permettent la navigation. Les bornes sont calculées dans le fuseau d'affichage, en tenant compte
 des changements d'heure. La période est limitée à un mois ; tous ses événements sont renvoyés,
 avec `total`, `complete` et les sources périmées, sans pagination ni troncature silencieuse.

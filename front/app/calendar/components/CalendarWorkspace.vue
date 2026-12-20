@@ -1,9 +1,9 @@
 <template>
   <q-page class="calendar-workspace q-pa-md">
     <PageHeader icon="calendar_month" :title="t('calendars.title')" :description="t('agenda.workspaceDescription')" />
-    <q-banner v-if="error || feedError || goalError || memoryError" class="q-mb-md" role="alert">{{ error || feedError || goalError || memoryError }}<template #action><q-btn outline color="primary" :label="t('agenda.retry')" @click="initialize()" /></template></q-banner>
+    <q-banner v-if="error || feedError || goalError || memoryError || choicesError" class="q-mb-md" role="alert">{{ error || feedError || goalError || memoryError || choicesError }}<template #action><q-btn outline color="primary" :label="t('agenda.retry')" @click="initialize()" /></template></q-banner>
     <div class="calendar-toolbar">
-      <AgentSelect v-model="agentId" :options="agentOptions" :load-agents="false" outlined dense :label="t('agenda.agent')" class="agent-select" />
+      <AgentSelect v-model="agentId" :options="ownerOptions" :use-remembered="false" outlined dense :label="t('calendars.owner')" class="agent-select" />
       <div class="calendar-date-navigation">
         <q-btn class="calendar-today" outline color="primary" :dense="$q.screen.lt.md" :no-caps="$q.screen.lt.md" :label="t('agenda.today')" @click="date = today" />
         <div class="calendar-period-arrows row no-wrap"><q-btn class="calendar-previous" flat round :dense="$q.screen.lt.md" color="primary" icon="chevron_left" :aria-label="t('agenda.previous')" @click="navigate(-1)" /><q-btn class="calendar-next" flat round :dense="$q.screen.lt.md" color="primary" icon="chevron_right" :aria-label="t('agenda.next')" @click="navigate(1)" /></div>
@@ -39,15 +39,15 @@
             <q-item-label caption class="q-pl-sm">{{ t('agenda.sources.internal') }}</q-item-label>
           </q-item-section><q-item-section side @click.stop><CalendarRowMenu :id="-1" :label="t('agenda.memoryLayer')" :visible="showMemory" @visibility="showMemory = !showMemory" @edit="settingsId = -1; settingsOpen = true" /></q-item-section></q-item>
         </q-list>
-        <p v-if="!loading && !feeds.length" class="text-caption">{{ t('calendars.empty') }}</p>
+        <p v-if="!loading && !feeds.length && !feedError && !error" class="text-caption">{{ t('calendars.empty') }}</p>
       </aside>
       <main class="calendar-main">
         <q-banner v-if="stale" class="stale-banner q-mb-sm" role="status">{{ t('agenda.stale') }}</q-banner>
         <q-linear-progress v-if="refreshing" indeterminate color="primary" class="q-mb-xs" />
         <div v-if="loading" class="calendar-loading" role="status"><q-spinner size="32px" color="primary" /><span>{{ t('agenda.loading') }}</span></div>
-        <q-banner v-else-if="!selectedIds.length && !(canReadGoals && showGoals) && !(canReadMemory && showMemory)">{{ t('agenda.noSelection') }}</q-banner>
-        <CalendarBoard v-else :view="view" :days="days" :date="date" :timezone="timezone" :events="events" :feeds="feeds" :colors="calendarColors" :executions="executions" :can-create="canEdit && writableFeeds.length > 0 && !refreshing" :can-edit="canEdit && !refreshing"
+        <CalendarBoard v-else-if="hasLayers" :view="view" :days="days" :date="date" :timezone="timezone" :events="events" :feeds="feeds" :colors="calendarColors" :executions="executions" :can-create="canEdit && writableFeeds.length > 0 && !refreshing" :can-edit="canEdit && !refreshing"
           @open="open" @create="create" @day="openDay" @move="prepareMove" />
+        <q-banner v-else-if="!feedError && !error">{{ t('agenda.noSelection') }}</q-banner>
       </main>
     </div>
     <CalendarEventPanel v-if="selectedEvent && selectedFeed && !editor" :key="occurrenceKey(selectedEvent)" :event="selectedEvent" :feed="selectedFeed" :can-edit="canEdit" @close="selectedEvent = null" @changed="loadEvents(false)" @edit="edit" @settings="settingsId = selectedFeed.id; settingsOpen = true" />
@@ -98,10 +98,12 @@ const CalendarEventPanel = defineAsyncComponent(() => import('./CalendarEventPan
 const CalendarEventEditor = defineAsyncComponent(() => import('./CalendarEventEditor.vue'))
 const CalendarSettings = defineAsyncComponent(() => import('./CalendarSettings.vue'))
 const { t, locale } = useI18n(), $q = useQuasar(), privilegeStore = usePrivilegeStore(), route = useRoute(), router = useRouter()
+// A null owner is the signed-in user, independent of the last agent used elsewhere.
+const agentId = ref<number | null>(null)
 const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.CALENDAR_ACCESS, privileges.CALENDAR_EDIT]))
 const canEdit = computed(() => privilegeStore.hasAnyPrivilege([privileges.CALENDAR_EDIT]))
-const canReadGoals = computed(() => privilegeStore.hasAnyPrivilege([privileges.GOAL_ACCESS, privileges.GOAL_EDIT]))
-const canReadMemory = computed(() => privilegeStore.hasAnyPrivilege([privileges.MEMORY_ACCESS, privileges.MEMORY_EDIT, privileges.MEMORY_ADMIN]))
+const canReadGoals = computed(() => agentId.value !== null && privilegeStore.hasAnyPrivilege([privileges.GOAL_ACCESS, privileges.GOAL_EDIT]))
+const canReadMemory = computed(() => agentId.value !== null && privilegeStore.hasAnyPrivilege([privileges.MEMORY_ACCESS, privileges.MEMORY_EDIT, privileges.MEMORY_ADMIN]))
 const showMemory = ref(true), memoryError = ref('')
 const showGoals = ref(true)
 const auth = useAuthStore(), colorOverrides = ref<Record<string, SolaireColor>>({})
@@ -126,16 +128,20 @@ const date = ref(validDay(route.query.date) ? route.query.date : today.value)
 const view = ref<CalendarView>(views.includes(route.query.view as CalendarView) ? route.query.view as CalendarView : $q.screen.lt.md ? 'list' : 'month')
 const catalogue = useCalendarCatalogueStore()
 const agentChoices = useAgentChoices(undefined, () => canRead.value)
-const agentId = ref<number | null>(null)
+const choicesError = ref('')
 watch(canRead, (allowed, _, cleanup) => {
   if (allowed) cleanup(catalogue.retainConnections())
 }, { immediate: true, flush: 'sync' })
-watch(agentId, (agent, _, cleanup) => {
-  if (agent !== null) cleanup(catalogue.retainFeeds(agent))
-}, { flush: 'sync' })
-const agentOptions = computed(() => agentChoices.agents.filter(agent => catalogue.connections.some(option => option.agent_id === agent.id))
-  .map(agent => ({ value: agent.id, label: agent.label, hasAvatar: agent.has_avatar })))
-const feeds = computed(() => agentId.value === null ? [] : catalogue.byAgent[agentId.value] ?? [])
+watch([agentId, canRead], ([agent, allowed], _, cleanup) => {
+  if (allowed) cleanup(catalogue.retainFeeds(agent))
+}, { immediate: true, flush: 'sync' })
+const ownerOptions = computed(() => [
+  { value: null, label: t('resourceOwner.me') },
+  // Keep the active owner identifiable even when only their Goals or Memory remain.
+  ...agentChoices.agents.filter(agent => agent.id === agentId.value || catalogue.connections.some(option => option.agent_id === agent.id))
+    .map(agent => ({ value: agent.id, label: agent.label, hasAvatar: agent.has_avatar })),
+])
+const feeds = computed(() => agentId.value === null ? catalogue.personal : catalogue.byAgent[agentId.value] ?? [])
 const selectedIds = ref<number[]>([]), events = shallowRef<CalendarEvent[]>([]), executions = shallowRef<Record<string, EventExecutionSummary>>({})
 const loading = ref(false), refreshing = ref(false), error = ref(''), feedError = ref(''), stale = ref(false), sidebarOpen = ref(false)
 const selectedEvent = ref<CalendarEvent | null>(null), selectedFeed = computed(() => feeds.value.find(feed => feed.id === selectedEvent.value?.calendar_id))
@@ -197,23 +203,30 @@ async function reloadEditor(): Promise<void> {
   catch (caught) { if (alive && token === eventGeneration) $q.notify({ type: 'negative', message: apiErrorDetail(caught) ?? t('agenda.error') }) }
 }
 function resetContext(): void {
-  syncFeedId.value = null
+  syncFeedId.value = null; focusedCalendar = null; refreshing.value = false; memoryError.value = ''
   context.abort(); eventController.abort(); stateController.abort(); context = new AbortController(); feedGeneration++; eventGeneration++; stateGeneration++
   selectedIds.value = []; events.value = []; executions.value = {}; selectedEvent.value = null; editor.value = null; moving.value = null; moveBusy.value = false; settingsOpen.value = false; error.value = ''; feedError.value = ''; goalError.value = ''; stale.value = false
 }
 async function initialize(refresh = false): Promise<void> {
   const token = ++initialGeneration
   if (!canRead.value) return
-  loading.value = true; error.value = ''
+  loading.value = true; error.value = ''; choicesError.value = ''
   try {
     // A refresh keeps the current selection even when the page was opened by a link.
     const requestedId = !refresh && typeof route.query.calendar_id === 'string' && /^[1-9][0-9]*$/.test(route.query.calendar_id) ? Number(route.query.calendar_id) : null
     const mode = refresh ? 'refresh' : false
-    const [, , requestedFeed] = await Promise.all([catalogue.loadConnections(mode), agentChoices.fetchAgents(), requestedId ? calendarService.get(requestedId, context.signal) : Promise.resolve(null)])
+    const requestedAgent = refresh ? agentId.value : Number(route.query.agent_id) || null
+    const choices = Promise.all([catalogue.loadConnections(mode), agentChoices.fetchAgents()])
+    const personal = requestedId === null && requestedAgent === null
+    // My appointments remain available even if the agent directory is unavailable.
+    if (personal) void choices.catch(caught => {
+      if (alive && token === initialGeneration && !isCancelledRequest(caught)) choicesError.value = apiErrorDetail(caught) ?? t('agenda.loadError')
+    })
+    const [, requestedFeed] = await Promise.all([personal ? null : choices, requestedId ? calendarService.get(requestedId, context.signal) : null])
     if (!alive || token !== initialGeneration) return
-    const requested = refresh ? agentId.value : requestedFeed?.agent_id ?? Number(route.query.agent_id)
-    const chosen = agentOptions.value.find(agent => agent.value === requested)?.value ?? agentOptions.value.find(agent => agent.value === agentId.value)?.value ?? agentOptions.value[0]?.value ?? null
-    const changed = agentId.value !== chosen
+    const requested = requestedFeed ? requestedFeed.agent_id : requestedAgent
+    const chosen = agentChoices.agents.find(agent => agent.id === requested)?.id ?? null
+    const changed = !ready || agentId.value !== chosen
     ready = false
     if (changed) resetContext()
     if (!refresh || changed) linkedCalendar.value = requestedFeed?.id ?? null
@@ -227,22 +240,29 @@ async function initialize(refresh = false): Promise<void> {
       ready = false
       resetContext()
       agentId.value = null
-      ready = true
     }
     error.value = apiErrorDetail(caught) ?? t('agenda.loadError')
   }
   finally { if (alive && token === initialGeneration) loading.value = false }
 }
+function selectActiveFeeds(previous: Set<number>): void {
+  const selected = new Set(selectedIds.value)
+  const next = feeds.value.filter(feed => feed.active && (!previous.has(feed.id) || selected.has(feed.id))).map(feed => feed.id)
+  if (next.length !== selected.size || next.some(id => !selected.has(id))) selectedIds.value = next
+}
 async function loadFeeds(preserve = false, force: boolean | 'refresh' = false): Promise<void> {
   const agent = agentId.value, token = ++feedGeneration
-  if (!agent || !canRead.value) { loading.value = false; return }
+  if (!canRead.value) { loading.value = false; return }
   loading.value = true; feedError.value = ''
-  const previous = new Set(feeds.value.map(feed => feed.id)), existing = selectedIds.value
+  const previous = new Set(preserve ? feeds.value.filter(feed => feed.active).map(feed => feed.id) : [])
   try { await catalogue.loadFeeds(agent, force) }
-  catch (caught) { if (isCancelledRequest(caught)) return }
+  catch (caught) {
+    if (!alive || token !== feedGeneration || isCancelledRequest(caught)) return
+    feedError.value = apiErrorDetail(caught) ?? t('agenda.loadError')
+  }
   if (!alive || token !== feedGeneration || agentId.value !== agent) return
-  feedError.value = catalogue.failed[agent] ? t('agenda.loadError') : ''
-  selectedIds.value = feeds.value.filter(feed => feed.active && (!preserve || !previous.has(feed.id) || existing.includes(feed.id))).map(feed => feed.id)
+  if (agent !== null && catalogue.failed[agent]) feedError.value = t('agenda.loadError')
+  selectActiveFeeds(previous)
   if (focusedCalendar !== null) {
     selectedIds.value = feeds.value.filter(feed => feed.id === focusedCalendar && feed.active).map(feed => feed.id)
     showGoals.value = false; showMemory.value = false; focusedCalendar = null
@@ -263,7 +283,7 @@ async function loadEvents(clear = true, background = false): Promise<void> {
   stateGeneration++
   const token = ++eventGeneration, agent = agentId.value
   if (clear) { events.value = []; executions.value = {}; selectedEvent.value = null }
-  if (!agent || !hasLayers.value || !canRead.value) { events.value = []; refreshing.value = false; return }
+  if (!hasLayers.value || !canRead.value) { events.value = []; refreshing.value = false; return }
   refreshing.value = true; error.value = ''; goalError.value = ''; memoryError.value = ''
   try {
     const windows = queryWindows(days.value, timezone.value)
@@ -290,17 +310,17 @@ async function loadEvents(clear = true, background = false): Promise<void> {
     }
     await Promise.all([
       (selectedIds.value.length ? Promise.all(windows.map(window => calendarService.events(agent, window.start, window.end, selectedIds.value, eventController.signal))) : Promise.resolve([]))
-        .then(result => { publish('calendar', result.flatMap(window => window.items), result.every(window => window.complete)); if (alive && token === eventGeneration) void loadStates() })
+        .then(result => { publish('calendar', result.flatMap(window => window.items), result.every(window => window.complete)); if (agent !== null && alive && token === eventGeneration) void loadStates() })
         .catch(caught => {
           if (alive && token === eventGeneration && !isCancelledRequest(caught)) { error.value = apiErrorDetail(caught) ?? t('agenda.loadError'); publish('calendar', []) }
         }),
-      (canReadGoals.value && showGoals.value ? Promise.all(windows.map(window => goalService.agenda(agent, window.start, window.end, eventController.signal))) : Promise.resolve([]))
+      (agent !== null && canReadGoals.value && showGoals.value ? Promise.all(windows.map(window => goalService.agenda(agent, window.start, window.end, eventController.signal))) : Promise.resolve([]))
         .then(result => publish('goals', result.flatMap(window => window.items.map(goalEvent)), result.every(window => window.complete)))
         .catch(caught => {
           if (alive && token === eventGeneration && !isCancelledRequest(caught)) goalError.value = t('goal.agenda.loadError')
           publish('goals', [])
         }),
-      (canReadMemory.value && showMemory.value ? Promise.all(windows.map(window => memoryService.agenda(agent, window.start, window.end, eventController.signal))) : Promise.resolve([]))
+      (agent !== null && canReadMemory.value && showMemory.value ? Promise.all(windows.map(window => memoryService.agenda(agent, window.start, window.end, eventController.signal))) : Promise.resolve([]))
         .then(result => publish('memory', result.flatMap(window => window.items.map(memoryEvent)), result.every(window => window.complete)))
         .catch(caught => {
           if (alive && token === eventGeneration && !isCancelledRequest(caught)) memoryError.value = t('agenda.memoryLoadError')
@@ -369,21 +389,33 @@ async function move(): Promise<void> {
   finally { if (alive && token === feedGeneration) moveBusy.value = false }
 }
 watch(agentId, () => { if (!ready) return; initialGeneration++; linkedCalendar.value = null; resetContext(); void loadFeeds() }, { flush: 'sync' })
+// A connection can change while the personal calendar is already open.
+watch(() => catalogue.personal, (current, previous) => {
+  if (!ready || agentId.value !== null) return
+  if (settingsOpen.value && settingsId.value && !current.some(feed => feed.id === settingsId.value)) settingsOpen.value = false
+  if (loading.value) return
+  const active = new Set(current.filter(feed => feed.active).map(feed => feed.id))
+  if (editor.value?.detail && !active.has(editor.value.detail.calendar_id)) editor.value = null
+  if (moving.value && !active.has(moving.value.event.calendar_id)) moving.value = null
+  if (syncFeedId.value !== null && !active.has(syncFeedId.value)) syncFeedId.value = null
+  selectActiveFeeds(new Set(previous.filter(feed => feed.active).map(feed => feed.id)))
+})
 watch([date, view, timezone, selectedIds, showGoals, canReadGoals, showMemory, canReadMemory], () => { if (ready && !loading.value) void loadEvents() })
 watch([agentId, date, view, timezone], () => { if (ready) void router.replace({ query: { ...route.query, calendar_id: linkedCalendar.value ?? undefined, agent_id: agentId.value ?? undefined, date: date.value, view: view.value, timezone: timezone.value } }) })
 watch(() => [route.query.agent_id, route.query.date, route.query.view, route.query.timezone], () => {
   const requested = Number(route.query.agent_id)
-  if (agentOptions.value.some(agent => agent.value === requested)) agentId.value = requested
+  if (!route.query.calendar_id && !route.query.agent_id) agentId.value = null
+  else if (agentChoices.agents.some(agent => agent.id === requested)) agentId.value = requested
   if (validDay(route.query.date)) date.value = route.query.date
   if (views.includes(route.query.view as CalendarView)) view.value = route.query.view as CalendarView
   if (validZone(route.query.timezone)) timezone.value = route.query.timezone
 })
 watch(() => route.query.calendar_id, value => { if (ready && value) void initialize() })
-watch(canRead, allowed => { if (!allowed) { initialGeneration++; resetContext(); agentId.value = null } else void initialize() })
+watch(canRead, allowed => { if (!allowed) { ready = false; initialGeneration++; resetContext(); agentId.value = null } else void initialize() })
 watch(canEdit, allowed => { if (!allowed) { editor.value = null; moving.value = null; syncFeedId.value = null } })
-function sessionChanged(): void { const current = sessionGeneration(); if (current !== session) { session = current; initialGeneration++; resetContext(); agentId.value = null; void initialize() } }
+function sessionChanged(): void { const current = sessionGeneration(); if (current !== session) { session = current; ready = false; initialGeneration++; resetContext(); agentId.value = null; void initialize() } }
 watchEffect(cleanup => {
-  if (!canRead.value || !agentId.value || !hasLayers.value || loading.value || refreshing.value) return
+  if (!canRead.value || !hasLayers.value || loading.value || refreshing.value) return
   const stable = unchanged.value && !error.value && !goalError.value && !memoryError.value && !stale.value
     && !events.value.some(event => event.sync_state === 'pending')
     && !Object.values(executions.value).some(row => row.failed || Object.keys(row.states ?? {}).some(isActiveExecution))

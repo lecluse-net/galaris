@@ -2,14 +2,20 @@
 
 # Local agenda, providers and action execution
 
-`app.calendar` owns the canonical model for internal and external calendars. Each agent has a
-single system **Agenda** (`calendar`), created automatically without an external account;
-it cannot be disabled or deleted. Legacy additional internal agendas remain accessible, but
+`app.calendar` owns the canonical model for internal and external calendars. Each user and
+each agent has a system **Agenda** (`calendar`) created automatically without an external account.
+It cannot be disabled or deleted. Legacy additional internal agendas remain accessible, but
 new ones cannot be created. `bridge.calendar` adapts CalDAV, Google Calendar, Microsoft 365 /
 Outlook, iCloud and iCalendar subscriptions. Canonical events remain **iCalendar** (`VEVENT`, recurrence rules, exceptions and `VALARM`). An iCalendar
 file subscription is read-only.
 
 ## Configuration and authorization
+
+`GET /api/calendars/personal` ensures the signed-in user has a built-in calendar and returns
+it first, followed by calendars from the user's active connections. A personal source has
+`agent_id: null`. Connection options allow missing sources to be initialized independently.
+Search and journal access follow account ownership. The `AGENT_MANAGE_ALL` privilege grants
+no access to other users' personal accounts. Only agent calendars can launch work.
 
 DbAdmin renames `agenda` to `calendar` on the existing Service row. A legacy provider using
 that code receives an available `calendar-provider` code and keeps its connections.
@@ -25,8 +31,8 @@ integer connection parameter shared by all its agendas, with global/local inheri
 two hours by default, from 1 to 8760 hours. Google and Microsoft use account OAuth consent;
 iCloud uses an application password. See the [Agenda journey](../../user/calendar.md) for setup.
 
-`CALENDAR_ACCESS` or `CALENDAR_EDIT` permits reading within agent management scope.
-`CALENDAR_EDIT` permits commands; remote capabilities still constrain writes. MCP functions
+`CALENDAR_ACCESS` or `CALENDAR_EDIT` allows users to read their own calendars and those of
+agents they manage. `CALENDAR_EDIT` permits commands. Remote capabilities still constrain writes. MCP functions
 retain their global/local policies and active connection. Explicit calendar identities are
 checked against their agent and connection. Disabled connections/calendars are excluded from
 workers. Work details retain their own authorization. Reading a resource never grants writing.
@@ -56,9 +62,11 @@ migration is required: this redesign precedes the feature's first use.
 
 ## Local date-window queries
 
-Neither HTTP nor MCP event reads/commands contact the provider. `GET /calendars/events` takes
-an agent and selected calendars with `period=month`, `week`, `day` or `next30`. `month=YYYY-MM`
-selects another month; explicit `start`/`end` supports navigation. Boundaries use the display
+HTTP and MCP event reads and commands use the local copy. For personal calendars,
+`GET /api/calendars/events` takes up to 100 `calendar_ids` without `agent_id`. The agent view
+sends the selected agent's `agent_id` and calendars. Available periods are `month`, `week`,
+`day` and `next30`. `month=YYYY-MM` selects another month. Explicit `start` and `end` support
+navigation. Boundaries use the display
 timezone and daylight-saving rules. Requests span at most one month and return every matching
 event with `total`, `complete` and stale calendar identifiers, without event pagination or
 silent truncation. A protective 10,000-occurrence limit requires a narrower date range.

@@ -77,7 +77,7 @@ pub(super) async fn create(
         ));
     }
     Err(invalid(
-        "Each agent has one automatic personal agenda; additional calendars must come from external Tools",
+        "Each user and agent has one built-in calendar. Additional calendars require an external connection.",
     ))
 }
 

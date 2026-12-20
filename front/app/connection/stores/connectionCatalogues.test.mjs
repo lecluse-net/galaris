@@ -24,6 +24,7 @@ function catalogues(t) {
       if (path === '/connections/permission-options') return { data: [{ id: 1, agent_id: 1, service_label: label }] }
       if (path === '/calendars/connection-options') return { data: Array.from({ length: 50 }, (_, index) =>
         ({ id: index + 1, agent_id: index + 1, label })) }
+      if (path === '/calendars/personal') return { data: [{ id: 51, connection_id: 51, agent_id: null, label }] }
       if (path === '/calendars') return { data: [{ id: agent, connection_id: agent, agent_id: agent, label }] }
       if (path === '/file-share/browser/schemes') return { data: [{ scheme: 'shared', label }] }
       throw new Error(`Unexpected request to ${path}`)
@@ -131,6 +132,40 @@ test('parameter saves can complete a missing calendar without refreshing unrelat
   assert.deepEqual(state.reads, [['/file-share/browser/schemes', 1]])
   releaseOptions()
   release()
+})
+
+test('personal connection changes refresh the open calendar and discard it when closed', async t => {
+  const { calendar, service, api, state, invalidate } = catalogues(t)
+  const get = api.get
+  const external = { id: 52, connection_id: 52, agent_id: null, label: 'Connected calendar' }
+  api.get = async (path, config) => {
+    const response = await get(path, config)
+    if (path === '/calendars/connection-options' && state.revision === 2) response.data.push(external)
+    if (path === '/calendars' && config.params.connection_id === external.id) return { data: [external] }
+    return response
+  }
+  const close = calendar.retainFeeds(null)
+  await Promise.all([calendar.loadFeeds(1), calendar.loadFeeds(null)])
+  await service.personalConnections.update(52, { active: true })
+  await settle()
+  assert.deepEqual(calendar.personal.map(feed => feed.id), [51, 52])
+  assert.equal(calendar.byAgent[1][0].label, 'Synthetic version 1')
+  close()
+  state.reads.length = 0
+  await service.personalConnections.update(52, { active: false })
+  await settle()
+  assert.deepEqual(calendar.personal, [])
+  assert.deepEqual(state.reads, [])
+  const stop = calendar.retainFeeds(null)
+  await calendar.loadFeeds(null)
+  assert.deepEqual(calendar.personal.map(feed => feed.id), [51])
+  state.reads.length = 0
+  invalidate('privileges')
+  await service.personalConnections.update(52, { active: true })
+  await settle()
+  assert.deepEqual(calendar.personal, [])
+  assert.deepEqual(state.reads, [])
+  stop()
 })
 
 test('open projections deduplicate refreshes and keep only a bounded, reusable history', async t => {
@@ -338,9 +373,12 @@ test('an active denied projection is dropped, retried after a new change and iso
   await change()
   assert.equal(files.byAgent[1][0].label, 'Synthetic version 3')
   assert.equal(calendar.byAgent[1][0].label, 'Synthetic version 3')
+  await calendar.loadFeeds(null)
+  assert.equal(calendar.personal[0].label, 'Synthetic version 3')
   state.session = 'second'
   window.dispatchEvent(new Event('storage'))
   assert.deepEqual(calendar.connections, [])
+  assert.deepEqual(calendar.personal, [])
   assert.deepEqual(calendar.byAgent, {})
   assert.deepEqual(files.byAgent, {})
   await change()
@@ -348,6 +386,8 @@ test('an active denied projection is dropped, retried after a new change and iso
   await open(1)
   assert.equal(files.byAgent[1][0].label, 'Synthetic version 4')
   assert.equal(calendar.byAgent[1][0].label, 'Synthetic version 4')
+  await calendar.loadFeeds(null)
+  assert.equal(calendar.personal[0].label, 'Synthetic version 4')
   close()
 })
 

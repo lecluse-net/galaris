@@ -136,9 +136,10 @@ They are not additional sidebar menus. Use the generated map for labels in each 
 
 ## Agenda and Mail journal
 
-**Knowledge → Agenda** (`/calendar`) selects an agent and its calendars, offers Month, Week,
-Day and Schedule views and tracks work items per event. Reading requires `CALENDAR_ACCESS` or
-`CALENDAR_EDIT`; editing requires `CALENDAR_EDIT`. Connection creation remains under
+**Knowledge → Agenda** (`/calendar`) opens on **Me**, even if you have no agents.
+Use the same selector to open your agents’ calendars and track their work items.
+Month, Week, Day and Schedule views are available for all these calendars.
+Reading requires `CALENDAR_ACCESS` or `CALENDAR_EDIT`. Editing requires `CALENDAR_EDIT`. Connection creation remains under
 Services & connections. See [Agenda and Work launches](calendar.md). The former
 `/connection/calendars` link opens the same workspace. Agenda appears directly below Memory.
 The Mail journal separately uses

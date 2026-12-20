@@ -23,8 +23,13 @@ use crate::{
     },
 };
 
-/// A journal borrows the caller's snapshot only. Personal appointment
-/// grants never confer access to an agent's history or provider diagnostics.
+enum JournalEntry {
+    Synchronization,
+    Revisions(Uuid),
+    Actions(Uuid),
+}
+
+/// A shared appointment never grants access to the owner's whole journal.
 struct Journal<'a> {
     db: &'a mut PgConnection,
     calendar: i32,
@@ -38,17 +43,24 @@ impl<'a> Journal<'a> {
         Self { db, calendar, user, global, key }
     }
 
-    async fn require(&mut self, event: Option<Uuid>, historical: bool) -> Result<(), ApiError> {
+    async fn require(&mut self, entry: JournalEntry) -> Result<(), ApiError> {
+        let (event, historical, agent_only) = match entry {
+            JournalEntry::Synchronization => (None, false, false),
+            JournalEntry::Revisions(id) => (Some(id), true, false),
+            JournalEntry::Actions(id) => (Some(id), false, true),
+        };
         let visible: Option<bool> = sqlx::query_scalar(
             "SELECT $4::uuid IS NULL OR EXISTS(
                 SELECT FROM public.calendar_events e
                 WHERE e.calendar_id=f.id AND e.id=$4 AND ($5 OR e.deleted_at IS NULL))
              FROM public.calendar_feeds f
              JOIN public.connections c ON c.id=f.connection_id
-             JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
-             WHERE f.id=$1 AND f.deleted_at IS NULL AND (a.user_id=$2 OR $3)",
+             LEFT JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+             WHERE f.id=$1 AND f.deleted_at IS NULL AND (
+                 (a.id IS NOT NULL AND (a.user_id=$2 OR $3)) OR
+                 (NOT $6 AND c.active AND c.user_id=$2))",
         )
-        .bind(self.calendar).bind(self.user).bind(self.global).bind(event).bind(historical)
+        .bind(self.calendar).bind(self.user).bind(self.global).bind(event).bind(historical).bind(agent_only)
         .fetch_optional(&mut *self.db).await?;
         match visible {
             None => Err(missing("Calendar not found")),
@@ -58,7 +70,7 @@ impl<'a> Journal<'a> {
     }
 
     async fn revisions(mut self, event: Uuid, page: Page) -> Result<Vec<Revision>, ApiError> {
-        self.require(Some(event), true).await?;
+        self.require(JournalEntry::Revisions(event)).await?;
         let mut result: Vec<Revision> = sqlx::query_as(
             "SELECT contact_id,process_definition_id,revision,deleting AS deleted,created_at,
                     content_encrypted AS ical
@@ -77,7 +89,7 @@ impl<'a> Journal<'a> {
     }
 
     async fn conflicts(mut self, page: Page) -> Result<Vec<Conflict>, ApiError> {
-        self.require(None, false).await?;
+        self.require(JournalEntry::Synchronization).await?;
         let mut result: Vec<Conflict> = sqlx::query_as(
             "SELECT id AS event_id,uid,revision,deleted_at IS NOT NULL AS local_deleted,
                     remote_content_encrypted IS NULL AS remote_deleted,content_encrypted AS local_ical,
@@ -132,12 +144,12 @@ impl<'a> Journal<'a> {
     }
 
     async fn actions(mut self, event: Uuid) -> Result<Vec<Action>, ApiError> {
-        self.require(Some(event), false).await?;
+        self.require(JournalEntry::Actions(event)).await?;
         event_actions(self.db, event, self.key).await
     }
 
     async fn runs(mut self, run_id: Option<Uuid>, page: Page) -> Result<Vec<Run>, ApiError> {
-        self.require(None, false).await?;
+        self.require(JournalEntry::Synchronization).await?;
         let mut result: Vec<Run> = sqlx::query_as(
             "SELECT id,stage,state,operation_id,error_category,http_status,error_location,started_at,
                     finished_at,progress

@@ -152,9 +152,10 @@ pas autant de menus supplémentaires.
 
 ## Agenda et Journal des mails
 
-**Connaissances → Agenda** (`/calendar`) permet de sélectionner un agent et ses agendas,
-de naviguer par mois, semaine, jour ou Planning et de suivre les WorkItems par événement.
-La consultation demande `CALENDAR_ACCESS` ou `CALENDAR_EDIT` ; la modification demande
+**Connaissances → Agenda** (`/calendar`) s’ouvre sur **Moi**, même sans agent.
+Le même sélecteur donne accès aux agendas de vos agents et au suivi de leurs travaux.
+Les vues Mois, Semaine, Jour et Planning sont disponibles pour tous ces agendas.
+La consultation demande `CALENDAR_ACCESS` ou `CALENDAR_EDIT`. La modification demande
 `CALENDAR_EDIT`. La création de connexions reste dans Services & connexions.
 Voir [Agenda et lancements de travaux](calendar.md). L’ancien lien `/connection/calendars`
 ouvre le même espace.

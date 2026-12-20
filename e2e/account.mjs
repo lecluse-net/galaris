@@ -3,7 +3,7 @@ import { Client } from 'pg'
 
 // Only the disposable browser network has this PostgreSQL service. The real
 // application performs login, authorization and all actions under test.
-export async function seedAccount({ memoryGraph = false } = {}) {
+export async function seedAccount({ memoryGraph = false, calendar = false, calendarOnly = false } = {}) {
   const db = new Client({
     host: 'postgres', port: 5432, database: 'rust_test', user: 'rust_test',
     password: 'synthetic@rust:test/only', connectionTimeoutMillis: 5000,
@@ -24,6 +24,14 @@ export async function seedAccount({ memoryGraph = false } = {}) {
                AND current_database()='rust_test' AND current_user='rust_test'`)
     const user = await one(`INSERT INTO users(email,display_name,hashed_password,is_active,language)
         VALUES ($1,'Browser Tester',crypt($2,gen_salt('bf',4)),true,'fr') RETURNING id`, [email, password])
+    if (calendarOnly) {
+      const role = await one('INSERT INTO roles(code) VALUES($1) RETURNING id', [`calendar-${suffix}`])
+      await one(`INSERT INTO role_privileges(role_id,privilege_id)
+          SELECT $1,id FROM privileges WHERE code='CALENDAR_EDIT' RETURNING privilege_id`, [role.id])
+      await one('INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true) RETURNING role_id', [user.id, role.id])
+      await db.query('COMMIT')
+      return { email, password }
+    }
     await one(`INSERT INTO assignments(user_id,role_id,is_default)
         SELECT $1,id,true FROM roles WHERE code='admin' RETURNING role_id`, [user.id])
     const title = await one("INSERT INTO titles(label,gender) VALUES ($1,'M') RETURNING id", [`Browser ${suffix}`])
@@ -34,6 +42,10 @@ export async function seedAccount({ memoryGraph = false } = {}) {
         SELECT id,$1,true FROM services WHERE code='chat' RETURNING id,service_id`, [agent.id])
     await db.query(`INSERT INTO connections(service_id,agent_id,active)
         SELECT id,$1,true FROM services WHERE code IN ('process','document','file_sharing','project')`, [agent.id])
+    if (calendar) {
+      await one(`INSERT INTO connections(service_id,agent_id,active,singleton_key)
+          SELECT id,$1,true,0 FROM services WHERE code='calendar' RETURNING id`, [agent.id])
+    }
     const human = await one(`INSERT INTO messenger_users(id,service_id,galaris_user_id,external_id,display_name,is_ai)
         VALUES (gen_random_uuid(),$1,$2,$3,'Browser Tester',false) RETURNING id`, [chat.service_id, user.id, `user:${user.id}`])
     const assistant = await one(`INSERT INTO messenger_users(id,service_id,agent_id,external_id,display_name,is_ai)
@@ -58,7 +70,7 @@ export async function seedAccount({ memoryGraph = false } = {}) {
         JOIN keys b ON b.i=(a.i+offsets.step)%3000`, [agent.id])
     }
     await db.query('COMMIT')
-    return { email, password, agent_id: agent.id, rooms }
+    return { email, password, agent_id: agent.id, agent_label: `Browser ${suffix}`, rooms }
   } finally {
     // Closing also rolls back a failed seed.
     await db.end()

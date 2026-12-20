@@ -268,7 +268,7 @@
           <q-linear-progress v-if="previewLoading" indeterminate color="primary" />
           <q-banner v-if="previewError" role="alert" class="q-ma-md">
             {{ previewError }}
-            <template #action><q-btn outline color="primary" :label="t('common.retry')" @click="loadPreview" /></template>
+            <template #action><q-btn outline color="primary" :label="t('common.retry')" @click="previewPersonal ? reloadPersonal() : loadPreview()" /></template>
           </q-banner>
           <q-banner v-if="saveError" dense inline-actions class="bg-negative text-white">
             <template #avatar>
@@ -371,7 +371,7 @@ const SESSION_FILTER_USER_KEY = 'connection_filter_user_id'
 const SESSION_FILTER_AGENT_KEY = 'connection_filter_agent_id'
 const SESSION_FILTER_TOOL_KEY = 'connection_filter_service_id'
 const SESSION_FILTER_STATE_KEY = 'connection_filter_state'
-const props = defineProps<{ previewConnectionId?: number }>()
+const props = defineProps<{ previewConnectionId?: number; previewPersonal?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
 
 type ConnectionRow = Connection | PersonalConnection
@@ -410,13 +410,16 @@ const privilegeStore = usePrivilegeStore()
 const canEdit = computed(() => privilegeStore.hasPrivilege(privileges.CONNECTION_EDIT))
 const canTest = computed(() => canEdit.value || privilegeStore.hasPrivilege(privileges.CONNECTION_ACCESS))
 const listActive = ref(!props.previewConnectionId)
-// A standalone preview uses the same service options without opening personal accounts.
+// Agent previews need service options but must not load personal accounts.
 useActiveCatalogueReader(
-  () => props.previewConnectionId && canTest.value ? 'connection-options' : undefined,
+  () => props.previewConnectionId && !props.previewPersonal && canTest.value ? 'connection-options' : undefined,
   key => retainStoreCatalogue(serviceStore, key),
 )
 const { accounts, users, managementScope, services: personalServices, owner, session, canBrowse, failed: personalFailed,
-  loading: personalLoading, reload: reloadPersonal } = useWorkspaceAccounts({ enabled: listActive })
+  loading: personalLoading, reload: reloadPersonal } = useWorkspaceAccounts({
+    enabled: computed(() => listActive.value || Boolean(props.previewPersonal && canEdit.value)),
+    selfOnly: props.previewPersonal,
+  })
 const personalById = computed(() => new Map(accounts.value.map(row => [row.id, row])))
 const targetUser = ref<number | null>(null)
 const userOptions = computed(() => {
@@ -1102,7 +1105,20 @@ async function loadPreview(): Promise<void> {
     if (request === previewRequest) previewLoading.value = false
   }
 }
-onMounted(() => props.previewConnectionId ? loadPreview() : loadConnectionsTab())
+if (props.previewPersonal && props.previewConnectionId) {
+  const id = props.previewConnectionId
+  watch(personalLoading, loading => {
+    if (!showDialog.value || currentPersonal.value) return
+    previewLoading.value = loading
+    previewError.value = ''
+    if (loading) return
+    const account = personalById.value.get(id)
+    if (account && canEditSettings(account)) void openDialog(account)
+    else previewError.value = t('connection.personal.loadError')
+  }, { immediate: true })
+} else {
+  onMounted(() => props.previewConnectionId ? loadPreview() : loadConnectionsTab())
+}
 let returningFromInactive = false
 onDeactivated(() => { returningFromInactive = true; listActive.value = false })
 onActivated(() => {

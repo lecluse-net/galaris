@@ -20,7 +20,7 @@ export function accountLabel(account: PersonalConnection): string {
   return [account.service_label, identity, '#' + account.id].filter(Boolean).join(' · ')
 }
 
-export function useWorkspaceAccounts({ files, enabled }: { files?: Ref<boolean>; enabled?: Ref<boolean> } = {}) {
+export function useWorkspaceAccounts({ files, enabled, selfOnly = false }: { files?: Ref<boolean>; enabled?: Ref<boolean>; selfOnly?: boolean } = {}) {
   const auth = useAuthStore()
   const access = usePrivilegeStore()
   const catalogue = useServiceStore()
@@ -36,7 +36,7 @@ export function useWorkspaceAccounts({ files, enabled }: { files?: Ref<boolean>;
   const services = computed(() => catalogue.connectionOptions.filter(service => service.can_disable
     && (service.has_mail || service.has_calendar || service.has_carddav || service.has_file_share)))
   const managementScope = computed(() => {
-    if (files || !canManage.value) return 'self'
+    if (files || selfOnly || !canManage.value) return 'self'
     if (access.hasPrivilege(privileges.CONNECTION_MANAGE_ALL)) return 'all'
     return access.hasPrivilege(privileges.CONNECTION_MANAGE_TEAM) ? 'team' : 'self'
   })
