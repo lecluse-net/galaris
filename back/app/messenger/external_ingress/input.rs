@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 use uuid::Uuid;
 
+use super::super::requests;
 use super::{IngressError, RoomKind, Scope, Tx, lock_scope};
 use crate::app::agent::dialogue::lock_human_dialogue;
 
@@ -248,12 +249,12 @@ pub(crate) async fn live_contact_authority(
     })
 }
 
-/// Persist a pending decision. This does not publish an approval request
-/// externally; its owner must separately project the pending decision.
+/// Commit the manager's prompt and its decision with the paused round.
 pub(crate) async fn ensure_pending_contact(
     db: &mut Tx<'_>,
     scope: Scope,
     input: &ExternalInput,
+    language: &str,
     question: &str,
 ) -> Result<Uuid, IngressError> {
     if question.trim().is_empty() || question.contains('\0') || question.chars().count() > 8_000 {
@@ -264,27 +265,19 @@ pub(crate) async fn ensure_pending_contact(
     else {
         return Err(IngressError::Revoked);
     };
-    // A previous manager's grant cannot be inherited by a new manager.
-    sqlx::query(
-        "UPDATE public.permission_decisions SET deleted_at=clock_timestamp()
-         WHERE agent_id=$1 AND permission_key=$2 AND approver_user_id<>$3 AND deleted_at IS NULL",
+    requests::request_permission(
+        db,
+        requests::Request {
+            agent: scope.agent_id,
+            manager,
+            key: &key,
+            language,
+            question,
+            always: None,
+        },
     )
-    .bind(scope.agent_id)
-    .bind(&key)
-    .bind(manager)
-    .execute(&mut **db)
-    .await?;
-    sqlx::query(
-        "INSERT INTO public.permission_decisions(id,agent_id,permission_key,approver_user_id,question)
-         VALUES(gen_random_uuid(),$1,$2,$3,$4)
-         ON CONFLICT(agent_id,permission_key) WHERE deleted_at IS NULL DO NOTHING",
-    )
-    .bind(scope.agent_id)
-    .bind(&key)
-    .bind(manager)
-    .bind(question)
-    .execute(&mut **db)
-    .await?;
+    .await
+    .map_err(|_| sqlx::Error::Protocol("Contact permission request unavailable".into()))?;
     sqlx::query_scalar(
         "SELECT id FROM public.permission_decisions
          WHERE agent_id=$1 AND permission_key=$2 AND approver_user_id=$3

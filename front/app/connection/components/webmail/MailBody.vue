@@ -67,7 +67,7 @@ const content = computed(() => {
     RETURN_DOM_FRAGMENT: true, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
     ALLOWED_TAGS: 'a img p br hr span div center h1 h2 h3 h4 h5 h6 strong em b i s u small sup sub pre code blockquote ul ol li table tr th td tbody thead tfoot caption'.split(' '),
     ALLOWED_ATTR: 'href title alt style rowspan colspan width height align bgcolor data-mail-index'.split(' '),
-  })
+  }) ?? document.createDocumentFragment()
   let remote = false
   let quoted = false
   const ids = new Set<string>()

@@ -258,9 +258,17 @@ async fn postgres_external_input_keeps_pending_contact_and_admits_one_exact_roun
     };
     assert_eq!(input.contact_key(), key);
     assert!(manager > 0);
-    let permission = ensure_pending_contact(&mut db, scope, &input, "First request.").await?;
+    sqlx::query(
+        "INSERT INTO public.connections(agent_id,service_id,active)
+         SELECT $1,id,true FROM public.services WHERE code='chat'",
+    )
+    .bind(scope.agent_id)
+    .execute(&mut *db)
+    .await?;
+    let permission = ensure_pending_contact(&mut db, scope, &input, "en", "First request.").await?;
     assert_eq!(
-        ensure_pending_contact(&mut db, scope, &input, "Must not replace first request.").await?,
+        ensure_pending_contact(&mut db, scope, &input, "en", "Must not replace first request.")
+            .await?,
         permission
     );
     let question = sqlx::query_scalar::<_, String>(
@@ -307,12 +315,18 @@ async fn postgres_external_input_keeps_pending_contact_and_admits_one_exact_roun
         mark_admitted(&mut db, scope, &input, round).await,
         Err(IngressError::Revoked)
     ));
-    sqlx::query(
-        "UPDATE public.permission_decisions SET allowed=true,answered_at=clock_timestamp() WHERE id=$1",
+    // The manager must be able to answer one durable prompt after redelivery.
+    let prompts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.messenger_interactions
+         WHERE metadata->>'permission_decision_id'=$1 AND status='PENDING'",
     )
-    .bind(permission)
-    .execute(&mut *db)
+    .bind(permission.to_string())
+    .fetch_one(&mut *db)
     .await?;
+    assert_eq!(prompts, 1);
+    crate::app::messenger::decisions::resolve(&mut db, permission, manager, "allow", None)
+        .await
+        .expect("manager can accept the contact in Permissions");
     assert!(matches!(
         contact_authority(&mut db, scope, &input).await?,
         ContactAuthority::Allowed

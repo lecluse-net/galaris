@@ -75,7 +75,7 @@ pub(crate) async fn lock_target(
     if !lock_text_room(db, room).await? {
         return Ok(None);
     }
-    lock_membership(db, room, user, true).await
+    text_target(db, room, user).await
 }
 
 /// A private draft can still be recovered when the room cannot send.
@@ -94,7 +94,7 @@ pub(crate) async fn lock_draft_target(
     if locked.is_none() {
         return Ok(None);
     }
-    lock_membership(db, room, user, false).await
+    lock_membership(db, room, user, false).await.map_err(|_| InferenceError::Storage)
 }
 
 async fn lock_membership(
@@ -102,7 +102,7 @@ async fn lock_membership(
     room: Uuid,
     user: i32,
     require_active: bool,
-) -> Result<Option<Target>, InferenceError> {
+) -> Result<Option<Target>, sqlx::Error> {
     sqlx::query_as::<_, Target>(concat!(
         "SELECT r.id AS room_id, c.id AS connection_id, c.agent_id, s.id AS service_id,
                 r.external_id AS locator, r.topic_id, human.galaris_user_id AS requester,
@@ -117,7 +117,6 @@ async fn lock_membership(
     .bind(require_active)
     .fetch_optional(&mut **db)
     .await
-    .map_err(|_| InferenceError::Storage)
 }
 
 /// The tool has locked all candidate rooms in ID order. Apply the same
@@ -155,6 +154,15 @@ pub(crate) async fn text_target(
     room: Uuid,
     user: i32,
 ) -> Result<Option<Target>, InferenceError> {
+    text_target_for_snapshot(db, room, user).await.map_err(|_| InferenceError::Storage)
+}
+
+/// Keep the PostgreSQL error so a repeatable read can retry authorization.
+pub(crate) async fn text_target_for_snapshot(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    user: i32,
+) -> Result<Option<Target>, sqlx::Error> {
     lock_membership(db, room, user, true).await
 }
 

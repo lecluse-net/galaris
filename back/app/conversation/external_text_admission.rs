@@ -111,8 +111,9 @@ async fn admit_in(db: &mut Tx<'_>, scope: Scope, source: Uuid) -> Result<Admissi
                 return Err(IngressError::Invalid);
             }
             let round = attach(db, &input, paused.as_ref(), true).await?;
-            let question = consent_question(db, manager, input.sender_id(), scope.protocol).await?;
-            let decision = ensure_pending_contact(db, scope, &input, &question).await?;
+            let language = language(db, Some(manager)).await?;
+            let question = consent_question(language, input.sender_id(), scope.protocol);
+            let decision = ensure_pending_contact(db, scope, &input, language, &question).await?;
             Ok(Admission::AwaitingConsent { round, decision })
         }
         ContactAuthority::Refused => {
@@ -331,12 +332,7 @@ async fn language(db: &mut Tx<'_>, user: Option<i32>) -> Result<&'static str, sq
     })
 }
 
-async fn consent_question(
-    db: &mut Tx<'_>,
-    manager: i32,
-    sender: &str,
-    protocol: &str,
-) -> Result<String, sqlx::Error> {
+fn consent_question(language: &str, sender: &str, protocol: &str) -> String {
     let label = match protocol {
         "whatsapp" => "WhatsApp",
         "one_bot" => "OneBot",
@@ -344,11 +340,11 @@ async fn consent_question(
         "matrix" => "Matrix",
         _ => "Telegram",
     };
-    Ok(match language(db, Some(manager)).await? {
+    match language {
         "fr" => format!("Autoriser cet agent à répondre au contact {label} {sender} ?"),
         "zh" => format!("是否允许此代理回复 {label} 联系人 {sender}？"),
         _ => format!("Allow this agent to reply to {label} contact {sender}?"),
-    })
+    }
 }
 
 #[cfg(test)]
