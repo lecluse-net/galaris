@@ -211,7 +211,17 @@ online_running() {
             select(.Service == "frontend" or .Service == "back" or .Service == "rust-backend" or
                    .Service == "backend" or .Service == "edge")] |
             if ($inventory | length) == 0 then "new"
-            elif any(.Service=="backend") then error("Unsupported Python installation. Direct migration is no longer available.")
+            elif any(.Service=="backend") then
+                if any(.Service=="back" or .Service=="rust-backend" or .Service=="edge") then
+                    error("Mixed server installations")
+                elif any(.State!="exited") or
+                     ($inventory | any((.Service=="ssh-executor" or .Service=="code-executor" or
+                         .Service=="browser-executor") and .State!="exited")) then
+                    error("Python migration requires a verified backup and make stop before make update. The running site has not been stopped.")
+                elif length==2 and (map(.Service) | sort)==["backend","frontend"] then
+                    map(select(.Service=="backend"))[0].ID |
+                    if test("^[a-f0-9]{64}$") then "python " + . else error("Invalid Python container identity") end
+                else error("Expected one stopped Python backend and frontend") end
             elif any(.Service=="rust-backend") then
                 if any(.Service=="back" or .Service=="backend") then error("Mixed server installations")
                 elif all(.State == "exited" or .State == "created") then
@@ -225,9 +235,10 @@ online_running() {
 }
 
 online_require_stopped() {
-    local state
+    local state expected=stopped
     state=$(online_running "$@") || return
-    [[ "$state" == "stopped${previous_server:+ $previous_server}" ]] ||
+    if [[ "${python_upgrade:-false}" == true ]]; then expected=python; fi
+    [[ "$state" == "$expected${previous_server:+ $previous_server}" ]] ||
         online_fail 'Application traffic resumed or the installation changed. Refusing offline convergence.'
 }
 
@@ -243,11 +254,13 @@ online_before_update() {
     }
     application_state=${application_state##*$'\n'}
     previous_server=
+    python_upgrade=false
     if [[ "$application_state" == new && -z "${VERSION:-}${RELEASE_DIR:-}" && ! -e "$online" && ! -L "$online" ]]; then
         return 0
     fi
-    if [[ "$application_state" =~ ^stopped\ ([a-f0-9]{64})$ ]]; then
-        previous_server=${BASH_REMATCH[1]}
+    if [[ "$application_state" =~ ^(stopped|python)\ ([a-f0-9]{64})$ ]]; then
+        previous_server=${BASH_REMATCH[2]}
+        if [[ "${BASH_REMATCH[1]}" == python ]]; then python_upgrade=true; fi
         application_state=stopped
         if [[ -e "$pending" || -n "${RELEASE_DIR:-}" ]]; then
             online_fail 'The previous server requires an offline source update without a pending handover.'

@@ -66,21 +66,7 @@ async fn claude_checkout_with_ssh_migrates_visible_python_history_without_replay
 
 async fn rebuild_python_history(with_checkout: bool) {
     let pool = test_pool().await;
-    let binary = PathBuf::from(
-        std::env::var_os("GALARIS_TEST_CLAUDE_CLI").expect("set the bundled CLI path"),
-    );
-    let version = tokio::process::Command::new(&binary)
-        .arg("--version")
-        .output()
-        .await
-        .unwrap();
-    assert!(version.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&version.stdout)
-            .split_whitespace()
-            .next(),
-        Some("2.1.328")
-    );
+    let binary = verified_claude_cli().await;
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());

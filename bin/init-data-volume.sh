@@ -4,8 +4,9 @@ set -euo pipefail
 echo 'Preparing application data directory permissions...'
 owner=(--user 0:0)
 options=()
-if [[ "${1:-}" == --runs-only ]]; then
+if [[ "${1:-}" == --runs-only || "${1:-}" == --from-python ]]; then
     # Existing sites prepare new directories as their installed data owner.
+    # A Python source must already have the original volume marker and files.
     owner=()
     options=("$1")
     shift

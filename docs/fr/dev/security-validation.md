@@ -219,8 +219,10 @@ vérifier une connexion et un téléchargement de pièce jointe.
 
 `UPGRADE_FROM=référence make tests-upgrade` et `UPGRADE_SOURCE=chemin make tests-upgrade`
 construisent le serveur Rust précédent avec son Dockerfile et ses dépendances
-verrouillées. GitHub utilise le dernier tag sémantique compatible parmi les ancêtres
-du parent du candidat. En son absence, GitHub teste le parent, comme GitLab.
+verrouillées. Pour les deux versions Python, utilisez `UPGRADE_FROM=0.3.1`
+ou `UPGRADE_FROM=9d41762d` avec `make tests-upgrade`. La CI fonctionnelle
+complète conserve ces deux références. GitHub teste aussi le dernier tag Rust
+compatible parmi les ancêtres du parent du candidat ou, à défaut, ce parent. GitLab teste son parent.
 Le serveur historique crée les données et vérifie le retour arrière. Une image
 historique immuable fournie par `UPGRADE_PREVIOUS_RUST_IMAGE` reste réutilisée telle quelle.
 `make tests-release-check` protège cette séparation, l’arrêt sur échec de construction et

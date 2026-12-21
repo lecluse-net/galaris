@@ -47,7 +47,7 @@ chmod +x "$sandbox/tools/docker"
 export PATH="$sandbox/tools:$PATH"
 git init -q --initial-branch=main "$seed"
 cp "$repo/"{Makefile,compose.yaml,compose.tools.yaml} "$seed/"
-cp "$repo/bin/"{start-rust-only,init-rust-runtime,init-data-volume,update-journal,update-source}.sh "$repo/bin/redact-update-log.awk" "$seed/bin/"
+cp "$repo/bin/"{start-rust-only,upgrade-python,init-rust-runtime,init-data-volume,update-journal,update-source}.sh "$repo/bin/redact-update-log.awk" "$seed/bin/"
 printf '.env\n/artifacts/\ncompose.override.yaml\n' > "$seed/.gitignore"
 git -C "$seed" add .
 git -C "$seed" commit -qm 'Companion-only fixture'
@@ -128,15 +128,19 @@ failure=symlink run_update GIT_UPDATE=0 VERSION=missing
 check_start
 target=_update-backend run_update
 check_start
-for layout in yes active-worker missing-front duplicate mixed; do
-    TEST_PYTHON_SERVER=$layout refuse_selection GIT_UPDATE=0
-    grep -q "Unsupported Python installation" "$sandbox/output.log"
-done
 TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0
-grep -q "Unsupported Python installation" "$sandbox/output.log"
+grep -q 'make stop' "$sandbox/output.log"
+TEST_PYTHON_SERVER=yes TEST_FRONTEND_STATE=running refuse_selection GIT_UPDATE=0
+grep -q 'make stop' "$sandbox/output.log"
+TEST_PYTHON_SERVER=active-worker refuse_selection GIT_UPDATE=0
+grep -q 'make stop' "$sandbox/output.log"
+for layout in missing-front duplicate mixed; do
+    TEST_PYTHON_SERVER=$layout refuse_selection GIT_UPDATE=0
+    grep -Eq 'Mixed server installations|Expected one stopped Python backend and frontend' "$sandbox/output.log"
+done
 mkdir -p "$site/artifacts/.dbadmin-pending/python-interrupted"
 refuse_selection GIT_UPDATE=0
-grep -q "Interrupted Python migration" "$sandbox/output.log"
+grep -q "Invalid Python transition checkpoint" "$sandbox/output.log"
 rmdir "$site/artifacts/.dbadmin-pending/"{python-interrupted,}
 TEST_PREVIOUS_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0
 TEST_PREVIOUS_SERVER=yes run_update GIT_UPDATE=0

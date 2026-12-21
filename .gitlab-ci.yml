@@ -108,6 +108,15 @@ images:
     expire_in: 30 days
     paths: [artifacts/security/]
 
+python-upgrade:
+  timeout: 120m
+  extends: .full-functional
+  stage: verify
+  parallel:
+    matrix:
+      - UPGRADE_FROM: ["0.3.1", "9d41762d8cc78cb75245a167d01ed1d617f13703"]
+  script: ["make tests-upgrade"]
+
 recovery:
   timeout: 120m
   extends: .full-functional

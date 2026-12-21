@@ -11,7 +11,7 @@ tests restent l’autorité sur le comportement.
 
 - 76 modules backend déclarés ;
 - 39 modules frontend déclarés ;
-- 706 arêtes de dépendance backend ;
+- 708 arêtes de dépendance backend ;
 - 239 arêtes de dépendance frontend ;
 - 449 arêtes entre domaines `app`/`bridge` ;
 - 114 paires de domaines directement bidirectionnelles ;
@@ -840,6 +840,8 @@ tests restent l’autorité sur le comportement.
 | `core.authorize` | `core.params` | `back/core/authorize/accessors.rs` |
 | `core.authorize` | `core.store` | `back/core/authorize/catalogue.rs` |
 | `core.authorize` | `core.user` | `back/core/authorize/audience.rs`, `back/core/authorize/mod.rs` |
+| `core.dbadmin` | `core.backup_validation` | `back/core/dbadmin/volume/python.rs` |
+| `core.dbadmin` | `core.params` | `back/core/dbadmin/volume.rs` |
 | `core.dbadmin` | `core.settings` | `back/core/dbadmin/driver/postgresql/connection.rs` |
 | `core.dbadmin` | `core.store` | `back/core/dbadmin/dataset.rs`, `back/core/dbadmin/mod.rs`, `back/core/dbadmin/table.rs`, `back/core/dbadmin/table/load.rs` |
 | `core.params` | `core.dbadmin` | `back/core/params/mod.rs`, `back/core/params/models.rs` |

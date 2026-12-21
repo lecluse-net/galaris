@@ -29,6 +29,13 @@ the previous version, restore the pre-upgrade backup and matching files first,
 then start the original images. `make tests-install` exercises a fresh installation on disposable
 volumes. `make tests-backup` exercises backup and restore.
 
+Direct source migration from Python `0.3.1` or the last Python revision of
+`main` (`9d41762d`) requires a [stopped installation](../admin/installation.md).
+The Rust server verifies the project, data owner, volumes, PostgreSQL connection
+and encrypted signing key before convergence. It prepares new directories with
+the installed identity. If DbAdmin fails, retain the stopped containers and retry
+`make update` from the same sources. Never start Python against the migrated database.
+
 To qualify local images against disposable historical data, run
 `bash bin/test-rust-deployment.sh` with `RUST_DEPLOYMENT_PREVIOUS_IMAGE`,
 `RUST_DEPLOYMENT_TEST_IMAGE` (Rust) and `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` (frontend).

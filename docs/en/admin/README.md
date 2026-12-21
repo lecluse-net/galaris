@@ -1155,6 +1155,11 @@ appended to the container's main-process logs.
 
 ### Changes after 0.3.0
 
+From Python source installations of `0.3.1` or `main` (`9d41762d`), follow the
+[offline migration procedure](installation.md) with a verified backup. Retain
+the stopped containers after `make stop` so `make update` can verify the original
+installation. The changes below include work still in development.
+
 - Legacy Mail and Calendar connections become custom provider Services, preserving
   parameters and history. The [catalogue](../user/services.md) creates local copies;
   refreshing it never replaces your Services.

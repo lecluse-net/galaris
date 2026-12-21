@@ -130,7 +130,10 @@ cover the filtered list, children and the latest attempt, including historical r
 Reads and per-call costs use the current role’s agent scope. Draft edits check the Work revision.
 
 On a new project, `make update` initializes empty storage and an empty database.
-Direct updates require an existing Rust installation.
+For Python sources from `0.3.1` or `main` (`9d41762d`), follow the
+[offline procedure](../admin/installation.md). After backup and `make stop`, keep
+the containers and run `make update` with the new sources. Other historical layouts
+require a compatible intermediate release.
 
 Run `make update` to rebuild from source. Add `VERSION=<reference>` to select
 a compatible revision. Keep the Compose project, mounts and keys. If setup

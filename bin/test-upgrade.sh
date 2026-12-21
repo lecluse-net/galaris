@@ -66,6 +66,21 @@ else
   previous_ref=$(git rev-parse --verify --end-of-options "$ref^{commit}")
   git archive "$previous_ref" | tar -x -C "$upgrade_root"
   previous_source=$upgrade_root
+  # Never execute a retired server against operator configuration. These two
+  # archived source fixtures are independent of immutable release evidence.
+  case "$previous_ref" in
+    57185cde3413abe9dfdb4cfd33a6071b80cdb188) python_version=0.3.1 ;;
+    9d41762d8cc78cb75245a167d01ed1d617f13703) python_version=main ;;
+    *) python_version= ;;
+  esac
+  if [[ -n "$python_version" ]]; then
+    env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
+      BUILDX_CONFIG="${BUILDX_CONFIG:-}" BUILDX_BUILDER="${BUILDX_BUILDER:-}" \
+      RUST_TEST_PROFILE="${RUST_TEST_PROFILE:-release}" \
+      UPGRADE_CANDIDATE_RUST_IMAGE="${UPGRADE_CANDIDATE_RUST_IMAGE:-}" \
+      bash bin/test-upgrade-python.sh "$previous_source" "$python_version" "$previous_ref"
+    exit
+  fi
 fi
 if [[ ! -f "$previous_source/back/Cargo.toml" || ! -f "$previous_source/compose.rust-only.yaml" ||
       ! -f "$previous_source/compose.test-dbadmin.yaml" ]]; then

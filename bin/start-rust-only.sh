@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Initialize or update an installed source stack without changing its storage identity.
+# Switch an installed source stack to the standalone Rust server. Keep the
+# existing database contract and preserve the original storage.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source bin/update-journal.sh
@@ -46,6 +47,14 @@ installed_identity() {
     source_installation "$installed" || return
     local extra
     extra=$("${base[@]}" ps --all --quiet backend) || return
+    if [[ "${python_upgrade:-false}" == true ]]; then
+        if [[ "$extra" != "$installed" ]]; then
+            echo 'The installed Python server changed.' >&2
+            return 2
+        fi
+        python_identity "$installed"
+        return
+    fi
     identity=$(docker inspect --format '{{.Config.User}}' "$installed") || return
     deployment=$(docker inspect --format '{{index .Config.Labels "io.galaris.deployment"}}' "$installed") || return
     if [[ "$deployment" != rust-only-v1 || -n "$extra" ]]; then
@@ -66,6 +75,20 @@ preflight() {
         return 2
     fi
     "${standalone[@]}" config --quiet || return
+    if [[ "$check_only" == true ]]; then
+        # A previous VERSION attempt may already have selected these sources
+        # before refusing a running Python site. Recheck after the explicit stop.
+        local legacy state
+        legacy=$("${base[@]}" ps --all --quiet backend) || return
+        if [[ -n "$legacy" ]]; then
+            source bin/online-update.sh
+            source bin/upgrade-python.sh
+            state=$(online_running "${base[@]:2}") || return
+            [[ "$state" == "python $legacy" ]] || { echo 'Unverified Python installation.' >&2; return 2; }
+            python_upgrade=true
+            previous_server=$legacy
+        fi
+    fi
     installed_identity >/dev/null
 }
 # Source selection already holds the maintenance lock. Check the installed
@@ -78,19 +101,34 @@ fi
 update_journal_start
 source bin/online-update.sh
 update_check_fence
+for checkpoint in "$update_dbadmin_pending"/python-*; do
+    [[ -e "$checkpoint" || -L "$checkpoint" ]] || continue
+    source bin/upgrade-python.sh
+    update_journal_command resume-python-transition python_resume "$checkpoint"
+done
 online_before_update "$@"
 if [[ "$application_state" == new ]]; then
     source bin/init-rust-only.sh
     exit 0
 fi
+if [[ "$python_upgrade" == true ]]; then
+    source bin/upgrade-python.sh
+fi
 update_journal_command rust-only-preflight preflight
 update_stage build
-if [[ "$application_state" == running && "${APP_ENV-prod}" == dev ]]; then
+if [[ "$python_upgrade" == true ]]; then
+    # The old executors use a different control socket mount.
+    update_journal_command rust-only-build "${standalone[@]}" build
+    update_stage python-installation
+    update_journal_command confirm-python-offline online_require_stopped "$@"
+    update_journal_command verify-python-installation python_installation
+    update_journal_command verify-python-database python_database
+elif [[ "$application_state" == running && "${APP_ENV-prod}" == dev ]]; then
     update_journal_command rust-only-build "${standalone[@]}" build back
 else
     update_journal_command rust-only-build "${standalone[@]}" build back frontend
 fi
-if [[ "$application_state" == stopped ]]; then
+if [[ "$application_state" == stopped && "$python_upgrade" != true ]]; then
     update_journal_command browser-build "${standalone[@]}" build browser-executor
 fi
 
@@ -120,7 +158,11 @@ fi
 update_journal_command confirm-offline online_require_stopped "${base[@]:2}"
 update_stage data-volume
 update_journal_command verify-installed-storage installed_identity
-update_journal_command initialize-run-storage bash bin/init-data-volume.sh --runs-only "$@"
+if [[ "$python_upgrade" == true ]]; then
+    update_journal_command initialize-python-storage bash bin/init-data-volume.sh --from-python "$@"
+else
+    update_journal_command initialize-run-storage bash bin/init-data-volume.sh --runs-only "$@"
+fi
 update_journal_command check-data-volume check_storage
 
 # The common fence stops all application traffic, synchronizes with native

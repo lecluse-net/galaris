@@ -206,9 +206,10 @@ authorized attachment download afterwards.
 
 `UPGRADE_FROM=reference make tests-upgrade` and `UPGRADE_SOURCE=path make tests-upgrade`
 build the previous Rust backend with its own Dockerfile and locked dependencies.
-GitHub selects the latest compatible semantic tag among the candidate parent’s ancestors.
-If none exists, GitHub tests the parent, as GitLab does.
-The historical server seeds data and verifies rollback.
+For the two Python baselines, use `UPGRADE_FROM=0.3.1` or `UPGRADE_FROM=9d41762d`
+with `make tests-upgrade`. Full functional CI retains both revisions. GitHub
+also tests the latest compatible Rust release among the parent’s ancestors, falling back to the parent.
+GitLab tests its parent. The historical server seeds data and verifies rollback.
 An immutable image supplied with `UPGRADE_PREVIOUS_RUST_IMAGE`
 is reused unchanged. `make tests-release-check` protects that separation, stopping on
 build failures and retaining supplied images. The complete rehearsal still uses temporary

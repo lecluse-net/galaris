@@ -205,10 +205,16 @@ jobs:
           retention-days: 7
 
   restore:
-    name: Restore and runtime recovery
+    name: Restore and runtime recovery / ${{ matrix.baseline }}
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.full == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: [previous-release, "0.3.1", "9d41762d8cc78cb75245a167d01ed1d617f13703"]
+    env:
+      UPGRADE_FROM: ${{ matrix.baseline }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,8 +224,10 @@ jobs:
           cp .env.example .env
           sed -i 's/^APP_ENV=prod$/APP_ENV=test/' .env
           bash bin/update-secrets.sh
-      - run: make tests-restore
+      - if: matrix.baseline == 'previous-release'
+        run: make tests-restore
       - name: Select previous compatible release or parent
+        if: matrix.baseline == 'previous-release'
         run: |
           set -euo pipefail
           previous=HEAD^
@@ -235,7 +243,8 @@ jobs:
           echo "Upgrade baseline: $previous ($(git rev-parse "$previous^{commit}"))"
       - name: Rehearse populated database upgrade
         run: make tests-upgrade
-      - run: make tests-executor
+      - if: matrix.baseline == 'previous-release'
+        run: make tests-executor
 
   dependency-review:
     name: Dependency review

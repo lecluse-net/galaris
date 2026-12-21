@@ -47,21 +47,7 @@ async fn provider(
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_agent_official_claude_deep_asks_after_a_retained_list_turn() {
     let pool = test_pool().await;
-    let binary = PathBuf::from(
-        std::env::var_os("GALARIS_TEST_CLAUDE_CLI").expect("set the bundled CLI path"),
-    );
-    let version = tokio::process::Command::new(&binary)
-        .arg("--version")
-        .output()
-        .await
-        .unwrap();
-    assert!(version.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&version.stdout)
-            .split_whitespace()
-            .next(),
-        Some("2.1.328")
-    );
+    let binary = verified_claude_cli().await;
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());

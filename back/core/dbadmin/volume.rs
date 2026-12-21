@@ -6,6 +6,7 @@ use std::{collections::BTreeSet, env, time::Duration};
 
 #[cfg(target_os = "linux")]
 mod prepare;
+mod python;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +33,10 @@ pub(crate) async fn command(arguments: &[String]) -> Option<Result<(), String>> 
             Err(error) => Err(error),
         },
         ("empty-database", []) => empty_database(None).await,
+        ("python-layout", [directory, project]) => input()
+            .and_then(|v| python::layout(&v, directory, project).map_err(String::from))
+            .map(|out| print!("{out}")),
+        ("verify-python-database", []) => python_database().await,
         ("empty-directory", []) => match std::fs::read_dir("/probe") {
             Ok(mut entries) => match entries.next() {
                 None => Ok(()),
@@ -44,6 +49,10 @@ pub(crate) async fn command(arguments: &[String]) -> Option<Result<(), String>> 
         ("init-data-volume", []) => prepare::run(prepare::Mode::Fresh),
         #[cfg(target_os = "linux")]
         ("init-data-volume", [flag]) if flag == "--runs-only" => prepare::run(prepare::Mode::Runs),
+        #[cfg(target_os = "linux")]
+        ("init-data-volume", [flag]) if flag == "--from-python" => {
+            prepare::run(prepare::Mode::Python)
+        }
         _ => return None,
     })
 }
@@ -302,6 +311,27 @@ async fn read_only_database(config: Option<&Value>) -> Result<PgConnection, Stri
     .await
     .map_err(|_| "PostgreSQL preflight timed out")?
     .map_err(|_| "Cannot connect to the target PostgreSQL database".into())
+}
+
+// A redirected host, empty database or lost key must never be treated as a
+// new installation. A retry may already have renamed tasks to work.
+async fn python_database() -> Result<(), String> {
+    use crate::core::params::{crypto::Encryption, reveal_auth_key};
+    let mut db = read_only_database(None).await?;
+    let stored = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM public.params WHERE name='AUTH_SECRET_KEY'
+         AND to_regclass('public.users') IS NOT NULL AND to_regclass('public.documents') IS NOT NULL
+         AND COALESCE(to_regclass('public.tasks'),to_regclass('public.work')) IS NOT NULL",
+    )
+    .fetch_one(&mut db)
+    .await
+    .map_err(|_| "Cannot verify the existing Galaris database and signing identity")?;
+    let key = env::var("ENCRYPTION_MASTER_KEY").map_err(|_| "Missing encryption master key")?;
+    let encryption =
+        Encryption::from_master_key(Some(&key), env::var("APP_ENV").as_deref() == Ok("dev"))?;
+    reveal_auth_key(Some(&stored), &encryption)
+        .map_err(|_| "Cannot authenticate the installed Galaris signing identity")?;
+    Ok(())
 }
 
 async fn empty_database(config: Option<&Value>) -> Result<(), String> {

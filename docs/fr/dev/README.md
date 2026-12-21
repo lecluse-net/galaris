@@ -133,7 +133,10 @@ y compris pour les travaux historiques. La lecture et les coûts par appel respe
 le périmètre d’agents du rôle courant. L’édition d’un brouillon vérifie sa révision.
 
 Sur un projet neuf, `make update` initialise des volumes ou dossiers vides et une
-base vide. Les mises à jour directes exigent une installation Rust existante.
+base vide. Pour migrer les sources Python de `0.3.1` ou de `main` (`9d41762d`),
+suivez la [procédure hors ligne](../admin/installation.md). Après sauvegarde et
+`make stop`, conservez les conteneurs et utilisez `make update` avec les nouvelles
+sources. Les autres dispositions historiques nécessitent une version compatible.
 
 Pour reconstruire depuis les sources, utilisez `make update`. Ajoutez
 `VERSION=<référence>` pour sélectionner une révision compatible. Conservez

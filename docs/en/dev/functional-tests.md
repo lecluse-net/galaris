@@ -1934,8 +1934,17 @@ Text document are rejected without content loss.
 an attachment, plus a Dataset and its revision. It checks APIs and access denials after
 Rust convergence, repeated synchronization and restoration with the previous binary.
 
-Update tests reject Python installations, including stopped sites, and
-interrupted migrations before changing any service.
+For the Python sources, run `UPGRADE_FROM=0.3.1 make tests-upgrade` and
+`UPGRADE_FROM=9d41762d make tests-upgrade` (last Python `main`). These drills
+execute `make update` on disposable sites with embedded or external PostgreSQL.
+For the last Python `main`, they also check that a paused work item retains
+its phase and pause reason. They compare completed work, identities,
+permissions and files and check the
+original session through the gateway. The Code and Browser executors must
+accept their original credentials after migration and replay. The drills
+check refusal on a live site, with a different key or with an empty external
+database. They exercise recovery from real DbAdmin lock contention and from
+an interruption immediately before or after removing the Python container.
 
 The historical upgrader tests document
 qualification of intermediate schemas, Memory separation and interruption after expansion.

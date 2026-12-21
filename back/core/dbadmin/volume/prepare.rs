@@ -77,10 +77,21 @@ fn prepare_runs(data: &File, owner: Owner) -> io::Result<()> {
 pub(super) enum Mode {
     Fresh,
     Runs,
+    Python,
 }
 
-fn prepare(root: &Path, catalogue: &str, owner: Owner) -> io::Result<()> {
+fn prepare(root: &Path, catalogue: &str, owner: Owner, python: bool) -> io::Result<()> {
     let data = directory(root)?;
+    // Both supported Python installers created these before the API started.
+    // Never initialize a replacement volume or claim an existing user's files.
+    if python {
+        directory(&child(&data, ".galaris-volume"))?;
+        directory(&child(&data, "files"))?;
+        let root = data.metadata()?;
+        if (root.uid(), root.gid()) != owner {
+            return Err(io::Error::other("Unexpected Python application data owner"));
+        }
+    }
     // Reject unsafe fixed roots even when the catalogue has been relocated.
     for name in [
         "memory",
@@ -125,7 +136,12 @@ fn prepare(root: &Path, catalogue: &str, owner: Owner) -> io::Result<()> {
     }
     for name in ["memory", "files", "skills", "thumbnails", "service-catalog"] {
         let dir = ensure(&data, name, None)?;
-        chown(&dir, owner)?;
+        if !python {
+            chown(&dir, owner)?;
+        }
+    }
+    if python {
+        return Ok(());
     }
     chown(&chat, owner)?;
     chown(&parent, owner)?;
@@ -146,7 +162,7 @@ pub(super) fn run(mode: Mode) -> Result<(), String> {
             prepare_runs(&data, owner)
         })
     } else {
-        prepare(root, &catalogue, owner)
+        prepare(root, &catalogue, owner, matches!(mode, Mode::Python))
     }
     .map_err(|e| format!("Cannot prepare application data directories: {e}"))
 }
@@ -157,11 +173,54 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn python_upgrade_requires_the_original_files_and_preserves_owned_directories() {
+        let base = env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&base).unwrap();
+        let meta = fs::metadata(&base).unwrap();
+        let init = || {
+            prepare(
+                &base,
+                super::super::CATALOGUE,
+                (meta.uid(), meta.gid()),
+                true,
+            )
+        };
+        assert!(init().is_err());
+        fs::create_dir(base.join(".galaris-volume")).unwrap();
+        assert!(init().is_err());
+        assert!(!base.join("files").exists());
+        fs::create_dir(base.join("files")).unwrap();
+        fs::write(base.join("files/example"), "synthetic").unwrap();
+        init().unwrap();
+        let lock = fs::metadata(base.join("chat/.capacity.lock")).unwrap();
+        init().unwrap();
+        assert_eq!(
+            lock.ino(),
+            fs::metadata(base.join("chat/.capacity.lock"))
+                .unwrap()
+                .ino()
+        );
+        assert_eq!(fs::read(base.join("files/example")).unwrap(), b"synthetic");
+        assert_eq!(
+            fs::metadata(base.join("runs")).unwrap().mode() & 0o777,
+            0o700
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn data_roots_are_idempotent_and_reject_links() {
         let base = env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&base).unwrap();
         let owner = fs::metadata(&base).unwrap();
-        let init = || prepare(&base, super::super::CATALOGUE, (owner.uid(), owner.gid()));
+        let init = || {
+            prepare(
+                &base,
+                super::super::CATALOGUE,
+                (owner.uid(), owner.gid()),
+                false,
+            )
+        };
         init().unwrap();
         let lock = base.join("chat/.capacity.lock");
         let runs = base.join("runs");

@@ -41,6 +41,26 @@ use crate::app::{
 };
 use crate::core::http::AppState;
 
+async fn verified_claude_cli() -> PathBuf {
+    let binary = PathBuf::from(
+        std::env::var_os("GALARIS_TEST_CLAUDE_CLI").expect("set the bundled CLI path"),
+    );
+    let version = tokio::process::Command::new(&binary)
+        .arg("--version")
+        .output()
+        .await
+        .unwrap();
+    assert!(version.status.success());
+    // CLI bundled with the pinned claude-agent-sdk 0.2.200 wheel.
+    assert_eq!(
+        String::from_utf8_lossy(&version.stdout)
+            .split_whitespace()
+            .next(),
+        Some("2.1.353")
+    );
+    binary
+}
+
 struct TextFixture;
 
 impl InferenceDriver for TextFixture {
