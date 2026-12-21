@@ -63,6 +63,11 @@ WITH RECURSIVE wanted AS (
     UNION SELECT 'pg_catalog.pg_attrdef'::regclass, a.oid FROM roots r
       JOIN pg_catalog.pg_attrdef a ON a.adrelid = r.relation_id AND (r.subid = 0 OR a.adnum = r.subid)
       WHERE r.kind IN ('table', 'column')
+    -- PostgreSQL 18+ exposes column nullability as an automatic dependency.
+    UNION SELECT 'pg_catalog.pg_constraint'::regclass, c.oid FROM roots r
+      JOIN pg_catalog.pg_constraint c ON c.conrelid = r.relation_id AND c.contype = 'n'
+        AND (r.subid = 0 OR c.conkey = ARRAY[r.subid::smallint])
+      WHERE r.kind IN ('table', 'column')
     UNION SELECT 'pg_catalog.pg_class'::regclass, seq.seqrelid FROM roots r
       JOIN pg_catalog.pg_depend d ON d.refclassid = 'pg_catalog.pg_class'::regclass
         AND d.refobjid = r.relation_id AND d.refobjsubid > 0 AND (r.subid = 0 OR r.subid = d.refobjsubid)

@@ -296,6 +296,8 @@ async fn execute_statements(
 
 async fn validate_feeds(connection: &mut PgConnection) -> Result<(), DbAdminError> {
     FEED_SHAPE.validate(connection, LEGACY_CONTEXT).await?;
+    // PostgreSQL 18+ records each column's own NOT NULL in pg_constraint.
+    // It retires with that column, just like its default.
     let dependency: Option<String> = sqlx::query_scalar(
         "SELECT pg_describe_object(d.classid,d.objid,d.objsubid)
          FROM pg_depend d JOIN pg_attribute a ON a.attrelid=d.refobjid AND a.attnum=d.refobjsubid
@@ -304,7 +306,9 @@ async fn validate_feeds(connection: &mut PgConnection) -> Result<(), DbAdminErro
            AND NOT EXISTS (SELECT FROM pg_attrdef p WHERE d.classid='pg_attrdef'::regclass
                            AND d.objid=p.oid AND p.adrelid=a.attrelid AND p.adnum=a.attnum)
            AND NOT EXISTS (SELECT FROM pg_constraint c WHERE d.classid='pg_constraint'::regclass
-                           AND d.objid=c.oid AND c.conrelid=a.attrelid AND c.conname::text=ANY($2))
+                           AND d.objid=c.oid AND c.conrelid=a.attrelid
+                           AND (c.conname::text=ANY($2)
+                                OR (c.contype='n' AND c.conkey=ARRAY[a.attnum])))
          ORDER BY d.classid,d.objid,d.objsubid LIMIT 1",
     )
     .bind(names(FEED_COLUMNS))
