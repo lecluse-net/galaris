@@ -71,10 +71,8 @@ async fn launch(
     if req.agent_id <= 0
         || req.input.len() > 500
         || !req.files.is_empty()
-        || req
-            .actor_assignments
-            .as_ref()
-            .is_some_and(|m| !m.is_empty())
+        || req.actor_assignments.as_ref().is_some_and(|roles|
+            roles.len() > 1024 || roles.values().any(|id| id != req.agent_id))
         || req.bpmn_participant.is_some()
     {
         return Err(invalid("Unsupported Process launch options"));
@@ -97,6 +95,7 @@ async fn launch(
         archived,
         Some(&state),
         None,
+        req.actor_assignments.as_ref().filter(|roles| !roles.is_empty()),
     )
     .await?;
     tx.commit().await?;
@@ -146,6 +145,7 @@ async fn replay(
     fingerprint: Option<&str>,
     retry: Option<Uuid>,
     revision: Option<i64>,
+    assignments: Option<&Map<String, Value>>,
 ) -> Result<Option<Receipt>, ApiError> {
     let window = if fingerprint.is_some() {
         const NAME: &str = "PROCESS_IDEMPOTENCY_WINDOW_SECONDS";
@@ -164,6 +164,7 @@ async fn replay(
         "SELECT id,status,engine_run_id,true AS deduplicated,launch_snapshot->>'start_event_id' AS start_event_id,
          coalesce(deleted_at IS NULL AND engine_code='galaris' AND requester_user_id=$3
            AND launch_snapshot->>'http_dispatch_runtime'='rust'
+           AND (launch_snapshot->'http_actor_assignments') IS NOT DISTINCT FROM $9::jsonb
            AND (launch_snapshot->>'http_retry_source') IS NOT DISTINCT FROM $7::text
            AND (launch_snapshot#>>'{retry_checkpoint,revision}') IS NOT DISTINCT FROM $8::text,false) AS owned
          FROM public.process_runs WHERE launcher_agent_id=$1 AND process_id=$2
@@ -174,7 +175,8 @@ async fn replay(
                  AND created_at>=clock_timestamp()-$6::integer*interval '1 second'))
          ORDER BY created_at DESC,id DESC LIMIT 1 FOR SHARE"
     ).bind(agent).bind(definition).bind(user).bind(key).bind(fingerprint).bind(window)
-        .bind(retry.map(|id|id.to_string())).bind(revision.map(|n|n.to_string())).fetch_optional(&mut **tx).await?;
+        .bind(retry.map(|id|id.to_string())).bind(revision.map(|n|n.to_string()))
+        .bind(assignments.map(sqlx::types::Json)).fetch_optional(&mut **tx).await?;
     if prior.as_ref().is_some_and(|receipt| !receipt.owned) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -197,7 +199,7 @@ pub(super) async fn admit(
     archived: bool,
 ) -> Result<Receipt, ApiError> {
     admit_in(
-        tx, actor, agent, definition, row, input, key, start, retry, archived, None, None,
+        tx, actor, agent, definition, row, input, key, start, retry, archived, None, None, None,
     )
     .await
 }
@@ -215,6 +217,7 @@ pub(super) async fn admit_in(
     archived: bool,
     http: Option<&AppState>,
     review: Option<super::native_retry::Review<'_>>,
+    assignments: Option<&Map<String, Value>>,
 ) -> Result<Receipt, ApiError> {
     if key.is_some_and(|s| s.chars().count() > 255 || s.contains('\0'))
         || start.is_some_and(|s| !(1..=255).contains(&s.chars().count()))
@@ -250,6 +253,7 @@ pub(super) async fn admit_in(
             None,
             retry,
             revision,
+            assignments,
         )
         .await?
     {
@@ -273,7 +277,23 @@ pub(super) async fn admit_in(
     let unsupported = || invalid("Unsupported native Process plan");
     let compiled =
         super::bpmn_linear_compiler::compile_for_execution(xml).ok_or_else(unsupported)?;
-    let graph = serde_json::to_value(compiled).map_err(|_| unsupported())?;
+    let mut graph = serde_json::to_value(compiled).map_err(|_| unsupported())?;
+    if let Some(roles) = assignments {
+        for (role, requested) in roles {
+            if requested != agent || !graph["nodes"].as_array().is_some_and(|nodes| {
+                nodes.iter().any(|n| n["kind"] == "task" && n["config"]["actor"] == role.as_str())
+            }) {
+                return Err(unsupported());
+            }
+            let actor = graph["actors"].as_array_mut()
+                .and_then(|actors| actors.iter_mut().find(|a| a["id"] == role.as_str()))
+                .ok_or_else(unsupported)?;
+            if actor["kind"] != "agent" || !actor["agent_id"].is_null() && actor["agent_id"] != agent {
+                return Err(unsupported());
+            }
+            actor["agent_id"] = json!(agent);
+        }
+    }
     let checkpoint = if let Some(review) = review {
         Some(review.checkpoint(tx, &graph).await?)
     } else {
@@ -282,8 +302,11 @@ pub(super) async fn admit_in(
     let plan = if checkpoint.is_some() {
         None
     } else {
-        Plan::from_frozen(&graph)
+        Plan::from_frozen(&graph).or_else(|| Plan::launcher_tasks(&graph, agent))
     };
+    if assignments.is_some() && !plan.as_ref().is_some_and(Plan::managed_tasks) {
+        return Err(unsupported());
+    }
     let (selected, supplied) = if let Some(plan) = &plan {
         if key.is_some_and(|k| k.starts_with("lab-process-case:"))
             && plan.human_assignees().next().is_some()
@@ -304,6 +327,9 @@ pub(super) async fn admit_in(
         return Err(invalid("Invalid Process Start Event"));
     }
     let mut data = json!({"process_id":definition,"input":supplied,"files":[]});
+    if let Some(roles) = assignments {
+        data["actor_assignments"] = json!(roles);
+    }
     if let Some(checkpoint) = &checkpoint {
         data["retry_checkpoint"] = checkpoint.clone();
     }
@@ -322,6 +348,7 @@ pub(super) async fn admit_in(
             Some(&fingerprint),
             retry,
             revision,
+            assignments,
         )
         .await?
     {
@@ -329,6 +356,9 @@ pub(super) async fn admit_in(
     }
     let mut origin = json!({"http_dispatch_runtime":"rust","http_role_id":actor.role_id,
         "native_work_requester":actor.user.id});
+    if let Some(roles) = assignments {
+        origin["http_actor_assignments"] = json!(roles);
+    }
     if let Some(source) = retry {
         origin["http_retry_source"] = json!(source);
     }

@@ -108,6 +108,8 @@ impl Entry {
             .ok_or(sqlx::Error::RowNotFound)?;
         let outputs = if spec.binary {
             json!([{"name":"decision","type":"bool","nullable":false}])
+        } else if graph["schema_version"] == "galaris.bpmn/v1" {
+            Value::Null
         } else {
             let Some(activity) = graph["nodes"]
                 .as_array()
@@ -128,7 +130,7 @@ impl Entry {
             Value::Array(fields)
         };
         let metadata = json!({"assigned_user_id":user,"attempt_id":self.attempt,"run_id":self.run,
-            "input":self.input,"outputs":outputs,"files":[],"decision":spec.binary,"partial":!spec.binary,
+            "input":self.input,"outputs":outputs,"files":[],"decision":spec.binary,"partial":!spec.binary && !outputs.is_null(),
             "native_human":true,"language":language,"question_id":null});
         let body = if spec.binary {
             spec.prompt.to_string()

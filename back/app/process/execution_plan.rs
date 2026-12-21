@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+use super::bpmn_linear_compiler::{LoopEdge, LoopPause, xpath_boolean, xpath_cases};
 
 const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
 const MAX_DATA_BYTES: usize = 2_000_000;
@@ -120,6 +121,8 @@ pub(super) fn scalar_reply(declaration: &Value, value: &Value, typed: bool) -> O
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum NodeKind {
+    #[serde(skip)]
+    Passive,
     Start,
     Rest,
     EventWait,
@@ -163,7 +166,7 @@ struct Flow {
     source: String,
     target: String,
     condition: Option<String>,
-    loop_return: bool,
+    loop_return: LoopEdge,
 }
 
 #[derive(Deserialize)]
@@ -286,6 +289,38 @@ pub(super) fn model_condition(config: &BTreeMap<String, Value>, task: bool) -> b
 }
 
 impl Plan {
+    // Closed event profiles have no data bindings or external activities.
+    // Their own parser must first verify the complete execution graph.
+    fn passive<'a>(start: &str, items: impl Iterator<Item = &'a Value>) -> Option<Self> {
+        let mut nodes = BTreeMap::new();
+        for item in items {
+            let id = item["id"].as_str()?.to_owned();
+            let node = Node {
+                id: id.clone(),
+                kind: NodeKind::Passive,
+                title: item["title"].as_str()?.to_owned(),
+                config: BTreeMap::new(),
+                inputs: vec![],
+                outputs: vec![],
+                _x: 0.0,
+                _y: 0.0,
+            };
+            if nodes.insert(id, node).is_some() {
+                return None;
+            }
+        }
+        nodes.contains_key(start).then_some(Self {
+            start: start.to_owned(),
+            nodes,
+            variables: BTreeMap::new(),
+            exits: BTreeMap::new(),
+            human_assignees: BTreeMap::new(),
+            llm_decisions: BTreeSet::new(),
+            agent_tasks: BTreeSet::new(),
+            uses_python: false,
+        })
+    }
+
     pub(crate) fn is_local(&self) -> bool {
         self.is_scheduled()
             && self.llm_decisions.is_empty()
@@ -340,8 +375,36 @@ impl Plan {
         Self::from_graph(graph, None, true).filter(Self::managed_tasks)
     }
 
-    pub(super) fn running(graph: &Value, run: Uuid) -> Option<Self> {
-        Self::from_frozen_with_files(graph, run).or_else(|| Self::mixed(graph))
+    pub(super) fn running(graph: &Value, run: Uuid, launcher: i32) -> Option<Self> {
+        Self::from_frozen_with_files(graph, run)
+            .or_else(|| Self::mixed(graph))
+            .or_else(|| Self::launcher_tasks(graph, launcher))
+    }
+
+    // The Work worker runs as the launcher. Resolve aliases only for that
+    // identity, both at admission and when recovering the frozen graph.
+    pub(super) fn launcher_tasks(graph: &Value, launcher: i32) -> Option<Self> {
+        let roles = graph["actors"].as_array()?;
+        let mut executable = graph.clone();
+        let mut assigned = false;
+        for node in executable["nodes"].as_array_mut()? {
+            if node["kind"] != "task" {
+                continue;
+            }
+            if let Some(role) = node["config"]["actor"].as_str().filter(|s| *s != "_launching_agent") {
+                let actor = roles.iter().find(|a| a["id"] == role)?;
+                if actor["kind"] != "agent" || actor["agent_id"] != launcher || !actor["user_id"].is_null() {
+                    return None;
+                }
+                node["config"]["actor"] = json!("_launching_agent");
+                assigned = true;
+            }
+        }
+        if !assigned || roles.iter().any(|a| a["kind"] != "agent") {
+            return None;
+        }
+        executable["actors"] = json!([]);
+        Self::from_frozen(&executable).filter(Self::managed_tasks)
     }
 
     /// Only reserved runs can bind File values. Calendar and direct launch
@@ -374,6 +437,16 @@ impl Plan {
     }
 
     fn from_graph(graph: &Value, run: Option<Uuid>, mixed: bool) -> Option<Self> {
+        if !mixed && let Some(schedule) = super::bpmn_linear_compiler::timer_cycle::parse(graph) {
+            super::bpmn_linear_compiler::timer_cycle::write("preview", graph, None)?;
+            return Self::passive(&schedule.start, graph["nodes"].as_array()?.iter());
+        }
+        if !mixed && graph["nodes"][1]["multi_instance"]["notification"]["behavior"] == "Complex" {
+            super::bpmn_linear_compiler::complex_error::write("preview", graph, None)?;
+            let nodes = graph["nodes"].as_array()?;
+            let body = nodes[1]["body"]["nodes"].as_array()?;
+            return Self::passive(nodes[0]["id"].as_str()?, nodes.iter().chain(body));
+        }
         if let Some(variables) = graph["variables"].as_array()
             && variables.iter().any(|v| v["type"] == "File")
             && !super::bpmn_linear_compiler::call_profile::declarations(variables)
@@ -383,7 +456,7 @@ impl Plan {
         let graph: Graph = serde_json::from_value(graph.clone()).ok()?;
         // A v1 graph saved by the editor defaults to Galaris semantics.
         // Its untyped start/end edge has the same deterministic meaning as
-        // the standard XML equivalent. Do not admit any other v1 activities.
+        // the standard XML equivalent. Human tasks may return untyped text.
         let legacy = graph.schema_version == "galaris.bpmn/v1";
         let bpmn = graph.token_semantics == "bpmn";
         if !(graph.schema_version == "galaris.bpmn/v2"
@@ -425,14 +498,16 @@ impl Plan {
         let mut start = None;
         let mut uses_python = false;
         let mut nodes = BTreeMap::new();
-        for node in graph.nodes {
+        for mut node in graph.nodes {
             if node.kind == NodeKind::Rest && !mixed {
                 return None;
             }
             let model = matches!(node.kind, NodeKind::If | NodeKind::Task)
                 && model_condition(&node.config, node.kind == NodeKind::Task);
+            let cases = bpmn && node.kind == NodeKind::If && xpath_cases(&node.config);
             if !matches!(node.kind, NodeKind::Start | NodeKind::End)
-                && (legacy || bpmn && node.kind != NodeKind::EventWait && !(node.kind == NodeKind::If && model))
+                && (legacy && node.kind != NodeKind::HumanTask
+                    || bpmn && node.kind != NodeKind::EventWait && !cases && !(node.kind == NodeKind::If && model))
             {
                 return None;
             }
@@ -441,7 +516,8 @@ impl Plan {
             let human = binary || node.kind == NodeKind::HumanTask;
             let assigned = node.kind == NodeKind::Task && !model;
             if assigned {
-                if node.config.keys().any(|k| k != "prompt" && k != "actor")
+                if node.config.iter().any(|(k, v)| k != "prompt" && k != "actor"
+                    && !(k == "prompt_media_type" && v == "text/html"))
                     || node
                         .config
                         .get("actor")
@@ -455,6 +531,10 @@ impl Plan {
                         })
                 {
                     return None;
+                }
+                if node.config.contains_key("prompt_media_type") {
+                    let text = crate::core::editorial::instruction_text(node.config["prompt"].as_str()?)?;
+                    node.config.insert("prompt".into(), Value::String(text));
                 }
                 agent_tasks.insert(node.id.clone());
             }
@@ -482,7 +562,7 @@ impl Plan {
                 // This profile resolves only a fixed, declared recipient. It
                 // never treats the authenticated caller as another actor.
                 if (!binary && node.config.contains_key("mode")) || node.config.keys().any(|key| {
-                    !matches!(
+                    !(key == "prompt_media_type" && node.config[key] == "text/html") && !matches!(
                         key.as_str(),
                         "mode" | "actor" | "prompt" | "human_prompt_variable"
                     )
@@ -510,6 +590,13 @@ impl Plan {
                     }
                 }
                 human_assignees.insert(node.id.clone(), assigned);
+            } else if node.kind == NodeKind::EventWait && node.config.contains_key("signal_ref")
+                || node.kind == NodeKind::End && node.config.contains_key("emit_signal")
+            {
+                if !node.inputs.is_empty() || !node.outputs.is_empty()
+                    || node.config.keys().any(|k| !matches!(k.as_str(), "signal_ref" | "emit_signal" | "interrupt")) {
+                    return None;
+                }
             } else if node.kind == NodeKind::EventWait {
                 let (_, variable) =
                     super::bpmn_linear_compiler::named_wait(&node.config, &node.inputs)?;
@@ -530,7 +617,7 @@ impl Plan {
                     return None;
                 }
                 uses_python = true;
-            } else if !assigned && node.kind != NodeKind::Rest
+            } else if !assigned && !cases && node.kind != NodeKind::Rest
                 && !(node.config.is_empty()
                     || matches!(node.kind, NodeKind::Start | NodeKind::End)
                         && node.config.len() == 1
@@ -554,19 +641,32 @@ impl Plan {
         let mut ingresses = BTreeMap::<String, usize>::new();
         let mut flow_ids = BTreeSet::new();
         for flow in graph.flows {
-            if flow.loop_return
+            if matches!(flow.loop_return, LoopEdge::Plain(true))
                 || !nodes.contains_key(&flow.target)
                 || !nodes.contains_key(&flow.source)
                 || !flow_ids.insert(flow.id.clone())
             {
                 return None;
             }
-            *ingresses.entry(flow.target.clone()).or_default() += 1;
+            if matches!(flow.loop_return, LoopEdge::Plain(false)) {
+                *ingresses.entry(flow.target.clone()).or_default() += 1;
+            }
             exits.entry(flow.source.clone()).or_default().push(flow);
         }
         for (key, node) in &nodes {
             let outgoing = exits.get(key).map_or(&[] as &[Flow], Vec::as_slice);
             let incoming = ingresses.get(key).copied().unwrap_or_default();
+            for edge in outgoing {
+                if matches!(edge.loop_return, LoopEdge::Return(_)) {
+                    let test = nodes.get(&edge.target)?;
+                    if node.kind != NodeKind::Code || test.kind != NodeKind::If || !test.calculation()
+                        || !exits.get(&edge.target)?.iter().any(|arm| arm.target == node.id
+                            && arm.condition.as_deref() == Some("decision"))
+                    {
+                        return None;
+                    }
+                }
+            }
             match (node.kind, incoming, outgoing) {
                 (NodeKind::Start, 0, [flow]) if flow.condition.is_none() => (),
                 (NodeKind::Python | NodeKind::Code | NodeKind::Task | NodeKind::HumanTask | NodeKind::EventWait | NodeKind::Rest, 1, [flow])
@@ -576,7 +676,9 @@ impl Plan {
                 }
                 (NodeKind::End, 1, []) => (),
                 (NodeKind::If, 1, flows) if node.config.contains_key("case_when") => {
-                    if !llm_decisions.contains(key) || !valid_cases(
+                    if !(llm_decisions.contains(key) || bpmn && xpath_cases(&node.config)
+                        && flows.iter().filter_map(|f| f.condition.as_deref()).all(|text| xpath_boolean(text).is_some()))
+                        || !valid_cases(
                         &node.config["case_when"],
                         flows.iter().map(|f| (f.id.as_str(), f.condition.as_deref())),
                     ) {
@@ -634,6 +736,7 @@ impl Plan {
                     .get(node)
                     .into_iter()
                     .flatten()
+                    .filter(|flow| matches!(flow.loop_return, LoopEdge::Plain(false)))
                     .map(|flow| flow.target.as_str()),
             );
         }
@@ -919,6 +1022,12 @@ impl Plan {
         self.branch(node, decision.as_bool()?)
     }
 
+    pub(super) fn signal_transition(&self, key: &str) -> Option<Transition<'_>> {
+        let node = self.nodes.get(key)?;
+        (node.kind == NodeKind::EventWait && node.config.contains_key("signal_ref"))
+            .then(|| self.unconditional(key))?
+    }
+
     pub(super) fn named_wait(&self, key: &str) -> Option<(&str, &str, Transition<'_>)> {
         let node = self.nodes.get(key)?;
         if node.kind != NodeKind::EventWait {
@@ -957,6 +1066,14 @@ impl Plan {
         })
     }
 
+    pub(super) fn return_pause(&self, node: &str) -> Option<&LoopPause> {
+        let [outgoing] = self.exits.get(node)?.as_slice() else { return None };
+        match &outgoing.loop_return {
+            LoopEdge::Return(pause) => Some(pause),
+            LoopEdge::Plain(_) => None,
+        }
+    }
+
     pub(crate) fn transition(&self, node: &str, data: &Value) -> Option<Transition<'_>> {
         let node = self.nodes.get(node)?;
         match node.kind {
@@ -977,6 +1094,17 @@ impl Plan {
                     return Some(Transition::HumanDecision);
                 }
                 let flows = self.exits.get(&node.id)?;
+                if xpath_cases(&node.config) {
+                    let selected = node.config["case_when"].as_array()?.iter()
+                        .find_map(|port| flows.iter().find(|f| *port == f.id
+                            && f.condition.as_deref().and_then(xpath_boolean) == Some(true)))
+                        .or_else(|| flows.iter().find(|flow| flow.condition.is_none()))?;
+                    return Some(Transition::Follow {
+                        target: &selected.target,
+                        flow: &selected.id,
+                        decision: None,
+                    });
+                }
                 let conditional = flows.iter().find(|flow| flow.condition.is_some())?;
                 let variable = conditional
                     .condition
@@ -995,7 +1123,7 @@ impl Plan {
                     decision: Some(decision),
                 })
             }
-            NodeKind::Rest | NodeKind::EventWait => None,
+            NodeKind::Rest | NodeKind::EventWait | NodeKind::Passive => None,
             NodeKind::Task => Some(Transition::ModelDecision),
             NodeKind::HumanTask => Some(Transition::HumanDecision),
             NodeKind::Python | NodeKind::Code => Some(Transition::Python),

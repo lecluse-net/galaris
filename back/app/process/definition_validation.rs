@@ -89,7 +89,12 @@ pub(super) async fn prepare_in_namespace(
 }
 
 pub(super) fn model(xml: &str) -> Option<Value> {
+    if let Some(model) = super::signal_deliveries::profile::model(xml) { return Some(model); }
     let mut model = super::definition_detail::compiled(xml)?;
+    if super::bpmn_linear_compiler::timer_cycle::parse(&model["graph"]).is_some() {
+        model["xml"] = json!(xml);
+        return Some(model);
+    }
     if model["declared_executable"] == false
         || !model["graph"]["execution_agent_id"].is_null()
         || !model["target_namespace"]
@@ -98,7 +103,7 @@ pub(super) fn model(xml: &str) -> Option<Value> {
         || model["graph"]["nodes"].as_array()?.iter().any(|node| {
             !matches!(
                 node["kind"].as_str(),
-                Some("start" | "end" | "event_none" | "task" | "human_task" | "python" | "code" | "parallel" | "if")
+                Some("start" | "end" | "subprocess" | "error_boundary" | "event_none" | "task" | "human_task" | "tool_call" | "rest" | "python" | "code" | "parallel" | "if")
             )
         })
     {

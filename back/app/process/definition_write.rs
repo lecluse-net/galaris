@@ -222,6 +222,12 @@ async fn update(
     let row = Current::lock(&mut tx, &code, &actor, &headers, true).await?;
     row.expect_revision(meta.expected_revision)?;
     let previous = row.sources.as_ref();
+    if !body["graph"].is_null()
+        && let Some(xml) = super::signal_deliveries::profile::edit(&row.bpmn_xml, &body["graph"])
+    {
+        body["xml"] = json!(xml);
+        body["graph"] = Value::Null;
+    }
     inherit_sources(&mut body, previous)?;
     // Imported models may be renamed without replacing their immutable source
     // files. Never permit a graph conversion or an explicit empty bundle to

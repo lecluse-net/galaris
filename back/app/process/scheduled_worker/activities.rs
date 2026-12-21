@@ -108,6 +108,7 @@ pub(super) async fn advance(
         };
     }
     let Some(key) = key else {
+        tracing::warn!("Process activity admission requires an encryption key");
         return Ok(Outcome::Failed);
     };
     let draft = ProcessDraft {
@@ -147,7 +148,10 @@ pub(super) async fn advance(
             match error {
                 LaunchError::Conflict => poll(tx, run).await,
                 LaunchError::Storage(e) => Err(e),
-                _ => Ok(Outcome::Failed),
+                rejected => {
+                    tracing::warn!(reason = ?rejected, "Process activity admission rejected");
+                    Ok(Outcome::Failed)
+                }
             }
         }
     }

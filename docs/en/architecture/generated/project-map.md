@@ -628,7 +628,7 @@ tests remain authoritative for behavior.
 | `app.process` | `bridge.n8n` | `back/app/process/engine_services.rs`, `back/app/process/external_admission.rs`, `back/app/process/external_admission/external_inputs.rs`, `back/app/process/external_cancel.rs`, `back/app/process/external_dispatch.rs`, `back/app/process/external_dispatch/files.rs`, `back/app/process/external_refresh.rs`, `back/app/process/external_sync.rs`, `back/app/process/external_worker/monitor.rs`, `back/app/process/mcp/change/discovery.rs` |
 | `app.process` | `core.authorize` | `back/app/process/collaborations/edit.rs`, `back/app/process/mcp/activity.rs` |
 | `app.process` | `core.dbadmin` | `back/app/process/document_format_migration.rs`, `back/app/process/models.rs` |
-| `app.process` | `core.editorial` | `back/app/process/memory_output.rs`, `back/app/process/resources.rs` |
+| `app.process` | `core.editorial` | `back/app/process/execution_plan.rs`, `back/app/process/memory_output.rs`, `back/app/process/resources.rs` |
 | `app.process` | `core.events` | `back/app/process/collaborations/edit.rs`, `back/app/process/definition_detail.rs`, `back/app/process/definition_owner.rs`, `back/app/process/external_edits.rs`, `back/app/process/run_delete.rs` |
 | `app.process` | `core.health` | `back/app/process/external_worker.rs`, `back/app/process/scheduled_worker/schedule.rs` |
 | `app.process` | `core.http` | `back/app/process/collaborations/conversation.rs`, `back/app/process/collaborations/flows.rs`, `back/app/process/collaborations/schema.rs`, `back/app/process/external_admission/external_inputs.rs`, `back/app/process/external_callback/receipt.rs`, `back/app/process/external_dispatch/files.rs`, `back/app/process/mcp.rs`, `back/app/process/mod.rs`, `back/app/process/run_router/list.rs` |

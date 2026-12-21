@@ -61,8 +61,17 @@ impl Activity {
             return Err(DENIED);
         }
         let mut outputs = Map::new();
-        let registry = graph["variables"].as_array().ok_or(DENIED)?;
-        for name in task["outputs"].as_array().ok_or(DENIED)? {
+        // The BPMN compiler omits empty selections and variable registries.
+        // An explicitly malformed list must still fail admission.
+        fn list(value: Option<&Value>) -> Result<&[Value], InferenceError> {
+            match value {
+                None => Ok(&[][..]),
+                Some(Value::Array(items)) => Ok(items.as_slice()),
+                _ => Err(DENIED),
+            }
+        }
+        let registry = list(graph.get("variables"))?;
+        for name in list(task.get("outputs"))? {
             let declaration = registry.iter().find(|v| v["name"] == *name).ok_or(DENIED)?;
             if !matches!(
                 declaration["type"].as_str(),

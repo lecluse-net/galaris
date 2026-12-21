@@ -59,7 +59,16 @@ watchEffect(() => registerActions?.(preview.value ? [
 async function capture(signal: AbortSignal): Promise<string> {
   const board = root.value?.querySelector<HTMLElement>('.diagram-board')
   if (!board || loading.value || error.value) throw new Error('Process rendering unavailable')
-  return captureElementRendering(board, signal)
+  // Static output cannot expose the actor dots' tooltips. Keep the same
+  // localized assignments as text outside the fixed-size diagram.
+  const assignments = document.createElement('ul')
+  for (const item of board.querySelectorAll('button[aria-label][aria-description]')) {
+    const row = document.createElement('li')
+    row.textContent = [item.getAttribute('aria-label'), item.getAttribute('aria-description')].join(' — ')
+    assignments.append(row)
+  }
+  const diagram = await captureElementRendering(board, signal)
+  return assignments.childElementCount ? diagram + assignments.outerHTML : diagram
 }
 defineExpose({ capture })
 let request: AbortController | undefined

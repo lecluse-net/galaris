@@ -219,6 +219,7 @@ async fn retry(
         archived,
         Some(&state),
         review,
+        source.launch_snapshot["http_actor_assignments"].as_object(),
     )
     .await?;
     // The launcher may have waited for a concurrent command. A read grant

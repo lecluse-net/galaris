@@ -185,6 +185,8 @@ impl Schedule {
             "SELECT r.id,extract(epoch FROM greatest(
                 (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz,
                 (r.engine_metadata#>>'{{native,decision_poll_after}}')::timestamptz,
+                (r.engine_metadata#>>'{{native,timer_after}}')::timestamptz,
+                (r.engine_metadata#>>'{{native,loop_after}}')::timestamptz,
                 CASE WHEN r.status='queued' THEN (SELECT min(j.available_at)
                     FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending') END,
                 now()) - now())::float8 AS delay

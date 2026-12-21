@@ -40,6 +40,16 @@ pub(super) fn read(
         config.remove("input");
     }
     if config.keys().any(|key| {
+        // The editor retains the task's instructions when the operator
+        // switches processing mode. They are never REST or MCP arguments.
+        if matches!(kind, "tool_call" | "rest") {
+            if key == "prompt" {
+                return !config[key].as_str().is_some_and(|s| s.chars().count() <= 100_000);
+            }
+            if key == "prompt_media_type" {
+                return config[key] != "text/html";
+            }
+        }
         !matches!(
             key.as_str(),
             "actor"

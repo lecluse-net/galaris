@@ -65,7 +65,7 @@ pub(super) async fn poll(
         return Ok(Next::Release);
     }
     let runner = Runner::configured().filter(|r| job["origin"] == r.identity());
-    let plan = Plan::running(&run.launch_snapshot["definition"]["graph"], run.id);
+    let plan = Plan::running(&run.launch_snapshot["definition"]["graph"], run.id, run.launcher_agent_id);
     let key = job["node"].as_str().unwrap_or_default().to_owned();
     let mut payload = None;
     if job["stop"].is_null() {

@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 mod acceptance;
+pub(super) mod profile;
 pub(super) use acceptance::{accept_signal, matching_signal_waits};
 #[cfg(test)]
 mod tests;

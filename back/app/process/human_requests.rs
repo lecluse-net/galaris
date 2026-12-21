@@ -16,6 +16,16 @@ use uuid::Uuid;
 mod delivery;
 type Tx<'a> = Transaction<'a, Postgres>;
 
+// Untyped human tasks persist the summary on their node only. It never
+// declares or updates a process variable, even if the key is named "text".
+pub(super) fn valid_summary(value: &Value) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields.len() == 1
+            && fields.get("text").and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty() && !text.contains('\0'))
+    })
+}
+
 pub(super) async fn arm(
     db: &mut PgConnection,
     run: Uuid,

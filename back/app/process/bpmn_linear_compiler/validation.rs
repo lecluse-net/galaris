@@ -36,12 +36,16 @@ struct InputNode {
     x: f64,
     #[serde(default)]
     y: f64,
+    diagram_width: Option<f64>,
     body: Option<Value>,
     exclusive_gateway: Option<Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InputFlow {
+    loop_return: Option<LoopPause>,
+    #[serde(default)]
+    waypoints: Vec<Waypoint>,
     id: String,
     source: String,
     target: String,
@@ -50,7 +54,7 @@ struct InputFlow {
 // scriptTask is shared with other languages. Only the canonical BPMN
 // representation carries the discriminator, never the editable graph.
 fn activity_config(kind: &str, mut config: Value) -> Option<Value> {
-    if matches!(kind, "python" | "code") {
+    if matches!(kind, "python" | "code" | "rest") {
         if config.get("activity_kind").is_some() {
             return None;
         }
@@ -86,6 +90,7 @@ fn graph(data: &Value) -> Option<Workflow> {
                 "start" => "startEvent",
                 "end" => "endEvent",
                 "task" => "task",
+                "tool_call" | "rest" => "serviceTask",
                 "human_task" => "userTask",
                 "python" | "code" => "scriptTask",
                 "parallel" => "parallelGateway",
@@ -104,9 +109,17 @@ fn graph(data: &Value) -> Option<Workflow> {
         extensions.items.push(text("config", &activity_config(&node.kind, json!(node.config))?));
         item.items.push(extensions);
         elements.push(item);
-        positions.push((node.x, node.y));
+        if node.diagram_width.is_some_and(|width| width <= 0.0) {
+            return None;
+        }
+        positions.push((node.x, node.y, node.diagram_width.filter(|w| *w != 160.0)));
     }
+    let mut routes = BTreeMap::new();
     for flow in flows {
+        if flow.waypoints.len() == 1 {
+            return None;
+        }
+        routes.insert(flow.id.clone(), flow.waypoints);
         if !names.insert(flow.id.clone()) {
             return None;
         }
@@ -114,6 +127,11 @@ fn graph(data: &Value) -> Option<Workflow> {
         item.attrs.insert("id".into(), flow.id);
         item.attrs.insert("sourceRef".into(), flow.source);
         item.attrs.insert("targetRef".into(), flow.target);
+        if let Some(pause) = flow.loop_return {
+            let mut extension = element(BPMN, "extensionElements");
+            extension.items.push(text("loopReturn", &json!(pause)));
+            item.items.push(extension);
+        }
         if let Some(condition) = flow.condition {
             let mut formula = element(BPMN, "conditionExpression");
             formula.text = condition;
@@ -122,9 +140,13 @@ fn graph(data: &Value) -> Option<Workflow> {
         elements.push(item);
     }
     let mut result = scope(&elements, settings, None, None, &mut Scopes::default(), &BTreeMap::new())?;
-    for (node, (x, y)) in result.nodes.iter_mut().zip(positions) {
+    for (node, (x, y, width)) in result.nodes.iter_mut().zip(positions) {
         node.x = x;
-        node.y = y
+        node.y = y;
+        node.diagram_width = width;
+    }
+    for flow in &mut result.flows {
+        flow.waypoints = routes.remove(&flow.id)?;
     }
     Some(result)
 }
@@ -133,6 +155,12 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
     let model = if !data["graph"].is_null() {
         if data["graph"].to_string().len() > 2_000_000 {
             return None;
+        }
+        if let Some(xml) = timer_cycle::write("preview", &data["graph"], None)
+            .or_else(|| complex_error::write("preview", &data["graph"], None))
+        {
+            let graph = event_graph(&xml)?;
+            return Some(json!({"valid":true,"diagnostics":[],"graph":graph}));
         }
         graph(&data["graph"])?
     } else {
@@ -143,6 +171,9 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
             if processes.next()?.id()? != id || processes.next().is_some() {
                 return None;
             }
+        }
+        if let Some(graph) = event_graph(xml) {
+            return Some(json!({"valid":true,"diagnostics":[],"graph":graph}));
         }
         compile_with_admission(xml, false)?
     };
@@ -165,7 +196,10 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
     for key in ["actors", "variables"] {
         obj.entry(key).or_insert(json!([]));
     }
-    for node in obj.get_mut("nodes")?.as_array_mut()? {
+    for (node, source) in obj.get_mut("nodes")?.as_array_mut()?.iter_mut().zip(&model.nodes) {
+        if let Some(width) = source.diagram_width {
+            node["diagram_width"] = json!(width);
+        }
         if node["config"].get("case_when").is_some() {
             let default = model.flows.iter().find(|f| node["id"] == f.source && f.condition.is_none())?;
             node["exclusive_gateway"] = json!({"default_flow":default.id});
@@ -176,10 +210,13 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
         }
         node.insert("body".into(), Value::Null);
     }
-    for flow in obj.get_mut("flows")?.as_array_mut()? {
+    for (flow, source) in obj.get_mut("flows")?.as_array_mut()?.iter_mut().zip(&model.flows) {
+        if !source.waypoints.is_empty() {
+            flow["waypoints"] = json!(source.waypoints);
+        }
         let flow = flow.as_object_mut()?;
-        if flow.remove("loop_return")? != false {
-            return None;
+        if flow.get("loop_return")? == false {
+            flow.remove("loop_return");
         }
         flow.entry("condition").or_insert(Value::Null);
     }

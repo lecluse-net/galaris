@@ -106,6 +106,7 @@ async fn respond(
 // Only the closed graph profile is supported here. No imported resource is
 // fetched and a diagram outside the compiler's profile is never reserialized.
 pub(crate) fn compiled(xml: &str) -> Option<Value> {
+    if let Some(model) = super::signal_deliveries::profile::model(xml) { return Some(model); }
     let mut result = validation::validate(&json!({"xml":xml}))?;
     let doc = roxmltree::Document::parse(xml).ok()?;
     let root = doc.root_element();

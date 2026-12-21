@@ -295,7 +295,7 @@ async fn answer(
     assert!(no_lease);
     Box::pin(crate::app::messenger::process_choices::reminders::tests::process(pool, room, role))
         .await;
-    submit(pool, agent, user, room, reference).await
+    submit(pool, agent, user, room, reference, json!({"amount":14})).await
 }
 
 pub(super) async fn submit(
@@ -304,6 +304,7 @@ pub(super) async fn submit(
     user: i32,
     room: Uuid,
     reference: String,
+    output: Value,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     use crate::app::{messenger::process_choices::Participant, process::mcp::reply::respond};
     let mut tx = pool.begin().await?;
@@ -328,7 +329,7 @@ pub(super) async fn submit(
         .await
         .is_err()
     );
-    args["output"]["amount"] = json!(14);
+    args["output"] = output;
     for expected in [true, false] {
         let result = respond(
             &mut tx,

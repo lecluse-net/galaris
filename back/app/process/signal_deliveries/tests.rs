@@ -109,3 +109,40 @@ async fn postgres_process_signal_delivery_preserves_scope_deadline_order_and_one
     assert_eq!(event_count, 1);
     tx.rollback().await
 }
+
+#[test]
+fn signal_scope_edit_preserves_namespace_and_requires_an_interrupting_handler() {
+    let source = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+        xmlns:p="urn:synthetic:alarm" targetNamespace="urn:synthetic:alarm">
+        <signal id="Proceed" name="Proceed"/>
+        <process id="monitor" isExecutable="true">
+          <startEvent id="begin"/>
+          <intermediateCatchEvent id="pause"><timerEventDefinition>
+            <timeDuration>PT1H</timeDuration>
+          </timerEventDefinition></intermediateCatchEvent>
+          <endEvent id="expired"/>
+          <subProcess id="dispatch" triggeredByEvent="true">
+            <startEvent id="received" isInterrupting="false"><signalEventDefinition signalRef="p:Proceed"/></startEvent>
+            <endEvent id="completed"/>
+            <sequenceFlow id="ack" sourceRef="received" targetRef="completed"/>
+          </subProcess>
+          <sequenceFlow id="arm" sourceRef="begin" targetRef="pause"/>
+          <sequenceFlow id="normal" sourceRef="pause" targetRef="expired"/>
+        </process>
+    </definitions>"#;
+    let mut model = profile::model(source).unwrap();
+    assert!(profile::execution(source).is_none());
+    let graph = &mut model["graph"];
+    graph["nodes"][3]["body"]["nodes"][0]["start_interrupting"] = json!(true);
+    let saved = profile::edit(source, graph).unwrap();
+    let (plan, snapshot) = crate::app::process::execution_plan::Plan::compile(&saved).unwrap();
+    assert!(plan.signal_transition("pause").is_some());
+    assert_eq!(
+        snapshot["nodes"][1]["config"]["signal_ref"],
+        json!({"id":"Proceed","namespace":"urn:synthetic:alarm"})
+    );
+    assert_eq!(snapshot["nodes"][1]["config"]["interrupt"]["seconds"], 3600);
+    assert!(profile::execution(&saved.replace("p:Proceed", "p:Absent")).is_none());
+    graph["nodes"][2]["title"] = json!("Another end");
+    assert!(profile::edit(source, graph).is_none());
+}

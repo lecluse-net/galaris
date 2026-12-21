@@ -186,7 +186,7 @@ pub(super) async fn persist(
         .await?;
     if !native["wait_refresh_at"].is_null() {
         sqlx::query("UPDATE public.process_runs
-            SET engine_metadata=jsonb_set(engine_metadata #- '{native,wait_refresh_at}','{next_refresh_at}','null'::jsonb)
+            SET engine_metadata=jsonb_set(engine_metadata #- '{native,wait_refresh_at}' #- '{native,decision_poll_after}','{next_refresh_at}','null'::jsonb)
             WHERE id=$1").bind(id).execute(&mut *db).await?;
     }
     crate::core::websocket::notify(db, "process.wake", None, json!({"id":id})).await?;

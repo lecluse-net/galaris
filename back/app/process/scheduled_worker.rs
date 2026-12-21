@@ -5,6 +5,7 @@ mod activities;
 mod python;
 mod schedule;
 mod wait;
+mod timer_cycle;
 
 pub(crate) use schedule::wakeup;
 use crate::core::params::crypto::Encryption;
@@ -115,6 +116,8 @@ async fn transition(
            AND (r.engine_metadata#>>'{{native,lease_until}}' IS NULL
                 OR (r.engine_metadata#>>'{{native,lease_until}}')::timestamptz <= now())
            AND COALESCE((r.engine_metadata#>>'{{native,decision_poll_after}}')::timestamptz<=now(),true)
+           AND COALESCE((r.engine_metadata#>>'{{native,loop_after}}')::timestamptz<=now(),true)
+           AND COALESCE((r.engine_metadata#>>'{{native,timer_after}}')::timestamptz<=now(),true)
            AND (r.status='running' OR EXISTS(
                SELECT FROM public.process_start_jobs j WHERE j.run_id=r.id AND j.status='pending' AND j.available_at<=now()))
          ORDER BY r.updated_at NULLS FIRST,r.created_at,r.id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"
@@ -147,7 +150,7 @@ async fn advance(
     let Some(plan) = run
         .launch_snapshot
         .pointer("/definition/graph")
-        .and_then(|graph| Plan::running(graph, run.id))
+        .and_then(|graph| Plan::running(graph, run.id, run.launcher_agent_id))
         .filter(|p| p.is_scheduled() || run.launch_snapshot["http_dispatch_runtime"]=="rust" && p.is_interactive())
     else {
         return fail(db, run.id, "invalid_launch_snapshot").await;
@@ -228,8 +231,72 @@ async fn advance(
         return Ok(Next::Release);
     }
     let mut node_output = None;
-    let mut transition = plan.transition(&node.node_key, &run.data);
-    if let Some((name, variable, next)) = plan.named_wait(&node.node_key) {
+    let graph = &run.launch_snapshot["definition"]["graph"];
+    let mut next_order = node.admission_order + 1;
+    let mut transition = if let Some(schedule) = super::bpmn_linear_compiler::timer_cycle::parse(graph) {
+        if node.node_key == schedule.scope {
+            match timer_cycle::advance(db, run.id, node, &schedule, native, &mut context).await? {
+                timer_cycle::Progress::Sleep(delay) => return Ok(Next::After(delay)),
+                timer_cycle::Progress::Done(order) => next_order = order,
+                timer_cycle::Progress::Invalid => return fail(db, run.id, "invalid_timer_frontier").await,
+            }
+        }
+        timer_cycle::continuation(graph, &node.node_key, &schedule)
+    } else if graph["nodes"][1]["multi_instance"]["notification"]["behavior"] == "Complex" {
+        super::bpmn_linear_compiler::complex_error::transition(
+            graph, &node.node_key, node.admission_order, &mut context,
+        )
+    } else {
+        plan.transition(&node.node_key, &run.data)
+    };
+    let config = graph["nodes"].as_array().and_then(|nodes| nodes.iter()
+        .find(|item| item["id"] == node.node_key)).map(|item| &item["config"]).unwrap_or(&Value::Null);
+    if config["emit_signal"].is_object() || config["signal_ref"].is_object() {
+        if run.launch_snapshot["http_dispatch_runtime"] != "rust"
+            || !super::native_launch::still_allowed(db, run.id, &run.launch_snapshot, true).await?
+        {
+            return fail(db, run.id, "process_unavailable").await;
+        }
+    }
+    if config["emit_signal"].is_object() && matches!(transition, Some(Transition::Finish { .. })) {
+        super::signal_deliveries::profile::emit(db, node.id, &config["emit_signal"]).await?;
+    }
+    if let Some(next) = plan.signal_transition(&node.node_key) {
+        let pending = json!([{"node_key":node.node_key,"signal_ref":config["signal_ref"],
+            "due_at":context["pending_waits"][0]["due_at"],"flow":null}]);
+        if !node.started && !node.waiting {
+            wait::arm_signal(db, run.id, node, native, pending, &config["interrupt"]).await?;
+            return Ok(Next::Release);
+        }
+        if context["wake_receipt"].is_null() && pending[0]["due_at"].is_string() {
+            if wait::preceding_signal(db, node.id).await? {
+                return Ok(Next::After(Duration::from_secs(1)));
+            }
+        } else {
+            let Some(output) = wait::consume(db, run.id, node, &pending).await? else {
+                return fail(db, run.id, "invalid_event_receipt").await;
+            };
+            if config["interrupt"].is_object() {
+                return wait::interrupt(db, run.id, node, native, &config["interrupt"], output).await;
+            }
+            node_output = Some(output);
+        }
+        native.as_object_mut().unwrap().remove("wait_refresh_at");
+        context.as_object_mut().unwrap().remove("pending_waits");
+        context.as_object_mut().unwrap().remove("wake_receipt");
+        transition = Some(next);
+    } else if let Some(branch) = graph["nodes"][1]["config"]["interrupt"].as_object()
+        && let (Some(handler), Some(target), Some(flow)) = (
+            branch.get("handler").and_then(Value::as_str), branch.get("target").and_then(Value::as_str),
+            branch.get("flow").and_then(Value::as_str))
+        && (node.node_key == handler || node.node_key == target)
+    {
+        transition = Some(if node.node_key == handler {
+            Transition::Follow { target, flow, decision: None }
+        } else {
+            Transition::Finish { values: Default::default(), names: &[] }
+        });
+    } else if let Some((name, variable, next)) = plan.named_wait(&node.node_key) {
         let Some(pending) = wait::pending(node, name, &run.data[variable]) else {
             return fail(db, run.id, "invalid_event_correlation").await;
         };
@@ -288,7 +355,11 @@ async fn advance(
         let Some(result)=super::human_requests::receipt(db,node.id,&spec).await? else {
             return fail(db,run.id,"invalid_human_receipt").await;
         };
-        if !spec.binary {
+        if !spec.binary && run.launch_snapshot["definition"]["graph"]["schema_version"] == "galaris.bpmn/v1" {
+            if !super::human_requests::valid_summary(&result) {
+                return fail(db,run.id,"invalid_human_receipt").await;
+            }
+        } else if !spec.binary {
             let Some(values) = result.as_object() else { return fail(db,run.id,"invalid_human_receipt").await; };
             let raw = Value::Object(values.iter().map(|(key,value)|(key.clone(),value["value"].clone())).collect());
             let Some(patch)=plan.model_outputs(&node.node_key,&raw,&run.data) else {
@@ -421,21 +492,34 @@ async fn advance(
             native.remove("breakpoint_hit");
         }
     }
+    let mut return_delay = None;
+    native.as_object_mut().unwrap().remove("loop_after");
     let output = match transition {
         Some(Transition::Follow {
             target,
             flow,
             decision,
         }) => {
+            // The input of the next test is read only after its durable
+            // deadline. A restart can rediscover this occurrence by run ID.
+            if let Some(pause) = plan.return_pause(&node.node_key) {
+                let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+                    .fetch_one(&mut *db).await?;
+                let Some(deadline) = pause.deadline(now) else {
+                    return fail(db, run.id, "invalid_loop_deadline").await;
+                };
+                native["loop_after"] = json!(deadline);
+                return_delay = (deadline - now).to_std().ok();
+            }
             enqueue(
                 db,
                 run.id,
                 target,
-                node.admission_order + 1,
+                next_order,
                 Some((node.id, flow)),
             )
             .await?;
-            native["frontier_sequence"] = json!(node.admission_order + 1);
+            native["frontier_sequence"] = json!(next_order);
             if let Some(decision) = decision {
                 let branch = branch_receipt(flow, decision);
                 context["branch_receipt"] = branch.clone();
@@ -499,6 +583,8 @@ async fn advance(
     realtime::updated(db, run.id, status).await?;
     Ok(if stepping || matches!(status, Status::Success) {
         Next::Release
+    } else if let Some(delay) = return_delay {
+        Next::After(delay)
     } else {
         Next::Ready
     })

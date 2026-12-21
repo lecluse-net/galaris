@@ -99,7 +99,7 @@ async fn postgres_process_http_human_requests_wait_retry_answer_and_cancel() {
     .unwrap();
     assert_eq!(pending.rows_affected(), 1);
     let (_, room, reference) = dispatch(run).await;
-    Box::pin(activity::submit(&pool, agent, owner.id, room, reference))
+    Box::pin(activity::submit(&pool, agent, owner.id, room, reference, json!({"amount":14})))
         .await
         .unwrap();
     assert!(advance(run).await);
@@ -170,5 +170,34 @@ async fn postgres_process_http_human_requests_wait_retry_answer_and_cancel() {
         JOIN public.process_node_attempts a ON i.id=a.id JOIN public.process_node_runs n ON n.id=a.node_run_id WHERE i.id=$1")
         .bind(id).fetch_one(&pool).await.unwrap();
     assert!(closed);
+
+    // Historical summaries stay on their node, even when the answer
+    // is replayed. A summary is not a typed process data patch.
+    let legacy = json!({"graph":{
+        "schema_version":"galaris.bpmn/v1","token_semantics":"galaris",
+        "actors":[{"id":"Reviewer","kind":"human","name":"Synthetic reviewer","user_id":owner.id}],
+        "nodes":[{"id":"Start","kind":"start"},{"id":"Check","kind":"human_task",
+            "config":{"actor":"Reviewer","prompt":"Submit a summary"}},{"id":"Done","kind":"end"}],
+        "flows":[{"id":"Review","source":"Start","target":"Check"},
+            {"id":"Submit","source":"Check","target":"Done"}]
+    }});
+    let xml = crate::app::process::bpmn_linear_compiler::validation::authoring::prepare("ReviewProcess", &legacy).unwrap();
+    sqlx::query("UPDATE public.process_definitions SET bpmn_xml=$2 WHERE id=$1")
+        .bind(definition).bind(xml).execute(&pool).await.unwrap();
+    let run = launch().await;
+    let (id, room, reference) = dispatch(run).await;
+    let fields: Value = sqlx::query_scalar("SELECT metadata->'outputs' FROM messenger_interactions WHERE id=$1")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(fields, Value::Null);
+    let summary = json!({"text":"14"});
+    Box::pin(activity::submit(&pool, agent, owner.id, room, reference, summary.clone()))
+        .await.unwrap();
+    assert!(advance(run).await);
+    assert!(advance(run).await);
+    let values: (Value, Value, Value) = sqlx::query_as(
+        "SELECT n.output,r.data,r.output FROM process_node_runs n JOIN process_runs r ON r.id=n.run_id
+         WHERE r.id=$1 AND n.node_key='Check' AND n.status='success' AND r.status='success'",
+    ).bind(run).fetch_one(&pool).await.unwrap();
+    assert_eq!(values, (summary, json!({}), json!({})));
     server.close().await;
 }

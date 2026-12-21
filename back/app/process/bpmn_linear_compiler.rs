@@ -25,6 +25,8 @@ mod document_ports;
 mod human;
 #[path = "bpmn_legacy_timers.rs"]
 mod timers;
+pub(super) mod complex_error;
+pub(super) mod timer_cycle;
 #[path = "bpmn_legacy_variables.rs"]
 mod variables;
 pub(super) use variables::accepts_event_payload;
@@ -65,6 +67,8 @@ struct Node {
     config: BTreeMap<String, Value>,
     x: f64,
     y: f64,
+    #[serde(skip)]
+    diagram_width: Option<f64>,
     #[serde(flatten)]
     selections: Selections,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,6 +125,8 @@ fn is_false(value: &bool) -> bool {
 
 #[derive(Serialize)]
 struct Flow {
+    #[serde(skip)]
+    waypoints: Vec<Waypoint>,
     id: String,
     source: String,
     target: String,
@@ -128,7 +134,48 @@ struct Flow {
     condition: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     called_start_event_id: Option<String>,
-    loop_return: bool,
+    loop_return: LoopEdge,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+pub(super) enum LoopEdge {
+    Plain(bool),
+    Return(LoopPause),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LoopPause {
+    amount: u32,
+    unit: PauseUnit,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PauseUnit { Seconds, Minutes, Hours, Days, Weeks, Months }
+
+impl LoopPause {
+    pub(super) fn deadline(&self, now: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
+        use chrono::{Datelike, Months, TimeDelta};
+        let n = i64::from(self.amount);
+        let date = match self.unit {
+            PauseUnit::Months => now.checked_add_months(Months::new(self.amount))?,
+            PauseUnit::Seconds => now.checked_add_signed(TimeDelta::try_seconds(n)?)?,
+            PauseUnit::Minutes => now.checked_add_signed(TimeDelta::try_minutes(n)?)?,
+            PauseUnit::Hours => now.checked_add_signed(TimeDelta::try_hours(n)?)?,
+            PauseUnit::Days => now.checked_add_signed(TimeDelta::try_days(n)?)?,
+            PauseUnit::Weeks => now.checked_add_signed(TimeDelta::try_weeks(n)?)?,
+        };
+        (date.year() <= 9999).then_some(date)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Waypoint {
+    x: f64,
+    y: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -452,6 +499,17 @@ fn boolean_function(text: &str, name: &str) -> bool {
         .is_some_and(|tail| trim_xpath(tail).is_empty())
 }
 
+pub(super) fn xpath_boolean(text: &str) -> Option<bool> {
+    let text = trim_xpath(text);
+    [true, false].into_iter().find(|value| boolean_function(text, if *value { "true" } else { "false" }))
+}
+
+pub(super) fn xpath_cases(config: &BTreeMap<String, Value>) -> bool {
+    config.contains_key("case_when")
+        && config.keys().all(|key| matches!(key.as_str(), "case_when" | "actor"))
+        && config.get("actor").is_none_or(|actor| actor == "_launching_agent")
+}
+
 fn counter_condition(text: &str) -> bool {
     // Validate a closed XPath subset, without evaluating it or rewriting
     // the source. Comparisons of the counter and literal arithmetic return
@@ -721,10 +779,11 @@ fn node<'xml>(
     };
     let model = matches!(kind, "if" | "task")
         && super::execution_plan::model_condition(&config, kind == "task");
-    if kind == "if" && settings.token_semantics == "bpmn" && !model {
+    let cases = kind == "if" && settings.token_semantics == "bpmn" && xpath_cases(&config);
+    if kind == "if" && settings.token_semantics == "bpmn" && !model && !cases {
         return None;
     }
-    if model {
+    if model || cases {
         if !settings.typed() || repeated.is_some() || kind=="if" && !selections.outputs.is_empty() {
             return None;
         }
@@ -733,7 +792,8 @@ fn node<'xml>(
         if trim_legacy(prompt).is_empty()
             || config
                 .keys()
-                .any(|key| !matches!(key.as_str(), "prompt" | "actor"))
+                .any(|key| !matches!(key.as_str(), "prompt" | "actor")
+                    && !(key == "prompt_media_type" && config[key] == "text/html"))
         {
             return None;
         }
@@ -843,6 +903,7 @@ fn node<'xml>(
         config,
         x: 0.0,
         y: 0.0,
+        diagram_width: None,
         selections,
         body,
         repetition: repeated,
@@ -861,6 +922,7 @@ fn flow(element: &Element) -> Option<Flow> {
     {
         return None;
     }
+    let mut loop_return = LoopEdge::Plain(false);
     let (condition, called_start_event_id) = match element.items.as_slice() {
         [] => (None, None),
         [condition]
@@ -870,16 +932,24 @@ fn flow(element: &Element) -> Option<Flow> {
         {
             (Some(condition.text.clone()), None)
         }
+        [extension] if extension.is(BPMN, "extensionElements") && extension.only(&[])
+            && extension.quiet() && matches!(extension.items.as_slice(), [item]
+                if item.is(GALARIS, "loopReturn") && item.only(&[]) && item.leaf()) =>
+        {
+            loop_return = LoopEdge::Return(serde_json::from_str(&extension.items[0].text).ok()?);
+            (None, None)
+        }
         [extension] => (None, Some(calls::named_entry(extension)?)),
         _ => return None,
     };
     Some(Flow {
+        waypoints: Vec::new(),
         id: element.id()?.into(),
         source: element.attr("sourceRef")?.into(),
         target: element.attr("targetRef")?.into(),
         condition,
         called_start_event_id,
-        loop_return: false,
+        loop_return,
     })
 }
 
@@ -921,14 +991,30 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
             }
             conditional[source] += 1;
         }
-        outgoing[source].push(target);
-        incoming[target] += 1;
+        if matches!(flow.loop_return, LoopEdge::Return(_)) {
+            // Only a single deterministic calculation may close the true arm.
+            // Ignore its back edge when proving the forward graph acyclic.
+            if nodes[source].kind != "code" || nodes[target].kind != "if"
+                || nodes[target].config.get("mode")?.as_str()? != "code"
+                || flows.iter().filter(|edge| edge.source == flow.source).count() != 1
+                || flows.iter().filter(|edge| edge.target == flow.source).count() != 1
+                || !flows.iter().any(|edge| edge.source == flow.target && edge.target == flow.source
+                    && edge.condition.as_deref() == Some("decision"))
+            {
+                return None;
+            }
+        } else {
+            outgoing[source].push(target);
+            incoming[target] += 1;
+        }
     }
     let mut start = None;
     let mut ends = 0;
     for (index, node) in nodes.iter().enumerate() {
         if let Some(ports) = node.config.get("case_when")
-            && (node.kind != "if" || !super::execution_plan::model_condition(&node.config, false)
+            && (node.kind != "if" || !(super::execution_plan::model_condition(&node.config, false)
+                || xpath_cases(&node.config) && flows.iter().filter(|f| f.source == node.id)
+                    .filter_map(|f| f.condition.as_deref()).all(|text| xpath_boolean(text).is_some()))
                 || !super::execution_plan::valid_cases(ports, flows.iter()
                     .filter(|f| f.source == node.id)
                     .map(|f| (f.id.as_str(), f.condition.as_deref()))))
@@ -938,6 +1024,8 @@ fn topology(nodes: &[Node], flows: &[Flow], token_semantics: &str) -> Option<()>
         match (node.kind, incoming[index], outgoing[index].len()) {
             ("start", 0, 1..) if start.is_none() => start = Some(index),
             ("end", 1.., 0) => ends += 1,
+            ("code", 1, 0) if flows.iter().any(|edge| edge.source == node.id
+                && matches!(edge.loop_return, LoopEdge::Return(_))) => (),
             (
                 "task" | "human_task" | "call" | "tool_call" | "rest" | "program" | "code"
                 | "python" | "subprocess" | "for" | "while" | "timer" | "event_none" | "event_wait",
@@ -1148,6 +1236,8 @@ fn layout(diagram: &Element, process: &str, workflow: &mut Workflow) -> Option<(
             }
             node.x = number(bounds, "x")?;
             node.y = number(bounds, "y")?;
+            let width = number(bounds, "width")?;
+            node.diagram_width = (width != 160.0).then_some(width);
         } else if item.is(DIAGRAM, "BPMNEdge") {
             if !item.only(&["id", "bpmnElement"])
                 || !has_flow(workflow, target)
@@ -1155,6 +1245,7 @@ fn layout(diagram: &Element, process: &str, workflow: &mut Workflow) -> Option<(
             {
                 return None;
             }
+            let mut points = Vec::new();
             for point in &item.items {
                 if !point.is(WAYPOINT, "waypoint")
                     || !point.only(&["x", "y"])
@@ -1163,8 +1254,10 @@ fn layout(diagram: &Element, process: &str, workflow: &mut Workflow) -> Option<(
                 {
                     return None;
                 }
-                number(point, "x")?;
-                number(point, "y")?;
+                points.push(Waypoint { x: number(point, "x")?, y: number(point, "y")? });
+            }
+            if let Some(flow) = workflow.flows.iter_mut().find(|f| f.id == target) {
+                flow.waypoints = points;
             }
         } else {
             return None;
@@ -1299,8 +1392,17 @@ fn compile_process<'a>(
     Some((process_id, workflow))
 }
 
-pub(super) fn compile_for_execution(xml: &str) -> Option<Workflow> {
-    compile_with_admission(xml, true)
+fn event_graph(xml: &str) -> Option<Value> {
+    if !xml.contains("boundaryEvent") {
+        return None;
+    }
+    timer_cycle::compile(xml).or_else(|| complex_error::compile(xml))
+}
+
+pub(super) fn compile_for_execution(xml: &str) -> Option<Value> {
+    event_graph(xml)
+        .or_else(|| super::signal_deliveries::profile::execution(xml))
+        .or_else(|| serde_json::to_value(compile_with_admission(xml, true)?).ok())
 }
 
 fn admits_condition(expression: &str) -> bool {

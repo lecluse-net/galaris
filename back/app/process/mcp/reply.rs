@@ -31,13 +31,7 @@ fn output(
         Some(value) => value.as_bool().ok_or(INVALID)?,
     };
     if !question && graph["schema_version"] == "galaris.bpmn/v1" && meta["outputs"].is_null() {
-        if typed
-            || raw.len() != 1
-            || !raw
-                .get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0'))
-        {
+        if typed || !super::super::human_requests::valid_summary(&args["output"]) {
             return Err(INVALID);
         }
         return Ok(Value::Object(raw.clone()));

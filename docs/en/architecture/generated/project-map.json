@@ -4400,6 +4400,7 @@
       },
       {
         "files": [
+          "back/app/process/execution_plan.rs",
           "back/app/process/memory_output.rs",
           "back/app/process/resources.rs"
         ],
