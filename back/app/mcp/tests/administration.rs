@@ -354,7 +354,7 @@ async fn exercise_ask(
     let approvals = format!("{root}/services/action-authorizations");
     Box::pin(console::exercise(pool, &client, &url, token, agent, &key)).await?;
     Box::pin(search::exercise(pool, &client, &url, token, agent)).await?;
-    Box::pin(mail::exercise(pool, &client, &url, token, agent, &key,&session,&approvals)).await?;
+    Box::pin(mail::exercise(pool, &client, &url, token, agent, &key, &session, &approvals, role)).await?;
     let call = |target: i32, meta: Value| {
         legacy(
             &client,

@@ -14,6 +14,7 @@ pub(super) async fn exercise(
     key: &Encryption,
     session: &str,
     approvals: &str,
+    role: i32,
 ) -> Result<(), sqlx::Error> {
     for (name, revoke, start_tls) in [
         ("mail_list_mailboxes", false, false),
@@ -161,6 +162,10 @@ pub(super) async fn exercise(
                     .execute(pool)
                     .await?;
                 assert_eq!(response(approve(), StatusCode::OK).await["accepted"], true);
+                assert!(sqlx::query_scalar::<_, bool>(
+                    "SELECT content IS NULL AND work_id IS NULL AND NOT dispatch_requested
+                     FROM mail_inbound_receipts WHERE id=$1",
+                ).bind(receipts[0].0).fetch_one(pool).await?);
                 meta
             } else {
                 sqlx::query("INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state) VALUES($1,'mail_process',false,'disabled')")
@@ -185,8 +190,17 @@ pub(super) async fn exercise(
             );
             let tail = response(get(6, json!({})), StatusCode::OK).await;
             assert_eq!(tail["result"]["structuredContent"]["body"], "world");
-            let stored:serde_json::Value=sqlx::query_scalar("DELETE FROM mail_inbound_receipts WHERE connection_id=$1 AND status='authorized' AND read_at IS NOT NULL AND authorized_at IS NOT NULL RETURNING content").bind(account).fetch_one(pool).await?;
+            let stored: Value = sqlx::query_scalar(
+                "SELECT content FROM mail_inbound_receipts WHERE id=$1 AND status='authorized'
+                 AND read_at IS NOT NULL AND authorized_at IS NOT NULL AND work_id IS NULL AND NOT dispatch_requested",
+            ).bind(receipts[0].0).fetch_one(pool).await?;
             assert_eq!(&stored, first);
+            if start_tls {
+                let root = approvals.strip_suffix("/services/action-authorizations").unwrap();
+                Box::pin(admission(pool, client, root, session, role, agent, receipts[0].0)).await?;
+            }
+            sqlx::query("DELETE FROM mail_inbound_receipts WHERE id=$1")
+                .bind(receipts[0].0).execute(pool).await?;
             let actions=sqlx::query("DELETE FROM service_action_authorizations WHERE connection_id=$1 AND capability_name='mail_process' AND status='completed'").bind(account).execute(pool).await?;
             assert_eq!(actions.rows_affected(), u64::from(start_tls));
             sqlx::query("DELETE FROM connection_function_state WHERE connection_id=$1")
@@ -224,6 +238,48 @@ pub(super) async fn exercise(
         pool, client, url, token, agent, key, session, approvals,
     ))
     .await?;
+    Ok(())
+}
+
+async fn admission(
+    pool: &PgPool, client: &Client, root: &str, session: &str, role: i32, agent: i32, receipt: Uuid,
+) -> Result<(), sqlx::Error> {
+    let admit = || client.post(format!("{root}/mail/inbound/{receipt}/admit"))
+        .bearer_auth(session).json(&json!({"paused":true}));
+    // Permission to approve processing alone cannot dispatch a Work.
+    response(admit(), StatusCode::FORBIDDEN).await;
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+        SELECT $1,id FROM privileges WHERE code='MAIL_EDIT'")
+        .bind(role).execute(pool).await?;
+    // Admission checks a usable execution profile even for a paused Work.
+    let code = format!("mail-{}", receipt.simple());
+    let previous: Option<i32> = sqlx::query_scalar("SELECT profile_id FROM agents WHERE id=$1")
+        .bind(agent).fetch_one(pool).await?;
+    sqlx::query("WITH p AS (INSERT INTO llm_providers(name,base_url,is_active)
+            VALUES($1,'https://mail-model.invalid/v1',true) RETURNING id),
+        m AS (INSERT INTO llms(llm_provider_id,code,llm_name,label)
+            SELECT id,$1,'synthetic-mail',$1 FROM p RETURNING id),
+        profile AS (INSERT INTO llm_profiles(code,label,created_at,updated_at,text_standard_llm_id)
+            SELECT $1,'Mail admission',now(),now(),id FROM m RETURNING id)
+        UPDATE agents SET profile_id=profile.id FROM profile WHERE agents.id=$2")
+        .bind(&code).bind(agent).execute(pool).await?;
+    let created = response(admit(), StatusCode::CREATED).await;
+    assert_eq!(response(admit(), StatusCode::OK).await, created);
+    let work: Uuid = sqlx::query_scalar(
+        "SELECT w.id FROM mail_inbound_receipts r JOIN work w ON w.id=r.work_id
+         WHERE r.id=$1 AND r.status='admitted' AND r.dispatch_requested AND w.paused
+           AND r.agent_id=w.agent_id AND w.agent_id=$2",
+    ).bind(receipt).bind(agent).fetch_one(pool).await?;
+    assert_eq!(created["work_uri"], format!("galaris://work/{work}"));
+    sqlx::query("DELETE FROM work WHERE id=$1").bind(work).execute(pool).await?;
+    sqlx::query("UPDATE agents SET profile_id=$1 WHERE id=$2")
+        .bind(previous).bind(agent).execute(pool).await?;
+    for sql in ["DELETE FROM llm_profiles WHERE code=$1", "DELETE FROM llms WHERE code=$1",
+        "DELETE FROM llm_providers WHERE name=$1"] {
+        sqlx::query(sql).bind(&code).execute(pool).await?;
+    }
+    sqlx::query("DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id IN
+        (SELECT id FROM privileges WHERE code='MAIL_EDIT')").bind(role).execute(pool).await?;
     Ok(())
 }
 

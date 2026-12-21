@@ -27,7 +27,7 @@ impl ToolReceipt {
             {
                 Some("invalid_arguments")
             }
-            text if self.binding.ask && text == approval::refused(&self.binding) => {
+            text if self.binding.ask && approval::is_refused(&self.binding, text) => {
                 Some("permission_denied")
             }
             team_directory::TEAM_NOT_FOUND_MESSAGE => Some("not_found"),

@@ -118,6 +118,23 @@ async fn attempt(pool: &PgPool, key: &Encryption, id: Uuid) -> Result<(), sqlx::
 
 async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<bool, InferenceError> {
     let user = lease.reviewer;
+    // The inference heartbeat takes the room before the round. Pin the
+    // owner's room before detail() locks the round and its attempt, so the
+    // later participant check cannot wait on a heartbeat waiting on us.
+    // Other approvers still receive the standard private delivery.
+    let room = if let Some((round, _)) = super::conversation_context(&lease.context_key) {
+        sqlx::query_scalar(
+            "SELECT m.id FROM conversation_rounds r JOIN messenger_rooms m ON m.id=r.room_id
+             WHERE r.id=$1 AND r.requester_user_id=$2 FOR SHARE OF m",
+        )
+        .bind(round)
+        .bind(user)
+        .fetch_optional(&mut **db)
+        .await
+        .map_err(storage)?
+    } else {
+        None
+    };
     if !authorize::lock_any(db, user, None, &["PERMISSION_DECIDE"])
         .await
         .map_err(storage)?
@@ -205,14 +222,6 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
         review.summary.preview,
         review.decision_scope.unwrap_or(once)
     );
-    // Keep an owner’s decision in the originating direct room. Other
-    // approvers receive the standard private delivery.
-    let room = if let Some((round, _)) = super::conversation_context(&lease.context_key) {
-        sqlx::query_scalar("SELECT room_id FROM conversation_rounds WHERE id=$1 AND requester_user_id=$2")
-            .bind(round).bind(user).fetch_optional(&mut **db).await.map_err(storage)?
-    } else {
-        None
-    };
     let interaction = recipient
         .ask_authorization(db, lease.id, title, &body, &language, json!(options), room)
         .await?;

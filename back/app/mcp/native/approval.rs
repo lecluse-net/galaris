@@ -1,4 +1,4 @@
-//! Work approvals bind a single directory call to its original account.
+//! Work approvals bind a single tool call to its original account.
 //! Pending and resumed calls still belong to Work's active, leased attempt.
 use super::*;
 use crate::app::{connection::capabilities::State, services::native_capabilities::search};
@@ -13,8 +13,10 @@ use crate::{
     core::params::crypto::Encryption,
 };
 
-pub(super) const REFUSED: &str =
+const DIRECTORY_REFUSED: &str =
     "Directory access declined or approval expired. Do not retry this request.";
+const FILE_REFUSED: &str =
+    "File operation declined or approval expired. Do not retry this request.";
 
 pub(super) fn invalid_message(binding: &Binding) -> &'static str {
     if console::command(&binding.name) {
@@ -41,20 +43,69 @@ pub(super) fn is_invalid_message(binding: &Binding, text: &str) -> bool {
             && text == "Invalid Data document. Supply complete UTF-8 JSON with a valid name and collection URI.")
 }
 
-pub(super) fn refused(binding: &Binding) -> &'static str {
+fn refused(binding: &Binding) -> &'static str {
     if console::command(&binding.name) {
         "Console action declined or approval expired. Do not retry this request."
     } else if binding.name == search::SEARCH_WEB.name {
         "Web search declined or approval expired. Do not retry this request."
     } else if binding.name.starts_with("browser_") {
         "Browser action declined or approval expired. Do not retry this request."
-    } else if binding.mail.is_some(){
+    } else if binding.mail.is_some() {
         "Mail processing declined or approval expired. Do not retry this request."
-    }else if binding.name == caps::FILE_CREATE.name {
+    } else if binding.name == caps::FILE_CREATE.name {
         "File creation declined or approval expired. Do not retry this request."
+    } else if DirectoryRead::from_name(&binding.name).is_some() {
+        DIRECTORY_REFUSED
+    } else if matches!(
+        approval::Action::from_name(&binding.name),
+        Some(approval::Action::Service(caps::ServiceChange::File(_)))
+    ) {
+        FILE_REFUSED
     } else {
-        REFUSED
+        conversation_approval::REFUSED
     }
+}
+
+// Older sealed receipts used the directory message for every fallback.
+// Only those tools may replay that message. Specialized refusals stay exact.
+pub(super) fn is_refused(binding: &Binding, text: &str) -> bool {
+    let expected = refused(binding);
+    text == expected
+        || (text == DIRECTORY_REFUSED
+            && matches!(expected, FILE_REFUSED | conversation_approval::REFUSED))
+}
+
+#[test]
+fn work_refusals_preserve_only_applicable_legacy_receipts() {
+    let mut binding = Binding {
+        agent: 1,
+        run: Uuid::nil(),
+        service: Some(1),
+        connection: Some(1),
+        name: caps::FILE_CREATE.name.into(),
+        ask: true,
+        mail: None,
+        skill: None,
+        context_hash: None,
+        contacts: None,
+        management: None,
+        documentation: None,
+        requester: None,
+    };
+    assert!(!is_refused(&binding, DIRECTORY_REFUSED));
+    let creation = refused(&binding);
+    for name in ["file_write", "file_append", "file_edit", "file_copy", "file_rename"] {
+        binding.name = name.into();
+        assert_eq!(refused(&binding), FILE_REFUSED);
+        assert!(is_refused(&binding, DIRECTORY_REFUSED));
+        assert!(!is_refused(&binding, creation));
+    }
+    binding.name = "document_share".into();
+    assert_eq!(refused(&binding), conversation_approval::REFUSED);
+    assert!(is_refused(&binding, DIRECTORY_REFUSED));
+    binding.name = DirectoryRead::Members.name().into();
+    assert_eq!(refused(&binding), DIRECTORY_REFUSED);
+    assert!(!is_refused(&binding, FILE_REFUSED));
 }
 
 #[cfg(test)]
@@ -785,7 +836,7 @@ pub(crate) async fn verify_approved_receipt(
     let status = approval::inspect(tx, encryption, &proposal, request_id)
         .await?
         .status;
-    if status == ApprovalStatus::Closed && result.as_str() == Some(refused(binding)) {
+    if status == ApprovalStatus::Closed && result.as_str().is_some_and(|text| is_refused(binding, text)) {
         return Ok(());
     }
     if status != ApprovalStatus::Completed {

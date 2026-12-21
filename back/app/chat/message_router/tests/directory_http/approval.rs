@@ -89,6 +89,51 @@ async fn recover(pool: &PgPool, run: Uuid) {
         .unwrap();
 }
 
+async fn contend_with_heartbeat(state: &AppState, room: Uuid, round: Uuid, wait: Uuid) {
+    use crate::app::{messenger::native_reply, services::authorization_read::notifications};
+
+    let mut heartbeat = state.pool.begin().await.unwrap();
+    assert!(native_reply::lock_text_room(&mut heartbeat, room).await.unwrap());
+    let mut delivery = state.pool.begin().await.unwrap();
+    let sender: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *delivery)
+        .await
+        .unwrap();
+    let key = state.encryption.as_deref().unwrap();
+    let renew = async {
+        // Wait for this exact sender to reach our room lock. If it already
+        // holds the round, NOWAIT detects the cycle without a deadlock timeout.
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))",
+            )
+            .bind(sender)
+            .fetch_one(&mut *heartbeat)
+            .await
+            .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sqlx::query("SELECT id FROM conversation_rounds WHERE id=$1 FOR NO KEY UPDATE NOWAIT")
+            .bind(round)
+            .fetch_one(&mut *heartbeat)
+            .await
+            .expect("Chat delivery blocked renewal of the round while waiting for its room");
+        heartbeat.commit().await.unwrap();
+    };
+    timeout(Duration::from_secs(8), async {
+        tokio::join!(renew, async {
+            Box::pin(notifications::deliver_in_test(&mut delivery, key, wait)).await.unwrap();
+        });
+    })
+    .await
+    .unwrap();
+    // Keep the original recovery path with a pending, undelivered proposal.
+    delivery.rollback().await.unwrap();
+}
+
 pub(super) async fn journey(
     state: &AppState,
     signing: &str,
@@ -215,6 +260,7 @@ pub(super) async fn journey(
     // independent business lease valid and expire only the inference lease.
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
+    Box::pin(contend_with_heartbeat(state, room, round, wait)).await;
     recover(pool, run).await;
     let recovered = checks::snapshot(&ctx, run).await;
     assert_eq!(before["status"]["waits"], recovered["status"]["waits"]);

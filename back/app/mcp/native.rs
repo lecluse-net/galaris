@@ -2108,7 +2108,7 @@ pub(crate) async fn verify_receipt_with_key(
             {
                 Ok(())
             }
-            Ok(_) if result.as_str() == Some(approval::refused(binding)) => Ok(()),
+            Ok(_) if result.as_str().is_some_and(|text| approval::is_refused(binding, text)) => Ok(()),
             _ => Err(InferenceError::Forbidden),
         };
     }
