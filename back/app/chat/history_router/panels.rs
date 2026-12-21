@@ -42,39 +42,47 @@ pub(super) async fn work(
     path: Result<Path<Uuid>, axum::extract::rejection::PathRejection>,
     query: Result<Query<Filters>, axum::extract::rejection::QueryRejection>,
 ) -> Result<impl axum::response::IntoResponse, ApiError> {
-    let mut db = authorize_snapshot(&state, &actor, &headers, READ).await?;
-    let Path(room) = path.map_err(|_| invalid_filters(&headers))?;
-    let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
-    let page = query.page.unwrap_or(1);
-    let size = query.page_size.unwrap_or(10);
-    if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
-        return Err(invalid_filters(&headers));
-    }
-    // The managed viewer and the room's recipient may differ. Only
-    // ownership of the recipient or global management exposes its work.
-    let (agent, global) = if let Some(viewer) = query.agent_id {
-        managed_room(&mut db, room, &actor, viewer)
-            .await?
-            .ok_or_else(|| forbidden(&headers))?
-    } else {
-        let global = authorize::lock_any(
-            &mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"],
-        ).await?;
-        (panel_agent(&mut db, room, &actor, &headers, None).await?, global)
-    };
-    let manage = global || crate::app::agent::lock_manager(&mut db, agent).await?
-        .ok_or(sqlx::Error::RowNotFound)? == actor.user.id;
-    let result = work::room_page(
-        &mut db,
-        room,
-        query.from_message_id,
-        manage.then_some(agent),
-        page,
-        size,
-    )
-    .await?;
-    db.commit().await?;
-    Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(result)))
+    retry_room_read(|| async {
+        let mut db = super::super::recipients_router::lock_snapshot(&state, &actor, &headers, READ).await?;
+        let invalid = || RoomReadError::Api(invalid_filters(&headers));
+        let denied = || RoomReadError::Api(forbidden(&headers));
+        let room = path.as_ref().map_err(|_| invalid())?.0;
+        let Query(query) = query.as_ref().map_err(|_| invalid())?;
+        let page = query.page.unwrap_or(1);
+        let size = query.page_size.unwrap_or(10);
+        if page <= 0 || !(1..=500).contains(&size) || query.agent_id.is_some_and(|id| id < 1) {
+            return Err(invalid());
+        }
+        // The managed viewer and the room's recipient may differ. Only
+        // ownership of the recipient or global management exposes its work.
+        let (agent, global) = if let Some(viewer) = query.agent_id {
+            managed_room(&mut db, room, &actor, viewer)
+                .await?
+                .ok_or_else(denied)?
+        } else {
+            let global = authorize::lock_any(
+                &mut db, actor.user.id, actor.role_id, &["AGENT_MANAGE_ALL"],
+            ).await?;
+            let agent = crate::app::messenger::native_preferences::conversation_agent(
+                &mut db, room, actor.user.id,
+            ).await?.ok_or_else(denied)?;
+            (agent, global)
+        };
+        let manage = global || crate::app::agent::lock_manager(&mut db, agent).await?
+            .ok_or(sqlx::Error::RowNotFound)? == actor.user.id;
+        let result = work::room_page(
+            &mut db,
+            room,
+            query.from_message_id,
+            manage.then_some(agent),
+            page,
+            size,
+        )
+        .await?;
+        db.commit().await?;
+        Ok(([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(result)))
+    })
+    .await
 }
 
 pub(super) async fn processes(

@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     app::{
-        document, file_share,
+        document, file_share, work,
         messenger::{native_input, native_resources},
     },
     core::storage::{configured_file_root, read_immutable_image},
@@ -72,6 +72,21 @@ async fn authorized_image(
         .await
         .map_err(|_| ApiError::internal())?
         .ok_or_else(|| forbidden(headers))?;
+    if let Some(uri) = requested
+        && let Some(id) = file_share::managed::file_id(uri)
+    {
+        let Some(role) = actor.role_id else { return Ok(None) };
+        let references = native_resources::personal_attachments(
+            &mut db, room, message, target.agent_id, actor.user.id, role,
+        ).await.map_err(|_| ApiError::internal())?;
+        if !references.iter().any(|reference| reference == uri) {
+            return Ok(None);
+        }
+        let root = configured_file_root().ok_or_else(missing)?;
+        let file = file_share::open_managed_file(&mut db, &root, target.agent_id, id).await?;
+        return Ok(managed_image(id, file.name, file.media_type, file.size)
+            .map(|item| (db, uri.to_owned(), item)));
+    }
     let Some(image) = native_resources::published_image(&mut db, &target, message)
         .await?
         .ok_or_else(missing)?
@@ -97,6 +112,24 @@ async fn authorized_image(
         .map(|item| (db, image.uri, item)))
 }
 
+fn managed_image(id: Uuid, name: String, media_type: String, size: u64) -> Option<file_share::ChatImage> {
+    if !matches!(media_type.as_str(), "image/png" | "image/jpeg") || !(1..=LIMIT as u64).contains(&size) {
+        return None;
+    }
+    Some(file_share::ChatImage {
+        id, name, media_type, size, subtitle: String::new(), metadata: json!({"is_collection":false}),
+    })
+}
+
+fn reference_preview(uri: &str, kind: &str, title: &str, metadata: Value) -> Value {
+    json!({
+        "uri":uri,"deleted":false,"kind":kind,"title":title,"subtitle":"",
+        "description":"","media_type":"text/plain","content":null,"content_format":"none",
+        "truncated":false,"image_available":false,"download_available":false,
+        "open_mode":"inline","external_url":null,"embed_url":null,"metadata":metadata,
+    })
+}
+
 async fn list<const STANDALONE: bool>(
     State(state): State<AppState>,
     crate::core::user::LocalizedAccount(actor, headers): crate::core::user::LocalizedAccount,
@@ -117,7 +150,7 @@ async fn list<const STANDALONE: bool>(
             .await?
             .ok_or_else(missing)?;
     let mut previews = Vec::new();
-    let mut web = Vec::new();
+    let mut deferred = Vec::new();
     for uri in uris.iter().take(8) {
         if let Some(id) = uri
             .strip_prefix("document://")
@@ -126,13 +159,47 @@ async fn list<const STANDALONE: bool>(
                 document::message_document_preview(&mut db, &actor, agent, id, uri).await?
         {
             previews.push(item);
-        } else if STANDALONE && uri.starts_with("https://") && uri.chars().count() <= 2048 {
-            web.push((previews.len(), uri));
+        } else if let Some(id) = uri.strip_prefix("document://folders/")
+            .and_then(|raw| raw.strip_suffix('/').unwrap_or(raw).parse::<Uuid>().ok())
+            && let Some(folder) = document::message_folder(&mut db, &actor, agent, id).await?
+            && let Some(title) = folder["name"].as_str()
+        {
+            previews.push(reference_preview(uri, "resource", title, folder["metadata"].clone()));
+        } else if let Some(id) = uri.strip_prefix("galaris://work/")
+            .and_then(|raw| raw.parse::<Uuid>().ok())
+            && let Some(label) = work::message_work_label(&mut db, &actor, agent, id).await?
+        {
+            previews.push(reference_preview(uri, "work", &label, json!({})));
+        } else if query.agent_id.is_none() && file_share::managed::file_id(uri).is_some()
+            || STANDALONE && uri.starts_with("https://") && uri.chars().count() <= 2048
+        {
+            deferred.push((previews.len(), uri));
         }
     }
     db.commit().await?;
-    for (index, uri) in web.into_iter().rev() {
-        if let Some(item) = image::web_preview(uri).await {
+    let mut metadata = std::collections::HashMap::new();
+    if let Some(role) = actor.role_id
+        && deferred.iter().any(|(_, uri)| uri.starts_with("file://"))
+    {
+        let mut db = state.pool.begin().await?;
+        access::require(&mut db, &actor, &headers, ACCESS, forbidden).await?;
+        let references = native_resources::personal_attachments(
+            &mut db, room, message, agent, actor.user.id, role,
+        ).await.map_err(|_| ApiError::internal())?;
+        let ids: Vec<_> = deferred.iter().filter(|(_, uri)| references.contains(uri))
+            .filter_map(|(_, uri)| file_share::managed::file_id(uri)).collect();
+        metadata = file_share::managed_metadata(&mut db, agent, &ids).await?;
+        db.commit().await?;
+    }
+    for (index, uri) in deferred.into_iter().rev() {
+        let item = if let Some(id) = file_share::managed::file_id(uri) {
+            metadata.remove(&id)
+                .and_then(|(name, media, size)| managed_image(id, name, media, size))
+                .map(|item| image_preview(uri, item))
+        } else {
+            image::web_preview(uri).await
+        };
+        if let Some(item) = item {
             previews.insert(index, item);
         }
     }

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::recipients_router::authorize_snapshot;
+use super::{history_router::read_room_snapshot, recipients_router::authorize_snapshot};
 use crate::{
     app::{
         agent::dialogue::human_dialogue_subset,
@@ -50,17 +50,33 @@ async fn read(
     Path(room): Path<Uuid>,
     query: Result<Query<Viewer>, QueryRejection>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut db = authorize_snapshot(&state, &actor, &headers, &["CHAT_ACCESS"]).await?;
-    let Query(viewer) = query.map_err(|_| invalid_agent())?;
-    membership(&mut db, &actor, room, viewer.agent_id).await?;
-    // Resolve ambiguities across all authors before restricting dialogue.
-    let mut candidates = authors(&mut db, room).await?;
-    candidates.sort_unstable();
-    candidates.dedup();
-    let allowed = human_dialogue_subset(&mut db, actor.user.id, actor.role_id, &candidates).await?;
-    let available = speech_agents(&mut db, &allowed).await?;
-    db.commit().await?;
-    Ok(Json(json!({"available_agent_ids": available})))
+    let viewer = match query {
+        Ok(Query(viewer)) if viewer.agent_id.is_none_or(|id| id > 0) => viewer,
+        _ => {
+            let _authorized = authorize_snapshot(&state, &actor, &headers, &["CHAT_ACCESS"]).await?;
+            return Err(invalid_agent());
+        }
+    };
+    read_room_snapshot(
+        &state,
+        &actor,
+        &headers,
+        room,
+        viewer.agent_id,
+        |db, _, actor, _| {
+            Box::pin(async move {
+                // Resolve ambiguities across all authors before restricting dialogue.
+                let mut candidates = authors(db, room).await?;
+                candidates.sort_unstable();
+                candidates.dedup();
+                let allowed =
+                    human_dialogue_subset(db, actor.user.id, actor.role_id, &candidates).await?;
+                let available = speech_agents(db, &allowed).await?;
+                Ok(Json(json!({"available_agent_ids": available})))
+            })
+        },
+    )
+    .await
 }
 
 fn invalid_agent() -> ApiError {

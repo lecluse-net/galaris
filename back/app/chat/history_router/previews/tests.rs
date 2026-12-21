@@ -111,6 +111,34 @@ async fn postgres_chat_coexist_preview_requires_room_and_document_access() {
     assert_eq!(shown[0]["content_format"], "html");
     assert_eq!(shown[0]["description"], "Preview");
     assert_eq!(shown[1], hidden[0]);
+    let task = Uuid::new_v4();
+    let folder = Uuid::new_v4();
+    sqlx::query("INSERT INTO work(id,agent_id,label,status,ai,cost)
+                 VALUES($1,$2,'Visible work','SUCCESS',true,0)")
+        .bind(task).bind(agent).execute(&pool).await.unwrap();
+    sqlx::query("WITH config AS (
+                    INSERT INTO share_configs(id,resource_kind) VALUES($1,'document') RETURNING id
+                 )
+                 INSERT INTO document_tags(id,share_id,share_kind,user_id,name)
+                 SELECT $1,id,'document',$2,'Shared folder' FROM config")
+        .bind(folder).bind(member.viewer).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE messenger_messages SET metadata=jsonb_build_object('resource_uris',$2::jsonb)
+                 WHERE id=$1")
+        .bind(message)
+        .bind(json!([format!("document://folders/{folder}/"), format!("galaris://work/{task}")]))
+        .execute(&pool).await.unwrap();
+    assert_eq!(entries().await, shown);
+    member.grant("WORK_ACCESS", true).await;
+    sqlx::query("UPDATE share_configs SET global_access=1 WHERE id=$1")
+        .bind(folder).execute(&pool).await.unwrap();
+    let with_references = entries().await;
+    assert_eq!(with_references[0]["title"], "Shared folder");
+    assert_eq!(with_references[1]["title"], "Visible work");
+    assert!(with_references[1]["content"].is_null());
+    member.grant("WORK_ACCESS", false).await;
+    sqlx::query("UPDATE share_configs SET global_access=0 WHERE id=$1")
+        .bind(folder).execute(&pool).await.unwrap();
+    assert_eq!(entries().await, shown);
     member.grant("DOCUMENT_ACCESS", false).await;
     assert_eq!(entries().await, hidden);
     sqlx::query("UPDATE messenger_messages SET metadata=jsonb_build_object('conversation_output_pending',true) WHERE id=$1")

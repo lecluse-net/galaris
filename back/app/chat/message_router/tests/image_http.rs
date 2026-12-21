@@ -571,6 +571,32 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     }
 
     private_files::fallback(&pool, client, &draft_url, &browser, &probe, &ctx).await;
+
+    // Managed images remain subject to the live file grant, and mentioning a
+    // URI in the text never turns it into an attachment.
+    use crate::app::messenger::native_input;
+    let managed = Uuid::new_v4();
+    let reference = format!("file://{managed}");
+    let mut tx = pool.begin().await.unwrap();
+    store_image(&mut tx, &root, managed).await;
+    sqlx::query("INSERT INTO file_owners(id,file_id,agent_id) VALUES(gen_random_uuid(),$1,$2)")
+        .bind(managed).bind(agent).execute(&mut *tx).await.unwrap();
+    let target = native_input::lock_target(&mut tx, room, owner).await.unwrap().unwrap();
+    let mut messages = Vec::new();
+    for references in [vec![], vec![reference.clone()]] {
+        let input = native_input::TextInput {
+            client_id: Uuid::new_v4(), text: &reference, format: None, expected_deep: None,
+            reply: None, language: "en", resource_uris: &references, displayed_repository: None,
+            project_task_id: None, context_hash: None, context_service: None,
+        };
+        messages.push(native_input::insert(&mut tx, &target, &input, None).await.unwrap().unwrap());
+    }
+    tx.commit().await.unwrap();
+    check_preview(client, &url, messages[0], &reference, &bearer, false).await;
+    check_preview(client, &url, messages[1], &reference, &bearer, true).await;
+    sqlx::query("DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id=(SELECT id FROM privileges WHERE code='FILE_ACCESS')")
+        .bind(selected).execute(&pool).await.unwrap();
+    check_preview(client, &url, messages[1], &reference, &bearer, false).await;
     cancellation.cancel();
     second_worker.await.unwrap();
     server.abort();
@@ -675,6 +701,8 @@ async fn check_preview(
         assert_eq!(entries[0]["download_available"], true);
         if uri.starts_with("chat://") {
             assert_eq!(entries[0]["title"], "café.png");
+        } else if uri.starts_with("file://") {
+            assert_eq!(entries[0]["title"], "synthetic.png");
         } else {
             assert_eq!(
                 entries[0]["metadata"]["attachment_id"],

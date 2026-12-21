@@ -13,6 +13,24 @@ fn reconnect_ignores_attempts_and_runtime_activity_from_another_generation() {
 }
 
 #[test]
+fn embedded_tool_activity_exposes_only_public_outcomes() {
+    let mut row = json!({"run_id":Uuid::new_v4(),"latest_attempt":{"id":Uuid::new_v4()},
+        "_effects":[{"operation_id":Uuid::new_v4(),"tool_name":"file_read","rejected":true,
+            "arguments":{"uri":"private"},"result":"private","error":"private"},
+            {"operation_id":Uuid::new_v4(),"tool_name":"file_list","rejected":false,
+             "result":"private"}],
+        "last_activity_at":"2026-03-01T10:00:00Z"});
+    project(&mut row);
+    let messages = &row["live"]["result"]["messages"];
+    assert_eq!(messages[0]["tool_name"], "file_read");
+    assert_eq!(messages[0]["success"], false);
+    assert_eq!(messages[0]["tool_result"]["error"], "Tool call rejected.");
+    assert_eq!(messages[1]["success"], true);
+    assert!(messages[1]["tool_result"].is_null());
+    assert!(!row["live"].to_string().contains("private"));
+}
+
+#[test]
 fn operational_diagnostics_do_not_approve_uncertain_effects() {
     let mut row = json!({"phase":"EXEC","_leased":true,"_operations":{
         "identity":true,"driver":"internal","checkpoint":{"schema_version":1,

@@ -413,6 +413,26 @@ pub(super) async fn active_agents(
     query.build_query_scalar().fetch_all(db).await
 }
 
+/// Chat only needs a label. Apply the detail read scope and restrict the
+/// reference to the conversation agent without hydrating the Work result.
+#[cfg(target_os = "linux")]
+pub(crate) async fn message_work_label(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &crate::core::user::Actor,
+    agent: i32,
+    id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let Some(scope) = Scope::lock(tx, actor.user.id, actor.role_id, &["WORK_ACCESS", "WORK_EDIT"]).await? else {
+        return Ok(None);
+    };
+    let mut query = QueryBuilder::new("SELECT coalesce(w.label,'')");
+    scope.visible(&mut query);
+    query.push(" AND w.id=").push_bind(id)
+        .push(" AND w.agent_id=").push_bind(agent)
+        .push(" FOR SHARE OF w,a");
+    query.build_query_scalar().fetch_optional(&mut **tx).await
+}
+
 pub(super) async fn by_id(
     db: &mut PgConnection,
     scope: Scope,
@@ -420,12 +440,26 @@ pub(super) async fn by_id(
 ) -> Result<Option<Value>, sqlx::Error> {
     let mut query = QueryBuilder::new("SELECT to_jsonb(visible) FROM (SELECT ");
     query.push(PROJECTION);
+    query.push(", (SELECT t.data#>'{native_tools,effects}' FROM public.work_attempts t
+        WHERE t.work_id=w.id AND t.attempt_number=w.attempt_count AND t.worker_id=")
+        .push_bind(super::native_text::WORKER)
+        .push(" AND w.status IN ('SUCCESS','ERROR') AND t.status=w.status::text
+          AND t.finished_at IS NOT NULL AND t.data#>>'{agent_run,driver_code}'='claude_embedded'
+          AND t.data#>'{agent_run,attempt_id}'=to_jsonb(t.id)) AS _effects");
     scope.visible(&mut query);
     query.push(" AND w.id=").push_bind(id).push(") visible");
     let Some(mut work) = query.build_query_scalar::<Value>().fetch_optional(&mut *db).await? else {
         return Ok(None);
     };
     super::result_content::hydrate_work(db, id, &mut work).await?;
+    let effects = work.as_object_mut().and_then(|row| row.remove("_effects"));
+    if let Some(effects) = effects.as_ref().and_then(Value::as_array)
+        && let Some(messages) = work.get_mut("execution_result")
+            .and_then(|result| result.get_mut("messages")).and_then(Value::as_array_mut)
+        && !messages.iter().any(|message| message["type"] == "tool")
+    {
+        messages.splice(..0, activity::native_tool_messages(effects));
+    }
     Ok(Some(public(work)))
 }
 

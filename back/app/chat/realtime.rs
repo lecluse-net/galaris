@@ -34,7 +34,7 @@ pub(crate) const EVENTS: EventPolicy = EventPolicy {
     subject: "chat",
     privileges: ACCESS,
     allow: event_access,
-    explicit_subscription: &["personal_message", "scope_changed"],
+    explicit_subscription: &["personal_message", "personal_activity", "scope_changed"],
 };
 
 fn room_access<'a>(
@@ -112,7 +112,7 @@ fn event_access<'a>(
             actor,
             room,
             matches!(action, "call" | "voice_transcription"),
-            action == "personal_message",
+            matches!(action, "personal_message" | "personal_activity"),
         )
         .await?
         else {
@@ -182,7 +182,7 @@ fn event_access<'a>(
                 Ok(Some(json!({"room_id":room,"document_id":document})))
             }
             "deep" => Ok(Some(json!({"room_id":room}))),
-            "activity" => {
+            "activity" | "personal_activity" => {
                 let Some(round) = data
                     .get("round_id")
                     .and_then(Value::as_str)
@@ -191,7 +191,13 @@ fn event_access<'a>(
                     return Ok(None);
                 };
                 let belongs = activity::round_in_room(pool, round, room).await?;
-                Ok(belongs.then(|| json!({"room_id":room, "round_id":round})))
+                Ok(belongs.then(|| {
+                    if action == "personal_activity" {
+                        json!({"room_id":room})
+                    } else {
+                        json!({"room_id":room, "round_id":round})
+                    }
+                }))
             }
             _ => Ok(None),
         }

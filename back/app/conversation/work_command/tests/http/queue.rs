@@ -352,8 +352,22 @@ async fn qualify_queue(pool: sqlx::PgPool) {
         send(client, &chat, &sender, &command).await.0,
         StatusCode::FORBIDDEN
     );
+    let mut notices = sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+    notices.listen(crate::core::websocket::CHANNEL).await.unwrap();
     provider.release.add_permits(1);
     assert_eq!(await_terminal(&pool, blocker).await, "SUCCESS");
+    // The paused item is still ineligible. Verify the committed slot signal
+    // before resume publishes its own wakeup.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let notice = notices.recv().await.unwrap();
+            let event: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
+            if event["name"] == "chat_work.wake" {
+                break;
+            }
+        }
+    }).await.expect("a released native Work slot must wake queued Chat submissions");
+    drop(notices);
     let held = queued(&pool, message).await.unwrap();
     assert_eq!(held.attempts, 0);
     let resume = format!("{work_items_url}/{}/resume", queue.id);

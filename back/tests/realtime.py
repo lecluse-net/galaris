@@ -81,11 +81,11 @@ async def main():
             original, _, _, disconnected = await connect(token, transports, ["chat.activity"])
             original_id = original.sid
             assert original.transport() == "websocket"
-            # pg_stat_activity exposes only the last LISTEN. The Socket.IO relay
-            # also listens for rule changes, while Memory ends on galaris_realtime.
+            # The Rust relay multiplexes channels on one connection. PostgreSQL
+            # exposes only its last LISTEN, which varies with registration order.
             listeners = await db.fetch(
                 "SELECT pid FROM pg_stat_activity WHERE datname=current_database() "
-                "AND pid<>pg_backend_pid() AND state='idle' AND query LIKE 'LISTEN %galaris_dream_rules%'",
+                "AND pid<>pg_backend_pid() AND state='idle' AND query LIKE 'LISTEN %'",
             )
             assert len(listeners) == 1
             assert await db.fetchval("SELECT pg_terminate_backend($1)", listeners[0]["pid"])
@@ -378,6 +378,9 @@ async def main():
         finally:
             await asyncio.gather(*(client.shutdown() for client in clients), return_exceptions=True)
             await db.close()
+            # A server disconnect can precede the last polling GET. Keep the
+            # shared HTTP session alive until the transports have drained.
+            await asyncio.wait_for(asyncio.gather(*(client.wait() for client in clients)), 35)
 
 
 if __name__ == "__main__":

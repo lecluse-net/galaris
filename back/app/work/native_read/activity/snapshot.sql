@@ -19,6 +19,12 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
           'delivery_policy',w.data->'delivery_policy',
           '_demand',w.data->>'_original_demand',
           '_live',latest.data->'live_activity','_runtime',latest.data->'runtime_activity',
+          '_effects',CASE WHEN w.status='EXEC' AND latest.status='CLAIMED'
+              AND latest.worker_id=$4 AND latest.finished_at IS NULL
+              AND latest.data->'agent_run'=w.data->'_agent_run_identity'
+              AND latest.data#>>'{agent_run,driver_code}'='claude_embedded'
+              AND latest.data#>'{agent_run,attempt_id}'=to_jsonb(latest.id)
+              THEN latest.data#>'{native_tools,effects}' END,
           '_resources',w.data#>'{working_set,resources}',
           '_preflights',coalesce(latest.data->'scope_preflights',w.data->'scope_preflights'),
           'execution_scope',CASE WHEN jsonb_typeof(w.data->'execution_scope')='object' THEN
@@ -91,7 +97,7 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
         ) children ON true
         LEFT JOIN public.work_attempts initial ON initial.work_id=w.id AND initial.attempt_number=1
         LEFT JOIN LATERAL (
-            SELECT a.id,a.attempt_number,a.phase,a.status,a.started_at,a.finished_at,a.error,a.data,
+            SELECT a.id,a.worker_id,a.attempt_number,a.phase,a.status,a.started_at,a.finished_at,a.error,a.data,
               (SELECT count(*) FROM public.work_attempts p WHERE p.work_id=a.work_id AND p.phase=a.phase) AS phase_count
             FROM public.work_attempts a WHERE a.work_id=w.id ORDER BY a.attempt_number DESC LIMIT 1
         ) latest ON true ORDER BY w.id

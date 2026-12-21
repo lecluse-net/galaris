@@ -5645,6 +5645,7 @@
         "files": [
           "back/app/work/native_control.rs",
           "back/app/work/native_create.rs",
+          "back/app/work/native_read.rs",
           "back/app/work/native_text.rs",
           "back/app/work/native_text/retry.rs"
         ],

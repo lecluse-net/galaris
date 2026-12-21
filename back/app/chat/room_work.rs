@@ -94,11 +94,19 @@ async fn postgres_chat_room_work_reads_external_history_under_live_membership()
             .bearer_auth(&token)
             .send()
     };
-    let page: Value = read(&format!("?from_message_id={anchor}&page_size=500"))
-        .await?
-        .error_for_status()?
-        .json()
+    let mut write = pool.begin().await?;
+    sqlx::query("UPDATE messenger_rooms SET label='Updated room' WHERE id=$1")
+        .bind(room)
+        .execute(&mut *write)
         .await?;
+    let (status, page) = super::history_router::tests::get_during_write(&pool, write, async {
+        let response = read(&format!("?from_message_id={anchor}&page_size=500"))
+            .await
+            .unwrap();
+        (response.status(), response.json::<Value>().await.unwrap())
+    })
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page:?}");
     assert_eq!(page["total"], 1);
     let work = &page["items"][0];
     assert_eq!(work["id"], json!(root));

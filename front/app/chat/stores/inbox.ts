@@ -16,6 +16,15 @@ interface InAppChatNotification {
 const NOTIFIED_PREFIX = 'galaris:chat-notified:'
 const NOTIFIED_TTL_MS = 24 * 60 * 60 * 1_000
 const FALLBACK_DELAY_MS = 3_200
+const PREVIEW_BATCH_MS = 1_000
+interface PendingPreview {
+  roomId: string
+  messages: Set<string>
+  session: string
+  requestAtArrival: number
+  closeAt: number
+  timer: number
+}
 const NOTIFICATION_PREVIEW_MAX_CHARS = 96
 const DISPLAYED_ROOM_QUERY = 'galaris:chat-displayed-room-query'
 const DISPLAYED_ROOM_RESPONSE = 'galaris:chat-displayed-room-response'
@@ -70,6 +79,7 @@ function notificationPreview(text: string): string {
 
 export const useChatInboxStore = defineStore('chatInbox', () => {
   let summaryRequest = 0
+  let appliedSummaryRequest = 0
   let lifecycleGeneration = 0
   const unreadCount = ref(0)
   const pendingQuestionCount = ref(0)
@@ -83,7 +93,8 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
   const displayedRoomId = ref<string | null>(null)
   const started = ref(false)
   const loading = ref(false)
-  const fallbackTimers = new Map<string, { roomId: string; timer: number; cancelled: boolean }>()
+  const pendingPreviews = new Set<PendingPreview>()
+  const collecting = new Map<string, PendingPreview>()
   let notificationSequence = 0
   let unregisterLogoutHook: (() => void) | null = null
 
@@ -118,6 +129,7 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
           try {
             const summary = await chatService.inbox()
             if (request !== summaryRequest || !current()) return
+            appliedSummaryRequest = request
             unreadCount.value = summary.unread_count
             pendingQuestionCount.value = summary.pending_question_count ?? 0
             window.clearTimeout(questionExpiryTimer)
@@ -209,16 +221,19 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
     }
   }
 
-  async function notifyInApp(roomId: string, messageId: string, cancelled: () => boolean): Promise<void> {
+  async function notifyInApp(pending: PendingPreview): Promise<void> {
+    const { roomId, requestAtArrival, session } = pending
+    if (session !== sessionGeneration()) return
     const lifecycle = lifecycleGeneration
-    const session = sessionGeneration()
-    await refreshSummary()
+    // A successful read started after this event already covers its badge.
+    // Still check current room access and visibility for every preview.
+    if (appliedSummaryRequest <= requestAtArrival) await refreshSummary()
     if (lifecycle !== lifecycleGeneration || session !== sessionGeneration()) return
-    if (cancelled() || displayedRoomId.value === roomId) return
+    if (!pendingPreviews.has(pending) || displayedRoomId.value === roomId) return
     const subscription = await currentSubscription()
     if (lifecycle !== lifecycleGeneration || session !== sessionGeneration()) return
     subscribed.value = subscription !== null
-    if (subscription) return
+    if (subscription || !pendingPreviews.has(pending)) return
     let room: MessengerRoom
     try {
       room = await chatService.room(roomId)
@@ -229,18 +244,18 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
     if (lifecycle !== lifecycleGeneration || session !== sessionGeneration()) return
     if (
       room.muted
-      || cancelled()
+      || !pendingPreviews.has(pending)
       || room.unread_count === 0
-      || message?.id !== messageId
+      || !message || !pending.messages.has(message.id)
       || message.is_mine
       || displayedRoomId.value === roomId
-      || !claimInAppNotification(messageId)
+      || !claimInAppNotification(message.id)
     ) return
     notificationSequence += 1
     inAppNotification.value = {
       sequence: notificationSequence,
       roomId,
-      messageId,
+      messageId: message.id,
       roomLabel: room.label,
       body: room.show_last_message && message.text.trim()
         ? notificationPreview(message.text)
@@ -250,11 +265,11 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
 
   function clearRoomNotifications(roomId: string): boolean {
     let changed = false
-    for (const [messageId, pending] of fallbackTimers) {
+    collecting.delete(roomId)
+    for (const pending of pendingPreviews) {
       if (pending.roomId !== roomId) continue
-      pending.cancelled = true
       window.clearTimeout(pending.timer)
-      fallbackTimers.delete(messageId)
+      pendingPreviews.delete(pending)
       changed = true
     }
     if (inAppNotification.value?.roomId === roomId) {
@@ -303,22 +318,29 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
       void refreshSummary().catch(() => undefined)
       return
     }
-    const existing = fallbackTimers.get(messageId)
-    if (existing !== undefined) {
-      existing.cancelled = true
-      window.clearTimeout(existing.timer)
-    }
     if (displayedRoomId.value === roomId) {
       void refreshSummary().catch(() => undefined)
       return
     }
-    const pending = { roomId, timer: 0, cancelled: false }
+    // Keep the push grace period for the newest message without allowing
+    // continuous traffic to postpone a room's preview indefinitely.
+    const now = Date.now()
+    const session = sessionGeneration()
+    const existing = collecting.get(roomId)
+    const pending = existing && existing.session === session && now < existing.closeAt
+      ? existing
+      : { roomId, messages: new Set<string>(), session, requestAtArrival: summaryRequest,
+          closeAt: now + PREVIEW_BATCH_MS, timer: 0 }
+    if (pending.messages.has(messageId)) return
+    pending.messages.add(messageId)
+    pending.requestAtArrival = summaryRequest
+    pendingPreviews.add(pending)
+    collecting.set(roomId, pending)
+    window.clearTimeout(pending.timer)
     pending.timer = window.setTimeout(() => {
-      void notifyInApp(roomId, messageId, () => pending.cancelled).catch(() => undefined).finally(() => {
-        if (fallbackTimers.get(messageId) === pending) fallbackTimers.delete(messageId)
-      })
+      if (collecting.get(roomId) === pending) collecting.delete(roomId)
+      void notifyInApp(pending).catch(() => undefined).finally(() => pendingPreviews.delete(pending))
     }, FALLBACK_DELAY_MS)
-    fallbackTimers.set(messageId, pending)
   }
 
   function onConnect(): void {
@@ -331,8 +353,13 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
   function onPersonalScopeChanged(): void {
     // A response already in flight may have read the old membership. Restart
     // pending previews through the personal room endpoint under current rights.
-    for (const [messageId, pending] of [...fallbackTimers]) {
-      onMessage({ data: { room_id: pending.roomId, message_id: messageId, is_new: true } })
+    const previous = [...pendingPreviews]
+    cancelPreviews()
+    for (const pending of previous) {
+      if (pending.session !== sessionGeneration()) continue
+      for (const messageId of pending.messages) {
+        onMessage({ data: { room_id: pending.roomId, message_id: messageId, is_new: true } })
+      }
     }
     const preview = inAppNotification.value
     if (preview) {
@@ -373,6 +400,12 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
     }
   }
 
+  function cancelPreviews(): void {
+    for (const pending of pendingPreviews) window.clearTimeout(pending.timer)
+    pendingPreviews.clear()
+    collecting.clear()
+  }
+
   function stop(): void {
     lifecycleGeneration++
     summaryRequest++
@@ -388,11 +421,7 @@ export const useChatInboxStore = defineStore('chatInbox', () => {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.removeEventListener('message', onServiceWorkerMessage)
     }
-    for (const pending of fallbackTimers.values()) {
-      pending.cancelled = true
-      window.clearTimeout(pending.timer)
-    }
-    fallbackTimers.clear()
+    cancelPreviews()
     unregisterLogoutHook?.()
     unregisterLogoutHook = null
     started.value = false

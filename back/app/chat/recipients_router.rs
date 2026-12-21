@@ -23,7 +23,7 @@ use crate::{
         },
         messenger::{
             native_history::direct_room_agent,
-            native_input::{channel_enabled, chat_settings, target_enabled, text_target},
+            native_input::{channel_enabled, chat_settings, target_enabled, text_target_for_snapshot},
             native_recipients::{self, RecipientCatalog},
         },
     },
@@ -198,21 +198,14 @@ async fn authorize_commands<'a>(
     actor: &Actor,
     room: Uuid,
     headers: &HeaderMap,
-) -> Result<(Transaction<'a, Postgres>, i32), ApiError> {
-    let (mut db, agent_id) = authorize_direct_room(
-        state,
-        actor,
-        headers,
-        room,
-        ACCESS,
-        StatusCode::FORBIDDEN,
-    )
-    .await?;
+) -> Result<(Transaction<'a, Postgres>, i32), RoomReadError> {
+    let (mut db, agent_id) =
+        lock_direct_room(state, actor, headers, room, ACCESS, StatusCode::FORBIDDEN).await?;
     if !lock_human_dialogue_for_role(&mut db, agent_id, actor.user.id, actor.role_id).await? {
-        return Err(ApiError::new(
+        return Err(RoomReadError::Api(ApiError::new(
             StatusCode::FORBIDDEN,
             "Chat room access denied.",
-        ));
+        )));
     }
     Ok((db, agent_id))
 }
@@ -223,18 +216,25 @@ async fn commands(
     Path(room): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<ChatCommands>, ApiError> {
-    let (mut db, _) = authorize_commands(&state, &actor, room, &headers).await?;
+    retry_room_read(|| command_list(&state, &actor, room, &headers)).await
+}
+
+async fn command_list(
+    state: &AppState,
+    actor: &Actor,
+    room: Uuid,
+    headers: &HeaderMap,
+) -> Result<Json<ChatCommands>, RoomReadError> {
+    let (mut db, _) = authorize_commands(state, actor, room, headers).await?;
     let mut commands = Vec::new();
-    if let Some(target) = text_target(&mut db, room, actor.user.id)
-        .await
-        .map_err(|_| ApiError::internal())?
+    if let Some(target) = text_target_for_snapshot(&mut db, room, actor.user.id).await?
         && channel_enabled(&mut db).await?
         && target_enabled(&mut db, &target).await?
     {
         let deep_enabled = deep_text_admission::mode_enabled(&mut db, room).await?;
         let encryption = state.encryption.as_deref();
         if !deep_enabled
-            && let Some(language) = authorize::lock_grant_language(&mut db, &actor, &[SEND]).await?
+            && let Some(language) = authorize::lock_grant_language(&mut db, actor, &[SEND]).await?
             && language.as_deref().and_then(language_code) != Some("zh")
             && work_admission::ready(&mut db, &target, encryption)
                 .await
@@ -259,10 +259,10 @@ async fn commands(
     Ok(Json(ChatCommands { commands }))
 }
 
-fn command_error(error: TextRejection) -> ApiError {
+fn command_error(error: TextRejection) -> RoomReadError {
     match error {
-        TextRejection::Storage(error) => ApiError::from(error),
-        _ => ApiError::internal(),
+        TextRejection::Storage(error) => RoomReadError::Database(error),
+        _ => RoomReadError::Api(ApiError::internal()),
     }
 }
 
@@ -274,14 +274,22 @@ pub(super) async fn authorize_direct_room<'a>(
     privilege: &str,
     missing: StatusCode,
 ) -> Result<(Transaction<'a, Postgres>, i32), ApiError> {
-    retry_room_read(|| async {
-        let mut db = lock_snapshot(state, actor, headers, &[privilege]).await?;
-        let agent_id = direct_room_agent(&mut db, room, actor.user.id)
-            .await?
-            .ok_or_else(|| RoomReadError::Api(ApiError::new(missing, "Chat room unavailable.")))?;
-        Ok((db, agent_id))
-    })
-    .await
+    retry_room_read(|| lock_direct_room(state, actor, headers, room, privilege, missing)).await
+}
+
+async fn lock_direct_room<'a>(
+    state: &'a AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    room: Uuid,
+    privilege: &str,
+    missing: StatusCode,
+) -> Result<(Transaction<'a, Postgres>, i32), RoomReadError> {
+    let mut db = lock_snapshot(state, actor, headers, &[privilege]).await?;
+    let agent_id = direct_room_agent(&mut db, room, actor.user.id)
+        .await?
+        .ok_or_else(|| RoomReadError::Api(ApiError::new(missing, "Chat room unavailable.")))?;
+    Ok((db, agent_id))
 }
 
 fn invalid(headers: &HeaderMap) -> ApiError {

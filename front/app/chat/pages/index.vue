@@ -693,6 +693,18 @@ const canEditConversationTopic=computed(()=>privilegeStore.hasPrivilege(privileg
 const homeVisible = computed(() => !store.selectedRoom && (!initializingChat.value || !requestedRoomId(route.query.room)))
 const showHomeTabs = computed(() => $q.screen.lt.md && canCreateRoom.value)
 const workingAgentIds = useChatHomeActivity(() => canCreateRoom.value && homeVisible.value, () => canReadWorkItems.value)
+// A direct link can restore the room before the selected role's privileges.
+watch(() => store.enabled && canImpersonate.value, (allowed, _, onCleanup) => {
+  viewerAgents.value = []
+  if (!allowed) return
+  const session = sessionGeneration()
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  const current = () => !cancelled && canImpersonate.value && session === sessionGeneration()
+  void service.viewerAgents().then(agents => {
+    if (current()) viewerAgents.value = agents
+  }).catch(error => { if (current()) reportError(error) })
+}, { immediate: true })
 watch([canCreateRoom, homeVisible, recipientsRevision, agentsPage, agentsPageSize], ([canCreate, showHome], _, onCleanup) => {
   let cancelled = false
   onCleanup(() => { cancelled = true })
@@ -880,13 +892,6 @@ function startChat() {
     }
     if (documentPageDisposed || !store.enabled) return
     if (directLink) void report(() => store.loadRooms())
-    if (canImpersonate.value) {
-      const session = sessionGeneration()
-      const current = () => !documentPageDisposed && canImpersonate.value && session === sessionGeneration()
-      void service.viewerAgents().then(agents => {
-        if (current()) viewerAgents.value = agents
-      }).catch(error => { if (current()) reportError(error) })
-    }
     chatReady = true
     const requestedRoomSelected = await selectRequestedRoom(true)
     if (!requestedRoomSelected && !requestedRoomId(route.query.room) && store.selectedRoom) {

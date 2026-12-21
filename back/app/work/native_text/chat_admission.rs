@@ -20,6 +20,21 @@ use crate::{
 pub(crate) const OWNER: &str = WORKER;
 pub(crate) mod replacement;
 
+/// Bound speculative queue work. Only check_capacity under the transaction
+/// locks can grant a slot. A concurrent release wakes the next page.
+pub(crate) async fn available_slots(pool: &sqlx::PgPool) -> Result<i64, LaunchError> {
+    let values = crate::core::params::stored_values_in(pool, super::SCHEDULER_PARAMS).await?;
+    let (limit, _) = super::scheduler_limits(&values)?;
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.work WHERE lease_owner=$1 AND deleted_at IS NULL
+         AND lease_token IS NOT NULL AND (lease_expires_at IS NULL OR lease_expires_at>statement_timestamp())",
+    )
+    .bind(WORKER)
+    .fetch_one(pool)
+    .await?;
+    Ok((limit - active).max(0))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PreparedChatWork<'a> {
     pub submission: Option<Submission>,

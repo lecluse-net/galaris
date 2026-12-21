@@ -1293,7 +1293,7 @@ async fn fail_dispatch(
     if !work.deferred {
         close_attempt(tx, work, "ERROR", attempt_cost, Some(error)).await?;
     }
-    crate::app::work::control::publish(tx, work.work_id).await.map_err(storage)
+    publish_slot_release(tx, work.work_id).await
 }
 
 async fn handoff_dispatch(
@@ -1515,9 +1515,7 @@ async fn complete(
         return Err(InferenceError::Forbidden);
     }
     close_attempt(tx, work, status, result.cost, error.as_deref()).await?;
-    crate::app::work::control::publish(tx, work.work_id)
-        .await
-        .map_err(storage)?;
+    publish_slot_release(tx, work.work_id).await?;
     if result.success {
         mark_work_recovered(tx, work.work_id, run.claim.run_id, run.claim.agent_id).await;
     } else if is_incident_failure(result) {
@@ -1629,7 +1627,15 @@ async fn close_revoked(
         Some(error),
     )
     .await?;
-    crate::app::work::control::publish(tx, work.work_id).await.map_err(storage)
+    publish_slot_release(tx, work.work_id).await
+}
+
+// The global capacity slot becomes available at commit. A phase handoff
+// replaces the lease and must not advertise free capacity.
+async fn publish_slot_release(tx: &mut Tx<'_>, id: Uuid) -> Result<(), InferenceError> {
+    crate::app::work::control::publish_with_wake(tx, id, "task.update", "chat_work.wake")
+        .await
+        .map_err(storage)
 }
 
 async fn close_attempt(
@@ -2096,9 +2102,15 @@ mod tests {
             )
         );
         for run in [&completed, &cancelled, &unacknowledged, &late] {
+            // Two workers can rediscover the same attempt after a restart.
+            let recover = || reconcile(&pool, &store, run.claim.work_id, false, None);
+            let resolutions = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::try_join!(recover(), recover())
+            })
+            .await??;
             assert!(matches!(
-                reconcile(&pool, &store, run.claim.work_id, false, None).await?,
-                Resolution::Closed
+                resolutions,
+                (Resolution::Closed, Resolution::Retry) | (Resolution::Retry, Resolution::Closed)
             ));
         }
         finish_closed_attempts(&pool, &store).await?;

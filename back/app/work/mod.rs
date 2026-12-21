@@ -45,6 +45,8 @@ pub(crate) use native_edit::{move_topic_items, reassign_retired_topic, replace_c
 mod native_plan;
 pub(crate) use native_plan::planner_evaluation_prompt;
 mod native_read;
+#[cfg(target_os = "linux")]
+pub(crate) use native_read::message_work_label;
 mod native_recovery;
 mod native_retention;
 pub(crate) mod native_router;

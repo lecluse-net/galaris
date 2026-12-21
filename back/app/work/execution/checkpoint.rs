@@ -50,6 +50,11 @@ pub(crate) async fn save_tools(
     if written.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
+    if claim.driver == super::WorkDriver::ClaudeEmbedded {
+        crate::app::work::control::publish(tx, claim.work_id)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+    }
     Ok(())
 }
 

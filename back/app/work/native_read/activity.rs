@@ -128,6 +128,17 @@ fn project(row: &mut Value) {
     {
         row["last_activity_at"] = live["last_activity_at"].clone();
         row["live"] = project_live(live);
+    } else if row["run_id"].is_string()
+        && let Some(effects) = row["_effects"].as_array()
+        && let messages = native_tool_messages(effects)
+        && !messages.is_empty()
+    {
+        row["live"] = project_live(json!({
+            "run_id":row["run_id"], "attempt_id":row["latest_attempt"]["id"],
+            "sequence":effects.len(), "last_activity_at":row["last_activity_at"],
+            "result":{"messages":messages,"execution_time":0,"cost":0,
+                      "result":"","tools_used":[],"success":true}
+        }));
     } else {
         row["live"] = Value::Null;
     }
@@ -138,6 +149,25 @@ fn project(row: &mut Value) {
     {
         row["last_activity_at"] = runtime["at"].clone();
     }
+}
+
+// Embedded tool inputs and outputs are sealed. Unlike historical checkpoints,
+// only the public operation identity, name and outcome may leave the journal.
+pub(super) fn native_tool_messages(effects: &[Value]) -> Vec<Value> {
+    effects[effects.len().saturating_sub(40)..].iter().filter_map(|effect| {
+        let operation = Uuid::parse_str(effect["operation_id"].as_str()?).ok()?;
+        let name = effect["tool_name"].as_str()?;
+        if name.is_empty() || name.len() > 128 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return None;
+        }
+        let rejected = effect["rejected"].as_bool()?;
+        Some(json!({
+            "type":"tool","content":"","tool_name":name,"tool_arguments":null,
+            "tool_result":rejected.then(||json!({"error":"Tool call rejected."})),
+            "execution_time":0,"cost":0,"success":!rejected,
+            "stream_id":operation,"stream_mode":"snapshot","stream_complete":true
+        }))
+    }).collect()
 }
 
 fn project_live(mut live: Value) -> Value {

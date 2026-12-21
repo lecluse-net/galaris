@@ -704,12 +704,14 @@ pub(crate) async fn notify(
     room: Uuid,
     round: Uuid,
 ) -> Result<(), sqlx::Error> {
-    let name = format!("ChatRoom:{room}");
-    crate::core::websocket::notify(
+    let target = Some(format!("ChatRoom:{room}"));
+    let data = json!({"room_id":room, "round_id":round});
+    crate::core::websocket::notify_batch(
         db,
-        "chat.activity",
-        Some(&name),
-        json!({"room_id":room, "round_id":round}),
+        vec![
+            ("chat.activity", target.clone(), data.clone()),
+            ("chat.personal_activity", target, data),
+        ],
     )
     .await
 }

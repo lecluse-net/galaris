@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::{
     app::chat::{
+        history_router::tests::get_during_write,
         message_router::tests::token,
         push_delivery::tests::{Fixture, test_pool},
     },
@@ -82,8 +83,17 @@ async fn postgres_chat_speech_status_requires_authorship_and_live_voice_access()
         "UPDATE public.messenger_messages SET metadata=jsonb_build_object('sender_id',$2::text) WHERE id=$1",
     )
     .bind(message).bind(format!("agent:{agent}")).execute(&mut *tx).await.unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(status(url.clone()).await, available);
+    // The status snapshot starts before the author becomes visible and waits
+    // on the room. A fresh authorized read must see the committed message.
+    sqlx::query("UPDATE public.messenger_rooms SET label=label WHERE id=$1")
+        .bind(fixture.room)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_during_write(&pool, tx, status(url.clone())).await,
+        available
+    );
     assert_eq!(status(delegated.clone()).await.0, StatusCode::FORBIDDEN);
     fixture.grant("CHAT_IMPERSONATE", true).await;
     assert_eq!(status(delegated.clone()).await, available);

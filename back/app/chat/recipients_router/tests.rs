@@ -805,11 +805,18 @@ async fn assert_commands(
         get(client, endpoint, owner).await,
         (StatusCode::OK, json!({"commands": ["deep"]}))
     );
+    // The conflict occurs after the direct room and dialogue checks.
+    // Reopen the snapshot so the newly available Work command is visible.
+    let mut disable = pool.begin().await.unwrap();
     sqlx::query("UPDATE deep_room_modes SET enabled=false WHERE room_id=$1")
         .bind(room)
-        .execute(pool)
+        .execute(&mut *disable)
         .await
         .unwrap();
+    assert_eq!(
+        get_during_write(pool, disable, get(client, endpoint, owner)).await,
+        (StatusCode::OK, json!({"commands": ["work", "deep"]}))
+    );
 
     sqlx::query("UPDATE agents SET agent_driver='hermes' WHERE id=$1")
         .bind(agent)

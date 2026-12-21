@@ -120,6 +120,59 @@ test('inbox signal bursts bound background requests and preserve the latest unre
   store.$dispose()
 })
 
+test('delayed notifications reuse only inbox reads started after their message', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const first = deferred()
+  let reads = 0, previews = 0
+  const { store, listeners } = setup(t, undefined, null, async () => {
+    if (++reads === 2) return first.promise
+    return { unread_count: reads }
+  }, undefined, async () => { previews++; return { muted: true } })
+  await store.start()
+  const message = id => listeners.get('chat.personal_message')({
+    data: { room_id: 'room-' + id, message_id: id, is_new: true },
+  })
+  message('first')
+  t.mock.timers.tick(1000)
+  message('second')
+  t.mock.timers.tick(2200)
+  await setImmediate()
+  message('third')
+  first.resolve({ unread_count: 2 })
+  await setImmediate()
+  t.mock.timers.tick(1000)
+  await setImmediate()
+  assert.equal(previews, 2)
+  assert.equal(reads, 2)
+  t.mock.timers.tick(2200)
+  await setImmediate()
+  assert.equal(previews, 3)
+  assert.equal(store.unreadCount, 3)
+  store.stop()
+  store.$dispose()
+})
+
+test('a burst in one room checks the server’s last message once despite out-of-order events', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  let previews = 0
+  const { store, listeners } = setup(t, undefined, null, undefined, undefined, async () => {
+    previews++
+    return { label: 'Synthetic room', unread_count: 2, muted: false, show_last_message: true,
+      last_message: { id: 'latest', text: 'Synthetic message', is_mine: false } }
+  })
+  await store.start()
+  for (const id of ['latest', 'older', 'older']) {
+    listeners.get('chat.personal_message')({ data: { room_id: 'room-b', message_id: id, is_new: true } })
+    t.mock.timers.tick(100)
+  }
+  t.mock.timers.tick(3200)
+  await setImmediate()
+  assert.equal(previews, 1)
+  assert.equal(store.inAppNotification?.messageId, 'latest')
+  store.stop()
+  store.$dispose()
+})
+
 test('a membership change reconciles a previous badge without waiting for a message', async t => {
   const listeners = new Map()
   let requests = 0

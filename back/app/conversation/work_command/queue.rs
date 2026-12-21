@@ -18,7 +18,7 @@ use crate::{
         },
         work::chat_admission::{
             AcceptedChatWork, PreparedChatWork, QueueFailure, QueueKey, QueuedClaim,
-            claim_queued_in, close_queued_in,
+            available_slots, claim_queued_in, close_queued_in,
         },
     },
     core::{authorize, params::crypto::Encryption},
@@ -77,23 +77,27 @@ pub(crate) async fn drain(
     .fetch_all(pool)
     .await
     .map_err(storage)?;
-    let found = !candidates.is_empty();
+    if candidates.is_empty() {
+        return Ok((None, cursor.is_some()));
+    }
+    let mut slots = available_slots(pool).await.map_err(admission_error)?;
     let full_page = candidates.len() == PAGE_SIZE as usize;
     let deadline = Instant::now() + CLAIM_TIMEOUT;
     let mut next = cursor;
     for candidate in candidates {
-        if Instant::now() >= deadline {
+        if slots == 0 || Instant::now() >= deadline {
             return Ok((next, true));
         }
         let work_id = candidate.id;
         next = Some((candidate.created_at, work_id));
         match timeout_at(deadline, claim_one(pool, store, work_id, encryption)).await {
-            Ok(Ok(())) | Ok(Err(InferenceError::Forbidden)) => {}
+            Ok(Ok(true)) => slots -= 1,
+            Ok(Ok(false)) | Ok(Err(InferenceError::Forbidden)) => {}
             Ok(Err(error)) => tracing::warn!(%work_id, %error, "Queued Chat Work awaits claim"),
             Err(_) => tracing::debug!(%work_id, "Queued Chat Work lock did not become available"),
         }
     }
-    Ok((if full_page { next } else { None }, found || cursor.is_some()))
+    Ok((if full_page { next } else { None }, true))
 }
 
 async fn claim_one(
@@ -101,10 +105,10 @@ async fn claim_one(
     store: &InferenceStore,
     work_id: Uuid,
     encryption: Option<&Encryption>,
-) -> Result<(), InferenceError> {
+) -> Result<bool, InferenceError> {
     let mut db = pool.begin().await.map_err(storage)?;
     let Some(scope) = lock_room_in(&mut db, work_id).await? else {
-        return Ok(());
+        return Ok(false);
     };
     let key = QueueKey {
         work_id,
@@ -122,6 +126,7 @@ async fn claim_one(
             encryption,
         )
         .await;
+        let started = matches!(decision, Ok(QueuedClaim::Started));
         match decision {
             Ok(QueuedClaim::Failed(_)) => acknowledge_failure_in(&mut db, key, None).await?,
             Ok(_) => {}
@@ -135,7 +140,8 @@ async fn claim_one(
                 }
             }
         }
-        return db.commit().await.map_err(storage);
+        db.commit().await.map_err(storage)?;
+        return Ok(started);
     }
     let source_scope = SourceScope {
         room_id: scope.room_id,
@@ -189,7 +195,8 @@ async fn claim_one(
             {
                 acknowledge_failure_in(&mut db, key, None).await?;
             }
-            return db.commit().await.map_err(storage);
+            db.commit().await.map_err(storage)?;
+            return Ok(false);
         }
     };
     let claim = claim_queued_in(
@@ -229,7 +236,8 @@ async fn claim_one(
         };
         acknowledge_failure_in(&mut db, key, message).await?;
     }
-    db.commit().await.map_err(storage)
+    db.commit().await.map_err(storage)?;
+    Ok(matches!(claim, QueuedClaim::Started))
 }
 
 /// Resolve the recorded audience before locking the Work. Current room grants
