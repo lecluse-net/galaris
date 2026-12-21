@@ -177,6 +177,21 @@ async fn postgres_inference_leases_receipts_and_partial_output() {
             },
         ]
     );
+    // Keep the dialogue queued while the background request ages. Promotion
+    // changes discovery order without taking the protected interactive slot.
+    sqlx::query("UPDATE llm_inferences SET created_at=now()-interval '31 seconds' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let aged: Vec<_> = store
+        .pending()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| [interactive_id, id].contains(&entry.id))
+        .collect();
+    assert_eq!(aged, [pending[1], pending[0]]);
     let pilot = InferenceStore::for_pilot(pool.clone());
     let direct = Uuid::new_v4();
     let mut direct_request = stored.clone();

@@ -792,6 +792,7 @@ fn accounting(
     result.cost = cost;
     result.usage.cost = cost;
     CallAccounting {
+        upstream_request_id: None,
         cost,
         inference_cost: cost,
         cost_estimated: true,

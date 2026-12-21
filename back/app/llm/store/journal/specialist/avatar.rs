@@ -216,6 +216,7 @@ impl Call {
             self.id,
             &result,
             CallAccounting {
+                upstream_request_id: None,
                 cost,
                 inference_cost: cost,
                 cost_estimated: provider_cost.is_none(),

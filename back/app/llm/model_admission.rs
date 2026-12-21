@@ -210,7 +210,7 @@ impl AdmittedModel {
              FROM public.llm_providers p JOIN public.llms m ON m.llm_provider_id=p.id
              WHERE p.id=$1 AND p.catalog_code=$2 AND p.deleted_at IS NULL AND p.is_active
                AND m.id=$3 AND m.deleted_at IS NULL AND m.llm_name=$4
-             FOR NO KEY UPDATE OF p, m",
+             FOR NO KEY UPDATE OF p FOR SHARE OF m",
         )
         .bind(self.provider_id)
         .bind(&proof.declaration.code)
@@ -1177,7 +1177,7 @@ pub(crate) async fn lock_subscription_denial(
     }))
 }
 
-/// Lock the provider first, as the Python gateway does. The caller inserts its
+/// Serialize admission on the provider. The caller inserts its
 /// physical call and permit before committing, with no network work in this transaction.
 pub(crate) async fn lock_physical_admission(
     connection: &mut PgConnection,
@@ -1277,8 +1277,12 @@ async fn physical_model(
                   template.id=p.id AND p.catalog_code IS DISTINCT FROM 'openai-codex' AND p.provider_type <> 'openai_codex'
                   AND NULLIF(p.oauth_credentials, '') IS NULL AND NOT m.is_subscription
                 END)";
-    static LOCKED: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| format!("{MODEL} FOR NO KEY UPDATE OF p, m, template"));
+    // Work can already hold a shared model lock when it reads the provider.
+    // Share that read lock to avoid waiting on Work while holding the provider.
+    // Model edits still wait, and only the provider serializes permit allocation.
+    static LOCKED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!("{MODEL} FOR NO KEY UPDATE OF p, template FOR SHARE OF m")
+    });
     sqlx::query_as(if lock { LOCKED.as_str() } else { MODEL })
         .bind(provider_id)
         .bind(llm_id)
@@ -1849,14 +1853,6 @@ mod tests {
         let pool = disposable_postgres().await;
         let suffix = Uuid::new_v4().simple().to_string();
         let mut transaction = pool.begin().await.unwrap();
-        let user: i32 = sqlx::query_scalar(
-            "INSERT INTO users (email, hashed_password, is_active)
-             VALUES ($1, 'synthetic', true) RETURNING id",
-        )
-        .bind(format!("model-budget-{suffix}@example.invalid"))
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap();
         let provider: i32 = sqlx::query_scalar(
             "INSERT INTO llm_providers (name, base_url, max_concurrent_calls)
              VALUES ($1, 'http://127.0.0.1:1/v1', 1) RETURNING id",
@@ -1871,6 +1867,29 @@ mod tests {
         )
         .bind(provider)
         .bind(format!("budget-{suffix}"))
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+
+        // Pause Work after its shared model read, before its provider read.
+        // Chat must still admit without waiting for Work to release the model.
+        let mut work = pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM llms WHERE id=$1 FOR SHARE")
+            .bind(model)
+            .fetch_one(&mut *work)
+            .await
+            .unwrap();
+        let mut transaction = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout='2s'")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let user: i32 = sqlx::query_scalar(
+            "INSERT INTO users (email, hashed_password, is_active)
+             VALUES ($1, 'synthetic', true) RETURNING id",
+        )
+        .bind(format!("model-budget-{suffix}@example.invalid"))
         .fetch_one(&mut *transaction)
         .await
         .unwrap();
@@ -1906,6 +1925,29 @@ mod tests {
         .unwrap();
         assert_eq!(session_start, started);
 
+        // The provider stays exclusive for capacity checks; even after Work
+        // releases its own lock, model edits cannot invalidate the admission.
+        work.rollback().await.unwrap();
+        for (sql, id) in [
+            (
+                "SELECT id FROM llm_providers WHERE id=$1 FOR SHARE SKIP LOCKED",
+                provider,
+            ),
+            (
+                "SELECT id FROM llms WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED",
+                model,
+            ),
+        ] {
+            assert!(
+                sqlx::query(sql)
+                    .bind(id)
+                    .fetch_optional(&pool)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
         let running_call =
             running_background_call(&mut transaction, user, model, provider, started).await;
         assert!(matches!(
@@ -1934,6 +1976,16 @@ mod tests {
             Err(AdmissionError::BudgetExhausted),
         ));
         transaction.rollback().await.unwrap();
+        sqlx::query("DELETE FROM llms WHERE id=$1")
+            .bind(model)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM llm_providers WHERE id=$1")
+            .bind(provider)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

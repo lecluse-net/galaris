@@ -243,7 +243,8 @@ impl Queue {
             .filter(|(_, e)| !e.active && self.eligible_at(e) <= now)
             .min_by_key(|(id, e)| {
                 let context = e.context;
-                let age = now.saturating_duration_since(e.created).as_secs() / 30;
+                let age = now.saturating_duration_since(e.created).as_secs()
+                    / crate::app::llm::store::PRIORITY_AGE_SECONDS as u64;
                 let mut users = 0;
                 let mut missions = 0;
                 let mut owners = 0;

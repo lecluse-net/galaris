@@ -1414,6 +1414,15 @@ fn project_rig_reply(reply: CompletionStream, projection: RigReplyProjection) ->
                 .await
                 .map_err(provider_error)
                 .map(|response| {
+                    if let Some(evidence) = &evidence
+                        && matches!(protocol, RigProtocol::OpenAiChat | RigProtocol::Compatible { responses: false, .. })
+                        && let Some(id) = response.response_id()
+                        && !id.trim().is_empty()
+                        && id.chars().count() <= 300
+                        && !id.chars().any(char::is_control)
+                    {
+                        let _ = evidence.chat_response_id.set(id.to_owned());
+                    }
                     if let Some(tools) = evidence.as_ref().and_then(|value| value.tools.get()) {
                         tools.capture(&response);
                     }

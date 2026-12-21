@@ -406,6 +406,10 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
             .await
             .unwrap();
     assert_eq!(resumed_calls, 2);
+    let response_id = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT upstream_request_id FROM llm_calls WHERE conversation_round_id=$1 AND status='completed'",
+    ).bind(paused).fetch_one(&pool).await.unwrap();
+    assert_eq!(response_id.as_deref(), Some("chatcmpl_stop_fixture"));
 
     let backup_model: i32 = sqlx::query_scalar(
         "INSERT INTO public.llms (llm_provider_id,code,llm_name,label)
@@ -846,6 +850,17 @@ async fn check_control_boundary(pool: &PgPool, run: Uuid, requested: &str, settl
     .await
     .unwrap();
     assert!(unchanged, "An accepted Chat control must fence later output");
+    let calls = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT c.status::text,c.error FROM llm_calls c
+         JOIN llm_inference_attempts a ON a.id=c.inference_attempt_id
+         WHERE a.inference_id=$1",
+    )
+    .bind(run)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let code = crate::app::harness::contracts::InferenceError::Cancelled.code();
+    assert_eq!(calls, [("cancelled".into(), Some(code.into()))]);
 }
 
 async fn check_execution_controls(state: &AppState, run: Uuid, owner: &str, reader: &str) {

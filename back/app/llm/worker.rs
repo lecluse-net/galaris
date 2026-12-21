@@ -147,6 +147,7 @@ pub(crate) async fn serve(
     let mut conversations = signals::CONVERSATION.clock(recovery);
     let mut chat_work = signals::CHAT_WORK.clock(recovery);
     let mut queued_work_items = None;
+    let mut admissions = JoinSet::new();
     let mut analysis = JoinSet::new();
     let mut topics = JoinSet::new();
     let cache = super::analysis_read::analyze::Cache::default();
@@ -232,17 +233,29 @@ pub(crate) async fn serve(
                     }
                 }
             }
-            _ = chat_work.tick() => {
-                match chat_work_queue::drain(&pool, &store, encryption.as_deref(), queued_work_items).await {
-                    Ok((cursor, busy)) => {
+            // A page of room and admission checks must not delay the very
+            // inferences that release capacity. Keep a single ordered drain.
+            _ = chat_work.tick(), if admissions.is_empty() => {
+                let (pool, store, key) = (pool.clone(), store.clone(), encryption.clone());
+                admissions.spawn(async move {
+                    chat_work_queue::drain(&pool, &store, key.as_deref(), queued_work_items).await
+                });
+            }
+            Some(result) = admissions.join_next(), if !admissions.is_empty() => {
+                match result {
+                    Ok(Ok((cursor, busy))) => {
                         queued_work_items = cursor;
                         if busy {
                             chat_work.retry();
                         }
                     }
-                    Err(error) => {
+                    Ok(Err(error)) => {
                         chat_work.retry();
                         tracing::warn!(%error, "Could not admit queued Chat WorkItems");
+                    }
+                    Err(error) => {
+                        chat_work.retry();
+                        tracing::warn!(%error, "Chat admission worker stopped");
                     }
                 }
             }
@@ -290,6 +303,7 @@ pub(crate) async fn serve(
             }
         }
     }
+    while admissions.join_next().await.is_some() {}
     while active.join_next().await.is_some() {}
 }
 
@@ -1599,7 +1613,8 @@ async fn drive(
                     if recovering {
                         result.fail(InferenceError::Cancelled);
                     }
-                    let accounting = account_physical(&mut result, model.pricing, model.is_subscription);
+                    let mut accounting = account_physical(&mut result, model.pricing, model.is_subscription);
+                    accounting.upstream_request_id = transport.chat_response_id();
                     if recovering && !shutdown.is_cancelled() &&
                         store.settle_work_interruption(&claim.lease,call_id,&result,accounting.clone()).await? {
                         return Ok(PhysicalOutcome::RecoverWork);
@@ -1829,6 +1844,7 @@ pub(super) fn account_physical(
         result.usage.cost_quality = UsageQuality::Estimated;
     }
     CallAccounting {
+        upstream_request_id: None,
         cost: result.cost,
         inference_cost: inference_value.unwrap_or(0.0),
         cost_estimated: !reported,

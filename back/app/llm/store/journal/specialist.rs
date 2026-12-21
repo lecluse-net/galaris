@@ -288,6 +288,7 @@ async fn settle(
         serde_json::from_value(json!({"prompt":"","structured_output":null,"success":success}))
             .map_err(|_| StoreError::InvalidRequest("Invalid specialist outcome"))?;
     let accounting = CallAccounting {
+        upstream_request_id: None,
         cost: cost.unwrap_or(0.0),
         inference_cost: cost.unwrap_or(0.0),
         cost_estimated: cost.is_none(),

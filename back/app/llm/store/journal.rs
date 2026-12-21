@@ -64,6 +64,7 @@ pub(crate) struct CallAdmission<'a> {
 
 #[derive(Clone)]
 pub(crate) struct CallAccounting {
+    pub upstream_request_id: Option<String>,
     pub cost: f64,
     pub inference_cost: f64,
     pub cost_estimated: bool,
@@ -91,6 +92,7 @@ impl DetachedCall {
 impl Default for CallAccounting {
     fn default() -> Self {
         Self {
+            upstream_request_id: None,
             cost: 0.0,
             inference_cost: 0.0,
             cost_estimated: true,
@@ -348,13 +350,28 @@ impl InferenceStore {
         interrupted: bool,
     ) -> Result<InferenceState, StoreError> {
         let (operation, attempt) = verify_lease(transaction, lease).await?;
-        let cancelled = interrupted
+        // Chat fences the live attempt through its owner, leaving the inference
+        // running while the provider drains. Its next origin check can therefore
+        // fail with Forbidden. Only a committed control on this exact attempt
+        // distinguishes that cancellation from a genuine loss of access.
+        use crate::app::harness::contracts::InferenceError;
+        let controlled = !result.success
+            && operation.request["purpose"] == "conversation.text"
+            && result.metadata.get("error_code").and_then(Value::as_str).is_some_and(|code| {
+                code == InferenceError::Forbidden.code() || code == InferenceError::Cancelled.code()
+            })
+            && super::execution::held_boundary(transaction, operation.id, attempt.id).await?.is_some();
+        let mut result = std::borrow::Cow::Borrowed(result);
+        if controlled {
+            result.to_mut().fail(InferenceError::Cancelled);
+        }
+        let cancelled = controlled || interrupted
             || matches!(
                 operation.status,
                 InferenceState::Stopping | InferenceState::Pausing
             );
         let result =
-            finish_owned_call(transaction, lease, call_id, result, accounting, cancelled).await?;
+            finish_owned_call(transaction, lease, call_id, &result, accounting, cancelled).await?;
         if is_external_responses(&operation.request, &operation.authority()?)
             && result.success
             && !cancelled
@@ -949,6 +966,7 @@ async fn record_receipt(
         "UPDATE llm_calls SET status=$2,response_text=$3,reasoning=$4,usage=$5,input_tokens=$6,
          output_tokens=$7,total_tokens=$8,cache_read_tokens=$9,cache_write_tokens=$10,reasoning_tokens=$11,
          cost=$12,inference_cost=$13,cost_estimated=$14,is_subscription=$15,finish_reason=$16,error=$17,
+         upstream_request_id=COALESCE(upstream_request_id,$19),
          first_token_at=COALESCE(first_token_at,$18),first_output_at=COALESCE(first_output_at,$18),
          completed_at=clock_timestamp(),duration=GREATEST(0,EXTRACT(EPOCH FROM clock_timestamp()-started_at)),
          updated_at=clock_timestamp() WHERE id=$1",
@@ -958,6 +976,7 @@ async fn record_receipt(
     .bind(tokens(usage.cache_read_tokens)?).bind(tokens(usage.cache_write_tokens)?)
     .bind(tokens(usage.reasoning_tokens)?).bind(accounting.cost).bind(accounting.inference_cost)
     .bind(accounting.cost_estimated).bind(accounting.is_subscription).bind(finish_reason).bind(error).bind(first_output)
+    .bind(accounting.upstream_request_id)
     .execute(&mut *connection).await?;
     append_event(
         connection,

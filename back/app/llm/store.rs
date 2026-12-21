@@ -44,6 +44,7 @@ pub(crate) use journal::{
 mod tests;
 
 const LEASE_SECONDS: i32 = 30;
+pub(super) const PRIORITY_AGE_SECONDS: i32 = 30;
 pub(crate) const REQUEST_VERSION: &str = "galaris.rust-inference-request/v1";
 pub(crate) const CHANGES_CHANNEL: &str = "galaris_inference_changed";
 
@@ -1327,6 +1328,9 @@ impl InferenceStore {
     }
 
     pub(crate) async fn pending(&self) -> Result<Vec<PendingInference>, StoreError> {
+        // Provider arbitration only sees requests after claim. Merge aged
+        // background requests into the interactive FIFO before that boundary,
+        // keeping their original class for the worker's reserved Chat slot.
         Ok(sqlx::query_as(
             "WITH candidates AS (
                 SELECT id, created_at, coalesce(request#>>'{origin,kind}'='conversation', false) AS interactive,
@@ -1336,7 +1340,7 @@ impl InferenceStore {
                 AND (NOT $2 OR (authority->'authenticated_direct'='true'::jsonb AND NOT (authority ? 'work_gateway')))
                 AND NOT (authority ? 'parked_tool')
                 AND authority->'manual_driver' IS DISTINCT FROM 'true'::jsonb
-             )
+             ), page AS (
              (SELECT * FROM candidates WHERE nested ORDER BY created_at,id LIMIT 20)
              UNION ALL
              (SELECT * FROM candidates WHERE interactive AND NOT nested
@@ -1344,10 +1348,15 @@ impl InferenceStore {
              UNION ALL
              (SELECT * FROM candidates WHERE NOT interactive AND NOT nested
               ORDER BY created_at,id LIMIT 20)
-             ORDER BY nested DESC, interactive DESC, created_at, id",
+             )
+             SELECT * FROM page
+             ORDER BY nested DESC,
+                      (interactive OR (NOT nested AND created_at <= now() - make_interval(secs => $3))) DESC,
+                      created_at, id",
         )
         .bind(REQUEST_VERSION)
         .bind(self.direct_only)
+        .bind(f64::from(PRIORITY_AGE_SECONDS))
         .fetch_all(&self.pool)
         .await?)
     }

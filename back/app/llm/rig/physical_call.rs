@@ -125,6 +125,10 @@ impl<'a> PhysicalRigCall<'a> {
         self.evidence.rejection.lock().ok()?.chat
     }
 
+    pub(in crate::app::llm) fn chat_response_id(&self) -> Option<String> {
+        self.evidence.chat_response_id.get().cloned()
+    }
+
     pub(crate) fn eligible_profile_failure(&self) -> Option<ProfileFallbackReason> {
         let failure = self.evidence.rejection.lock().ok()?.profile?;
         (!self.is_codex_unauthorized(failure)).then_some(failure)
@@ -196,6 +200,7 @@ impl InferenceDriver for PhysicalRigCall<'_> {
 #[derive(Default)]
 pub(super) struct PhysicalEvidence {
     pub(super) call_id: Option<Uuid>,
+    pub(super) chat_response_id: std::sync::OnceLock<String>,
     pub(super) tools: std::sync::OnceLock<super::ToolTurn>,
     pub(super) opaque_input: std::sync::OnceLock<Vec<Value>>,
     started: AtomicBool,
