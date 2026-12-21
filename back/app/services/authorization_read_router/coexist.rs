@@ -1,4 +1,3 @@
-//! Shared journal while Python still produces approvals for other domains.
 //! Historical rows remain visible after a connection, policy or owner changes.
 //! Reading a summary never attests to the current authority to dispatch it.
 

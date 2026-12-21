@@ -21,7 +21,6 @@ mod privileges;
 mod projects;
 mod read;
 mod relations;
-mod relay;
 pub(crate) mod resources;
 mod router;
 #[cfg(test)]

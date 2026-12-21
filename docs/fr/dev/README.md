@@ -128,11 +128,9 @@ la révocation et la notification d’un message Chat réellement enregistré.
 une pile isolée. `make tests-process-python` vérifie les calculs isolés de Process.
 
 `make tests-rust-work` cible les Travaux sur PostgreSQL jetable. Le parcours de
-lecture couvre la liste filtrée, les enfants et la dernière tentative, y compris
-pour les travaux précédemment exécutés par Python. La lecture et les coûts par
-appel respectent le périmètre d’agents du rôle courant. L’édition d’un brouillon
-natif vérifie sa révision. L’API Rust expose `/api/work`. La reprise
-d’une tentative Python dans le planificateur Rust reste à qualifier.
+lecture de `/api/work` couvre la liste filtrée, les enfants et la dernière tentative,
+y compris pour les travaux historiques. La lecture et les coûts par appel respectent
+le périmètre d’agents du rôle courant. L’édition d’un brouillon vérifie sa révision.
 
 Sur un projet neuf, `make update` initialise des volumes ou dossiers vides et une
 base vide. Les mises à jour directes exigent une installation Rust existante.
@@ -497,16 +495,15 @@ ce brief automatique : son identité et sa personnalité proviennent déjà du p
 prompt système. Elle reste consultable par une recherche Memory explicite.
 
 Le rappel agentique borné utilise toujours l'hybride. Toute recherche `file_search("memory://", ...)`
-et `POST /memory/search` fusionnent les candidats FTS avec une recherche cosinus exacte dans la
-projection pgvector de `app.memory`. Aucun contrat HTTP, Python ou MCP ne permet de choisir un
-mode lexical : il reste uniquement le repli automatique signalé en cas d'indisponibilité. La façade
-Python `search_memory(texte, agent_id=..., ...)` renvoie directement une liste d'items classés,
-sans score public. La taille du vivier, la longueur sémantique, les poids et la diversité viennent
+et `POST /api/memory/search` fusionnent les candidats FTS avec une recherche cosinus exacte dans la
+projection pgvector de `app.memory`. Les clients HTTP et MCP ne peuvent pas demander un mode
+lexical seul. Ce repli automatique est signalé en cas d’indisponibilité de la recherche vectorielle.
+La taille du vivier, la longueur sémantique, les poids et la diversité viennent
 exclusivement des Params globaux de la section Mémoire. Les chunks sont versionnés par empreinte, modèle et dimension, produits par le worker
 après le commit puis remplacés atomiquement. Les ACL et dates restent des filtres SQL antérieurs au
 classement. Si l’usage Vectoriel du profil courant, l'index ou le provider n'est pas disponible, le contrat signale
 la dégradation et renvoie le résultat lexical. Le brief automatique emprunte le même rappel
-hybride. Avec un filtre textuel, `/memory/browse` utilise aussi le rappel hybride, borné à
+hybride. Avec un filtre textuel, `/api/memory/browse` utilise aussi le rappel hybride, borné à
 500 résultats sans date, avec indication de troncature ; sans texte, il parcourt tous les
 souvenirs sans date répondant aux filtres. Les correspondances temporelles s’ajoutent séparément. `/memory/recall` est un alias
 HTTP déprécié de la recherche classée sans score.
@@ -1510,9 +1507,9 @@ lorsque la localisation est vide.
 
 `vite-plugin-pwa` génère le manifeste et le service worker depuis `front/vite.config.ts`. Les
 icônes normales, maskables et Apple sont versionnées dans `front/public/pwa`. Workbox met en
-cache l’interface statique, mais exclut explicitement `/api`, `/socket.io`, `/ws` et
-`/openapi.json` du fallback de navigation : aucune donnée métier ne doit être présentée comme
-disponible hors connexion. Le service worker utilise le mode `autoUpdate`, y compris dans le
+cache l’interface statique et exclut `/api/`, `/socket.io/` et `/ws/` du fallback de navigation.
+Les données métier, dont le schéma `/api/openapi.json`, ne doivent pas apparaître comme
+disponibles hors connexion. Le service worker utilise le mode `autoUpdate`, y compris dans le
 déploiement de développement partagé sans casser le HMR.
 
 Les notifications de Chat utilisent le service worker en mode `injectManifest` et Web Push.

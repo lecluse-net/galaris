@@ -30,7 +30,7 @@ test('development never installs cache routes, even with a manifest, while produ
   const production = worker(t, { manifest, cacheEnabled: true })
   assert.deepEqual(production.precaches, [manifest])
   assert.equal(production.routes[0].handler, 'index.html')
-  for (const path of ['/api/chat', '/socket.io/', '/ws/chat', '/openapi.json']) assert.ok(production.routes[0].options.denylist.some(pattern => pattern.test(path)))
+  for (const path of ['/api/chat', '/socket.io/', '/ws/chat', '/api/openapi.json']) assert.ok(production.routes[0].options.denylist.some(pattern => pattern.test(path)))
 })
 
 test('development deletes only PWA caches for its scope and production preserves them', async t => {

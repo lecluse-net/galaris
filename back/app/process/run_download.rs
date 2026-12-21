@@ -1,5 +1,4 @@
 //! A machine capability identifies an input in one launch snapshot.
-//! Keep Python serving coexistence until all external URI providers are available.
 use std::path::PathBuf;
 
 use axum::{

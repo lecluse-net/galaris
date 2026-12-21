@@ -1,6 +1,4 @@
 //! Process-local operational metrics, separate from persisted per-run LLM costs.
-//! Only the standalone router serves this snapshot while Python still produces
-//! metrics in coexistence.
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{LazyLock, Mutex, MutexGuard},

@@ -1,7 +1,7 @@
 use super::*;
 use crate::app::{
     file_share::{
-        coexist_routes,
+        routes as file_routes,
         test_support::{agent, user},
     },
     llm::rig::provider_transport,
@@ -100,7 +100,7 @@ async fn postgres_file_catalogue_respects_live_connections_and_media_cookie_scop
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router = coexist_routes().with_state(AppState {
+    let router = file_routes().with_state(AppState {
         pool: pool.clone(),
         encryption: None,
         secure_cookies: false,

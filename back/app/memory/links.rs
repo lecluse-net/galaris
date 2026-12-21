@@ -29,7 +29,6 @@ fn certain() -> f64 {
     1.0
 }
 
-// Keep the input forms accepted by ManualMemoryLinkCreate during coexistence.
 fn confidence<'de, D: serde::Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
     match Value::deserialize(input)? {
         Value::Bool(v) => Some(if v { 1.0 } else { 0.0 }),

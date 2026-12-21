@@ -29,12 +29,6 @@ pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
         .merge(admission::routes())
 }
 
-pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
-    administration::routes()
-        .merge(journal::routes())
-        .merge(personal::routes())
-}
-
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
     privileges: privileges::DEFINITIONS,

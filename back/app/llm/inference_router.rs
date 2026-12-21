@@ -43,7 +43,7 @@ const STRUCTURED_REQUEST: &str = "galaris.structured-inference-request/v1";
 const EVENT_PAGE_SIZE: i64 = 500;
 
 /// Read the shared journal without creating, commanding or claiming an
-/// inference. The producer may be a separate process during coexistence.
+/// inference.
 pub(crate) fn history_routes() -> Router<AppState> {
     Router::new()
         .route("/api/llm/openai/inferences/{id}", get(read))

@@ -153,7 +153,7 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
         .merge(super::super::journal::routes())
         .merge(super::super::personal::routes())
         .merge(crate::app::connection::routes())
-        .merge(crate::app::file_share::coexist_routes())
+        .merge(crate::app::file_share::routes())
         .with_state(AppState {
             pool: pool.clone(),
             encryption: Some(encryption.clone()),

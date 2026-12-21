@@ -65,7 +65,7 @@ check services_calendar_coexist_reads calendar.action.relaunched=1 calendar.acti
     calendar.action.submitted=1 calendar.action.cancelled=1 calendar.action.skipped=1
 check chat_deep_controls_replay_and_stop_with_current_room_authority chat.deep.stop_requested=5
 check chat_deep_fork_copies_only_its_cutoff_and_continues_from_canonical_text chat.deep.forked=2
-check chat_draft_coexistence_keeps_python_snapshots_private_and_serializes_saves chat.draft.cleared=1 \
+check chat_draft_keeps_historical_snapshots_private_and_serializes_saves chat.draft.cleared=1 \
     chat.draft.file_removed=1
 check chat_published_image_transmits_only_after_a_current_authorized_claim chat.draft.saved=6 \
     chat.draft.file_added=5

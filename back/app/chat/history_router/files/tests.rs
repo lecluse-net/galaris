@@ -68,13 +68,7 @@ async fn postgres_chat_historical_file_requires_live_owner_for_rename_and_preser
         shutdown: CancellationToken::new(),
         secure_cookies: false,
     };
-    let router = rename_routes()
-        .route(PATH, get(download))
-        .route(
-            "/api/chat/rooms/{room_id}/messages",
-            get(super::super::messages::read::<false>),
-        )
-        .with_state(state);
+    let router = super::super::routes().with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let http = crate::app::llm::provider_resources::client().unwrap();
     let patch = |name: &str| {

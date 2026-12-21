@@ -1431,8 +1431,7 @@ async fn postgres_lab_process_campaign_checks_both_grants_and_current_owner() {
     create(&other, &ordinary, StatusCode::CREATED).await;
     assert_eq!(tests(&other, "", StatusCode::OK).await["total"], 2);
 
-    let (coexist, stop_coexist, coexist_server) = serve_app(&pool, coexist_routes()).await;
-    let cancel_at = async |endpoint: &str, token: &str, expected: StatusCode| {
+    let cancel = async |token: &str, expected: StatusCode| {
         let response = client
             .post(format!("{endpoint}/process-campaigns/{id}/cancel"))
             .bearer_auth(token)
@@ -1442,9 +1441,6 @@ async fn postgres_lab_process_campaign_checks_both_grants_and_current_owner() {
         assert_eq!(response.status(), expected);
         serde_json::from_str::<Value>(&response.text().await.unwrap()).unwrap()
     };
-    let cancel = async |token: &str, expected: StatusCode| {
-        cancel_at(&coexist, token, expected).await
-    };
     // The editor manages the agent but still needs a Process launch grant.
     let launch = json!({"agent_id":agent,"code":code,"title":"Campaign",
         "invocation_key":"denied","dataset_id":created,"mode":"simulation"});
@@ -1452,7 +1448,6 @@ async fn postgres_lab_process_campaign_checks_both_grants_and_current_owner() {
         .bearer_auth(&other).header("Content-Type","application/json")
         .body(launch.to_string()).send().await.unwrap().status(),StatusCode::FORBIDDEN);
     cancel(&other, StatusCode::FORBIDDEN).await;
-    cancel_at(&endpoint, &other, StatusCode::FORBIDDEN).await;
     sqlx::query(
         "INSERT INTO role_privileges(role_id,privilege_id)
          SELECT a.role_id,p.id FROM assignments a CROSS JOIN privileges p
@@ -1464,7 +1459,6 @@ async fn postgres_lab_process_campaign_checks_both_grants_and_current_owner() {
     .await
     .unwrap();
     assert_eq!(cancel(&other, StatusCode::ACCEPTED).await["status"], "completed");
-    assert_eq!(cancel_at(&endpoint, &other, StatusCode::ACCEPTED).await["status"], "completed");
     let lease = Uuid::new_v4();
     sqlx::query(
         "UPDATE lab_process_campaigns SET status='running',lease_token=$2,
@@ -1487,33 +1481,10 @@ async fn postgres_lab_process_campaign_checks_both_grants_and_current_owner() {
     .unwrap();
     // Both privileges on the previous manager cannot replace current ownership.
     cancel(&manager, StatusCode::FORBIDDEN).await;
-    cancel_at(&endpoint, &manager, StatusCode::FORBIDDEN).await;
-    cancel_at(&endpoint, &other, StatusCode::CONFLICT).await;
+    cancel(&other, StatusCode::CONFLICT).await;
     link(&manager, StatusCode::NOT_FOUND).await;
     create(&manager, &request, StatusCode::FORBIDDEN).await;
     assert_eq!(get(&other, StatusCode::OK).await["status"], "running");
-    let (a, b) = tokio::join!(
-        cancel(&other, StatusCode::ACCEPTED),
-        cancel(&other, StatusCode::ACCEPTED)
-    );
-    assert_eq!(a, b);
-    assert_eq!(a["status"], "cancelling");
-    assert_eq!(a["items"][0]["status"], "queued");
-    assert_eq!(a["page_size"], 50);
-    let stamp = async || {
-        sqlx::query_scalar::<_, String>(
-            "SELECT updated_at::text FROM lab_process_campaigns
-             WHERE id=$1 AND lease_token=$2 AND status='cancelling'",
-        )
-        .bind(id)
-        .bind(lease)
-        .fetch_one(&pool)
-        .await
-        .unwrap()
-    };
-    let first = stamp().await;
-    assert_eq!(cancel(&other, StatusCode::ACCEPTED).await, a);
-    assert_eq!(stamp().await, first);
     for terminal in ["cancelled", "failed"] {
         sqlx::query("UPDATE lab_process_campaigns SET status=$2 WHERE id=$1")
             .bind(id)
@@ -1546,14 +1517,8 @@ async fn postgres_lab_process_campaign_checks_both_grants_and_current_owner() {
     .execute(&pool)
     .await
     .unwrap();
-    let pending = cancel(&other, StatusCode::ACCEPTED).await;
-    assert_eq!(pending["status"], "cancelling");
-    assert_eq!(pending["items"][0]["run_id"], json!(run));
-    assert_eq!(pending["items"][0]["status"], "running");
-    stop_coexist.cancel();
-    coexist_server.await.unwrap();
     Box::pin(standalone_cancel::exercise(&pool, id, agent, async |status| {
-        cancel_at(&endpoint, &other, status).await
+        cancel(&other, status).await
     }))
     .await;
     Box::pin(standalone_start::exercise(&pool, &endpoint, agent, id, &other, &manager)).await;

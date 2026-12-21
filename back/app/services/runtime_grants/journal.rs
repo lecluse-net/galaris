@@ -1,5 +1,4 @@
-//! Polling and receipt authority while the orchestrator still issues Python
-//! grants. Snapshot validation alone never admits execution or a billable call.
+//! Grant validation alone never admits execution or a billable call.
 //! A suspended Work keeps its journal but its decision stays pending until
 //! the orchestrator resumes it in a new live attempt.
 use super::*;

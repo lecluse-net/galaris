@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin"]
-async fn postgres_chat_coexist_message_topic_checks_live_membership_and_manual_following_scope() {
+async fn postgres_chat_message_topic_checks_live_membership_and_manual_following_scope() {
     let pool = test_pool().await;
     let member = Fixture::new(&pool).await;
     let room = member.room;
@@ -58,7 +58,7 @@ async fn postgres_chat_coexist_message_topic_checks_live_membership_and_manual_f
         "http://{}/api/chat/rooms/{room}/messages",
         listener.local_addr().unwrap()
     );
-    let app = super::super::coexist_routes().with_state(AppState {
+    let app = super::super::routes().with_state(AppState {
         pool: pool.clone(),
         encryption: Some(encryption),
         shutdown: CancellationToken::new(),

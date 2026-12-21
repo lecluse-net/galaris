@@ -189,37 +189,6 @@ pub(super) async fn lock_requester(
     Ok(crate::core::user::lock_auth_version(tx, id).await?.map(|_| id))
 }
 
-pub(super) async fn directory(
-    tx: &mut Transaction<'_, Postgres>,
-    agent: i32,
-    actor: i32,
-    users: Vec<crate::app::messenger::DirectoryUser>,
-) -> Result<Vec<ReferrerOption>, sqlx::Error> {
-    let ids = users.iter().map(|user| user.id).collect::<Vec<_>>();
-    let records = crate::app::messenger::human_identities(tx, &ids).await?;
-    let known = records
-        .into_iter()
-        .map(|(id, service, key, account)| ((id, service, key), account))
-        .collect::<std::collections::HashMap<_, _>>();
-    let mut routes = Vec::new();
-    for user in users {
-        if let Some(&account) = known.get(&(user.id, user.service_id, user.external_id.clone())) {
-            routes.push(Route {
-                connection_id: user.messaging_id,
-                service_id: user.service_id,
-                platform: user.platform,
-                messenger_user_id: user.id,
-                external_id: user.external_id,
-                display_name: user.display_name,
-                galaris_user_id: account,
-                agent_id: user.agent_id,
-                is_ai: false,
-            });
-        }
-    }
-    options(tx, agent, actor, routes).await
-}
-
 async fn options(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,

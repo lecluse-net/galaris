@@ -170,7 +170,6 @@ pub(super) enum WorkerScope {
 }
 
 /// Claim at most one due Rust run without adopting Python v1 rows.
-/// Cutover must disable the Python worker before enabling native admission.
 pub(super) async fn claim_next(
     pool: &PgPool,
     scope: WorkerScope,

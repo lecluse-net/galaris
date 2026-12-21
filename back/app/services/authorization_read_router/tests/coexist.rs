@@ -75,12 +75,16 @@ async fn postgres_services_coexist_journal_filters_and_revokes_without_reopening
         "http://{}/api/services/action-authorizations",
         listener.local_addr().unwrap()
     );
-    let routes = crate::app::services::coexist_routes().with_state(AppState {
-        pool: pool.clone(),
-        secure_cookies: false,
-        encryption: Some(encryption.clone()),
-        shutdown: CancellationToken::new(),
-    });
+    // Reproduce only the historical journal endpoints used by these grants.
+    let routes = super::super::coexist::routes()
+        .merge(crate::app::services::runtime_permissions::routes())
+        .merge(crate::app::services::runtime_authorizations::journal_routes())
+        .with_state(AppState {
+            pool: pool.clone(),
+            secure_cookies: false,
+            encryption: Some(encryption.clone()),
+            shutdown: CancellationToken::new(),
+        });
     let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();

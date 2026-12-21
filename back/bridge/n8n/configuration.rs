@@ -123,7 +123,7 @@ async fn probe(
         Ok(count) => ConnectionTest {
             ok: true,
             code: "healthy",
-            // Setup reports use the instance language, as on the Python API.
+            // Setup reports use the instance language.
             message: match rows.get(LANGUAGE).and_then(Option::as_deref) {
                 Some("fr") => format!("API n8n disponible ; {count} workflow(s) découvert(s)."),
                 Some("zh") => format!("n8n API 可用，发现 {count} 个工作流。"),

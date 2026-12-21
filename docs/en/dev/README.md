@@ -125,11 +125,9 @@ the delivery of a notification for a committed Chat message.
 `make tests-rust-agent` exercises Chat, Tasks and the pinned Claude CLI in an isolated
 stack. `make tests-process-python` checks isolated Process calculations.
 
-`make tests-rust-work` targets Work on disposable PostgreSQL. The read journey
-covers the filtered list, children and the latest attempt, including records
-previously executed by Python. Reads and per-call costs use the current role's
-agent scope. Edits to native drafts check the Work revision. The Rust server exposes
-`/api/work`. Resuming a Python attempt in the Rust scheduler still needs qualification.
+`make tests-rust-work` targets Work on disposable PostgreSQL. Tests for `/api/work`
+cover the filtered list, children and the latest attempt, including historical records.
+Reads and per-call costs use the current role’s agent scope. Draft edits check the Work revision.
 
 On a new project, `make update` initializes empty storage and an empty database.
 Direct updates require an existing Rust installation.
@@ -477,17 +475,16 @@ already come from the canonical profile in the system prompt. It remains availab
 explicit Memory search.
 
 Bounded agentic recall always uses the hybrid. Every `file_search("memory://", ...)`
-and `POST /memory/search` merges FTS candidates with an exact cosine search in the
-`app.memory` pgvector projection. No HTTP, Python, or MCP contract allows choosing a lexical
-mode: it remains only the automatic fallback reported when unavailable. The Python facade
-`search_memory(text, agent_id=..., ...)` directly returns a list of ranked items,
-without a public score. Pool size, semantic length, weights, and diversity come exclusively from
+and `POST /api/memory/search` merges FTS candidates with an exact cosine search in the
+`app.memory` pgvector projection. HTTP and MCP clients cannot request lexical search alone.
+The server reports when it falls back to lexical search because vector search is unavailable.
+Pool size, semantic length, weights, and diversity come exclusively from
 the global Params in the Memory section. Chunks are versioned by fingerprint, model, and
 dimension, produced by the worker after commit, then replaced atomically. ACLs and dates remain
 SQL filters applied before ranking. If the current profile's Vector usage, the index, or the
 provider is unavailable, the contract reports degradation and returns the lexical result. The
 automatic brief uses the same hybrid recall;
-with a text filter, `/memory/browse` also uses hybrid recall, bounded to 500 undated results
+with a text filter, `/api/memory/browse` also uses hybrid recall, bounded to 500 undated results
 and reporting truncation. Without text it browses all undated memories matching the filters;
 temporal matches are added separately. `/memory/recall` is a deprecated
 HTTP alias for ranked search without a score.
@@ -1454,8 +1451,8 @@ location does not imply any place.
 
 `vite-plugin-pwa` generates the manifest and service worker from `front/vite.config.ts`. Normal,
 maskable, and Apple icons are versioned in `front/public/pwa`. Workbox caches the static
-interface, but explicitly excludes `/api`, `/socket.io`, `/ws`, and
-`/openapi.json` from the navigation fallback: no business data must be presented as
+interface and excludes `/api/`, `/socket.io/` and `/ws/` from the navigation fallback.
+Business data, including the `/api/openapi.json` schema, must never appear
 available offline. The service worker uses `autoUpdate`, including in the shared development
 deployment without breaking HMR.
 

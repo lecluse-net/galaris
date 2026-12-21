@@ -228,7 +228,7 @@ pub(super) async fn request(
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after DbAdmin and the synthetic file store"]
-async fn postgres_chat_draft_coexistence_keeps_python_snapshots_private_and_serializes_saves() {
+async fn postgres_chat_draft_keeps_historical_snapshots_private_and_serializes_saves() {
     use crate::app::chat::push_delivery::tests::{Fixture as RoomFixture, test_pool};
     use crate::app::messenger::native_resources::image_fixture::store_image;
     use crate::core::storage::{configured_file_root, file_key};
@@ -254,10 +254,7 @@ async fn postgres_chat_draft_coexistence_keeps_python_snapshots_private_and_seri
         shutdown: CancellationToken::new(),
         secure_cookies: false,
     };
-    let chat = std::env::temp_dir().join(format!("legacy-{}", Uuid::new_v4()));
-    std::fs::create_dir(&chat).unwrap();
-    std::fs::File::create(chat.join(".capacity.lock")).unwrap();
-    let router = draft::private_routes(Some(chat.clone())).with_state(state);
+    let router = draft::routes().with_state(state);
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap()
     });
@@ -333,18 +330,23 @@ async fn postgres_chat_draft_coexistence_keeps_python_snapshots_private_and_seri
             .send()
     };
     let discard = |bearer: &str| client.delete(&endpoint).bearer_auth(bearer).send();
-    let legacy = chat.join("legacy");
-    std::fs::File::create(&legacy).unwrap().set_len(11_000_000_000).unwrap();
-    assert_eq!(post(&first).await.unwrap().status(), StatusCode::INSUFFICIENT_STORAGE);
-    std::fs::remove_file(legacy).unwrap();
+    // Exceed the shared quota without exceeding the individual file limit.
+    sqlx::query("INSERT INTO params(name,value) VALUES
+        ('GALARIS_INTERNAL_MESSENGER_MAX_BYTES','1000000'),('MESSENGER_CONTENT_MAX_MB','2')
+        ON CONFLICT(name) DO UPDATE SET value=excluded.value")
+        .execute(&pool).await.unwrap();
+    let oversized = reqwest::multipart::Part::bytes(vec![b'x'; 1_000_001]).file_name("large.txt");
+    let rejected = client.post(&endpoint).bearer_auth(&first)
+        .multipart(reqwest::multipart::Form::new().part("file", oversized))
+        .send().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::INSUFFICIENT_STORAGE);
     let (a, b) = tokio::join!(post(&first), post(&first));
     for reply in [a, b] {
         let result = reply.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
         assert_eq!(result, json!({"key":extra,"name":"sample.txt","size":bytes.len(),
             "mime":"text/plain","uploaded":true}));
     }
-    // Reopen the private file through the same identity and alias used by
-    // Python draft_attachments. A different browser cannot claim or retire it.
+    // A different browser cannot claim or retire this private file.
     let (file, storage_key): (Uuid, String) = sqlx::query_as(
         "SELECT f.id,f.storage_key FROM chat_draft_files d
          JOIN files f ON f.id=d.file_id AND f.created_by=d.user_id
@@ -371,5 +373,4 @@ async fn postgres_chat_draft_coexistence_keeps_python_snapshots_private_and_seri
     assert_eq!(discard(&first).await.unwrap().status(), StatusCode::NO_CONTENT);
     assert!(!root.join(storage_key).exists());
     server.abort();
-    std::fs::remove_dir_all(chat).unwrap();
 }

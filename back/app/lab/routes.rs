@@ -13,13 +13,6 @@ use crate::core::{
     user::Actor,
 };
 
-pub(crate) fn coexist_routes() -> Router<AppState> {
-    shared_routes(true).route(
-        "/api/evaluation/process-campaigns/{identity}/cancel",
-        post(super::process_campaign::cancel::<true>),
-    )
-}
-
 pub(crate) fn routes(scheduler_active: bool) -> Router<AppState> {
     shared_routes(scheduler_active)
         .merge(super::datasets::synthetic::routes())
@@ -40,7 +33,7 @@ pub(crate) fn routes(scheduler_active: bool) -> Router<AppState> {
         .route("/api/evaluation/work/{id}/analyze", post(super::work::analysis::handle))
         .route(
             "/api/evaluation/process-campaigns/{identity}/cancel",
-            post(super::process_campaign::cancel::<false>),
+            post(super::process_campaign::cancel),
         )
         .route(
             "/api/evaluation/process-campaigns/datasets/generate",

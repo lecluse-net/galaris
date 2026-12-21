@@ -82,8 +82,7 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api", listener.local_addr().unwrap());
     let app = crate::app::document::routes()
-        .merge(coexist_routes())
-        .nest("/standalone", routes())
+        .merge(routes())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,
@@ -589,10 +588,9 @@ async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_
         StatusCode::NOT_FOUND
     );
     let version = denied["lock_version"].as_i64().unwrap();
-    let standalone = base.replacen("/api/", "/standalone/api/", 1);
     assert_eq!(
         client
-            .delete(format!("{standalone}?expected_lock_version={version}"))
+            .delete(format!("{base}?expected_lock_version={version}"))
             .bearer_auth(&owner_token)
             .send()
             .await

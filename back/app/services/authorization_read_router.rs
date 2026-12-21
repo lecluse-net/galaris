@@ -20,6 +20,7 @@ use crate::{
 
 use super::authorization_read::{self, Detail, Filter, Page, Scope, Titles};
 
+#[cfg(test)]
 pub(super) mod coexist;
 
 const READ: &[&str] = &[

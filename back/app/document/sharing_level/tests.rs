@@ -28,7 +28,7 @@ async fn postgres_document_sharing_http_rechecks_access_and_invalidates_after_co
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/documents", listener.local_addr().unwrap());
-    let app = crate::app::document::coexist_routes().with_state(AppState {
+    let app = crate::app::document::routes().with_state(AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: None,

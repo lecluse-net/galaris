@@ -60,7 +60,7 @@ pub(super) async fn apply(
         role: None,
         auth_version: None,
     };
-    commands::update_shared(tx, operator, global, id, patch, true, process)
+    commands::update_shared(tx, operator, global, id, patch, process)
         .await
         .map(|_| ())
         .map_err(|error| {

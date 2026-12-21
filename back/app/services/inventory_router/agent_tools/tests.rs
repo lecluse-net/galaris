@@ -201,7 +201,7 @@ async fn postgres_services_and_connections_http_mcp_catalog_isolates_accounts_an
         secure_cookies: false,
         shutdown: Default::default(),
     };
-    let api = crate::app::services::coexist_routes().with_state(state);
+    let api = crate::app::services::routes().with_state(state);
     let web = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

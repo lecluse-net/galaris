@@ -30,8 +30,6 @@ services:
             - ./_bmad-output/initiative-galaris:/opt/galaris-documentation/_bmad-output/initiative-galaris:ro
             - ./_bmad-output/backlog:/opt/galaris-documentation/_bmad-output/backlog:ro
     frontend:
-        environment:
-            GALARIS_API_SERVICE: back
         build:
             target: dev-stage
         group_add:

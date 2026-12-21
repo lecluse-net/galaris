@@ -1,4 +1,4 @@
-//! Coexistence reads the Python execution result. Only the terminal answer and
+//! Only the terminal answer and
 //! public tool fields may leave this module, never the prompt or raw narration.
 use std::sync::LazyLock;
 
@@ -12,8 +12,7 @@ pub(super) async fn rounds(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<Round>, sqlx::Error> {
-    // Control is still applied by Python. Preserve available_round_actions,
-    // including the special contact-authorization stop before delivery checks.
+    // A pending contact authorization allows stopping before delivery checks.
     sqlx::query_as(&format!(
         "SELECT {ROUND_COLUMNS}, 'pause'=ANY(actions) AS can_pause,
                 'resume'=ANY(actions) AS can_resume, 'stop'=ANY(actions) AS can_stop,

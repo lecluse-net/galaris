@@ -123,7 +123,7 @@ pub(crate) fn agent_attachment_sql() -> String {
         .replace("/* local delegation */", crate::app::services::process_administration_sql())
 }
 
-pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
+pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     let router = scheduled_run_router::profile_routes()
         .merge(run_router::routes())
         .merge(people::routes())
@@ -147,14 +147,7 @@ pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
         .merge(export::routes())
         .merge(external_edits::routes())
         .merge(provenance::routes())
-        .merge(variable_history::routes());
-    #[cfg(target_os = "linux")]
-    let router = router.merge(internal_files::routes());
-    router
-}
-
-pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
-    let router = coexist_routes()
+        .merge(variable_history::routes())
         .merge(scheduled_run_router::routes())
         .merge(native_launch::routes())
         .merge(native_retry::routes())
@@ -179,7 +172,7 @@ pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
         .merge(metrics::routes())
         .merge(scheduled_control::routes());
     #[cfg(target_os = "linux")]
-    let router = router.merge(run_download::routes()).merge(variable_content::routes());
+    let router = router.merge(internal_files::routes()).merge(run_download::routes()).merge(variable_content::routes());
     router
 }
 

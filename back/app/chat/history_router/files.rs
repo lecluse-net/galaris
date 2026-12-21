@@ -10,10 +10,6 @@ use axum::response::Response;
 
 const PATH: &str = "/api/chat/rooms/{room_id}/files/{file_id}";
 
-pub(super) fn rename_routes() -> Router<AppState> {
-    Router::new().route(PATH, axum::routing::patch(rename))
-}
-
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route(
         PATH,

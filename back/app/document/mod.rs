@@ -108,7 +108,7 @@ pub(crate) fn candidate_read_sql() -> String {
     live_acl::candidate_subquery()
 }
 
-pub(crate) fn coexist_routes() -> Router<AppState> {
+pub(crate) fn routes() -> Router<AppState> {
     let routes = folder_collections::routes()
         .merge(owner_options::routes())
         .merge(agent_library::routes())
@@ -116,7 +116,6 @@ pub(crate) fn coexist_routes() -> Router<AppState> {
         .merge(library_keywords::routes())
         .merge(library_facets::routes())
         .merge(sharing_reads::routes())
-        .merge(classification::coexist_routes())
         .merge(source::routes())
         .merge(summary_http::read_routes())
         .merge(classification::routes())
@@ -133,11 +132,7 @@ pub(crate) fn coexist_routes() -> Router<AppState> {
     let routes = routes
         .merge(attachment_metadata::bundle::routes())
         .merge(text_attachments::routes());
-    routes
-}
-
-pub(crate) fn routes() -> Router<AppState> {
-    let routes = coexist_routes()
+    let routes = routes
         .merge(formats::routes())
         .merge(create::routes())
         .merge(import::routes())
@@ -149,7 +144,6 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(deletion::routes())
         .merge(link_card::routes())
         .merge(thumbnail::routes())
-        .merge(attachment_metadata::changes::standalone())
         .merge(attachment_metadata::upload::routes());
     routes
 }

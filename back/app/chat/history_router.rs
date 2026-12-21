@@ -35,16 +35,6 @@ mod previews;
 #[cfg(target_os = "linux")]
 mod files;
 
-pub(crate) fn coexist_routes() -> Router<AppState> {
-    let routes = panel_routes()
-        .merge(topics::routes())
-        .route("/api/chat/rooms/{room_id}/messages", get(messages::read::<true>))
-        .route("/api/chat/rooms/{room_id}", get(read_room));
-    #[cfg(target_os = "linux")]
-    let routes = routes.merge(files::rename_routes()).merge(previews::list_routes());
-    routes
-}
-
 pub(crate) fn panel_routes() -> Router<AppState> {
     Router::new()
         .route("/api/chat/rooms/{room_id}/work", get(panels::work))
@@ -53,13 +43,16 @@ pub(crate) fn panel_routes() -> Router<AppState> {
 }
 
 pub(crate) fn routes() -> Router<AppState> {
-    let routes = Router::new()
+    history_routes()
         .merge(super::interaction_router::routes())
-        .merge(topics::routes())
+        .merge(super::preference_router::profile_routes())
+}
+
+pub(super) fn history_routes() -> Router<AppState> {
+    let routes = topics::routes()
         .merge(panel_routes())
         .route("/api/chat/rooms/{room_id}", get(read_room))
-        .route("/api/chat/rooms/{room_id}/messages", get(messages::read::<false>))
-        .merge(super::preference_router::profile_routes());
+        .route("/api/chat/rooms/{room_id}/messages", get(messages::read));
     #[cfg(target_os = "linux")]
     let routes = routes.merge(files::routes()).merge(previews::routes());
     routes

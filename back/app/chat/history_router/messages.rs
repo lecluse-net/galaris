@@ -8,7 +8,7 @@ enum Read {
     Complete(MessagePage),
 }
 
-pub(super) async fn read<const COEXIST: bool>(
+pub(super) async fn read(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,
     Path(room): Path<String>,
@@ -73,17 +73,7 @@ pub(super) async fn read<const COEXIST: bool>(
                     .await?;
                     if agent.is_none() {
                         let candidates = result.deep_submission_ids();
-                        if !candidates.is_empty() && COEXIST {
-                            let forkable =
-                                crate::app::conversation::deep_control::coexist_forkable_replies(
-                                    db,
-                                    room,
-                                    actor.user.id,
-                                    &candidates,
-                                )
-                                .await?;
-                            result.mark_forkable(&forkable);
-                        } else if !candidates.is_empty()
+                        if !candidates.is_empty()
                             && lock_human_dialogue_for_role(
                                 db,
                                 membership.agent_id,

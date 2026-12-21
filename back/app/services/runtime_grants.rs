@@ -13,6 +13,7 @@ use sqlx::{Postgres, Transaction};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+#[cfg(test)]
 pub(super) mod journal;
 
 /// A grant may be held while a cancellation waits to revoke it. Never queue

@@ -30,7 +30,7 @@ mod order;
 mod order_placements;
 mod sort_order;
 
-pub(super) fn coexist_routes() -> Router<AppState> {
+pub(super) fn routes() -> Router<AppState> {
     icons::routes().route("/api/documents/tags", get(catalogue))
         .merge(batch_order::routes())
         .merge(order::routes())
@@ -38,10 +38,7 @@ pub(super) fn coexist_routes() -> Router<AppState> {
         .merge(folders::routes())
         .merge(nesting::routes())
         .route("/api/documents/{document_id}/tags", put(move_document))
-}
-
-pub(super) fn routes() -> Router<AppState> {
-    folder_sharing::routes()
+        .merge(folder_sharing::routes())
 }
 
 async fn stage_placements(

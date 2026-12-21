@@ -257,7 +257,7 @@ pub(in crate::app::memory) async fn verify_storage(
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}/api/memory/items", listener.local_addr()?);
-    let routes = crate::app::memory::coexist_routes()
+    let routes = crate::app::memory::routes()
         .layer(axum::Extension(roots.clone()))
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });

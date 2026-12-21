@@ -107,7 +107,7 @@ pub(crate) use managed::ManagedDownload;
 pub(crate) use operation_memos::{
     lock_operation_memos, read_operation_memo, store_conversion_memo,
 };
-pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
+pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     let routes = console_browser::read_routes()
         .merge(personal::routes())
         .merge(console_browser::routes())
@@ -123,9 +123,6 @@ pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
     routes
 }
 
-pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
-    coexist_routes()
-}
 pub(crate) fn console_path(uri: &str) -> Option<String> {
     console_browser::uri::path(uri)
 }

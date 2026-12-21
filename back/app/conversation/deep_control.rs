@@ -20,7 +20,7 @@ use super::{
 };
 
 mod fork;
-pub(crate) use fork::{ForkError, coexist_forkable_replies, fork_text, forkable_replies};
+pub(crate) use fork::{ForkError, fork_text, forkable_replies};
 
 const HISTORY_LIMIT: i64 = 50;
 

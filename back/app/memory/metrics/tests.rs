@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::memory::{coexist_routes, graph_roots::tests::fixture_with_routes};
+use crate::app::memory::{routes as memory_routes, graph_roots::tests::fixture_with_routes};
 use axum::http::StatusCode;
 use uuid::Uuid;
 
@@ -67,7 +67,7 @@ fn memory_metrics_window_preserves_lifetime_totals_and_exact_p95() {
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_memory_metrics_require_global_scope_and_record_authorized_recall()
 -> Result<(), Box<dyn std::error::Error>> {
-    let f = fixture_with_routes(coexist_routes()).await?;
+    let f = fixture_with_routes(memory_routes()).await?;
     let base = f.url.strip_suffix("/graph").unwrap();
     let get = || {
         f.client

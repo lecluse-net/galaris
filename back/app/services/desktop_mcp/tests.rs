@@ -88,7 +88,7 @@ async fn postgres_services_desktop_mcp_retries_and_independent_credentials() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let services = format!("http://{}/api/services", listener.local_addr().unwrap());
     let base = format!("{services}/desktop-mcp");
-    let router = crate::app::services::coexist_routes().with_state(AppState {
+    let router = crate::app::services::routes().with_state(AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: Some(encryption.clone()),

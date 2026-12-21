@@ -47,9 +47,7 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let base = format!("{origin}/api/datasets");
-    let fixture = format!("{origin}/standalone/api/datasets");
-    let site = coexist_routes()
-        .nest("/standalone", routes())
+    let site = routes()
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,
@@ -63,15 +61,8 @@ async fn postgres_dataset_personal_tree_preserves_other_classification_and_canon
         .build()
         .unwrap();
     let request = |method, path: &str, token: &str| {
-        // Creation and metadata edits only prepare the fixture. All personal
-        // organization operations must be available during coexistence.
-        let endpoint = if path.is_empty() || method == reqwest::Method::PATCH {
-            &fixture
-        } else {
-            &base
-        };
         client
-            .request(method, format!("{endpoint}{path}"))
+            .request(method, format!("{base}{path}"))
             .bearer_auth(token)
     };
     let get = |path: &str, token: &str| request(reqwest::Method::GET, path, token);

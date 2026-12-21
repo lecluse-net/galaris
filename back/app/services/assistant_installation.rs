@@ -111,7 +111,6 @@ async fn legacy_pending(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
         .await
 }
 
-/// No supported historical Service may silently survive coexistence convergence.
 pub(super) async fn verify_legacy_services_retired(
     db: &mut PgConnection,
 ) -> Result<(), DbAdminError> {
@@ -125,7 +124,7 @@ pub(super) async fn verify_legacy_services_retired(
         return Ok(());
     }
     Err(DbAdminError::Plan(format!(
-        "Cannot converge the Python-compatible Service catalogue: legacy Services remain: {}",
+        "Cannot converge the Service catalogue: legacy Services remain: {}",
         pending.join(", ")
     )))
 }
@@ -142,14 +141,13 @@ type ToolFamilies = BTreeMap<String, Vec<String>>;
 static TOOLS: LazyLock<Result<ToolFamilies, serde_json::Error>> =
     LazyLock::new(|| serde_json::from_str(include_str!("assistant_tools.json")));
 
-/// During coexistence discovery is incomplete if a family still contains
-/// native tool names the Rust service cannot describe.
+/// Discovery requires a description for every tool in the family.
 pub(super) fn family_covered(code:&str, tools:&[&super::native_capabilities::Tool])->bool {
     TOOLS.as_ref().is_ok_and(|families|families.get(code).is_some_and(|expected|
         expected.iter().all(|name|tools.iter().any(|t|t.name==name))))
 }
 
-/// Keep unported native tools reserved during coexistence. If the seed
+/// Reserve all native tool names. If the seed
 /// cannot be parsed, no external namespace can be proven collision-free.
 pub(super) fn reserved_native_name(name: &str) -> bool {
     TOOLS.as_ref().map_or(true, |families| {

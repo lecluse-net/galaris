@@ -163,18 +163,19 @@ async fn postgres_project_tasks() {
     );
     let encryption = std::sync::Arc::new(
         crate::core::params::crypto::Encryption::from_master_key(
-            Some("synthetic project relay key for tests"),
+            Some("synthetic project signing key for tests"),
             false,
         )
         .unwrap(),
     );
     let events = crate::app::dream::events::Engine::default();
-    let app = super::routes().layer(axum::Extension(events.clone())).with_state(AppState {
+    let state = AppState {
         pool: pool.clone(),
-        encryption: Some(encryption.clone()),
+        encryption: Some(encryption),
         secure_cookies: false,
         shutdown: CancellationToken::new(),
-    });
+    };
+    let app = super::routes().layer(axum::Extension(events.clone())).with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/project", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -212,7 +213,7 @@ async fn postgres_project_tasks() {
     rollup(&owner, root).await;
     moving_and_revocation(&owner, &colleague).await;
     relations(&owner, &colleague).await;
-    super::relay::exercise(&pool, &base, owner.user_id, &encryption).await;
+    agent_project_access(&state, owner.user_id).await;
     let manager = Session::new(
         &pool,
         &base,
@@ -965,4 +966,76 @@ async fn attachment_roundtrip(pool: &PgPool, owner: &Session, colleague: &Sessio
         "SELECT deleted_at IS NOT NULL AND NOT EXISTS(SELECT FROM file_user_access WHERE file_id=$1)
          AND NOT EXISTS(SELECT FROM file_agent_access WHERE file_id=$1) FROM files WHERE id=$1",
     ).bind(uuid).fetch_one(pool).await.unwrap());
+}
+
+async fn agent_project_access(state: &AppState, user: i32) {
+    use super::{Caller, execute};
+
+    let pool = &state.pool;
+    let agent: i32 = sqlx::query_scalar(
+        "WITH title AS (
+           INSERT INTO titles(label,gender) VALUES('Synthetic project coordinator','X') RETURNING id
+         )
+         INSERT INTO agents(user_id,title_id,code,first_name,last_name)
+         SELECT $1,id,$2,'Synthetic','Coordinator' FROM title RETURNING id",
+    )
+    .bind(user)
+    .bind(format!("project-{}", Uuid::new_v4().simple()))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let connection: i32 = sqlx::query_scalar(
+        "INSERT INTO connections(service_id,agent_id,singleton_key,active)
+         SELECT id,$1,0,true FROM services WHERE code='project' RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    let project: i32 = sqlx::query_scalar(
+        "WITH config AS (
+           INSERT INTO share_configs(id,resource_kind) VALUES(gen_random_uuid(),'project') RETURNING id
+         ), access AS (
+           INSERT INTO share_grants(id,share_id,agent_id,can_write)
+           SELECT gen_random_uuid(),id,$2,true FROM config
+         )
+         INSERT INTO projects(label,owner_user_id,share_id)
+         SELECT 'Synthetic shared project',$1,id FROM config RETURNING id",
+    )
+    .bind(user)
+    .bind(agent)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let create = |approved| execute(
+        state,
+        Caller::agent(agent, approved),
+        "create",
+        json!({"project_id": project, "event_id": Uuid::new_v4(), "title": "Synthetic workshop"}),
+        None,
+    );
+    assert_eq!(create(None).await.unwrap_err().status(), StatusCode::FORBIDDEN);
+    let result = create(Some(connection)).await.unwrap();
+    let read = || execute(state, Caller::agent(agent, None), "get", json!({"id": result["id"]}), None);
+    let task = read().await.unwrap();
+    assert_eq!(task["owner_agent_id"], agent);
+    let mut tx = pool.begin().await.unwrap();
+    let context = super::mcp::context(&mut tx, agent, Uuid::nil())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(context[0]["title"], "Synthetic workshop");
+    tx.commit().await.unwrap();
+    crate::app::mcp::exercise_project(pool, agent, connection, project).await;
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        super::mcp::context(&mut tx, agent, Uuid::nil())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.commit().await.unwrap();
+    assert_eq!(read().await.unwrap_err().status(), StatusCode::FORBIDDEN);
+    assert_eq!(create(Some(connection)).await.unwrap_err().status(), StatusCode::FORBIDDEN);
 }

@@ -41,6 +41,7 @@ pub(crate) use inbox_router::routes as inbox_routes;
 pub(crate) use push_router::routes as push_routes;
 pub(crate) use push_worker::Worker as PushWorker;
 
+#[cfg(test)]
 pub(crate) fn profile_routes() -> axum::Router<crate::core::http::AppState> {
     recipients_router::presentation_routes()
         .merge(activity_router::read_routes())

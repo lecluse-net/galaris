@@ -11,13 +11,13 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 39 declared frontend modules;
-- 708 backend dependency edges;
+- 706 backend dependency edges;
 - 239 frontend dependency edges;
-- 450 edges between `app`/`bridge` domains;
+- 449 edges between `app`/`bridge` domains;
 - 114 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
-- 883 detected HTTP/WebSocket handlers;
+- 881 detected HTTP/WebSocket handlers;
 - 253 detected DbAdmin tables;
 - 219 detected native MCP tools;
 - 66 detected Vue pages.
@@ -52,7 +52,7 @@ tests remain authoritative for behavior.
 | `app.dream` | app | no | yes | `actions.rs`, `events.rs`, `findings.rs`, `live.rs`, `manual.rs`, `mod.rs`, `models.rs`, `monitoring.rs`, `privileges.rs`, `receipts.rs`, `scheduler.rs`, `source_admission.rs`, `structure.rs`, `thumbnail.rs`, `topic.rs` |
 | `app.work` | app | no | yes | `collaboration.rs`, `control.rs`, `dbadmin.rs`, `execution.rs`, `file_links.rs`, `goal_outcome.rs`, `inference.rs`, `legacy_dispatch.rs`, `legacy_recovery.rs`, `mod.rs`, `models.rs`, `native_budget.rs`, `native_control.rs`, `native_cost.rs`, `native_create.rs`, `native_edit.rs`, `native_plan.rs`, `native_read.rs`, `native_recovery.rs`, `native_retention.rs`, `native_router.rs`, `native_text.rs`, `native_timing.rs`, `privileges.rs`, `process_await_tests.rs`, `process_origin.rs`, `progress.rs`, `project.rs`, `realtime.rs`, `replacement_worker.rs`, `resources.rs`, `result_content.rs`, `scheduled_admission.rs`, `scheduled_status.rs`, `service_deleted.rs`, `skill_admission.rs` |
 | `app.goal` | app | no | yes | `agenda.rs`, `cadence.rs`, `calendar.rs`, `categories.rs`, `commands.rs`, `cycles.rs`, `forced_work.rs`, `judgement.rs`, `manual_run.rs`, `mcp.rs`, `memory_source.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `process.rs`, `read.rs`, `referrers.rs`, `resources.rs`, `retrospective.rs`, `router.rs`, `schedule.rs`, `terminal.rs`, `windows.rs` |
-| `app.project` | app | no | yes | `access_events.rs`, `attachments.rs`, `dbadmin.rs`, `journal.rs`, `mcp.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `projects.rs`, `read.rs`, `relations.rs`, `relay.rs`, `resources.rs`, `router.rs`, `tests.rs`, `write.rs` |
+| `app.project` | app | no | yes | `access_events.rs`, `attachments.rs`, `dbadmin.rs`, `journal.rs`, `mcp.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `projects.rs`, `read.rs`, `relations.rs`, `resources.rs`, `router.rs`, `tests.rs`, `write.rs` |
 | `app.dashboard` | app | no | yes | `calendar.rs`, `mod.rs`, `privileges.rs`, `router.rs`, `service.rs` |
 | `app.lab` | app | no | yes | `catalogue.rs`, `datasets.rs`, `from_execution.rs`, `from_message.rs`, `from_source.rs`, `mcp.rs`, `mod.rs`, `models.rs`, `operations.rs`, `privileges.rs`, `process_campaign.rs`, `repeatability.rs`, `routes.rs`, `scheduler.rs`, `sources.rs`, `statistics.rs`, `work.rs`, `worker.rs` |
 | `app.messenger` | app | no | yes | `archived_accounts.rs`, `catalogue.rs`, `choices.rs`, `clarification.rs`, `contact_rebuild.rs`, `decisions.rs`, `diagnostics.rs`, `directory.rs`, `download.rs`, `external_delivery.rs`, `external_ingress.rs`, `file_browser.rs`, `inbound_work.rs`, `interaction_answer.rs`, `listeners.rs`, `mod.rs`, `models.rs`, `native_events.rs`, `native_fork.rs`, `native_history.rs`, `native_input.rs`, `native_preferences.rs`, `native_read_marker.rs`, `native_recipients.rs`, `native_reply.rs`, `native_resources.rs`, `native_room.rs`, `native_room_list.rs`, `privileges.rs`, `process_choices.rs`, `remote.rs`, `requests.rs`, `router.rs`, `service_deleted.rs`, `setup_status.rs`, `topics.rs`, `unread.rs` |
@@ -200,7 +200,7 @@ tests remain authoritative for behavior.
 | `app.calendar` | `core.websocket` | `back/app/calendar/dispatch.rs`, `back/app/calendar/sync.rs` |
 | `app.chat` | `app.agent` | `back/app/chat/history_router/panels.rs`, `back/app/chat/recipients_router/presentation.rs`, `back/app/chat/room_list_router.rs` |
 | `app.chat` | `app.code` | `back/app/chat/realtime.rs` |
-| `app.chat` | `app.conversation` | `back/app/chat/active_agents.rs`, `back/app/chat/activity_router.rs`, `back/app/chat/history_router/messages.rs`, `back/app/chat/history_router/panels.rs` |
+| `app.chat` | `app.conversation` | `back/app/chat/active_agents.rs`, `back/app/chat/activity_router.rs`, `back/app/chat/history_router/panels.rs` |
 | `app.chat` | `app.dispatch` | `back/app/chat/message_router.rs` |
 | `app.chat` | `app.document` | `back/app/chat/realtime.rs` |
 | `app.chat` | `app.file_share` | `back/app/chat/desktop_screen/consent.rs`, `back/app/chat/message_router.rs` |
@@ -379,13 +379,13 @@ tests remain authoritative for behavior.
 | `app.file_share` | `core.storage` | `back/app/file_share/analysis.rs`, `back/app/file_share/browser.rs`, `back/app/file_share/catalogue_resources/preview/providers.rs`, `back/app/file_share/catalogue_resources/preview/render.rs`, `back/app/file_share/chat_image.rs`, `back/app/file_share/console_browser/chat.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/downloads/thumbnail.rs`, `back/app/file_share/file_access.rs`, `back/app/file_share/managed.rs`, `back/app/file_share/pdf.rs`, `back/app/file_share/personal.rs` |
 | `app.file_share` | `core.user` | `back/app/file_share/chat_image.rs`, `back/app/file_share/console_browser/mail.rs`, `back/app/file_share/media.rs`, `back/app/file_share/mod.rs` |
 | `app.file_share` | `core.websocket` | `back/app/file_share/indexing/runs.rs`, `back/app/file_share/indexing/start.rs`, `back/app/file_share/observations.rs` |
-| `app.goal` | `app.agent` | `back/app/goal/commands.rs`, `back/app/goal/commands/shared.rs`, `back/app/goal/mcp.rs`, `back/app/goal/mcp/question/external.rs`, `back/app/goal/retrospective.rs` |
+| `app.goal` | `app.agent` | `back/app/goal/commands.rs`, `back/app/goal/mcp.rs`, `back/app/goal/mcp/question/external.rs`, `back/app/goal/retrospective.rs` |
 | `app.goal` | `app.contact` | `back/app/goal/referrers.rs` |
 | `app.goal` | `app.document` | `back/app/goal/commands.rs`, `back/app/goal/mcp.rs`, `back/app/goal/retrospective.rs` |
 | `app.goal` | `app.harness` | `back/app/goal/calendar.rs` |
 | `app.goal` | `app.llm` | `back/app/goal/judgement.rs` |
 | `app.goal` | `app.memory` | `back/app/goal/calendar.rs`, `back/app/goal/categories.rs`, `back/app/goal/commands.rs`, `back/app/goal/commands/shared.rs`, `back/app/goal/forced_work.rs`, `back/app/goal/judgement.rs`, `back/app/goal/manual_run.rs`, `back/app/goal/mcp/question/wait.rs`, `back/app/goal/mcp/review.rs`, `back/app/goal/retrospective.rs`, `back/app/goal/terminal.rs` |
-| `app.goal` | `app.messenger` | `back/app/goal/mcp.rs`, `back/app/goal/mcp/question/external.rs`, `back/app/goal/mcp/question/external/polling.rs`, `back/app/goal/referrers.rs`, `back/app/goal/router.rs` |
+| `app.goal` | `app.messenger` | `back/app/goal/mcp.rs`, `back/app/goal/mcp/question/external.rs`, `back/app/goal/mcp/question/external/polling.rs`, `back/app/goal/referrers.rs` |
 | `app.goal` | `app.process` | `back/app/goal/commands.rs`, `back/app/goal/commands/shared.rs`, `back/app/goal/router.rs` |
 | `app.goal` | `app.services` | `back/app/goal/calendar.rs` |
 | `app.goal` | `app.signals` | `back/app/goal/manual_run.rs`, `back/app/goal/mcp/question/external.rs`, `back/app/goal/schedule.rs` |
@@ -641,12 +641,10 @@ tests remain authoritative for behavior.
 | `app.project` | `app.dream` | `back/app/project/mod.rs` |
 | `app.project` | `app.file_share` | `back/app/project/access_events.rs`, `back/app/project/attachments.rs` |
 | `app.project` | `app.harness` | `back/app/project/mcp.rs`, `back/app/project/resources.rs` |
-| `app.project` | `app.mcp` | `back/app/project/relay.rs` |
 | `app.project` | `app.services` | `back/app/project/attachments.rs`, `back/app/project/mcp.rs`, `back/app/project/mod.rs` |
 | `app.project` | `core.dbadmin` | `back/app/project/access_events.rs`, `back/app/project/dbadmin.rs`, `back/app/project/models.rs` |
 | `app.project` | `core.editorial` | `back/app/project/write.rs` |
-| `app.project` | `core.http` | `back/app/project/relay.rs` |
-| `app.project` | `core.params` | `back/app/project/mod.rs`, `back/app/project/relay.rs` |
+| `app.project` | `core.params` | `back/app/project/mod.rs` |
 | `app.project` | `core.user` | `back/app/project/mod.rs`, `back/app/project/read.rs`, `back/app/project/resources.rs`, `back/app/project/router.rs`, `back/app/project/write.rs` |
 | `app.realtime` | `app.llm` | `back/app/realtime/llm_call.rs` |
 | `app.realtime` | `core.websocket` | `back/app/realtime.rs` |
@@ -1135,9 +1133,9 @@ tests remain authoritative for behavior.
 | `app.voice` | 9 | `app.agent`, `app.chat`, `app.harness`, `app.llm`, `app.messenger`, `app.signals`, `app.topic`, `bridge.matrix`, `bridge.openai` |
 | `app.contact` | 8 | `app.agent`, `app.connection`, `app.conversation`, `app.harness`, `app.memory`, `app.services`, `app.work`, `bridge.calendar` |
 | `bridge.mail` | 8 | `app.connection`, `app.contact`, `app.document`, `app.messenger`, `app.process`, `app.services`, `app.signals`, `app.work` |
-| `app.project` | 6 | `app.agent`, `app.dream`, `app.file_share`, `app.harness`, `app.mcp`, `app.services` |
 | `app.topic` | 6 | `app.conversation`, `app.document`, `app.harness`, `app.memory`, `app.messenger`, `app.work` |
 | `app.harnesses` | 5 | `app.agent`, `app.llm`, `app.mcp`, `app.work`, `bridge.openai_messages` |
+| `app.project` | 5 | `app.agent`, `app.dream`, `app.file_share`, `app.harness`, `app.services` |
 | `app.skill` | 5 | `app.agent`, `app.connection`, `app.harness`, `app.services`, `app.work` |
 | `app.code` | 4 | `app.console`, `app.conversation`, `app.harness`, `app.signals` |
 | `app.signals` | 3 | `app.dream`, `app.memory`, `app.realtime` |
@@ -1202,9 +1200,9 @@ tests remain authoritative for behavior.
 | `app.topic` | 9 | `app.chat`, `app.dream`, `app.file_share`, `app.lab`, `app.mcp`, `app.memory`, `app.services`, `app.voice`, `app.work` |
 | `app.dispatch` | 8 | `app.agent`, `app.chat`, `app.conversation`, `app.lab`, `app.mcp`, `app.messenger`, `app.services`, `app.work` |
 | `bridge.mail` | 8 | `app.chat`, `app.connection`, `app.dream`, `app.file_share`, `app.llm`, `app.mcp`, `app.messenger`, `app.services` |
-| `app.mcp` | 7 | `app.conversation`, `app.harnesses`, `app.llm`, `app.multimedia`, `app.project`, `app.services`, `app.work` |
 | `app.skill` | 7 | `app.agent`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.services`, `app.work` |
 | `app.console` | 6 | `app.agent`, `app.code`, `app.connection`, `app.file_share`, `app.mcp`, `app.services` |
+| `app.mcp` | 6 | `app.conversation`, `app.harnesses`, `app.llm`, `app.multimedia`, `app.services`, `app.work` |
 | `app.browser` | 5 | `app.document`, `app.dream`, `app.file_share`, `app.mcp`, `app.services` |
 | `app.calendar` | 5 | `app.connection`, `app.file_share`, `app.mcp`, `app.services`, `bridge.calendar` |
 | `app.harnesses` | 5 | `app.agent`, `app.conversation`, `app.llm`, `app.services`, `app.work` |
@@ -1516,16 +1514,17 @@ No cyclic component detected.
 | POST | `/api/chat/desktop-screen/poll` | `app.chat` | `poll` | `back/app/chat/desktop_screen.rs:45` |
 | DELETE | `/api/chat/desktop-screen` | `app.chat` | `disconnect` | `back/app/chat/desktop_screen.rs:46` |
 | POST | `/api/chat/desktop-screen/{identifier}/complete` | `app.chat` | `complete` | `back/app/chat/desktop_screen.rs:47` |
-| GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews/image` | `app.chat` | `image::read` | `back/app/chat/history_router/previews.rs:19` |
-| GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews/content` | `app.chat` | `content` | `back/app/chat/history_router/previews.rs:23` |
+| GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews` | `app.chat` | `list` | `back/app/chat/history_router/previews.rs:19` |
+| GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews/image` | `app.chat` | `image::read` | `back/app/chat/history_router/previews.rs:23` |
+| GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews/content` | `app.chat` | `content` | `back/app/chat/history_router/previews.rs:27` |
 | PATCH | `/api/chat/rooms/{room_id}/topic` | `app.chat` | `change_default` | `back/app/chat/history_router/topics.rs:11` |
 | PATCH | `/api/chat/rooms/{room_id}/messages/{message_id}/topic` | `app.chat` | `reassign` | `back/app/chat/history_router/topics.rs:12` |
-| GET | `/api/chat/rooms/{room_id}` | `app.chat` | `read_room` | `back/app/chat/history_router.rs:42` |
-| GET | `/api/chat/rooms/{room_id}/work` | `app.chat` | `panels::work` | `back/app/chat/history_router.rs:50` |
-| GET | `/api/chat/rooms/{room_id}/processes` | `app.chat` | `panels::processes` | `back/app/chat/history_router.rs:51` |
-| GET | `/api/chat/rooms/{room_id}/documents` | `app.chat` | `panels::documents` | `back/app/chat/history_router.rs:52` |
-| POST | `/api/chat/rooms/{room_id}/documents` | `app.chat` | `panels::create_document` | `back/app/chat/history_router.rs:52` |
-| GET | `/api/chat/rooms/{room_id}` | `app.chat` | `read_room` | `back/app/chat/history_router.rs:60` |
+| GET | `/api/chat/rooms/{room_id}/work` | `app.chat` | `panels::work` | `back/app/chat/history_router.rs:40` |
+| GET | `/api/chat/rooms/{room_id}/processes` | `app.chat` | `panels::processes` | `back/app/chat/history_router.rs:41` |
+| GET | `/api/chat/rooms/{room_id}/documents` | `app.chat` | `panels::documents` | `back/app/chat/history_router.rs:42` |
+| POST | `/api/chat/rooms/{room_id}/documents` | `app.chat` | `panels::create_document` | `back/app/chat/history_router.rs:42` |
+| GET | `/api/chat/rooms/{room_id}` | `app.chat` | `read_room` | `back/app/chat/history_router.rs:54` |
+| GET | `/api/chat/rooms/{room_id}/messages` | `app.chat` | `messages::read` | `back/app/chat/history_router.rs:55` |
 | GET | `/api/chat/inbox` | `app.chat` | `read` | `back/app/chat/inbox_router.rs:17` |
 | GET | `/api/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}` | `app.chat` | `mcp_apps::open` | `back/app/chat/interaction_router.rs:27` |
 | POST | `/api/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}` | `app.chat` | `mcp_apps::filter` | `back/app/chat/interaction_router.rs:27` |
@@ -1536,7 +1535,7 @@ No cyclic component detected.
 | POST | `/api/chat/rooms/{room_id}/draft/files/{key}` | `app.chat` | `super::upload::receive` | `back/app/chat/message_router/draft/files.rs:8` |
 | GET | `/api/chat/rooms/{room_id}/draft` | `app.chat` | `read` | `back/app/chat/message_router/draft.rs:33` |
 | PUT | `/api/chat/rooms/{room_id}/draft` | `app.chat` | `write` | `back/app/chat/message_router/draft.rs:33` |
-| POST | `/api/chat/rooms/{room_id}/attachments` | `app.chat` | `upload::direct` | `back/app/chat/message_router/draft.rs:42` |
+| POST | `/api/chat/rooms/{room_id}/attachments` | `app.chat` | `upload::direct` | `back/app/chat/message_router/draft.rs:35` |
 | POST | `/api/chat/rooms/{room_id}/messages` | `app.chat` | `create` | `back/app/chat/message_router.rs:45` |
 | GET | `/api/chat/objects/{uri}/conversation` | `app.chat` | `read` | `back/app/chat/preference_router/documents.rs:6` |
 | PUT | `/api/chat/objects/{uri}/conversation` | `app.chat` | `write` | `back/app/chat/preference_router/documents.rs:6` |
@@ -1554,7 +1553,7 @@ No cyclic component detected.
 | POST | `/api/chat/push/subscriptions` | `app.chat` | `register` | `back/app/chat/push_router.rs:23` |
 | DELETE | `/api/chat/push/subscriptions` | `app.chat` | `disable` | `back/app/chat/push_router.rs:23` |
 | POST | `/api/chat/rooms/{room_id}/read` | `app.chat` | `mark_read` | `back/app/chat/read_marker_router.rs:22` |
-| GET | `/api/chat/rooms/{room_id}/calls/status` | `app.chat` | `status` | `back/app/chat/recipients_router/calls.rs:21` |
+| GET | `/api/chat/rooms/{room_id}/calls/status` | `app.chat` | `status` | `back/app/chat/recipients_router/calls.rs:20` |
 | GET | `/api/chat/recipients` | `app.chat` | `recipients` | `back/app/chat/recipients_router.rs:47` |
 | GET | `/api/chat/status` | `app.chat` | `status` | `back/app/chat/recipients_router.rs:48` |
 | GET | `/api/chat/viewer-agents` | `app.chat` | `presentation::viewers` | `back/app/chat/recipients_router.rs:49` |
@@ -1669,6 +1668,7 @@ No cyclic component detected.
 | POST | `/api/datasets` | `app.dataset` | `create` | `back/app/dataset/router.rs:36` |
 | GET | `/api/datasets/{id}` | `app.dataset` | `read` | `back/app/dataset/router.rs:37` |
 | PATCH | `/api/datasets/{id}` | `app.dataset` | `patch` | `back/app/dataset/router.rs:37` |
+| DELETE | `/api/datasets/{id}` | `app.dataset` | `delete` | `back/app/dataset/router.rs:37` |
 | GET | `/api/datasets/{id}/usages` | `app.dataset` | `usages` | `back/app/dataset/router.rs:38` |
 | PATCH | `/api/datasets/{id}/attachments/{attachment}` | `app.dataset` | `rename_attachment` | `back/app/dataset/router.rs:40` |
 | GET | `/api/datasets/{id}/sharing` | `app.dataset` | `sharing` | `back/app/dataset/router.rs:44` |
@@ -1680,11 +1680,10 @@ No cyclic component detected.
 | GET | `/api/datasets/{id}/revisions/{number}` | `app.dataset` | `revision` | `back/app/dataset/router.rs:48` |
 | PUT | `/api/datasets/{id}/content` | `app.dataset` | `save` | `back/app/dataset/router.rs:49` |
 | POST | `/api/datasets/{id}/revisions/{number}/restore` | `app.dataset` | `restore` | `back/app/dataset/router.rs:50` |
-| DELETE | `/api/datasets/{id}` | `app.dataset` | `delete` | `back/app/dataset/router.rs:57` |
 | GET | `/api/documents/library/agents` | `app.document` | `catalogue` | `back/app/document/agent_library.rs:31` |
 | POST | `/api/documents/{document_id}/export-bundle` | `app.document` | `export` | `back/app/document/attachment_metadata/bundle.rs:16` |
 | PATCH | `/api/documents/{document_id}/attachments/{attachment_id}` | `app.document` | `rename` | `back/app/document/attachment_metadata/changes.rs:7` |
-| DELETE | `/api/documents/{document_id}/attachments/{attachment_id}` | `app.document` | `detach` | `back/app/document/attachment_metadata/changes.rs:119` |
+| DELETE | `/api/documents/{document_id}/attachments/{attachment_id}` | `app.document` | `detach` | `back/app/document/attachment_metadata/changes.rs:12` |
 | POST | `/api/documents/{document_id}/import-image` | `app.document` | `import_image` | `back/app/document/attachment_metadata/upload/pasted.rs:10` |
 | POST | `/api/documents/{document_id}/attachments` | `app.document` | `add` | `back/app/document/attachment_metadata/upload.rs:27` |
 | GET | `/api/documents/{document_id}/attachments` | `app.document` | `list` | `back/app/document/attachment_metadata.rs:33` |
@@ -1814,14 +1813,11 @@ No cyclic component detected.
 | DELETE | `/api/goals/{id}` | `app.goal` | `delete_goal` | `back/app/goal/router.rs:83` |
 | POST | `/api/goals/{id}/pause` | `app.goal` | `pause_goal` | `back/app/goal/router.rs:84` |
 | POST | `/api/goals/{id}/complete` | `app.goal` | `complete_goal` | `back/app/goal/router.rs:85` |
-| POST | `/api/goals` | `app.goal` | `create_shared` | `back/app/goal/router.rs:90` |
-| GET | `/api/goals/referrers/messenger` | `app.goal` | `shared_referrers` | `back/app/goal/router.rs:91` |
-| POST | `/api/goals/{id}/resume` | `app.goal` | `resume_shared` | `back/app/goal/router.rs:93` |
-| POST | `/api/goals/{id}/run-now` | `app.goal` | `run_shared` | `back/app/goal/router.rs:94` |
-| POST | `/api/goals` | `app.goal` | `create_goal` | `back/app/goal/router.rs:99` |
-| GET | `/api/goals/referrers/messenger` | `app.goal` | `list_referrers` | `back/app/goal/router.rs:101` |
-| POST | `/api/goals/{id}/resume` | `app.goal` | `resume_goal` | `back/app/goal/router.rs:102` |
-| POST | `/api/goals/{id}/run-now` | `app.goal` | `queue_goal_run` | `back/app/goal/router.rs:103` |
+| POST | `/api/goals` | `app.goal` | `create_goal` | `back/app/goal/router.rs:90` |
+| PUT | `/api/goals/{id}` | `app.goal` | `update_goal` | `back/app/goal/router.rs:91` |
+| GET | `/api/goals/referrers/messenger` | `app.goal` | `list_referrers` | `back/app/goal/router.rs:92` |
+| POST | `/api/goals/{id}/resume` | `app.goal` | `resume_goal` | `back/app/goal/router.rs:93` |
+| POST | `/api/goals/{id}/run-now` | `app.goal` | `queue_goal_run` | `back/app/goal/router.rs:94` |
 | POST | `/api/harnesses/catalog/probe` | `app.harnesses` | `endpoints::probe` | `back/app/harnesses/router.rs:38` |
 | POST | `/api/harnesses/agents/{id}/work-blockers/terminate-paused` | `app.harnesses` | `terminate_paused` | `back/app/harnesses/router.rs:40` |
 | GET | `/api/harnesses/providers` | `app.harnesses` | `providers` | `back/app/harnesses/router.rs:45` |
@@ -1868,16 +1864,17 @@ No cyclic component detected.
 | POST | `/api/evaluation/{mechanism}/datasets/{id}/cases/from-execution` | `app.lab` | `import` | `back/app/lab/from_execution.rs:30` |
 | POST | `/api/evaluation/topic-classification/datasets/{id}/cases/from-message-range` | `app.lab` | `import` | `back/app/lab/from_message.rs:28` |
 | POST | `/api/evaluation/{mechanism}/datasets/{id}/cases/from-source` | `app.lab` | `import` | `back/app/lab/from_source.rs:36` |
-| POST | `/api/evaluation/{mechanism}/cases/{id}/generate-expected` | `app.lab` | `super::worker::expected` | `back/app/lab/routes.rs:34` |
-| POST | `/api/evaluation/work/{id}/analyze` | `app.lab` | `super::work::analysis::handle` | `back/app/lab/routes.rs:40` |
-| POST | `/api/evaluation/process-campaigns/datasets/generate` | `app.lab` | `super::process_campaign::generate` | `back/app/lab/routes.rs:45` |
-| POST | `/api/evaluation/process-campaigns/datasets` | `app.lab` | `super::process_campaign::create_dataset` | `back/app/lab/routes.rs:49` |
-| POST | `/api/evaluation/process-campaigns/tests` | `app.lab` | `super::process_campaign::link_test` | `back/app/lab/routes.rs:53` |
-| GET | `/api/evaluation/config` | `app.lab` | `config` | `back/app/lab/routes.rs:68` |
-| GET | `/api/evaluation/process-campaigns/tests` | `app.lab` | `super::process_campaign::editor_tests` | `back/app/lab/routes.rs:69` |
-| GET | `/api/evaluation/process-campaigns/{identity}` | `app.lab` | `super::process_campaign::read` | `back/app/lab/routes.rs:73` |
-| GET | `/api/evaluation/process-campaigns/datasets/{identity}` | `app.lab` | `super::process_campaign::dataset` | `back/app/lab/routes.rs:77` |
-| GET | `/api/evaluation/{mechanism}/runs/{run_id}/judge-repeatability` | `app.lab` | `judge_repeatability` | `back/app/lab/routes.rs:84` |
+| POST | `/api/evaluation/{mechanism}/cases/{id}/generate-expected` | `app.lab` | `super::worker::expected` | `back/app/lab/routes.rs:27` |
+| POST | `/api/evaluation/work/{id}/analyze` | `app.lab` | `super::work::analysis::handle` | `back/app/lab/routes.rs:33` |
+| POST | `/api/evaluation/process-campaigns/{identity}/cancel` | `app.lab` | `super::process_campaign::cancel` | `back/app/lab/routes.rs:34` |
+| POST | `/api/evaluation/process-campaigns/datasets/generate` | `app.lab` | `super::process_campaign::generate` | `back/app/lab/routes.rs:38` |
+| POST | `/api/evaluation/process-campaigns/datasets` | `app.lab` | `super::process_campaign::create_dataset` | `back/app/lab/routes.rs:42` |
+| POST | `/api/evaluation/process-campaigns/tests` | `app.lab` | `super::process_campaign::link_test` | `back/app/lab/routes.rs:46` |
+| GET | `/api/evaluation/config` | `app.lab` | `config` | `back/app/lab/routes.rs:61` |
+| GET | `/api/evaluation/process-campaigns/tests` | `app.lab` | `super::process_campaign::editor_tests` | `back/app/lab/routes.rs:62` |
+| GET | `/api/evaluation/process-campaigns/{identity}` | `app.lab` | `super::process_campaign::read` | `back/app/lab/routes.rs:66` |
+| GET | `/api/evaluation/process-campaigns/datasets/{identity}` | `app.lab` | `super::process_campaign::dataset` | `back/app/lab/routes.rs:70` |
+| GET | `/api/evaluation/{mechanism}/runs/{run_id}/judge-repeatability` | `app.lab` | `judge_repeatability` | `back/app/lab/routes.rs:77` |
 | GET | `/api/evaluation/topic-classification/message-preview` | `app.lab` | `preview` | `back/app/lab/sources.rs:29` |
 | GET | `/api/evaluation/topic-classification/message-agents` | `app.lab` | `agents` | `back/app/lab/sources.rs:33` |
 | GET | `/api/evaluation/topic-classification/message-people` | `app.lab` | `people` | `back/app/lab/sources.rs:37` |
@@ -1984,11 +1981,11 @@ No cyclic component detected.
 | POST | `/api/memory/graph/state/read` | `app.memory` | `read` | `back/app/memory/graph_state.rs:31` |
 | POST | `/api/memory/graph/state` | `app.memory` | `write` | `back/app/memory/graph_state.rs:32` |
 | POST | `/api/memory/items` | `app.memory` | `create` | `back/app/memory/item_router.rs:39` |
-| PUT | `/api/memory/items/{id}` | `app.memory` | `replace` | `back/app/memory/item_router.rs:40` |
-| GET | `/api/memory/items/{id}/revisions` | `app.memory` | `history` | `back/app/memory/item_router.rs:45` |
-| GET | `/api/memory/items/{id}` | `app.memory` | `detail` | `back/app/memory/item_router.rs:46` |
-| DELETE | `/api/memory/items/{id}` | `app.memory` | `forget::handle` | `back/app/memory/item_router.rs:46` |
-| GET | `/api/memory/items/{id}/links` | `app.memory` | `links` | `back/app/memory/item_router.rs:47` |
+| GET | `/api/memory/items/{id}/revisions` | `app.memory` | `history` | `back/app/memory/item_router.rs:40` |
+| GET | `/api/memory/items/{id}` | `app.memory` | `detail` | `back/app/memory/item_router.rs:41` |
+| PUT | `/api/memory/items/{id}` | `app.memory` | `replace` | `back/app/memory/item_router.rs:41` |
+| DELETE | `/api/memory/items/{id}` | `app.memory` | `forget::handle` | `back/app/memory/item_router.rs:41` |
+| GET | `/api/memory/items/{id}/links` | `app.memory` | `links` | `back/app/memory/item_router.rs:42` |
 | GET | `/api/memory/recent` | `app.memory` | `recent::read` | `back/app/memory/library_state.rs:37` |
 | GET | `/api/memory/temporal/defaults` | `app.memory` | `temporal_defaults` | `back/app/memory/library_state.rs:38` |
 | GET | `/api/memory/findings` | `app.memory` | `findings` | `back/app/memory/library_state.rs:39` |
@@ -2060,7 +2057,7 @@ No cyclic component detected.
 | PATCH | `/api/processes/internal/runs/{id}/files/{file_id}` | `app.process` | `rename` | `back/app/process/internal_files.rs:37` |
 | GET | `/api/processes/internal/runs/{id}/metrics` | `app.process` | `metrics` | `back/app/process/internal_metrics.rs:28` |
 | GET | `/api/processes/internal/runs/{id}/nodes/{node}` | `app.process` | `inspect` | `back/app/process/internal_nodes.rs:30` |
-| GET | `/api/processes/metrics` | `app.process` | `read` | `back/app/process/metrics.rs:173` |
+| GET | `/api/processes/metrics` | `app.process` | `read` | `back/app/process/metrics.rs:171` |
 | POST | `/api/processes/internal/definitions/{code}/runs` | `app.process` | `launch` | `back/app/process/native_launch.rs:32` |
 | POST | `/api/processes/internal/runs/{identity}/retry` | `app.process` | `retry` | `back/app/process/native_retry.rs:23` |
 | GET | `/api/processes/operations` | `app.process` | `operations` | `back/app/process/operations.rs:25` |
@@ -2071,7 +2068,7 @@ No cyclic component detected.
 | GET | `/api/processes/internal/resource-options` | `app.process` | `search` | `back/app/process/resource_options.rs:28` |
 | GET | `/api/processes/retention/preview` | `app.process` | `preview` | `back/app/process/retention.rs:23` |
 | DELETE | `/api/processes/runs/{id}` | `app.process` | `remove` | `back/app/process/run_delete.rs:30` |
-| GET | `/api/processes/runs/{id}/files/{file_id}` | `app.process` | `download` | `back/app/process/run_download.rs:39` |
+| GET | `/api/processes/runs/{id}/files/{file_id}` | `app.process` | `download` | `back/app/process/run_download.rs:38` |
 | POST | `/api/processes/internal/runs/{id}/events` | `app.process` | `signal` | `back/app/process/run_events.rs:27` |
 | POST | `/api/processes/internal/runs/{id}/inputs/{name}/file` | `app.process` | `upload` | `back/app/process/run_inputs/upload.rs:17` |
 | PATCH | `/api/processes/internal/runs/{id}/inputs` | `app.process` | `contribute` | `back/app/process/run_inputs.rs:33` |
@@ -2093,7 +2090,6 @@ No cyclic component detected.
 | GET | `/api/project/{task}/attachments/{file}` | `app.project` | `download` | `back/app/project/attachments.rs:20` |
 | GET | `/api/project/{task}/attachments/{file}/insights` | `app.project` | `insights` | `back/app/project/attachments.rs:21` |
 | POST | `/api/project/{task}/uploads/{action}` | `app.project` | `upload` | `back/app/project/attachments.rs:22` |
-| POST | `/internal/project` | `app.project` | `dispatch` | `back/app/project/relay.rs:30` |
 | POST | `/api/project/{action}` | `app.project` | `call` | `back/app/project/router.rs:12` |
 | GET | `/api/services` | `app.services` | `list` | `back/app/services/administration.rs:34` |
 | POST | `/api/services` | `app.services` | `create` | `back/app/services/administration.rs:34` |
@@ -2108,14 +2104,14 @@ No cyclic component detected.
 | GET | `/api/services/{id}/global-params` | `app.services` | `read_globals` | `back/app/services/administration.rs:50` |
 | PUT | `/api/services/{id}/global-params` | `app.services` | `write_globals` | `back/app/services/administration.rs:50` |
 | GET | `/api/services/capabilities` | `app.services` | `list` | `back/app/services/agent_capabilities.rs:16` |
-| GET | `/api/services/action-authorizations/{id}` | `app.services` | `decision::detail` | `back/app/services/authorization_read_router/coexist.rs:12` |
-| POST | `/api/services/action-authorizations/{id}/answer` | `app.services` | `decision::answer` | `back/app/services/authorization_read_router/coexist.rs:16` |
-| GET | `/api/services/action-authorizations` | `app.services` | `list` | `back/app/services/authorization_read_router/coexist.rs:20` |
-| POST | `/api/services/action-authorizations/{id}/cancel` | `app.services` | `cancel` | `back/app/services/authorization_read_router/coexist.rs:21` |
-| GET | `/api/services/action-authorizations` | `app.services` | `list` | `back/app/services/authorization_read_router.rs:42` |
-| GET | `/api/services/action-authorizations/{id}` | `app.services` | `detail` | `back/app/services/authorization_read_router.rs:43` |
-| POST | `/api/services/action-authorizations/{id}/answer` | `app.services` | `answer` | `back/app/services/authorization_read_router.rs:44` |
-| POST | `/api/services/action-authorizations/{id}/cancel` | `app.services` | `cancel` | `back/app/services/authorization_read_router.rs:48` |
+| GET | `/api/services/action-authorizations/{id}` | `app.services` | `decision::detail` | `back/app/services/authorization_read_router/coexist.rs:11` |
+| POST | `/api/services/action-authorizations/{id}/answer` | `app.services` | `decision::answer` | `back/app/services/authorization_read_router/coexist.rs:15` |
+| GET | `/api/services/action-authorizations` | `app.services` | `list` | `back/app/services/authorization_read_router/coexist.rs:19` |
+| POST | `/api/services/action-authorizations/{id}/cancel` | `app.services` | `cancel` | `back/app/services/authorization_read_router/coexist.rs:20` |
+| GET | `/api/services/action-authorizations` | `app.services` | `list` | `back/app/services/authorization_read_router.rs:43` |
+| GET | `/api/services/action-authorizations/{id}` | `app.services` | `detail` | `back/app/services/authorization_read_router.rs:44` |
+| POST | `/api/services/action-authorizations/{id}/answer` | `app.services` | `answer` | `back/app/services/authorization_read_router.rs:45` |
+| POST | `/api/services/action-authorizations/{id}/cancel` | `app.services` | `cancel` | `back/app/services/authorization_read_router.rs:49` |
 | GET | `/ws/desktop-vnc` | `app.services` | `socket::upgrade` | `back/app/services/desktop_mcp/mod.rs:31` |
 | POST | `/api/services/desktop-mcp` | `app.services` | `register::register` | `back/app/services/desktop_mcp/mod.rs:32` |
 | POST | `/api/services/desktop-mcp/{id}/poll` | `app.services` | `poll` | `back/app/services/desktop_mcp/mod.rs:33` |
@@ -2134,10 +2130,10 @@ No cyclic component detected.
 | GET | `/api/services/runtime-authorizations/context` | `app.services` | `context` | `back/app/services/runtime_authorizations.rs:31` |
 | GET | `/api/services/runtime-authorizations/{id}` | `app.services` | `status` | `back/app/services/runtime_authorizations.rs:32` |
 | POST | `/api/services/runtime-authorizations/receipt` | `app.services` | `receipt` | `back/app/services/runtime_authorizations.rs:33` |
-| POST | `/api/services/runtime-authorizations` | `app.services` | `propose` | `back/app/services/runtime_authorizations.rs:42` |
-| GET | `/api/services/runtime-authorizations/context` | `app.services` | `journal_context` | `back/app/services/runtime_authorizations.rs:43` |
-| GET | `/api/services/runtime-authorizations/{id}` | `app.services` | `journal_status` | `back/app/services/runtime_authorizations.rs:47` |
-| POST | `/api/services/runtime-authorizations/receipt` | `app.services` | `journal_receipt` | `back/app/services/runtime_authorizations.rs:51` |
+| POST | `/api/services/runtime-authorizations` | `app.services` | `propose` | `back/app/services/runtime_authorizations.rs:43` |
+| GET | `/api/services/runtime-authorizations/context` | `app.services` | `journal_context` | `back/app/services/runtime_authorizations.rs:44` |
+| GET | `/api/services/runtime-authorizations/{id}` | `app.services` | `journal_status` | `back/app/services/runtime_authorizations.rs:48` |
+| POST | `/api/services/runtime-authorizations/receipt` | `app.services` | `journal_receipt` | `back/app/services/runtime_authorizations.rs:52` |
 | GET | `/api/services/action-authorizations/runtime-permissions` | `app.services` | `list` | `back/app/services/runtime_permissions.rs:30` |
 | DELETE | `/api/services/action-authorizations/runtime-permissions/{id}` | `app.services` | `revoke` | `back/app/services/runtime_permissions.rs:34` |
 | GET | `/api/services/action-authorizations/runtime-policies` | `app.services` | `policies` | `back/app/services/runtime_permissions.rs:38` |

@@ -73,7 +73,7 @@ async fn postgres_memory_agenda_http() -> Result<(), Box<dyn std::error::Error>>
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
-            crate::app::memory::coexist_routes().with_state(state),
+            crate::app::memory::routes().with_state(state),
         )
         .await
     });

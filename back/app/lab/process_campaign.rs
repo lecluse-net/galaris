@@ -336,7 +336,7 @@ pub(super) async fn report(
     Ok(report)
 }
 
-pub(super) async fn cancel<const COEXIST: bool>(
+pub(super) async fn cancel(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -350,12 +350,12 @@ pub(super) async fn cancel<const COEXIST: bool>(
             "Invalid Lab campaign identifier",
         )
     })?;
-    let response = cancel_managed::<COEXIST>(&mut tx, &actor, id, global).await?;
+    let response = cancel_managed(&mut tx, &actor, id, global).await?;
     tx.commit().await?;
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
 
-async fn cancel_managed<const COEXIST: bool>(
+async fn cancel_managed(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,
     id: Uuid,
@@ -377,27 +377,12 @@ async fn cancel_managed<const COEXIST: bool>(
     {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Campaign access denied"));
     }
-    if COEXIST {
-        // The Python worker owns admissions and completion. Preserve its
-        // lease and all evidence until it confirms the physical stop.
-        sqlx::query(
-            "UPDATE lab_process_campaigns SET status='cancelling',updated_at=now(),updated_by=$2
-             WHERE id=$1 AND status NOT IN ('completed','cancelled','cancelling')
-               AND (status<>'failed' OR EXISTS (
-                   SELECT FROM lab_process_cases WHERE campaign_id=$1 AND deleted_at IS NULL
-                     AND status='running' AND run_id IS NOT NULL))",
-        )
-        .bind(id)
-        .bind(actor.user.id)
-        .execute(&mut **tx)
-        .await?;
-    } else if !matches!(status.as_str(), "completed" | "cancelled") {
+    if !matches!(status.as_str(), "completed" | "cancelled") {
         cancel_local(tx, actor, id, agent, &status, leased).await?;
     }
     report(tx, id, Audience::Agent(agent), 1, 50, 0).await
 }
-// The standalone server has no Python campaign worker. Resolve the whole
-// cancellation under the campaign lock, including admitted Process runs.
+// Resolve cancellation under the campaign lock, including admitted Process runs.
 async fn cancel_local(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Actor,

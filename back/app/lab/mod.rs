@@ -20,7 +20,7 @@ pub(crate) mod scheduler;
 mod work;
 pub(crate) mod worker;
 
-pub(crate) use routes::{coexist_routes, routes};
+pub(crate) use routes::routes;
 
 // Historical clients use these literal prefixes for the generic Lab routes.
 pub(crate) const PUBLIC_ALIASES: &[(&str, &str)] = &[

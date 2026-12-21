@@ -153,7 +153,7 @@ event_consumer_cases=(
     app::calendar::sync::tests::postgres_calendar_sync_preserves_pending_revisions_and_rejects_stale_leases
     bridge::mail::administration::tests::postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only
     app::chat::interaction_router::tests::mail::postgres_chat_mail_approval_reviews_once_and_preserves_uncertain_delivery
-    app::chat::message_router::tests::draft_http::postgres_chat_draft_coexistence_keeps_python_snapshots_private_and_serializes_saves
+    app::chat::message_router::tests::draft_http::postgres_chat_draft_keeps_historical_snapshots_private_and_serializes_saves
     app::chat::message_router::tests::postgres_chat_text_post_reserves_one_inference_and_journals_its_reply
     app::process::external_callback::tests::postgres_process_callback_serializes_redelivery_and_preserves_terminal_projection
     app::process::run_router::tests::control::events::postgres_process_run_events_serialize_replays_and_protect_armed_waits

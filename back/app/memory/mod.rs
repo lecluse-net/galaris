@@ -85,12 +85,7 @@ pub(crate) use storage_retention::{protect_document_cleanup, protect_storage_orp
 pub(crate) fn routes() -> Router<AppState> {
     item_router::routes()
         .merge(finding_router::apply_routes())
-        .merge(coexist_routes())
-}
-
-/// The proxy selects qualified operations by method and path.
-pub(crate) fn coexist_routes() -> Router<AppState> {
-    library_state::routes()
+        .merge(library_state::routes())
         .merge(link_reconciliation::routes())
         .merge(router::routes())
         .merge(metrics::routes())
@@ -101,7 +96,6 @@ pub(crate) fn coexist_routes() -> Router<AppState> {
         .merge(graph_roots::routes())
         .merge(graph_expand::routes())
         .merge(browse::agenda::routes())
-        .merge(item_router::coexist_routes())
 }
 
 pub(crate) const MODULE: Module = Module {

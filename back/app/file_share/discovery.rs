@@ -367,7 +367,7 @@ mod tests {
         let agent = agent(&pool, owner).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}/api/file-share", listener.local_addr().unwrap());
-        let app = crate::app::file_share::coexist_routes().with_state(AppState {
+        let app = crate::app::file_share::routes().with_state(AppState {
             pool: pool.clone(),
             encryption: None,
             secure_cookies: false,

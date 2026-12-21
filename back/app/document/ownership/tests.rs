@@ -52,7 +52,7 @@ async fn postgres_document_owner_folder_and_batch_keep_live_rights() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/documents", listener.local_addr().unwrap());
-    let app = crate::app::document::coexist_routes().with_state(AppState {
+    let app = crate::app::document::routes().with_state(AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: None,

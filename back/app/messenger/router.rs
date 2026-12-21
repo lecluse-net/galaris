@@ -1,4 +1,4 @@
-//! Messenger configuration discovery and remembered decisions during coexistence.
+//! Messenger configuration discovery and remembered decisions.
 use axum::{
     Json, Router,
     extract::{Query, State, rejection::QueryRejection},

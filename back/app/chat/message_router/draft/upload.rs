@@ -9,7 +9,6 @@ use crate::core::{
 use axum::{extract::Multipart, http::StatusCode};
 
 type Error = DraftHttpError;
-mod shared_quota;
 
 fn rejection(status: StatusCode, detail: impl Into<String>) -> Error {
     Error::Api(ApiError::new(status, detail))
@@ -136,14 +135,12 @@ async fn lock_capacity(db: &mut Tx<'_>) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-// Include uncommitted stages in this server's quota. The publication lock
-// below also serializes the final accounting between server instances.
+// Count in-flight uploads locally. The transaction lock serializes publication across servers.
 static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Default)]
 struct Reservation {
     bytes: u64,
-    publication_lock: Option<std::fs::File>,
 }
 
 impl Reservation {
@@ -169,7 +166,6 @@ pub(super) async fn receive(
     State(state): State<AppState>,
     actor: Actor,
     Path((room, key)): Path<(Uuid, Uuid)>,
-    axum::Extension(chat_root): axum::Extension<Option<std::path::PathBuf>>,
     headers: HeaderMap,
     mut input: Multipart,
 ) -> Result<Json<File>, Error> {
@@ -198,7 +194,7 @@ pub(super) async fn receive(
         return Err(Rejection::Invalid("A single attachment is required.").into());
     }
     let db = authorize_draft(&state, &actor, room, &headers).await?;
-    incoming.store_private(db, scope, root, chat_root).await.map(Json)
+    incoming.store_private(db, scope, root).await.map(Json)
 }
 
 pub(in crate::app::chat::message_router) struct Incoming {
@@ -209,14 +205,13 @@ pub(in crate::app::chat::message_router) struct Incoming {
 
 impl Incoming {
     async fn store_private(
-        mut self,
+        self,
         mut db: Tx<'static>,
         scope: Scope<'_>,
         root: std::path::PathBuf,
-        chat_root: Option<std::path::PathBuf>,
     ) -> Result<File, Error> {
         lock_draft(&mut db, scope).await?;
-        // Serialize the per-session count and key claim with Python draft uploads.
+        // Serialize the per-session count and key claim.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
             .bind(format!("draft-files:{}:{}", scope.user, scope.room))
             .execute(&mut *db)
@@ -263,10 +258,6 @@ impl Incoming {
         .execute(&mut *db)
         .await?;
         let item = self.item.clone();
-        if let Some(chat_root) = chat_root {
-            self.reserved.publication_lock =
-                Some(shared_quota::acquire(&mut db, chat_root, root, item.size).await?);
-        }
         Self::commit_batch(db, vec![(self, id, disk)]).await?;
         Ok(item)
     }

@@ -11,15 +11,11 @@ function forwarded(outgoing: ClientRequest, incoming: IncomingMessage) {
     }
 }
 
-// A mounted Vite config reloads before an existing Compose network is replaced.
-// Older dev containers only know the standalone server's backend alias.
-const service = process.env.GALARIS_API_SERVICE === 'back' ? 'back' : 'backend'
-
-function target(ws = false): ProxyOptions {
+function target(): ProxyOptions {
     return {
-        target: process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : `http://${service}:8000`,
+        target: process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : 'http://back:8000',
         changeOrigin: false,
-        ws,
+        ws: true,
         configure(proxy) {
             proxy.on('proxyReq', forwarded)
             proxy.on('proxyReqWs', forwarded)
@@ -30,8 +26,7 @@ function target(ws = false): ProxyOptions {
 // Vite upgrades WebSockets before Connect middleware. Keep both protocols
 // on the same origin and send the original path directly to Rust.
 export const backendProxy: Record<string, ProxyOptions> = {
-    '/socket.io': target(true),
-    '/ws': target(true),
-    '/api': target(true),
-    '/openapi.json': target(),
+    '/socket.io': target(),
+    '/ws': target(),
+    '/api': target(),
 }

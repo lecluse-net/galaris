@@ -319,9 +319,7 @@ async fn lock_owner(db: &mut Tx<'_>, agent_id: i32) -> Result<Owner, InferenceEr
         .await
         .map_err(storage)?
         .ok_or(InferenceError::Forbidden)?;
-    // Rust writers sharing an approver serialize the per-user pending quota.
-    // The row lock below still conflicts with Python's FOR UPDATE, while a
-    // native Chat reader that already holds User SHARE can finish its read.
+    // Serialize the per-user pending quota while allowing concurrent Chat readers.
     lock_quota(db, user_id).await.map_err(storage)?;
     let active = crate::core::user::lock_active(db, user_id)
         .await

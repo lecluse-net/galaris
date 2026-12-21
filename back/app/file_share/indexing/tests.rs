@@ -39,7 +39,7 @@ pub(super) async fn clear_rules(pool: &PgPool, owner: i32) {
 }
 use crate::app::{
     file_share::{
-        coexist_routes,
+        routes as file_routes,
         test_support::{agent, user},
     },
     llm::rig::provider_transport,
@@ -149,7 +149,7 @@ async fn postgres_file_index_http_scopes_progress_cancellation_and_retries() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let router = coexist_routes().layer(axum::Extension(engine)).with_state(AppState {
+    let router = file_routes().layer(axum::Extension(engine)).with_state(AppState {
         pool: pool.clone(),
         encryption: Some(std::sync::Arc::new(
             crate::core::params::crypto::Encryption::from_master_key(

@@ -1,5 +1,5 @@
 mod shared;
-pub(super) use shared::{activate, create_shared, snapshot_cycle_titles, update_shared};
+pub(super) use shared::{snapshot_cycle_titles, update_shared};
 use shared::{validate_parent, validate_process};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -105,7 +105,7 @@ pub(super) async fn create(
     mut input: NewGoal,
 ) -> Result<Uuid, ApiError> {
     input.referrer.user_id = input.referrer.user_id.trim().to_owned();
-    insert(tx, actor.user.id, global, input, Uuid::new_v4(), Some((actor,true))).await
+    insert(tx, actor.user.id, global, input, Uuid::new_v4(), Some(actor)).await
 }
 
 /// Only an exact, automatically runnable process can be selected by an agent.
@@ -155,7 +155,7 @@ async fn insert(
     global: bool,
     input: NewGoal,
     goal: Uuid,
-    shared: Option<(&Actor,bool)>,
+    actor: Option<&Actor>,
 ) -> Result<Uuid, ApiError> {
     let title = input.title.trim();
     let referrer_name = input.referrer.display_name.trim();
@@ -181,7 +181,7 @@ async fn insert(
     if modes != 1 {
         return Err(invalid("A Goal requires exactly one trigger mode."));
     }
-    if shared.is_none() && input.parent_goal_id.is_some() {
+    if actor.is_none() && input.parent_goal_id.is_some() {
         return Err(conflict("Agent-created Goals require a delay or fixed recurrence."));
     }
     if input
@@ -198,10 +198,10 @@ async fn insert(
         return Err(ApiError::new(StatusCode::NOT_FOUND, "Goal category not found"));
     }
     lock_managed_agent(tx, input.agent_id, operator, global).await?;
-    let (requester, platform) = if let Some((actor,native)) = shared {
+    let (requester, platform) = if let Some(actor) = actor {
         validate_parent(tx, actor.into(), global, goal, input.parent_goal_id, input.schedule_enabled).await?;
         validate_process(tx, actor.into(), input.agent_id, input.process_definition_id, true).await?;
-        input.referrer.resolve(tx, input.agent_id, native).await?
+        input.referrer.resolve(tx, input.agent_id).await?
     } else {
         shared::native_referrer(tx, input.agent_id, input.referrer.connection_id, &input.referrer.user_id).await?
     };

@@ -31,7 +31,6 @@ pub(crate) static POLICIES: Registry = Registry {
         "goal_runtime",
         "user_avatar",
     ],
-    // Keep the PostgreSQL names consumed by the coexistence scheduler.
     notification_subjects: &[("task", "work")],
 };
 

@@ -36,7 +36,8 @@ pub(crate) fn routes() -> Router<AppState> {
         )
 }
 
-pub(super) fn coexist_routes() -> Router<AppState> {
+#[cfg(test)]
+pub(super) fn journal_routes() -> Router<AppState> {
     use journal_request::propose;
     Router::new()
         .route("/api/services/runtime-authorizations", post(propose))
@@ -189,6 +190,7 @@ impl Receipt {
         let mut tx = state.pool.begin().await?;
         let (grant, key) = match protocol {
             Protocol::Native => scope(state, headers, &mut tx).await?,
+            #[cfg(test)]
             Protocol::Journal => {
                 let (grant, key, _) = journal_scope(state, headers, &mut tx).await?;
                 (grant, key)
@@ -208,6 +210,7 @@ async fn receipt(
     input.submit(&state, &headers, Protocol::Native).await
 }
 
+#[cfg(test)]
 async fn journal_receipt(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -305,8 +308,10 @@ pub(super) async fn review(
     )))
 }
 
+#[cfg(test)]
 mod journal_request;
 
+#[cfg(test)]
 async fn journal_scope<'a>(
     state: &'a AppState,
     headers: &HeaderMap,
@@ -320,6 +325,7 @@ async fn journal_scope<'a>(
     Ok((grant, key, snapshot))
 }
 
+#[cfg(test)]
 async fn journal_context(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut tx = state.pool.begin().await?;
     journal_scope(&state, &headers, &mut tx).await?;
@@ -327,6 +333,7 @@ async fn journal_context(State(state): State<AppState>, headers: HeaderMap) -> R
     Ok(Json(json!({"active":true,"configuration":{}})))
 }
 
+#[cfg(test)]
 async fn journal_status(
     State(state): State<AppState>,
     headers: HeaderMap,

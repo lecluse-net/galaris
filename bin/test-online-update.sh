@@ -169,6 +169,7 @@ fetch() {
     docker exec "$gateway" wget -T 3 -t 1 -qO- "http://127.0.0.1:8484/$1"
 }
 [[ $(fetch '') == a ]]
+fetch api/openapi.json | jq -e '.openapi and (.paths | length > 0)' >/dev/null
 client() {
     docker run --rm --pull never --network "${project}_galaris_net" --read-only -i \
         --entrypoint curl "$ONLINE_TEST_IMAGE" -fsS --max-time 10 -H 'Host: localhost:8484' "$@"

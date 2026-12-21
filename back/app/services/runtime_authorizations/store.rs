@@ -57,6 +57,7 @@ impl Stored {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn journal_status(
     tx: &mut Tx<'_>,
     scope: &Scope,
@@ -89,7 +90,18 @@ pub(super) async fn journal_status(
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Protocol {
     Native,
+    #[cfg(test)]
     Journal,
+}
+
+impl Protocol {
+    fn is_journal(self) -> bool {
+        match self {
+            Self::Native => false,
+            #[cfg(test)]
+            Self::Journal => true,
+        }
+    }
 }
 
 impl Receipt {
@@ -129,7 +141,7 @@ impl Receipt {
         .bind(&scope.context_key)
         .bind(self.outcome)
         .bind(encrypted)
-        .bind(protocol == Protocol::Journal)
+        .bind(protocol.is_journal())
         .bind(scope.assignment.version)
         .bind(scope.assignment.owner)
         .fetch_one(&mut **tx)
@@ -162,7 +174,7 @@ impl<'a> Proposal<'a> {
         let assignment = &scope.assignment;
         // The journal serializes with the other owner-wide writers before
         // locking permission rows. Keep this order for existing producers.
-        if protocol == Protocol::Journal {
+        if protocol.is_journal() {
             lock_quota(tx, assignment.owner).await?;
         }
         let digest = assignment.current_digest(key)?.ok_or_else(forbidden)?;
@@ -190,7 +202,7 @@ impl<'a> Proposal<'a> {
     ) -> Result<Uuid, ApiError> {
         let id = Uuid::new_v4();
         let assignment = &self.scope.assignment;
-        let journal = protocol == Protocol::Journal;
+        let journal = protocol.is_journal();
         // A remembered choice skips the human wait, never the individual
         // dispatch record. Existing pending actions still need a decision.
         // The journal additionally checks the resumed lease before claiming.

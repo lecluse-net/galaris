@@ -79,7 +79,7 @@ async fn postgres_memory_graph_state_http() -> std::result::Result<(), Box<dyn s
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
-            crate::app::memory::coexist_routes().with_state(state),
+            crate::app::memory::routes().with_state(state),
         )
         .await
     });

@@ -28,13 +28,13 @@ mod organization;
 mod upload;
 use data::sharing_changes::{self, Change};
 
-pub(crate) fn coexist_routes() -> Router<AppState> {
+pub(crate) fn routes() -> Router<AppState> {
     let files = get(attachments);
     #[cfg(target_os = "linux")]
     let files = files.post(upload::attach);
     organization::routes()
         .route("/api/datasets", get(list).post(create))
-        .route("/api/datasets/{id}", get(read).patch(patch))
+        .route("/api/datasets/{id}", get(read).patch(patch).delete(delete))
         .route("/api/datasets/{id}/usages", get(usages))
         .route("/api/datasets/{id}/attachments", files)
         .route(
@@ -51,10 +51,6 @@ pub(crate) fn coexist_routes() -> Router<AppState> {
             "/api/datasets/{id}/revisions/{number}/restore",
             post(restore),
         )
-}
-
-pub(crate) fn routes() -> Router<AppState> {
-    coexist_routes().route("/api/datasets/{id}", axum::routing::delete(delete))
 }
 
 async fn usages(

@@ -730,7 +730,7 @@ async fn postgres_services_and_connections_http_inventory_rechecks_permission_ki
     }
     let fixture = fixture(
         crate::app::connection::test_routes("https://app.example.invalid".into())
-            .merge(crate::app::services::coexist_routes()),
+            .merge(crate::app::services::routes()),
     )
     .await;
     // Managing accounts alone does not grant access to Service configuration.

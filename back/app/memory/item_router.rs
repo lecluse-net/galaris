@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
-    routing::{get, post, put},
+    routing::{get, post},
 };
 use caseless::Caseless;
 use serde::Deserialize;
@@ -37,13 +37,8 @@ const EDIT: &[&str] = &["MEMORY_EDIT"];
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/memory/items", post(create))
-        .route("/api/memory/items/{id}", put(replace))
-}
-
-pub(super) fn coexist_routes() -> Router<AppState> {
-    Router::new()
         .route("/api/memory/items/{id}/revisions", get(history))
-        .route("/api/memory/items/{id}", get(detail).delete(forget::handle))
+        .route("/api/memory/items/{id}", get(detail).put(replace).delete(forget::handle))
         .route("/api/memory/items/{id}/links", get(links))
 }
 

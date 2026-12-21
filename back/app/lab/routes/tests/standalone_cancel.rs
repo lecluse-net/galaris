@@ -19,7 +19,7 @@ pub(super) async fn exercise(
     agent: i32,
     cancel: impl AsyncFn(StatusCode) -> Value,
 ) {
-    // No Python worker remains to settle a legacy run. An expired campaign
+    // An expired campaign
     // lease alone cannot prove that the linked Process has stopped.
     sqlx::query(
         "UPDATE lab_process_campaigns SET lease_until=now()-interval '1 minute' WHERE id=$1",

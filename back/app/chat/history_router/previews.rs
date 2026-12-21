@@ -15,7 +15,11 @@ const LIMIT: usize = 64 * 1024 * 1024;
 type Tx = Transaction<'static, Postgres>;
 
 pub(super) fn routes() -> Router<AppState> {
-    preview_routes::<true>()
+    Router::new()
+        .route(
+            "/api/chat/rooms/{room_id}/messages/{message_id}/previews",
+            get(list),
+        )
         .route(
             "/api/chat/rooms/{room_id}/messages/{message_id}/previews/image",
             get(image::read),
@@ -26,18 +30,7 @@ pub(super) fn routes() -> Router<AppState> {
         )
 }
 
-pub(super) fn list_routes() -> Router<AppState> {
-    preview_routes::<false>()
-}
-
 mod image;
-
-fn preview_routes<const STANDALONE: bool>() -> Router<AppState> {
-    Router::new().route(
-        "/api/chat/rooms/{room_id}/messages/{message_id}/previews",
-        get(list::<STANDALONE>),
-    )
-}
 
 #[derive(Deserialize)]
 struct ContentQuery {
@@ -130,7 +123,7 @@ fn reference_preview(uri: &str, kind: &str, title: &str, metadata: Value) -> Val
     })
 }
 
-async fn list<const STANDALONE: bool>(
+async fn list(
     State(state): State<AppState>,
     crate::core::user::LocalizedAccount(actor, headers): crate::core::user::LocalizedAccount,
     path: Result<Path<(Uuid, Uuid)>, axum::extract::rejection::PathRejection>,
@@ -171,7 +164,7 @@ async fn list<const STANDALONE: bool>(
         {
             previews.push(reference_preview(uri, "work", &label, json!({})));
         } else if query.agent_id.is_none() && file_share::managed::file_id(uri).is_some()
-            || STANDALONE && uri.starts_with("https://") && uri.chars().count() <= 2048
+            || uri.starts_with("https://") && uri.chars().count() <= 2048
         {
             deferred.push((previews.len(), uri));
         }

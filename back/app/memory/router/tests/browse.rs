@@ -56,7 +56,7 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
         shutdown: CancellationToken::new(),
     };
     let server = tokio::spawn(async move {
-        let routes = crate::app::memory::coexist_routes().merge(crate::app::document::routes());
+        let routes = crate::app::memory::routes().merge(crate::app::document::routes());
         axum::serve(listener, routes.with_state(state)).await
     });
     let _ = rustls::crypto::ring::default_provider().install_default();

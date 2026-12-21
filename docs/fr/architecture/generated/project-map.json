@@ -403,7 +403,6 @@
         "files": [
           "back/app/chat/active_agents.rs",
           "back/app/chat/activity_router.rs",
-          "back/app/chat/history_router/messages.rs",
           "back/app/chat/history_router/panels.rs"
         ],
         "source": "app.chat",
@@ -2011,7 +2010,6 @@
       {
         "files": [
           "back/app/goal/commands.rs",
-          "back/app/goal/commands/shared.rs",
           "back/app/goal/mcp.rs",
           "back/app/goal/mcp/question/external.rs",
           "back/app/goal/retrospective.rs"
@@ -2071,8 +2069,7 @@
           "back/app/goal/mcp.rs",
           "back/app/goal/mcp/question/external.rs",
           "back/app/goal/mcp/question/external/polling.rs",
-          "back/app/goal/referrers.rs",
-          "back/app/goal/router.rs"
+          "back/app/goal/referrers.rs"
         ],
         "source": "app.goal",
         "target": "app.messenger"
@@ -4531,13 +4528,6 @@
       },
       {
         "files": [
-          "back/app/project/relay.rs"
-        ],
-        "source": "app.project",
-        "target": "app.mcp"
-      },
-      {
-        "files": [
           "back/app/project/attachments.rs",
           "back/app/project/mcp.rs",
           "back/app/project/mod.rs"
@@ -4563,15 +4553,7 @@
       },
       {
         "files": [
-          "back/app/project/relay.rs"
-        ],
-        "source": "app.project",
-        "target": "core.http"
-      },
-      {
-        "files": [
-          "back/app/project/mod.rs",
-          "back/app/project/relay.rs"
+          "back/app/project/mod.rs"
         ],
         "source": "app.project",
         "target": "core.params"
@@ -6903,7 +6885,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 450,
+      "domain_edges": 449,
       "fan_in": [
         {
           "count": 39,
@@ -7338,19 +7320,6 @@
         },
         {
           "count": 7,
-          "module": "app.mcp",
-          "modules": [
-            "app.conversation",
-            "app.harnesses",
-            "app.llm",
-            "app.multimedia",
-            "app.project",
-            "app.services",
-            "app.work"
-          ]
-        },
-        {
-          "count": 7,
           "module": "app.skill",
           "modules": [
             "app.agent",
@@ -7372,6 +7341,18 @@
             "app.file_share",
             "app.mcp",
             "app.services"
+          ]
+        },
+        {
+          "count": 6,
+          "module": "app.mcp",
+          "modules": [
+            "app.conversation",
+            "app.harnesses",
+            "app.llm",
+            "app.multimedia",
+            "app.services",
+            "app.work"
           ]
         },
         {
@@ -8286,18 +8267,6 @@
         },
         {
           "count": 6,
-          "module": "app.project",
-          "modules": [
-            "app.agent",
-            "app.dream",
-            "app.file_share",
-            "app.harness",
-            "app.mcp",
-            "app.services"
-          ]
-        },
-        {
-          "count": 6,
           "module": "app.topic",
           "modules": [
             "app.conversation",
@@ -8317,6 +8286,17 @@
             "app.mcp",
             "app.work",
             "bridge.openai_messages"
+          ]
+        },
+        {
+          "count": 5,
+          "module": "app.project",
+          "modules": [
+            "app.agent",
+            "app.dream",
+            "app.file_share",
+            "app.harness",
+            "app.services"
           ]
         },
         {
@@ -12779,7 +12759,6 @@
           "projects.rs",
           "read.rs",
           "relations.rs",
-          "relay.rs",
           "resources.rs",
           "router.rs",
           "tests.rs",
@@ -15420,10 +15399,18 @@
         "module": "app.chat"
       },
       {
+        "declared_path": "/api/chat/rooms/{room_id}/messages/{message_id}/previews",
+        "file": "back/app/chat/history_router/previews.rs",
+        "handler": "list",
+        "line": 19,
+        "method": "GET",
+        "module": "app.chat"
+      },
+      {
         "declared_path": "/api/chat/rooms/{room_id}/messages/{message_id}/previews/image",
         "file": "back/app/chat/history_router/previews.rs",
         "handler": "image::read",
-        "line": 19,
+        "line": 23,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15431,7 +15418,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/messages/{message_id}/previews/content",
         "file": "back/app/chat/history_router/previews.rs",
         "handler": "content",
-        "line": 23,
+        "line": 27,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15452,18 +15439,10 @@
         "module": "app.chat"
       },
       {
-        "declared_path": "/api/chat/rooms/{room_id}",
-        "file": "back/app/chat/history_router.rs",
-        "handler": "read_room",
-        "line": 42,
-        "method": "GET",
-        "module": "app.chat"
-      },
-      {
         "declared_path": "/api/chat/rooms/{room_id}/work",
         "file": "back/app/chat/history_router.rs",
         "handler": "panels::work",
-        "line": 50,
+        "line": 40,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15471,7 +15450,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/processes",
         "file": "back/app/chat/history_router.rs",
         "handler": "panels::processes",
-        "line": 51,
+        "line": 41,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15479,7 +15458,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/documents",
         "file": "back/app/chat/history_router.rs",
         "handler": "panels::documents",
-        "line": 52,
+        "line": 42,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15487,7 +15466,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/documents",
         "file": "back/app/chat/history_router.rs",
         "handler": "panels::create_document",
-        "line": 52,
+        "line": 42,
         "method": "POST",
         "module": "app.chat"
       },
@@ -15495,7 +15474,15 @@
         "declared_path": "/api/chat/rooms/{room_id}",
         "file": "back/app/chat/history_router.rs",
         "handler": "read_room",
-        "line": 60,
+        "line": 54,
+        "method": "GET",
+        "module": "app.chat"
+      },
+      {
+        "declared_path": "/api/chat/rooms/{room_id}/messages",
+        "file": "back/app/chat/history_router.rs",
+        "handler": "messages::read",
+        "line": 55,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15583,7 +15570,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/attachments",
         "file": "back/app/chat/message_router/draft.rs",
         "handler": "upload::direct",
-        "line": 42,
+        "line": 35,
         "method": "POST",
         "module": "app.chat"
       },
@@ -15727,7 +15714,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/calls/status",
         "file": "back/app/chat/recipients_router/calls.rs",
         "handler": "status",
-        "line": 21,
+        "line": 20,
         "method": "GET",
         "module": "app.chat"
       },
@@ -16644,6 +16631,14 @@
         "module": "app.dataset"
       },
       {
+        "declared_path": "/api/datasets/{id}",
+        "file": "back/app/dataset/router.rs",
+        "handler": "delete",
+        "line": 37,
+        "method": "DELETE",
+        "module": "app.dataset"
+      },
+      {
         "declared_path": "/api/datasets/{id}/usages",
         "file": "back/app/dataset/router.rs",
         "handler": "usages",
@@ -16732,14 +16727,6 @@
         "module": "app.dataset"
       },
       {
-        "declared_path": "/api/datasets/{id}",
-        "file": "back/app/dataset/router.rs",
-        "handler": "delete",
-        "line": 57,
-        "method": "DELETE",
-        "module": "app.dataset"
-      },
-      {
         "declared_path": "/api/documents/library/agents",
         "file": "back/app/document/agent_library.rs",
         "handler": "catalogue",
@@ -16767,7 +16754,7 @@
         "declared_path": "/api/documents/{document_id}/attachments/{attachment_id}",
         "file": "back/app/document/attachment_metadata/changes.rs",
         "handler": "detach",
-        "line": 119,
+        "line": 12,
         "method": "DELETE",
         "module": "app.document"
       },
@@ -17806,48 +17793,24 @@
       {
         "declared_path": "/api/goals",
         "file": "back/app/goal/router.rs",
-        "handler": "create_shared",
+        "handler": "create_goal",
         "line": 90,
         "method": "POST",
         "module": "app.goal"
       },
       {
-        "declared_path": "/api/goals/referrers/messenger",
+        "declared_path": "/api/goals/{id}",
         "file": "back/app/goal/router.rs",
-        "handler": "shared_referrers",
+        "handler": "update_goal",
         "line": 91,
-        "method": "GET",
-        "module": "app.goal"
-      },
-      {
-        "declared_path": "/api/goals/{id}/resume",
-        "file": "back/app/goal/router.rs",
-        "handler": "resume_shared",
-        "line": 93,
-        "method": "POST",
-        "module": "app.goal"
-      },
-      {
-        "declared_path": "/api/goals/{id}/run-now",
-        "file": "back/app/goal/router.rs",
-        "handler": "run_shared",
-        "line": 94,
-        "method": "POST",
-        "module": "app.goal"
-      },
-      {
-        "declared_path": "/api/goals",
-        "file": "back/app/goal/router.rs",
-        "handler": "create_goal",
-        "line": 99,
-        "method": "POST",
+        "method": "PUT",
         "module": "app.goal"
       },
       {
         "declared_path": "/api/goals/referrers/messenger",
         "file": "back/app/goal/router.rs",
         "handler": "list_referrers",
-        "line": 101,
+        "line": 92,
         "method": "GET",
         "module": "app.goal"
       },
@@ -17855,7 +17818,7 @@
         "declared_path": "/api/goals/{id}/resume",
         "file": "back/app/goal/router.rs",
         "handler": "resume_goal",
-        "line": 102,
+        "line": 93,
         "method": "POST",
         "module": "app.goal"
       },
@@ -17863,7 +17826,7 @@
         "declared_path": "/api/goals/{id}/run-now",
         "file": "back/app/goal/router.rs",
         "handler": "queue_goal_run",
-        "line": 103,
+        "line": 94,
         "method": "POST",
         "module": "app.goal"
       },
@@ -18239,7 +18202,7 @@
         "declared_path": "/api/evaluation/{mechanism}/cases/{id}/generate-expected",
         "file": "back/app/lab/routes.rs",
         "handler": "super::worker::expected",
-        "line": 34,
+        "line": 27,
         "method": "POST",
         "module": "app.lab"
       },
@@ -18247,7 +18210,15 @@
         "declared_path": "/api/evaluation/work/{id}/analyze",
         "file": "back/app/lab/routes.rs",
         "handler": "super::work::analysis::handle",
-        "line": 40,
+        "line": 33,
+        "method": "POST",
+        "module": "app.lab"
+      },
+      {
+        "declared_path": "/api/evaluation/process-campaigns/{identity}/cancel",
+        "file": "back/app/lab/routes.rs",
+        "handler": "super::process_campaign::cancel",
+        "line": 34,
         "method": "POST",
         "module": "app.lab"
       },
@@ -18255,7 +18226,7 @@
         "declared_path": "/api/evaluation/process-campaigns/datasets/generate",
         "file": "back/app/lab/routes.rs",
         "handler": "super::process_campaign::generate",
-        "line": 45,
+        "line": 38,
         "method": "POST",
         "module": "app.lab"
       },
@@ -18263,7 +18234,7 @@
         "declared_path": "/api/evaluation/process-campaigns/datasets",
         "file": "back/app/lab/routes.rs",
         "handler": "super::process_campaign::create_dataset",
-        "line": 49,
+        "line": 42,
         "method": "POST",
         "module": "app.lab"
       },
@@ -18271,7 +18242,7 @@
         "declared_path": "/api/evaluation/process-campaigns/tests",
         "file": "back/app/lab/routes.rs",
         "handler": "super::process_campaign::link_test",
-        "line": 53,
+        "line": 46,
         "method": "POST",
         "module": "app.lab"
       },
@@ -18279,7 +18250,7 @@
         "declared_path": "/api/evaluation/config",
         "file": "back/app/lab/routes.rs",
         "handler": "config",
-        "line": 68,
+        "line": 61,
         "method": "GET",
         "module": "app.lab"
       },
@@ -18287,7 +18258,7 @@
         "declared_path": "/api/evaluation/process-campaigns/tests",
         "file": "back/app/lab/routes.rs",
         "handler": "super::process_campaign::editor_tests",
-        "line": 69,
+        "line": 62,
         "method": "GET",
         "module": "app.lab"
       },
@@ -18295,7 +18266,7 @@
         "declared_path": "/api/evaluation/process-campaigns/{identity}",
         "file": "back/app/lab/routes.rs",
         "handler": "super::process_campaign::read",
-        "line": 73,
+        "line": 66,
         "method": "GET",
         "module": "app.lab"
       },
@@ -18303,7 +18274,7 @@
         "declared_path": "/api/evaluation/process-campaigns/datasets/{identity}",
         "file": "back/app/lab/routes.rs",
         "handler": "super::process_campaign::dataset",
-        "line": 77,
+        "line": 70,
         "method": "GET",
         "module": "app.lab"
       },
@@ -18311,7 +18282,7 @@
         "declared_path": "/api/evaluation/{mechanism}/runs/{run_id}/judge-repeatability",
         "file": "back/app/lab/routes.rs",
         "handler": "judge_repeatability",
-        "line": 84,
+        "line": 77,
         "method": "GET",
         "module": "app.lab"
       },
@@ -19164,18 +19135,10 @@
         "module": "app.memory"
       },
       {
-        "declared_path": "/api/memory/items/{id}",
-        "file": "back/app/memory/item_router.rs",
-        "handler": "replace",
-        "line": 40,
-        "method": "PUT",
-        "module": "app.memory"
-      },
-      {
         "declared_path": "/api/memory/items/{id}/revisions",
         "file": "back/app/memory/item_router.rs",
         "handler": "history",
-        "line": 45,
+        "line": 40,
         "method": "GET",
         "module": "app.memory"
       },
@@ -19183,15 +19146,23 @@
         "declared_path": "/api/memory/items/{id}",
         "file": "back/app/memory/item_router.rs",
         "handler": "detail",
-        "line": 46,
+        "line": 41,
         "method": "GET",
         "module": "app.memory"
       },
       {
         "declared_path": "/api/memory/items/{id}",
         "file": "back/app/memory/item_router.rs",
+        "handler": "replace",
+        "line": 41,
+        "method": "PUT",
+        "module": "app.memory"
+      },
+      {
+        "declared_path": "/api/memory/items/{id}",
+        "file": "back/app/memory/item_router.rs",
         "handler": "forget::handle",
-        "line": 46,
+        "line": 41,
         "method": "DELETE",
         "module": "app.memory"
       },
@@ -19199,7 +19170,7 @@
         "declared_path": "/api/memory/items/{id}/links",
         "file": "back/app/memory/item_router.rs",
         "handler": "links",
-        "line": 47,
+        "line": 42,
         "method": "GET",
         "module": "app.memory"
       },
@@ -19775,7 +19746,7 @@
         "declared_path": "/api/processes/metrics",
         "file": "back/app/process/metrics.rs",
         "handler": "read",
-        "line": 173,
+        "line": 171,
         "method": "GET",
         "module": "app.process"
       },
@@ -19863,7 +19834,7 @@
         "declared_path": "/api/processes/runs/{id}/files/{file_id}",
         "file": "back/app/process/run_download.rs",
         "handler": "download",
-        "line": 39,
+        "line": 38,
         "method": "GET",
         "module": "app.process"
       },
@@ -20036,14 +20007,6 @@
         "module": "app.project"
       },
       {
-        "declared_path": "/internal/project",
-        "file": "back/app/project/relay.rs",
-        "handler": "dispatch",
-        "line": 30,
-        "method": "POST",
-        "module": "app.project"
-      },
-      {
         "declared_path": "/api/project/{action}",
         "file": "back/app/project/router.rs",
         "handler": "call",
@@ -20159,7 +20122,7 @@
         "declared_path": "/api/services/action-authorizations/{id}",
         "file": "back/app/services/authorization_read_router/coexist.rs",
         "handler": "decision::detail",
-        "line": 12,
+        "line": 11,
         "method": "GET",
         "module": "app.services"
       },
@@ -20167,7 +20130,7 @@
         "declared_path": "/api/services/action-authorizations/{id}/answer",
         "file": "back/app/services/authorization_read_router/coexist.rs",
         "handler": "decision::answer",
-        "line": 16,
+        "line": 15,
         "method": "POST",
         "module": "app.services"
       },
@@ -20175,7 +20138,7 @@
         "declared_path": "/api/services/action-authorizations",
         "file": "back/app/services/authorization_read_router/coexist.rs",
         "handler": "list",
-        "line": 20,
+        "line": 19,
         "method": "GET",
         "module": "app.services"
       },
@@ -20183,7 +20146,7 @@
         "declared_path": "/api/services/action-authorizations/{id}/cancel",
         "file": "back/app/services/authorization_read_router/coexist.rs",
         "handler": "cancel",
-        "line": 21,
+        "line": 20,
         "method": "POST",
         "module": "app.services"
       },
@@ -20191,7 +20154,7 @@
         "declared_path": "/api/services/action-authorizations",
         "file": "back/app/services/authorization_read_router.rs",
         "handler": "list",
-        "line": 42,
+        "line": 43,
         "method": "GET",
         "module": "app.services"
       },
@@ -20199,7 +20162,7 @@
         "declared_path": "/api/services/action-authorizations/{id}",
         "file": "back/app/services/authorization_read_router.rs",
         "handler": "detail",
-        "line": 43,
+        "line": 44,
         "method": "GET",
         "module": "app.services"
       },
@@ -20207,7 +20170,7 @@
         "declared_path": "/api/services/action-authorizations/{id}/answer",
         "file": "back/app/services/authorization_read_router.rs",
         "handler": "answer",
-        "line": 44,
+        "line": 45,
         "method": "POST",
         "module": "app.services"
       },
@@ -20215,7 +20178,7 @@
         "declared_path": "/api/services/action-authorizations/{id}/cancel",
         "file": "back/app/services/authorization_read_router.rs",
         "handler": "cancel",
-        "line": 48,
+        "line": 49,
         "method": "POST",
         "module": "app.services"
       },
@@ -20367,7 +20330,7 @@
         "declared_path": "/api/services/runtime-authorizations",
         "file": "back/app/services/runtime_authorizations.rs",
         "handler": "propose",
-        "line": 42,
+        "line": 43,
         "method": "POST",
         "module": "app.services"
       },
@@ -20375,7 +20338,7 @@
         "declared_path": "/api/services/runtime-authorizations/context",
         "file": "back/app/services/runtime_authorizations.rs",
         "handler": "journal_context",
-        "line": 43,
+        "line": 44,
         "method": "GET",
         "module": "app.services"
       },
@@ -20383,7 +20346,7 @@
         "declared_path": "/api/services/runtime-authorizations/{id}",
         "file": "back/app/services/runtime_authorizations.rs",
         "handler": "journal_status",
-        "line": 47,
+        "line": 48,
         "method": "GET",
         "module": "app.services"
       },
@@ -20391,7 +20354,7 @@
         "declared_path": "/api/services/runtime-authorizations/receipt",
         "file": "back/app/services/runtime_authorizations.rs",
         "handler": "journal_receipt",
-        "line": 51,
+        "line": 52,
         "method": "POST",
         "module": "app.services"
       },

@@ -29,7 +29,7 @@ use crate::{
     },
 };
 
-pub(crate) fn coexist_routes() -> Router<AppState> {
+pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/services", get(list).post(create))
         .route("/api/services/catalog", get(catalogue::read))
@@ -51,10 +51,6 @@ pub(crate) fn coexist_routes() -> Router<AppState> {
             "/api/services/{id}/global-params",
             get(read_globals).put(write_globals),
         )
-}
-
-pub(super) fn routes() -> Router<AppState> {
-    coexist_routes()
 }
 
 fn definition_result(

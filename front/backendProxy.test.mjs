@@ -6,8 +6,7 @@ import { backendProxy } from './backendProxy.ts'
 function outgoing(url, upgrade = false) {
     const key = Object.keys(backendProxy).find(prefix => url.startsWith(prefix))
     const route = backendProxy[key]
-    const direct = process.env.GALARIS_API_SERVICE === 'back' ? 'http://back:8000' : 'http://backend:8000'
-    assert.equal(route.target, process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : direct)
+    assert.equal(route.target, process.env.GALARIS_ROLLOUT === '1' ? 'http://edge:8484' : 'http://back:8000')
     assert.equal(route.changeOrigin, false)
     if (upgrade) assert.equal(route.ws, true)
     const path = route.rewrite?.(url) ?? url
@@ -39,7 +38,7 @@ test('the native backend receives original paths, credentials and managed contex
         '/api/chat/rooms/fixture/messages',
         '/api/chat/rooms/fixture/attachments',
         '/socket.io/?transport=polling',
-        '/openapi.json',
+        '/api/openapi.json',
     ]) {
         const headers = outgoing(url)
         assert.equal(headers.get('authorization'), 'Bearer synthetic')

@@ -1,5 +1,4 @@
 //! Coordinate Console runtime changes with Code browser leases.
-//! The lock namespace is shared with the Python Code runtime during cutover.
 
 use sqlx::{Postgres, Transaction};
 

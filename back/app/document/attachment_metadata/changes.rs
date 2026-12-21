@@ -4,10 +4,16 @@ use crate::core::storage::display_name;
 use axum::{extract::rejection::JsonRejection, routing::patch};
 
 pub(in crate::app::document) fn routes() -> Router<AppState> {
-    Router::new().route(
+    let router = Router::new().route(
         "/api/documents/{document_id}/attachments/{attachment_id}",
         patch(rename),
-    )
+    );
+    #[cfg(target_os = "linux")]
+    let router = router.route(
+        "/api/documents/{document_id}/attachments/{attachment_id}",
+        axum::routing::delete(detach),
+    );
+    router
 }
 
 #[derive(Deserialize)]
@@ -111,15 +117,6 @@ async fn rename_in(
     entry.name = name;
     entry.memory_item_id = pointer;
     Ok(entry)
-}
-
-// Standalone only. The coexistence host still owns the live preview producers.
-#[cfg(target_os = "linux")]
-pub(in crate::app::document) fn standalone() -> Router<AppState> {
-    Router::new().route(
-        "/api/documents/{document_id}/attachments/{attachment_id}",
-        axum::routing::delete(detach),
-    )
 }
 
 #[cfg(target_os = "linux")]

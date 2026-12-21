@@ -85,19 +85,10 @@ fn common_routes() -> Router<AppState> {
         .route("/api/goals/{id}/complete", post(complete_goal))
 }
 
-pub(crate) fn coexist_routes() -> Router<AppState> {
-    common_routes()
-        .route("/api/goals", post(create_shared))
-        .route("/api/goals/referrers/messenger", get(shared_referrers))
-        .route("/api/goals/{id}", put(update_goal::<false>))
-        .route("/api/goals/{id}/resume", post(resume_shared))
-        .route("/api/goals/{id}/run-now", post(run_shared))
-}
-
 pub(crate) fn routes() -> Router<AppState> {
     common_routes()
         .route("/api/goals", post(create_goal))
-        .route("/api/goals/{id}", put(update_goal::<true>))
+        .route("/api/goals/{id}", put(update_goal))
         .route("/api/goals/referrers/messenger", get(list_referrers))
         .route("/api/goals/{id}/resume", post(resume_goal))
         .route("/api/goals/{id}/run-now", post(queue_goal_run))
@@ -564,35 +555,6 @@ async fn write_settings(
     Ok(Json(result))
 }
 
-async fn shared_referrers(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Query(query): Query<ReferrerQuery>,
-) -> Result<Json<Vec<referrers::ReferrerOption>>, ApiError> {
-    authorize::require_any(&state.pool, &actor, &headers, EDIT).await?;
-    if query.agent_id < 1 || query.q.chars().count() > 200 || query.q.contains('\0') {
-        return Err(ApiError::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid referrer query",
-        ));
-    }
-    let users = crate::app::messenger::search_agent_users(
-        &state,
-        &actor,
-        &headers,
-        query.agent_id,
-        &query.q,
-        EDIT,
-    )
-    .await?;
-    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, true).await?;
-    commands::lock_managed_agent(&mut db, query.agent_id, actor.user.id, global).await?;
-    let rows = referrers::directory(&mut db, query.agent_id, actor.user.id, users).await?;
-    db.commit().await?;
-    Ok(Json(rows))
-}
-
 async fn shared_edit(
     state: &AppState,
     actor: &Actor,
@@ -617,43 +579,7 @@ async fn shared_edit(
     Ok((db, global))
 }
 
-async fn finish_shared(
-    mut db: Transaction<'static, Postgres>,
-    actor: &Actor,
-    global: bool,
-    id: Uuid,
-    notice: &str,
-) -> Result<Json<Value>, ApiError> {
-    let mut row = read::projected_detail(&mut db, id, actor.user.id, global)
-        .await?
-        .ok_or_else(commands::missing)?;
-    let fields = row.as_object_mut().ok_or_else(ApiError::internal)?;
-    fields.remove("manual_run_requested_at");
-    let payload = if notice == "goal.resume" {
-        serde_json::json!({"id":id,"revision":fields["revision"]})
-    } else {
-        serde_json::json!({"id":id})
-    };
-    crate::core::websocket::notify(&mut db, notice, None, payload).await?;
-    db.commit().await?;
-    Ok(Json(row))
-}
-
-async fn create_shared(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Json(input): Json<commands::NewGoal>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let (mut db, global) = shared_edit(&state, &actor, &headers).await?;
-    let goal = commands::create_shared(&mut db, &actor, global, input).await?;
-    Ok((
-        StatusCode::CREATED,
-        finish_shared(db, &actor, global, goal, "goal.create").await?,
-    ))
-}
-
-async fn update_goal<const NATIVE: bool>(
+async fn update_goal(
     State(state): State<AppState>,
     actor: Actor,
     headers: HeaderMap,
@@ -661,51 +587,8 @@ async fn update_goal<const NATIVE: bool>(
     Json(input): Json<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let (mut db, global) = shared_edit(&state, &actor, &headers).await?;
-    let facts = commands::update_shared(&mut db, (&actor).into(), global, goal, input, NATIVE, None).await?;
-    if NATIVE {
-        return finish_native_update(db, &actor, global, goal, facts).await;
-    }
-    finish_shared(db, &actor, global, goal, "goal.update").await
-}
-
-async fn resume_shared(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Path(goal): Path<Uuid>,
-    Json(input): Json<commands::Revision>,
-) -> Result<Json<Value>, ApiError> {
-    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, false).await?;
-    commands::activate(
-        &mut db,
-        actor.user.id,
-        global,
-        goal,
-        input.expected_revision,
-        false,
-    )
-    .await?;
-    finish_shared(db, &actor, global, goal, "goal.resume").await
-}
-
-async fn run_shared(
-    State(state): State<AppState>,
-    actor: Actor,
-    headers: HeaderMap,
-    Path(goal): Path<Uuid>,
-    Json(input): Json<commands::Revision>,
-) -> Result<Json<Value>, ApiError> {
-    let (mut db, global) = transaction(&state, &actor, &headers, EDIT, false).await?;
-    commands::activate(
-        &mut db,
-        actor.user.id,
-        global,
-        goal,
-        input.expected_revision,
-        true,
-    )
-    .await?;
-    finish_shared(db, &actor, global, goal, "goal.update").await
+    let facts = commands::update_shared(&mut db, (&actor).into(), global, goal, input, None).await?;
+    finish_native_update(db, &actor, global, goal, facts).await
 }
 
 #[cfg(test)]

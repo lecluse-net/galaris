@@ -160,7 +160,7 @@ async fn postgres_document_summary_http_preserves_source_and_rejects_late_change
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after Rust DbAdmin synchronization"]
-async fn postgres_document_summary_manual_coexistence() {
+async fn postgres_document_summary_manual() {
     use sqlx::postgres::PgListener;
 
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
@@ -193,7 +193,7 @@ async fn postgres_document_summary_manual_coexistence() {
         secure_cookies: false,
         shutdown: CancellationToken::new(),
     };
-    let router = crate::app::document::coexist_routes().with_state(state.clone());
+    let router = crate::app::document::routes().with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
         "http://{}/api/documents/{id}/summary",

@@ -16,24 +16,6 @@ pub(in crate::app::goal) async fn snapshot_cycle_titles(
     Ok(())
 }
 
-pub(in crate::app::goal) async fn create_shared(
-    tx: &mut Tx<'_>,
-    actor: &Actor,
-    global: bool,
-    mut input: NewGoal,
-) -> Result<Uuid, ApiError> {
-    input.referrer.user_id = input.referrer.user_id.trim().to_owned();
-    insert(
-        tx,
-        actor.user.id,
-        global,
-        input,
-        Uuid::new_v4(),
-        Some((actor,false)),
-    )
-    .await
-}
-
 pub(super) async fn native_referrer(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -53,7 +35,6 @@ impl Referrer {
         &self,
         tx: &mut Tx<'_>,
         agent: i32,
-        native: bool,
     ) -> Result<(Option<i32>, String), ApiError> {
         if self.connection_id < 1
             || self.user_id.trim().is_empty()
@@ -65,10 +46,7 @@ impl Referrer {
         {
             return Err(invalid("Invalid human referrer."));
         }
-        if native {
-            return native_referrer(tx, agent, self.connection_id, self.user_id.trim()).await;
-        }
-        referrers::resolve(tx, agent, self.connection_id, self.user_id.trim()).await
+        native_referrer(tx, agent, self.connection_id, self.user_id.trim()).await
     }
 }
 
@@ -145,95 +123,6 @@ pub(super) async fn validate_parent(
     Ok(())
 }
 
-pub(in crate::app::goal) async fn activate(
-    tx: &mut Tx<'_>,
-    operator: i32,
-    global: bool,
-    goal: Uuid,
-    expected: i32,
-    manual: bool,
-) -> Result<(), ApiError> {
-    let row = lock_target(tx, operator, global, goal)
-        .await?
-        .ok_or_else(missing)?;
-    if expected < 1 {
-        return Err(invalid("Invalid Goal revision."));
-    }
-    if expected != row.revision {
-        return Err(conflict("Goal revision conflict."));
-    }
-    if manual
-        && (row.status == "COMPLETED" || (row.is_weekly_retrospective && row.status == "PAUSED"))
-    {
-        return Err(conflict("Resume the Goal before starting another cycle."));
-    }
-    let mut requester = row.requester_user_id;
-    if !row.is_weekly_retrospective {
-        match row.referrer_type.as_deref() {
-            Some("AGENT") => {
-                let Some(other) = row.referrer_agent_id.filter(|id| *id != row.agent_id) else {
-                    return Err(conflict("Referring agent unavailable."));
-                };
-                if crate::app::agent::manager(&mut **tx, other).await?.is_none() {
-                    return Err(conflict("Referring agent unavailable."));
-                }
-            }
-            Some("MESSENGER") => {
-                let (Some(connection), Some(user)) =
-                    (row.referrer_connection_id, row.referrer_user_id.as_deref())
-                else {
-                    return Err(conflict("Messenger referrer unavailable."));
-                };
-                let (account, platform) =
-                    referrers::resolve(tx, row.agent_id, connection, user).await?;
-                if row
-                    .referrer_platform
-                    .as_deref()
-                    .is_some_and(|kind| !kind.is_empty() && kind != platform)
-                {
-                    return Err(conflict("Messenger platform changed."));
-                }
-                requester = requester.or(account);
-            }
-            _ => return Err(conflict("Select a human referrer first.")),
-        }
-    }
-    let previous = PreviousCycle::latest(tx, goal, true).await?;
-    let retry = previous
-        .as_ref()
-        .filter(|c| c.status == "ERROR" && c.verdict.is_none());
-    if let Some(cycle) = retry {
-        sqlx::query(
-            "UPDATE public.goal_cycles SET status='RUNNING',error=NULL,lease_token=NULL,lease_owner=NULL,
-                lease_expires_at=NULL,updated_at=statement_timestamp()
-             WHERE id=$1",
-        ).bind(cycle.id).execute(&mut **tx).await?;
-    } else if manual && previous.as_ref().is_some_and(|c| c.verdict.is_none()) {
-        return Err(conflict("The current Goal cycle is still running."));
-    }
-    let finished = previous
-        .as_ref()
-        .filter(|c| c.verdict.as_deref() == Some("CONTINUE"))
-        .and_then(|c| c.finished_at);
-    // Keep a single durable request in goals. Only the Python scheduler consumes
-    // this marker, so no native manual-run receipt is enqueued in coexistence.
-    sqlx::query(
-        "UPDATE public.goals SET status='ACTIVE',pause_reason=NULL,last_error=NULL,completed_at=NULL,
-         requester_user_id=$2,manual_run_requested_at=CASE WHEN $3 THEN statement_timestamp()
-              WHEN status='COMPLETED' THEN NULL ELSE manual_run_requested_at END,
-         next_cycle_at=CASE WHEN $3 THEN statement_timestamp()
-              WHEN status='COMPLETED' THEN CASE WHEN cycle_delay_seconds IS NOT NULL THEN statement_timestamp() END
-              WHEN $4 THEN NULL WHEN $5 AND cycle_delay_seconds IS NOT NULL THEN statement_timestamp()
-              WHEN $6::timestamptz IS NOT NULL AND cycle_delay_seconds IS NOT NULL
-                  THEN $6 + cycle_delay_seconds * interval '1 second' ELSE next_cycle_at END,
-         revision=revision+1,updated_by=$7,updated_at=statement_timestamp() WHERE id=$1",
-    ).bind(goal).bind(requester).bind(manual).bind(retry.is_some()).bind(previous.is_none()).bind(finished)
-        .bind(operator).execute(&mut **tx).await?;
-    calendar::sync_plan(tx, goal, true).await?;
-    crate::app::memory::stage_goal_projections(tx, &[goal]).await?;
-    Ok(())
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Update {
@@ -259,7 +148,6 @@ pub(in crate::app::goal) async fn update_shared(
     global: bool,
     id: Uuid,
     body: Value,
-    native: bool,
     process: Option<ScheduledProcess>,
 ) -> Result<Vec<Fact>, ApiError> {
     let bad = || invalid("Invalid Goal update.");
@@ -299,7 +187,7 @@ pub(in crate::app::goal) async fn update_shared(
     let agent = input.agent_id.unwrap_or(row.agent_id);
     // Admission pins the exact revision authorized by run-now. An edit must
     // neither strand that receipt nor authorize a different execution.
-    if native && row.manual_run_requested_at.is_some() {
+    if row.manual_run_requested_at.is_some() {
         return Err(conflict(
             "Wait for the pending manual run or pause the Goal before editing.",
         ));
@@ -407,7 +295,7 @@ pub(in crate::app::goal) async fn update_shared(
             || row.referrer_connection_id != Some(refer.connection_id)
             || row.referrer_user_id.as_deref() != Some(refer.user_id.trim())
         {
-            let (requester, platform) = refer.resolve(tx, agent, native).await?;
+            let (requester, platform) = refer.resolve(tx, agent).await?;
             facts.push(Fact::GoalReferrerChanged);
             sqlx::query("UPDATE public.goals SET requester_user_id=$2,referrer_type='MESSENGER',referrer_agent_id=NULL,
                 referrer_connection_id=$3,referrer_user_id=$4,referrer_display_name=$5,referrer_platform=$6 WHERE id=$1")
@@ -419,11 +307,7 @@ pub(in crate::app::goal) async fn update_shared(
             .referrer_connection_id
             .ok_or_else(|| conflict("Select a new Messenger referrer."))?;
         let identity = row.referrer_user_id.as_deref().unwrap_or_default();
-        if native {
-            native_referrer(tx, agent, connection, identity).await?;
-        } else {
-            referrers::resolve(tx, agent, connection, identity).await?;
-        }
+        native_referrer(tx, agent, connection, identity).await?;
     }
     let title = input
         .title

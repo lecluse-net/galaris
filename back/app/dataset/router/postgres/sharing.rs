@@ -53,9 +53,7 @@ async fn postgres_dataset_sharing_and_owner_reads_keep_hidden_candidates_out_of_
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let url = format!("{origin}/api/datasets");
-    let reads = format!("{origin}/coexist/api/datasets");
     let app = routes()
-        .nest("/coexist", coexist_routes())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,
@@ -81,15 +79,13 @@ async fn postgres_dataset_sharing_and_owner_reads_keep_hidden_candidates_out_of_
     )
     .await;
     let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
-    // Keep content writes on the standalone API while exercising the same data
-    // through the coexistence router, including live access revocation.
-    let get = |leaf: &str, token: &str| client.get(format!("{reads}/{id}/{leaf}")).bearer_auth(token);
-    let detail = || client.get(format!("{reads}/{id}")).bearer_auth(&reader_token);
-    let facets = || client.get(format!("{reads}/library/facets")).bearer_auth(&reader_token);
+    let get = |leaf: &str, token: &str| client.get(format!("{url}/{id}/{leaf}")).bearer_auth(token);
+    let detail = || client.get(format!("{url}/{id}")).bearer_auth(&reader_token);
+    let facets = || client.get(format!("{url}/library/facets")).bearer_auth(&reader_token);
     for path in ["tags", "library/facets"] {
         assert_eq!(
             client
-                .get(format!("{reads}/{path}"))
+                .get(format!("{url}/{path}"))
                 .bearer_auth(&unprivileged_token)
                 .send()
                 .await
@@ -99,16 +95,6 @@ async fn postgres_dataset_sharing_and_owner_reads_keep_hidden_candidates_out_of_
         );
     }
     assert_eq!(detail().send().await.unwrap().status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        client
-            .delete(format!("{reads}/{id}?expected_lock_version=1"))
-            .bearer_auth(&owner_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::METHOD_NOT_ALLOWED
-    );
     for leaf in ["sharing", "owner", "attachments"] {
         for token in [&reader_token, &admin_token] {
             assert_eq!(
@@ -156,7 +142,7 @@ async fn postgres_dataset_sharing_and_owner_reads_keep_hidden_candidates_out_of_
 
     let update = |path: &str, token: &str, body: Value| {
         let method = if path == "owner" { reqwest::Method::PATCH } else { reqwest::Method::PUT };
-        client.request(method, format!("{reads}/{id}/{path}"))
+        client.request(method, format!("{url}/{id}/{path}"))
             .bearer_auth(token)
             .header("content-type", "application/json")
             .body(body.to_string())
@@ -223,7 +209,7 @@ async fn postgres_dataset_sharing_and_owner_reads_keep_hidden_candidates_out_of_
     .unwrap();
     let rename = |token: &str, target: Uuid, name: &str| {
         client
-            .patch(format!("{reads}/{id}/attachments/{target}"))
+            .patch(format!("{url}/{id}/attachments/{target}"))
             .bearer_auth(token)
             .header("content-type", "application/json")
             .body(json!({"name":name}).to_string())

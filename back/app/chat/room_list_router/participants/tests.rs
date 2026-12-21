@@ -67,7 +67,7 @@ async fn postgres_chat_participants_respect_identity_and_management_scope()
     );
     let router = super::routes()
         .merge(crate::app::chat::profile_routes())
-        .merge(crate::app::chat::history_router::coexist_routes())
+        .merge(crate::app::chat::history_router::history_routes())
         .with_state(AppState {
             pool: pool.clone(),
             secure_cookies: false,

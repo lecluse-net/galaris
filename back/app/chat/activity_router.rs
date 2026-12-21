@@ -30,6 +30,7 @@ pub(crate) fn routes() -> Router<AppState> {
     )
 }
 
+#[cfg(test)]
 pub(super) fn read_routes() -> Router<AppState> {
     reads::<true>()
 }

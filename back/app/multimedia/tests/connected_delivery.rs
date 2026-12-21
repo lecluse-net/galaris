@@ -21,7 +21,7 @@ async fn postgres_multimedia_connected_repair_requires_current_account_and_exact
         Arc::new(Encryption::from_master_key(Some(&Uuid::new_v4().to_string()), false).unwrap());
     let (api, server) = start(
         router::routes()
-            .merge(crate::app::file_share::coexist_routes())
+            .merge(crate::app::file_share::routes())
             .with_state(AppState {
                 pool: pool.clone(),
                 encryption: Some(key.clone()),

@@ -65,17 +65,6 @@ mod delegated_definition;
 pub(crate) mod setup_status;
 pub(crate) mod team_directory;
 
-pub(crate) fn coexist_routes() -> axum::Router<crate::core::http::AppState> {
-    administration::coexist_routes()
-        .merge(mcp_preview::routes())
-        .merge(agent_capabilities::routes())
-        .merge(inventory_router::routes())
-        .merge(desktop_mcp::routes())
-        .merge(authorization_read_router::coexist::routes())
-        .merge(runtime_permissions::routes())
-        .merge(runtime_authorizations::coexist_routes())
-}
-
 pub(crate) fn routes() -> axum::Router<crate::core::http::AppState> {
     administration::routes()
         .merge(mcp_preview::routes())

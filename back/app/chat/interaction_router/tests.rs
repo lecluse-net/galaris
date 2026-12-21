@@ -50,7 +50,7 @@ async fn postgres_chat_interaction_keeps_private_choices_scoped_and_rechecks_dec
         listener.local_addr().unwrap()
     );
     let app = crate::app::chat::profile_routes()
-        .merge(crate::app::chat::history_router::coexist_routes())
+        .merge(crate::app::chat::history_router::history_routes())
         .with_state(AppState {
             pool: pool.clone(),
             encryption: Some(encryption),

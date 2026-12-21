@@ -1,4 +1,4 @@
-//! Shared queue for Desktop MCP, including Python callers during coexistence.
+//! Shared queue for Desktop MCP.
 use crate::core::http::{ApiError, AppState};
 use axum::{
     Json, Router,

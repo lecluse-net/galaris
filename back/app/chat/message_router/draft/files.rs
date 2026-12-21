@@ -4,13 +4,13 @@ use super::*;
 use crate::core::storage::{PurgeError, configured_file_root, purge_retired_file, retire_aliases};
 use axum::{http::StatusCode, routing::delete};
 
-pub(super) fn routes(chat_root: Option<std::path::PathBuf>) -> Router<AppState> {
+pub(super) fn routes() -> Router<AppState> {
     Router::new().route(
         "/api/chat/rooms/{room_id}/draft/files/{key}",
         delete(discard)
             .post(super::upload::receive)
             .layer(axum::extract::DefaultBodyLimit::max(1_000_131_072)),
-    ).layer(axum::Extension(chat_root))
+    )
 }
 
 fn unavailable() -> Rejection {

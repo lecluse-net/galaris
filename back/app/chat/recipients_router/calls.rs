@@ -1,5 +1,4 @@
-//! Browser-call discovery while Python owns WebRTC. The live call identifier
-//! and start time belong to its process-local call manager, not voice_sessions.
+//! Browser-call discovery and WebRTC configuration.
 pub(in crate::app::chat) mod relay;
 
 use super::*;

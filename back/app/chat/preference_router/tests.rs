@@ -65,8 +65,8 @@ async fn postgres_chat_room_preferences_are_personal_durable_and_fence_push() {
     let peer_token = token(peer, &peer_email, fixture.role, &key);
     let stranger = token(stranger, &stranger_email, fixture.role, &key);
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let native = format!("http://{}/api/chat", socket.local_addr().unwrap());
-    let room = format!("{native}/rooms/{}", fixture.room);
+    let chat = format!("http://{}/api/chat", socket.local_addr().unwrap());
+    let room = format!("{chat}/rooms/{}", fixture.room);
     let mute = format!("{room}/mute");
     let archive = format!("{room}/archive");
     let state = AppState {
@@ -75,14 +75,8 @@ async fn postgres_chat_room_preferences_are_personal_durable_and_fence_push() {
         shutdown: CancellationToken::new(),
         secure_cookies: false,
     };
-    let coexist = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let external = Uuid::new_v4();
-    let chat = format!("http://{}/api/chat", coexist.local_addr().unwrap());
     let external_mute = format!("{chat}/rooms/{external}/mute");
-    let profiles = crate::app::chat::profile_routes()
-        .merge(history_router::coexist_routes())
-        .with_state(state.clone());
-    let coexist_server = tokio::spawn(async move { axum::serve(coexist, profiles).await.unwrap() });
     let server = tokio::spawn(async move {
         axum::serve(socket, history_router::routes().with_state(state))
             .await
@@ -485,7 +479,6 @@ async fn postgres_chat_room_preferences_are_personal_durable_and_fence_push() {
     .await
     .unwrap();
     assert_eq!(detached, 2);
-    coexist_server.abort();
     server.abort();
 }
 

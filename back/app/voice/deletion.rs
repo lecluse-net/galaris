@@ -1,5 +1,4 @@
-//! Durable Voice cancellation and idempotent round removal. Python and Rust
-//! owners hold the same shared advisory lock until their finalizers complete.
+//! Durable Voice cancellation and idempotent round removal.
 
 use sqlx::{PgConnection, PgPool};
 use tokio::time::Duration;
@@ -99,7 +98,7 @@ pub(super) async fn request(
     Ok(Request::Pending)
 }
 
-/// Never wait for an audio owner under a row lock. If a Python worker already
+/// Never wait for an audio owner under a row lock. If another worker already
 /// holds this request, the HTTP caller can return its last committed status.
 pub(super) async fn process(pool: &PgPool, turn: Uuid) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -140,7 +139,7 @@ pub(super) async fn process(pool: &PgPool, turn: Uuid) -> Result<(), sqlx::Error
         .execute(&mut *tx)
         .await?;
     } else {
-        // A previous Python worker may have committed the physical removal
+        // A previous worker may have committed the physical removal
         // before marking the request complete. Never remove a different round.
         let found: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM public.conversation_rounds
@@ -165,8 +164,7 @@ pub(super) async fn process(pool: &PgPool, turn: Uuid) -> Result<(), sqlx::Error
     tx.commit().await
 }
 
-/// Standalone recovery. In coexistence the existing Python job consumes the
-/// same journal. Rotate batches so stalled transports cannot starve later turns.
+/// Rotate batches so stalled transports cannot starve later turns.
 pub(crate) async fn resume_deletions(pool: PgPool, shutdown: CancellationToken) {
     let mut cursor: Option<Uuid> = None;
     let mut timer = crate::app::signals::VOICE_DELETE.clock(Duration::from_secs(2));

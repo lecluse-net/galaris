@@ -36,7 +36,7 @@ if (pwaCacheEnabled) {
   cleanupOutdatedCaches()
   if (precacheManifest.some(entry => entry.url === 'index.html' || entry.url === '/index.html')) {
     registerRoute(new NavigationRoute(createHandlerBoundToURL('index.html'), {
-      denylist: [/^\/api\//, /^\/socket\.io\//, /^\/ws\//, /^\/openapi\.json$/],
+      denylist: [/^\/api\//, /^\/socket\.io\//, /^\/ws\//],
     }))
   }
 }

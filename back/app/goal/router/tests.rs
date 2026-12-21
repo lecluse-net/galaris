@@ -110,6 +110,20 @@ pub(in crate::app::goal) async fn call(
     )
 }
 
+async fn open_direct_room(pool: &PgPool, agent: i32, owner: i32) {
+    let mut tx = pool.begin().await.unwrap();
+    let endpoint = crate::app::messenger::native_room::lock_connection(&mut tx, agent)
+        .await
+        .unwrap()
+        .expect("active Chat connection");
+    endpoint
+        .create(&mut tx, owner, None, None, true)
+        .await
+        .unwrap()
+        .expect("direct room");
+    tx.commit().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tracking() {
@@ -191,17 +205,7 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
         json!([]),
         "A live account alone cannot receive a Goal notification"
     );
-    let mut tx = pool.begin().await.unwrap();
-    let endpoint = crate::app::messenger::native_room::lock_connection(&mut tx, agent)
-        .await
-        .unwrap()
-        .expect("active Chat connection");
-    endpoint
-        .create(&mut tx, owner, None, None, true)
-        .await
-        .unwrap()
-        .expect("direct room");
-    tx.commit().await.unwrap();
+    open_direct_room(&pool, agent, owner).await;
     let (status, options) = call(&client, Method::GET, &lookup, Some(&editor), None).await;
     assert_eq!(status, StatusCode::OK, "{options}");
     let found = options
@@ -791,7 +795,7 @@ async fn postgres_goal_categories_and_cycle_history_enforce_scope_and_preserve_r
 
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
-async fn postgres_coexist_goal_preserves_tracking_and_leaves_admission_to_python() {
+async fn postgres_goal_transfer_moves_tracking_access_and_queues_manual_run() {
     let pool = PgPoolOptions::new()
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
@@ -837,8 +841,9 @@ async fn postgres_coexist_goal_preserves_tracking_and_leaves_admission_to_python
         .execute(&pool)
         .await
         .unwrap();
+        open_direct_room(&pool, *agent, owner).await;
     }
-    let app = coexist_routes().with_state(AppState {
+    let app = routes().with_state(AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: None,
@@ -862,7 +867,7 @@ async fn postgres_coexist_goal_preserves_tracking_and_leaves_admission_to_python
         );
     }
     let input = json!({"title":"Owned goal","description":"<p>Verify scope</p>",
-        "agent_id":agents[0],"referrer":refs[0],"active":false});
+        "agent_id":agents[0],"referrer":refs[0],"active":false,"cycle_delay_seconds":600});
     let (status, initial) = call(&client, Method::POST, &uri, Some(&editor), Some(input)).await;
     assert_eq!(status, StatusCode::CREATED, "{initial}");
     let goal: Uuid = serde_json::from_value(initial["id"].clone()).unwrap();
@@ -922,7 +927,7 @@ async fn postgres_coexist_goal_preserves_tracking_and_leaves_admission_to_python
         revision = goal["revision"].clone();
     }
     let pending: bool = sqlx::query_scalar(
-        "SELECT manual_run_requested_at IS NOT NULL AND NOT EXISTS(
+        "SELECT manual_run_requested_at IS NOT NULL AND EXISTS(
             SELECT FROM goal_manual_runs WHERE goal_id=$1) FROM goals WHERE id=$1",
     )
     .bind(goal)

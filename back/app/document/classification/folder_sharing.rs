@@ -156,7 +156,7 @@ async fn postgres_document_folder_sharing_http_invalidates_and_revokes_inherited
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/documents", listener.local_addr().unwrap());
-    let app = crate::app::document::coexist_routes().with_state(AppState {
+    let app = crate::app::document::routes().with_state(AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: None,
@@ -223,7 +223,7 @@ async fn postgres_document_folder_sharing_http_invalidates_and_revokes_inherited
     .await
     .unwrap();
     assert_eq!(persisted, (false, 1));
-    // The Python coexistence relay accepts a content-free, unscoped invalidation.
+    // Invalidation notices must not disclose folder content.
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut count = 0;
         while count < 2 {

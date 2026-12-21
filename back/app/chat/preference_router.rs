@@ -50,7 +50,7 @@ struct Mute {
     muted: serde_json::Value,
 }
 
-// The three Python preference schemas accept Pydantic's non-strict booleans.
+// Keep accepting non-strict booleans from existing clients.
 pub(super) fn boolean(value: serde_json::Value, field: &'static str) -> Result<bool, ApiError> {
     use serde_json::Value;
     match value {

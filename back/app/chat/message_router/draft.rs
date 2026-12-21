@@ -29,17 +29,10 @@ pub(super) use upload::Incoming;
 
 const CONFLICT: &str = "Draft changed in another session; the local draft was preserved.";
 
-pub(super) fn private_routes(chat_root: Option<std::path::PathBuf>) -> Router<AppState> {
+pub(super) fn routes() -> Router<AppState> {
     let routes = Router::new().route("/api/chat/rooms/{room_id}/draft", get(read).put(write));
     #[cfg(target_os = "linux")]
-    let routes = routes.merge(files::routes(chat_root));
-    routes
-}
-
-pub(super) fn routes() -> Router<AppState> {
-    let routes = private_routes(None);
-    #[cfg(target_os = "linux")]
-    let routes = routes.route(
+    let routes = routes.merge(files::routes()).route(
         "/api/chat/rooms/{room_id}/attachments",
         axum::routing::post(upload::direct)
             .layer(axum::extract::DefaultBodyLimit::max(1_001_300_000)),

@@ -1,7 +1,4 @@
 //! ServiceCreate validation at the portable catalogue boundary.
-//!
-//! The Python API can still build its typed ServiceCreate projection from the
-//! accepted object. Archive admission and publication do not depend on it.
 
 use std::collections::{BTreeSet, HashSet};
 use std::net::Ipv6Addr;

@@ -110,7 +110,7 @@ async fn postgres_dataset_usage_http() {
         "http://{}/api/datasets/{id}/usages",
         listener.local_addr().unwrap()
     );
-    let app = coexist_routes().with_state(AppState {
+    let app = routes().with_state(AppState {
         pool: pool.clone(),
         secure_cookies: false,
         encryption: None,

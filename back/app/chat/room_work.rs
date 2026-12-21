@@ -1,4 +1,4 @@
-//! Coexistence reads existing Python rounds without a native execution receipt.
+//! Existing rounds without a native execution receipt.
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

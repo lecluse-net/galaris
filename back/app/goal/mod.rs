@@ -35,7 +35,7 @@ pub(crate) use read::lock_work_context;
 pub(crate) use retrospective::{
     ensure_weekly_retrospective, initialize_retrospective, serve_weekly_retrospectives,
 };
-pub(crate) use router::{EVENTS, coexist_routes, routes};
+pub(crate) use router::{EVENTS, routes};
 
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
