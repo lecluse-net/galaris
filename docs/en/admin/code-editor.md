@@ -2,7 +2,7 @@
 
 # Configure the conversational code editor
 
-`code-executor` supervises code-server 4.141.0, with its image and digest pinned in
+`code-executor` supervises code-server 4.151.0, with its image and digest pinned in
 `code-executor/Dockerfile`. The backend gateway serves `/api/code/gateway/` on the
 same URL as Galaris and revalidates HTTP and WebSocket sessions. Do not publish the
 broker on 8766 or the code-server Unix sockets.

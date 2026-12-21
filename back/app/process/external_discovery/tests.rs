@@ -97,7 +97,7 @@ async fn postgres_process_discovery_requires_both_privileges_in_the_active_role(
         encode(
             &Header::default(),
             &json!({"sub":email,"user_id":user,"role_id":role,"exp":Utc::now().timestamp()+120}),
-            &EncodingKey::from_secret(key.as_bytes()),
+            &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
         )
         .unwrap()
     };

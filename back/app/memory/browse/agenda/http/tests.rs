@@ -60,7 +60,7 @@ async fn postgres_memory_agenda_http() -> Result<(), Box<dyn std::error::Error>>
         &Header::default(),
         &json!({"sub":email,"user_id":user,"role_id":role,
         "exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/api/memory/agenda", listener.local_addr()?);

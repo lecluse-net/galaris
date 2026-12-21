@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 if [[ -z "${RUST_DEPLOYMENT_PREVIOUS_IMAGE:-}" || -z "${RUST_DEPLOYMENT_TEST_IMAGE:-}" ||
       -z "${RUST_DEPLOYMENT_TEST_FRONT_IMAGE:-}" ]]; then
-    echo 'Supply local RUST_DEPLOYMENT_PREVIOUS_IMAGE, RUST_DEPLOYMENT_TEST_IMAGE and RUST_DEPLOYMENT_TEST_FRONT_IMAGE. Also requires local pgvector/pgvector:pg17.' >&2
+    echo 'Supply local RUST_DEPLOYMENT_PREVIOUS_IMAGE, RUST_DEPLOYMENT_TEST_IMAGE and RUST_DEPLOYMENT_TEST_FRONT_IMAGE. Also requires local pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061.' >&2
     exit 2
 fi
 # Do not inherit a deployment's configuration or Docker project selection.
@@ -22,7 +22,7 @@ image_id() {
 previous_image=$(image_id "$RUST_DEPLOYMENT_PREVIOUS_IMAGE")
 rust_image=$(image_id "$RUST_DEPLOYMENT_TEST_IMAGE")
 front_image=$(image_id "$RUST_DEPLOYMENT_TEST_FRONT_IMAGE")
-postgres_image=$(image_id pgvector/pgvector:pg17)
+postgres_image=$(image_id pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061)
 owner=$(docker image inspect --format '{{.Config.User}}' "$previous_image")
 [[ "$owner" =~ ^[1-9][0-9]*:[1-9][0-9]*$ ]]
 packaged_revision=$(docker run --rm --pull never --network none --read-only "$rust_image" documentation revision)

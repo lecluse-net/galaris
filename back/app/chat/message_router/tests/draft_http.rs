@@ -195,7 +195,7 @@ pub(in crate::app::chat) async fn session_token(pool: &PgPool, owner: i32, email
         &Header::default(),
         &json!({"sub":email,"user_id":owner,
         "role_id":role,"session_family":family,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )
     .unwrap()
 }

@@ -63,7 +63,7 @@ async fn postgres_memory_graph_state_http() -> std::result::Result<(), Box<dyn s
         encode(
             &Header::default(),
             &json!({"sub":email,"user_id":user_id,"role_id":role,"exp":Utc::now().timestamp()+120}),
-            &EncodingKey::from_secret(key.as_bytes()),
+            &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
         )
     };
     let token = bearer(&email, owner)?;

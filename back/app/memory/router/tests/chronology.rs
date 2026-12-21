@@ -42,7 +42,7 @@ async fn postgres_memory_browse_source_chronology() -> Result<(), Box<dyn std::e
     let token = encode(
         &Header::default(),
         &json!({"sub":email,"user_id":owner,"role_id":role,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = format!("http://{}/api/memory/browse", listener.local_addr()?);

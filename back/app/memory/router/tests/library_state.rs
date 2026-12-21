@@ -154,7 +154,7 @@ async fn postgres_memory_library_state_http_enforces_live_policy_and_scope() -> 
         encode(
             &Header::default(),
             &json!({"sub":email,"user_id":user_id,"role_id":role_id,"exp":Utc::now().timestamp()+120}),
-            &EncodingKey::from_secret(key.as_bytes()),
+            &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
         )
     };
     let owner_token = bearer(&email, owner, role)?;

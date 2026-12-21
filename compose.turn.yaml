@@ -8,7 +8,7 @@
 services:
     turn:
         container_name: ${APP_NAME:-galaris}-turn
-        image: ${WEBRTC_TURN_IMAGE:-coturn/coturn:4.17.2-r0}
+        image: ${WEBRTC_TURN_IMAGE:-coturn/coturn:4.19.2-r0@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f}
         restart: unless-stopped
         network_mode: host
         environment:

@@ -104,7 +104,7 @@ async fn postgres_services_and_connections_http_mcp_catalog_isolates_accounts_an
             encode(
                 &Header::default(),
                 &json!({"sub":email,"user_id":id,"role_id":role,"exp":Utc::now().timestamp()+120}),
-                &EncodingKey::from_secret(signature.as_bytes()),
+                &EncodingKey::from_secret(signature.as_bytes()).expect("valid test signing key"),
             )
             .unwrap(),
         );

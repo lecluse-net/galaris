@@ -29,7 +29,7 @@ TOKEN_PATH = Path(os.environ.get("CODE_TOKEN_FILE", "/run/galaris-code/token"))
 UPGRADE_LOCK_PATH = os.environ.get("CODE_UPGRADE_LOCK_FILE")
 ACCOUNT_HOME = Path(os.environ["CODE_ACCOUNT_HOME"]).resolve() if "CODE_ACCOUNT_HOME" in os.environ else None
 EDITOR_DISTRIBUTION = os.environ.get("CODE_EDITOR_DISTRIBUTION")
-EDITOR_VERSION = os.environ.get("CODE_EDITOR_VERSION", "4.141.0")
+EDITOR_VERSION = os.environ.get("CODE_EDITOR_VERSION", "4.151.0")
 # The default 8 GiB broker cannot accommodate 64 full IDE processes. Retained
 # profiles have a separate bound and never consume an active slot while stopped.
 MAX_SESSIONS = 8

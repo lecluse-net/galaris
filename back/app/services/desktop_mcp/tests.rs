@@ -61,7 +61,7 @@ async fn web_actor(pool: &PgPool, key: &str, privilege: &str) -> String {
         &Header::default(),
         &json!({"sub":email,"user_id":id,"role_id":role,
         "exp":chrono::Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )
     .unwrap()
 }

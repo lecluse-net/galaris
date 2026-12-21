@@ -141,7 +141,7 @@ services:
 
     search:
         container_name: ${APP_NAME:-galaris}-search
-        image: searxng/searxng:2026.10.7-6671d89be
+        image: searxng/searxng:2026.12.20-7338ddb46@sha256:2b47da01dfc34514f5ccd2f1e20e0577393ab357647e1aeeef3154b8b34275e7
         # Required by search_web's JSON API, including on upgraded installations
         # whose operator override only adds networks or ports.
         volumes:

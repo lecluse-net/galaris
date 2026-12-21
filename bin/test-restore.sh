@@ -237,7 +237,7 @@ if [[ $# == 0 ]]; then
   cat > "$root/embedded.yaml" <<'YAML'
 services:
   postgres:
-    image: pgvector/pgvector:pg19
+    image: pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
     volumes: !override
       - postgres_data:/var/lib/postgresql
 YAML
@@ -277,10 +277,14 @@ SH
   upgrade_embedded 17
   "${compose[@]}" down --volumes
   for major in 18 19; do
+    case "$major" in
+      18) pg_image=pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d ;;
+      19) pg_image=pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837 ;;
+    esac
     cat > "$root/target.yaml" <<YAML
 services:
   postgres:
-    image: pgvector/pgvector:pg${major}
+    image: $pg_image
     volumes: !override
       - postgres_data:/var/lib/postgresql
 YAML

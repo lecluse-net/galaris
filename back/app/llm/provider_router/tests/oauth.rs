@@ -16,7 +16,7 @@ async fn session(pool: &PgPool, user: i32) -> String {
         &Header::default(),
         &json!({"sub":email,"user_id":user,"role_id":role,
         "auth_version":version,"exp":chrono::Utc::now().timestamp()+300}),
-        &EncodingKey::from_secret(signing.as_bytes()),
+        &EncodingKey::from_secret(signing.as_bytes()).expect("valid test signing key"),
     )
     .unwrap()
 }

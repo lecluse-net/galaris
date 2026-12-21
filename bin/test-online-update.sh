@@ -55,7 +55,7 @@ trap cleanup EXIT
 cat > compose.yaml <<'YAML'
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     environment: &db
       POSTGRES_DB: rust_test
       POSTGRES_USER: rust_test
@@ -85,7 +85,7 @@ services:
     ports: ["127.0.0.1::8484"]
     networks: [galaris_net]
   browser-executor:
-    image: nginx:stable-alpine
+    image: nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     profiles: [unused]
     networks: [executor_net]
 volumes:
@@ -104,7 +104,7 @@ for network in "${project}_galaris_net" "${project}_executor_net"; do
 done
 printf 'services: {}\n' > compose.rust-only.yaml
 cat > Dockerfile <<'DOCKER'
-FROM nginx:stable-alpine
+FROM nginx:stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 ARG GENERATION
 RUN cd /usr/share/nginx/html && mkdir -p assets && echo "$GENERATION" >index.html && \

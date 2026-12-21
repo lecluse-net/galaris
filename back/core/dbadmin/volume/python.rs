@@ -151,7 +151,7 @@ pub(super) fn layout(input: &Value, dir: &str, project: &str) -> Check<String> {
         // the same named volume to the PostgreSQL 19 parent directory.
         let mut installed = postgres.clone();
         let target = if setting(pg, "PG_MAJOR")? == Some("17")
-            && postgres["image"] == "pgvector/pgvector:pg19"
+            && postgres["image"] == "pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837"
             && mounts(postgres)?.len() == 1
             && postgres["volumes"][0]["target"] == "/var/lib/postgresql"
             && postgres["volumes"][0]["type"] == "volume"

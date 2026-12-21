@@ -43,7 +43,7 @@ les mêmes sources. Le serveur Python ne doit plus démarrer sur la base migrée
 Pour qualifier des images locales sur des données historiques jetables, lancez
 `bash bin/test-rust-deployment.sh` avec `RUST_DEPLOYMENT_PREVIOUS_IMAGE`,
 `RUST_DEPLOYMENT_TEST_IMAGE` (Rust) et `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` (frontend).
-L’image `pgvector/pgvector:pg17` doit aussi être disponible localement.
+L’image `pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061` doit aussi être disponible localement.
 Le scénario vérifie la contention, la migration et son rejeu, le proxy vers Rust,
 l’index des guides et la restauration dans une base et un volume distincts.
 

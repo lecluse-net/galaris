@@ -416,7 +416,7 @@ async fn postgres_services_desktop_vnc_delivers_pixels_once_to_the_authorized_ag
         &Header::default(),
         &json!({"sub":format!("{code}@example.invalid"),"user_id":user,"role_id":role,
             "session_family":family,"exp":chrono::Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(params::auth_key(&pool, &key).await?.as_bytes()),
+        &EncodingKey::from_secret(params::auth_key(&pool, &key).await?.as_bytes()).expect("valid test signing key"),
     )?;
     sqlx::query("INSERT INTO services(code,label,description,connection_schema)
         VALUES ('chat','Chat','','{}') ON CONFLICT(code) DO NOTHING").execute(&pool).await?;

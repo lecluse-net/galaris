@@ -512,7 +512,7 @@ async fn smtp(
             sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value) VALUES($1,'approver_user_id',$2)").bind(account).bind(person.to_string()).execute(pool).await?;
             let signing = crate::core::params::auth_key(pool, key).await.unwrap();
             let jwt=jsonwebtoken::encode(&jsonwebtoken::Header::default(),&json!({"sub":email,"user_id":person,"role_id":role,"exp":chrono::Utc::now().timestamp()+180}),
-                &jsonwebtoken::EncodingKey::from_secret(signing.as_bytes())).unwrap();
+                &jsonwebtoken::EncodingKey::from_secret(signing.as_bytes()).expect("valid test signing key")).unwrap();
             Some((person, jwt))
         } else {
             None

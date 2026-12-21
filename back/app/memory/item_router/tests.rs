@@ -111,7 +111,7 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
         encode(
             &Header::default(),
             &json!({"sub":email,"user_id":owner,"role_id":role,"exp":Utc::now().timestamp()+120}),
-            &EncodingKey::from_secret(key.as_bytes()),
+            &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
         )
     };
     let edit_token = token(editor)?;

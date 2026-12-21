@@ -39,7 +39,7 @@ the installed identity. If DbAdmin fails, retain the stopped containers and retr
 To qualify local images against disposable historical data, run
 `bash bin/test-rust-deployment.sh` with `RUST_DEPLOYMENT_PREVIOUS_IMAGE`,
 `RUST_DEPLOYMENT_TEST_IMAGE` (Rust) and `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` (frontend).
-The `pgvector/pgvector:pg17` image must also be available locally.
+The `pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061` image must also be available locally.
 The scenario checks lock contention, migration and replay, the proxy to Rust,
 documentation indexing and restoration into a separate database and volume.
 

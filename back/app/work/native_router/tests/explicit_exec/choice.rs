@@ -63,7 +63,7 @@ pub(super) async fn journey(
     let family = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO user_refresh_sessions(user_id,family_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '10 minutes')")
         .bind(owner).bind(&family).bind(Uuid::new_v4().simple().to_string()).execute(pool).await.unwrap();
-    let bearer=encode(&Header::default(),&json!({"sub":email,"user_id":owner,"role_id":editor,"exp":Utc::now().timestamp()+120,"session_family":family}),&EncodingKey::from_secret(signing.as_bytes())).unwrap();
+    let bearer=encode(&Header::default(),&json!({"sub":email,"user_id":owner,"role_id":editor,"exp":Utc::now().timestamp()+120,"session_family":family}),&EncodingKey::from_secret(signing.as_bytes()).expect("valid test signing key")).unwrap();
     let draft=response(client.post(base).bearer_auth(token).header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
         .body(json!({"label":"Synthetic directory","objective":"<p>List teams.</p>","agent_id":agent,"forced_route":"EXEC"}).to_string()), StatusCode::CREATED).await;
     let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();

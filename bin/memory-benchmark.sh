@@ -14,4 +14,4 @@ docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --mount "type=bind,src=$benchmark_root/tooling/memory_benchmark,dst=/tool/memory_benchmark,readonly" \
     --mount "type=bind,src=$benchmark_output,dst=/output" \
     --env PYTHONDONTWRITEBYTECODE=1 --workdir /tool \
-    python:3.14-slim-trixie python -m memory_benchmark "$@"
+    python:3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f python -m memory_benchmark "$@"

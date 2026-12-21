@@ -668,7 +668,7 @@ async fn user(pool: &PgPool, email: String, role: i32, key: &str) -> (i32, Strin
     let token = encode(
         &Header::default(),
         &json!({"sub":email,"user_id":id,"role_id":role,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )
     .unwrap();
     (id, token)

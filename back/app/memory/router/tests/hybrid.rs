@@ -166,7 +166,7 @@ async fn postgres_memory_browse_hybrid_rechecks_authorization_after_embedding()
     let token = encode(
         &Header::default(),
         &json!({"sub":email,"user_id":owner,"role_id":role,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(auth.as_bytes()),
+        &EncodingKey::from_secret(auth.as_bytes()).expect("valid test signing key"),
     )?;
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

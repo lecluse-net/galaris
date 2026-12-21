@@ -19,7 +19,7 @@ printf 'Synthetic external secret\n' > "$case_root/outside/secret.txt"
 cat > "$case_root/commands/docker" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ " $* " == *' aquasec/trivy:0.76.1 '* ]]; then
+if [[ " $* " == *' aquasec/trivy:0.77.0 '* ]]; then
   snapshot=''; output=''
   for argument in "$@"; do
     case "$argument" in
@@ -67,7 +67,7 @@ export REFRESH_VERSIONS=0
 # Keep this boundary offline while exercising the actual reporter and cache.
 mkdir -p artifacts/dependencies/.cache
 jq -n --argjson timestamp "$(date +%s)" \
-  '{"[\"docker\", \"aquasec/trivy:0.76.1\"]":{fetched_at:$timestamp,
+  '{"[\"docker\", \"aquasec/trivy:0.77.0\"]":{fetched_at:$timestamp,
     value:{latest_digest:"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       url:"https://example.test/synthetic-scanner"}}}' > artifacts/dependencies/.cache/versions.json
 bash bin/dependencies-audit.sh > "$case_root/output.log" 2>&1

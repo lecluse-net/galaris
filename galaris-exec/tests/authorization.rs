@@ -645,9 +645,19 @@ fn vscode_starts_in_the_sandbox_and_answers_through_the_signed_channel() {
     executable.read_exact(&mut identity).unwrap();
     executable.seek(SeekFrom::Start(offset)).unwrap();
     let mut hasher = Sha256::new();
-    let size = std::io::copy(&mut archive, &mut hasher).unwrap();
-    archive.rewind().unwrap();
-    assert_eq!(std::io::copy(&mut archive, &mut executable).unwrap(), size);
+    let size = archive.metadata().unwrap().len();
+    let mut buffer = [0; 16 * 1024];
+    let mut written = 0;
+    loop {
+        let count = archive.read(&mut buffer).unwrap();
+        if count == 0 {
+            break;
+        }
+        executable.write_all(&buffer[..count]).unwrap();
+        hasher.update(&buffer[..count]);
+        written += count as u64;
+    }
+    assert_eq!(written, size);
     executable.write_all(&size.to_be_bytes()).unwrap();
     executable.write_all(b"GALXVS01").unwrap();
     executable.write_all(&identity).unwrap();

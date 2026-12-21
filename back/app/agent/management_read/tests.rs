@@ -104,7 +104,7 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
     db.commit().await?;
 
     let encryption = Arc::new(Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false)?);
-    let signing_key = EncodingKey::from_secret(params::auth_key(&pool, &encryption).await?.as_bytes());
+    let signing_key = EncodingKey::from_secret(params::auth_key(&pool, &encryption).await?.as_bytes()).expect("valid test signing key");
     let token = |user, email, role: Option<i32>| encode(&Header::default(), &json!({
         "user_id":user,"sub":email,"role_id":role,"exp":Utc::now().timestamp()+120,
     }), &signing_key);

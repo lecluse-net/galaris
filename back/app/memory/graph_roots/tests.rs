@@ -54,7 +54,7 @@ pub(in crate::app::memory) async fn fixture_with_routes(
     let token = encode(
         &Header::default(),
         &json!({"sub":email,"user_id":user,"role_id":role,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/api/memory/graph", listener.local_addr()?);

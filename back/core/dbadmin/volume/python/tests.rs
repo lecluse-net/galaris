@@ -60,7 +60,7 @@ fn pins_the_original_database_network_files_and_executor_without_disclosing_cred
         "network orchard-net\nvolume orchard_data\nbind /disk/files\nvolume orchard_database\n"
     );
     let mut upgrade = fixture();
-    upgrade[0]["services"]["postgres"]["image"] = json!("pgvector/pgvector:pg19");
+    upgrade[0]["services"]["postgres"]["image"] = json!("pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837");
     upgrade[0]["services"]["postgres"]["volumes"][0]["target"] = json!("/var/lib/postgresql");
     upgrade[1][3]["Config"]["Env"].as_array_mut().unwrap().push(json!("PG_MAJOR=17"));
     assert_eq!(layout(&upgrade, "/orchard", "orchard").unwrap(), result);

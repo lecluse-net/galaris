@@ -342,7 +342,7 @@ pub(super) async fn configure_chat(pool: &PgPool, room: &Room, encryption: &Encr
         &json!({
             "sub":email,"user_id":room.requester,"role_id":role,"exp":Utc::now().timestamp()+180,
         }),
-        &EncodingKey::from_secret(auth_key.as_bytes()),
+        &EncodingKey::from_secret(auth_key.as_bytes()).expect("valid test signing key"),
     )
     .unwrap()
 }

@@ -276,7 +276,7 @@ online_before_update() {
     if [[ " $* " == *" -f compose.postgres.yaml "* ]]; then
         local target
         target=$(docker compose "$@" config --format json | jq -r '.services.postgres.image // empty') || return
-        if [[ "$target" == pgvector/pgvector:pg19 ]]; then
+        if [[ "$target" == pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837 ]]; then
             update_journal_command postgres-preflight bash bin/upgrade-postgres.sh "$application_state" "$@" || return
             embedded_postgres_upgrade=true
         fi

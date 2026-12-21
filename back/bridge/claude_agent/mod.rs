@@ -49,7 +49,7 @@ pub(crate) use self::session::{
 use self::wire::{ClaudeTrace, FrameReader, send_frame, user_prompt};
 
 // Keep this version aligned with the pinned CLI in the server image.
-const SDK_VERSION: &str = "0.2.185";
+const SDK_VERSION: &str = "0.2.200";
 const INITIALIZE_ID: &str = "galaris-initialize";
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(30);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(2);

@@ -188,7 +188,7 @@ async fn postgres_agent_creation_http_is_scoped_and_atomic()
             "user_id":administrator, "role_id":restricted_role,
             "exp":chrono::Utc::now().timestamp()+120,
         }),
-        &EncodingKey::from_secret(signing_key.as_bytes()),
+        &EncodingKey::from_secret(signing_key.as_bytes()).expect("valid test signing key"),
     )?;
     let initializers = Initializers {
         skills: |db, id| {

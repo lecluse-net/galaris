@@ -130,7 +130,7 @@ async fn manual_admission(external: bool) -> Result<(), Box<dyn std::error::Erro
             "sub":email,"user_id":operator,"auth_version":0,"role_id":role,
             "exp":Utc::now().timestamp()+300,
         }),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )?;
     let app = routes().with_state(AppState {
         pool: pool.clone(),

@@ -347,7 +347,7 @@ async fn exercise_ask(
         &jsonwebtoken::Header::default(),
         &json!({"sub":email,"user_id":manager,"role_id":role,
         "exp":chrono::Utc::now().timestamp()+120}),
-        &jsonwebtoken::EncodingKey::from_secret(signing.as_bytes()),
+        &jsonwebtoken::EncodingKey::from_secret(signing.as_bytes()).expect("valid test signing key"),
     )
     .unwrap();
     let root = base.strip_suffix("/mcp").unwrap();

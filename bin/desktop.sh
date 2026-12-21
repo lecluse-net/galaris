@@ -9,7 +9,7 @@ image=galaris-desktop-tooling:local
 if [[ "$operation" == install ]]; then
   # Bootstrap/update the lock without requiring an existing lock to build the image.
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e ELECTRON_SKIP_BINARY_DOWNLOAD=1 \
-    -v "$PWD/desktop:/workspace" -w /workspace node:24-bookworm-slim@sha256:3638d9a6fe4030bd716be989438248074489337ba3275657f93595428be4fc03 npm install --package-lock-only --ignore-scripts
+    -v "$PWD/desktop:/workspace" -w /workspace node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214 npm install --package-lock-only --ignore-scripts
   exit
 fi
 docker build -t "$image" desktop

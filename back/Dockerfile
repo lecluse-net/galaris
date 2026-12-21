@@ -1,4 +1,4 @@
-FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS builder
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS builder
 WORKDIR /build
 ENV TMPDIR=/build/scratch
 RUN mkdir -p "$TMPDIR" \
@@ -51,7 +51,7 @@ RUN set -eu; { printf '%s\n' 'galaris-online-v1'; \
       -o -name 'mod.rs' -o -name '*.yaml' -o -name '*.json' \) \
       -print0 | LC_ALL=C sort -z | xargs -0 sha256sum; } | sha256sum | cut -d ' ' -f1 > /build/online-contract
 
-FROM pgvector/pgvector:pg17 AS dbadmin-reference
+FROM pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 AS dbadmin-reference
 COPY --from=release /build/galaris-backend /usr/local/bin/
 RUN mkdir /build-dbadmin && chown postgres /build-dbadmin
 USER postgres
@@ -64,7 +64,7 @@ RUN --network=none set -eu; \
     sha256sum reference.json > reference.sum; \
     cut -d ' ' -f 1 reference.sum > reference.sha256
 
-FROM debian:trixie-slim AS claude-package
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS claude-package
 ARG TARGETARCH
 WORKDIR /package
 RUN apt-get update \
@@ -74,10 +74,10 @@ RUN apt-get update \
 # executable is copied to runtime.
 RUN set -eu; \
     case "$TARGETARCH" in \
-        amd64) wheel=https://files.pythonhosted.org/packages/a9/f5/5834c58cce005b75adf66a7fe655284b52969bf6da2fac3912b327d3c9a5/claude_agent_sdk-0.2.185-py3-none-manylinux_2_17_x86_64.whl; \
-            digest=6ec5b15eecb55d8756b1adb49e6aa9f056bbfb2df0c65ba65bab8e00144cdd52 ;; \
-        arm64) wheel=https://files.pythonhosted.org/packages/83/ec/f80ae8b206df46c6e5c9647b0122d4efb76d93ab95c0f875d20b9f359ce0/claude_agent_sdk-0.2.185-py3-none-manylinux_2_17_aarch64.whl; \
-            digest=282b115abed65be9e8b73d775308e554acf7c4278fa811eacbec08edca3b8c8d ;; \
+        amd64) wheel=https://files.pythonhosted.org/packages/51/39/f6ae2c79c7ff2bc57b5885ba90a60d3acd1f6270a988d27d4ae9c878fc76/claude_agent_sdk-0.2.200-py3-none-manylinux_2_17_x86_64.whl; \
+            digest=344b9033b3568ca50ba00b19dea6ed6fbb59dedc8dc3a6c47ab5697d978af210 ;; \
+        arm64) wheel=https://files.pythonhosted.org/packages/2e/fa/38f60347b0846fcfd478a97b375bf1515b52d66842a8aaffeff34065fe77/claude_agent_sdk-0.2.200-py3-none-manylinux_2_17_aarch64.whl; \
+            digest=d286b63b54dc1325d0e6741f72a4375af0b4d8784d19b6301881fb3ce7deb87b ;; \
         *) echo "Unsupported Claude Agent architecture: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     curl --fail --silent --show-error --location "$wheel" -o claude.whl; \
@@ -86,7 +86,7 @@ RUN set -eu; \
     chmod 0755 claude; \
     rm claude.whl
 
-FROM debian:trixie-slim AS bpmn-schemas
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS bpmn-schemas
 WORKDIR /opt/galaris-bpmn
 COPY bpmn-schemas/ ./
 COPY bpmn-schemas.sha256 ./
@@ -138,7 +138,7 @@ CMD ["bash", "-eo", "pipefail", "-c", "source ./rust-suites.sh; check_ignored_in
 
 # Pin the remote packages for both supported architectures. No need to
 # execute code-server or the remote helper inside its own runtime image.
-FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS console-bundle
+FROM rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS console-bundle
 RUN mkdir -p /work
 WORKDIR /work
 ENV TMPDIR=/work/scratch
@@ -155,30 +155,30 @@ COPY --from=console-bundle /bundle/ /opt/galaris-exec/
 COPY tests/console-sftp-fixture.sh /build/console-sftp-fixture.sh
 RUN --network=none bash /build/console-sftp-fixture.sh --disposable-docker-build
 
-FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS console-editor-amd64
-FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.144.0@sha256:b9e8056bb74bd0c4f90284c7559eddeccd38400cfedc28e64c9d3ca50fef1f83 AS console-editor-arm64
-FROM --platform=linux/amd64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS console-node-amd64
-FROM --platform=linux/arm64 node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS console-node-arm64
-FROM node:24-bookworm-slim@sha256:c86ecead9e55a5210ac1727de38a4ca840bf03dcaf34dc9749addbf383b1920c AS console-editor-deps
+FROM --platform=linux/amd64 ghcr.io/coder/code-server:4.151.0@sha256:b38b1610d4571f3d63ef45ee6382ec5737fc333224f3e2e5a10e53bcead028ea AS console-editor-amd64
+FROM --platform=linux/arm64 ghcr.io/coder/code-server:4.151.0@sha256:b38b1610d4571f3d63ef45ee6382ec5737fc333224f3e2e5a10e53bcead028ea AS console-editor-arm64
+FROM --platform=linux/amd64 node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS console-node-amd64
+FROM --platform=linux/arm64 node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS console-node-arm64
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS console-editor-deps
 WORKDIR /deps
 COPY --from=code_executor security-deps/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS console-editor-pack
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS console-editor-pack
 COPY --from=console-editor-amd64 /usr/lib/code-server/ /vscode/amd64/
 COPY --from=console-editor-arm64 /usr/lib/code-server/ /vscode/arm64/
 COPY --from=console-node-amd64 /usr/local/bin/node /vscode/amd64/lib/node
 COPY --from=console-node-arm64 /usr/local/bin/node /vscode/arm64/lib/node
-COPY --from=console-editor-deps /deps/node_modules/undici /vscode/amd64/lib/node_modules/undici
-COPY --from=console-editor-deps /deps/node_modules/undici /vscode/arm64/lib/node_modules/undici
-COPY --from=code_executor extension/ /vscode/amd64/lib/code-server/lib/vscode/extensions/galaris-repository/
-COPY --from=code_executor extension/ /vscode/arm64/lib/code-server/lib/vscode/extensions/galaris-repository/
+COPY --from=console-editor-deps /deps/node_modules/undici /vscode/amd64/lib/vscode/node_modules/undici
+COPY --from=console-editor-deps /deps/node_modules/undici /vscode/arm64/lib/vscode/node_modules/undici
+COPY --from=code_executor extension/ /vscode/amd64/lib/vscode/extensions/galaris.galaris-repository/
+COPY --from=code_executor extension/ /vscode/arm64/lib/vscode/extensions/galaris.galaris-repository/
 RUN mkdir /vscode-archives && for architecture in amd64 arm64; do \
       tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf "/vscode-archives/$architecture.tar.gz" -C "/vscode/$architecture" . || exit; \
     done
 
 # Standalone cleanup utility for remote Console installations.
-FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS console-legacy-removal
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS console-legacy-removal
 RUN apt-get update \
     && apt-get install -y --no-install-recommends zip \
     && rm -rf /var/lib/apt/lists/*
@@ -191,7 +191,7 @@ FROM pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879
 RUN mkdir /clients && cp /usr/lib/postgresql/19/bin/pg_dump /usr/lib/postgresql/19/bin/pg_restore /clients/ \
     && cp -L /usr/lib/*/libpq.so.5 /clients/
 
-FROM debian:trixie-slim AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 ARG GALARIS_BUILD_VERSION=unknown
 ARG GALARIS_BUILD_REVISION=unknown
 LABEL org.opencontainers.image.revision=$GALARIS_BUILD_REVISION

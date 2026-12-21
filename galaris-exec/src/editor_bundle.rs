@@ -104,9 +104,15 @@ pub fn prepare(release: &Path, expected_hash: &[u8]) -> io::Result<()> {
     let (offset, length) = archive(&mut executable)?;
     executable.seek(SeekFrom::Start(offset))?;
     let mut hasher = Sha256::new();
-    if io::copy(&mut (&mut executable).take(length), &mut hasher)? != length
-        || &hasher.finalize()[..] != expected_hash
-    {
+    let mut remaining = length;
+    let mut buffer = [0; 16 * 1024];
+    while remaining != 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        executable.read_exact(&mut buffer[..count])?;
+        hasher.update(&buffer[..count]);
+        remaining -= count as u64;
+    }
+    if &hasher.finalize()[..] != expected_hash {
         return Err(invalid(
             "The bundled VS Code archive does not match the Galaris signature",
         ));

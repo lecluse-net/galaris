@@ -95,7 +95,7 @@ async fn postgres_code_http_room_history_and_direct_reads_recheck_access()
     let token = encode(
         &Header::default(),
         &json!({"sub":email,"user_id":user,"session_family":nonce,"role_id":role,"exp":Utc::now().timestamp()+180}),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )?;
     let state = AppState {
         pool: pool.clone(),

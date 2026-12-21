@@ -120,7 +120,7 @@ async fn postgres_agent_team_membership_http_preserves_roles_projection_and_audi
     let signing_key = params::auth_key(&pool,&encryption).await?;
     let restricted = encode(&Header::default(), &json!({"sub":format!("writer-{tag}@example.invalid"),
         "user_id":writer,"role_id":restricted_role,"exp":Utc::now().timestamp() + 120}),
-        &EncodingKey::from_secret(signing_key.as_bytes()))?;
+        &EncodingKey::from_secret(signing_key.as_bytes()).expect("valid test signing key"))?;
     let state = AppState { pool: pool.clone(), secure_cookies: false, encryption: Some(encryption),
         shutdown: CancellationToken::new() };
     let listener = TcpListener::bind("127.0.0.1:0").await?;

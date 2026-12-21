@@ -249,7 +249,7 @@ if [[ "$mode" == embedded ]]; then
 else
     docker run --label "$label" --name "$db" --network "$net" --network-alias db-test -d \
         --tmpfs /var/lib/postgresql/data:size=1536m -e POSTGRES_DB=test_db \
-        -e POSTGRES_USER=testuser -e POSTGRES_PASSWORD=testpassword pgvector/pgvector:pg17 >/dev/null
+        -e POSTGRES_USER=testuser -e POSTGRES_PASSWORD=testpassword pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061 >/dev/null
     limit=$((SECONDS+60))
     until docker exec "$db" pg_isready -h 127.0.0.1 -U testuser -d test_db -q; do
         (( SECONDS < limit )); sleep 1

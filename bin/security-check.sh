@@ -23,7 +23,7 @@ else
     tar -xf - -C "$scan_root/source"
 fi
 
-trivy=(docker run --rm -v "$scan_root/source:/src:ro" -w /src aquasec/trivy:0.76.1)
+trivy=(docker run --rm -v "$scan_root/source:/src:ro" -w /src aquasec/trivy:0.77.0)
 if [[ ${1:-} == image ]]; then
   [[ $# == 2 ]] || { echo "Usage: $0 image IMAGE" >&2; exit 2; }
   docker save "$2" -o "$scan_root/source/image.tar"
@@ -96,9 +96,9 @@ if [[ ${1:-} == image ]]; then
 else
   "${trivy[@]}" fs --scanners vuln,secret --severity HIGH,CRITICAL \
     --ignorefile security/trivy-ignore.yaml --exit-code 1 --skip-dirs refs .
-  docker run --rm -v "$scan_root/source:/src:ro" -w /src semgrep/semgrep:1.176.0 \
+  docker run --rm -v "$scan_root/source:/src:ro" -w /src semgrep/semgrep:1.190.0 \
     semgrep scan --config p/python --config p/javascript --config p/typescript \
     --severity ERROR --exclude '**/tests/**' --exclude '**/conftest.py' \
     --exclude '**/*.test.*' --exclude '.agents' --exclude '.codex' \
-    --metrics off --error
+    --metrics off --timeout 30 --error
 fi

@@ -662,7 +662,7 @@ struct User {
 impl User {
     fn token(&self, role: i32, key: &str) -> String {
         encode(&Header::default(), &json!({"sub":self.email,"user_id":self.id,"role_id":role,"exp":Utc::now().timestamp()+120}),
-            &EncodingKey::from_secret(key.as_bytes())).unwrap()
+            &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key")).unwrap()
     }
 }
 

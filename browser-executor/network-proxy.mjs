@@ -2,6 +2,7 @@
 // then sent upstream with normal certificate/hostname verification and pinned DNS.
 import http from 'node:http';
 import https from 'node:https';
+import { isIP } from 'node:net';
 import tls from 'node:tls';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -22,6 +23,12 @@ function localCertificate() {
     } finally { await rm(directory, { recursive: true, force: true }); }
   })();
   return certificate;
+}
+
+// SNI only accepts DNS names. For an IP literal, TLS verifies the pinned host directly.
+function serverName(url) {
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  return isIP(hostname) ? '' : hostname;
 }
 
 const stripHopHeaders = headers => {
@@ -90,7 +97,7 @@ export async function startNetworkProxy({ owner, token, authorizationUrl = 'http
       const { url, address } = await authorize(targetUrl(request), request.method);
       const secure = url.protocol === 'https:';
       const upstream = (secure ? https : http).request({
-        host: address, port: url.port || (secure ? 443 : 80), servername: url.hostname.replace(/^\[|\]$/g, ''),
+        host: address, port: url.port || (secure ? 443 : 80), servername: serverName(url),
         method: request.method, path: `${url.pathname}${url.search}`,
         headers: { ...stripHopHeaders(request.headers), host: url.host },
         agent: false, timeout: 30000,
@@ -117,7 +124,7 @@ export async function startNetworkProxy({ owner, token, authorizationUrl = 'http
       const { url, address } = target;
       const secure = url.protocol === 'https:';
       const upstream = (secure ? https : http).request({
-        host: address, port: url.port || (secure ? 443 : 80), servername: url.hostname.replace(/^\[|\]$/g, ''),
+        host: address, port: url.port || (secure ? 443 : 80), servername: serverName(url),
         path: `${url.pathname}${url.search}`, agent: false, timeout: 30000,
         headers: { ...stripHopHeaders(request.headers), host: url.host, connection: 'Upgrade' },
       });

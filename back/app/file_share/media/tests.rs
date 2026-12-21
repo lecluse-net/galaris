@@ -61,7 +61,7 @@ fn media_cookie_is_scoped_to_one_player_and_separate_from_access_tokens() {
                 aud: id,
                 exp,
             },
-            &EncodingKey::from_secret(key.as_bytes()),
+            &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
         )
         .unwrap()
     };
@@ -128,7 +128,7 @@ async fn postgres_browser_media_rechecks_access_on_every_range()
         &Header::default(),
         &json!({"sub":email,"user_id":owner,"role_id":role,
         "session_family":family,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(signing_key.as_bytes()),
+        &EncodingKey::from_secret(signing_key.as_bytes()).expect("valid test signing key"),
     )?;
     let app = routes_with_root(Some(fixture.0.clone()))
         .merge(super::super::media_release::routes())

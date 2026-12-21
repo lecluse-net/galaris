@@ -74,7 +74,7 @@ fn token(fixture: &Fixture, key: &str) -> Result<String, jsonwebtoken::errors::E
         &Header::default(),
         &json!({"sub":fixture.email,"user_id":fixture.user,
         "role_id":fixture.role,"exp":Utc::now().timestamp()+180}),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )
 }
 

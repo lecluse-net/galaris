@@ -592,7 +592,7 @@ fn token(user: i32, role: i32, prefix: &str, room: Uuid, key: &str) -> String {
     encode(&Header::default(), &json!({
         "user_id":user,"role_id":role,"sub":format!("{prefix}-{}@example.invalid",room.simple()),
         "exp":chrono::Utc::now().timestamp()+600,
-    }), &EncodingKey::from_secret(key.as_bytes())).unwrap()
+    }), &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key")).unwrap()
 }
 
 async fn send(

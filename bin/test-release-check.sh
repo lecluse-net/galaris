@@ -35,7 +35,7 @@ if [[ ${UPGRADE_CAPTURE:-0} == 1 ]]; then
   fi
   exit 0
 fi
-if [[ " $* " == *' aquasec/trivy:0.76.1 '* ]]; then
+if [[ " $* " == *' aquasec/trivy:0.77.0 '* ]]; then
   if [[ " $* " == *' image --input '* ]]; then
     if [[ " $* " == *' --vex '* ]]; then cat "$IMAGE_ASSESSMENT"; else cat "$IMAGE_FINDINGS"; fi
     exit 0
@@ -51,7 +51,7 @@ if [[ " $* " == *' /verify.py '* ]]; then
   printf '{"package":"linux-libc-dev","verified_headers":1,"kernel_payload_present":false}\n'
   exit "${HEADER_PROOF_EXIT:-0}"
 fi
-if [[ " $* " == *' semgrep/semgrep:1.176.0 '* ]]; then exit "${SAST_EXIT:-0}"; fi
+if [[ " $* " == *' semgrep/semgrep:1.190.0 '* ]]; then exit "${SAST_EXIT:-0}"; fi
 SH
 cat > "$case_root/commands/gh" <<'SH'
 #!/usr/bin/env bash
@@ -95,7 +95,7 @@ printf 'synthetic local data\n' > untracked-secret.txt
 bash bin/security-check.sh source "$RELEASE_REF"
 git show "$RELEASE_REF:README.md" > "$case_root/expected-readme"
 cmp "$case_root/expected-readme" "$SNAPSHOT_README"
-grep -q 'semgrep/semgrep:1.176.0' "$CALLS"
+grep -q 'semgrep/semgrep:1.190.0' "$CALLS"
 echo 'PASS: exact committed snapshot, uncommitted data excluded'
 
 for conclusion in failure cancelled skipped timed_out neutral; do
@@ -142,8 +142,8 @@ echo 'PASS: missing, stale, fork, PR, pending and superseded successes cannot qu
 
 green
 SCANNER_EXIT=23 blocked
-grep -q 'aquasec/trivy:0.76.1' "$CALLS"
-if grep -q 'semgrep/semgrep:1.176.0' "$CALLS"; then exit 1; fi
+grep -q 'aquasec/trivy:0.77.0' "$CALLS"
+if grep -q 'semgrep/semgrep:1.190.0' "$CALLS"; then exit 1; fi
 green
 GH_FAIL=1 blocked
 green
@@ -154,7 +154,7 @@ green
 bash bin/check-release.sh > "$case_root/output" 2>&1
 grep -q "$RELEASE_REF" "$case_root/output"
 grep -q "$RELEASE_REF" "$GITHUB_STEP_SUMMARY"
-grep -q 'semgrep/semgrep:1.176.0' "$CALLS"
+grep -q 'semgrep/semgrep:1.190.0' "$CALLS"
 echo 'PASS: exact-commit security CI plus fresh scans qualify and retain a summary'
 
 # Execute the actual folded Quality result gate with synthetic job outcomes.
@@ -227,7 +227,7 @@ echo 'PASS: public API checks preserve exact-commit, pagination and failure requ
 
 green
 if SCANNER_EXIT=23 RELEASE_DIR="$case_root/candidate" bash bin/build-release.sh > "$case_root/output" 2>&1; then exit 1; fi
-grep -q 'aquasec/trivy:0.76.1' "$CALLS"
+grep -q 'aquasec/trivy:0.77.0' "$CALLS"
 if grep -q 'docker .* build' "$CALLS"; then exit 1; fi
 test ! -e "$case_root/candidate"
 echo 'PASS: source findings stop bundle creation before image builds'

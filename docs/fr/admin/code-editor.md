@@ -2,7 +2,7 @@
 
 # Configurer l’éditeur de code conversationnel
 
-Le runtime `code-executor` supervise code-server 4.141.0, dont l’image et le digest sont
+Le runtime `code-executor` supervise code-server 4.151.0, dont l’image et le digest sont
 figés dans `code-executor/Dockerfile`. La passerelle intégrée au backend utilise
 `/api/code/gateway/` sur la même URL que Galaris et revalide les sessions HTTP et WebSocket.
 Ne publiez pas le broker sur 8766 ni les sockets Unix de code-server.

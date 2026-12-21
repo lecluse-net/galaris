@@ -120,7 +120,7 @@ async fn postgres_messenger_discovery_and_permission_scope() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let web = jsonwebtoken::encode(&jsonwebtoken::Header::default(), &json!({"sub":email,"user_id":owner,"role_id":role,"exp":chrono::Utc::now().timestamp()+120}),&jsonwebtoken::EncodingKey::from_secret(key.as_bytes())).unwrap();
+    let web = jsonwebtoken::encode(&jsonwebtoken::Header::default(), &json!({"sub":email,"user_id":owner,"role_id":role,"exp":chrono::Utc::now().timestamp()+120}),&jsonwebtoken::EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key")).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api/messenger", listener.local_addr().unwrap());
     let router = routes().merge(crate::app::chat::room_list_router::routes()).merge(crate::app::chat::history_router::coexist_routes()).with_state(AppState {

@@ -82,7 +82,7 @@ async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only(
             &Header::default(),
             &json!({"sub":email,"user_id":user,"role_id":role,"session_family":family,
                 "exp":Utc::now().timestamp()+120}),
-            &EncodingKey::from_secret(signing_key.as_bytes()),
+            &EncodingKey::from_secret(signing_key.as_bytes()).expect("valid test signing key"),
         )
         .unwrap()
     };

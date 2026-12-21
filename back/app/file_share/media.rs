@@ -101,7 +101,7 @@ fn validate(token: &str, key: &str, id: Uuid) -> Result<Grant, ApiError> {
     validation.set_required_spec_claims(&["aud", "exp"]);
     let grant = decode::<Grant>(
         token,
-        &DecodingKey::from_secret(key.as_bytes()),
+        &DecodingKey::from_secret(key.as_bytes()).map_err(|_| unauthenticated())?,
         &validation,
     )
     .map_err(|_| unauthenticated())?
@@ -196,7 +196,7 @@ async fn prepare(
     let token = encode(
         &Header::default(),
         &grant,
-        &EncodingKey::from_secret(key(&state).await?.as_bytes()),
+        &EncodingKey::from_secret(key(&state).await?.as_bytes()).map_err(|_| ApiError::internal())?,
     )
     .map_err(|_| ApiError::internal())?;
     let path = format!("{BASE}/{id}");

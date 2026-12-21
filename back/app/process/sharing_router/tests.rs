@@ -440,7 +440,7 @@ pub(in crate::app::process) fn token((id, role, email): &User, key: &str) -> Str
         &json!({
             "sub": email, "user_id": id, "role_id": role, "exp": Utc::now().timestamp()+120,
         }),
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
     )
     .unwrap()
 }

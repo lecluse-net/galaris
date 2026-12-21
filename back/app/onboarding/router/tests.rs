@@ -50,7 +50,7 @@ impl Principal {
                 "sub": self.email, "user_id": self.id, "role_id": self.role,
                 "exp": Utc::now().timestamp() + 120,
             }),
-            &EncodingKey::from_secret(key.as_bytes()),
+            &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
         )?)
     }
 }

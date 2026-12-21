@@ -53,7 +53,7 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     let token = encode(
         &Header::default(),
         &json!({"sub":email,"user_id":user,"role_id":role,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(signature.as_bytes()),
+        &EncodingKey::from_secret(signature.as_bytes()).expect("valid test signing key"),
     )?;
     let (feed, connection): (i32, i32) = sqlx::query_as(
         "WITH s AS (

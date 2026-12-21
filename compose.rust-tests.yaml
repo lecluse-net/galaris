@@ -1,6 +1,6 @@
 services:
     postgres:
-        image: pgvector/pgvector:pg17
+        image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         command: ["postgres", "-c", "wal_level=logical"]
         environment:
             PGSERVICEFILE: /var/lib/postgresql/data/dbadmin-pg-service.conf

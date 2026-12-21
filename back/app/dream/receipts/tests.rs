@@ -55,7 +55,7 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
         false,
     )?);
     let signing_key =
-        EncodingKey::from_secret(params::auth_key(&pool, &encryption).await?.as_bytes());
+        EncodingKey::from_secret(params::auth_key(&pool, &encryption).await?.as_bytes()).expect("valid test signing key");
     let token = encode(
         &Header::default(),
         &json!({

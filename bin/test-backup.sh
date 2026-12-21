@@ -52,7 +52,7 @@ cat > "$backup_test_root/compose.yaml" <<EOF
 name: $backup_test_project
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     environment:
       POSTGRES_USER: testuser
       POSTGRES_PASSWORD: synthetic-backup-test-password
@@ -64,7 +64,7 @@ services:
       timeout: 5s
       retries: 30
   backend:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     entrypoint: [sleep, infinity]
     stop_grace_period: 1s
     env_file: [.env]
@@ -118,12 +118,12 @@ printf '{"purpose":"archive probe"}\n' > "$run_root/input.json"
 chmod 600 "$result" "$run_root/input.json"
 cat >> "$backup_test_root/compose.yaml" <<EOF_CONFIG
   ssh-executor:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     entrypoint: [sleep, infinity]
     stop_grace_period: 1s
     volumes: [./data:/data]
   frontend:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
     entrypoint: [sleep, infinity]
     stop_grace_period: 1s
 networks:
@@ -248,7 +248,7 @@ test ! -e "$backup_test_root/data/files/extra"
 echo 'PASS: full archive replaces files only with explicit matching scope'
 
 # Replace the disposable PG17 cluster with a fresh PG19 cluster at the same endpoint.
-sed -i '0,/pgvector:pg17/s//pgvector:pg19/; s|tmpfs: \[/var/lib/postgresql/data\]|tmpfs: [/var/lib/postgresql]|' "$backup_test_root/compose.yaml"
+sed -i '0,/pgvector:1\.0\.0-pg17/s/pgvector:1\.0\.0-pg17.*$/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837/; s|tmpfs: \[/var/lib/postgresql/data\]|tmpfs: [/var/lib/postgresql]|' "$backup_test_root/compose.yaml"
 "${compose[@]}" up -d --wait --no-build postgres
 probe_sql() {
     "${compose[@]}" exec -T postgres psql -U testuser -d test_db -v ON_ERROR_STOP=1 -Atq -c "$1"

@@ -468,7 +468,7 @@ fn signed_access(
             session_family: family,
             role,
         },
-        &EncodingKey::from_secret(key.as_bytes()),
+        &EncodingKey::from_secret(key.as_bytes()).map_err(|_| ApiError::internal())?,
     )
     .map_err(|_| ApiError::internal())
 }
@@ -509,7 +509,7 @@ async fn refresh(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
         .and_then(|token| {
             decode::<PreviousRole>(
                 token,
-                &DecodingKey::from_secret(key.as_bytes()),
+                &DecodingKey::from_secret(key.as_bytes()).ok()?,
                 &validation,
             )
             .ok()

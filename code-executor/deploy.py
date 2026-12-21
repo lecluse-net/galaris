@@ -18,7 +18,7 @@ import urllib.request
 from editor_support import credential, diagnostic_text
 
 
-VERSION = "4.141.0"
+VERSION = "4.151.0"
 
 # Only these fixed diagnostics may cross the SSH boundary. Never return the
 # exception text, Docker stderr, paths or credentials to the application.

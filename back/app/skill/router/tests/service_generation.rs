@@ -3,7 +3,7 @@ mod native;
 
 async fn session(pool: &PgPool, user: i32, key: &str) -> String {
     let (email,role):(String,i32)=sqlx::query_as("SELECT u.email,a.role_id FROM public.users u JOIN public.assignments a ON a.user_id=u.id WHERE u.id=$1").bind(user).fetch_one(pool).await.unwrap();
-    jsonwebtoken::encode(&jsonwebtoken::Header::default(), &json!({"sub":email,"user_id":user,"role_id":role,"exp":chrono::Utc::now().timestamp()+120}),&jsonwebtoken::EncodingKey::from_secret(key.as_bytes())).unwrap()
+    jsonwebtoken::encode(&jsonwebtoken::Header::default(), &json!({"sub":email,"user_id":user,"role_id":role,"exp":chrono::Utc::now().timestamp()+120}),&jsonwebtoken::EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key")).unwrap()
 }
 
 #[tokio::test]

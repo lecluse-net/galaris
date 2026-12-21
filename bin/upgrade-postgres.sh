@@ -18,7 +18,7 @@ metadata=$({
     .[0] as $config | .[1][0] as $pg | $config.services.postgres as $target |
     ($pg.Config.Env | map(split("=") | {(.[0]): (.[1:] | join("="))}) | add) as $env |
     $config.volumes.postgres_data.name as $volume |
-    if $target.image != "pgvector/pgvector:pg19" or
+    if $target.image != "pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837" or
        $pg.Config.Labels["com.docker.compose.project"] != $config.name or
        $pg.Config.Labels["com.docker.compose.service"] != "postgres" or
        $pg.Config.Labels["com.docker.compose.oneoff"] != "False" or
@@ -29,7 +29,12 @@ metadata=$({
        $pg.Mounts[0].Name != $volume or $pg.Mounts[0].RW != true or
        $pg.Mounts[0].Destination != (if $env.PG_MAJOR == "17" then "/var/lib/postgresql/data" else "/var/lib/postgresql" end) or
        $env.PGDATA != (if $env.PG_MAJOR == "17" then "/var/lib/postgresql/data" else "/var/lib/postgresql/"+$env.PG_MAJOR+"/docker" end) or
-       $pg.Config.Image != ("pgvector/pgvector:pg"+$env.PG_MAJOR) or
+       ($pg.Config.Image != ("pgvector/pgvector:pg"+$env.PG_MAJOR) and
+        $pg.Config.Image != ({
+          "17": "pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061",
+          "18": "pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d",
+          "19": $target.image
+        }[$env.PG_MAJOR])) or
        any(["POSTGRES_DB","POSTGRES_USER","POSTGRES_PASSWORD"][]; . as $key | $env[$key] != $target.environment[$key])
     then error("Installed PostgreSQL identity, storage or settings differ from Compose") end |
     [$env.PG_MAJOR,$pg.State.Status,$pg.Image,$volume,$env.POSTGRES_USER,$pg.Config.Labels["com.docker.compose.project.working_dir"]]
@@ -109,7 +114,7 @@ docker volume inspect "$volume" --format '{{.Name}}'
 users=$(docker ps --filter "volume=$volume" --quiet)
 [[ -z $users ]] || fail 'PostgreSQL volume is still in use.'
 "${compose[@]}" pull --policy missing postgres
-target=$(docker image inspect --format '{{.Id}}' pgvector/pgvector:pg19)
+target=$(docker image inspect --format '{{.Id}}' pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837)
 echo "Copying PostgreSQL $major to 19. The old cluster will be retained."
 docker run --rm --pull never --network none --entrypoint tar "$image" \
     -C / -cf - "usr/lib/postgresql/$major" "usr/share/postgresql/$major" |

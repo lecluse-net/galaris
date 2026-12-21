@@ -705,6 +705,10 @@ test('cancelled late connections preserve the working server and allow retry', a
 
 test('launcher supports the keyboard and renders in light, dark and narrow windows', async () => {
   const launcher = await launch()
+  // The DOM can be ready before Electron shows the native window.
+  await expect.poll(() => client!.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().find(win => win.webContents.getURL() === 'galaris-desktop://launcher/index.html')?.isVisible()
+  )).toBe(true)
   for (const colorScheme of ['light', 'dark'] as const) {
     await launcher.emulateMedia({ colorScheme })
     await launcher.screenshot({ path: `../artifacts/desktop/launcher-${colorScheme}.png` })

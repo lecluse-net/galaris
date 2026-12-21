@@ -135,7 +135,7 @@ impl Verifier {
             return Ok(None);
         }
         let key = sessions::signing_key(state).await?;
-        let decoder = DecodingKey::from_secret(key.as_bytes());
+        let decoder = DecodingKey::from_secret(key.as_bytes()).map_err(|_| ApiError::internal())?;
         let mut validation = Validation::new(Algorithm::HS256);
         validation.leeway = 0;
         validation.validate_nbf = true;

@@ -459,7 +459,7 @@ async fn fixture(router: Router<AppState>) -> Fixture {
     let token = encode(
         &Header::default(),
         &json!({"sub":owner_email,"user_id":owner,"role_id":role,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(signing_key.as_bytes()),
+        &EncodingKey::from_secret(signing_key.as_bytes()).expect("valid test signing key"),
     )
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1204,7 +1204,7 @@ async fn postgres_personal_workspace_team_revocation_and_private_appointments() 
         Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false).unwrap();
     let signature = params::auth_key(&f.pool, &key).await.unwrap();
     let other=encode(&Header::default(),&json!({"sub":recipient,"user_id":f.other,"role_id":f.role,"exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(signature.as_bytes())).unwrap();
+        &EncodingKey::from_secret(signature.as_bytes()).expect("valid test signing key")).unwrap();
     let get = |url: &str, token: &str| f.client.get(url).bearer_auth(token).send();
     let calendar: Value = get(&format!("{api}/calendars/personal"), &f.token)
         .await

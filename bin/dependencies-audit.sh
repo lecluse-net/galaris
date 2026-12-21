@@ -48,7 +48,7 @@ printf '[]\n' > "$output/scans.json"
 scanner=(docker run "${isolated[@]}" -v "$work/snapshot:/snapshot:ro"
   -v "$work/scanner-tmp:/tmp"
   -v "$work/images:/images:ro" -v "$output:/report" -v "$root/artifacts/dependencies/.cache:/cache"
-  aquasec/trivy:0.76.1)
+  aquasec/trivy:0.77.0)
 scan() {
   local name=$1 status=0
   shift

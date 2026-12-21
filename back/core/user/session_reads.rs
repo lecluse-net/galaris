@@ -101,7 +101,7 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
         encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(key.as_bytes()),
+            &EncodingKey::from_secret(key.as_bytes()).expect("valid test signing key"),
         )
         .unwrap()
     };

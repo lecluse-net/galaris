@@ -874,7 +874,7 @@ async fn assert_work_full_without_parent_receipt(
         &Header::default(),
         &json!({"sub":email,"user_id":requester,"role_id":role,
                 "exp":Utc::now().timestamp()+120}),
-        &EncodingKey::from_secret(signing_key.as_bytes()),
+        &EncodingKey::from_secret(signing_key.as_bytes()).expect("valid test signing key"),
     )?;
     let app = crate::app::work::native_router::routes().with_state(AppState {
         pool: pool.clone(),
