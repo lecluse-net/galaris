@@ -326,7 +326,6 @@ async fn restore(
         let output = editor.public(&mut tx, id).await?;
         upload.commit(tx, crate::core::events::Fact::DocumentRevisionRestored).await?;
         super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
-        super::super::after_document_updates(&state.pool, &[id], actor.user.id).await;
         return Ok(Json(output));
     }
     let format_version = head.native_data_version.ok_or_else(unavailable)?;

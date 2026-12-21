@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use reqwest::Client;
 use serde_json::Value;
@@ -34,17 +34,34 @@ async fn postgres_document_editor_publishes_canonical_rich_text_and_preserves_hi
     let mut tx = pool.begin().await.unwrap();
     let (owner, owner_token) = user(&mut tx, &["DOCUMENT_EDIT"]).await;
     let (member, member_token) = user(&mut tx, &["DOCUMENT_EDIT"]).await;
+    let password = "Synthetic document owner+42";
+    let email: String = sqlx::query_scalar(
+        "UPDATE public.users SET hashed_password=$2 WHERE id=$1 RETURNING email",
+    )
+    .bind(owner)
+    .bind(bcrypt::hash(password, 4).unwrap())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/api/documents", listener.local_addr().unwrap());
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let base = format!("{origin}/api/documents");
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
+    let encryption =
+        crate::core::params::crypto::Encryption::from_master_key(Some(&master), false).unwrap();
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,
-        encryption: None,
+        encryption: Some(Arc::new(encryption)),
         shutdown: CancellationToken::new(),
     };
     let server = tokio::spawn(async move {
-        axum::serve(listener, crate::app::document::routes().with_state(state))
+        let router = crate::app::document::routes()
+            .merge(crate::core::user::routes())
+            .with_state(state);
+        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
             .await
             .unwrap()
     });
@@ -55,7 +72,37 @@ async fn postgres_document_editor_publishes_canonical_rich_text_and_preserves_hi
         .timeout(Duration::from_secs(8))
         .build()
         .unwrap();
-    let initial = reply(client.post(&base).bearer_auth(&owner_token).json(&json!({"title":"Synthetic rich text","owner_kind":"user","owner_id":owner,"document_format":"text"})), StatusCode::CREATED).await;
+    let login = reply(
+        client.post(format!("{origin}/api/auth/login-json"))
+            .json(&json!({"email":email,"password":password})),
+        StatusCode::OK,
+    ).await;
+    let session = login["access_token"].as_str().unwrap();
+    let create = |token: &str, title: &str| {
+        reply(
+            client.post(&base).bearer_auth(token).json(&json!({
+                "title":title,"owner_kind":"user","owner_id":owner,"document_format":"text"
+            })),
+            StatusCode::CREATED,
+        )
+    };
+    // Two writers in the same web session must each get a durable private
+    // document. Reopen through the owner's independent API token.
+    let (first, second) = tokio::join!(
+        create(session, "Synthetic first draft"),
+        create(session, "Synthetic second draft"),
+    );
+    assert_ne!(first["id"], second["id"]);
+    for (created, title) in [(first, "Synthetic first draft"), (second, "Synthetic second draft")] {
+        let id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+        let opened = reply(
+            client.get(format!("{base}/{id}")).bearer_auth(&owner_token),
+            StatusCode::OK,
+        ).await;
+        assert_eq!(opened["item"]["title"], title);
+        assert_eq!(opened["item"]["owner_user_id"], owner);
+    }
+    let initial = create(&owner_token, "Synthetic rich text").await;
     let id = Uuid::parse_str(initial["id"].as_str().unwrap()).unwrap();
     let path = format!("{base}/{id}");
     let attachment = Uuid::new_v4();

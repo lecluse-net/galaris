@@ -5,6 +5,19 @@ use serde_json::json;
 use std::io::{Cursor, Write};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+#[test]
+fn office_preview_escapes_text_and_stops_before_later_pages_and_sheets() {
+    let docx = archive_bytes(&[("word/document.xml", br#"<w:document xmlns:w="urn:test"><w:body>
+        <w:p><w:t>&lt;script&gt;</w:t></w:p><w:br w:type="page"/><w:t>later</w:t>
+        </w:body></w:document>"#)]);
+    assert_eq!(office_preview(&docx, "docx").as_deref(), Some("<p>&lt;script&gt;</p>"));
+    let ods = archive_bytes(&[("content.xml", br#"<sheet xmlns:t="urn:test">
+        <t:table><t:p>123</t:p></t:table><t:table><t:p>456</t:p></t:table></sheet>"#)]);
+    assert_eq!(office_preview(&ods, "ods").as_deref(), Some("<p>123</p>"));
+    assert!(office_preview(&ods, "docx").is_none());
+    assert!(office_preview(b"invalid archive", "ods").is_none());
+}
+
 fn archive_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, data) in files {

@@ -181,6 +181,16 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
         )
         .await?;
     }
+    // Even an otherwise valid personal note cannot create a Document node.
+    let mut document = input.clone();
+    document["node_kind"] = json!("document");
+    unpack(
+        send(Method::POST, &endpoint, &edit_token, &document, true)
+            .send()
+            .await?,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await?;
     let created = unpack(
         send(Method::POST, &endpoint, &edit_token, &input, true)
             .send()

@@ -124,6 +124,40 @@ pub(super) fn zip_part(file: &[u8], name: &str, limit: usize) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
+// Extract text from the first sheet or up to the first explicit page break.
+// The isolated renderer receives escaped paragraphs, never the source archive.
+pub(in crate::app::document) fn office_preview(file: &[u8], extension: &str) -> Option<String> {
+    let (part, container) = match extension {
+        "docx" => ("word/document.xml", "body"),
+        "ods" => ("content.xml", "table"),
+        _ => return None,
+    };
+    let xml = zip_part(file, part, 2 * 1024 * 1024).ok()?;
+    let doc = roxmltree::Document::parse_with_options(
+        std::str::from_utf8(&xml).ok()?,
+        roxmltree::ParsingOptions { nodes_limit: 100_000, ..Default::default() },
+    ).ok()?;
+    let body = doc.descendants().find(|node| node.tag_name().name() == container)?;
+    let mut text = String::new();
+    for node in body.descendants() {
+        let tag = node.tag_name().name();
+        if text.len() >= 8192 || tag == "lastRenderedPageBreak"
+            || tag == "br" && node.attributes().any(|a| a.name() == "type" && a.value() == "page")
+        {
+            break;
+        }
+        if matches!(tag, "p" | "br") {
+            text.push('\n');
+        } else if node.is_text() && node.ancestors().take(16).any(|p| {
+            p.tag_name().name() == if extension == "docx" { "t" } else { "p" }
+        }) {
+            text.extend(node.text()?.chars().take(8192 - text.len()));
+        }
+    }
+    let text = text.trim();
+    (!text.is_empty()).then(|| plain(text))
+}
+
 fn office(file: &[u8], part: &str, limit: usize) -> Result<String, ApiError> {
     let source = zip_part(file, part, limit.min(16 * 1024 * 1024))?;
     let doc = roxmltree::Document::parse(

@@ -14,7 +14,7 @@ export async function layoutDocumentRendering(html: string, signal: AbortSignal,
     FORBID_ATTR: ['srcdoc', 'srcset', 'action', 'formaction', 'autofocus', 'contenteditable', 'autoplay'],
   })
   // DOMPurify returns an inert tree. Filter resources there, before loading any document.
-  const doc = clean.ownerDocument
+  const doc = clean?.ownerDocument
   if (!doc) throw new Error('Document rendering unavailable')
   doc.querySelectorAll('[src]').forEach(element => {
     if (element.localName !== 'img' || !rasterSource.test(element.getAttribute('src') ?? '')) element.removeAttribute('src')

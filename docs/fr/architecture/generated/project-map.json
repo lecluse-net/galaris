@@ -1526,6 +1526,7 @@
           "back/app/document/import/archive.rs",
           "back/app/document/resource_cleanup.rs",
           "back/app/document/source.rs",
+          "back/app/document/thumbnail/attachment.rs",
           "back/app/document/work_files.rs"
         ],
         "source": "app.document",
@@ -17035,7 +17036,7 @@
         "declared_path": "/api/documents/import",
         "file": "back/app/document/import.rs",
         "handler": "upload",
-        "line": 36,
+        "line": 37,
         "method": "POST",
         "module": "app.document"
       },
@@ -17043,7 +17044,7 @@
         "declared_path": "/api/documents/import-archive",
         "file": "back/app/document/import.rs",
         "handler": "expand",
-        "line": 37,
+        "line": 38,
         "method": "POST",
         "module": "app.document"
       },

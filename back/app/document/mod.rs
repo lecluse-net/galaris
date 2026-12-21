@@ -21,6 +21,8 @@ pub(crate) mod data_lifecycle;
 mod export_pdf;
 pub(crate) mod file_change;
 mod folder_collections;
+#[cfg(target_os = "linux")]
+pub(crate) use folder_collections::message_folder;
 mod formats;
 mod plugin_content;
 pub(crate) mod file_browser;

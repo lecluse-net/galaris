@@ -323,7 +323,7 @@ tests remain authoritative for behavior.
 | `app.document` | `core.http` | `back/app/document/attachment_metadata.rs`, `back/app/document/classification/folders.rs`, `back/app/document/data_lifecycle/revisions.rs`, `back/app/document/file_change.rs`, `back/app/document/goal_tracking.rs`, `back/app/document/library_facets.rs`, `back/app/document/mod.rs`, `back/app/document/source.rs`, `back/app/document/summary.rs`, `back/app/document/text_attachments.rs`, `back/app/document/text_edit/attachments.rs`, `back/app/document/work_files/data.rs` |
 | `app.document` | `core.outbound_https` | `back/app/document/attachment_metadata/upload/web.rs` |
 | `app.document` | `core.params` | `back/app/document/data_lifecycle/summary.rs` |
-| `app.document` | `core.storage` | `back/app/document/attachment_metadata.rs`, `back/app/document/attachment_metadata/changes.rs`, `back/app/document/attachment_metadata/stored.rs`, `back/app/document/attachment_metadata/upload.rs`, `back/app/document/data_lifecycle.rs`, `back/app/document/data_lifecycle/upload.rs`, `back/app/document/file_browser.rs`, `back/app/document/import.rs`, `back/app/document/import/archive.rs`, `back/app/document/resource_cleanup.rs`, `back/app/document/source.rs`, `back/app/document/work_files.rs` |
+| `app.document` | `core.storage` | `back/app/document/attachment_metadata.rs`, `back/app/document/attachment_metadata/changes.rs`, `back/app/document/attachment_metadata/stored.rs`, `back/app/document/attachment_metadata/upload.rs`, `back/app/document/data_lifecycle.rs`, `back/app/document/data_lifecycle/upload.rs`, `back/app/document/file_browser.rs`, `back/app/document/import.rs`, `back/app/document/import/archive.rs`, `back/app/document/resource_cleanup.rs`, `back/app/document/source.rs`, `back/app/document/thumbnail/attachment.rs`, `back/app/document/work_files.rs` |
 | `app.document` | `core.user` | `back/app/document/create.rs`, `back/app/document/data_lifecycle/sharing_changes.rs`, `back/app/document/mcp_reads.rs`, `back/app/document/ownership.rs`, `back/app/document/ownership/batch.rs` |
 | `app.document` | `core.websocket` | `back/app/document/file_change.rs`, `back/app/document/goal_tracking.rs`, `back/app/document/mod.rs`, `back/app/document/realtime.rs`, `back/app/document/topic_assignment.rs` |
 | `app.documentation` | `core.dbadmin` | `back/app/documentation/models.rs` |
@@ -1718,8 +1718,8 @@ No cyclic component detected.
 | GET | `/api/documents/folder-collections/{folder_id}` | `app.document` | `page` | `back/app/document/folder_collections.rs:22` |
 | GET | `/api/documents/formats` | `app.document` | `formats` | `back/app/document/formats.rs:17` |
 | GET | `/api/documents/import-formats` | `app.document` | `import_formats` | `back/app/document/formats.rs:18` |
-| POST | `/api/documents/import` | `app.document` | `upload` | `back/app/document/import.rs:36` |
-| POST | `/api/documents/import-archive` | `app.document` | `expand` | `back/app/document/import.rs:37` |
+| POST | `/api/documents/import` | `app.document` | `upload` | `back/app/document/import.rs:37` |
+| POST | `/api/documents/import-archive` | `app.document` | `expand` | `back/app/document/import.rs:38` |
 | POST | `/api/documents/library` | `app.document` | `browse` | `back/app/document/library.rs:22` |
 | GET | `/api/documents/keywords` | `app.document` | `keywords` | `back/app/document/library_facets.rs:25` |
 | GET | `/api/documents/folders` | `app.document` | `folders` | `back/app/document/library_facets.rs:26` |

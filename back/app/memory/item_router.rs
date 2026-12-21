@@ -265,6 +265,9 @@ async fn create(
     let mut tx = state.pool.begin().await?;
     let access = authorize_agent(&mut tx, &actor, Some(input.owner_agent_id), EDIT, true).await?;
     editorial_client(&headers)?;
+    if input.other.get("node_kind").and_then(Value::as_str) == Some("document") {
+        return Err(invalid("Create documents through the Documents API."));
+    }
     if !create_options(&input)
         || input
             .title

@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 mod archive;
 mod convert;
+pub(super) use convert::office_preview;
 mod maps;
 #[cfg(test)]
 pub(super) mod tests;

@@ -37,6 +37,38 @@ fn invalid() -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid folder query")
 }
 
+fn collection_query() -> String {
+    include_str!("folder_collections.sql")
+        .replace("/* catalogue rights */", &live_acl::catalogue_rights())
+}
+
+/// A Chat reference gives neither participant access. Resolve the same
+/// metadata as the folder browser for each, without listing the children.
+#[cfg(target_os = "linux")]
+pub(crate) async fn message_folder(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &Actor,
+    agent: i32,
+    id: Uuid,
+) -> Result<Option<Value>, sqlx::Error> {
+    let Some(reader) = live_acl::Reader::lock(tx, actor).await? else {
+        return Ok(None);
+    };
+    let sql = collection_query();
+    let mut folder = None;
+    for selected in [None, Some(agent)] {
+        folder = sqlx::query_scalar::<_, Value>(&sql)
+            .bind(id).bind(actor.user.id).bind(selected)
+            .bind(false).bind(reader.global).bind(false)
+            .bind(true).bind("").bind(0_i64).bind(1_i32)
+            .fetch_optional(&mut **tx).await?;
+        if folder.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(folder)
+}
+
 async fn page(
     State(state): State<AppState>,
     actor: Actor,
@@ -61,8 +93,7 @@ async fn page(
     if let Some(agent) = filters.agent_id {
         source::require_agent(&mut tx, &actor, agent, global).await?;
     }
-    let sql = include_str!("folder_collections.sql")
-        .replace("/* catalogue rights */", &live_acl::catalogue_rights());
+    let sql = collection_query();
     let row: Option<(Value, Value, i64)> = sqlx::query_as(&sql)
         .bind(id).bind(actor.user.id).bind(filters.agent_id)
         .bind(false).bind(global).bind(false)

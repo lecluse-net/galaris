@@ -109,6 +109,29 @@ impl Reader {
     ) -> Option<Vec<u8>> {
         let media = source.media.split(';').next()?.trim().to_ascii_lowercase();
         let name = source.name.to_ascii_lowercase();
+        if let Some((_, extension @ ("docx" | "ods"))) = name.rsplit_once('.') {
+            if source.size > 16 * 1024 * 1024 {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            file.take(source.size + 1).read_to_end(&mut bytes).await.ok()?;
+            if bytes.len() as u64 != source.size {
+                return None;
+            }
+            let extension = extension.to_owned();
+            let preview = tokio::task::spawn_blocking(move || {
+                let html = crate::app::document::import::office_preview(&bytes, &extension)?;
+                let file = crate::core::storage::sealed_file(html.as_bytes()).ok()?;
+                Some(file_share::ManagedDownload {
+                    file: tokio::fs::File::from_std(file),
+                    name: "excerpt.html".into(),
+                    media_type: "text/html".into(),
+                    size: html.len() as u64,
+                    sha256: String::new(),
+                })
+            }).await.ok()??;
+            return file_share::render_thumbnail(preview).await;
+        }
         let html = !file_response::source_code(&name, &media)
             && (media == "text/html" || name.ends_with(".html") || name.ends_with(".htm"));
         if html || url.is_some() {

@@ -54,6 +54,46 @@ test('library reopens immediately but drops invalidated or expired rows even whe
   }
 })
 
+test('restoring Text after a conflict requires the current revision and reopens the restored content', async ({ page }) => {
+  const state = await library(page, 7)
+  const version = { revision: 1, document_format: 'text', format_version: 1, media_type: 'text/html',
+    author_agent_id: null, author_user_id: 1, created_at: state.item.created_at }
+  const content = '<p>Earlier content</p>'
+  const revisions = '**/api/documents/doc-a/content-revisions'
+  await jsonRoute(page, revisions + '?*', { items: [version], total: 1, limit: 50, offset: 0, has_more: false })
+  await jsonRoute(page, revisions + '/1', { ...version, content })
+  await page.route(revisions + '/1/diff', route => route.fulfill({ json: {
+    revision: 1, current_revision: state.item.revision, additions: 1, deletions: 1, hunks: [],
+  } }))
+  const attempts = []
+  await page.route(revisions + '/1/restore', route => {
+    attempts.push(route.request().postDataJSON().expected_revision)
+    if (attempts.length === 1) {
+      state.item = { ...state.item, revision: 4, lock_version: 4, payload: { text: '<p>Concurrent update</p>' } }
+      return route.fulfill({ status: 409, json: { detail: 'Revision conflict' } })
+    }
+    state.item = { ...state.item, revision: 5, lock_version: 5, payload: { text: content } }
+    return route.fulfill({ json: state.item })
+  })
+  const editor = page.locator('[data-editor-surface]')
+  for (const body of ['Working copy', 'Concurrent update']) {
+    await mount(page, 'app/document/components/DocumentEditor.vue', { props: { documentId: 'doc-a', agentId: 7 }, privileges: ['DOCUMENT_EDIT'] })
+    await expect(editor).toContainText(body)
+    await page.getByRole('button', { name: 'Open content history', exact: true }).click()
+    await page.getByRole('button', { name: 'Preview', exact: true }).click()
+    await expect(page.getByText('Earlier content', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Restore this version', exact: true }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Restore this version', exact: true }).click()
+    if (body === 'Working copy') {
+      await expect(page.getByText(/The content could not be restored/)).toBeVisible()
+      await expect(page.getByRole('dialog')).toBeVisible()
+    }
+  }
+  await expect(editor).toContainText('Earlier content')
+  await expect(page.getByLabel('Title', { exact: true })).toHaveValue(state.item.title)
+  expect(attempts).toEqual([3, 4])
+})
+
 test('mobile repeated deletion survives a delayed autosave acknowledgement and reopening', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const state = await library(page, 7)

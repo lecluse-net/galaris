@@ -244,7 +244,20 @@ pub(super) async fn page(
     let fallback = request.input["geometry_limit"].as_u64().map(|size| {
         std::mem::replace(&mut request.input["limit"], json!(size))
     });
-    sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
+    if request.input["geometry_limit"].as_u64().is_some_and(|size| size > 500) {
+        // Immediately after a bulk import PostgreSQL can still estimate one node,
+        // rescanning every link per node. Plan the extended 3D window separately
+        // from the ordinary paginated request on the same pooled connection.
+        sqlx::query(
+            "SELECT set_config('jit','off',true),
+                    set_config('plan_cache_mode','force_custom_plan',true),
+                    set_config('enable_nestloop','off',true)",
+        )
+        .execute(&mut *db)
+        .await?;
+    } else {
+        sqlx::query("SET LOCAL jit = off").execute(&mut *db).await?;
+    }
     let mut current = request.load(&mut db, actor.user.id).await?;
     if let Some(limit) = fallback.filter(|_| current.edges_truncated) {
         request.input["limit"] = limit;
