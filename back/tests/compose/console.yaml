@@ -15,7 +15,7 @@ services:
             default:
                 aliases: [console-legacy]
         build:
-            context: ./ssh-executor
+            context: ../../../ssh-executor
         security_opt:
             - no-new-privileges:true
         volumes:

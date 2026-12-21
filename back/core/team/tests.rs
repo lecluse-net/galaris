@@ -201,7 +201,7 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
     );
     // Login and API tokens exercise their production extractors. No authentication bypass.
     // The test runner's `unit` container has no master-key environment value;
-    // DbAdmin has already seeded the test-only key in compose.rust-tests.yaml.
+    // DbAdmin has already seeded the test-only key in back/tests/compose/base.yaml.
     let key = std::env::var("ENCRYPTION_MASTER_KEY")
         .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
     let encryption = Encryption::from_master_key(Some(&key), false).unwrap();

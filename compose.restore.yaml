@@ -1,7 +1,7 @@
 # The two databases share only a disposable PostgreSQL instance.
 services:
   postgres:
-    extends: {file: compose.rust-tests.yaml, service: postgres}
+    extends: {file: back/tests/compose/base.yaml, service: postgres}
   backend:
     extends: {file: compose.test-dbadmin.yaml, service: dbadmin}
     build:

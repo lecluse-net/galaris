@@ -1,7 +1,7 @@
 # The test peer never receives a Docker socket. Relay only synthetic frames
 # from this private project to the same disposable sandboxes as process_python.
 source bin/process-sandbox-fixture.sh
-compose+=(-f compose.rust-process.yaml)
+compose+=(-f back/tests/compose/process.yaml)
 export PROCESS_BROWSER_FIXTURE=1
 docker build --target sandbox --tag "$project-sandbox" process-runner
 docker build --target calculation --tag "$project-calculation" process-runner

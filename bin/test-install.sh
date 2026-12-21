@@ -50,6 +50,12 @@ for network in galaris_net executor_net browser_egress; do
     slot=$((slot + 1))
 done
 make update > "$run_dir/update.log" 2>&1
+# Credentials survive in their volumes. No initializer should remain in the project.
+initializers=$("${compose[@]}" ps --all --quiet browser-secrets code-secrets)
+if [[ -n "$initializers" ]]; then
+    echo "Credential initialization left containers in the runtime project." >&2
+    exit 1
+fi
 dbadmin_runs() {
     "${compose[@]}" exec -T postgres sh -ec 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM public.dbadmin_runs"'
 }

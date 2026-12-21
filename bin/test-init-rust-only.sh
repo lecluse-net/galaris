@@ -98,7 +98,7 @@ for mode in embedded external; do
         if grep -q ' up -d .* postgres$' "$TRACE"; then exit 1; fi
         grep -q 'dbadmin empty-database --compose$' "$TRACE"
     fi
-    grep -q ' compose.rust-only.yaml build --pull$' "$TRACE"
+    grep -q -- '--profile provision -f compose.rust-only.yaml build --pull$' "$TRACE"
     test -s "$site/artifacts/online/compose.json"
     grep -q 'compose.online.yaml .*compose.rust-only.yaml up -d' "$TRACE"
     grep -q ' nginx -s reload ' "$TRACE"

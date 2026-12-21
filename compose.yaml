@@ -58,11 +58,6 @@ services:
             - executor_control:/data/ssh-executor/run:ro
             - code_credentials:/run/galaris-code:ro
             - browser_credentials:/run/galaris-browser:ro
-        depends_on:
-            browser-secrets:
-                condition: service_completed_successfully
-            code-secrets:
-                condition: service_completed_successfully
         build:
             context: ./back
             target: runtime
@@ -187,9 +182,6 @@ services:
         group_add: ["19998"]
         volumes:
             - browser_credentials:/run/galaris-browser:ro
-        depends_on:
-            browser-secrets:
-                condition: service_completed_successfully
         networks:
             - executor_net
             - browser_egress
@@ -274,8 +266,6 @@ services:
         volumes:
             - code_credentials:/run/galaris-code:ro
             - code_profiles:/var/lib/galaris-code
-        depends_on:
-            code-secrets: { condition: service_completed_successfully }
         networks: [executor_net, browser_egress]
         read_only: true
         tmpfs: ["/tmp:size=256m,mode=1777"]

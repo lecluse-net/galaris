@@ -11,7 +11,7 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 39 declared frontend modules;
-- 710 backend dependency edges;
+- 708 backend dependency edges;
 - 239 frontend dependency edges;
 - 450 edges between `app`/`bridge` domains;
 - 114 directly bidirectional domain pairs;
@@ -842,8 +842,6 @@ tests remain authoritative for behavior.
 | `core.authorize` | `core.params` | `back/core/authorize/accessors.rs` |
 | `core.authorize` | `core.store` | `back/core/authorize/catalogue.rs` |
 | `core.authorize` | `core.user` | `back/core/authorize/audience.rs`, `back/core/authorize/mod.rs` |
-| `core.dbadmin` | `core.backup_validation` | `back/core/dbadmin/volume/python.rs` |
-| `core.dbadmin` | `core.params` | `back/core/dbadmin/volume.rs` |
 | `core.dbadmin` | `core.settings` | `back/core/dbadmin/driver/postgresql/connection.rs` |
 | `core.dbadmin` | `core.store` | `back/core/dbadmin/dataset.rs`, `back/core/dbadmin/mod.rs`, `back/core/dbadmin/table.rs`, `back/core/dbadmin/table/load.rs` |
 | `core.params` | `core.dbadmin` | `back/core/params/mod.rs`, `back/core/params/models.rs` |

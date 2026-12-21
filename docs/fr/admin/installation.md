@@ -102,18 +102,9 @@ sans changer de révision Git.
   Prévoyez des volumes neufs ou des répertoires de données vides et une base vide.
   DbAdmin Rust prépare le volume, initialise PostgreSQL et vérifie les secrets
   internes avant l’ouverture du service.
-- **Installation Python depuis les sources**. Pour `0.3.1` et la révision Python
-  de `main` (`9d41762d`), prévoyez un arrêt. Terminez les travaux en cours et
-  vérifiez une sauvegarde cohérente de PostgreSQL, du volume de données, des
-  fichiers sur disque séparé et des clés. Conservez les images et la configuration
-  d’origine. Lancez `make stop` avec l’ancienne version et gardez les conteneurs
-  arrêtés. Passez aux nouvelles sources dans le même répertoire, puis lancez
-  `make update`. Conservez le projet Compose, `APP_ENV`, les paramètres PostgreSQL,
-  la clé de chiffrement et les montages de `backend`. Si la migration échoue,
-  consultez `artifacts/updates/` et relancez `make update` avec les mêmes sources.
-  Pour revenir à Python, restaurez ensemble la base et les fichiers d’avant
-  migration. Les autres installations historiques nécessitent une version
-  intermédiaire compatible.
+  Les deux conteneurs qui préparent les secrets des exécuteurs sont supprimés
+  après leur exécution. Les secrets restent dans leurs volumes dédiés.
+- **Mises à jour**. La mise à jour directe exige une installation Rust existante.
 - **Renommage du service sur une installation depuis les sources**. Si le service
   s’appelle encore `rust-backend`, lancez `make stop` avec les anciens fichiers
   Compose avant de changer de version. Remplacez ce nom par `back` dans vos

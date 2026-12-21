@@ -6,7 +6,7 @@ update_journal_command new-source-installation new_project
 update_stage pull
 update_journal_command compose-pull "${runtime[@]}" pull --ignore-buildable
 update_stage build
-build=("${runtime[@]}" build)
+build=("${base[@]}" --profile provision -f compose.rust-only.yaml build)
 if [[ "${APP_ENV:-prod}" != dev ]]; then build+=(--pull); fi
 update_journal_command compose-build "${build[@]}"
 

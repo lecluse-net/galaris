@@ -2,7 +2,7 @@
 # Chromium has no external route, including during the general Work suite.
 services:
     browser-secrets:
-        build: ./browser-executor
+        build: ../../../browser-executor
         user: "0:19998"
         command: ["node", "provision-credential.mjs"]
         network_mode: none
@@ -10,7 +10,7 @@ services:
             - browser_test_credentials:/run/galaris-browser
 
     browser-executor:
-        build: ./browser-executor
+        build: ../../../browser-executor
         init: true
         group_add: ["19998"]
         volumes:

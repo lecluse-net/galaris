@@ -5,6 +5,11 @@
 # volume subpath and enables cleanup of the legacy Chat mount here only.
 services:
     backend: !reset null
+    # Installation provisions credentials with disposable one-off containers.
+    browser-secrets:
+        profiles: [provision]
+    code-secrets:
+        profiles: [provision]
 
     back:
         labels:

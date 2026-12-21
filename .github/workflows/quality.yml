@@ -204,17 +204,10 @@ jobs:
           retention-days: 7
 
   restore:
-    name: Restore and runtime recovery / ${{ matrix.baseline }}
+    name: Restore and runtime recovery
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.full == true }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        # Keep both Python layouts even after main and the latest release move to Rust.
-        baseline: [previous-release, "0.3.1", "9d41762d8cc78cb75245a167d01ed1d617f13703"]
-    env:
-      UPGRADE_FROM: ${{ matrix.baseline }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -224,23 +217,24 @@ jobs:
           cp .env.example .env
           sed -i 's/^APP_ENV=prod$/APP_ENV=test/' .env
           bash bin/update-secrets.sh
-      - if: matrix.baseline == 'previous-release'
-        run: make tests-restore
-      - name: Select previous semantic release tag
-        if: matrix.baseline == 'previous-release'
+      - run: make tests-restore
+      - name: Select previous compatible release or parent
         run: |
           set -euo pipefail
-          previous=$(git tag --merged HEAD^ --sort=-version:refname |
-            awk '/^[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found = 1 }')
-          [[ -n "$previous" ]] || { echo 'No previous semantic release tag found.' >&2; exit 1; }
-          printf 'UPGRADE_FROM=%s\n' "$previous" >> "$GITHUB_ENV"
+          previous=HEAD^
+          tags=$(git tag --merged HEAD^ --sort=-version:refname)
+          while read -r tag; do
+            [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            git cat-file -e "$tag:back/Cargo.toml" 2>/dev/null || continue
+            git cat-file -e "$tag:compose.rust-only.yaml" 2>/dev/null || continue
+            previous=$tag
+            break
+          done <<< "$tags"
+          echo "UPGRADE_FROM=$previous" >> "$GITHUB_ENV"
           echo "Upgrade baseline: $previous ($(git rev-parse "$previous^{commit}"))"
       - name: Rehearse populated database upgrade
-        # The dedicated 0.3.1 job already covers that release.
-        if: matrix.baseline != 'previous-release' || env.UPGRADE_FROM != '0.3.1'
         run: make tests-upgrade
-      - if: matrix.baseline == 'previous-release'
-        run: make tests-executor
+      - run: make tests-executor
 
   dependency-review:
     name: Dependency review

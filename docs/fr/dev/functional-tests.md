@@ -2117,16 +2117,8 @@ Les collisions avec un document Texte indépendant sont refusées sans perte de 
 jointe, ainsi qu'un Dataset et sa révision. Il vérifie les API et refus d'accès après
 convergence Rust, une seconde synchronisation et la restauration avec l'ancien binaire.
 
-Pour les sources Python, lancez `UPGRADE_FROM=0.3.1 make tests-upgrade` et
-`UPGRADE_FROM=9d41762d make tests-upgrade` (dernier `main` Python). Ces essais
-exécutent `make update` sur des installations jetables avec PostgreSQL intégré
-ou externe. Ils comparent le travail historique, les identités, les droits et
-les fichiers, puis contrôlent la session d’origine à travers la passerelle.
-Les exécuteurs Code et Navigateur doivent toujours accepter les mêmes clés
-après la migration et après son rejeu. Les essais vérifient le refus sur site
-actif, avec une clé différente ou face à une base externe vide. Ils couvrent
-la reprise après contention du verrou DbAdmin et après une interruption
-juste avant ou juste après le retrait du conteneur Python.
+Les scénarios de mise à jour refusent les installations Python, même arrêtées,
+et les migrations interrompues avant toute modification des services.
 
 La qualification des schémas intermédiaires, de la séparation Memory et des interruptions
 après expansion reste documentée dans les essais de l'ancien moteur.

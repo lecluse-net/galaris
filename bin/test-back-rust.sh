@@ -50,16 +50,17 @@ case "$scope" in
         scope=--filter
         ;;
 esac
-project="galaris-rust-tests-$$"
+# Keep cleanup local to this run even when another checkout reuses the PID.
+project="galaris-tests-$$-$RANDOM"
 export GALARIS_RUST_TEST_NETWORK="${project}-network"
 network_created=false
 browser_network_created=false
-compose=(docker compose --env-file /dev/null -p "$project" -f compose.rust-tests.yaml)
+compose=(docker compose --env-file /dev/null -p "$project" -f back/tests/compose/base.yaml)
 if [[ "$scope" == "--checkout" ]]; then compose+=(--profile checkout); fi
-if [[ "$scope" == "--console-admin" ]]; then compose+=(-f compose.rust-console-tests.yaml); fi
-if [[ "$scope" == "--events" ]]; then compose+=(-f compose.rust-events.yaml); fi
-if [[ "$scope" == "--process-python" ]]; then compose+=(-f compose.rust-process.yaml); fi
-if [[ "$scope" == "--agent-browser" ]]; then compose+=(-f compose.rust-agent.yaml); fi
+if [[ "$scope" == "--console-admin" ]]; then compose+=(-f back/tests/compose/console.yaml); fi
+if [[ "$scope" == "--events" ]]; then compose+=(-f back/tests/compose/events.yaml); fi
+if [[ "$scope" == "--process-python" ]]; then compose+=(-f back/tests/compose/process.yaml); fi
+if [[ "$scope" == "--agent-browser" ]]; then compose+=(-f back/tests/compose/agent.yaml); fi
 
 remove_project_images() {
     local images image users failed=0
@@ -91,7 +92,7 @@ cleanup() {
         if [[ "$scope" == --auth* ]]; then diagnostic_services+=(smtp rust-cutover); fi
         "${compose[@]}" logs --no-color --tail 120 "${diagnostic_services[@]}" >&2 || true
     fi
-    if ! "${compose[@]}" down --volumes; then
+    if ! "${compose[@]}" down --volumes --remove-orphans; then
         echo 'Failed to remove the isolated Rust test stack.' >&2
         if ((status == 0)); then status=1; fi
     fi
@@ -126,7 +127,7 @@ start_browser_executor() {
     export GALARIS_BROWSER_TEST_NETWORK="${project}-browser"
     create_test_network "$GALARIS_BROWSER_TEST_NETWORK" --internal
     browser_network_created=true
-    compose+=(-f compose.rust-browser-tests.yaml)
+    compose+=(-f back/tests/compose/browser.yaml)
     "${compose[@]}" up --build --detach --wait --wait-timeout 60 browser-executor
 }
 
@@ -190,7 +191,7 @@ agent_database_tests() {
     local browser_test=app::work::native_router::tests::explicit_exec::browser::postgres_work_http_browser_session_is_private_and_released
     local options=()
     if [[ -z "$scope" || "$scope" == --agentic || "$scope" == --quick || "$scope" == --filter ]]; then
-        compose+=(-f compose.rust-media-tests.yaml)
+        compose+=(-f back/tests/compose/media.yaml)
     fi
     if [[ "$scope" == --quick && "$RUST_TEST_COVERAGE" == 1 ]]; then
         options+=(-v "$coverage_dir:/reports" -e RUST_TEST_COVERAGE=1)
@@ -385,14 +386,14 @@ if [[ "$scope" == "--agent-browser" ]]; then
     "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 postgres
     for spec in "${playwright[@]}"; do
         if [[ "${spec##*/}" == provider-usage.spec.mjs* ]]; then
-            compose+=(-f compose.rust-provider-tests.yaml)
+            compose+=(-f back/tests/compose/provider.yaml)
             "${compose[@]}" up --no-build --detach --wait agent-ui
             "${compose[@]}" run --rm -T --no-deps --entrypoint sh agent-browser provider-tls.sh
             break
         fi
     done
     if "$plugin_test"; then
-        compose+=(-f compose.rust-plugin-tests.yaml)
+        compose+=(-f back/tests/compose/plugin.yaml)
     fi
     "${compose[@]}" run --rm --no-deps --user 0:0 --entrypoint chown backend 65534:65534 /data/files
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
@@ -473,7 +474,7 @@ if [[ "$scope" == "--console-admin" ]]; then
 fi
 
 if [[ "$scope" == "--document" ]]; then
-    compose+=(-f compose.rust-document-tests.yaml)
+    compose+=(-f back/tests/compose/document.yaml)
     "${compose[@]}" build backend
     "${compose[@]}" up --detach --wait --wait-timeout 60 postgres
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
@@ -500,7 +501,7 @@ if [[ "$scope" == "--document" ]]; then
 fi
 
 if [[ "$scope" == --auth* ]]; then
-    compose+=(-f compose.rust-auth-tests.yaml)
+    compose+=(-f back/tests/compose/auth.yaml)
     auth_services=(backend auth-client smtp)
     if [[ "$scope" == --auth ]]; then auth_services+=(unit); fi
     "${compose[@]}" build "${auth_services[@]}"
@@ -531,7 +532,7 @@ if [[ "$scope" == --auth* ]]; then
 fi
 
 if [[ "$scope" == --quick ]]; then
-    compose+=(-f compose.rust-quick.yaml)
+    compose+=(-f back/tests/compose/quick.yaml)
     start_unit_database
     if [[ -z "$coverage_filter" || "$coverage_filter" == --main ]]; then
         prepare_dbadmin_databases
@@ -4253,7 +4254,7 @@ test "$(database -c "SELECT value FROM params WHERE name = 'AUTH_SECRET_KEY'")" 
 
 # Keep background workers offline until schema and data migration tests finish.
 # The server's multimedia worker needs a managed FileStore for readiness.
-compose+=(-f compose.rust-document-tests.yaml)
+compose+=(-f back/tests/compose/document.yaml)
 disk_store=$(database -c "SELECT id FROM public.file_stores WHERE code='disk'")
 "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 backend
 "${compose[@]}" exec -T backend sh -ec 'printf "%s\n" "$1" > "$GALARIS_FILE_ROOT/.store-uuid"' _ "$disk_store"

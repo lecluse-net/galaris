@@ -1,6 +1,6 @@
 services:
     events-samba:
-        build: ./back/tests/samba
+        build: ../samba
         tmpfs:
             - /shares
         healthcheck:
@@ -21,7 +21,7 @@ services:
         tmpfs:
             - /data/skills:size=16m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
         extends:
-            file: compose.rust-tests.yaml
+            file: base.yaml
             service: backend
         image: ${COMPOSE_PROJECT_NAME}-backend
         environment:
@@ -30,12 +30,12 @@ services:
     events-client:
         image: node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
         volumes:
-            - ./back/tests/events.mjs:/probe/events.mjs:ro
-            - ./back/tests/events-commands.mjs:/probe/events-commands.mjs:ro
+            - ../events.mjs:/probe/events.mjs:ro
+            - ../events-commands.mjs:/probe/events-commands.mjs:ro
         entrypoint: ["node", "/probe/events.mjs"]
     events-ui:
         build:
-            context: ./front
+            context: ../../../front
             target: prod-stage
         healthcheck:
             test: [CMD, wget, -q, --spider, http://127.0.0.1:8484/]
@@ -43,9 +43,9 @@ services:
             timeout: 3s
             retries: 30
     events-browser:
-        build: ./e2e
+        build: ../../../e2e
         init: true
         network_mode: service:events-ui
         volumes:
-            - ./back/tests/events-browser.mjs:/tests/events-browser.mjs:ro
+            - ../events-browser.mjs:/tests/events-browser.mjs:ro
         entrypoint: ["node", "/tests/events-browser.mjs"]

@@ -28,7 +28,7 @@ if [[ -n "${UPGRADE_PREVIOUS_RUST_IMAGE:-}" ]]; then
   test "$(awk '$2 ~ /^galaris-release-rust-back:/ {print $1}' "$evidence/IMAGE_IDS")" = "$candidate_id"
   RESTORE_TEST_IMAGE="$candidate_id" bash bin/test-restore.sh --upgrade "$previous_id"
   tests_sha256=$(sha256sum bin/test-upgrade.sh bin/test-restore.sh back/tests/document-accounts.sh \
-    compose.restore.yaml compose.rust-tests.yaml compose.test-dbadmin.yaml back/core/release.rs back/core/release/*.rs \
+    compose.restore.yaml back/tests/compose/base.yaml compose.test-dbadmin.yaml back/core/release.rs back/core/release/*.rs \
     | sha256sum | cut -d ' ' -f1)
   docker run --rm --pull never --network none --read-only --user "$(id -u):$(id -g)" \
     -v "$evidence:/evidence" "$candidate_id" release record-upgrade /evidence \
@@ -66,21 +66,6 @@ else
   previous_ref=$(git rev-parse --verify --end-of-options "$ref^{commit}")
   git archive "$previous_ref" | tar -x -C "$upgrade_root"
   previous_source=$upgrade_root
-  # Never execute a retired server against operator configuration. These two
-  # archived source fixtures are independent of immutable release evidence.
-  case "$previous_ref" in
-    57185cde3413abe9dfdb4cfd33a6071b80cdb188) python_version=0.3.1 ;;
-    9d41762d8cc78cb75245a167d01ed1d617f13703) python_version=main ;;
-    *) python_version= ;;
-  esac
-  if [[ -n "$python_version" ]]; then
-    env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" \
-      BUILDX_CONFIG="${BUILDX_CONFIG:-}" BUILDX_BUILDER="${BUILDX_BUILDER:-}" \
-      RUST_TEST_PROFILE="${RUST_TEST_PROFILE:-release}" \
-      UPGRADE_CANDIDATE_RUST_IMAGE="${UPGRADE_CANDIDATE_RUST_IMAGE:-}" \
-      bash bin/test-upgrade-python.sh "$previous_source" "$python_version" "$previous_ref"
-    exit
-  fi
 fi
 if [[ ! -f "$previous_source/back/Cargo.toml" || ! -f "$previous_source/compose.rust-only.yaml" ||
       ! -f "$previous_source/compose.test-dbadmin.yaml" ]]; then

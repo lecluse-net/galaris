@@ -36,7 +36,7 @@ cleanup() {
     exit "$rc"
 }
 if [[ -z "${ONLINE_TEST_IMAGE:-}" ]]; then
-    docker compose --env-file /dev/null -p "$project" -f compose.rust-tests.yaml build backend
+    docker compose --env-file /dev/null -p "$project" -f back/tests/compose/base.yaml build backend
     ONLINE_TEST_IMAGE="$project-backend"
 fi
 export ONLINE_TEST_IMAGE

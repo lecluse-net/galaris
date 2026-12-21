@@ -32,14 +32,6 @@ d’avant migration et le stockage correspondant, puis utilisez les images d’o
 `make tests-install` exerce une première installation sur des volumes jetables.
 `make tests-backup` exerce les commandes de sauvegarde et de restauration.
 
-La migration directe des sources Python `0.3.1` et de la dernière révision Python
-de `main` (`9d41762d`) exige une [installation arrêtée](../admin/installation.md).
-Le serveur Rust vérifie le projet, le propriétaire des données, les volumes, la
-connexion PostgreSQL et la clé de signature chiffrée avant toute convergence.
-Il prépare les nouveaux répertoires avec l’identité d’origine. En cas d’échec
-de DbAdmin, conservez les conteneurs arrêtés et relancez `make update` avec
-les mêmes sources. Le serveur Python ne doit plus démarrer sur la base migrée.
-
 Pour qualifier des images locales sur des données historiques jetables, lancez
 `bash bin/test-rust-deployment.sh` avec `RUST_DEPLOYMENT_PREVIOUS_IMAGE`,
 `RUST_DEPLOYMENT_TEST_IMAGE` (Rust) et `RUST_DEPLOYMENT_TEST_FRONT_IMAGE` (frontend).

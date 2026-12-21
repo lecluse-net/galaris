@@ -10,7 +10,7 @@ qualification=(docker run --rm --pull never --network none --read-only --user "$
   -v "$RELEASE_DIR:/evidence" "$candidate_rust_id" release)
 "${qualification[@]}" check-upgrade /evidence
 RESTORE_TEST_IMAGE="$candidate_rust_id" bash bin/test-restore.sh
-browser_sources=(bin/test-back-rust.sh bin/test-network.sh compose.release-agent.yaml compose.rust-agent.yaml
+browser_sources=(bin/test-back-rust.sh bin/test-network.sh compose.release-agent.yaml back/tests/compose/agent.yaml
   back/tests/agent/*.mjs back/tests/agent/*.sql e2e/*.mjs e2e/specs/*.mjs
   front/core/util/sanitizeHtml.ts front/core/util/resourceUri.ts)
 bash bin/test-e2e.sh
@@ -35,7 +35,7 @@ while read -r image_id image_tag; do
   bash bin/security-check.sh image "$image_id"
 done < "$RELEASE_DIR/IMAGE_IDS"
 tests_sha256=$(sha256sum bin/test-release.sh bin/test-e2e.sh bin/security-check.sh "${browser_sources[@]}" \
-  e2e/Dockerfile e2e/package*.json e2e/page-errors.mjs bin/test-restore.sh bin/upgrade-postgres.sh back/tests/document-accounts.sh compose.restore.yaml compose.rust-tests.yaml compose.test-dbadmin.yaml \
+  e2e/Dockerfile e2e/package*.json e2e/page-errors.mjs bin/test-restore.sh bin/upgrade-postgres.sh back/tests/document-accounts.sh compose.restore.yaml back/tests/compose/base.yaml compose.test-dbadmin.yaml \
   bin/test-release-standalone.sh compose.e2e.yaml compose.release-e2e.yaml compose.release-standalone.yaml \
   back/core/release.rs back/core/release/*.rs e2e/fixtures/browser-token \
   | sha256sum | cut -d ' ' -f1)

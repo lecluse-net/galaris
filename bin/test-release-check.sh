@@ -317,9 +317,9 @@ echo 'PASS: a source rehearsal cannot qualify an immutable release'
 
 green
 native_evidence="$case_root/native-evidence"
-mkdir -p "$native_evidence" back/tests back/core/release
+mkdir -p "$native_evidence" back/tests/compose back/core/release
 touch back/tests/document-accounts.sh back/core/release.rs back/core/release/tests.rs \
-  compose.restore.yaml compose.rust-tests.yaml compose.test-dbadmin.yaml
+  compose.restore.yaml back/tests/compose/base.yaml compose.test-dbadmin.yaml
 native_previous="sha256:$(printf '%064d' 42)"
 native_candidate="sha256:$(printf '%064d' 43)"
 echo "$native_candidate galaris-release-rust-back:synthetic" > "$native_evidence/IMAGE_IDS"

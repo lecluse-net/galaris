@@ -99,16 +99,9 @@ and keeps the current Git revision.
 - **New project**. The command initializes the installation from source. Use new
   volumes or empty data directories and an empty database. Rust DbAdmin prepares
   the volume, initializes PostgreSQL and checks internal secrets before startup.
-- **Python source installation**. For `0.3.1` and Python `main` (`9d41762d`),
-  schedule an outage. Finish running jobs and verify a coordinated backup of
-  PostgreSQL, the data volume, any separate file disk and keys. Keep the
-  original images and configuration. Run `make stop` with the previous version
-  and retain the stopped containers. Switch to the new sources in the same
-  directory and run `make update`. Keep the Compose project, `APP_ENV`, PostgreSQL
-  settings, encryption key and `backend` mounts. If migration fails, inspect
-  `artifacts/updates/` and retry `make update` with the same sources. To roll back
-  to Python, restore the pre-upgrade database and files together. Other historical
-  layouts require a compatible intermediate release.
+  The two containers that provision executor credentials are removed when they
+  finish. Their credentials remain in dedicated volumes.
+- **Updates**. Direct updates require an existing Rust installation.
 - **Renaming a source installation’s service**. If the service is still named
   `rust-backend`, run `make stop` with the previous Compose files before switching
   revisions. Rename the service to `back` in local overrides, then run `make update`

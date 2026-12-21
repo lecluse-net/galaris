@@ -8,7 +8,7 @@ services:
             - runner-public:/runner-public:ro
     python-peer:
         build:
-            context: ./back/tests
+            context: ../../tests
             dockerfile: auth-client.Dockerfile
         read_only: true
         user: "0:0"
@@ -19,8 +19,8 @@ services:
             - ${TMPDIR:-/run/fixture}:mode=0700,nosuid,nodev,noexec
         volumes:
             - runner-public:/runner-public
-            - ./process-runner/supervisor.py:/client/supervisor.py:ro
-            - ./back/tests/process_peer.py:/client/process_peer.py:ro
+            - ../../../process-runner/supervisor.py:/client/supervisor.py:ro
+            - ../process_peer.py:/client/process_peer.py:ro
         command: ["/client/process_peer.py"]
         healthcheck:
             test: ["CMD", "test", "-s", "/runner-public/ca.pem"]

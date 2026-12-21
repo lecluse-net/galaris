@@ -128,10 +128,16 @@ update_check_fence() {
         echo 'Invalid DbAdmin pending marker.' >&2
         return 2
     fi
+    local checkpoint
+    for checkpoint in "$update_dbadmin_pending"/python-*; do
+        if [[ -e "$checkpoint" || -L "$checkpoint" ]]; then
+            echo "Interrupted Python migration. Recover with the original version before updating." >&2
+            return 2
+        fi
+    done
 }
 
 update_converge_application() {
-    local -a dependency_args=()
     update_stage backend-stop
     # Persist the fence before stopping anything. A failed or interrupted update
     # leaves the old containers stopped so restore can inspect their metadata.
@@ -144,40 +150,19 @@ update_converge_application() {
     update_journal_command compose-stop docker compose "$@" stop frontend back || return
     if [[ ${embedded_postgres_upgrade:-false} == true ]]; then
         update_stage embedded-postgres
-        if [[ ${python_upgrade:-false} == true ]]; then
-            # The historical database probe starts the original container.
-            update_journal_command stop-probed-postgres docker compose "$@" stop postgres || return
-        fi
         update_journal_command upgrade-postgres bash bin/upgrade-postgres.sh migrate "$@" || return
-        if [[ ${python_upgrade:-false} == true ]]; then
-            update_journal_command resume-probed-postgres docker compose "$@" up -d --no-deps \
-                --no-build --no-recreate --pull never --wait --wait-timeout 180 postgres || return
-        fi
     fi
     update_stage rust-schema
     echo 'Synchronizing the PostgreSQL schema and reference data with Rust DbAdmin...'
-    if [[ "${python_upgrade:-false}" == true ]]; then
-        # The verified database is already running. Do not recreate it or
-        # start newly built dependencies during historical convergence.
-        dependency_args=(--no-deps)
-    fi
-    update_journal_command rust-dbadmin-synchronize docker compose "$@" run "${dependency_args[@]}" \
+    update_journal_command rust-dbadmin-synchronize docker compose "$@" run \
         --rm -T --interactive=false --pull never --entrypoint /usr/local/bin/galaris-backend \
         back dbadmin synchronize || return
-    if [[ "${python_upgrade:-false}" == true ]]; then
-        update_journal_command verify-internal-secrets docker compose "$@" run --no-deps --rm -T \
-            --pull never --entrypoint /usr/local/bin/galaris-backend back dbadmin verify-internal-secrets || return
-    fi
     update_stage backend-reset
-    if [[ "${python_upgrade:-false}" == true ]]; then
-        python_replace_server "$@" || return
-    elif [[ -n "${previous_server:-}" ]]; then
+    if [[ -n "${previous_server:-}" ]]; then
         update_journal_command remove-previous-server docker rm "$previous_server" || return
     fi
     update_journal_command edge-reset "${online_stack[@]}" rm --stop --force edge browser-executor || return
-    if [[ "${python_upgrade:-false}" != true ]]; then
-        update_journal_command compose-reset docker compose "$@" rm --force frontend back || return
-    fi
+    update_journal_command compose-reset docker compose "$@" rm --force frontend back || return
     update_journal_command dbadmin-unfence rmdir -- "$update_dbadmin_pending"
 }
 
