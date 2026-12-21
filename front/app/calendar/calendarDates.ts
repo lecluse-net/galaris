@@ -29,11 +29,34 @@ export function visibleDays(day: string, view: CalendarView): string[] {
   const end = addMonths(first, 1), days = Math.round((Date.parse(end) - Date.parse(start)) / 86400000)
   return Array.from({ length: Math.ceil(days / 7) * 7 }, (_, n) => addDays(start, n))
 }
+/** A day boundary may skip midnight or cross it twice. User-entered times remain strict. */
+export function dayStart(day: string, timezone: string): string {
+  const midnight = `${day}T00:00`
+  try {
+    const instant = zonedInstant(midnight, timezone)
+    if (wallTime(new Date(Date.parse(instant) - 1), timezone).slice(0, 10) < day) return instant
+  } catch (error) {
+    if (!(error instanceof Error) || error.message !== 'invalidDate') throw error
+  }
+  // Only for transition days, locate the first second whose local date reaches the target.
+  const utc = Date.parse(`${midnight}:00Z`) / 1000
+  let low = utc - 86400, high = utc + 86400
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2)
+    if (wallTime(new Date(mid * 1000), timezone).slice(0, 10) < day) low = mid
+    else high = mid
+  }
+  return new Date(high * 1000).toISOString()
+}
 /** API windows are capped at 32 days; a month grid may cover six weeks. */
 export function queryWindows(days: string[], timezone: string): { start: string; end: string }[] {
   const result: { start: string; end: string }[] = []
   // 31 local days stay below 32 elapsed days even across a DST change.
-  for (let n = 0; n < days.length; n += 31) result.push({ start: zonedInstant(`${days[n]}T00:00`, timezone), end: zonedInstant(`${addDays(days[Math.min(n + 30, days.length - 1)]!, 1)}T00:00`, timezone) })
+  for (let n = 0; n < days.length; n += 31) {
+    const start = dayStart(days[n]!, timezone)
+    const end = dayStart(addDays(days[Math.min(n + 30, days.length - 1)]!, 1), timezone)
+    if (start < end) result.push({ start, end })
+  }
   return result
 }
 export function eventOnDay(event: CalendarEvent, day: string, timezone: string): boolean {

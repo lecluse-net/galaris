@@ -488,11 +488,18 @@ pub(super) async fn mutate(
                     return Err(denied());
                 }
                 let sql = if action == "topic" {
-                    // Project writes are serialized. Replace the association in this transaction.
-                    sqlx::query("DELETE FROM project_task_topics WHERE task_id=$1")
-                        .bind(id)
-                        .execute(&mut **db)
-                        .await?;
+                    // A legacy task can have several visible links. Roll back an
+                    // ambiguous replacement until the user unlinks them individually.
+                    let removed = sqlx::query(
+                        "DELETE FROM project_task_topics l USING topics o
+                         WHERE l.task_id=$1 AND o.id=l.topic_id AND o.deleted_at IS NULL",
+                    )
+                    .bind(id)
+                    .execute(&mut **db)
+                    .await?;
+                    if removed.rows_affected() > 1 {
+                        return Err(conflict());
+                    }
                     "INSERT INTO project_task_topics(task_id,topic_id) VALUES($1,$2)"
                 } else {
                     "DELETE FROM project_task_topics WHERE task_id=$1 AND topic_id=$2"

@@ -154,10 +154,12 @@ test('HTTP failures retain server details and explain server errors without deta
   assert.match(error.message, /HTTP 502 Bad Gateway/)
   assert.match(error.message, /journaux/)
   assert.doesNotMatch(error.message, /<html>/)
+  assert.equal(client.apiResponseDetail(error), null)
   const validation = Object.assign(networkFailure(), { response: { status: 422, data: { detail: [{ loc: ['body', 'name'], msg: 'Required field' }] } } })
   await assert.rejects(client.rejectRequest(validation))
   assert.match(client.apiErrorDetail(validation), /body.name: Required field/)
   assert.match(client.apiErrorDetail(validation), /HTTP 422/)
+  assert.equal(client.apiResponseDetail(validation), 'body.name: Required field')
 })
 
 test('a failed session renewal receives the same explicit network explanation', async () => {

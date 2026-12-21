@@ -232,8 +232,8 @@ async fn postgres_project_tasks() {
     );
     let parent = manager.create("Release preparation", None).await;
     let task = manager.create("Topic assignment", None).await;
-    for title in ["Packaging", "Delivery"] {
-        let topic = Uuid::new_v4();
+    let historical = Uuid::new_v4();
+    for (topic, title) in [(historical, "Packaging"), (Uuid::new_v4(), "Delivery")] {
         sqlx::query("INSERT INTO topics(id,title,description) VALUES($1,$2,'A fixture')")
             .bind(topic)
             .bind(title)
@@ -247,6 +247,23 @@ async fn postgres_project_tasks() {
         );
     }
     let topic = manager.get(task).await["topics"][0]["id"].clone();
+    // Historical tasks can have multiple associations. Only an explicit unlink
+    // may remove one of them until a single topic remains.
+    sqlx::query("INSERT INTO project_task_topics(task_id,topic_id) VALUES($1,$2)")
+        .bind(task as i32)
+        .bind(historical)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = manager.get(task).await;
+    assert_eq!(before["topics"].as_array().unwrap().len(), 2);
+    manager.reject(task, "topic", json!({"topic_id":topic})).await;
+    assert_eq!(manager.get(task).await["topics"], before["topics"]);
+    manager.apply(task, "untopic", json!({"topic_id":historical})).await;
+    assert_eq!(
+        manager.get(task).await["topics"],
+        json!([{"id":topic,"title":"Delivery"}])
+    );
     manager.apply(task, "untopic", json!({"topic_id":topic})).await;
     assert_eq!(manager.get(task).await["topics"], json!([]));
     let project = manager.ok("save_project", json!({"label":"Review notes"})).await;

@@ -889,7 +889,8 @@ test('mini calendar reaches both ends of its four-century year range and preserv
 })
 
 test('series editing preserves text drafts and uses the original series date, while dragging moves only the selected occurrence', async ({ page }) => {
-  const model = await calendar(page, { events: [{ ...event, recurring: true }], detail: { ...detail, recurring: true, rrule: 'FREQ=WEEKLY;BYDAY=TH' }, master: { ...detail, recurring: true, rrule: 'FREQ=WEEKLY;BYDAY=TH', start: '2026-10-29T09:00:00Z', end: '2026-10-29T10:00:00Z' } })
+  const series = { ...detail, timezone: 'America/Havana', recurring: true, rrule: 'FREQ=WEEKLY;BYDAY=TH;UNTIL=20261120T045959Z' }
+  const model = await calendar(page, { events: [{ ...event, recurring: true }], detail: series, master: { ...series, start: '2026-10-29T09:00:00Z', end: '2026-10-29T10:00:00Z' } })
   await start(page)
   await page.getByRole('button', { name: /Prepare synthetic review/ }).click()
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -898,8 +899,12 @@ test('series editing preserves text drafts and uses the original series date, wh
   await editor.getByLabel('Apply changes to', { exact: true }).click(); await page.getByRole('option', { name: 'All events in the series', exact: true }).click()
   await expect(editor.getByLabel('Start date', { exact: true })).toHaveValue('2026-10-29')
   await expect(editor.getByLabel('Title', { exact: true })).toHaveValue('Synthetic series draft')
+  const lastDate = editor.getByLabel('Last recurrence date', { exact: true })
+  await expect(lastDate).toHaveValue('2026-11-19')
+  await lastDate.fill('2027-03-13')
   await editor.getByRole('button', { name: 'Save', exact: true }).click()
   await expect.poll(() => model.writes.find(row => row.method === 'PUT')?.body).toMatchObject({ scope: 'series', start: '2026-10-29T09:00:00Z', expected_revision: 1 })
+  expect(model.writes.find(row => row.method === 'PUT').body.rrule).toContain('UNTIL=20270314T045959Z')
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)

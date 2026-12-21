@@ -160,6 +160,11 @@ export const useAgentStore = withSessionScope(defineStore('agent', {
             }, force, () => { this.drivers = [] })
         },
         // ==================== TITLES ====================
+        retainTitles(): () => void {
+            // External administration can change titles between visits. Share
+            // one read while visible and discard late replies after closing.
+            return retainStoreCatalogue(this, 'titles', () => invalidateStoreCatalogue(this, 'titles'))
+        },
         async fetchTitles(force = false): Promise<void> {
             const reportFailure = storeRequestFailure(this, 'fetchTitles')
             try {

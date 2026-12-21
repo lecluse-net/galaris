@@ -284,4 +284,20 @@ test('token renewal keeps a pending read alive while switching identity discards
   const hit = cache.read('all', async () => 'unneeded')
   generation = 'changed before cached read completes'
   await assert.rejects(hit, { name: 'AbortError' })
+
+  const delayed = deferred()
+  let transport
+  const pending = cache.read('all', signal => { transport = signal; return delayed.promise })
+  await setImmediate()
+  const cancelled = assert.rejects(pending, { name: 'AbortError' })
+  const stored = key => window.dispatchEvent(Object.assign(new Event('storage'), { key }))
+  stored('access_token')
+  assert.equal(transport.aborted, false, 'a peer renewing the same login keeps the request alive')
+  generation = 'another account'
+  stored('galaris:session-generation')
+  assert.equal(transport.aborted, true, 'switching accounts must cancel without waiting for another read')
+  await cancelled
+  delayed.resolve('previous account')
+  await setImmediate()
+  assert.equal(await cache.read('all', async () => 'current account'), 'current account')
 })

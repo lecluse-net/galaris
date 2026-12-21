@@ -573,13 +573,16 @@ const harnessName = (agent: Agent): string => {
 }
 
 const directoryActive = useActiveCatalogueReader(
-  () => canViewAgents.value && previewAgentId.value === undefined ? true : undefined,
-  () => agentStore.retainAgents(),
+  () => canViewAgents.value ? previewAgentId.value !== undefined : undefined,
+  preview => preview ? agentStore.retainTitles() : agentStore.retainAgents(),
 )
 watch([canViewAgents, previewAgentId, directoryActive], ([allowed, id, visible]) => {
   if (!allowed || !visible) return
   if (id === undefined) {
-    void Promise.all([agentStore.fetchAgents(), agentStore.fetchTitles(), agentStore.fetchGroups()])
+    // MCP can replace a portrait while the directory is closed. Refresh a
+    // cached snapshot on entry, sharing any directory read already in flight.
+    const refresh = agentsRead.hasSnapshot && !agentsRead.pending
+    void Promise.all([agentStore.fetchAgents(refresh), agentStore.fetchTitles(), agentStore.fetchGroups()])
   } else {
     void agentStore.fetchTitles()
   }

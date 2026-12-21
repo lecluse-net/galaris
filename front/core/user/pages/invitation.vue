@@ -24,7 +24,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { apiErrorDetail } from '@/core/api'
+import { apiResponseDetail } from '@/core/api'
 import PasswordFields from '../components/PasswordFields.vue'
 import { authService } from '../services/authService'
 
@@ -57,7 +57,7 @@ async function accept() {
     $q.notify({ type: 'positive', message: t('userInvitation.activated') })
     await router.replace('/user/login')
   } catch (failure) {
-    if (submittedToken === token.value) error.value = apiErrorDetail(failure) ?? t('common.anError')
+    if (submittedToken === token.value) error.value = apiResponseDetail(failure) ?? t('userInvitation.activationFailed')
   } finally {
     if (submittedToken === token.value) loading.value = false
   }

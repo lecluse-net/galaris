@@ -39,7 +39,7 @@ import { usePrivilegeStore } from '@/core/authorize'
 import { navigationIcon } from '@/core/navigation'
 import { TeamManager } from '@/core/team'
 import { PageHeader } from '@/core/util'
-import { storeRequests } from '@/core/util/facade'
+import { storeRequests, useActiveCatalogueReader } from '@/core/util/facade'
 import { useAgentStore } from '@/app/agent/facade'
 import { AgentTitlesPanel } from '@/app/agent'
 import AgentWorkspace from '../components/AgentWorkspace.vue'
@@ -57,6 +57,14 @@ async function retryCatalogue(action: CatalogueRead): Promise<void> { await agen
 const privilegeStore = usePrivilegeStore()
 const canViewAgents = computed(() => privilegeStore.hasPrivilege('AGENT_ACCESS') || privilegeStore.hasPrivilege('AGENT_EDIT'))
 const canViewTeams = computed(() => privilegeStore.hasPrivilege('TEAM_ACCESS'))
+
+// Keep the shared read alive across tab changes, including while the first
+// request is still in flight and the titles panel is loading asynchronously.
+useActiveCatalogueReader(() => canViewAgents.value ? true : undefined, () => {
+  const release = agentStore.retainTitles()
+  void agentStore.fetchTitles()
+  return release
+})
 
 const activeTab = ref('agents')
 watch([canViewAgents, canViewTeams], () => {

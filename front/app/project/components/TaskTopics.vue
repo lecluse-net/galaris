@@ -1,6 +1,12 @@
 <template>
   <section v-if="canRead" :aria-label="t('project.topic')" class="task-topics q-ml-sm text-caption">
-    <TopicBadge :topic-id="current?.id ?? null" :title="current?.title"
+    <div v-if="task && task.topics.length > 1" class="row no-wrap items-center q-gutter-x-xs scroll">
+      <span v-for="topic in task.topics" :key="topic.id" class="col-auto">
+        <TopicBadge :topic-id="topic.id" :title="topic.title" :trigger-label="topic.title" :disabled="busy"
+          :activate="canLink ? () => unlinkHistorical(topic) : undefined" />
+      </span>
+    </div>
+    <TopicBadge v-else :topic-id="current?.id ?? null" :title="current?.title"
       :trigger-label="current?.title || t('topic.unassignedBadge')" :disabled="busy || (!current && !canLink)"
       :activate="canLink ? openPicker : undefined" />
     <TopicPickerDialog v-if="canLink" v-model="picking" :topic-id="current?.id ?? null"
@@ -12,6 +18,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { showConfirmationDialog } from '@/core/util'
 import { useQuasar } from 'quasar'
 import { TopicBadge, TopicPickerDialog, topicService } from '@/app/topic'
 import type { ProjectDetail } from '../service'
@@ -30,6 +37,16 @@ const opening = ref(false)
 const { notify } = useQuasar()
 let active = true
 onBeforeUnmount(() => { active = false })
+
+function unlinkHistorical(topic: ProjectDetail['topics'][number]) {
+  const snapshot = task
+  showConfirmationDialog({ message: t('project.detail.unlink', { name: topic.title }), cancel: true, color: 'negative' })
+    .onOk(() => {
+      if (active && task === snapshot && canLink.value && !busy) {
+        void mutate('untopic', { topic_id: topic.id })
+      }
+    })
+}
 
 function openPicker() {
   if (!canLink.value || opening.value || busy) return

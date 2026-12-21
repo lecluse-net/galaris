@@ -173,9 +173,10 @@ test('a failed topic assignment after creation identifies the saved task and can
 
 test('linking and unlinking a topic preserves the task draft', async ({ page }) => {
   const topic = { id: 'release', revision: 3, title: 'Release notes', description: 'Public changes', keywords: [] }
+  const historical = { id: 'archive', title: 'Packaging' }
   const task = { id: 8, title: 'Check packaging', status: 'NEW', status_label: 'New', priority: 'NORMAL',
     parent_id: null, ancestors: [], lock_version: 1, progress: 0, comments: [], attachments: [],
-    relations: [], topics: [], can_write: true, resource_uri: 'galaris://task/8' }
+    relations: [], topics: [topic, historical], can_write: true, resource_uri: 'galaris://task/8' }
   await jsonRoute(page, '**/api/project/catalog', { projects: [], principals: [], trackers: [], categories: [], statuses: [] })
   await page.route('**/api/project/get', route => route.fulfill({ json: task }))
   await jsonRoute(page, '**/api/topics?*', { items: [topic], total: 1 })
@@ -188,8 +189,8 @@ test('linking and unlinking a topic preserves the task draft', async ({ page }) 
   })
   await page.route('**/api/project/untopic', route => {
     const command = route.request().postDataJSON()
-    if (command.topic_id !== topic.id || command.id !== task.id) return route.fulfill({ status: 422, json: {} })
-    task.topics = []
+    if (!task.topics.some(item => item.id === command.topic_id) || command.id !== task.id) return route.fulfill({ status: 422, json: {} })
+    task.topics = task.topics.filter(item => item.id !== command.topic_id)
     task.lock_version++
     return route.fulfill({ json: { id: task.id } })
   })
@@ -199,6 +200,20 @@ test('linking and unlinking a topic preserves the task draft', async ({ page }) 
   })
   const title = page.getByRole('textbox', { name: 'Task title' })
   await title.fill('Unfinished packaging draft')
+  const legacy = page.getByRole('button', { name: historical.title, exact: true })
+  const confirmation = page.getByRole('dialog').filter({ hasText: /Remove the link to Packaging/ })
+  await expect(legacy).toBeVisible()
+  await legacy.click()
+  await expect(confirmation).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(confirmation).toBeHidden()
+  await expect(legacy).toBeVisible()
+  await legacy.click()
+  await expect(confirmation.getByRole('button', { name: 'OK' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(legacy).toBeHidden()
+  await page.getByRole('button', { name: topic.title, exact: true }).click()
+  await page.getByRole('dialog', { name: 'Topic', exact: true }).getByRole('button', { name: /clear/i }).click()
   await page.getByRole('button', { name: 'No topic', exact: true }).click()
   const picker = page.getByRole('dialog', { name: 'Link topic', exact: true })
   await picker.getByRole('combobox', { name: 'Topic', exact: true }).fill('Release')

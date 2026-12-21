@@ -20,6 +20,15 @@ test('calendar queries cover a six-week month with bounded contiguous timezone-a
   assert.equal(windows[0].end, windows[1].start)
   assert.ok(windows.every(row => Date.parse(row.end) - Date.parse(row.start) <= 32 * 86400000))
   assert.equal(addMonths('2026-01-31', 1), '2026-02-28')
+  // Santiago advances directly to 01:00 on this date. The two days
+  // still form contiguous windows, even though no local midnight exists.
+  const [before] = queryWindows(['2026-09-05'], 'America/Santiago')
+  const [after] = queryWindows(['2026-09-06'], 'America/Santiago')
+  assert.equal(before.end, after.start)
+  assert.equal(after.start, '2026-09-06T04:00:00.000Z')
+  assert.equal(after.end, '2026-09-07T03:00:00.000Z')
+  assert.equal(queryWindows(['2026-11-01'], 'America/Havana')[0].start, '2026-11-01T04:00:00.000Z')
+  assert.deepEqual(queryWindows(['2011-12-30'], 'Pacific/Apia'), [])
   for (const zone of ['Europe/Paris', 'America/New_York', 'Pacific/Auckland']) {
     const schedule = queryWindows(visibleDays('2026-10-20', 'list'), zone)
     assert.equal(schedule.length, 1)

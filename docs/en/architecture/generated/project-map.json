@@ -23816,6 +23816,7 @@
           "front/app/project/components/TaskDialog.vue",
           "front/app/project/components/TaskLinks.vue",
           "front/app/project/components/TaskProperties.vue",
+          "front/app/project/components/TaskTopics.vue",
           "front/app/project/components/TaskTracking.vue",
           "front/app/project/components/TaskWork.vue",
           "front/app/project/components/TimeDialog.vue",

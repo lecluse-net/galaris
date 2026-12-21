@@ -15,7 +15,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { addDays, zonedInstant } from '../calendarDates'
+import { addDays, dayStart, wallTime } from '../calendarDates'
 const props = defineProps<{ modelValue: string | null; allDay: boolean; timezone: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string | null] }>()
 const { t, locale } = useI18n()
@@ -35,7 +35,11 @@ watch(() => props.modelValue, rule => {
   interval.value = Number(parts.INTERVAL ?? 1); count.value = Number(parts.COUNT ?? 10)
   weekdays.value = parts.BYDAY?.split(',') ?? []
   ending.value = parts.COUNT ? 'count' : parts.UNTIL ? 'until' : 'never'
-  until.value = parts.UNTIL ? `${parts.UNTIL.slice(0, 4)}-${parts.UNTIL.slice(4, 6)}-${parts.UNTIL.slice(6, 8)}` : ''
+  const end = parts.UNTIL ?? ''
+  const date = end ? `${end.slice(0, 4)}-${end.slice(4, 6)}-${end.slice(6, 8)}` : ''
+  until.value = !props.allDay && /^\d{8}T\d{6}Z$/.test(end)
+    ? wallTime(`${date}T${end.slice(9, 11)}:${end.slice(11, 13)}:${end.slice(13, 15)}Z`, props.timezone).slice(0, 10)
+    : date
 }, { immediate: true })
 function publish(): void {
   if (frequency.value === 'none') published = null
@@ -45,7 +49,12 @@ function publish(): void {
     if (frequency.value === 'weekly' && weekdays.value.length) parts.push(`BYDAY=${weekdays.value.join(',')}`)
     if (ending.value === 'count') parts.push(`COUNT=${Math.max(1, count.value)}`)
     if (ending.value === 'until' && until.value) {
-      try { parts.push(`UNTIL=${props.allDay ? until.value.replaceAll('-', '') : new Date(Date.parse(zonedInstant(`${addDays(until.value, 1)}T00:00`, props.timezone)) - 1000).toISOString().replaceAll(/[-:]/g, '').replace('.000', '')}`) } catch { return }
+      try {
+        const end = props.allDay ? until.value.replaceAll('-', '')
+          : new Date(Date.parse(dayStart(addDays(until.value, 1), props.timezone)) - 1000)
+            .toISOString().replaceAll(/[-:]/g, '').replace('.000', '')
+        parts.push(`UNTIL=${end}`)
+      } catch { return }
     }
     published = parts.join(';')
   }

@@ -105,6 +105,19 @@ function validationDetail(value: unknown): string | null {
     return location ? `${location}: ${message}` : message
 }
 
+/** Only the API's explanation, without client diagnostics or request metadata. */
+export function apiResponseDetail(error: unknown): string | null {
+    if (!axios.isAxiosError(error)) return null
+    const data = error.response?.data as { detail?: unknown } | undefined
+    const detail = data?.detail
+    let message = typeof detail === 'string' ? detail.trim().slice(0, 2_000) : ''
+    if (!message && Array.isArray(detail)) {
+        const messages = detail.map(validationDetail).filter((value): value is string => value !== null)
+        if (messages.length) message = messages.join('\n').slice(0, 2_000)
+    }
+    return message || null
+}
+
 /** Return a bounded, user-safe detail supplied by the API or HTTP client. */
 export function apiErrorDetail(error: unknown): string | null {
     if (!axios.isAxiosError(error)) {
@@ -114,13 +127,7 @@ export function apiErrorDetail(error: unknown): string | null {
     }
     if (error.code === 'ERR_CANCELED') return error.message
     const originalMessage = originalErrorMessages.get(error) ?? error.message ?? ''
-    const data = error.response?.data as { detail?: unknown } | undefined
-    const detail = data?.detail
-    let message = typeof detail === 'string' ? detail.trim().slice(0, 2_000) : ''
-    if (!message && Array.isArray(detail)) {
-        const messages = detail.map(validationDetail).filter((value): value is string => value !== null)
-        if (messages.length) message = messages.join('\n').slice(0, 2_000)
-    }
+    let message = apiResponseDetail(error)
     const status = error.response?.status
     const timedOut = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT'
     const cause = error.cause instanceof Error ? error.cause.message.trim().slice(0, 500) : ''

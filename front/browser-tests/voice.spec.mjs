@@ -87,6 +87,31 @@ test('a pending audio deletion retains content and follows recovery across tempo
   expect(polls).toBe(3)
 })
 
+test('a late topic assignment cannot replace another audio turn’s details', async ({ page }) => {
+  const topic = { id: 'synthetic-topic', title: 'Release notes' }
+  await jsonRoute(page, '**/api/topics?*', { items: [topic], total: 1 })
+  let release
+  await page.route('**/api/voice/conversations/turns/synthetic-audio-turn/topic', async route => {
+    expect(route.request().postDataJSON()).toEqual({ topic_id: topic.id })
+    await new Promise(resolve => { release = resolve })
+    await route.fulfill({ json: { ...audioTurn, caller_name: 'Previous caller', topic_id: topic.id } })
+  })
+  await audioAdministration(page)
+  const badge = page.getByRole('button', { name: 'No topic', exact: true })
+  await badge.click()
+  await page.getByRole('dialog').getByRole('combobox').click()
+  await page.getByRole('option', { name: topic.title }).click()
+  await expect.poll(() => Boolean(release)).toBe(true)
+  const next = { ...audioTurn, id: 'synthetic-other-turn', caller_name: 'Current caller' }
+  await jsonRoute(page, '**/api/voice/conversations/turns/synthetic-other-turn', next)
+  await page.evaluate(turn => window.testApp.setProps({ turn }), next)
+  const current = page.getByText('Current caller', { exact: true })
+  await expect(current).toBeVisible()
+  release()
+  await expect(badge).toBeEnabled()
+  await expect(current).toBeVisible()
+})
+
 test('late audio deletion responses cannot remove another turn after an A-B-A navigation', async ({ page }) => {
   await audioAdministration(page)
   let release

@@ -404,13 +404,17 @@ async function copyJson(): Promise<void> {
 
 async function saveTopic(topicId: string | null): Promise<void> {
   if (topicSaving.value || !canEdit.value) return
+  const turnId = props.turn.id
+  const sequence = detailSequence
   topicSaving.value = true
   try {
-    const updated = await voiceConversationService.updateTurnTopic(props.turn.id, topicId)
+    const updated = await voiceConversationService.updateTurnTopic(turnId, topicId)
+    if (disposed || props.turn.id !== turnId || sequence !== detailSequence) return
     turnDetail.value = updated
     emit('topic-updated', updated)
     $q.notify({ color: 'positive', icon: 'folder', message: t('topic.assignmentUpdated') })
   } catch (reason) {
+    if (disposed || props.turn.id !== turnId || sequence !== detailSequence) return
     console.error('Failed to update voice conversation topic:', reason)
     $q.notify({ color: 'negative', icon: 'error', message: t('topic.assignmentUpdateError') })
   } finally {

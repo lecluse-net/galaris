@@ -1,6 +1,10 @@
 import type { AxiosResponse } from 'axios'
 
-interface CacheControl { clear: (key?: string) => void; sessionChanged: (event: Event) => void }
+interface CacheControl {
+  clear: (key?: string) => void
+  sessionChanged: (event: Event) => void
+  synchronizeSession: () => void
+}
 /** Available only while dispatching a successful same-role privilege refresh. */
 export type RefreshedPrivilege = (code: string) => 'retained' | 'revoked' | undefined
 type InvalidationListener = (key?: string, refreshed?: RefreshedPrivilege) => void
@@ -66,13 +70,21 @@ export function createSessionReadCache<T>(options: CacheOptions<T>): {
     if (next !== sessionKey) clear()
     sessionKey = next
   }
-  caches.add({ clear, sessionChanged(event) {
+  caches.add({ clear, synchronizeSession, sessionChanged(event) {
     const next = options.sessionKey?.()
     // Ordinary access-token renewal must not cancel the API request renewing it.
     if (!options.sessionKey || next !== sessionKey || (event as CustomEvent).detail === null) clear()
     sessionKey = next
   } })
   groups.set(options.group, caches)
+  if (!sessionEvents.size) {
+    // Other tabs do not dispatch the local token event. Retire pending reads
+    // immediately, even when the new account never opens this catalogue.
+    window.addEventListener('storage', event => {
+      if (event.key !== null && event.key !== 'galaris:session-generation' && event.key !== 'access_token') return
+      for (const caches of groups.values()) for (const cache of caches) cache.synchronizeSession()
+    })
+  }
   if (!sessionEvents.has(options.sessionEvent)) {
     window.addEventListener(options.sessionEvent, event => {
       for (const caches of groups.values()) for (const cache of caches) cache.sessionChanged(event)
