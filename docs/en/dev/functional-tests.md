@@ -1108,6 +1108,27 @@ An interrupted collection does not establish functional validation; resume missi
 without blindly replaying completed cases. Publication requires Security for the final
 commit and `make release-check`; Quality results remain separate and do not gate source release.
 
+## Mail consent and explicit admission
+
+`e2e/specs/mail-inbound.spec.mjs` opens a synthetic header on mobile and desktop.
+The `mail_get` request goes through MCP and Permissions. A header alone cannot
+expose the body or create a Work. A separate scenario starts with an authorized,
+previously read message, calls `POST /api/mail/inbound/{id}/admit` and finds the
+same paused Work on a second call. The Rust server no longer creates a Work
+automatically when the user approves in Permissions. The MCP client must resume
+the read and admission requires an explicit request. Concurrent requests and
+transaction rollback are covered by `back/app/dream/receipts/tests/mail.rs`.
+
+`e2e/specs/mail-approval.spec.mjs` checks decisions through Chat, Permissions
+and the journal API. MCP approval reserves delivery until the caller resumes.
+For a pending standalone message, an unreachable SMTP server leaves delivery
+uncertain. None of these browser scenarios delivers email.
+`back/app/mcp/tests/administration/mail.rs`, run by
+`postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope`, uses
+IMAP and SMTP doubles to check resumption after approval, attachments,
+archiving and duplicate delivery prevention. `e2e/specs/webmail-drafts.spec.mjs`
+checks persistence of a personal draft and its attachment while offline.
+
 ## Capacity-routed document RAG and file deletion
 
 `app/file_share/tests/test_resource_index.py` covers reuse across agents, edited

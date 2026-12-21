@@ -136,8 +136,7 @@ The retained `files` tombstone prevents UUID reuse. `purged_at` records completi
 the DbAdmin reconciler resumes interrupted purges, including an unlink followed by
 an interrupted commit. Active file bytes are never swept.
 
-Synthetic storage, migration, authorization and regression coverage lives in
-`core/storage/tests`, `core/dbadmin/tests`, `app/memory/tests/test_managed_files.py`,
-`app/chat/tests` and `app/file_share/tests`.
-The document-deletion scenario in `app/memory/tests/test_service.py` must also pass:
-it protects physical removal of attachments that are no longer needed.
+Run `make tests ARGS=core::storage::lifecycle::tests` on disposable PostgreSQL to
+verify reference protection, deletion and recovery after interruption. When deleting
+a document, check attachments retained by revisions before concluding that a file
+can be removed.

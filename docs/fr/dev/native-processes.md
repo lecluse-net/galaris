@@ -2,6 +2,34 @@
 
 # Profils BPMN natifs et contrats de données
 
+## Profil du serveur Rust
+
+Ce guide décrit aussi des modèles historiques. Avant de modifier une définition,
+appelez `POST /api/processes/internal/validate`. La [validation](../../../back/app/process/definition_validation.rs)
+contrôle le diagramme. Au lancement, le [plan d’exécution](../../../back/app/process/execution_plan.rs)
+vérifie aussi les activités, les droits et les services nécessaires. Une tâche
+MCP ou REST enregistrée dans l’éditeur ne garantit donc pas un plan exécutable.
+
+- Une tâche agent peut utiliser un rôle affecté à l’agent lanceur. Au lancement
+  HTTP, `actor_assignments` peut lier un tel rôle à ce même agent. Le moteur
+  refuse une délégation à un autre agent. Une tâche humaine exige un utilisateur
+  désigné. En v1, sa réponse est du texte libre sans variable de sortie déclarée.
+- Pour un CASE WHEN sans modèle, les conditions XPath se limitent à `true()`
+  et `false()`. Le retour `loop_return` relie le calcul de la branche Oui à sa
+  décision IF en code. Les cycles arbitraires restent exclus.
+- La règle Complex Error couvre une seule bordure d’erreur interruptive sur un
+  sous-processus séquentiel sans effet métier, de 1 à 128 instances. La
+  condition accepte les deux constantes booléennes ou une égalité entre
+  `$numberOfCompletedInstances` et un entier.
+- Les bordures Timer non interruptives utilisent des cycles finis `Rn/PTsS`
+  sur un sous-processus d’attente. Chaque entrée de la passerelle parallèle
+  mixte doit recevoir le même nombre de déclenchements avant la fin de l’attente.
+  Le moteur accepte jusqu’à 64 répétitions par cycle et 256 arrivées au total.
+- Le profil Signal couvre une émission de fin et une attente intermédiaire.
+  La variante avec minuterie exige une bordure interruptive ou un début
+  interruptif de sous-processus événementiel. Seules les attentes déjà actives
+  et liées au même signal qualifié reçoivent l’émission.
+
 Les campagnes du Lab conservent leurs entrées synthétiques dans `app.dataset`,
 via sa façade publique : `dataset_id`, révision et URI `data://`. Elles ne créent
 pas de Document. À l'admission, les droits sont vérifiés et les cas sont figés.

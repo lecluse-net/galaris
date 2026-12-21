@@ -2,18 +2,16 @@
 
 # Using the AI Lab
 
-To qualify conversation-to-Work behaviour, the v2 `latency-fr` and `latency-en` corpora each
-include twelve fictional scenarios. Import a corpus, then compare prompts under
-**Lab → Conversation → Benchmarks**: inspect actual admissions, respected prohibitions,
-clarifications and direct answers. Tools are simulated; this qualification runs only when
-you request it in the Lab and adds no extra checks to ordinary conversations.
+To compare prompts under **Lab → Conversation → Benchmarks**, select a synthetic
+dataset. Review actual admissions, respected prohibitions, clarifications and direct
+answers. Tools are simulated. The [historical protocol](../dev/lab-reference-corpus.md)
+describes the reference cases. The former server’s corpora and import script are
+no longer distributed.
 
-To evaluate Planner granularity, the public `planner-boundaries` corpus provides 24 synthetic
-cases: complete per-file treatment, ordered collections and recovery, complex coherent work items
-that must stay whole, small mechanical batches and ambiguous requests.
-After importing it with `scripts/import_lab_reference.py --corpus planner-boundaries --install`
-inside the backend container, open **Lab → Planner**, select the dataset and run multiple
-repetitions with the same candidate and judge. Inspect actual plans for empty results,
+To evaluate granularity under **Lab → Planner**, prepare cases covering per-file
+processing, ordered collections, recovery and ambiguous requests. Include complex
+work items that must stay whole. Select the dataset and run multiple repetitions
+with the same candidate and judge. Inspect actual plans for empty results,
 fragmented coherent work items and hidden loops inside a leaf, alongside scores. The Lab applies
 its current server contract to both base prompts: an old prompt alone does not reproduce
 an old runtime.

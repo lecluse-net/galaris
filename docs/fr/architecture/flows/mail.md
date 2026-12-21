@@ -8,9 +8,8 @@ Un Service fournisseur personnalisé sélectionne `imap_smtp.mail` dans `capabil
 Mail ne fait plus partie des Services internes. L’agent invoque des fonctions MCP bornées sur une
 connexion active de ce fournisseur ; `service_code` sélectionne explicitement la connexion
 lorsque plusieurs fournisseurs sont actifs. L'autorisation et l'exécution utilisent cette même
-connexion ; une sélection ambiguë ou étrangère est refusée. Le listener
-canonique interroge aussi l’INBOX, journalise les en-têtes et admet les courriels autorisés
-comme travaux dédiées après contrôle de `mail_process`.
+connexion. Une sélection ambiguë ou étrangère est refusée. Le serveur Rust distingue
+le consentement au traitement du message et la demande explicite de création d’un travail.
 
 L'entrée unique **IMAP & SMTP** présente deux sections. `mail_config.settings` contient les
 serveurs et réglages fixes ; `mail_config.param_map` référence les paramètres standards de
@@ -46,13 +45,12 @@ Agent / Travail
    ├── app.messenger → Memory : un contact privé par compte observé
    └── app.file_share : ressources <service.code>:// en lecture seule
 
-Connexion Mail active
-   → polling IMAP toutes les poll_interval_s
-   → curseur durable UIDVALIDITY + UID dans app.messenger
-   → reçu Mail durable contenant les en-têtes, avant avance du curseur
-   → mail_process : politique de fonction, Contacts exacts et consentement si nécessaire
-   → journal Messenger et déduplication canoniques
-   → Travail dédiée demandant mail_get sur la référence opaque
+Recherche IMAP dans INBOX
+   → reçu Mail durable contenant les en-têtes
+   → contrôle mail_process et consentement si nécessaire
+   → reprise de mail_get sur la même référence par le client
+   → admission explicite facultative par le propriétaire
+   → travail dédié utilisant mail_get sur la référence opaque
 ```
 
 ## Synchronisation du webmail
@@ -86,15 +84,18 @@ déclencher de travail, même s'il avait déjà été autorisé.
 `poll_interval_minutes` référence un paramètre entier de connexion de 1 à 1 440 minutes.
 La relève utilise 10 minutes par défaut. Une configuration existante en secondes sert de
 repli pour les connexions sans valeur effective en minutes.
-Le paramètre suit l'héritage global et local habituel. La première activation établit une baseline sur `UIDNEXT` sans
-transformer l’historique déjà présent en travaux. Les UID ultérieurs sont traités dans l’ordre
-croissant, par lots bornés à 50.
+Le paramètre suit l'héritage global et local habituel. Les anciens curseurs
+`UIDVALIDITY + UID` de `messenger_listener_state` ne confèrent aucun droit de traitement.
+La relève automatique avec création de travaux décrite dans la décision 0221
+reste hors du parcours Rust actuel.
 
-Le curseur persiste `UIDVALIDITY + UID` dans `messenger_listener_state`. Un changement de
-`UIDVALIDITY` établit une nouvelle baseline au lieu de rejouer une boîte reconstruite. Chaque
-courriel est d’abord journalisé par `app.messenger`, puis admis directement comme travail ; il ne
-passe pas par le contrôleur conversationnel court. Le travail ne livre pas automatiquement son texte
-terminal à l’expéditeur : toute réponse ou mutation exige un appel explicite à `mail_reply`,
+Après accord, le client reprend `mail_get` avec les métadonnées d’autorisation
+retournées par MCP. Le propriétaire de l’agent peut demander un travail avec
+`POST /api/mail/inbound/{receipt_id}/admit` et un booléen `paused`. Le serveur exige
+`MAIL_EDIT` et `WORK_EDIT`, revérifie le reçu autorisé et la connexion, puis renvoie
+la même URI de travail en cas de rejeu (201 à la création, 200 au rejeu).
+Le travail ne livre pas automatiquement son texte terminal à l’expéditeur.
+Toute réponse ou mutation exige un appel explicite à `mail_reply`,
 `mail_send`, `mail_move`, `mail_set_flags` ou `mail_trash`.
 
 ## Identité et contenu entrant

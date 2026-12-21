@@ -9,7 +9,9 @@ La qualification couvre la définition BPMN, le moteur, les points d’entrée u
 Les commandes suivantes isolent un échec à partir du fichier et de l’identifiant du cas signalés dans le rapport.
 
 ```bash
-make tests ARGS=process
+make tests-rust ARGS=app::process::
+make tests-rust ARGS=bridge::n8n::
+make tests-process-python
 make tests-front-components ARGS='native-processes.spec.mjs -g "draft simulation"'
 make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
 ```
@@ -28,7 +30,9 @@ make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
 | Simulation et Lab | Cas associé, sortie et erreur attendues, branchage synthétique, premier écart, échec du test puis poursuite ou annulation de l’enregistrement. | La simulation donne le résultat prévu sans créer de run réel. Le Lab rejoue le cas avec la version courante et l’éditeur vérifie le brouillon. |
 | Accès et interface | Propriétaire, lecteur, utilisateur hors périmètre, opérations interdites, mobile, clavier, reconnexion, réponse réseau tardive. | L’API applique les droits et l’interface conserve le bon brouillon, le bon run et la sélection courante. |
 
-La matrice `test_process_qualification.py` crée des workflows de note de frais. Elle croise les montants aux bornes du seuil, la décision humaine, un commentaire `null` ou absent et la sélection du montant dans le nœud IF. Elle vérifie aussi les délais, l’arrêt et les variations du contrat du sous-processus avec ou sans entrée supplémentaire. Chaque combinaison est un cas pytest nommé. Les suites spécialisées couvrent notamment les événements BPMN, les imports, les révisions, les effets et les reprises qui ne tiennent pas dans cette matrice.
+Les [tests de simulation](../../../back/app/process/simulation/tests.rs) comparent les branches suivies pour un montant de 120 quand le seuil passe de 100 à 150. Ils vérifient que le simulateur demande la décision manquante. Les [tests HTTP des tâches humaines](../../../back/app/process/run_router/tests/control/human.rs) exercent l’attente, la réponse et l’annulation sur PostgreSQL jetable.
+
+Les [tests du pont n8n](../../../back/bridge/n8n/tests.rs) utilisent un serveur HTTP local. Les [tests de reprise](../../../back/app/process/external_refresh/tests.rs) vérifient notamment qu’un rafraîchissement tardif conserve le résultat terminal. La commande `make tests-process-python` utilise un serveur TLS de test et des images jetables pour CPython et Monty. Ces essais ne qualifient ni une instance n8n réelle ni un runner distant installé.
 
 Pour ajouter un cas, donnez-lui une situation métier et notez les entrées, l’acteur, les versions, la branche et la sortie attendues. Testez au moins le cas nominal, une frontière et un refus pertinent. Ajoutez une combinaison lorsqu’une fonctionnalité en modifie une autre, par exemple un changement de révision pendant l’attente d’un appel. Observez les sorties, les occurrences persistées, les effets et les droits. Remplacez les dépendances externes pendant les tests déterministes et exercez les intégrations réelles dans les passes dédiées.
 

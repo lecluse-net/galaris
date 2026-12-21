@@ -34,8 +34,8 @@ records its intent and receipt. The BPMN plan tracks qualification on a dedicate
 
 A tool call returns a structured output directly. Business workflows, such as those managed
 in n8n, use a durable `ProcessRun` so the Agent can wait, resume, cancel, and analyze them
-without keeping a request open. Technical maintenance stays in its owning module:
-catalogue refresh uses Python functions in `app.services` and creates no Process.
+without keeping a request open. The `app.services` module refreshes the Service catalogue
+directly without creating a Process.
 
 To add third-party software, read the
 [external engine integration guide](../../dev/process-engines.md).
@@ -223,7 +223,8 @@ covers the corrected call. See
 2. `app.process` verifies the definition and builds a startup snapshot.
 3. An explicit idempotency key or content fingerprint prevents duplicates within the
    configured window.
-4. The `queued` run and its `ProcessStartJob` are written before the remote call.
+4. The server records the `queued` run and its start request in
+   `process_runs` and `process_start_jobs` before the remote call.
 5. The worker starts the engine with a `correlation_id` and callback token specific to the run.
 
 ## Progress and Completion

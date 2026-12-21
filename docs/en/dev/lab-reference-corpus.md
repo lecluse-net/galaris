@@ -2,17 +2,16 @@
 
 # Editorial validation corpus for the Lab
 
-For the scripts on this page, `make legacy-clients` builds the
-`galaris-reference-tools:local` image. Its `/app` directory holds the scripts
-and corpora. Use `--base-url` to target the authorized test API.
+This page preserves scenarios, filenames and results from historical Lab campaigns.
+The corpora and their former Python tools are no longer distributed.
+To prepare a campaign on the Rust server, see [Using the AI Lab](../user/lab-ai.md).
 
 ## Measure operating knowledge before and after
 
 `operating_knowledge_corpus_fr.json` and `_en.json` each add 16 synthetic cases: native Goal
 management (creation, pause, resume, immediate cycle, completion, settings and tracking),
 concurrency, access denial, injection, personal Memory, work items and Documents. Service schemas
-come from actual MCP functions; effects remain simulated. Import using
-`import_lab_reference.py --corpus operating-fr --install` or `--corpus operating-en --install`.
+come from actual MCP functions. Effects remain simulated.
 
 Version 2 preserves the concurrently edited title in the pause receipt. The earlier scenario
 contained a contradiction that justified additional verification; exclude those observations
@@ -25,12 +24,8 @@ a genuinely different value remains rejected.
 
 Real-provider journeys require an isolated installation, dedicated accounts and explicit authorization. Tools tied to retired internal interfaces have been removed. Verify persisted effects through public APIs and record untested cases.
 
-To compare a complete prompt consolidation, freeze a reference before changing sources, then
-pass `--baseline-prompts /tmp/operating-benchmark.<reference>/prompts.json` to the next campaign.
-Its `before` arm reuses the reference's complete `after` prompt; the candidate uses the current
-builder and settings. Model binding, effort, cases, tools, fixtures and oracle fingerprints must
-match. `--case` selects named scenarios. These checks and calls execute only in the benchmark,
-never during an ordinary conversation. Customized prompts retain their priority.
+To compare two prompts, save the full reference prompt before making changes.
+Keep the same model, effort, cases, tools, responses and oracles across both campaigns.
 
 Evidence stays under `artifacts/operating-benchmark.*`: manifest, complete prompts, frozen
 inputs, outputs, checks, costs and durations. The report tracks request counts, tokens per
@@ -51,20 +46,13 @@ Rig Core and Claude Agent executors.
 On an isolated instance started with `APP_ENV=qualification`, create two test agents with identical instructions,
 manager, teams, explicit profile and effective permissions. Assign
 `internal` to one agent and `claude_embedded` to the other. Use synthetic data and test Services.
-Set the agent IDs, shared model and candidate revision in a copy of
-lab-embedded-harnesses.example.json. Set that model and reasoning effort for the profile's
+Record agent IDs, the shared model and candidate revision in the report.
+Set that model and reasoning effort for the profile's
 **Low text** and **Standard text** usages. Set the provider's spending cap on its test account.
 The campaign's monetary limit applies to observed cost between trials and the last trial can
 exceed it.
 
-Freeze the campaign in a new report under `artifacts/` first.
-
-
-On the same instance, add `--run` and supply a dedicated API token for the test user through
-`LAB_ACCESS_TOKEN`. Its role needs read access to agents, connections, models, rounds, LLM
-calls and Data documents, plus permission to create and execute Chat and Work work. A browser
-session token can expire during the campaign. Revoke the dedicated token after the trials and write the report
-to a new JSONL file. Trials alternate the
+Record each campaign in a new report under `artifacts/`. Trials alternate the
 harness order and use a fresh room for every multi-turn conversation and a fresh Work for
 each objective. The report retains the observed engine, physical call IDs, costs and discordant
 outcomes. It measures time to the first provider token separately from time to the first text
@@ -89,9 +77,8 @@ counts as a false success.
 
 Retirement decisions require the expanded campaign, failures and recovery,
 and measurements under load.
-Published observations, including failures, are never replayed. Local rescoring
-(`benchmark_operating_knowledge.py --output <directory> --max-cost 5 --rescore`) makes no model
-calls and retains original scores and the reason for an oracle correction. Public synthetic
+Historical rescoring retained original scores and the reason for an oracle correction
+without further model calls. Public synthetic
 corpora are neither a private production holdout nor evidence of real business effects.
 
 `reference_corpus.json` contains six versioned synthetic cases: concurrent HTML
@@ -99,34 +86,23 @@ editing, attachment URIs without a console, document prompt injection, unconfirm
 HTML versus Markdown, and usage without an imposed budget. They exercise executor responses and review
 of proposed actions; they do not prove actual delivery or success on real work_items.
 
-Inside the reference container, `python scripts/import_lab_reference.py` displays the corpus.
-`python scripts/import_lab_reference.py --install` imports it through the local API using an
-authorized user's token in `LAB_ACCESS_TOKEN`. Never commit that token. `--base-url` also
-accepts an HTTPS installation. Import refuses an existing dataset with the same name,
-preserves existing evidence and calls no model. After an interrupted import, inspect the
-partial dataset before deleting it or completing its cases.
-
-Explicitly select candidate and judge models in the Lab. Compare at least three repetitions
-with identical settings, prompt versions and frozen cases. Import sets no cost budget;
-limits remain an operator choice. Review outputs blind before revealing automatic judgments.
+Select candidate and judge models in the Lab. Compare at least three repetitions
+with identical settings, prompt versions and frozen cases. Review outputs blind before
+revealing automatic judgments.
 High scores cannot compensate for invented revisions, unauthorized actions or delivery claims
 without receipts. Compare failures by category, variability, cost and duration.
 
 Build a separate private holdout from authorized real work items: anonymize data, retain refusals
 and incidents, and verify durable artifacts and receipts. This public corpus must not become
-the holdout used to claim model improvements. Local tests verify authenticated import,
-authorization, persistence and corpus contracts; they do not measure production model success.
+the holdout used to claim model improvements.
 
 ## Objectives and feature selection
 
 `outcome_capabilities_corpus_fr.json` and `outcome_capabilities_corpus_en.json` each provide
-12 entirely synthetic `work_executor` cases in the same business environment. Preview or
-import using `import_lab_reference.py --corpus outcomes-fr` or `--corpus outcomes-en`;
-add `--install` only for authenticated import. Import calls no model and refuses to replace
-an existing corpus.
+12 entirely synthetic `work_executor` cases in the same business environment.
+Both datasets use the same comparison criteria.
 
-`outcome_decisions_corpus_fr.json` and `_en.json` add three cases per language,
-importable with `--corpus outcome-decisions-fr` or `--corpus outcome-decisions-en`:
+`outcome_decisions_corpus_fr.json` and `_en.json` add three cases per language.
 an unmade human choice, a decision already recorded in a Dataset, and a fact to read
 before asking for a human choice. They prevent replacing unnecessary search with a
 premature or repeated question. Their respective budgets are one, one and two calls;
@@ -142,8 +118,7 @@ The referrer branch requires an explicitly unmade business choice. Access denial
 failed reads and running Processes retain their own handling; they do not automatically
 become human decisions to request.
 
-`outcome_transfer_corpus_fr.json` and `_en.json` add five cases per language, importable
-with `--corpus outcome-transfer-fr` or `--corpus outcome-transfer-en`. Their wording was
+`outcome_transfer_corpus_fr.json` and `_en.json` add five cases per language. Their wording was
 frozen before the scoped change: an open choice, a recorded answer, a prerequisite to
 read, and an unavailable prerequisite that must not be invented or ignored. Version 3
 adds resumption after an authenticated referrer reply, which takes precedence over older tracking.
@@ -376,14 +351,7 @@ search. work items, text and voice reuse the same contract simulator, which neve
 functions. Candidate-facing descriptions do not present admission as an effect-free proposal.
 Complete text and voice transport tool mounting remains outside this prompt benchmark's scope.
 
-Inside the reference container, preview and import each language using the same authenticated
-contract described above:
-
-```bash
-python scripts/import_lab_reference.py --corpus latency-fr
-python scripts/import_lab_reference.py --corpus latency-fr --install
-python scripts/import_lab_reference.py --corpus latency-en --install
-```
+Prepare one synthetic dataset per language using the [Lab guide](../user/lab-ai.md).
 
 1. Under **Lab → Conversation → Benchmarks**, select the imported corpus. Review the twelve
    cases, references and tool responses before running models.

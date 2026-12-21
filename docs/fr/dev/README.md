@@ -30,8 +30,8 @@ font foi ; les plans décrivent les extensions encore ouvertes.
 | Résultats de l’expérience de navigation MCP et répertoire | [Campagne File Share synthétique](file-share-navigation.md) |
 | Observer une mission avec de vrais agents collaborateurs | [Pilote de travail d'équipe](agent-team-qualification.md) |
 
-Le [corpus de référence du Lab](lab-reference-corpus.md) fournit des cas reproductibles sur
-les contraintes éditoriales et les ressources. Les builds frontend affichent `frontend_build_bytes`
+Le [protocole historique du Lab](lab-reference-corpus.md) décrit des cas de validation
+éditoriale et d'accès aux ressources. Les builds frontend affichent `frontend_build_bytes`
 via `scripts/report-build.mjs` : tailles brutes et gzip des imports statiques JS/CSS initiaux,
 distinctes du total des chunks. `startup_by_locale` ajoute le catalogue de la langue choisie
 au coût de démarrage. L’anglais est disponible immédiatement comme repli ; les catalogues
@@ -1057,16 +1057,11 @@ pour contourner une transaction métier, sauf worker explicitement autonome.
 
 ## 6. API, services et RBAC
 
-Un module backend suit généralement :
-
-```text
-models.py       persistance
-schemas.py      entrées/sorties API
-service.py      logique métier et transactions
-router.py       HTTP et dépendances d’autorisation
-privileges.py   constantes RBAC
-tests/          tests du domaine
-```
+Le fichier `mod.rs` d’un module Rust expose son interface publique. Le domaine
+regroupe ses types, sa logique métier et sa persistance SQLx. Pour un exemple de
+routes Axum avec contrôles d’accès et tests HTTP, voir
+[`back/core/params/routes.rs`](../../../back/core/params/routes.rs) et
+[ses tests](../../../back/core/params/routes/tests.rs).
 
 Les routeurs restent minces. Ils valident, autorisent, appellent un service et sérialisent la
 réponse. Les erreurs HTTP visibles doivent passer par le catalogue i18n lorsqu’elles sont
@@ -1077,19 +1072,15 @@ frontend sans accès à la base. `make sync-db` applique le catalogue de privil�
 à PostgreSQL. Ne renommez pas un code existant comme une simple traduction :
 les codes sont des identifiants persistés, les libellés sont traduisibles.
 
-Les familles fonctionnelles et les réglages se délèguent séparément ; voir le
-[guide des privilèges](../admin/privileges.md). La politique par clé est exhaustive dans
-`core.params.access` et génère les contrôles des champs frontend. Ajouter une clé exige
-sa politique ; une clé inconnue est refusée. Le guard garde la politique de son décorateur
-(conjonction de droits, fallback, paramètres d'ownership) autoritaire sur les données client.
-Les identités de path restent prioritaires et l'assertion lit les paramètres de la même
-source que le handler. Les tests HTTP `test_guard_policy_parameters.py` protègent ces règles.
+Les familles fonctionnelles et les réglages se délèguent séparément. Consultez le
+[guide des privilèges](../admin/privileges.md). Chaque entrée du
+catalogue des paramètres `back/core/params/catalogue.json` déclare ses privilèges.
+Vérifiez les autorisations côté serveur avec `make tests ARGS=postgres_params_http`.
 
-En développement, le backend monte les destinations générées `front/core/authorize`
-et `front/core/params` dans le dépôt. Le contrat `generatedAccess.ts` doit être présent
-pour compiler le frontend et suit le générateur `core.params.access`, sans édition
-manuelle de ses politiques. Une simple génération ne nécessite pas de redémarrer
-le frontend ; un changement de montage du backend s'applique à sa prochaine création.
+En développement, `make generate-accessors` construit le serveur et produit
+`front/core/authorize/definitions.ts` et `front/core/params/generatedAccess.ts` à partir
+des déclarations Rust. Le script `bin/generate-accessors.sh` remplace uniquement
+les fichiers dont le contenu a changé. Ne les modifiez pas à la main.
 
 Les façades Rust de `core.user` et `core.authorize` vérifient les identités et les
 droits au moment de l’opération. Plusieurs contrôles peuvent partager une lecture
@@ -1564,11 +1555,10 @@ historique comme repli pendant la transition des installations existantes. Le r�
 un ancien JWT signé peut être demandé lors du renouvellement, mais le backend vérifie toujours
 que ce rôle appartient encore à l’utilisateur.
 
-Le backend ne conserve jamais le jeton opaque : `refresh_session_service.py` stocke son
-condensat, fait la rotation sous verrou SQL et utilise une courte grâce déterministe pour les
-rafales concurrentes. Un rejeu tardif révoque la famille. Toute modification de ce contrat doit
-conserver les contrôles d’origine, les attributs du cookie et les tests de
-`back/core/user/mod.rs`.
+Le [service de session](../../../back/core/user/sessions.rs) conserve le condensat du
+jeton opaque et assure sa rotation sous verrou SQL. Une courte période de grâce couvre
+les requêtes concurrentes. Un rejeu tardif révoque la famille. Vérifiez la rotation et
+la révocation avec `make tests-rust-auth-http`.
 
 Les mots de passe font au minimum 12 caractères. Un échec de mot de passe ou de second facteur
 incrémente un compteur persistant sous verrou SQL ; à partir du cinquième échec, le compte subit un

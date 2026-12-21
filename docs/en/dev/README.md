@@ -30,7 +30,7 @@ and tests remain authoritative; plans describe extensions still open.
 | Results of the MCP and directory navigation experiment | [Synthetic File Share campaign](file-share-navigation.md) |
 | Observe a mission with real collaborating agents | [Teamwork pilot](agent-team-qualification.md) |
 
-The [Lab reference corpus](lab-reference-corpus.md) supplies reproducible editorial and
+The [historical Lab protocol](lab-reference-corpus.md) describes editorial and
 resource-boundary cases. Frontend builds print `frontend_build_bytes` using
 `scripts/report-build.mjs`: raw and gzip bytes for eager static JS/CSS imports, separately
 from all chunks. `startup_by_locale` includes the selected catalogue in startup costs.
@@ -1023,16 +1023,11 @@ to bypass a business transaction, except for an explicitly autonomous worker.
 
 ## 6. API, Services, and RBAC
 
-A backend module generally follows:
-
-```text
-models.py       persistence
-schemas.py      API inputs/outputs
-service.py      business logic and transactions
-router.py       HTTP and authorization dependencies
-privileges.py   RBAC constants
-tests/          domain tests
-```
+A Rust module exposes its public interface in `mod.rs`. The domain owns its
+types, business logic and SQLx persistence. For an example of Axum routes with
+access checks and HTTP tests, see
+[`back/core/params/routes.rs`](../../../back/core/params/routes.rs) and
+[its tests](../../../back/core/params/routes/tests.rs).
 
 Routers remain thin. They validate, authorize, call a service, and serialize the
 response. Visible HTTP errors must pass through the i18n catalog when intended for the user.
@@ -1041,19 +1036,15 @@ Declare privileges with stable codes. `make generate-accessors` regenerates the 
 catalogue to PostgreSQL. Do not rename an existing code as a simple translation:
 codes are persisted identifiers; labels are translatable.
 
-Functional domains and settings are delegated separately; see the
-[privilege guide](../admin/privileges.md). `core.params.access` owns an exhaustive per-key
-policy and generates frontend field access. New keys require a policy; unknown keys are
-rejected. Guard decorator policy (privilege conjunction, fallback and ownership parameters)
-remains authoritative over client input. Path identities take priority and assertions read
-identities from the same source as handlers. HTTP tests in `test_guard_policy_parameters.py`
-protect these rules.
+Functional domains and settings have separate grants. See the
+[privilege guide](../admin/privileges.md). Each entry in the
+parameter catalogue `back/core/params/catalogue.json` declares its privileges.
+Check server authorization with `make tests ARGS=postgres_params_http`.
 
-In development, the backend mounts the generated destinations `front/core/authorize`
-and `front/core/params` into the checkout. `generatedAccess.ts` must be present to build
-the frontend and follows the `core.params.access` generator; do not edit its policies
-manually. Generating the file does not require a frontend restart; a changed backend
-mount applies when that container is next created.
+In development, `make generate-accessors` builds the server and generates
+`front/core/authorize/definitions.ts` and `front/core/params/generatedAccess.ts`
+from Rust declarations. The script `bin/generate-accessors.sh` replaces only
+files whose contents changed. Do not edit them by hand.
 
 The Rust services in `core.user` and `core.authorize` verify current identity and
 grants for each operation. Several checks may share a read in one transaction.
@@ -1507,11 +1498,9 @@ historical JWT as a fallback during the transition of existing installations. Th
 in an old signed JWT may be requested during renewal, but the backend always verifies
 that the role still belongs to the user.
 
-The backend never retains the opaque token: `refresh_session_service.py` stores its
-digest, rotates under a SQL lock, and uses a short deterministic grace period for concurrent
-bursts. A late replay revokes the family. Any change to this contract must preserve
-the original controls, cookie attributes, and tests in
-`back/core/user/mod.rs`.
+The [session service](../../../back/core/user/sessions.rs) stores a digest of the opaque
+token and rotates it under a SQL lock. A short grace period covers concurrent requests.
+Late replay revokes the family. Check rotation and revocation with `make tests-rust-auth-http`.
 
 Passwords must be at least 12 characters. A password or second-factor failure increments a
 persistent counter under a SQL lock; from the fifth failure onward, the account is subject to

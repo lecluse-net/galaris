@@ -7,7 +7,7 @@ le contrat `request_parameters` et les scénarios HTTP
 `test_provider_parameters`. La décision structurelle est
 [l’ADR 0088](../../../_bmad-output/decisions/0088-provider-request-parameters.md).
 
-## Contrat courant — 14 septembre 2026
+## Contrat historique du 14 septembre 2026
 
 [L’ADR 0097](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md) remplace la fermeture
 du vocabulaire et les tables locales de noms décrites dans l’audit historique ci-dessous.
@@ -24,8 +24,9 @@ Les fixtures restent un inventaire de scénarios ; leurs anciennes listes de cha
 ne constituent plus une interdiction runtime des extensions natives.
 
 Les appels et événements sont durables, avec pause, arrêt, reprise, relecture et comptabilité
-par tentative. Les tests `test_protocol_inference.py` complètent la matrice historique en
-vérifiant la négociation et la conservation des exigences fonctionnelles.
+par tentative. Les tests de l’ancien serveur vérifiaient la négociation et la
+conservation des exigences fonctionnelles. Cette matrice ne démontre pas la
+couverture des fournisseurs par le serveur Rust.
 
 ## Historique de migration — 13 septembre 2026
 

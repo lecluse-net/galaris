@@ -397,6 +397,11 @@ consume the same completed arguments.
 
 ## Work activity and provenance
 
+When a native text Work releases its slot, the same transaction publishes
+`task.update` and `chat_work.wake`. After commit the worker can reconsider queued
+Chat submissions before its next fallback retry. It checks permissions and
+capacity again. A phase handoff retains the slot and does not signal availability.
+
 Conversation claims the ready round directly without locking its Room, so a
 concurrent Chat update cannot make it miss the admission wakeup. Concurrent
 claims remain serialized on the round, and a successor stays queued while its

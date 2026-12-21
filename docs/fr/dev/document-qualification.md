@@ -59,22 +59,14 @@ Une suite de questions doit être vérifiée indépendamment des réponses du mo
 titres visuels, nombres exacts, tableaux, dessins, manuscrits et faits de fin de document.
 Ne pas confondre les résultats historiques et ceux de la version courante.
 
+Comparer les modes de lecture sur la même source avec les mêmes questions et les
+mêmes budgets. Relever les coûts de préparation et de consolidation. Vérifier les
+réponses par rapport au référentiel. Consigner les erreurs fournisseur et les réponses
+manquantes comme des échecs. L'ancien outil Python de qualification a été retiré.
 
-Remplacer l'origine HTTPS d'exemple par celle de l'instance locale. Le jeton du compte autorisé
-vient de `DOCUMENT_QUALIFICATION_TOKEN`, jamais d'un argument en ligne de commande.
-`--max-calls` borne le nombre de requêtes documentaires du benchmark ; chacune peut
-utiliser les appels internes de préparation/consolidation. Le rapport additionne
-les coûts de ces appels. `native` teste le transport direct sans préparation ;
-`text` teste l'extraction commune sans images avec le modèle texte du profil. Pour
-tester le nouveau préparateur sans capacité fichier, utiliser `prepared` avec un
-profil et `--model-slot text` pour son modèle texte ; ne pas modifier un profil
-partagé seulement pour une mesure.
-
-Comparer les modes sur la même source, les mêmes questions et les mêmes budgets.
-La commande `check` confronte les réponses au référentiel, puis `qualify` rassemble
-les preuves. Une erreur fournisseur ou une réponse manquante ne vaut pas réussite.
-Les tests synthétiques sont dans `tests/test_document_pipeline.py` et
-`tests/test_document_qualification.py`.
+Pour vérifier la conservation de la source et les droits lors d'un import, utiliser
+`make tests ARGS=postgres_document_import_keeps_original`. Ce test utilise une base
+jetable. La qualité des réponses du modèle nécessite un essai distinct.
 
 ### Qualification d'une combinaison source/modèle
 

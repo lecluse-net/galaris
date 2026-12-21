@@ -143,9 +143,13 @@ puis utilisez `make update RELEASE_DIR=<dossier>`. Suivez le
 2. Cliquez sur **Connexion** pour créer le premier compte administrateur. Tant qu’aucun
    utilisateur n’existe, ce bouton ouvre l’inscription ; ensuite, il ouvre la connexion habituelle.
    L’agent **Galaris** est créé automatiquement pour ce premier administrateur.
-3. Ouvrez **Fournisseurs** (`/llm?tab=providers`) et sélectionnez **OpenRouter**.
-4. Renseignez votre **token / clé API OpenRouter**, puis enregistrez.
-5. Ouvrez **Chat** (`/chat`), choisissez **Galaris** et envoyez votre premier message.
+3. Sur **Bienvenue sur Galaris**, choisissez la langue par défaut si nécessaire. Depuis
+   **Configurer un LLM**, ouvrez **Fournisseurs & modèles** (`/llm?tab=providers`).
+4. Dans l’onglet **Fournisseurs**, sélectionnez **OpenRouter**. Saisissez votre clé OpenRouter
+   dans **Jeton / clé API** et enregistrez. Laissez la clé de gestion facultative vide.
+   Utilisez **Tester la connexion** pour vérifier la clé.
+5. Revenez sur la page de bienvenue (`/welcome`) et sélectionnez **Configuration terminée — ouvrir l’accueil**.
+6. Ouvrez **Discussion** (`/chat`), choisissez **Galaris** et envoyez votre premier message.
 
 **Galaris est prêt à discuter : votre token OpenRouter est le dernier réglage nécessaire.**
 Sur une base neuve, le fournisseur **OpenRouter**, huit modèles et le profil **Défaut** sont

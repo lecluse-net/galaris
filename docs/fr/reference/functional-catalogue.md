@@ -4011,8 +4011,8 @@ récupérer l’original. Une pièce jointe HTML interactive s’ouvre dans une 
 application écrite directement dans un document HTML s’affiche à sa place dans l’éditeur,
 avec sa propre isolation.
 Un format non interprété reste téléchargeable.
-Les documents Office et tableurs peuvent recevoir une miniature de leur première page imprimée,
-sans analyse IA, OCR ni extraction du document complet. Ils restent **téléchargeables sans
+Les pièces jointes DOCX et ODS d’un Document peuvent recevoir une miniature d’un extrait
+du texte, sans analyse IA ni OCR. Elles restent **téléchargeables sans
 visionneuse plein écran**. Les fichiers audio disposent d’un lecteur intégré à leur aperçu.
 Les SVG utilisent un rendu vectoriel pour leur miniature.
 
@@ -4352,7 +4352,7 @@ Les agents autorisés peuvent :
 Une référence opaque identifie le message dans sa boîte et sa génération IMAP. Elle est refusée si
 la boîte a changé d’identité, pour éviter qu’un ancien identifiant agisse sur un autre mail.
 
-### Réception automatique
+### Réception et traitement
 
 La consultation humaine est accessible dans **Fichiers → Mail** avec les droits Fichiers et
 `MAIL_ACCESS` ou `MAIL_EDIT`. Elle parcourt la hiérarchie IMAP, y compris Envoyés, Archives et
@@ -4361,11 +4361,9 @@ messages longs, ouvre les pièces jointes et télécharge l’original `.eml`. L
 sans images distantes ni exécution. Cette lecture ne marque pas le mail comme lu, ne crée pas
 de travail et n’autorise aucun traitement par l’agent ; recherche et mutations IMAP ne sont pas proposées.
 
-Une connexion active relève l’INBOX selon son intervalle, 10 minutes par défaut. La première
-activation établit une référence de départ sans transformer tout l’historique en travaux. Les
-nouveaux messages sont journalisés puis, après autorisation de traitement, admis comme
-**travaux dédiées**, avec déduplication et curseur
-durable. Un changement de génération IMAP établit une nouvelle référence de départ.
+La synchronisation du Webmail actualise la boîte. Pour créer un travail à partir d’une
+réception autorisée, le propriétaire de l’agent doit en faire la demande explicite via
+l’API. Une nouvelle demande pour la même réception renvoie le travail existant.
 
 Le journal entrant conserve d'abord les en-têtes. `mail_process` contrôle le traitement avant
 lecture du corps, des pièces jointes et admission de la Work : par défaut, les adresses exactes
@@ -4383,7 +4381,11 @@ L’agent lit le mail par son outil. La fin du travail **n’envoie pas automati
 l’expéditeur : un envoi SMTP est une action explicite. Les expéditeurs et destinataires observés
 alimentent le répertoire de contacts selon les preuves de réception/envoi.
 
-Dans **Mails → Réception**, ouvrez le message puis **Suivre le travail** pour consulter son résultat, ses attentes ou son erreur avec le droit de lecture des travaux. Si le travail automatique de réception devait utiliser un abonnement ChatGPT personnel, Galaris cherche un modèle admissible pour le même usage dans le profil de secours. La fiche de travail indique la bascule ou le réglage manquant. Pour modifier la fréquence de relève d’une boîte, réglez son intervalle en minutes dans la connexion. [Suivi du courrier entrant](../user/work.md)
+Dans **Mails**, ouvrez le message puis **Opérations agentiques** pour consulter les travaux
+liés avec le droit de lecture des travaux. Si le travail de réception devait utiliser un
+abonnement ChatGPT personnel, Galaris cherche un modèle admissible pour le même usage dans le
+profil de secours. La fiche de travail indique la bascule ou le réglage manquant.
+[Suivi du courrier entrant](../user/work.md#mail-journal)
 
 ### Préparer, approuver et envoyer
 

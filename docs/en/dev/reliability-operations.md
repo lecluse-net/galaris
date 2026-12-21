@@ -129,9 +129,8 @@ Automatic CI keeps quick checks. Full suites require **Quality → Run workflow 
 on GitHub or `FULL_FUNCTIONAL=true` in a manually started GitLab pipeline: 90 minutes for
 backend and components, one E2E pass per browser (a four-hour ceiling), and stability
 repetitions only on request. Sequential release-bundle qualification keeps its three-hour ceiling.
-Critical coverage follows native storage moved to `core/storage/resources.py`, keeping
-the same floors. Quality controls reject patterns without an existing source or critical
-domains without a selected file; coverage diagnostics name missing domains.
+To verify recovery after interrupted deletion, run
+`make tests ARGS=postgres_storage_purges_only_committed` on disposable PostgreSQL.
 Validation runs backend, components
 E2E and mutations concurrently after static checks. Mutations use their own disposable
 source copies. It waits for every suite, propagates failures and
@@ -153,6 +152,40 @@ Chat catches up on missing HTTP projections while its visible response remains p
 then stops at convergence or store shutdown. Without notification permission, it neither
 waits for a worker nor queries the native push service. Authorized subscriptions are still
 restored.
+
+### Mixed traffic on a disposable stack
+
+`make tests-e2e ARGS='--project=chromium --config=agent-load.config.mjs agent-load.spec.mjs'`
+runs the 30 and 50 user scenarios sequentially. Each user opens a Chromium session.
+Three probes measure time to first visible text in Chat. The other sessions keep the
+inbox open while the API handles conversations, Work creation, document reads and stops.
+The model provider is simulated on the internal network.
+
+All sessions share one IP. Chat clients wait three seconds between turns to allow
+for timeline reads within the per-route quota. Document clients wait half a second
+and retry a rate-limited read once after the server's delay. Latency includes that wait.
+
+Setup respects the retry delay returned by the login service. The 90 second window
+starts after subscription. Look for the `agent-load` attachment in the Playwright report
+and the `AGENT_LOAD` line in the log. Compare percentiles and backlog at the end of the
+window using the same build profile and comparable resources. Drain time is measured
+separately. A value of `worker_slots: null` means Chat has no equivalent global limit.
+
+In the report, `traffic.limited_routes` groups browser 429 responses by method
+and path, excluding query parameters. `traffic.document_rate_limits` separately
+counts rate-limited initial document reads by the API client.
+`reads_per_chat_event` divides observed reads by the number of WebSocket chat
+messages received during traffic and drain. This average includes reads caused by
+other actions. Compare `completed_at_window_end` and `backlog_at_window_end`
+with their post-drain values to track mission progress.
+
+### Simulated provider credits
+
+`make tests-e2e ARGS='--project=chromium provider-usage.spec.mjs'` uses the
+disposable stack’s internal network. OpenRouter and ChatGPT names resolve to
+the browser’s HTTPS simulator. The test server receives only the temporary
+authority’s public certificate. A synthetic ChatGPT session exercises quotas
+without running a real OAuth login.
 
 ## Release and rollback
 
@@ -266,10 +299,8 @@ uses catalogue estimates, without scanning payloads. Initial service objectives 
 below one second excluding providers, admission p95 below 60 seconds excluding quota waits,
 and no expired leases under nominal load. These require measurement on the target installation.
 
-`tests/test_durable_concurrency.py` exercises saturated admission alongside real login,
-32 concurrent identity reads, a 4 MiB file copy, real lease renewal, two local WebRTC peers
-and off-loop base64 encoding. It measures p95 latency, RSS growth, loop lag and received frames;
-it does not measure remote-provider capacity or billing.
+The historical concurrency scenario measured p95 latency, resident memory and
+WebRTC frames received under load. Measure these again on the target Rust installation.
 
 ## Retention and media repair
 
@@ -480,11 +511,10 @@ purge-authorized `GET /api/llm-calls/retention/preview` reports protection reaso
 exposing prompts. Existing `/api/llm-calls/history` and `/api/llm-calls/<uuid>` endpoints export
 authorized traces before retention; pause retention during a multipage export.
 
-Run `python scripts/memory_orphans.py` inside the backend container to review unreferenced
-native files; pass `--after <next_cursor>` for another page. Files younger than one day and
-historical revision resources are protected. Save the JSON inventory. Only after stopping
-writers may the standalone tool apply `--apply <inventory.json> --quiescent`; references,
-size and mtime are rechecked. It never runs automatically and does not replace backups.
+The Python inventory and removal script for orphaned files has been retired.
+A file absent from a document list may still be needed by revisions and pending writes.
+Run `make tests ARGS=postgres_storage_orphan_page` to verify that storage protects
+reservations on disposable PostgreSQL.
 
 Set `UPGRADE_EVIDENCE_DIR=<bundle>` when running `make tests-upgrade` with immutable previous
 and candidate images. Successful convergence and coordinated restoration produce

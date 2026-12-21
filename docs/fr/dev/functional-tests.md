@@ -1255,6 +1255,28 @@ la validation fonctionnelle ; reprendre les cas manquants sans rejouer aveuglém
 La publication exige Security sur le commit final et `make release-check` ; les résultats
 Quality sont conservés séparément et ne bloquent pas la publication des sources.
 
+## Mail, consentement et admission explicite
+
+`e2e/specs/mail-inbound.spec.mjs` ouvre un en-tête synthétique sur mobile et
+ordinateur. La demande `mail_get` passe par MCP puis Permissions. L’en-tête
+seul ne permet ni de lire le corps ni de créer un Work. Un autre scénario
+part d’un message déjà autorisé et lu, appelle `POST /api/mail/inbound/{id}/admit`
+et retrouve le même Work en pause après un second appel. Le serveur Rust
+ne crée plus automatiquement de Work à la validation dans Permissions.
+Le client MCP doit reprendre la lecture, puis l’admission doit être demandée
+explicitement. La concurrence et l’annulation transactionnelle sont couvertes
+par `back/app/dream/receipts/tests/mail.rs`.
+
+`e2e/specs/mail-approval.spec.mjs` vérifie les décisions depuis Chat, Permissions
+et l’API du journal. Un accord MCP réserve l’envoi jusqu’à la reprise par
+l’appelant. Pour un envoi autonome déjà en attente, le serveur SMTP inaccessible
+produit un état incertain. Aucun de ces parcours navigateur ne livre de courrier.
+`back/app/mcp/tests/administration/mail.rs`, exécuté par
+`postgres_mcp_authorized_reads_use_live_agent_service_and_token_scope`, utilise
+des doubles IMAP et SMTP pour la reprise après accord, les pièces jointes,
+l’archivage et la prévention des envois en double. `e2e/specs/webmail-drafts.spec.mjs`
+vérifie la conservation d’un brouillon personnel et de sa pièce jointe hors ligne.
+
 ## RAG documentaire selon la capacité et purge du fichier
 
 `app/file_share/tests/test_resource_index.py` couvre la réutilisation entre agents,

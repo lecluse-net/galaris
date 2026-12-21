@@ -430,6 +430,12 @@ avec réveil anticipé pour les retries persistés. Les maintenances gardent leu
 Voir [0145](../../../../_bmad-output/decisions/0145-committed-runtime-wakeups.md) pour les producteurs,
 les garanties de transaction et les limites du transport local mono-worker.
 
+Lorsqu’une mission texte native libère sa place, la même transaction publie
+`task.update` et `chat_work.wake`. Après validation, le worker peut donc réexaminer
+les missions Chat en attente sans attendre la prochaine tentative de secours.
+Il vérifie à nouveau les droits et la capacité disponible. Le passage à la phase
+suivante conserve la place et ne signale aucune disponibilité.
+
 Conversation réclame directement le round prêt, sans verrouiller sa Room : une
 actualisation Chat concurrente ne lui fait donc pas manquer le réveil d'admission.
 Les claims concurrents restent sérialisés sur le round et aucun successeur n'est

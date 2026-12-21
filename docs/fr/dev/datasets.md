@@ -81,5 +81,7 @@ d'écraser des modifications ultérieures.
 Les tables `datasets` et `dataset_revisions` restent des sources de récupération.
 Leur retrait appartient à une livraison ultérieure ; aucune suppression de ces sources
 n'accompagne cette migration. Les alias vérifiés, pièces jointes, consentements et
-budgets conservent leurs identités et leurs contrôles. La migration se vérifie via les
-tests PostgreSQL réels de `app/document/tests/test_typed_document_upgrade.py`.
+budgets conservent leurs identités et leurs contrôles. Pour vérifier la restauration
+d'une révision de données sur PostgreSQL jetable, lancer
+`make tests ARGS=postgres_document_native_data_restore`. La reprise des anciennes
+tables nécessite un essai de mise à jour distinct sur des données historiques synthétiques.

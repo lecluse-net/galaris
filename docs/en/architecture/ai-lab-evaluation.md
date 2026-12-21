@@ -18,7 +18,7 @@ access also requires global scope on Services and the inspection functions on Ga
 [ADR 0134](../../../_bmad-output/decisions/0134-agent-lab-control.md) documents authorization,
 durable publication, pagination and comparison limits.
 
-The complete typed inventory lives in `back/app/lab/mod.rs`. Descriptors expose the
+The mechanism catalogue lives in `back/app/lab/mechanisms.json`. Descriptors expose the
 treatment, variable schema, result and editable parameters. The registry adds the algorithm
 configuration schema, inference limits, output schema and rubric.
 
@@ -432,18 +432,16 @@ Automated checks use controlled responses; they do not qualify a remote model's 
 
 ## 13. Code authority
 
-| Contract | Files under `back/app/lab/mod.rs` |
+| Contract | Files under [`back/app/lab`](../../../back/app/lab) |
 |---|---|
-| Inputs and scope | `contracts.py` |
-| Algorithms and rubrics | `mechanism_registry.py`, `mechanism_rubrics.py` |
-| Persistence and API | `models.py`, `schemas.py`, `router.py`, `assertions.py` |
-| Resolution and captures | `mechanism_evaluation_service.py`, `dispatcher_evaluation_service.py` |
-| Two passes | `run_claims.py`, `run_inference.py`, `run_publication.py`, `run_lease.py` |
-| Rejudge and resume | `judgment_service.py` |
-| Checks and fingerprints | `objective_checks.py`, `inference_profile.py` |
+| Mechanism catalogue | `catalogue.rs`, `mechanisms.json` |
+| Models and API | `models.rs`, `routes.rs` |
+| Claim, execution and publication | `worker/claims.rs`, `worker/candidate.rs`, `worker/judge.rs`, `worker/publication.rs` |
+| Rejudge and resume | `datasets/runs/rejudge.rs`, `datasets/runs/resume.rs` |
+| Checks and fingerprints | `worker/candidate/objective_checks.rs`, `datasets/runs/start/fingerprints.rs` |
 
 The shared UI is `front/app/lab/components/LabWorkbench.vue`.
-Contract and persistence tests live under `back/app/lab/mod.rs`; browser scenarios are in
+Domain tests live under `back/app/lab/`. Browser scenarios are in
 `e2e/specs/lab.spec.mjs`.
 
 ## 17. References

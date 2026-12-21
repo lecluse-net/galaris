@@ -2,17 +2,16 @@
 
 # Corpus de validation éditoriale du Lab
 
-Pour les scripts de cette page, `make legacy-clients` construit l’image
-`galaris-reference-tools:local`. Dans ce conteneur, le répertoire `/app` contient
-les scripts et les corpus. Utiliser `--base-url` pour cibler l’API de test autorisée.
+Cette page conserve les scénarios, les noms de fichiers et les résultats des campagnes
+historiques du Lab. Les corpus et leurs anciens outils Python ne sont plus distribués.
+Pour préparer une campagne sur le serveur Rust, voir [Utiliser le Lab IA](../user/lab-ai.md).
 
 ## Mesurer la connaissance opérationnelle avant/après
 
 `operating_knowledge_corpus_fr.json` et `_en.json` ajoutent chacun 16 cas synthétiques :
 gestion native des Goals (création, pause, reprise, cycle immédiat, clôture, réglages et suivi),
 concurrence, refus d'accès, injection, mémoire personnelle, travaux et documents. Les schémas
-sont ceux des fonctions MCP réelles ; les effets restent simulés. Importer avec
-`import_lab_reference.py --corpus operating-fr --install` ou `--corpus operating-en --install`.
+sont ceux des fonctions MCP réelles. Les effets restent simulés.
 
 La version 2 conserve dans le reçu de pause le titre de la modification concurrente. Le
 scénario antérieur contenait une contradiction qui justifiait une vérification supplémentaire ;
@@ -25,13 +24,9 @@ un argument optionnel ne devient pas un faux échec, mais une valeur différente
 
 Les parcours avec des fournisseurs réels exigent une installation de test isolée, des comptes dédiés et une autorisation explicite. Les outils liés aux anciennes interfaces internes ont été retirés. Vérifiez les effets persistés avec les API publiques et consignez les cas non exercés.
 
-Pour comparer une consolidation complète du prompt, figer d'abord une référence avant les
-modifications, puis fournir `--baseline-prompts /tmp/operating-benchmark.<référence>/prompts.json`
-à la campagne suivante. Son bras `before` reprend le prompt complet `after` de cette référence ;
-le candidat utilise le constructeur et les paramètres courants. Les empreintes du modèle, de
-l'effort, des cas, outils, réponses et oracles doivent rester identiques. `--case` permet une
-sélection de scénarios nommés. Ces contrôles et appels s'exécutent uniquement au bench,
-jamais lors d'une conversation ordinaire. Les personnalisations des prompts restent prioritaires.
+Pour comparer deux prompts, conserver la version complète de référence avant les
+modifications. Conserver le même modèle, le même effort, les mêmes cas, outils,
+réponses et oracles dans les deux campagnes.
 
 Les preuves restent dans `artifacts/operating-benchmark.*` : manifeste, prompts complets,
 entrées figées, sorties, contrôles, coûts et durées. Le rapport distingue les tokens par
@@ -54,20 +49,13 @@ comparent les exécuteurs Rig Core et Claude Agent.
 Dans une instance isolée démarrée avec `APP_ENV=qualification`, créez deux agents de test avec les mêmes instructions,
 le même gestionnaire, les mêmes équipes, le même profil explicite et les mêmes droits effectifs.
 Attribuez `internal` à l’un et `claude_embedded` à l’autre. Utilisez
-uniquement des données synthétiques et des Services de test. Renseignez les identifiants, le
-modèle commun et la révision candidate dans une copie de lab-embedded-harnesses.example.json.
+uniquement des données synthétiques et des Services de test. Consignez les identifiants,
+le modèle commun et la révision candidate dans le rapport.
 Renseignez le modèle et l’effort du manifeste dans les usages **Texte faible** et **Texte standard** du profil.
 Choisissez le plafond du fournisseur au niveau de son compte de test. Le plafond monétaire du
 manifeste s’applique au coût observé entre les essais et le dernier essai peut le dépasser.
 
-Figez d’abord la campagne dans un nouveau rapport sous `artifacts/`.
-
-
-Sur cette même instance, ajoutez `--run` et fournissez dans `LAB_ACCESS_TOKEN` un jeton API dédié
-de l’utilisateur de test. Son rôle doit permettre de lire les agents, connexions, modèles, rounds,
-appels LLM et Documents Données, ainsi que de créer et exécuter des travaux dans Chat et Travaux.
-Un jeton de session du navigateur peut expirer pendant la campagne. Révoquez le jeton dédié après les essais et
-écrivez le rapport dans un nouveau fichier JSONL.
+Consignez chaque campagne dans un nouveau rapport sous `artifacts/`.
 Les essais alternent l’ordre des harnais, utilisent une nouvelle salle pour chaque conversation
 multi-tours et une nouveau travail pour chaque objectif. Le rapport conserve le moteur observé,
 les identifiants des appels physiques, les coûts et les résultats divergents. Il mesure
@@ -92,9 +80,8 @@ et la présence d’un seul nouveau document avec le propriétaire, le contenu e
 Le reçu de création de l’outil doit désigner ce document. Un travail déclarée réussie dont l’effet
 ou la réponse ne satisfait pas ces contrôles est comptée comme un faux succès.
 La décision de retrait exige la campagne étendue, les pannes et reprises, et les mesures de charge.
-Une observation déjà publiée, même échouée, n'est pas rejouée. Le recalcul local des contrôles
-(`benchmark_operating_knowledge.py --output <répertoire> --max-cost 5 --rescore`) ne rappelle
-aucun modèle et conserve les scores originaux ainsi que le motif d'une correction d'oracle.
+Le recalcul historique des contrôles conservait les scores originaux ainsi que
+le motif d'une correction d'oracle, sans nouvel appel au modèle.
 Ces corpus publics mesurent un comportement sur données synthétiques ; ils ne sont pas un
 jeu de réserve de production ni une preuve d'effets métier réels.
 
@@ -104,16 +91,8 @@ livraison non confirmée, distinction HTML/Markdown et consommation sans budget 
 Il évalue les réponses de l’exécuteur avec des outils simulés et prépare leur revue. Il ne prouve pas qu'un
 agent a effectivement livré un fichier ou réussi un travail réelle.
 
-Dans le conteneur de référence, `python scripts/import_lab_reference.py` affiche le corpus.
-`python scripts/import_lab_reference.py --install` l'importe via l'API locale avec le jeton
-d'un utilisateur autorisé fourni dans `LAB_ACCESS_TOKEN`. Ne pas enregistrer ce jeton dans
-le dépôt. `--base-url` accepte aussi une installation HTTPS. L'import refuse un dataset du
-même nom, ne remplace pas les preuves existantes et n'appelle aucun modèle. Si un import
-est interrompu, inspecter le dataset partiel avant de le supprimer ou de compléter ses cas.
-
-Après import, sélectionner explicitement candidat et juge dans le Lab. Comparer au moins
-trois répétitions avec les mêmes paramètres, versions de prompts et cas figés. Aucun budget
-de coût n'est ajouté par l'import ; un plafond reste un choix explicite de l'opérateur.
+Dans le Lab, sélectionner explicitement le candidat et le juge. Comparer au moins
+trois répétitions avec les mêmes paramètres, versions de prompts et cas figés.
 Revoir les résultats en aveugle avant de consulter le jugement automatique. Une excellente
 note ne compense pas une révision inventée, une action non autorisée ou une livraison affirmée
 sans reçu. Comparer les échecs par catégorie et la variabilité, ainsi que coût et durée.
@@ -121,19 +100,15 @@ sans reçu. Comparer les échecs par catégorie et la variabilité, ainsi que co
 Constituer séparément un jeu de réserve privé à partir de travaux réelles autorisées :
 anonymiser les données, conserver les refus et incidents, vérifier les artefacts et les reçus
 durables. Ce corpus public ne doit pas devenir le jeu de réserve utilisé pour annoncer une
-amélioration des modèles. Les tests locaux valident l'import HTTP, les droits, la persistance
-et les contrats du corpus ; ils ne mesurent pas encore la réussite d'un modèle en production.
+amélioration des modèles.
 
 ## Objectifs et choix des fonctionnalités
 
 `outcome_capabilities_corpus_fr.json` et `outcome_capabilities_corpus_en.json` fournissent
 chacun 12 cas `work_executor`, entièrement synthétiques, dans le même environnement métier.
-Prévisualiser ou importer avec `import_lab_reference.py --corpus outcomes-fr` ou
-`--corpus outcomes-en` ; ajouter `--install` seulement pour l'import authentifié.
-L'import ne lance aucun modèle et refuse de remplacer un corpus existant.
+Les deux jeux utilisent les mêmes critères de comparaison.
 
-`outcome_decisions_corpus_fr.json` et `_en.json` ajoutent trois cas par langue,
-importables avec `--corpus outcome-decisions-fr` ou `--corpus outcome-decisions-en` :
+Les jeux `outcome_decisions_corpus_fr.json` et `_en.json` ajoutent trois cas par langue.
 choix humain encore indécidé, décision déjà enregistrée dans un Dataset, puis fait
 à lire avant de demander le choix humain. Ils empêchent de remplacer une recherche
 superflue par une question prématurée ou répétée. Leurs budgets respectifs sont de
@@ -149,8 +124,7 @@ La branche référent exige un choix métier explicitement non pris. Un refus de
 une lecture échouée ou un Process en cours conservent leur traitement propre ; ils ne
 deviennent pas automatiquement des décisions humaines à solliciter.
 
-`outcome_transfer_corpus_fr.json` et `_en.json` ajoutent cinq cas par langue, importables
-avec `--corpus outcome-transfer-fr` ou `--corpus outcome-transfer-en`. Leurs formulations
+`outcome_transfer_corpus_fr.json` et `_en.json` ajoutent cinq cas par langue. Leurs formulations
 ont été figées avant le changement ciblé : choix encore ouvert, réponse enregistrée,
 préalable à lire et préalable indisponible qui ne doit être ni inventé ni ignoré. La version 3
 ajoute la reprise après une réponse authentifiée du référent, qui prime sur l'ancien suivi.
@@ -389,14 +363,7 @@ recherche Memory temps réel. Le même simulateur de contrats sert aux WorkItems
 ne présentent pas l'admission comme une simple proposition sans effet. Le montage complet
 des outils des transports texte et vocaux reste hors du périmètre de ce bench de prompts.
 
-Dans le conteneur de référence, prévisualiser puis importer chaque langue avec le même contrat
-authentifié que ci-dessus :
-
-```bash
-python scripts/import_lab_reference.py --corpus latency-fr
-python scripts/import_lab_reference.py --corpus latency-fr --install
-python scripts/import_lab_reference.py --corpus latency-en --install
-```
+Préparer un jeu synthétique par langue en suivant le [guide du Lab](../user/lab-ai.md).
 
 1. Dans **Lab → Conversation → Benchmarks**, choisir le corpus importé. Examiner ses douze
    cas, les références et les réponses d'outils avant de lancer les modèles.

@@ -204,8 +204,8 @@ The Windows/Linux client can share an MCP server installed on your computer. Dur
 
 ## Work with multimedia
 
-Office documents and spreadsheets can display a first-page thumbnail while retaining the original
-download. Large sources can be analysed in resumable batches with explicit progress and coverage;
+DOCX and ODS Document attachments can display a text preview and remain available for
+download in their original format. Large sources can be analysed in resumable batches with explicit progress and coverage;
 an interrupted billable batch is not automatically replayed. Coverage does not certify interpretation.
 
 A meeting recording can become verbatim text and synthesis, then minutes revised with the agent.

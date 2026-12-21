@@ -55,19 +55,13 @@ review the question suite before evaluating model answers: visual titles, exact
 numbers, tables, drawings, handwriting and facts on final pages. Keep historical
 results separate from results for the current implementation.
 
+Compare reading modes on identical sources, questions and budgets. Record preparation
+and consolidation costs. Compare answers against the reference. Record provider errors
+and missing answers as failures. The previous Python qualification tool has been retired.
 
-Replace the example HTTPS origin with the local instance's origin. Pass the authorized account token through
-`DOCUMENT_QUALIFICATION_TOKEN`, never a command-line argument. `--max-calls` limits
-benchmark document requests; each may issue internal preparation/consolidation calls.
-Reports sum their costs. `native` tests direct transport without preparation; `text`
-tests common text extraction without images with the profile's text model. To test the new
-preparation without file capability, use `prepared` with a profile and `--model-slot text`
-to select its text model; do not change a shared profile solely for a measurement.
-
-Compare identical sources, questions and budgets. `check` checks answers against the
-reviewed reference and `qualify` combines evidence. Provider failures and missing
-answers are failures. Synthetic tests live in `tests/test_document_pipeline.py` and
-`tests/test_document_qualification.py`.
+Run `make tests ARGS=postgres_document_import_keeps_original` to check source preservation
+and access rights during import on a disposable database. Evaluate model answer quality
+in a separate trial.
 
 ### Qualifying a source/model combination
 

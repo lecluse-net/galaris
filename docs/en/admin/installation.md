@@ -137,9 +137,13 @@ then run `make update RELEASE_DIR=<directory>`. See the
 2. Click **Log in** to create the first administrator account. While no user exists,
    this button opens registration; afterwards it opens the usual login form.
    The **Galaris** agent is created automatically for this first administrator.
-3. Open **Providers** (`/llm?tab=providers`) and select **OpenRouter**.
-4. Enter your **OpenRouter token / API key**, then save.
-5. Open **Chat** (`/chat`), choose **Galaris** and send your first message.
+3. On **Welcome to Galaris**, set the default language if prompted. Use **Configure an LLM**
+   to open **Providers & models** (`/llm?tab=providers`).
+4. In the **Providers** tab, select **OpenRouter**. Enter your OpenRouter key in
+   **Token / API key** and save. Leave the optional management key blank.
+   Use **Test connection** to check the key.
+5. Return to Welcome (`/welcome`) and select **Setup complete — open home**.
+6. Open **Chat** (`/chat`), choose **Galaris** and send your first message.
 
 **Galaris is ready to chat: your OpenRouter token is the final setting needed.**
 On a fresh database, the **OpenRouter** provider, eight models and the **Défaut** profile

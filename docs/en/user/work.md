@@ -458,24 +458,22 @@ Open a processing work item, delegated work item or process run to see its detai
 Only recorded links for this message and resources you can access appear here.
 The list can be empty. Reading the email yourself does not authorize agent processing.
 
-Each new authorized email starts its own processing Work. With Work read access, open
+With Work read access, open
 the work item under **Agent activity** to see its progress, result, or error. The work item
 receives the exact account and message reference. Dream can retain durable facts from successful
 processing. If you ask for a current status, such as parcel delivery, the agent can start a work item
 from Chat to check the source mailbox.
 
-The agent polls the inbox every 10 minutes by default. Edit **Inbox polling interval
-(minutes)** in the connection settings to tune each account. If the field is absent, first
-bind that role to an integer parameter on the Service’s **IMAP & SMTP** tab. Use **+** to
-create the standard `poll_interval_minutes` parameter. A blank value inherits the global connection
-setting or the Service fallback.
+Webmail synchronization refreshes the displayed mailbox. New arrivals do not start a work
+item automatically. To start a work item from an authorized receipt, the agent owner needs
+both `MAIL_EDIT` and `WORK_EDIT` and must call `POST /api/mail/inbound/{receipt_id}/admit`
+with `{"paused":false}`. Repeating the request for the same receipt returns the existing work item.
 
 By default, an exact email identity in this agent’s **Contacts** allows processing directly.
 A display name, another address or another agent’s directory cannot grant this permission.
 Unknown senders require the agent manager’s common authorization, available in private Chat
 and **Permissions**. Denial or expiration causes neither reading nor Work
-creation. Consent resumes reception automatically without creating duplicate work items. Messenger
-projects contacts after admission.
+creation. Consent allows the agent to resume the requested read.
 
 The **mail_process** function uses the same global and local policies as other functions:
 **Enabled** processes every sender; **Ask** requires consent for every email, including contacts;
@@ -487,9 +485,7 @@ the agent’s **Permissions** dashboard. Sending permissions remain independent 
 processing permission. For an agent, only inbox (`INBOX`) messages and their attachments can be processed,
 read or admitted as work items. Searches in Sent, Trash, Archive or subfolders may return headers,
 but create no reception entry or processing request. Historical entries outside INBOX cannot
-resume processing. The journal covers newly observed incoming mail and INBOX mail discovered by
-tools. The listener resumes authorized logged receipts that lack a work item. Its first start
-sets a cursor for new arrivals.
+resume processing. The journal covers INBOX messages discovered by the agent’s tools.
 Human IMAP browsing in [Files](files.md) is separate: users can read other folders without
 authorizing the agent to process their messages.
 

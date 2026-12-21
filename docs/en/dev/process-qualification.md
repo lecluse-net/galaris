@@ -9,7 +9,9 @@ Qualification covers BPMN definitions, the engine, user entry points and integra
 Use the filename and case ID from the report to isolate a failure with one of these commands.
 
 ```bash
-make tests ARGS=process
+make tests-rust ARGS=app::process::
+make tests-rust ARGS=bridge::n8n::
+make tests-process-python
 make tests-front-components ARGS='native-processes.spec.mjs -g "draft simulation"'
 make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
 ```
@@ -28,7 +30,9 @@ make tests-processes-e2e ARGS='--project=chromium -g "FOREACH"'
 | Simulation and Lab | Linked case, expected output and error, synthetic branch, first difference, failed test followed by saving or cancelling. | Simulation gives the expected result without starting a real run. Lab replays the current version and the editor checks the draft. |
 | Permissions and UI | Owner, reader, user outside scope, unauthorized actions, mobile, keyboard, reconnect and late network reply. | The API enforces access and the UI preserves the current draft, run and selection. |
 
-`test_process_qualification.py` creates expense workflows. It crosses amounts below, at and above the threshold with the human decision, a `null` or omitted comment, and whether the IF node selects the amount. It also covers deadlines, stopping and subprocess contract changes with or without extra input. Each combination has a named pytest case. Specialized suites cover BPMN events, imports, revisions, effects and recovery that extend beyond this matrix.
+The [simulation tests](../../../back/app/process/simulation/tests.rs) compare the branches taken for an amount of 120 when the threshold changes from 100 to 150. They check that the simulator requests a missing decision. The [human task HTTP tests](../../../back/app/process/run_router/tests/control/human.rs) exercise waiting, answering and cancellation on disposable PostgreSQL.
+
+The [n8n bridge tests](../../../back/bridge/n8n/tests.rs) use a local HTTP server. The [recovery tests](../../../back/app/process/external_refresh/tests.rs) check that a late refresh preserves the terminal result. The `make tests-process-python` command uses a TLS test server and disposable CPython and Monty images. These tests do not qualify a live n8n instance or a deployed remote runner.
 
 To add a case, describe a business situation and name the inputs, actors, versions, expected path and output. Include a normal path, a boundary and a relevant refusal. Combine features when one changes another’s behavior, for example a revision change while a call is waiting. Observe outputs, persisted occurrences, effects and permissions. Replace external dependencies in deterministic suites and exercise real integrations in the dedicated stages.
 

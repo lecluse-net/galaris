@@ -30,24 +30,18 @@ permet l'affichage interactif sans assouplir celle de l'application. Aucun conte
 n'est conservé dans les enveloppes statiques du serveur. L'ingestion d'un fichier HTML
 ne télécharge pas les ressources qu'il référence par URL et ne réécrit pas son contenu.
 
-Les pièces jointes Office utilisent le worker isolé de `core.document` en mode aperçu :
-LibreOffice exporte uniquement la première page en PDF, puis le worker la rasterise sans
-extraction de texte, OCR ni appel LLM. XLS, XLSX et ODS utilisent la première page imprimée
-du classeur, sans forcer toutes les feuilles sur une page. Le fichier source reste intact.
-Les temporaires de conversion sont supprimés après génération, échec ou annulation ; seul
-le WebP rejoint le cache partagé. Ce mode limite la source à 64 Mio, la conversion à 90 secondes
-et le worker à 120 secondes après acquisition d’un des deux emplacements partagés avec
-l’analyse documentaire. Ses checkpoints sont distincts de ceux de l’analyse complète.
-Un échec ne publie pas de cache et permet une nouvelle tentative.
+Pour une pièce jointe PDF, le [rendu local](../../../../back/app/file_share/downloads/thumbnail.rs)
+utilise `pdftoppm` sur la première page. Pour les pièces jointes DOCX et ODS d’un
+Document, [l’extracteur](../../../../back/app/document/import/convert.rs) lit un extrait
+du texte jusqu’au premier saut de page explicite ou sur la première feuille. Il limite
+l’archive à 16 Mio et la partie XML à 2 Mio et 100 000 nœuds. Le navigateur isolé
+reçoit les paragraphes échappés. La miniature ignore la mise en page bureautique.
+Si le texte manque ou si une limite est dépassée, l’original reste téléchargeable.
 
-Les rendus PDF du backend partagent une section critique entre threads :
-[PDFium interdit les appels simultanés](https://pypdfium2.readthedocs.io/en/stable/python_api.html#incompatibility-with-threading),
-même sur des documents distincts. Cette section couvre l'ouverture, le rendu et la fermeture
-explicite des pages et bitmaps. Les captures navigateur peuvent rester parallèles ; le worker
-de conversion possède son propre processus isolé. Format, proportions et stockage restent
-identiques. Le test de concurrence dans `app/memory/tests/test_document_thumbnails.py`
-exécute la bibliothèque réelle dans un sous-processus pour détecter un crash natif
-sans arrêter le reste de la suite.
+Le [service de miniatures](../../../../back/app/document/thumbnail/attachment.rs)
+vérifie la source et les droits avant le rendu et avant l'écriture en cache.
+Un échec de rendu ne publie aucune miniature. Vérifier la révision et les droits
+avec `make tests ARGS=postgres_document_thumbnail_rechecks`.
 
 Dans l’interface, les cartes de ressources des messages attendent la proximité de la zone
 visible avant de charger leurs métadonnées. Leurs images et les miniatures de documents
@@ -263,18 +257,10 @@ L’annulation tue et attend le worker avant de supprimer les temporaires. L’o
 avec les autorisations du service Multimédia et les droits des deux ressources. Un processus
 exigeant `image/*` reçoit l’URI PNG, jamais le PDF renommé.
 
-En travail, le service Partage de fichiers expose aussi `file_to_pdf` pour les images matricielles
-(toutes les frames, au plus 100), Office/OpenDocument et RTF, HTML/SVG/Markdown ou texte UTF-8/UTF-16,
-CSV/TSV, JSON/XML/YAML. Un PDF existant est validé puis copié sans réencodage. Les conversions
-natives s’exécutent dans un groupe de sous-processus borné ; les exports Office réutilisent le
-convertisseur de préparation documentaire, avec macros désactivées. Le HTML utilise le moteur
-Chromium statique isolé, sans scripts ni ressources externes. Le résultat est vérifié comme PDF
-avant création via `resource_create` : URI source et dérivée, pages, taille et avertissements.
-Les limites sont de 64 Mo en entrée/sortie, 8 Mo de texte et 2000 pages ; les limites du renderer
-restent applicables. Le PDF bureautique représente la mise en page imprimable, notamment pour
-les feuilles de calcul. Archives, audio/vidéo, sources corrompues ou formats non pris en charge
-sont refusés explicitement. Source et droits restent inchangés ; une destination existante
-n’est jamais écrasée et l’annulation attend l’arrêt des convertisseurs avant nettoyage.
+Le [convertisseur Rust](../../../../back/app/file_share/pdf.rs) de `file_to_pdf` crée un PDF
+d’une page à partir d’une image PNG, JPEG ou WebP accessible par URI `file://`.
+La destination est `file://`. L’entrée et la sortie sont limitées chacune à 64 Mo.
+Cette opération est indépendante de la génération des miniatures DOCX et ODS.
 
 Les descripteurs distinguent `name`, le nom source ou titre affiché, et `entry_name`, la clé de
 navigation dans le parent canonique. `entry_name` est le dernier segment décodé de l'URI :

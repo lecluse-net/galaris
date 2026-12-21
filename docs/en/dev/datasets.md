@@ -71,5 +71,7 @@ replay from restoring revoked access or overwriting later edits.
 
 `datasets` and `dataset_revisions` remain recovery sources. Their removal belongs to a
 later release; this migration deletes neither source table. Verified aliases,
-attachments, consents and budgets keep their identities and checks. Real PostgreSQL
-upgrade tests live in `app/document/tests/test_typed_document_upgrade.py`.
+attachments, consents and budgets keep their identities and checks. Run
+`make tests ARGS=postgres_document_native_data_restore` to check data revision
+restoration on disposable PostgreSQL. Verify the migration of legacy tables
+in a separate upgrade rehearsal with synthetic historical data.

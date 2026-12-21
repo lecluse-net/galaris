@@ -30,8 +30,12 @@ and checks internal secrets before startup.
 
 1. Open <http://localhost:8484> (or your configured address).
 2. Click **Log in** and create the first administrator account.
-3. In **Providers**, select **OpenRouter**, enter your API token and save.
-4. Open **Chat**, select **Galaris** and send a message.
+3. On **Welcome to Galaris**, set the default language if prompted. Open
+   **Configure an LLM** and select **OpenRouter** in the **Providers** tab.
+4. Enter your OpenRouter key in **Token / API key** and save. Leave the optional
+   management key blank. Use **Test connection** to check the key.
+5. Return to Welcome and select **Setup complete — open home**.
+6. Open **Chat**, select **Galaris** and send a message.
 
 **The agent, models and default profile are preconfigured.** Only your OpenRouter token
 is needed after account creation.

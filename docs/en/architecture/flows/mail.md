@@ -7,9 +7,8 @@ A custom provider Service selects `imap_smtp.mail` in `capabilities`, enables `m
 and can combine different capabilities, each using a single protocol. Mail is no
 longer a built-in Service. The agent invokes MCP functions scoped to an active provider connection;
 `service_code` explicitly selects the connection when several providers are active.
-Authorization and execution use that same connection; ambiguous or foreign selections are rejected. The
-canonical listener also polls INBOX, journals headers and admits authorized emails as
-dedicated work items after the `mail_process` gate.
+Authorization and execution use that same connection. Ambiguous or foreign selections are rejected.
+The Rust server distinguishes consent to process a message from an explicit request to create a work item.
 
 The single **IMAP & SMTP** entry has two sections. `mail_config.settings` stores servers and
 fixed settings; `mail_config.param_map` references standard connection parameters for the
@@ -42,12 +41,11 @@ Agent / Work
    ├── app.messenger → Memory: one private contact per observed account
    └── app.file_share: read-only <service.code>:// resources
 
-Active Mail connection
-   → IMAP polling every poll_interval_s
-   → durable UIDVALIDITY + UID cursor in app.messenger
-   → durable header-only Mail receipt before cursor advancement
-   → mail_process: function policy, exact Contacts and consent where required
-   → canonical Messenger journal and deduplication
+IMAP search in INBOX
+   → durable header-only Mail receipt
+   → mail_process policy and consent where required
+   → client retries mail_get on the same reference
+   → optional explicit admission by the owner
    → dedicated Work requesting mail_get for the opaque reference
 ```
 
@@ -78,15 +76,17 @@ outside INBOX cannot trigger a work item, even if previously authorized.
 `poll_interval_minutes` references an integer connection parameter from 1 to 1,440 minutes.
 Polling defaults to 10 minutes. An existing seconds setting remains the fallback for connections
 without an effective value in minutes. The parameter follows the usual global and
-local inheritance. The first activation establishes a baseline on `UIDNEXT` without turning
-the history already present into work items. Subsequent UIDs are processed in ascending order, in
-batches capped at 50.
+local inheritance. Historical `UIDVALIDITY + UID` cursors in `messenger_listener_state`
+grant no processing rights. The Rust flow does not yet support the automatic
+polling and work creation described in decision 0221.
 
-The cursor persists `UIDVALIDITY + UID` in `messenger_listener_state`. A change in
-`UIDVALIDITY` establishes a new baseline instead of replaying a reconstructed mailbox. Each email
-is first journaled by `app.messenger`, then directly admitted as a work item; it does not pass through
-the short conversational controller. The work item does not automatically deliver its terminal text
-to the sender: any reply or mutation requires an explicit call to `mail_reply`,
+After approval, the client retries `mail_get` with the authorization metadata
+returned by MCP. The agent owner may request a work item with
+`POST /api/mail/inbound/{receipt_id}/admit` and a `paused` boolean. The server requires
+`MAIL_EDIT` and `WORK_EDIT`, rechecks the authorized receipt and connection, and returns
+the same work URI on replay (201 on creation, 200 on replay).
+The work item does not automatically deliver its terminal text to the sender.
+Any reply or mutation requires an explicit call to `mail_reply`,
 `mail_send`, `mail_move`, `mail_set_flags`, or `mail_trash`.
 
 ## Identity and inbound content

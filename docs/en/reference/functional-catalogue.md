@@ -3200,8 +3200,8 @@ full screen via mouse, keyboard or touch. Thumbnails are on demand and graphics 
 released after use. Limits: 32 MB and two million vertices per preview; no animation playback,
 external glTF dependencies, STEP/IFC/FBX or CAD replacement. Meshopt is supported; Draco/KTX2 are not.
 
-Office documents and spreadsheets can receive a first-printed-page thumbnail without AI analysis,
-OCR or full-content extraction. They remain **download-only with no full-screen viewer**.
+DOCX and ODS Document attachments can display a text excerpt without AI analysis
+or OCR. They remain **download-only with no full-screen viewer**.
 Audio has an inline player and SVG thumbnails use vector rendering. Dream prepares supported
 thumbnails and openings reuse the authorised derivative. Server thumbnails use **lossless WebP**,
 within **320 × 320 pixels**, preserving proportions and transparency in durable sharded storage.
@@ -3442,7 +3442,7 @@ send with recipients/copies/attachments, reply/forward, change flags, move or tr
 Opaque references identify a message's mailbox and IMAP generation; changed mailbox identity rejects
 old references rather than acting on another message.
 
-### Automatic reception
+### Receiving and processing mail
 
 Human consultation is available under **Files → Mail** with Files rights and `MAIL_ACCESS` or
 `MAIL_EDIT`. It browses the IMAP hierarchy, including Sent, Archives and Trash, showing subject,
@@ -3462,13 +3462,16 @@ every sender; **Active** accepts all and **Blocked** rejects processing. Denial 
 content and adds no contact. Only exact INBOX is eligible, excluding subfolders; searches
 elsewhere create no reception. [Mail](../user/work.md) opens the available mailboxes directly. Processing consent never authorizes a reply.
 
-Active connections poll INBOX every 10 minutes by default. First activation establishes a baseline
-rather than importing all history as work items. New messages use a durable journal, deduplication and
-cursor to create dedicated work items after processing authorization. IMAP generation changes establish a new baseline. The agent reads
-through Mail; Work completion does **not** automatically reply—SMTP sending is explicit. Observed
+Webmail synchronization refreshes the mailbox. To create a work item from an authorized receipt,
+the agent owner must explicitly request it through the API. Repeating the request for the same
+receipt returns the existing work item. The agent reads through Mail. Completing a work item
+does not send a reply automatically. Sending over SMTP requires an explicit action. Observed
 senders/recipients enrich contacts with reception/sending evidence.
 
-In **Mail → Reception**, open the message and choose **Follow work** to see its result, waits or error with Work read access. If an automatic inbound Work would use a personal ChatGPT subscription, Galaris looks for an eligible model for the same usage in the fallback profile. The work item record shows the fallback or the missing setting. To change how often a mailbox is checked, set the polling interval in minutes on its connection. [Track incoming mail](../user/work.md)
+In **Mail**, open the message and expand **Agent activity** to see linked work items with Work
+read access. If an inbound work item would use a personal ChatGPT subscription, Galaris looks
+for an eligible model for the same usage in the fallback profile. The work item record shows
+the fallback or the missing setting. [Track incoming mail](../user/work.md#mail-journal)
 
 ### Preparing, approving and sending
 

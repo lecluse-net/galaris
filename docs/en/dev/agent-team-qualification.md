@@ -128,7 +128,7 @@ the current invocation's Compose project.
 ## Extend after the first walkthrough
 
 Review one complete mission first. Repeat with comparable models, inputs and budgets, measuring
-errors, human corrections, duration and cost per accepted result. `tests/test_agent_team_pilot.py`
-protects evidence collection, isolation and conservative conclusions; it proves no agent ability.
+errors, human corrections, duration and cost per accepted result. Since the old pilot
+was retired, verify evidence collection and mission isolation manually.
 Crash recovery and interactive human authorizations remain additional qualification work and are
 not exercised automatically.

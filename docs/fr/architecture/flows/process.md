@@ -39,9 +39,8 @@ sur une VM dédiée et le runtime `runsc` est suivie dans le plan BPMN.
 
 Un appel d’outil retourne directement une sortie structurée. Les workflows métier, par exemple
 ceux gérés dans n8n, utilisent un `ProcessRun` durable afin que l’agent puisse attendre,
-reprendre, annuler et analyser sans garder une requête ouverte. La maintenance technique
-reste dans son module : le rafraîchissement du catalogue utilise les fonctions Python de
-`app.services` et ne crée aucun Process.
+reprendre, annuler et analyser sans garder une requête ouverte. Le module `app.services`
+rafraîchit directement le catalogue des Services sans créer de Process.
 
 Pour ajouter un logiciel tiers, lire le
 [guide d'intégration des moteurs externes](../../dev/process-engines.md).
@@ -231,7 +230,8 @@ le consentement humain porte sur l’appel corrigé. Voir
 2. `app.process` vérifie la définition et construit un snapshot de lancement.
 3. Une clé explicite d’idempotence ou une empreinte de contenu empêche les doublons dans la
    fenêtre configurée.
-4. Le run `queued` et son `ProcessStartJob` sont écrits avant l’appel distant.
+4. Le serveur enregistre le run `queued` et sa demande de démarrage dans
+   `process_runs` et `process_start_jobs` avant l’appel distant.
 5. Le worker démarre l’engine avec un `correlation_id` et un callback token propres au run.
 
 ## Progression et fin

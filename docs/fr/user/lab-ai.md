@@ -2,19 +2,16 @@
 
 # Utiliser le Lab IA
 
-Pour qualifier le passage conversation → travail, les corpus `latency-fr` et `latency-en` v2
-comprennent chacun douze scénarios fictifs. Importer le corpus, puis comparer les prompts
-dans **Lab → Conversation → Benchmarks** : examiner les travaux effectivement admises,
-les interdictions respectées, les clarifications et les réponses directes. Les outils sont
-simulés ; cette qualification s'exécute uniquement à votre demande dans le Lab et ne crée
-aucun contrôle supplémentaire pendant vos conversations.
+Pour comparer les prompts dans **Lab → Conversation → Benchmarks**, choisissez un jeu
+de scénarios synthétiques. Examinez les travaux effectivement admis, les interdictions
+respectées, les clarifications et les réponses directes. Les outils sont simulés.
+Le [protocole historique](../dev/lab-reference-corpus.md) décrit les cas de référence.
+Les corpus et le script d’import de l’ancien serveur ne sont plus distribués.
 
-Pour évaluer le découpage du Planner, le corpus public `planner-boundaries` propose 24 cas
-synthétiques : traitement complet par fichier, collections ordonnées et reprises, travaux
-uniques complexes à conserver entières, petits lots mécaniques et demandes ambiguës.
-Après import avec `scripts/import_lab_reference.py --corpus planner-boundaries --install`
-dans le conteneur backend, ouvrir **Lab → Planner**, choisir le jeu et lancer plusieurs
-répétitions avec le même candidat et le même juge. Examiner les plans effectivement produits,
+Pour évaluer le découpage dans **Lab → Planner**, préparez des cas de traitement
+par fichier, de collections ordonnées, de reprise et de demandes ambiguës. Incluez
+des travaux complexes à conserver entiers. Choisissez le jeu et lancez plusieurs
+répétitions avec le même candidat et le même juge. Examinez les plans produits,
 notamment les plans vides, la fragmentation d'un travail unique et les boucles cachées dans
 une feuille, en plus des scores. Le Lab applique son contrat serveur courant aux prompts
 de base comparés : un ancien prompt ne reproduit pas à lui seul un ancien runtime.

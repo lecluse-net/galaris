@@ -25,22 +25,18 @@ current WebP file under
 No JSON sidecar or thumbnail history is retained. DbAdmin synchronization removes legacy
 revision sidecars and captures; the next view regenerates them.
 
-Office attachments use the isolated `core.document` worker in preview mode: LibreOffice
-exports only the first page to PDF, then the worker rasterizes it without text extraction,
-OCR or an LLM call. XLS, XLSX and ODS use the workbook’s first printed page without forcing
-every sheet onto one page. The source stays intact. Conversion temporaries are removed
-after generation, failure or cancellation; only the WebP enters the shared cache. This mode
-limits input to 64 MiB, conversion to 90 seconds and the worker to 120 seconds after acquiring
-one of the two slots shared with document analysis. Its checkpoints are separate from full
-analysis checkpoints. Failures publish no cache and allow another attempt.
+For a PDF attachment, the [local renderer](../../../../back/app/file_share/downloads/thumbnail.rs)
+runs `pdftoppm` on the first page. For DOCX and ODS Document attachments, the
+[extractor](../../../../back/app/document/import/convert.rs) reads an excerpt up to
+the first explicit page break or from the first sheet. Limits are 16 MiB per archive
+and 2 MiB and 100,000 nodes per XML part. The isolated browser receives escaped
+paragraphs. The thumbnail omits the original page layout. The original remains
+downloadable if the text is missing or a limit is exceeded.
 
-Backend PDF renders share a critical section across threads:
-[PDFium forbids simultaneous calls](https://pypdfium2.readthedocs.io/en/stable/python_api.html#incompatibility-with-threading),
-even for different documents. The section covers opening, rendering and explicit page/bitmap
-closure. Browser captures can remain parallel; the conversion worker owns a separate isolated
-process. Format, proportions and storage stay the same. The concurrency test in
-`app/memory/tests/test_document_thumbnails.py` runs the real library in a child process
-to detect a native crash without stopping the rest of the suite.
+The [thumbnail service](../../../../back/app/document/thumbnail/attachment.rs)
+checks the source and access rights before rendering and before writing to the cache.
+Failed rendering publishes no thumbnail. Check revision and access handling
+with `make tests ARGS=postgres_document_thumbnail_rechecks`.
 
 In the UI, message resource cards wait until they approach the viewport before loading
 metadata. Their images and document thumbnails (chat and library) share a queue of two
@@ -225,17 +221,10 @@ and drains the worker before removing temporaries. The tool runs in a work item 
 Multimedia function grant and both resources' permissions. A Process requiring `image/*` receives the PNG URI,
 never a renamed PDF.
 
-In work items, File Sharing also exposes `file_to_pdf` for raster images (all frames,
-up to 100), Office/OpenDocument and RTF, HTML/SVG/Markdown or UTF-8/UTF-16 text, CSV/TSV and
-JSON/XML/YAML. Existing PDFs are validated and copied without reencoding. Native conversions
-run in a bounded child-process group; Office exports reuse document preparation's converter
-with macros disabled. HTML uses the isolated static Chromium renderer without scripts or
-external resources. Output is validated as PDF before publication through `resource_create`,
-returning source and derivative URIs, page count, size and warnings. Limits are 64 MB source/output,
-8 MB text and 2000 pages; renderer limits still apply. Office PDFs reflect printable layout,
-particularly for spreadsheets. Archives, audio/video, corrupt sources and unsupported formats
-are rejected explicitly. Source and access rights remain intact; existing destinations are
-never overwritten and cancellation drains converters before cleanup.
+The [Rust implementation](../../../../back/app/file_share/pdf.rs) of `file_to_pdf` creates
+a single-page PDF from a readable PNG, JPEG or WebP image with a `file://` URI.
+The destination is `file://`. Input and output are each limited to 64 MB.
+This operation is independent of DOCX and ODS thumbnail generation.
 
 Descriptors distinguish `name`, the displayed source filename or title, from `entry_name`,
 the navigation key within the canonical parent. `entry_name` is the final decoded URI segment:

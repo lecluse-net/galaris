@@ -7,7 +7,7 @@ the contract in `request_parameters` and HTTP scenarios in
 `test_provider_parameters`. The structural decision is
 [ADR 0088](../../../_bmad-output/decisions/0088-provider-request-parameters.md).
 
-## Current contract — September 14, 2026
+## Historical contract of September 14, 2026
 
 [ADR 0097](../../../_bmad-output/decisions/0097-durable-inference-lifecycle.md) supersedes the closed
 vocabulary and local model-name tables described in the historical audit below. SDK profiles
@@ -23,8 +23,8 @@ falls under optional-setting negotiation. Fixtures remain a scenario inventory; 
 blocked-field lists no longer impose a runtime ban on native extensions.
 
 Calls and events are durable, with pause, stop, resume, readback and accounting per attempt.
-`test_protocol_inference.py` supplements the historical matrix by checking negotiation and
-preservation of functional requirements.
+The former server's tests checked negotiation and preservation of functional
+requirements. This matrix does not establish provider coverage on Rust.
 
 ## Migration history — September 13, 2026
 

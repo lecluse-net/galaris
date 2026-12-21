@@ -221,8 +221,8 @@ Un enregistrement de réunion peut devenir un verbatim et une synthèse, puis un
 l’on corrige avec l’agent. Une vidéo YouTube disposant de sous-titres publics peut alimenter le même
 travail. Les visionneuses permettent d’examiner PDF, images, sons, vidéos, Markdown, code et plusieurs
 formats 3D sans transformer chaque consultation en téléchargement externe.
-Les documents Office et tableurs peuvent afficher une miniature de leur première page tout
-en conservant le téléchargement original. Une grande source peut être analysée par lots
+Les pièces jointes DOCX et ODS des Documents peuvent afficher une miniature du texte
+et restent téléchargeables dans leur format original. Une grande source peut être analysée par lots
 reprenables, avec progression et couverture explicites ; un lot facturable interrompu n’est
 pas automatiquement rejoué. La couverture ne certifie pas la justesse de l’interprétation.
 

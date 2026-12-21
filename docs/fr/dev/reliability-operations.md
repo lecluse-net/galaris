@@ -144,10 +144,8 @@ La CI automatique conserve les contrôles rapides. Les suites complètes se dema
 GitLab manuelle : 90 minutes au backend et aux composants, un passage E2E par navigateur
 (plafond de quatre heures), avec les répétitions de stabilité uniquement sur demande.
 La qualification séquentielle du bundle de release garde son plafond de trois heures.
-La sélection de couverture critique suit le stockage natif déplacé vers
-`core/storage/resources.py`, avec les mêmes seuils. Les contrôles de qualité refusent
-un motif qui ne correspond plus à une source ou un domaine critique sans fichier sélectionné ;
-le diagnostic de couverture nomme les domaines absents.
+Pour vérifier la récupération après une purge interrompue, exécuter
+`make tests ARGS=postgres_storage_purges_only_committed` sur PostgreSQL jetable.
 La validation lance backend, composants, E2E et mutations en parallèle après les contrôles statiques.
 Les mutations travaillent sur leurs propres copies jetables des sources. Il attend
 toutes les suites, conserve leur code d'échec et refuse toujours un instantané modifié.
@@ -168,6 +166,43 @@ Le chat rattrape les projections HTTP manquantes tant que sa réponse reste prov
 puis arrête ce rattrapage à convergence ou à la fermeture du store. Sans autorisation de
 notification, il n’attend pas le worker et n’interroge pas le service push natif. Les abonnements
 déjà autorisés continuent à être restaurés.
+
+### Charge mixte sur pile jetable
+
+`make tests-e2e ARGS='--project=chromium --config=agent-load.config.mjs agent-load.spec.mjs'`
+exécute successivement les essais à 30 et 50 utilisateurs. Chaque utilisateur ouvre une
+session Chromium. Trois sondes mesurent le délai jusqu'au premier texte visible dans Chat.
+Les autres sessions gardent la boîte de réception ouverte pendant que l'API traite des
+dialogues, des créations de travaux, des lectures de documents et des arrêts. Le fournisseur
+de modèle est simulé sur le réseau interne.
+
+Les sessions partagent une adresse IP. Les clients Chat attendent trois secondes entre
+deux tours pour laisser une marge aux lectures de l’historique dans le quota par route.
+Les clients Documents attendent une demi-seconde et réessaient une fois une lecture
+limitée après le délai indiqué par le serveur. La latence inclut cette attente.
+
+La préparation respecte le délai de nouvelle tentative indiqué par le serveur de connexion.
+La fenêtre de 90 secondes commence après les abonnements. Le rapport Playwright contient
+la pièce jointe `agent-load` et le journal contient la ligne `AGENT_LOAD`. Comparer les
+percentiles et la file restante à la fin de la fenêtre avec le même profil de compilation
+et des ressources comparables. Le délai de vidage est mesuré séparément. La valeur
+`worker_slots: null` indique l'absence de limite globale équivalente pour Chat.
+
+Dans le rapport, `traffic.limited_routes` regroupe les réponses 429 du navigateur
+par méthode et chemin, sans paramètres de requête. `traffic.document_rate_limits`
+compte séparément les premières lectures de documents limitées côté client API.
+`reads_per_chat_event` rapporte les lectures observées au nombre de messages
+WebSocket reçus pendant le trafic et le vidage. Cette moyenne inclut les lectures
+causées par d’autres actions. Pour mesurer la progression des missions, comparer
+`completed_at_window_end` et `backlog_at_window_end` à leurs valeurs après vidage.
+
+### Crédits des fournisseurs simulés
+
+`make tests-e2e ARGS='--project=chromium provider-usage.spec.mjs'` utilise le
+réseau interne de la pile jetable. Les noms OpenRouter et ChatGPT pointent vers
+le simulateur HTTPS du navigateur. Seul le serveur de test reçoit le certificat
+public de l’autorité temporaire. Une session ChatGPT synthétique permet de vérifier
+les quotas sans exercer la connexion OAuth réelle.
 
 ## Livraison et retour arrière
 
@@ -289,10 +324,9 @@ Les jauges horaires `db_relation_storage_bytes` (données, TOAST et index) et
 Objectifs initiaux d'exploitation : login/lecture HTTP p95 < 1 s hors fournisseur,
 attente d'admission p95 < 60 s hors quota et absence de lease expiré sous charge nominale.
 Ce sont des objectifs à mesurer, pas des résultats déduits du test local.
-`tests/test_durable_concurrency.py` exerce une admission saturée avec login réel,
-32 lectures d'identité concurrentes, copie de 4 Mio, renouvellement réel de lease,
-deux pairs WebRTC locaux et encodage base64 hors boucle. Il mesure p95, hausse RSS,
-retard de boucle et trames reçues ; il ne mesure pas la facturation d'un fournisseur distant.
+Le scénario historique de concurrence mesurait la latence p95, la mémoire résidente
+et les trames WebRTC reçues sous charge. Le serveur Rust exige de nouvelles mesures
+sur l'installation cible.
 
 ## Rétention et réparation des médias
 
@@ -537,13 +571,11 @@ compte les motifs de protection sans afficher les prompts. Les endpoints existan
 `/api/llm-calls/history` et `/api/llm-calls/<uuid>` permettent d'exporter les traces autorisées
 avant purge ; geler la rétention pendant un export de plusieurs pages.
 
-Pour inventorier les fichiers natifs non référencés, exécuter dans le conteneur backend
-`python scripts/memory_orphans.py`, puis poursuivre avec le `next_cursor` via `--after`.
-L'inventaire exclut les fichiers de moins d'un jour et protège les anciennes révisions.
-Conserver sa sortie JSON avant toute action. Après arrêt des écrivains, l'outil autonome
-accepte `--apply <inventaire.json> --quiescent` ; il revérifie les références, taille et mtime.
-Ne pas appliquer cet inventaire dans un backend servant encore des écritures. Cette opération
-ne remplace pas une sauvegarde et n'est pas lancée automatiquement.
+L’ancien script Python d’inventaire et de suppression des fichiers orphelins a été
+retiré. La présence d’un fichier hors d’une liste de documents ne justifie pas sa
+suppression. Les révisions et les écritures en cours peuvent encore l’utiliser.
+Le test `make tests ARGS=postgres_storage_orphan_page` vérifie la protection des
+réservations sur PostgreSQL jetable.
 
 Pour qualifier un bundle, ajouter `UPGRADE_EVIDENCE_DIR=<bundle>` au lancement de
 `make tests-upgrade` avec les images précédente/candidate immuables. Ce passage produit

@@ -144,8 +144,7 @@ Le tombstone conservé dans `files` interdit de réutiliser l'UUID. `purged_at` 
 la fin de l'effacement ; le reconciler DbAdmin reprend les purges interrompues,
 y compris après unlink et avant commit. Aucun balayage des fichiers actifs n'est effectué.
 
-Les tests synthétiques de stockage, migration, accès et non-régression sont dans
-`core/storage/tests`, `core/dbadmin/tests`, `app/memory/tests/test_managed_files.py`,
-`app/chat/tests` et `app/file_share/tests`.
-Le scénario de suppression d'un document dans `app/memory/tests/test_service.py`
-doit également passer : il protège l'effacement physique des PJ devenues inutiles.
+Exécuter `make tests ARGS=core::storage::lifecycle::tests` sur PostgreSQL jetable
+pour vérifier la protection des références, la purge et la reprise après interruption.
+Lors d'une suppression documentaire, contrôler également les pièces jointes conservées
+par les révisions avant de conclure qu'un fichier peut être supprimé.

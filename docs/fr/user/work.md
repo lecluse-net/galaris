@@ -515,25 +515,24 @@ exécution de processus pour en consulter le détail. La liste dépend des liens
 pour ce message et de vos droits sur chaque ressource. La rubrique peut donc être vide.
 Consulter le mail vous-même ne donne aucun accord de traitement à l’agent.
 
-Chaque nouveau mail autorisé déclenche son propre travail de traitement. Avec le droit de
-consulter les travaux, ouvrez le travail dans **Opérations agentiques**
+Avec le droit de consulter les travaux, ouvrez le travail dans **Opérations agentiques**
 pour voir son avancement, son résultat ou son erreur. Le travail reçoit le compte et la
 référence exacts du mail. Dream peut retenir les faits durables issus d'un traitement
 réussi. Si vous demandez un état récent, comme la livraison d'un colis, l'agent peut
 lancer un travail de vérification dans la boîte source depuis le Chat.
 
-L’agent relève la boîte toutes les 10 minutes par défaut. Modifiez **Intervalle de relève
-(minutes)** dans les paramètres de la connexion pour régler chaque compte. Si le champ
-est absent, associez d’abord ce rôle à un paramètre entier dans l’onglet **IMAP & SMTP**
-du Service. Le bouton **+** permet de créer le paramètre standard `poll_interval_minutes`.
-Une valeur vide hérite du réglage global de la connexion ou de la valeur de repli du Service.
+La synchronisation du Webmail actualise la boîte affichée. Elle ne lance pas de travail
+lorsqu’un nouveau mail arrive. Pour déclencher un travail à partir d’une réception autorisée,
+le propriétaire de l’agent doit disposer des droits `MAIL_EDIT` et `WORK_EDIT` et appeler
+`POST /api/mail/inbound/{receipt_id}/admit` avec `{"paused":false}`.
+Une nouvelle demande pour la même réception renvoie le travail existant.
 
 Par défaut, une adresse mail présente dans les **Contacts** de cet agent autorise directement
 le traitement. Un nom affiché, une autre adresse ou le carnet d’un autre agent ne suffit pas.
 Un expéditeur inconnu déclenche une autorisation commune auprès du responsable de l’agent,
 dans le Chat privé et dans **Permissions**.
-Un refus ou une expiration ne déclenche aucune lecture ni travail. L’accord reprend automatiquement
-la réception, sans créer de travail en double. Les contacts sont projetés par Messenger après admission.
+Un refus ou une expiration ne déclenche aucune lecture ni travail. L’accord permet à l’agent
+de reprendre la lecture demandée.
 
 La fonction **mail_process** utilise les mêmes règles globales et locales que les autres fonctions :
 **Actif** permet de traiter tous les expéditeurs ; **Sur demande** impose un accord pour chaque mail,
@@ -547,9 +546,7 @@ Pour un agent, seuls les mails de la boîte de réception (`INBOX`) peuvent êtr
 y compris leurs pièces jointes. Une recherche dans Envoyés, Corbeille, Archives ou un sous-dossier
 peut retourner des en-têtes, mais ne crée aucune réception ni demande de traitement.
 Les anciennes entrées hors INBOX ne peuvent plus reprendre leur traitement. Le journal couvre
-les nouveaux mails observés par l’écoute et les mails INBOX retrouvés par les outils. L'écoute
-reprend les réceptions autorisées enregistrées sans travail. Le premier démarrage établit un
-curseur pour les nouvelles arrivées.
+les mails INBOX retrouvés par les outils de l’agent.
 La consultation humaine des dossiers IMAP depuis [Fichiers](files.md) reste indépendante :
 elle permet de lire les autres dossiers sans donner d’autorisation à l’agent.
 

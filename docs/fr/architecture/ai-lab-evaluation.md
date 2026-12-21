@@ -18,7 +18,7 @@ nécessite également la portée globale de Services et les fonctions d’inspec
 L'[ADR 0134](../../../_bmad-output/decisions/0134-agent-lab-control.md) décrit les autorisations,
 la publication durable, la pagination et les limites des comparaisons.
 
-Le catalogue exhaustif est déclaré dans `back/app/lab/mod.rs`. Chaque descripteur expose
+Le catalogue des mécanismes est déclaré dans `back/app/lab/mechanisms.json`. Chaque descripteur expose
 le traitement, la variable, son schéma, la sortie et tous les paramètres éditables. Le registre
 complète ce contrat avec le schéma de configuration de l’algorithme, les limites d’inférence,
 le schéma de sortie et la rubrique.
@@ -440,18 +440,16 @@ d’un modèle distant.
 
 ## 13. Autorité dans le code
 
-| Contrat | Fichiers sous `back/app/lab/mod.rs` |
+| Contrat | Fichiers sous [`back/app/lab`](../../../back/app/lab) |
 |---|---|
-| Intrants et portées | `contracts.py` |
-| Algorithmes et rubriques | `mechanism_registry.py`, `mechanism_rubrics.py` |
-| Schéma et API | `models.py`, `schemas.py`, `router.py`, `assertions.py` |
-| Résolution et captures | `mechanism_evaluation_service.py`, `dispatcher_evaluation_service.py` |
-| Deux passes | `run_claims.py`, `run_inference.py`, `run_publication.py`, `run_lease.py` |
-| Nouveau jugement et reprise | `judgment_service.py` |
-| Contrôles et empreintes | `objective_checks.py`, `inference_profile.py` |
+| Catalogue des mécanismes | `catalogue.rs`, `mechanisms.json` |
+| Modèles et API | `models.rs`, `routes.rs` |
+| Attribution, exécution et publication | `worker/claims.rs`, `worker/candidate.rs`, `worker/judge.rs`, `worker/publication.rs` |
+| Nouveau jugement et reprise | `datasets/runs/rejudge.rs`, `datasets/runs/resume.rs` |
+| Contrôles et empreintes | `worker/candidate/objective_checks.rs`, `datasets/runs/start/fingerprints.rs` |
 
 L’IHM commune est `front/app/lab/components/LabWorkbench.vue`.
-Les tests de contrat et de persistance sont sous `back/app/lab/mod.rs` ; les parcours navigateur
+Les tests du domaine sont répartis sous `back/app/lab/`. Les parcours navigateur
 sont dans `e2e/specs/lab.spec.mjs`.
 
 ## 17. Références

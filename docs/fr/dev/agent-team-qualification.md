@@ -132,7 +132,7 @@ dans le projet Compose propre à cette invocation.
 ## Étendre après la première recette
 
 Relire d'abord une mission complète. Répéter ensuite à modèle, données et budgets comparables,
-en distinguant erreurs, corrections humaines, durée et coût par résultat accepté. Les tests
-`tests/test_agent_team_pilot.py` protègent la collecte, l'isolation et les conclusions prudentes ;
-ils ne démontrent aucune compétence d'agent. Les reprises après crash et les autorisations
+en distinguant erreurs, corrections humaines, durée et coût par résultat accepté.
+La collecte de ces preuves et l’isolation de la mission nécessitent une vérification
+manuelle depuis le retrait de l’ancien pilote. Les reprises après crash et les autorisations
 humaines interactives restent des qualifications supplémentaires, non exercées automatiquement.
