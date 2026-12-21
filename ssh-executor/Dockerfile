@@ -27,6 +27,9 @@ RUN apt-get update \
         util-linux \
     && rm -rf /var/lib/apt/lists/*
 
+# Ubuntu ships Pebble outside dpkg. This image uses tini as its only init.
+RUN rm -f /usr/bin/pebble
+
 COPY sshd_config /etc/ssh/sshd_config
 COPY executord.py /opt/galaris-executor/executord.py
 COPY galaris-exec /usr/local/bin/galaris-exec

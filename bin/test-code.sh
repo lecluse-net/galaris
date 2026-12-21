@@ -25,8 +25,11 @@ docker pause "$probe" >/dev/null
 processes=$(docker top "$probe" -eo pid,comm)
 printf '%s\n' "$processes" | awk 'NR == 1 { if ($1 != "PID") exit 1; next } { names[$2] = 1 } END { if (!names["tini"] || !names["python3"]) exit 1 }'
 docker rm -f "$probe" >/dev/null
+# Only the disposable SSH forge needs SYS_CHROOT.
 docker run --rm --network none --entrypoint python3 \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-  --security-opt systempaths=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+  --security-opt systempaths=unconfined --security-opt no-new-privileges:true \
+  --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+  --cap-add KILL --cap-add SETUID --cap-add SETGID --cap-add SETPCAP --cap-add SYS_CHROOT \
   --mount "type=bind,src=$source_dir,dst=/opt/galaris-code,readonly" \
   -w /opt/galaris-code "$tag" -m unittest discover -s tests -v

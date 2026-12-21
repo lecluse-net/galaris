@@ -48,7 +48,7 @@ if [[ " $* " == *' aquasec/trivy:0.77.0 '* ]]; then
   exit "${SCANNER_EXIT:-0}"
 fi
 if [[ " $* " == *' /verify.py '* ]]; then
-  printf '{"package":"linux-libc-dev","verified_headers":1,"kernel_payload_present":false}\n'
+  printf '{"package":"linux-libc-dev","version":"%s","verified_headers":1,"kernel_payload_present":false}\n' "${HEADER_VERSION-0.0.synthetic}"
   exit "${HEADER_PROOF_EXIT:-0}"
 fi
 if [[ " $* " == *' semgrep/semgrep:1.190.0 '* ]]; then exit "${SAST_EXIT:-0}"; fi
@@ -266,6 +266,12 @@ bash bin/security-check.sh image synthetic-image > "$case_root/output" 2>&1
 grep -q 'TEST-REVIEWED-HEADER' "$case_root/output"
 grep -q 'vulnerable_code_not_present' "$case_root/output"
 if HEADER_PROOF_EXIT=19 bash bin/security-check.sh image synthetic-image > "$case_root/output" 2>&1; then exit 1; fi
+for version in '' 0.1.other; do
+  if HEADER_VERSION="$version" bash bin/security-check.sh image synthetic-image > "$case_root/output" 2>&1; then
+    echo 'Header proof without the scanned package version was accepted.' >&2
+    exit 1
+  fi
+done
 cp "$IMAGE_ASSESSMENT" "$case_root/valid-assessment"
 printf '{"Results":[]}' > "$IMAGE_ASSESSMENT"
 if bash bin/security-check.sh image synthetic-image > "$case_root/output" 2>&1; then exit 1; fi

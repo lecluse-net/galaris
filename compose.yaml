@@ -270,7 +270,7 @@ services:
         read_only: true
         tmpfs: ["/tmp:size=256m,mode=1777"]
         cap_drop: [ALL]
-        cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETUID, SETGID, SETPCAP, SYS_ADMIN, NET_ADMIN]
+        cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETUID, SETGID, SETPCAP]
         # Privileges belong to the broker; editor children drop every capability.
         security_opt: ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined", "no-new-privileges:true"]
         pids_limit: 2048

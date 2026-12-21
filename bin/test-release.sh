@@ -22,11 +22,13 @@ while read -r image_id image_tag; do
       # qualified from source by tests-code, outside that production image.
       docker run --rm --network none --entrypoint python3 \
         --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-        --security-opt systempaths=unconfined --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+        --security-opt systempaths=unconfined --security-opt no-new-privileges:true \
+        --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+        --cap-add KILL --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
         -v "$PWD/code-executor/tests:/opt/galaris-code/tests:ro" -w /opt/galaris-code \
         "$image_id" -m unittest -v tests.test_runtime tests.test_profiles tests.test_git ;;
     galaris-release-browser-executor:*)
-      docker run --rm --network none --init --entrypoint npm "$image_id" test ;;
+      docker run --rm --network none --init --entrypoint node "$image_id" --test ;;
     galaris-release-ssh-executor:*)
       docker run --rm --network none --user 0:0 --entrypoint python3 \
         -v "$PWD/ssh-executor/tests:/opt/galaris-executor/tests:ro" \

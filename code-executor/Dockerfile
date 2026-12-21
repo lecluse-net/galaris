@@ -3,20 +3,34 @@ FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05
 WORKDIR /security-deps
 COPY security-deps/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-FROM ghcr.io/coder/code-server:4.151.0@sha256:b38b1610d4571f3d63ef45ee6382ec5737fc333224f3e2e5a10e53bcead028ea AS runtime
+
+# Install wheels for Ubuntu's Python without shipping a package installer.
+FROM python:3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS supervisor-deps
+COPY requirements.txt /requirements.txt
+RUN mkdir -p /root/.codex/tmp/assistant && TMPDIR=/root/.codex/tmp/assistant \
+    pip install --no-cache-dir --disable-pip-version-check --require-hashes --only-binary=:all: \
+        --python-version 3.14 --no-compile --target /packages -r /requirements.txt
+
+FROM ghcr.io/coder/code-server:4.151.0@sha256:b38b1610d4571f3d63ef45ee6382ec5737fc333224f3e2e5a10e53bcead028ea AS editor
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 
 USER root
 ENV DEBIAN_FRONTEND=noninteractive PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends bubblewrap python3 python3-aiohttp git openssh-client tini \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends bubblewrap python3 git git-lfs openssh-client tini curl ca-certificates bash procps libstdc++6 \
+    && rm -rf /var/lib/apt/lists/* && rm -f /usr/bin/pebble
+COPY --from=supervisor-deps /packages/ /usr/local/lib/python3.14/dist-packages/
+RUN --network=none python3 -c "from aiohttp import ClientSession, UnixConnector, web"
 
-# The editor uses this bundled Node path. Keep its security fixes independent of
-# the upstream editor release. Our supervisor owns identities; fixuid is unused.
+# Copy the editor with its notices. The supervisor owns identities and startup.
+COPY --from=editor /usr/bin/code-server /usr/bin/code-server
+COPY --from=editor /usr/lib/code-server/ /usr/lib/code-server/
 COPY --from=node-runtime /usr/local/bin/node /usr/lib/code-server/lib/node
+RUN rm -rf /usr/lib/code-server/lib/vscode/node_modules/tar
+COPY --from=node-runtime /security-deps/node_modules/tar /usr/lib/code-server/lib/vscode/node_modules/tar
 COPY --from=node-runtime /security-deps/node_modules/undici /usr/lib/code-server/lib/vscode/node_modules/undici
-RUN rm -f /usr/local/bin/fixuid
+RUN --network=none --mount=type=tmpfs,target=/root /usr/bin/code-server --version
 
 COPY runtime.py /opt/galaris-code/runtime.py
 COPY profiles.py /opt/galaris-code/profiles.py

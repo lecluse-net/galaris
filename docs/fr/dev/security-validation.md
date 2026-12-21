@@ -117,16 +117,32 @@ dans `artifacts/security/` et échoue pour toute vulnérabilité HIGH/CRITICAL a
 même sans correctif. Chaque cause est également affichée dans les logs CI.
 Les rapports CI sont conservés 30 jours.
 
-Backend et SSH utilisent Ubuntu 26.04 LTS avec Python 3.14. Les clients PostgreSQL
-restent en version 17 via le dépôt officiel signé PGDG. Le backend exclut le `.venv`
-de l'hôte et ne possède pas de pip système ; uv gère son environnement. npm reste disponible
-dans l'image navigateur pour ses commandes de validation ; ses dépendances sont
-actualisées sans modifier les règles réseau du navigateur.
-Les codecs GStreamer Bad inutilisés par Chromium sont retirés.
+Le serveur Rust et les exécuteurs SSH et Code utilisent Ubuntu 26.04 LTS.
+Le serveur installe les clients PostgreSQL 17 depuis le dépôt signé PGDG et
+conserve les outils de sauvegarde PostgreSQL 19 dans un répertoire séparé.
+L’exécuteur Code copie l’éditeur et ses licences depuis l’image code-server.
+Les archives de la Console et l’éditeur utilisent les mêmes dépendances verrouillées.
+Pour le navigateur, npm exécute l’audit dans l’étape `dependencies`.
+L’image finale utilise directement Node pour le service et ses tests.
+Elle exclut npm, Git, le client OpenSSH, Firefox, WebKit et les greffons
+GStreamer Good, Bad et libav inutilisés par Chromium.
+
+| Conteneur | Dépendances nécessaires à l’exécution |
+|---|---|
+| Serveur | PostgreSQL pour les sauvegardes, Samba et Kerberos pour les partages, FFmpeg pour les médias, LibreOffice et Poppler pour les documents, `xmllint` pour valider les collaborations BPMN |
+| Frontend et passerelle | Nginx pour les fichiers compilés et le proxy. Node reste dans la construction du frontend |
+| SSH | OpenSSH, rsync et Git pour les transferts. Les agents utilisent les compilateurs et les en-têtes Python pour installer des extensions natives dans leurs environnements virtuels |
+| Code | Python pour le superviseur, Bubblewrap pour l’isolation, Node pour l’éditeur, Git et le client OpenSSH pour les dépôts |
+| Navigateur | Node, Playwright, Chromium, polices et OpenSSL pour le proxy local |
+
+L’exécuteur Code fonctionne sans `SYS_ADMIN` ni `NET_ADMIN`. Seule la forge
+SSH des tests de l’éditeur reçoit en plus `SYS_CHROOT`. Les profils seccomp et
+AppArmor de l’exécuteur restent désactivés pour les espaces de noms Bubblewrap.
 
 Le scan SSH conserve un inventaire brut et peut appliquer une VEX aux seules CVE
 noyau examinées pour la version exacte de `linux-libc-dev`. La vérification de l'image
-immuable prouve la présence d'en-têtes non exécutables et l'absence de noyau/modules.
+immuable confirme la version du paquet relevée par Trivy, la présence d’en-têtes
+non exécutables et l’absence de noyau et de modules.
 La VEX expire ; les CVE classées restent visibles dans le rapport évalué et les logs.
 Une autre version, une nouvelle CVE, une preuve absente ou une alerte perdue bloque.
 Le contrôle ne classe pas les vulnérabilités du noyau de l'hôte. Voir la

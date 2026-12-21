@@ -109,15 +109,32 @@ Backend, frontend, browser and SSH images are rebuilt with security updates.
 `artifacts/security/` and fails on every active HIGH/CRITICAL vulnerability, even
 without a fix. Every cause is also printed in CI logs. Reports are retained for 30 days.
 
-The Rust server uses Debian Trixie. SSH uses Ubuntu 26.04 LTS with Python 3.14. PostgreSQL clients remain 17
-through the signed official PGDG repository. Backend builds exclude the host virtual
-environment and have no system pip; uv owns the application environment. Browser npm and its dependencies are
-updated without changing browser network policies.
-Unused GStreamer Bad codecs are removed from the Chromium executor.
+The Rust server and the SSH and Code executors use Ubuntu 26.04 LTS.
+The server installs PostgreSQL 17 clients from the signed PGDG repository and
+keeps PostgreSQL 19 backup tools in a separate directory.
+The Code executor copies the editor and its licenses from the code-server image.
+The Console archives and editor share the same locked dependencies.
+For the browser executor, npm runs the audit in the `dependencies` stage.
+The final image runs the service and its tests directly with Node.
+It excludes npm, Git, the OpenSSH client, Firefox, WebKit and the GStreamer
+Good, Bad and libav plugins unused by Chromium.
+
+| Container | Runtime dependencies |
+|---|---|
+| Server | PostgreSQL tools for backups, Samba and Kerberos for file shares, FFmpeg for media, LibreOffice and Poppler for documents, `xmllint` for BPMN collaboration validation |
+| Frontend and gateway | Nginx for static files and proxying. Node stays in the frontend build stage |
+| SSH | OpenSSH, rsync and Git for transfers. Agents use compilers and Python headers to install native extensions in virtual environments |
+| Code | Python for supervision, Bubblewrap for isolation, Node for the editor, Git and the OpenSSH client for repositories |
+| Browser | Node, Playwright, Chromium, fonts and OpenSSL for the local proxy |
+
+The Code executor runs without `SYS_ADMIN` or `NET_ADMIN`. Only the editor’s
+test SSH forge receives the additional `SYS_CHROOT` capability. The executor
+still disables seccomp and AppArmor profiles for Bubblewrap namespaces.
 
 SSH scans retain a raw inventory and may apply VEX only to reviewed kernel CVEs for
 the exact `linux-libc-dev` version. Verification of the immutable image proves that
-the package contains non-executable headers and no kernel/modules are present.
+the package version matches the Trivy inventory, the headers are non-executable
+and no kernel or modules are present.
 The review expires; assessed findings remain visible in reports and logs. A new
 version/CVE, missing proof or lost finding blocks. Host-kernel vulnerabilities are
 outside this artifact assessment. See

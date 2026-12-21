@@ -55,12 +55,15 @@ async fn validate_schema(xml: &str) -> Result<(), ApiError> {
             .acquire()
             .await
             .map_err(|_| ApiError::internal())?;
-        let mut child = Command::new("/usr/bin/xmllint")
+        // Bound the entire validator. libxml2 2.15 can reject valid input
+        // with a zero-byte limit when xmllint handles --maxmem itself.
+        let mut child = Command::new("/usr/bin/prlimit")
             .env_clear()
             .args([
+                "--as=134217728",
+                "--",
+                "/usr/bin/xmllint",
                 "--nonet",
-                "--maxmem",
-                "134217728",
                 "--noout",
                 "--schema",
                 "/opt/galaris-bpmn/BPMN20.xsd",

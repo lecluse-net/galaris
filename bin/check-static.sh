@@ -16,9 +16,10 @@ for script in check:build-budgets test test:tooling lint i18n-check; do
   docker run --rm "$tag-front" npm run "$script"
 done
 docker run --rm "$tag-front" npm audit --omit=dev --audit-level=high
-docker build -t "$tag-browser" browser-executor
-docker run --rm "$tag-browser" npm test
+docker build --target dependencies -t "$tag-browser" browser-executor
 docker run --rm "$tag-browser" npm audit --omit=dev --audit-level=high
+docker build -t "$tag-browser" browser-executor
+docker run --rm "$tag-browser" node --test
 make tests-process-sandbox
 make tests-focus-gates
 make tests-validation-source

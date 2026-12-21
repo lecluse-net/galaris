@@ -230,7 +230,7 @@ tests-browser: ## Run isolated browser executor unit tests
 	@echo "🌐 Browser executor tests..."
 	docker compose $(COMPOSE_FILES) run --rm --no-deps \
 		-v $(CURDIR)/browser-executor:/opt/galaris-browser/source:ro \
-		-w /opt/galaris-browser/source browser-executor npm test
+		-w /opt/galaris-browser/source browser-executor node --test
 .PHONY: tests-browser
 
 tests-executor: ## Test SSH registry concurrency and real Unix peer permissions in isolation

@@ -63,8 +63,13 @@ if [[ ${1:-} == image ]]; then
     docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
       -v "$PWD/security/verify-kernel-headers.py:/verify.py:ro" --entrypoint python3 \
       "$saved_image" /verify.py > "${report%.json}.header-proof.json"
-    jq -e '.package == "linux-libc-dev" and .verified_headers > 0 and
-      .kernel_payload_present == false' "${report%.json}.header-proof.json" >/dev/null
+    jq -e --slurpfile raw "$report" '
+      .package == "linux-libc-dev" and (.verified_headers | type == "number" and . > 0) and
+      .kernel_payload_present == false and (.version | type == "string" and length > 0) and
+      (.version as $version |
+        ([$raw[0].Results[]?.Vulnerabilities[]? |
+          select(.PkgName == "linux-libc-dev") | .InstalledVersion] | unique) == [$version])
+    ' "${report%.json}.header-proof.json" >/dev/null
     assessment="${report%.json}.assessed.json"
     "${trivy[@]}" image --input /src/image.tar --scanners vuln --severity HIGH,CRITICAL \
       --ignorefile /src/security/trivy-ignore.yaml --vex "/src/$vex" --show-suppressed \

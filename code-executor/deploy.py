@@ -169,7 +169,7 @@ def deploy(bundle: Path, home: Path, *, upgrade: bool = False, check_only: bool 
             "ports": [{"target": 8766, "host_ip": "127.0.0.1"}],
             "read_only": True, "tmpfs": ["/tmp:size=256m,mode=1777"],
             "cap_drop": ["ALL"],
-            "cap_add": ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETUID", "SETGID", "SETPCAP", "SYS_ADMIN", "NET_ADMIN"],
+            "cap_add": ["CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETUID", "SETGID", "SETPCAP"],
             "security_opt": ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined", "no-new-privileges:true"],
             "pids_limit": 2048, "mem_limit": "8g", "cpus": 4, "restart": "unless-stopped",
         }}, "volumes": {"profiles": {}}}

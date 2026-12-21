@@ -104,9 +104,10 @@ jobs:
 
       - name: Browser executor build and tests
         run: |
+          docker build --target dependencies --tag galaris-browser-deps browser-executor
+          docker run --rm galaris-browser-deps npm audit --omit=dev --audit-level=high
           docker build --tag galaris-browser-quality browser-executor
-          docker run --rm galaris-browser-quality npm test
-          docker run --rm galaris-browser-quality npm audit --omit=dev --audit-level=high
+          docker run --rm galaris-browser-quality node --test
 
 
   backend-quick:

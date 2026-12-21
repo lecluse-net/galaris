@@ -169,6 +169,9 @@ COPY --from=console-editor-amd64 /usr/lib/code-server/ /vscode/amd64/
 COPY --from=console-editor-arm64 /usr/lib/code-server/ /vscode/arm64/
 COPY --from=console-node-amd64 /usr/local/bin/node /vscode/amd64/lib/node
 COPY --from=console-node-arm64 /usr/local/bin/node /vscode/arm64/lib/node
+RUN rm -rf /vscode/*/lib/vscode/node_modules/tar
+COPY --from=console-editor-deps /deps/node_modules/tar /vscode/amd64/lib/vscode/node_modules/tar
+COPY --from=console-editor-deps /deps/node_modules/tar /vscode/arm64/lib/vscode/node_modules/tar
 COPY --from=console-editor-deps /deps/node_modules/undici /vscode/amd64/lib/vscode/node_modules/undici
 COPY --from=console-editor-deps /deps/node_modules/undici /vscode/arm64/lib/vscode/node_modules/undici
 COPY --from=code_executor extension/ /vscode/amd64/lib/vscode/extensions/galaris.galaris-repository/
@@ -191,13 +194,19 @@ FROM pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879
 RUN mkdir /clients && cp /usr/lib/postgresql/19/bin/pg_dump /usr/lib/postgresql/19/bin/pg_restore /clients/ \
     && cp -L /usr/lib/*/libpq.so.5 /clients/
 
-FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime
 ARG GALARIS_BUILD_VERSION=unknown
 ARG GALARIS_BUILD_REVISION=unknown
 LABEL org.opencontainers.image.revision=$GALARIS_BUILD_REVISION
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates postgresql-client-17 curl ffmpeg libgssapi-krb5-2 libssl3t64 poppler-utils smbclient libxml2-utils \
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg libgssapi-krb5-2 libssl3t64 poppler-utils smbclient libxml2-utils \
         libreoffice-writer libreoffice-calc libreoffice-impress libreoffice-draw fonts-liberation fonts-dejavu-core \
+    && rm -f /usr/bin/pebble \
+    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/keyrings/pgdg.asc \
+    && echo '0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  /usr/share/keyrings/pgdg.asc' | sha256sum -c - \
+    && echo 'deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt resolute-pgdg main' > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-17 \
     && rm -rf /var/lib/apt/lists/* \
     && printf '%s\n' "$GALARIS_BUILD_VERSION" > /opt/galaris-version \
     && printf '%s\n' "$GALARIS_BUILD_REVISION" > /opt/galaris-revision

@@ -28,8 +28,8 @@ test('real IDE observes agent writes and preserves native dirty-buffer save conf
   await expect(page.getByRole('main')).toContainText('synthetic unstaged diff')
   await request.post('/test/write', { data: { text: 'synthetic agent version\n' } })
   await request.post(`/sessions/${session}/navigate`, { data: { view: 'files', file: 'source.txt' } })
-  await page.getByRole('tab', { name: /^Explorer/ }).click()
-  await page.getByRole('treeitem', { name: 'source.txt', exact: true }).dblclick()
+  // Navigation opens the file asynchronously. Toggling Explorer can hide it.
+  await expect(page.getByRole('tab', { name: 'source.txt', exact: true })).toHaveAttribute('aria-selected', 'true')
   const input = page.getByRole('textbox', { name: 'source.txt', exact: true })
   const editor = page.locator('.monaco-editor').filter({ has: input })
   const lines = editor.locator('.view-lines')

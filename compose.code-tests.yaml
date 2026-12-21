@@ -5,8 +5,10 @@ services:
     command: [python3, /opt/galaris-code/tests/browser_fixture.py]
     environment: { PYTHONPATH: /opt/galaris-code }
     volumes: ["${CODE_TEST_SOURCE_DIR:-.}/code-executor/tests:/opt/galaris-code/tests:ro"]
-    security_opt: ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"]
-    cap_add: [SYS_ADMIN, NET_ADMIN]
+    security_opt: ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined", "no-new-privileges:true"]
+    # The disposable SSH forge also needs chroot for privilege separation.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETUID, SETGID, SETPCAP, SYS_CHROOT]
     healthcheck:
       test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8766/test/status')"]
       interval: 2s
