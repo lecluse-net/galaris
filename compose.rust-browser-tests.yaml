@@ -45,6 +45,7 @@ services:
 
 networks:
     browser_test:
-        internal: true
+        external: true
+        name: ${GALARIS_BROWSER_TEST_NETWORK:?required}
 volumes:
     browser_test_credentials:

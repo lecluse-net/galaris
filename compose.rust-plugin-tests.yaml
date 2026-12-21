@@ -4,8 +4,3 @@ services:
         environment:
             PLUGIN_TRUSTED_PUBLISHERS: '{"synthetic":"ee45ecb9aca01a0abd83ef56dd985c8c874e6e7f4aebcedf20bd8d88c2a0add7"}'
             PLUGIN_EXECUTABLE_PUBLISHERS: '["synthetic"]'
-            GALARIS_FILE_ROOT: /data/plugin-test-storage
-        volumes:
-            - plugin-test-storage:/data/plugin-test-storage
-volumes:
-    plugin-test-storage:

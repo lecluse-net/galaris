@@ -1,8 +1,40 @@
+import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
+import { fixtureClient, seedAccount } from '../account.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
 import { selectOption } from '../select-option.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { withSidebarDismissal } from '../sidebar.mjs'
+
+async function seedSkillOwner() {
+  const account = await seedAccount()
+  const db = fixtureClient()
+  await db.connect()
+  try {
+    const { rows } = await db.query(`INSERT INTO agents(user_id,title_id,code,first_name,last_name,agent_driver,profile_id)
+      SELECT user_id,title_id,'recipient-' || last_name,'Recipient',last_name,agent_driver,profile_id
+      FROM agents WHERE id=$1 AND current_database()='rust_test' AND current_user='rust_test'
+      RETURNING id AS recipient_id, first_name || ' ' || last_name AS recipient_label`, [account.agent_id])
+    expect(rows).toHaveLength(1)
+    return { ...account, ...rows[0] }
+  } finally {
+    await db.end()
+  }
+}
+
+async function createPersonalSkill(request, headers, owner, name) {
+  const suffix = randomUUID().slice(-12)
+  const created = await request.post('/api/skills', { headers, data: {
+    code: `private-${suffix}`, label: `${name} ${suffix}`,
+  } })
+  expect(created.status(), await created.text()).toBe(201)
+  const skill = await created.json()
+  const assigned = await request.post(`/api/skills/${skill.id}/assign-ownership`, { headers, data: {
+    owner_agent_id: owner, operation_id: randomUUID(), expected_revision: skill.revision,
+  } })
+  expect(assigned.status(), await assigned.text()).toBe(200)
+  return skill
+}
 
 for (const width of [1440, 390]) {
   test(`human personal skill administration persists through reopening at ${width}px`, async ({ page, request }, testInfo) => {
@@ -11,7 +43,7 @@ for (const width of [1440, 390]) {
     test.slow()
     await page.setViewportSize({ width, height: 900 })
     const errors = collectPageErrors(page)
-    const fixture = await (await request.post('/api/__test/seed?mode=personal-skills')).json()
+    const fixture = await seedSkillOwner()
     await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
     await page.goto('/user/login')
     await page.locator('input[type=email]').fill(fixture.email)
@@ -21,7 +53,8 @@ for (const width of [1440, 390]) {
     const session = await (await login).json()
     await expect(page.locator('input[type=password]')).toHaveCount(0)
     const headers = { Authorization: `Bearer ${session.access_token}` }
-    const [guide, disposable] = fixture.personal_skills
+    const guide = await createPersonalSkill(request, headers, fixture.agent_id, 'Synthetic guide')
+    const disposable = await createPersonalSkill(request, headers, fixture.agent_id, 'Disposable guide')
     const failures = []
     page.on('response', response => {
       if (new URL(response.url()).pathname.startsWith('/api/') && response.status() >= 400) failures.push(`${response.status()} ${response.url()}`)

@@ -1,4 +1,5 @@
 import { seedAccount } from '../account.mjs'
+import { setupAgentAdministration } from '../agent-administration.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -23,13 +24,14 @@ test('administrative Services retain local scopes and execution inspection uses 
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}` }
   const editorial = { ...headers, 'X-Editorial-Profile-Version': '1' }
-  const prefix = `/api/__test/agent-admin/${fixture.agent_id}`
-  const setup = await checked(await request.post(`${prefix}/setup`))
+  const setup = await setupAgentAdministration(request, headers, fixture.agent_id)
   const peer = await checked(await request.post('/api/agents', { headers: editorial, data: {
     user_id: setup.user_id, title_id: setup.title_id, code: `scope-peer-${fixture.agent_id}`,
     first_name: 'Synthetic', last_name: `Scope peer ${fixture.agent_id}`,
   } }))
-  const team = await checked(await request.post('/api/teams', { headers, data: { name: `Synthetic scope team ${fixture.agent_id}` } }))
+  const team = await checked(await request.post('/api/teams', { headers, data: {
+    name: `Synthetic scope team ${fixture.agent_id}`, manager_user_id: setup.user_id,
+  } }))
   for (const agent of [fixture.agent_id, peer.id]) {
     await checked(await request.put(`/api/agents/teams/${team.id}/members/${agent}`, { headers, data: { present: true } }))
   }
@@ -65,9 +67,9 @@ test('administrative Services retain local scopes and execution inspection uses 
       const current = await checked(await request.get(`/api/goals/${goal.id}`, { headers }))
       domain.args.expected_revision = current.revision
     }
-    const result = await checked(await request.post(`${prefix}/call/${domain.function}`, { data: domain.args }))
-    const data = domain.code === 'service' && typeof result.data === 'string' ? JSON.parse(result.data) : result.data
-    return { ...result, data, is_error: result.is_error || data?.success === false }
+    const result = await setup.invokeWithApproval(domain.function, domain.args)
+    const data = result.structuredContent
+    return { ...result, data, is_error: result.isError || data?.success === false }
   }
   const caller = await checked(await request.get(`/api/agents/${fixture.agent_id}`, { headers }))
   for (const domain of domains) {
@@ -76,7 +78,8 @@ test('administrative Services retain local scopes and execution inspection uses 
       headers, data: { active: true, params: { 'services.management_scope': value } },
     }))
     await scope('usage')
-    await checked(await request.put(`/api/connections/${connection.id}/functions/${domain.function}`, { headers, data: { state: 'enabled' } }))
+    const state = ['agent', 'goal'].includes(domain.code) ? 'ask' : 'enabled'
+    await checked(await request.put(`/api/connections/${connection.id}/functions/${domain.function}`, { headers, data: { state } }))
     expect((await invoke(domain)).is_error, `${domain.code}: usage must not administer`).toBe(true)
     await page.goto('/services?tab=connections')
     await errors.settle()
@@ -98,11 +101,11 @@ test('administrative Services retain local scopes and execution inspection uses 
     const result = await invoke(domain)
     expect(result.is_error, `${domain.code}: ${JSON.stringify(result)}`).toBe(false)
     if (domain.code === 'agent') {
-      expect(result.data.agent_id).toBe(peer.id)
-      const self = await checked(await request.post(`${prefix}/call/agent_update`, {
-        data: { agent_id: fixture.agent_id, changes: { job_title: 'Forbidden self mutation' } },
-      }))
-      expect(self.is_error).toBe(true)
+      expect(result.data.id).toBe(peer.id)
+      const self = await setup.invoke('agent_update', {
+        agent_id: fixture.agent_id, changes: { job_title: 'Forbidden self mutation' },
+      })
+      expect(self.isError).toBe(true)
     }
     await checked(await request.put(`/api/agents/teams/${team.id}/members/${peer.id}`, { headers, data: { present: false } }))
     expect((await invoke(domain)).is_error, `${domain.code}: removed teammate`).toBe(true)
@@ -139,6 +142,7 @@ test('administrative Services retain local scopes and execution inspection uses 
     const dataset = await checked(await saved)
     expect(dataset.dataset_uri).toBe(`data://${dataset.dataset_id}`)
     await expect(page.getByRole('textbox', { name: 'Jeu de données d’entrées synthétiques', exact: true })).toHaveValue(dataset.dataset_uri)
+    await selectOption(page, page.getByRole('combobox', { name: 'Mode d’exécution', exact: true }), 'Exécutions réelles')
     const started = page.waitForResponse(response => response.url().endsWith('/evaluation/process-campaigns')
       && response.request().method() === 'POST')
     await page.getByRole('button', { name: 'Démarrer les runs réels', exact: true }).click()

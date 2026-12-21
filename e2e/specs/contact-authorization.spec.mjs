@@ -1,4 +1,4 @@
-import { seedAccount } from '../account.mjs'
+import { fixtureClient, seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
@@ -94,13 +94,62 @@ test(`${provider} setup creates the actual Service and preserves its configurati
 })
 }
 
-for (const width of [390, 1440]) test(`external reception is visible and the manager can deny from Permissions at ${width}px`, async ({ page, request }, testInfo) => {
+// Resume a journaled OneBot receipt after its transport has disconnected.
+// The server must create the paused round and the manager's actionable request.
+async function seedContact(use) {
+  const fixture = await seedAccount()
+  const db = fixtureClient()
+  await db.connect()
+  try {
+    await db.query('BEGIN')
+    const one = async (sql, args = []) => {
+      const { rows } = await db.query(sql, args)
+      expect(rows).toHaveLength(1)
+      return rows[0]
+    }
+    const channels = await one(`SELECT value FROM params WHERE name='MESSENGER_ENABLED_CHANNELS'
+        AND current_database()='rust_test' AND current_user='rust_test' FOR UPDATE`)
+    const enabled = new Set([...(JSON.parse(channels.value || '[]') ?? []), 'internal', 'one_bot'])
+    await db.query(`UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'`,
+      [JSON.stringify([...enabled])])
+    const service = await one(`INSERT INTO services(code,label,description,connection_schema,messenger_config)
+      VALUES ($1,$2,'','{"params":{}}','{"service":"one_bot"}') RETURNING id`,
+      [`contact-${fixture.agent_id}`, `Synthetic contact ${fixture.agent_id}`])
+    const connection = await one(`INSERT INTO connections(agent_id,service_id,active)
+      VALUES ($1,$2,true) RETURNING id`, [fixture.agent_id, service.id])
+    const sender = await one(`INSERT INTO messenger_users(id,service_id,external_id,display_name,is_ai)
+      VALUES (gen_random_uuid(),$1,'424200','Synthetic sender',false) RETURNING id`, [service.id])
+    const bot = await one(`INSERT INTO messenger_users(id,service_id,external_id,display_name,is_ai,agent_id)
+      VALUES (gen_random_uuid(),$1,'507','Synthetic bot',true,$2) RETURNING id`, [service.id, fixture.agent_id])
+    const room = await one(`INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
+      VALUES (gen_random_uuid(),$1,'direct:424200','Synthetic room','direct','text') RETURNING id`, [connection.id])
+    await db.query(`INSERT INTO messenger_room_users(room_id,user_id,role)
+      VALUES ($1,$2,'owner'),($1,$3,'member')`, [room.id, sender.id, bot.id])
+    await db.query(`INSERT INTO messenger_messages(id,connection_id,service_id,platform,remote_message_id,
+      direction,messenger_room_id,messenger_user_id,sender_messenger_user_id,room_id,user_id,text,status,metadata)
+      VALUES (gen_random_uuid(),$1,$2,'one_bot','101','inbound',$3,$4,$4,'direct:424200','424200',
+      'Synthetic external message awaiting manager consent','received',
+      '{"rust_external_observation":true,"awaiting_one_bot_receipt":true,"recipient_id":"507",
+        "sender_profile":{"username":"synthetic_external_person"}}')`, [connection.id, service.id, room.id, sender.id])
+    await db.query(`SELECT pg_notify('galaris_realtime','{"name":"chat.wake","room":null,"data":null}')`)
+    await db.query('COMMIT')
+    try {
+      await expect.poll(async () => (await db.query(`SELECT status FROM conversation_rounds WHERE room_id=$1`,
+        [room.id])).rows).toEqual([{ status: 'PAUSED' }])
+      await use({ ...fixture, external_service_id: service.id })
+    } finally {
+      await db.query(`UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'`, [channels.value])
+    }
+  } finally {
+    await db.end()
+  }
+}
+
+const contactTest = test.extend({ fixture: async ({}, use) => seedContact(use) })
+for (const width of [390, 1440]) contactTest(`external reception is visible and the manager can deny from Permissions at ${width}px`, async ({ page, request, fixture }, testInfo) => {
   await page.setViewportSize({ width, height: 1000 })
   const errors = collectPageErrors(page)
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
-  const seeded = await request.post('/api/__test/seed?mode=contact-authorization')
-  expect(seeded.ok(), await seeded.text()).toBeTruthy()
-  const fixture = await seeded.json()
   const refreshed = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await refreshed
@@ -121,7 +170,7 @@ for (const width of [390, 1440]) test(`external reception is visible and the man
   await page.screenshot({ path: testInfo.outputPath('external-contact-paused.png'), fullPage: true, animations: 'disabled' })
   await dialog.getByRole('link', { name: 'Ouvrir les permissions', exact: true }).click()
   await expect(page).toHaveURL(new RegExp(`/permissions\\?agent_id=${fixture.agent_id}`))
-  const question = page.getByText(/Autorisez-vous .* à répondre à cette personne sur telegram/).first()
+  const question = page.getByText(/répondre au contact OneBot/).first()
   await expect(question).toContainText('424200')
   const deny = page.getByRole('button', { name: 'Refuser et mémoriser', exact: true }).first()
   await expect(deny).toBeEnabled()

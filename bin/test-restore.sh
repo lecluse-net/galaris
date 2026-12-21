@@ -73,20 +73,26 @@ printf '%s\n' "$store" > "$RESTORE_TEST_DATA/files/.store-uuid"
 editor=(-H 'X-Editorial-Profile-Version: 1' "${document_json[@]}")
 owner() { document_http --fail-with-body "${document_owner[@]}" "$@"; }
 create_document() {
-  owner "${document_json[@]}" -d "{\"owner_kind\":\"user\",\"owner_id\":$owner_id,\"title\":\"$1\",\"document_format\":\"$2\"}" "$collection" | jq -er '.id'
+  local response
+  # Parsing an HTTP error as a successful response would mask curl's exit code.
+  response=$(owner "${document_json[@]}" -d "{\"owner_kind\":\"user\",\"owner_id\":$owner_id,\"title\":\"$1\",\"document_format\":\"$2\"}" "$collection") || return "$?"
+  jq -er '.id' <<< "$response"
 }
 write_document() {
   local body
   body=$(jq -nc --arg type "$2" --arg content "$3" --argjson version "${4:-1}" \
-    '{expected_revision:$version,expected_lock_version:$version,media_type:$type,payload:{text:$content}}')
+    '{expected_revision:$version,expected_lock_version:$version,media_type:$type,payload:{text:$content}}') || return "$?"
   owner "${editor[@]}" -X PATCH -d "$body" "$collection/$1" >/dev/null
 }
 text_id=$(create_document 'Synthetic restoration' text)
 data_id=$(create_document 'Synthetic structured data' data)
 write_document "$text_id" text/html '<p>Earlier text</p>'
-# Advance the synthetic autosave timer, then wait for the real worker to seal the version.
+# The worker can sleep for five minutes. Advance the synthetic deadline
+# while stopped so startup discovers the due revision without polling.
+"${compose[@]}" stop backend
 document_sql -c "UPDATE document_automation_jobs SET available_at=clock_timestamp()
   WHERE kind='document_revision' AND idempotency_key='document_revision:$text_id'" >/dev/null
+start_api
 deadline=$((SECONDS + 30))
 until [[ "$(document_sql -c "SELECT 1 FROM document_revisions WHERE document_id='$text_id' AND revision=2 AND document_content_version")" == 1 ]]; do
   if ((SECONDS >= deadline)); then
@@ -99,22 +105,49 @@ write_document "$text_id" text/html '<p>Restored text</p>' 2
 write_document "$data_id" application/json '[42]'
 owner "${editor[@]}" -X PUT -d '{"payload":{"text":"<p>Restored summary</p>"},"keywords":["restore"]}' "$collection/$text_id/summary" >/dev/null
 attachment=$(printf 'Synthetic attachment' | owner -F 'file=@-;filename=proof.txt;type=text/plain' "$collection/$text_id/attachments" | jq -er '.id')
+writer_failed() {
+  printf 'Restore writer %s sequence %s %s failed at line %s (exit %s)\n' "$worker" "$index" "$1" "${BASH_LINENO[0]}" "$2" >&2
+  exit "$2"
+}
 write_batch() {
   local worker=$1 index id content
   for index in {1..10}; do
     content="<p>Worker $worker, sequence $index</p>"
-    id=$(create_document "Synthetic $worker/$index" text)
-    write_document "$id" text/html "$content"
-    printf '%s' "$content" > "$root/source/receipts/$id"
+    id=$(create_document "Synthetic $worker/$index" text) || writer_failed POST "$?"
+    write_document "$id" text/html "$content" || writer_failed PATCH "$?"
+    printf '%s' "$content" > "$root/source/receipts/$id" || writer_failed receipt "$?"
   done
+}
+report_writer_failure() {
+  # Keep only the backend's database error classification. Raw logs can
+  # contain request data, authorization headers and connection strings.
+  if ! "${compose[@]}" logs --no-color --tail 500 backend 2>&1 | awk '
+    /API database operation failed/ {
+      count++
+      if (match($0, /SQLSTATE [A-Z0-9]+\)/) && RLENGTH == 15)
+        print "Restore API database failure: " substr($0, RSTART, RLENGTH-1)
+      else
+        print "Restore API database failure without SQLSTATE"
+    }
+    END { if (!count) print "No API database failure found in recent backend logs" }
+  ' >&2; then
+    echo "Could not read restore backend diagnostics" >&2
+  fi
 }
 write_batch 1 & first=$!
 write_batch 2 & second=$!
 # Both writers must finish their filesystem receipts before the dump.
 failed=0
-wait "$first" || failed=1
-wait "$second" || failed=1
-test "$failed" = 0
+for writer in "$first" "$second"; do
+  wait "$writer" || {
+    status=$?
+    if ((failed == 0)); then failed=$status; fi
+  }
+done
+if ((failed)); then
+  report_writer_failure
+  exit "$failed"
+fi
 "${compose[@]}" rm -sf backend
 pg() { "${compose[@]}" exec -T postgres "$@"; }
 pg pg_dump -U rust_test -d rust_test --format=custom > "$root/backup/database.dump"

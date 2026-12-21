@@ -1,7 +1,43 @@
 import { test, expect } from '@playwright/test'
+import { fixtureClient, seedAccount } from '../account.mjs'
+import { notificationPrompt } from '../notification-prompt.mjs'
 
-test('the failure journal can remove one group and then empty the remaining journal', async ({ page, request }) => {
-  const fixture = await (await request.post('/api/__test/seed?mode=incident-purge')).json()
+async function seedJournal() {
+  const account = await seedAccount()
+  const db = fixtureClient()
+  await db.connect()
+  try {
+    const { rows } = await db.query(`WITH patterns AS (
+        INSERT INTO failure_patterns(id, fingerprint, kind, category, title, first_seen_at, last_seen_at)
+        SELECT gen_random_uuid(), gen_random_uuid()::text, 'llm', 'timeout', message, now(), now()
+        FROM unnest($1::text[]) AS messages(message)
+        WHERE current_database()='rust_test' AND current_user='rust_test'
+        RETURNING id, kind, category, title
+      )
+      INSERT INTO failure_incidents(id, pattern_id, idempotency_key, kind, category, phase,
+        severity, error_type, error_message, occurred_at)
+      SELECT gen_random_uuid(), id, 'synthetic:' || id::text, kind, category, 'execution',
+        'error', 'TimeoutError', title, now() FROM patterns
+      RETURNING id, pattern_id, error_message`, [[
+      `Synthetic request timeout ${account.agent_id}`,
+      `Synthetic stream timeout ${account.agent_id}`,
+    ]])
+    expect(rows).toHaveLength(2)
+    const [first, other] = rows
+    return {
+      ...account,
+      incident_id: first.id, pattern_id: first.pattern_id, incident_message: first.error_message,
+      other_incident_id: other.id, other_pattern_id: other.pattern_id, other_message: other.error_message,
+    }
+  } finally {
+    await db.end()
+  }
+}
+
+test('the failure journal can remove one group and then empty the remaining journal', async ({ page }) => {
+  const fixture = await seedJournal()
+  await page.addLocatorHandler(notificationPrompt(page), prompt =>
+    prompt.getByRole('button', { name: /^(Plus tard|Later)$/, exact: true }).click())
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)

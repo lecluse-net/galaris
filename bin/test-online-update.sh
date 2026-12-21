@@ -7,6 +7,8 @@ export TMPDIR=${TMPDIR:-"$HOME/.codex/tmp/assistant"}
 mkdir -p "$TMPDIR"
 repo=$PWD
 project="galaris-online-$UID-$$"
+source bin/test-network.sh
+test_networks=()
 export APP_ENV=test RELEASE_DIR=''
 base=(docker compose --env-file /dev/null -p "$project" -f compose.yaml)
 standalone=("${base[@]}" -f compose.rust-only.yaml)
@@ -19,6 +21,12 @@ cleanup() {
     else
         "${base[@]}" down -v --remove-orphans || echo 'Fixture cleanup failed' >&2
     fi
+    for network in "${test_networks[@]}"; do
+        if ! docker network rm "$network"; then
+            echo "Failed to clean up test network $network" >&2
+            if ((rc == 0)); then rc=1; fi
+        fi
+    done
     docker image rm "$project-front:a" "$project-front:b" "$project-front:broken" || true
     for tag in "$project-backend" "$project-backend:next" "$project-front:dev" "$project-edge"; do
         if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" || true; fi
@@ -84,10 +92,16 @@ volumes:
   files:
 networks:
   galaris_net:
-    internal: true
+    external: true
+    name: ${COMPOSE_PROJECT_NAME}_galaris_net
   executor_net:
-    internal: true
+    external: true
+    name: ${COMPOSE_PROJECT_NAME}_executor_net
 YAML
+for network in "${project}_galaris_net" "${project}_executor_net"; do
+    create_test_network "$network" --internal
+    test_networks+=("$network")
+done
 printf 'services: {}\n' > compose.rust-only.yaml
 cat > Dockerfile <<'DOCKER'
 FROM nginx:stable-alpine
@@ -109,7 +123,15 @@ export FRONT_IMAGE="$project-front:a"
 (
     export APP_ENV=dev
     image=$(docker image inspect --format '{{.Id}}' "$FRONT_IMAGE")
-    printf 'services:\n  frontend:\n    ports: !reset []\n' > unpublished.yaml
+    # This model check needs a Compose-private network, regardless of how
+    # the disposable networks were allocated on the host.
+    cat > unpublished.yaml <<'YAML'
+services:
+  frontend:
+    ports: !reset []
+networks:
+  galaris_net: !override {internal: true}
+YAML
     standalone+=(-f unpublished.yaml)
     if online_model "$image"; then echo 'Missing frontend ingress accepted.' >&2; exit 1; fi
     cat > proxy.yaml <<'YAML'

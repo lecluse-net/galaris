@@ -817,10 +817,23 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
             .json(&json!({"expected_revision":1,"payload":{"base64":STANDARD.encode(bytes)}}))
     };
     receive(edit(b"invalid"), StatusCode::UNPROCESSABLE_ENTITY).await;
+    let projections = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM public.memory_automation_jobs
+             WHERE kind='document_projection' AND payload->>'identity'=$1",
+        )
+        .bind(created["id"].as_str().unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before_edit = projections().await;
     assert_eq!(
         receive(edit(image.get_ref()), StatusCode::OK).await["revision"],
         2
     );
+    let per_revision = projections().await - before_edit;
+    assert!(per_revision > 0);
     receive(edit(image.get_ref()), StatusCode::CONFLICT).await;
     let rename = || {
         client.patch(&url).bearer_auth(&editor).json(
@@ -837,10 +850,12 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
             .bearer_auth(&editor)
             .json(&json!({"expected_revision":expected}))
     };
+    let before_restore = projections().await;
     assert_eq!(
         receive(restore(1, 2), StatusCode::OK).await["content_hash"],
         created["content_hash"]
     );
+    assert_eq!(projections().await - before_restore, per_revision);
     assert_eq!(receive(restore(2, 3), StatusCode::OK).await["revision"], 4);
     std::fs::create_dir_all(&policy.catalogue_directory).unwrap();
     let catalogue_key = SigningKey::from_bytes(&[29; 32]);

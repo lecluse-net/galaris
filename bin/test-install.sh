@@ -40,6 +40,15 @@ if make start > "$run_dir/uninitialized.log" 2>&1; then
     exit 1
 fi
 grep -q 'make update' "$run_dir/uninitialized.log"
+# Fresh-install preflight forbids pre-existing project networks. Give Compose
+# its own small test subnets outside the Rust test pool (10.253.240–247).
+slot=$(( ($$ % 32) * 4 ))
+printf '\nnetworks:\n' >> compose.override.yaml
+for network in galaris_net executor_net browser_egress; do
+    printf '  %s:\n    ipam:\n      config:\n        - subnet: 10.253.%d.%d/28\n' \
+        "$network" "$((248 + slot / 16))" "$((16 * (slot % 16)))" >> compose.override.yaml
+    slot=$((slot + 1))
+done
 make update > "$run_dir/update.log" 2>&1
 dbadmin_runs() {
     "${compose[@]}" exec -T postgres sh -ec 'psql -XAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM public.dbadmin_runs"'

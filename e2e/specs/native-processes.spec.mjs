@@ -1,7 +1,8 @@
 import { seedAccount } from '../account.mjs'
+import { startProvider } from '../load/provider.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { selectOption } from '../select-option.mjs'
-import { test, expect } from '@playwright/test'
+import { test, expect } from '../progressive-chat.mjs'
 import { readFile } from 'node:fs/promises'
 
 test.beforeEach(async ({ page }) => {
@@ -24,7 +25,10 @@ async function saveDiagram(page) {
 async function humanRequestRoom(request, fixture, headers, title) {
   let destination
   await expect.poll(async () => {
-    for (const room of fixture.rooms) {
+    // A Process can open a dedicated private room after launch.
+    const rooms = await request.get('/api/chat/rooms', { headers, params: { agent_id: fixture.agent_id } })
+    expect(rooms.ok(), await rooms.text()).toBeTruthy()
+    for (const { id: room } of (await rooms.json()).items) {
       const history = await (await request.get(`/api/chat/rooms/${room}/messages`, { headers })).json()
       if (history.items.some(message => message.text.includes(title))) {
         destination = room
@@ -147,7 +151,7 @@ test('a new IF and work keep their selected processing and execution actor', asy
   await selectOption(page, page.getByRole('combobox', { name: /^(Assigned agent|Agent affecté)$/ }), agent.label)
   await page.getByRole('button', { name: /^(Output of Start|Sortie de Début)$/ }).click()
   const decisionLabel = /^(Decision|Décision)$/
-  for (const name of [decisionLabel, /^(Work|Travail)$/]) {
+  for (const name of [decisionLabel, /^(Task|Tâche)$/]) {
     await expect(page.getByRole('button', { name })).toBeVisible()
   }
   await expect(page.getByRole('button', { name: /^(MCP call|Appel MCP|API call|Appel API|REST call|Appel REST)$/ })).toHaveCount(0)
@@ -159,27 +163,28 @@ test('a new IF and work keep their selected processing and execution actor', asy
   await panel.getByRole('textbox', { name: /^(Python program|Programme Python)$/ }).fill('return True')
   await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
   await page.getByRole('button', { name: /^(Yes output of Decision|Sortie Oui de Décision)$/ }).click()
-  await page.getByRole('button', { name: /^(Work|Travail)$/ }).click()
+  await page.getByRole('button', { name: /^(Task|Tâche)$/ }).click()
   await panel.getByRole('textbox', { name: /^(Title|Titre)$/ }).fill('Synthetic agentic work')
-  await panel.getByLabel(/^(Work instructions|Instructions de le travail)$/).fill('Prepare a synthetic result.')
+  await panel.getByLabel(/^(Task instructions|Instructions du travail)$/).fill('Prepare a synthetic result.')
   const assigned = panel.getByRole('combobox', { name: /^(Responsible actor|Acteur responsable)$/ })
   await selectOption(page, assigned, role)
   await closeProcessSettings(page)
   await page.getByRole('button', { name: /^(Resize|Redimensionner) Synthetic agentic work$/ }).press('ArrowRight')
-  await page.getByRole('button', { name: /^(Flow from if_\w+ to work_\w+|Lien de if_\w+ vers work_\w+)$/ }).press('ArrowDown')
+  await page.getByRole('button', { name: /^(Flow from if_\w+ to task_\w+|Lien de if_\w+ vers task_\w+)$/ }).press('ArrowDown')
   const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith(path))
   await saveDiagram(page)
-  expect((await saved).ok()).toBeTruthy()
+  const assignment = await saved
+  expect(assignment.ok(), await assignment.text()).toBeTruthy()
   const persisted = await (await request.get(path, { headers })).json()
   const actor = persisted.graph.actors.find(item => item.name === role)
   expect(actor).toMatchObject({ kind: 'agent', agent_id: fixture.agent_id })
   expect(persisted.graph.nodes.find(node => node.kind === 'if')?.config).toMatchObject({ mode: 'code', code: 'return True' })
   const work = persisted.graph.nodes.find(node => node.title === 'Synthetic agentic work')
-  expect(work).toMatchObject({ kind: 'work', diagram_width: 210 })
+  expect(work).toMatchObject({ kind: 'task', diagram_width: 210 })
   expect(work.config.actor).toBe(actor.id)
   expect(persisted.graph.flows.find(flow => flow.target === work.id)?.waypoints?.length).toBeGreaterThan(2)
   await page.reload()
-  await page.getByRole('button', { name: /^Synthetic agentic work · work_/ }).click()
+  await page.getByRole('button', { name: /^Synthetic agentic work · task_/ }).click()
   await expect(assigned).toHaveValue(role)
   await page.screenshot({ path: testInfo.outputPath('agentic-assignment.png'), fullPage: true, animations: 'disabled' })
   for (const [mode, field, value, kind] of [
@@ -201,7 +206,7 @@ test('a new IF and work keep their selected processing and execution actor', asy
     expect(automatic.config.actor).toBeUndefined()
     expect(revision.graph.actors).toContainEqual(actor)
     await page.reload()
-    await page.getByRole('button', { name: /^Synthetic agentic work · work_/ }).click()
+    await page.getByRole('button', { name: /^Synthetic agentic work · task_/ }).click()
     await expect(processing).toHaveValue(mode)
     await expect(assigned).toHaveCount(0)
     await expect(setting).toHaveValue(value)
@@ -1115,13 +1120,17 @@ test('a BPMN Signal resumes all active matching executions', async ({ page, requ
     expect(saved.ok(), await saved.text()).toBeTruthy()
     expect((await saved.json()).xml).toContain(code === boundary ? 'cancelActivity="true"' : 'isInterrupting="true"')
   }
-  const launch = async code => {
-    const response = await request.post(`${endpoint}/${code}/runs`, { headers, data: { agent_id: fixture.agent_id, input: {} } })
+  const launch = async (code, idempotencyKey) => {
+    const response = await request.post(`${endpoint}/${code}/runs`, {
+      headers, data: { agent_id: fixture.agent_id, input: {}, idempotency_key: idempotencyKey },
+    })
     expect(response.ok(), await response.text()).toBeTruthy()
     return (await response.json()).run_id
   }
   const inspect = async id => (await request.get(`/api/processes/internal/runs/${id}`, { headers })).json()
-  const first = await launch(receiver), second = await launch(receiver)
+  const first = await launch(receiver, 'signal-receiver-1')
+  const second = await launch(receiver, 'signal-receiver-2')
+  expect(second).not.toBe(first)
   for (const id of [first, second])
     await expect.poll(async () => (await inspect(id)).node_statuses?.await_release).toBe('waiting')
   const attached = await launch(boundary), scoped = await launch(eventSubprocess)
@@ -2807,8 +2816,18 @@ test('an execution failure stops the run before its next work and displays the e
   expect(run.data).toEqual({ kept: 'Invented data' })
 })
 
-test('a visually edited native process runs its saved Work and retains its own graph and data', async ({ page, request }) => {
-  const fixture = await seedAccount()
+const processWork = test.extend({
+  workAccount: async ({}, use) => {
+    const provider = await startProvider()
+    try {
+      await use(await provider.seed('mission'))
+    } finally {
+      await provider.close()
+    }
+  },
+})
+
+processWork('a visually edited native process runs its saved Work and retains its own graph and data', async ({ page, request, workAccount: fixture }) => {
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await refresh
@@ -2826,7 +2845,7 @@ test('a visually edited native process runs its saved Work and retains its own g
         { id: 'validator', name: 'Validator', kind: 'agent', color: 'cyan' },
       ], nodes: [
         { id: 'start', kind: 'start', inputs: ['subject'] },
-        { id: 'work', kind: 'work', title: 'Draft note', inputs: ['subject'], config: { prompt: 'Invent a synthetic note.', actor: 'executor' } },
+        { id: 'work', kind: 'task', title: 'Draft note', inputs: ['subject'], config: { prompt: 'Invent a synthetic note.', actor: 'executor' } },
         { id: 'end', kind: 'end', outputs: ['subject'] },
       ], flows: [{ id: 'first', source: 'start', target: 'work' }, { id: 'last', source: 'work', target: 'end' }],
     },
@@ -2840,7 +2859,9 @@ test('a visually edited native process runs its saved Work and retains its own g
       title: 'Synthetic invalid resource', owner_kind: 'agent', owner_id: fixture.agent_id,
       actor_agent_id: fixture.agent_id, document_format: kind,
     } })
-    expect(invalidDocument.status()).toBe(422)
+    // Unknown formats are resolved through the active plugin catalogue.
+    expect(invalidDocument.status()).toBe(409)
+    expect(await invalidDocument.json()).toMatchObject({ detail: 'Document editor unavailable.' })
   }
   const invalidMemory = await request.post('/api/memory/items', { headers: { ...headers, 'X-Editorial-Profile-Version': '1' }, data: {
     owner_agent_id: fixture.agent_id, title: 'Synthetic invalid JSON document', node_kind: 'document',
@@ -2852,7 +2873,7 @@ test('a visually edited native process runs its saved Work and retains its own g
   expect((await documents.json()).entries).toEqual([])
   await page.goto(`/process/internal/${definition.code}`)
   await page.getByRole('button', { name: 'Draft note · work', exact: true }).click()
-  const instructions = page.getByLabel(/^(Work instructions|Instructions de le travail)$/)
+  const instructions = page.getByLabel(/^(Task instructions|Instructions du travail)$/)
   await instructions.fill('Invent a synthetic note from the supplied input.')
   await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
   await expect(instructions).toHaveCount(0)
@@ -2860,18 +2881,23 @@ test('a visually edited native process runs its saved Work and retains its own g
   await page.getByRole('button', { name: 'Draft note · work', exact: true }).click()
   await page.getByRole('combobox', { name: /^(Responsible actor|Acteur responsable)$/ }).click()
   await page.getByRole('option', { name: 'Validator', exact: true }).click()
-  await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
+  await closeProcessSettings(page, true)
   // Actor assignment is checked in the persisted graph and the admitted Run below.
   const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith(definitionPath))
   await saveDiagram(page)
   const savedResponse = await saved
-  expect(savedResponse.ok()).toBeTruthy()
+  expect(savedResponse.ok(), await savedResponse.text()).toBeTruthy()
   const savedGraph = (await savedResponse.json()).graph
   expect(savedGraph.nodes.find(node => node.id === 'work').config.actor).toBe('validator')
   await page.reload()
   await page.getByRole('button', { name: 'Draft note · work', exact: true }).click()
   await expect(instructions).toHaveText('Invent a synthetic note from the supplied input.')
   const supplied = { subject: { type: 'string', value: 'Invented example' } }
+  for (const actor_assignments of [{ unknown: fixture.agent_id }, { validator: fixture.agent_id + 1 }]) {
+    const denied = await request.post(`${definitionPath}/runs`, { headers,
+      data: { agent_id: fixture.agent_id, input: supplied, actor_assignments } })
+    expect(denied.status()).toBe(422)
+  }
   const admission = await request.post(`${definitionPath}/runs`, { headers,
     data: { agent_id: fixture.agent_id, input: supplied, actor_assignments: { validator: fixture.agent_id } } })
   expect(admission.ok(), await admission.text()).toBeTruthy()
@@ -2907,8 +2933,8 @@ test('a visually edited native process runs its saved Work and retains its own g
   expect(frozen.definition_revision).toBe(2)
 })
 
-test('an activity inserted from a handle waits for its human and resumes after one submitted result', async ({ page, request }) => {
-  const fixture = await seedAccount()
+test('an activity inserted from a handle waits for its human and resumes after one submitted result', async ({ page, request, progressiveChat }) => {
+  const fixture = await progressiveChat.seed()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -2931,23 +2957,23 @@ test('an activity inserted from a handle waits for its human and resumes after o
   const path = `/api/processes/internal/definitions/${definition.code}`
   await page.goto(`/process/internal/${definition.code}`)
   await page.getByRole('button', { name: /^(Output of Start|Sortie de Début)$/ }).click()
-  await page.getByRole('button', { name: /^(Work|Travail)$/ }).click()
+  await page.getByRole('button', { name: /^(Task|Tâche)$/ }).click()
   await page.getByRole('combobox', { name: /^(Processing|Traitement)$/ }).press('ArrowDown')
   await page.getByRole('option', { name: /^(Human|Humain)$/ }).click()
   const activityTitle = page.getByRole('dialog', { name: /^(Activity settings|Paramètres de l’activité)$/ }).getByRole('textbox', { name: /^(Title|Titre)$/ })
   // Clicking waits for the newly opened inspector to settle before native paste.
   await activityTitle.click()
   await activityTitle.fill('Review invented note')
-  await expect(page.getByRole('button', { name: /^Review invented note · work_/ })).toBeVisible()
-  await page.getByLabel(/^(Work instructions|Instructions de le travail)$/).fill('Review the invented note and respond.')
+  await expect(page.getByRole('button', { name: /^Review invented note · task_/ })).toBeVisible()
+  await page.getByLabel(/^(Task instructions|Instructions du travail)$/).fill('Review the invented note and respond.')
   await selectOption(page, page.getByRole('combobox', { name: /^(Responsible actor|Acteur responsable)$/ }), 'Reviewer')
   await page.getByRole('button', { name: /^(Close settings|Fermer les paramètres)$/ }).click()
   await expect(activityTitle).toHaveCount(0)
   const saved = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith(path))
   await saveDiagram(page)
   const savedResponse = await saved
-  expect(savedResponse.ok()).toBeTruthy()
-  expect((await savedResponse.json()).graph.nodes.find(node => node.kind === 'human_work'))
+  expect(savedResponse.ok(), await savedResponse.text()).toBeTruthy()
+  expect((await savedResponse.json()).graph.nodes.find(node => node.kind === 'human_task'))
     .toMatchObject({ title: 'Review invented note', config: { actor: 'reviewer' } })
   const admission = await request.post(`${path}/runs`, { headers, data: { agent_id: fixture.agent_id, input: {} } })
   expect(admission.ok(), await admission.text()).toBeTruthy()
@@ -2960,6 +2986,7 @@ test('an activity inserted from a handle waits for its human and resumes after o
   const requestRoom = await humanRequestRoom(request, fixture, headers, 'Review invented note')
   await page.goto(`/chat?room=${requestRoom}`)
   await expect(page.locator('.message-timeline')).toContainText('Review invented note', { timeout: 30_000 })
+  progressiveChat.reviewProcess('Approved synthetic note')
   await page.locator('.composer-fields textarea').fill('Approved synthetic note')
   await page.locator('.composer-fields textarea').press('Enter')
   await expect(page.locator('.message-timeline')).toContainText('Votre réponse a été enregistrée', { timeout: 30_000 })
@@ -2968,9 +2995,9 @@ test('an activity inserted from a handle waits for its human and resumes after o
     return (await reply.json()).status
   }, { timeout: 30_000 }).toBe('success')
   await page.goto(`/process/internal/run/${identity}`)
-  await expect(page.getByRole('button', { name: /^Review invented note · work_/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Review invented note · task_/ })).toBeVisible()
   const run = await (await request.get(`/api/processes/internal/runs/${identity}`, { headers })).json()
   expect(run.nodes.map(node => node.status)).toEqual(['success', 'success', 'success'])
   expect(run.output).toEqual({})
-  expect(run.nodes.find(node => node.node_key.startsWith('work_')).output).toEqual({ text: 'Approved synthetic note' })
+  expect(run.nodes.find(node => node.node_key.startsWith('task_')).output).toEqual({ text: 'Approved synthetic note' })
 })

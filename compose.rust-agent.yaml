@@ -1,5 +1,16 @@
 services:
     backend:
+        tmpfs:
+            - ${TMPDIR:-/run/browser-scratch}:size=64m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
+            - /data/skills:size=16m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
+            - /data/thumbnails:size=16m,mode=0700,uid=65534,gid=65534,nosuid,nodev,noexec
+        environment:
+            TMPDIR: ${TMPDIR:-/run/browser-scratch}
+            GALARIS_THUMBNAIL_ROOT: /data/thumbnails
+            GALARIS_FILE_ROOT: /data/files
+        # DbAdmin and the HTTP server must see the same disk identity.
+        volumes:
+            - browser-files:/data/files
         networks:
             default:
                 aliases: [back]
@@ -33,3 +44,4 @@ services:
         entrypoint: ["node", "/tests/agent/run.mjs"]
 volumes:
     pwa-site:
+    browser-files:

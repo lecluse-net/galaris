@@ -14,6 +14,7 @@ services:
         user: "0:0"
         environment:
             TMPDIR: ${TMPDIR:-/run/fixture}
+            PROCESS_BROWSER_FIXTURE: ${PROCESS_BROWSER_FIXTURE:-0}
         tmpfs:
             - ${TMPDIR:-/run/fixture}:mode=0700,nosuid,nodev,noexec
         volumes:

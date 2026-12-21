@@ -53,6 +53,7 @@ esac
 project="galaris-rust-tests-$$"
 export GALARIS_RUST_TEST_NETWORK="${project}-network"
 network_created=false
+browser_network_created=false
 compose=(docker compose --env-file /dev/null -p "$project" -f compose.rust-tests.yaml)
 if [[ "$scope" == "--checkout" ]]; then compose+=(--profile checkout); fi
 if [[ "$scope" == "--console-admin" ]]; then compose+=(-f compose.rust-console-tests.yaml); fi
@@ -100,6 +101,10 @@ cleanup() {
         echo 'Failed to remove the isolated Rust test images.' >&2
         if ((status == 0)); then status=1; fi
     fi
+    if [[ "$browser_network_created" == true ]] && ! docker network rm "$GALARIS_BROWSER_TEST_NETWORK" >/dev/null; then
+        echo 'Failed to remove the isolated browser network.' >&2
+        if ((status == 0)); then status=1; fi
+    fi
     if [[ "$network_created" == true ]] && ! docker network rm "$GALARIS_RUST_TEST_NETWORK" >/dev/null; then
         echo 'Failed to remove the isolated Rust test network.' >&2
         if ((status == 0)); then status=1; fi
@@ -116,6 +121,14 @@ if [[ "$scope" == "--process-python" || "$scope" == "--filter" || "$scope" == "-
 source bin/test-network.sh
 create_test_network "$GALARIS_RUST_TEST_NETWORK" "${network_options[@]}"
 network_created=true
+
+start_browser_executor() {
+    export GALARIS_BROWSER_TEST_NETWORK="${project}-browser"
+    create_test_network "$GALARIS_BROWSER_TEST_NETWORK" --internal
+    browser_network_created=true
+    compose+=(-f compose.rust-browser-tests.yaml)
+    "${compose[@]}" up --build --detach --wait --wait-timeout 60 browser-executor
+}
 
 database() {
     "${compose[@]}" exec -T postgres psql -XAt -v ON_ERROR_STOP=1 -U rust_test -d rust_test "$@"
@@ -187,8 +200,7 @@ agent_database_tests() {
     fi
     if [[ -z "$scope" || "$scope" == --work || "$scope" == --agentic || "$coverage_filter" == --main ||
           ( "$scope" == --filter && "$browser_test" == *"$filter"* ) ]]; then
-        compose+=(-f compose.rust-browser-tests.yaml)
-        "${compose[@]}" up --build --detach --wait --wait-timeout 60 browser-executor
+        start_browser_executor
         options+=(--use-aliases)
     fi
     "${compose[@]}" run --rm --no-deps "${options[@]}" \
@@ -364,19 +376,32 @@ if [[ "$scope" == "--agent-browser" ]]; then
     fi
 
     for spec in "${playwright[@]}"; do
-        if [[ "${spec##*/}" == project.spec.mjs ]]; then
-            # The permission journey exports a real PDF after access revocation.
-            compose+=(-f compose.rust-browser-tests.yaml)
-            "${compose[@]}" up --build --detach --wait --wait-timeout 60 browser-executor
+        if [[ "${spec##*/}" == project.spec.mjs || "${spec##*/}" == memory-graph.spec.mjs || "${spec##*/}" == file-indexing.spec.mjs || "${spec##*/}" == office-thumbnails.spec.mjs ]]; then
+            # PDF export and document thumbnails require the isolated renderer.
+            start_browser_executor
             break
         fi
     done
     "${compose[@]}" up --no-build --detach --wait --wait-timeout 60 postgres
+    for spec in "${playwright[@]}"; do
+        if [[ "${spec##*/}" == provider-usage.spec.mjs* ]]; then
+            compose+=(-f compose.rust-provider-tests.yaml)
+            "${compose[@]}" up --no-build --detach --wait agent-ui
+            "${compose[@]}" run --rm -T --no-deps --entrypoint sh agent-browser provider-tls.sh
+            break
+        fi
+    done
     if "$plugin_test"; then
         compose+=(-f compose.rust-plugin-tests.yaml)
-        "${compose[@]}" run --rm --no-deps --user 0:0 --entrypoint chown backend 65534:65534 /data/plugin-test-storage
     fi
+    "${compose[@]}" run --rm --no-deps --user 0:0 --entrypoint chown backend 65534:65534 /data/files
     "${compose[@]}" run --rm --no-deps backend dbadmin synchronize --mode test >/dev/null
+    for spec in "${playwright[@]}"; do
+        if [[ "${spec##*/}" == native-processes.spec.mjs ]]; then
+            source back/tests/process_browser.sh
+            break
+        fi
+    done
     reader=$(database -q < back/tests/agent/seed.sql)
     "${compose[@]}" up --no-build --detach --wait --wait-timeout 90 backend agent-ui
     if "$pinned"; then

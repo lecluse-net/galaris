@@ -1,13 +1,51 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Client } from 'pg'
 
 // Only the disposable browser network has this PostgreSQL service. The real
 // application performs login, authorization and all actions under test.
-export async function seedAccount({ memoryGraph = false, calendar = false, calendarOnly = false } = {}) {
-  const db = new Client({
+export function fixtureClient() {
+  return new Client({
     host: 'postgres', port: 5432, database: 'rust_test', user: 'rust_test',
     password: 'synthetic@rust:test/only', connectionTimeoutMillis: 5000,
   })
+}
+
+export async function seedTopicUsage(account, topicId) {
+  const db = fixtureClient()
+  await db.connect()
+  try {
+    const result = await db.query(`WITH fixture AS (
+        SELECT r.id AS room_id, c.agent_id FROM messenger_rooms r
+        JOIN connections c ON c.id=r.connection_id
+        WHERE r.id=$1 AND c.agent_id=$2 AND current_database()='rust_test' AND current_user='rust_test'
+      ), job AS (
+        INSERT INTO work(id,label,status,ai,cost,topic_id,agent_id)
+        SELECT gen_random_uuid(),'Synthetic monthly accounting','SUCCESS',true,0,$3,agent_id FROM fixture RETURNING id
+      ), turn AS (
+        INSERT INTO conversation_rounds(id,room_id,topic_id,status)
+        SELECT gen_random_uuid(),room_id,$3,'SUCCEEDED' FROM fixture RETURNING id
+      )
+      INSERT INTO llm_calls(id,work_id,conversation_round_id,provider_name,requested_model,effective_model,
+        status,stream,request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,
+        input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,
+        cost,inference_cost,started_at,duration,created_at,updated_at)
+      SELECT gen_random_uuid(),CASE WHEN is_work THEN job.id END,CASE WHEN NOT is_work THEN turn.id END,
+        'synthetic','model','model','finished',false,'[]','','','','','[]','{}',1,1,2,0,0,0,
+        99,amount,started,1,now(),now()
+      FROM job CROSS JOIN turn CROSS JOIN (VALUES
+        (true,0.125,'2026-07-15T12:00:00Z'::timestamptz),
+        (false,0.25,'2026-07-16T12:00:00Z'::timestamptz),
+        (true,0.5,'2026-08-15T12:00:00Z'::timestamptz)
+      ) AS calls(is_work,amount,started)`, [account.rooms[0], account.agent_id, topicId])
+    if (result.rowCount !== 3) throw new Error('Expected three synthetic calls for the fixture room')
+  } finally {
+    await db.end()
+  }
+}
+
+export async function seedAccount({ memoryGraph = false, calendar = false, calendarOnly = false } = {}) {
+  const db = fixtureClient()
   const suffix = randomUUID().slice(-12)
   const email = `e2e-${suffix}@example.com`
   const password = randomUUID()
@@ -52,7 +90,7 @@ export async function seedAccount({ memoryGraph = false, calendar = false, calen
         VALUES (gen_random_uuid(),$1,$2,$3,$4,true) RETURNING id`, [chat.service_id, agent.id, `agent:${agent.id}`, `Browser ${suffix}`])
     for (const room of rooms) {
       await db.query(`INSERT INTO messenger_rooms(id,connection_id,external_id,label,kind,conversation_type)
-          VALUES ($1,$2,$3,$4,'direct','text')`, [room, chat.id, room, `Browser ${suffix}`])
+          VALUES ($1,$2,$3,$4,'direct','text')`, [room, chat.id, room, room === rooms[0] ? `Browser ${suffix}` : `Other room ${suffix}`])
       await db.query(`INSERT INTO messenger_room_users(room_id,user_id,role)
           VALUES ($1,$2,'owner'),($1,$3,'member')`, [room, human.id, assistant.id])
     }
@@ -75,4 +113,20 @@ export async function seedAccount({ memoryGraph = false, calendar = false, calen
     // Closing also rolls back a failed seed.
     await db.end()
   }
+}
+
+// Browser sessions share a single client IP. Respect the login window once during setup.
+export async function loginAccount(request, fixture) {
+  const login = () => request.post('/api/auth/login-json', {
+    data: { email: fixture.email, password: fixture.password },
+  })
+  let response = await login()
+  if (response.status() === 429) {
+    const seconds = Number(response.headers()['retry-after'])
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) throw new Error('Invalid login retry window')
+    await response.dispose()
+    await delay((seconds + 1) * 1000)
+    response = await login()
+  }
+  return response
 }

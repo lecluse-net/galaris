@@ -1,12 +1,45 @@
 import { seedAccount } from '../account.mjs'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { setupAgentAdministration } from '../agent-administration.mjs'
 import { openCustomService, addServiceProtocol } from '../services.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
-import { test, expect } from '@playwright/test'
+import { test as base, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 import { selectOption } from '../select-option.mjs'
 
+const test = base.extend({
+  remote: async ({}, use) => {
+    const calls = []
+    const peer = { calls, secret: null }
+    const server = createServer(async (req, res) => {
+      if (!peer.secret || req.headers.authorization !== `Bearer ${peer.secret}`) {
+        return res.writeHead(401).end()
+      }
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const { id, method } = JSON.parse(body)
+      calls.push(method)
+      if (method === 'notifications/initialized') return res.writeHead(202).end()
+      const result = method === 'initialize'
+        ? { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'Synthetic', version: '1.0' } }
+        : { tools: [{ name: 'lookup', description: 'Synthetic lookup', inputSchema: { type: 'object', properties: {} } }] }
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    })
+    server.listen(0, '0.0.0.0')
+    await once(server, 'listening')
+    peer.url = `http://agent-ui:${server.address().port}/rpc`
+    try {
+      await use(peer)
+    } finally {
+      server.close()
+      server.closeAllConnections()
+    }
+  },
+})
+
 for (const mobile of [false, true]) {
-  test(`ServiceAdmin prepares a secret candidate and administers a Service (${mobile ? 'mobile' : 'desktop'})`, async ({ page, request }) => {
+  test(`ServiceAdmin prepares a secret candidate and administers a Service (${mobile ? 'mobile' : 'desktop'})`, async ({ page, request, remote }) => {
     if (mobile) await page.setViewportSize({ width: 390, height: 844 })
     const pageErrors = collectPageErrors(page)
     await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: /^(Plus tard|Later|稍后)$/, exact: true }).click())
@@ -36,21 +69,11 @@ for (const mobile of [false, true]) {
     expect(grant.id).toBeTruthy()
     expect((await request.patch(`/api/connections/${grant.id}`, { headers, data: { active: true,
       params: { 'services.management_scope': 'all' } } })).ok()).toBeTruthy()
-    // This administration scenario starts with explicit human authorization.
-    const definitions = await (await request.get(`/api/connections/${grant.id}/functions`, { headers })).json()
-    for (const definition of definitions.functions) {
-      if (definition.name.startsWith('service_admin_')) {
-        const enabled = await request.put(`/api/connections/${grant.id}/functions/${definition.name}`, { headers, data: { state: 'enabled' } })
-        expect(enabled.ok(), await enabled.text()).toBeTruthy()
-      }
-    }
-    const invoke = async (name, data = {}) => {
-      const response = await request.post(`/api/__test/tool-admin/${fixture.agent_id}/${name}`, { data })
-      expect(response.ok(), await response.text()).toBeTruthy()
-      return response.json()
-    }
+    const { invokeWithApproval: invoke } = await setupAgentAdministration(request, headers, fixture.agent_id)
     const allowed = async (name, data) => {
-      const response = await invoke(name, data)
+      const result = await invoke(name, data)
+      expect(result.isError, JSON.stringify(result)).toBe(false)
+      const response = JSON.parse(result.structuredContent.result)
       expect(response.success, JSON.stringify(response)).toBe(true)
       return response
     }
@@ -67,7 +90,7 @@ for (const mobile of [false, true]) {
     await editor.getByRole('combobox', { name: 'Type', exact: true }).press('ArrowDown')
     await page.getByRole('option', { name: 'password', exact: true }).click()
     await addServiceProtocol(page, 'HTTP')
-    await editor.getByLabel('URL *', { exact: true }).fill('http://127.0.0.1:8000/api/__test/mcp/')
+    await editor.getByLabel('URL *', { exact: true }).fill(remote.url)
     await editor.getByRole('combobox', { name: "Type d'auth", exact: true }).press('ArrowDown')
     await page.getByRole('option', { name: 'bearer — Authorization: Bearer', exact: true }).click()
     await editor.getByRole('combobox', { name: 'Param contenant le token', exact: true }).press('ArrowDown')
@@ -75,6 +98,7 @@ for (const mobile of [false, true]) {
     await editor.getByRole('button', { name: 'Tester la connexion', exact: true }).click()
     const diagnostic = page.getByRole('dialog').last()
     const secret = `synthetic-browser-secret-${fixture.agent_id}`
+    remote.secret = secret
     await diagnostic.getByLabel('token *', { exact: true }).fill(secret)
     const agent = await (await request.get(`/api/agents/${fixture.agent_id}`, { headers })).json()
     const choices = await (await request.get('/api/agents/selection?scope=management', { headers })).json()
@@ -92,7 +116,8 @@ for (const mobile of [false, true]) {
     expect(tested.diagnostic.success, JSON.stringify(tested)).toBe(true)
     expect(tested.diagnostic.tools.map(tool => tool.name)).toContain('lookup')
     expect(JSON.stringify(tested)).not.toContain(secret)
-    expect((await (await request.get('/api/__test/tool-admin/business-calls')).json()).calls).toEqual([])
+    expect(remote.calls).toContain('tools/list')
+    expect(remote.calls).not.toContain('tools/call')
     // Closing clears the temporary inputs; reopening cannot display the secret/reference.
     if (mobile) await page.keyboard.press('Escape')
     else await page.locator('.q-dialog__backdrop').last().click({ position: { x: 2, y: 2 } })
@@ -108,32 +133,52 @@ for (const mobile of [false, true]) {
     expect(created.persisted).toBe(true)
     expect(JSON.stringify(created)).not.toContain(secret)
     const account = { service_code: code, agent_id: fixture.agent_id }
-    const connected = await allowed('service_connection_create', {
+    // Rust reserves external connection mutations for the signed-in manager.
+    const refused = await invoke('service_connection_create', {
       ...account, expected_version: created.version,
     })
+    expect(refused.isError).toBe(true)
+    const read = async response => {
+      expect(response.ok(), await response.text()).toBeTruthy()
+      const body = await response.json()
+      expect(JSON.stringify(body)).not.toContain(secret)
+      return body
+    }
+    const service = (await read(await request.get('/api/services', { headers }))).find(item => item.code === code)
+    const connection = await read(await request.post('/api/connections', {
+      headers, data: { service_id: service.id, agent_id: fixture.agent_id, active: false },
+    }))
+    const path = `/api/connections/${connection.id}`
+    const connected = await allowed('service_connection_get', account)
     expect(connected.connection.active).toBe(false)
     expect(connected.connection.effective_params.token.configured).toBe(true)
-    const connectionTest = await allowed('service_connection_test', { ...account })
-    expect(connectionTest.diagnostic.success).toBe(true)
-    const active = await allowed('service_connection_update', {
-      ...account, active: true, expected_version: connected.version,
-    })
-    const functions = await allowed('service_connection_function_list', { ...account })
-    expect(functions.items.find(fn => fn.name === 'lookup').available).toBe(true)
-    const revoked = await allowed('service_connection_function_set', {
-      ...account, function_name: 'lookup', state: 'disabled', expected_version: active.version,
-    })
-    expect(revoked.function.effective).toBe(false)
+    const connectionTest = await read(await request.post(`${path}/test`, { headers }))
+    expect(connectionTest.status).toBe('success')
+    const active = await read(await request.patch(path, { headers, data: { active: true } }))
+    expect(active.active).toBe(true)
+    const lookup = async () => (await read(await request.get(`${path}/functions`, { headers })))
+      .functions.find(fn => fn.name === 'lookup' && fn.source === 'external')
+    expect((await lookup()).effective).toBe(true)
+    const revoked = await read(await request.put(`${path}/capabilities`, {
+      headers, data: { capability_kind: 'tool', function_name: 'lookup', state: 'disabled' },
+    }))
+    expect(revoked.effective).toBe(false)
+    expect((await lookup()).effective).toBe(false)
+    expect(remote.calls).not.toContain('tools/call')
     await pageErrors.settle()
     await page.reload()
     // Services share one catalogue of cards.
     await expect(page.getByText(code, { exact: true })).toBeVisible()
     const current = await allowed('service_get', { service_code: code })
     const blocked = await invoke('service_delete', { service_code: code, expected_version: current.version })
-    expect(blocked.error.kind).toBe('dependencies_blocking')
-    await allowed('service_connection_delete', { ...account, expected_version: revoked.version })
-    const detached = await allowed('service_get', { service_code: code })
-    await allowed('service_delete', { service_code: code, expected_version: detached.version })
+    expect(blocked.isError).toBe(true)
+    expect((await allowed('service_get', { service_code: code })).version).toBe(current.version)
+    const remove = () => request.delete(`/api/services/${service.id}`, { headers })
+    expect((await allowed('service_impact', { service_code: code })).deletion_blocked).toBe(true)
+    expect((await remove()).status()).toBe(422)
+    expect((await request.delete(path, { headers })).status()).toBe(204)
+    expect((await allowed('service_impact', { service_code: code })).deletion_blocked).toBe(false)
+    expect((await remove()).status()).toBe(204)
     await pageErrors.settle()
     await page.reload()
     // Services share one catalogue of cards.

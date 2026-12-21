@@ -6,7 +6,7 @@ import { collectPageErrors } from '../page-errors.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 
 for (const width of [1440, 390]) {
-  test(`Office thumbnails use real conversions and preserve downloads at ${width}px`, async ({ page, request }, testInfo) => {
+  test(`DOCX and ODS text previews preserve original downloads at ${width}px`, async ({ page, request }, testInfo) => {
     await page.setViewportSize({ width, height: 900 })
     await page.addLocatorHandler(notificationPrompt(page),
       prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())

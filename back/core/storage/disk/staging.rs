@@ -241,6 +241,31 @@ async fn postgres_staged_upload_preserves_uncertain_commits_and_prior_links() {
     assert_eq!(fs::read(&original).unwrap(), b"original");
 
     let fresh = Uuid::new_v4();
+    // Only fill the isolated 32 MiB tmpfs supplied to the unit container.
+    let mount = path.parent().unwrap().to_str().unwrap();
+    assert!(fs::read_to_string("/proc/mounts").unwrap().lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.nth(1) == Some(mount) && fields.next() == Some("tmpfs")
+    }));
+    let chunk = vec![1_u8; 1024 * 1024];
+    let mut large = disk().stage(33 * 1024 * 1024).await.unwrap();
+    let result: Result<(), DiskError> = async {
+        for _ in 0..33 {
+            large.write(&chunk).await?;
+        }
+        large.publish(disk(), fresh).await
+    }.await;
+    assert!(matches!(result, Err(DiskError::Io(ref e)) if e.raw_os_error() == Some(libc::ENOSPC)),
+        "expected the isolated store to run out of space, got {result:?}");
+    assert!(!path.join(file_key(fresh)).exists());
+    assert_eq!(fs::read(&original).unwrap(), b"original");
+
+    let mut limited = disk().stage(chunk.len() as u64).await.unwrap();
+    limited.write(&chunk).await.unwrap();
+    assert!(matches!(limited.write(b"x").await, Err(DiskError::Mismatch)));
+    assert!(matches!(limited.publish(disk(), fresh).await, Err(DiskError::Mismatch)));
+    assert!(!path.join(file_key(fresh)).exists());
+
     let uploads = [
         (stage(b"partial").await, disk(), fresh),
         (stage(b"conflict").await, disk(), previous),

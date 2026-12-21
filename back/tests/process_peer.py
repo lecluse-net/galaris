@@ -52,7 +52,11 @@ class Peer:
             request = STATE / f"{identity}.request"
             assert payload["handles"] == {} and payload["phase"] in ("activity", "calculation")
             if not request.exists():
-                request.write_bytes(encode(payload))
+                temporary = STATE / f"{identity}.part"
+                temporary.write_bytes(encode(payload))
+                temporary.replace(request)
+                if os.environ.get("PROCESS_BROWSER_FIXTURE") == "1":
+                    return self.observe(identity)
                 # Simulate an unavailable response after admission. The server
                 # must retry with the exact same invocation and input.
                 raise OverflowError()

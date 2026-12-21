@@ -28,7 +28,8 @@ test('the production process catalogue creates a process and loads its execution
   const runIds = []
   for (let index = 0; index < 5; index++) {
     const launched = await request.post(`/api/processes/internal/definitions/${definition.code}/runs`, {
-      headers: { Authorization: `Bearer ${session.access_token}` }, data: { agent_id: fixture.agent_id, input: {} },
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      data: { agent_id: fixture.agent_id, input: {}, idempotency_key: `catalogue-${definition.id}-${index}` },
     })
     expect(launched.ok(), await launched.text()).toBeTruthy()
     runIds.push((await launched.json()).run_id)

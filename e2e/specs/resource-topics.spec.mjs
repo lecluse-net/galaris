@@ -1,4 +1,4 @@
-import { seedAccount } from '../account.mjs'
+import { seedAccount, seedTopicUsage } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { createDocument } from '../documents.mjs'
 import { test, expect } from '@playwright/test'
@@ -59,9 +59,11 @@ test('Document and Dataset topic badges persist manual assignments through the r
   expect(related.documents.map(item => item.id)).toContain(document.id)
   expect(related.datasets.map(item => item.id)).toContain(dataset.id)
 
-  const usage = await checked(await request.post(`/api/__test/topics/${topics[1].id}/usage`, {
-    params: { agent_id: fixture.agent_id, room_id: fixture.rooms[0] },
-  }))
+  await seedTopicUsage(fixture, topics[1].id)
+  const usage = {
+    july: { llm_calls: 2, inference_cost: 0.375 },
+    august: { llm_calls: 1, inference_cost: 0.5 },
+  }
   await errors.settle()
   const loaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/topics')
   await page.goto('/topic')

@@ -1,6 +1,5 @@
-import { seedAccount } from '../account.mjs'
+import { test, expect } from '../progressive-chat.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
-import { test, expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
 import { selectOption } from '../select-option.mjs'
 import { withSidebarDismissal } from '../sidebar.mjs'
@@ -28,11 +27,11 @@ async function chooseFolder(page, name, width, agentLabel, previewFile = false) 
   await dialog.getByRole('checkbox', { name: new RegExp(`^(Select|Sélectionner) ${name}$`) }).check()
 }
 
-for (const width of [1440, 390]) test(`shared folders stay live in Documents and Chat at ${width}px`, async ({ page, request }, testInfo) => {
+for (const width of [1440, 390]) test(`shared folders stay live in Documents and Chat at ${width}px`, async ({ page, request, progressiveChat }, testInfo) => {
   test.setTimeout(90_000)
   await page.setViewportSize({ width, height: 900 })
   const errors = collectPageErrors(page)
-  const fixture = await seedAccount()
+  const fixture = await progressiveChat.seed()
   await page.goto('/user/login')
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
@@ -104,19 +103,22 @@ for (const width of [1440, 390]) test(`shared folders stay live in Documents and
   await page.goto(`/chat?room=${fixture.rooms[0]}`)
   const composer = page.locator('.composer-shell')
   await expect(composer.locator('textarea')).toBeVisible()
-  if (width < 1024) {
-    await withSidebarDismissal(page, () => composer.getByRole('button', { name: /^(Add attachments|Ajouter des pièces jointes)$/, exact: true }).click())
-    await page.getByText(/^(Add an internal attachment|Ajouter une PJ interne)$/, { exact: true }).click()
-  } else await composer.getByRole('button', { name: /^(Add an internal attachment|Ajouter une PJ interne)$/, exact: true }).click()
+  await withSidebarDismissal(page, () => composer.getByRole('button', {
+    name: /^(Add an internal attachment|Ajouter une PJ interne)$/,
+  }).click())
   await chooseFolder(page, folder.name, width, agentLabel)
   await page.getByRole('dialog').getByRole('button', { name: /^(Select|Sélectionner)$/, exact: true }).click()
   const input = page.locator('.composer-fields textarea')
   await expect(input).toHaveValue('')
   await expect(composer.locator('.attachment-list')).toContainText(folder.name)
+  const messages = `/api/chat/rooms/${fixture.rooms[0]}/messages`
+  const sent = page.waitForResponse(response => new URL(response.url()).pathname === messages
+    && response.request().method() === 'POST')
   await composer.getByRole('button', { name: /^(Post|Poster)$/, exact: true }).click()
-  const preview = page.locator('.resource-preview-block').filter({ hasText: folder.name }).first()
-  await expect(preview).toBeVisible()
-  await preview.getByRole('button', { name: new RegExp(folder.name) }).first().click()
+  const message = await checked(await sent)
+  expect(message.resource_uris).toContain(uri)
+  const preview = page.locator(`[data-message-id="${message.id}"] .resource-preview-block`).filter({ hasText: folder.name })
+  await preview.locator('.resource-preview-main').click()
   await expect(page.getByRole('dialog').getByText('Synthetic permitted note', { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('folder-in-chat.png'), fullPage: true, animations: 'disabled' })
   await page.getByRole('dialog').getByRole('button', { name: /^(Close|Fermer)$/, exact: true }).click()
@@ -125,7 +127,9 @@ for (const width of [1440, 390]) test(`shared folders stay live in Documents and
     level: 'private', can_write: false, expected_lock_version: sharing.lock_version, grants: [],
   } }))
   expect((await request.get(folderPath, { headers, params: { agent_id: fixture.agent_id } })).status()).toBe(404)
-  await request.post(`/api/__test/release/${fixture.rooms[0]}`)
+  const previews = await checked(await request.get(`${messages}/${message.id}/previews`, { headers }))
+  expect(previews.some(item => item.uri === uri)).toBe(false)
+  progressiveChat.release()
   await errors.settle()
   expect(errors()).toEqual([])
 })

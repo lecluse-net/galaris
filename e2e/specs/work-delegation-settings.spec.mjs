@@ -1,4 +1,4 @@
-import { seedAccount } from '../account.mjs'
+import { fixtureClient, seedAccount } from '../account.mjs'
 import { test, expect } from '@playwright/test'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -11,7 +11,14 @@ test('Work connection settings separate delegation from management', async ({ pa
     return response.json()
   }
   const fixture = await seedAccount()
-  await checked(await request.post(`/api/__test/agent-admin/${fixture.agent_id}/setup`))
+  const db = fixtureClient()
+  await db.connect()
+  try {
+    await db.query(`INSERT INTO connections(service_id,agent_id,active,singleton_key)
+      SELECT id,$1,true,0 FROM services WHERE code='work'`, [fixture.agent_id])
+  } finally {
+    await db.end()
+  }
   await page.addLocatorHandler(notificationPrompt(page), prompt =>
     prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   await page.goto('/user/login')
@@ -35,7 +42,7 @@ test('Work connection settings separate delegation from management', async ({ pa
   await expect(open).toBeVisible()
   await open.click()
   const dialog = page.getByRole('dialog')
-  const management = dialog.getByRole('group', { name: `Périmètre de ${work.label} (services.management_scope)`, exact: true })
+  const management = dialog.getByRole('group', { name: `Périmètre de Travaux (services.management_scope)`, exact: true })
   const delegation = dialog.getByRole('group', { name: 'Délégation de travaux', exact: true })
   const agentOnly = delegation.getByRole('button', { name: 'Agent seul', exact: true })
   await expect(management.getByRole('button', { name: 'Valeur par défaut : Personnel', exact: true })).toHaveAttribute('aria-pressed', 'true')

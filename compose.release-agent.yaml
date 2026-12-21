@@ -4,7 +4,8 @@ services:
         image: ${GALARIS_RELEASE_RUST_IMAGE:?required}
         build: !reset null
         pull_policy: never
-        volumes: !reset []
+        volumes: !override
+            - browser-files:/data/files
     agent-ui:
         image: ${GALARIS_RELEASE_FRONTEND_IMAGE:?required}
         build: !reset null

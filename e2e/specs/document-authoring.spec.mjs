@@ -1,9 +1,8 @@
-import { seedAccount } from '../account.mjs'
-import { test, expect } from '@playwright/test'
+import { test, expect } from '../progressive-chat.mjs'
 import { createDocument } from '../documents.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
 
-test('Documents persists checklist state and converses in a room also available in Chat', async ({ page, request }) => {
+test('Documents persists checklist state and converses in a room also available in Chat', async ({ page, request, progressiveChat }) => {
   const errors = collectPageErrors(page)
   const displayedRooms = []
   const documentConversationRequests = []
@@ -15,7 +14,7 @@ test('Documents persists checklist state and converses in a room also available 
     const [event, data] = JSON.parse(payload.slice(2))
     if (event === 'room.display') displayedRooms.push(data.room)
   }))
-  const fixture = await seedAccount()
+  const fixture = await progressiveChat.seed()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login'); await refresh
   await page.locator('input[type=email]').fill(fixture.email)
@@ -65,11 +64,12 @@ test('Documents persists checklist state and converses in a room also available 
   const sending = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith(`/api/chat/rooms/${room.id}/messages`))
   await panel.locator('textarea').press('Enter')
   const context = (await sending).postDataJSON()
-  expect(context).toMatchObject({ displayed_document_id: document.id, document_focus: {
+  expect(context.object_uri).toBe(`document://${document.id}`)
+  expect(JSON.parse(context.context_text)).toMatchObject({
     surface: 'rendered', selection: { start: 12, end: 24, text: 'Review draft', truncated: false },
-  } })
+  })
   await expect(panel.locator('.message-timeline')).toContainText('Réponse progressive', { timeout: 40_000 })
-  expect((await request.post(`/api/__test/release/${room.id}`)).ok()).toBeTruthy()
+  progressiveChat.release()
   await expect(panel.locator('.message-timeline')).toContainText('Réponse progressive terminée.')
   await expect.poll(async () => (await (await request.get(`/api/chat/rooms/${room.id}`, { headers })).json()).unread_count).toBe(0)
   await page.screenshot({ path: test.info().outputPath('document-with-outline-and-conversation.png') })

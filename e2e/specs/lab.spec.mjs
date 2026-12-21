@@ -1,30 +1,94 @@
 import { test, expect } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
+import { fixtureClient, seedAccount } from '../account.mjs'
+import { notificationPrompt } from '../notification-prompt.mjs'
 
-async function signIn(page, request, mode = 'normal') {
-  const fixture = await (await request.post(`/api/__test/seed?mode=${mode}`)).json()
+async function seedCampaigns() {
+  const db = fixtureClient()
+  await db.connect()
+  try {
+    const name = `Synthetic planner ${randomUUID().slice(-8)}`
+    const config = {
+      model: { code: 'synthetic-judge', binding: 'synthetic-model' },
+      rubric: { version: 'synthetic/v1', critical_failure_cap_percent: 40,
+        dimensions: [{ code: 'grounding', weight_percent: 100, label: 'Grounding', criteria: 'Use only given facts' }] },
+      pass_threshold: 75, reasoning_effort: null,
+    }
+    const run = randomUUID()
+    const { rowCount } = await db.query(`WITH dataset AS (
+        INSERT INTO lab_evaluation_datasets(id,mechanism,name,updated_at)
+        SELECT gen_random_uuid(),'planner',$1,now() WHERE current_database()='rust_test' RETURNING id
+      ), run AS (
+        INSERT INTO lab_evaluation_runs(id,dataset_id,status,total_cases,completed_cases,judged_cases)
+        SELECT $2,id,'completed',2,2,2 FROM dataset RETURNING id
+      ), outputs AS (
+        INSERT INTO lab_evaluation_run_cases(id,run_id,case_snapshot,actual_output,score_details)
+        SELECT gen_random_uuid(),id,jsonb_build_object('name',label,'input_data',jsonb_build_object('variable_value',label),
+          'expected_output','{}'::jsonb),'{"text":"Synthetic plan"}','{"candidate_status":"completed"}'
+        FROM run CROSS JOIN (VALUES ('Plan a workshop'), ('Plan a picnic')) cases(label) RETURNING id
+      ), campaigns AS (
+        INSERT INTO lab_judgment_campaigns(id,run_id,sequence,status,configuration)
+        SELECT gen_random_uuid(),id,n,'completed',$3 FROM run CROSS JOIN generate_series(1,2) n RETURNING id,sequence
+      )
+      INSERT INTO lab_judgment_results(id,campaign_id,result_id,status,verdict,score_percent,output)
+      SELECT gen_random_uuid(),campaigns.id,outputs.id,'completed','pass',70+10*sequence,'{"rubric_version":"synthetic/v1"}'
+      FROM campaigns CROSS JOIN outputs`, [name, run, config])
+    expect(rowCount).toBe(4)
+    return { name, run }
+  } finally { await db.end() }
+}
+
+async function seedPlannerWork(agent) {
+  const db = fixtureClient()
+  await db.connect()
+  try {
+    const work = randomUUID()
+    const result = await db.query(`WITH source AS (
+        INSERT INTO work(id,agent_id,label,objective,revision,ai,cost,status)
+        SELECT $1,$2,'Captured report','Prepare a report',1,true,0,'SUCCESS' WHERE current_database()='rust_test'
+        RETURNING id
+      )
+      INSERT INTO llm_calls(id,work_id,started_at,created_at,updated_at,status,provider_name,
+        effective_model,requested_model,stream,request_messages,prompt,system_prompt,response_text,
+        reasoning,tool_calls,usage,input_tokens,output_tokens,total_tokens,cache_read_tokens,
+        cache_write_tokens,reasoning_tokens,duration)
+      SELECT gen_random_uuid(),id,now(),now(),now(),'completed','Synthetic','effective','requested',false,
+        '[]','Plan the report','You are the Planner. You receive an objective. Use the synthetic template.','','',
+        '[{"arguments":{"clarification_questions":["Which report?"]}}]','{}',0,0,0,0,0,0,0 FROM source`, [work, agent])
+    expect(result.rowCount).toBe(1)
+    return work
+  } finally { await db.end() }
+}
+
+async function signIn(page) {
+  const fixture = await seedAccount()
+  await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await refresh
   await page.locator('input[type=email]').fill(fixture.email)
   await page.locator('input[type=password]').fill(fixture.password)
+  const login = page.waitForResponse('**/api/auth/login-json')
   await page.locator('button[type=submit]').click()
   await expect(page.locator('.user-menu-wrapper').first()).toBeVisible()
-  return fixture
+  const session = await (await login).json()
+  return { agent_id: fixture.agent_id, headers: { Authorization: `Bearer ${session.access_token}` } }
 }
 
-test('judge repeatability reads saved campaigns through the real API and reopens on mobile', async ({ page, request }) => {
-  const fixture = await signIn(page, request, 'lab-repeatability')
+test('judge repeatability reads saved campaigns through the real API and reopens on mobile', async ({ page }) => {
+  await signIn(page)
+  const fixture = await seedCampaigns()
   const failures = []
   page.on('pageerror', error => failures.push(error.message))
   page.on('response', response => {
     if (new URL(response.url()).pathname.startsWith('/api/') && response.status() >= 400) failures.push(`${response.status()} ${response.url()}`)
   })
   await openLab(page, 'planner')
-  await expect(page.getByRole('combobox', { name: 'Jeu de tests', exact: true })).toHaveValue(fixture.lab_dataset_name)
+  await expect(page.getByRole('combobox', { name: 'Jeu de tests', exact: true })).toHaveValue(fixture.name)
   await page.getByRole('tab', { name: 'Benchmarks', exact: true }).click()
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 })
-    const results = page.waitForResponse(response => response.url().endsWith(`/runs/${fixture.lab_run_id}/judge-repeatability`))
+    const results = page.waitForResponse(response => response.url().endsWith(`/runs/${fixture.run}/judge-repeatability`))
     await page.getByRole('button', { name: 'Visualiser', exact: true }).click()
     expect((await results).ok()).toBeTruthy()
     const dialog = page.getByRole('dialog')
@@ -53,8 +117,8 @@ async function openLab(page, slug) {
   await expect(page).toHaveURL(new RegExp(`/lab/${slug}$`))
 }
 
-test('every lab exposes its single variable and result', async ({ page, request }) => {
-  await signIn(page, request)
+test('every lab exposes its single variable and result', async ({ page }) => {
+  await signIn(page)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   for (const slug of ['dispatcher', 'planner', 'topic-detection', 'memory-extraction', 'learning', 'goal-tracking', 'work-executor', 'conversation-executor', 'voice-executor']) {
@@ -68,8 +132,8 @@ test('every lab exposes its single variable and result', async ({ page, request 
   expect(errors).toEqual([])
 })
 
-test('shared settings belong to the dataset and history belongs to each item on desktop and mobile', async ({ page, request }) => {
-  await signIn(page, request)
+test('shared settings belong to the dataset and history belongs to each item on desktop and mobile', async ({ page }) => {
+  await signIn(page)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await openLab(page, 'planner')
@@ -124,7 +188,8 @@ test('shared settings belong to the dataset and history belongs to each item on 
 
 
 test('capture differences require explicit confirmation and cancellation adds nothing', async ({ page, request }, testInfo) => {
-  await signIn(page, request)
+  const account = await signIn(page)
+  const work = await seedPlannerWork(account.agent_id)
   await openLab(page, 'planner')
   await page.getByRole('button', { name: 'Nouveau jeu', exact: true }).click()
   let dialog = page.getByRole('dialog').last()
@@ -136,29 +201,28 @@ test('capture differences require explicit confirmation and cancellation adds no
   await expect(dialog).not.toBeVisible()
   await page.getByRole('tab', { name: 'Items', exact: true }).click()
   const captures = []
-  const token = 'a'.repeat(64)
-  await page.route('**/evaluation/planner/datasets/*/cases/from-work', async route => {
-    const body = route.request().postDataJSON()
-    captures.push(body)
-    if (body.confirmation_token !== token) {
-      await route.fulfill({ status: 409, json: { detail: {
-        code: 'dataset_parameters_mismatch', dataset_name: 'Shared parameters',
-        differences: [{ name: 'language', source_value: 'fr', dataset_value: 'en' }],
-        confirmation_token: token,
-      } } })
-    } else {
-      await route.fulfill({ status: 201, json: {
-        id: 'captured-item', revision: 1, name: 'Captured report', enabled: true,
-        readiness: 'draft', input_data: { variable_value: 'Prepare a report' },
-        expected_output: { brief: { objective: 'Report' }, steps: [] }, source_capture: {},
-      } })
-    }
+  const dataset = await response.json()
+  const cases = `/api/evaluation/planner/datasets/${dataset.id}/cases`
+  const endpoint = `${cases}/from-work`
+  async function persistedCases() {
+    const response = await request.get(cases, { headers: account.headers })
+    expect(response.ok()).toBeTruthy()
+    return response.json()
+  }
+  page.on('request', request => {
+    if (request.url().endsWith(endpoint)) captures.push(request.postDataJSON())
   })
   await page.getByRole('button', { name: 'Capturer une source', exact: true }).click()
   dialog = page.getByRole('dialog').last()
-  await dialog.getByLabel('URI de le travail source', { exact: true }).fill('galaris://work/00000000-0000-0000-0000-000000000001')
+  await dialog.getByLabel('URI du travail source', { exact: true }).fill(`galaris://work/${work}`)
+  const mismatch = page.waitForResponse(response => response.url().endsWith(endpoint))
   await dialog.getByRole('button', { name: 'Capturer le travail', exact: true }).click()
-  let confirmation = page.getByRole('dialog').filter({ hasText: 'Les paramètres de la source diffèrent' })
+  const conflict = await mismatch
+  expect(conflict.status()).toBe(409)
+  const { detail } = await conflict.json()
+  expect(detail.code).toBe('dataset_parameters_mismatch')
+  expect(detail.differences).toContainEqual(expect.objectContaining({ name: 'system_prompt' }))
+  const confirmation = page.getByRole('dialog').filter({ hasText: 'Les paramètres de la source diffèrent' })
   await expect(confirmation).toContainText('Shared parameters')
   await expect(confirmation).toContainText('Dans la source')
   await expect(confirmation).toContainText('Dans le jeu de tests')
@@ -166,12 +230,18 @@ test('capture differences require explicit confirmation and cancellation adds no
   await confirmation.getByRole('button', { name: 'Annuler', exact: true }).click()
   await expect(confirmation).not.toBeVisible()
   expect(captures).toHaveLength(1)
+  expect(await persistedCases()).toEqual([])
+  const retry = page.waitForResponse(response => response.url().endsWith(endpoint))
   await dialog.getByRole('button', { name: 'Capturer le travail', exact: true }).click()
-  confirmation = page.getByRole('dialog').filter({ hasText: 'Les paramètres de la source diffèrent' })
+  const retried = await retry
+  expect(retried.status()).toBe(409)
+  const token = (await retried.json()).detail.confirmation_token
+  expect(token).toBeTruthy()
   await confirmation.getByRole('button', { name: 'Ajouter avec les paramètres du jeu', exact: true }).click()
   await expect(page.getByRole('dialog').getByLabel('Variable : Objectif', { exact: true })).toHaveValue('Prepare a report')
   expect(captures).toHaveLength(3)
   expect(captures[2].confirmation_token).toBe(token)
+  expect(await persistedCases()).toMatchObject([{ source_work_id: work, input_data: { variable_value: 'Prepare a report' } }])
   await expect(page.getByRole('dialog').locator('[data-parameter="language"]')).toHaveCount(0)
   await expect(page.getByRole('dialog').locator('[data-parameter="history"]')).toHaveCount(1)
 })

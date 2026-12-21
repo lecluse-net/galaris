@@ -1,0 +1,18 @@
+# Only the disposable browser network resolves these provider names locally.
+services:
+    agent-ui:
+        networks:
+            default:
+                aliases: [openrouter.ai, chatgpt.com]
+    agent-browser:
+        volumes:
+            - provider-public:/run/provider-public
+            - provider-private:/run/provider-private
+    backend:
+        environment:
+            SSL_CERT_FILE: /run/provider-public/ca.pem
+        volumes:
+            - provider-public:/run/provider-public:ro
+volumes:
+    provider-public:
+    provider-private:

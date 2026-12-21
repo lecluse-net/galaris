@@ -1,8 +1,27 @@
 import { test, expect } from '@playwright/test'
+import { fixtureClient, seedAccount } from '../account.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
 import { withSidebarDismissal } from '../sidebar.mjs'
 
 const welcomeTest = test.extend({
+  fixture: async ({}, use) => {
+    const account = await seedAccount()
+    // The Rust browser stack has already exercised Chat with two test providers.
+    // Keep the default OpenRouter entry visible, without any configured model.
+    const db = fixtureClient()
+    await db.connect()
+    try {
+      const { rows } = await db.query(`UPDATE llm_providers SET is_active=false
+        WHERE base_url='http://agent-ui:9108/v1' AND is_active RETURNING id`)
+      try {
+        await use(account)
+      } finally {
+        await db.query('UPDATE llm_providers SET is_active=true WHERE id=ANY($1::int[])', [rows.map(row => row.id)])
+      }
+    } finally {
+      await db.end()
+    }
+  },
   languageSetting: async ({ request }, use) => {
     let previous
     let headers
@@ -15,17 +34,16 @@ const welcomeTest = test.extend({
       expect(cleared.ok()).toBeTruthy()
     })
     if (headers) {
+      const clearedKey = await request.put('/api/llm-providers/catalog/openrouter', { headers, data: { api_key: null } })
+      expect(clearedKey.ok(), await clearedKey.text()).toBeTruthy()
       const restored = await request.put('/api/params/DEFAULT_LANGUAGE', { headers, data: { value: previous } })
       expect(restored.ok()).toBeTruthy()
     }
   },
 })
 
-welcomeTest('welcome persists the default language and opens configuration pages in the assembled app', async ({ page, request, languageSetting }, testInfo) => {
-  const seeded = await request.post('/api/__test/seed?llm_configured=false')
-  expect(seeded.ok()).toBeTruthy()
+welcomeTest('welcome persists the default language and opens configuration pages in the assembled app', async ({ page, request, languageSetting, fixture }, testInfo) => {
   const pageErrors = collectPageErrors(page)
-  const fixture = await seeded.json()
   const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await pageErrors.settle()
   await page.goto('/user/login')
@@ -144,12 +162,11 @@ welcomeTest('welcome persists the default language and opens configuration pages
   expect([...errors, ...pageErrors()]).toEqual([])
 })
 
-test('the member home opens an authorized agent profile while platform setup is incomplete', async ({ page, request }, testInfo) => {
+welcomeTest('the member home opens an authorized agent profile while platform setup is incomplete', async ({ page, request, fixture }, testInfo) => {
   const checked = async response => {
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.status() === 204 ? undefined : response.json()
   }
-  const fixture = await checked(await request.post('/api/__test/seed?llm_configured=false'))
   const session = await checked(await request.post('/api/auth/login-json', {
     data: { email: fixture.email, password: fixture.password },
   }))
@@ -167,7 +184,10 @@ test('the member home opens an authorized agent profile while platform setup is 
   }))
   await checked(await request.post('/api/authorize/assignments', { headers,
     data: { user_id: member.id, role_id: role.id, is_default: true } }))
-  const team = await checked(await request.post('/api/teams', { headers, data: { name: 'Synthetic research team' } }))
+  const manager = await checked(await request.get('/api/auth/me', { headers }))
+  const team = await checked(await request.post('/api/teams', { headers, data: {
+    name: `Synthetic research team ${fixture.agent_id}`, manager_user_id: manager.id,
+  } }))
   await checked(await request.put(`/api/teams/${team.id}/humans/${member.id}`, { headers, data: { present: true } }))
   await checked(await request.put(`/api/agents/teams/${team.id}/members/${fixture.agent_id}`, { headers, data: { present: true } }))
   const agent = await checked(await request.put(`/api/agents/${fixture.agent_id}`, { headers, data: {

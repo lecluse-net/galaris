@@ -1,18 +1,27 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, chatRounds } from '../progressive-chat.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 
+const joinedRooms = new WeakMap()
 const socketEvents = new WeakMap()
-const embeddedWorkHarnessModes = ['embedded-pydantic', 'embedded-claude']
+const embeddedWorkHarnessModes = ['internal', 'claude_embedded']
 test.beforeEach(async ({ page }) => {
-  await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
+  await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: /^(Plus tard|Later)$/, exact: true }).click())
   const events = []
   socketEvents.set(page, events)
   page.on('websocket', socket => {
+    const rooms = new Set()
+    joinedRooms.set(page, rooms)
     events.push('websocket opened')
     socket.on('framesent', ({ payload }) => {
       const frame = String(payload)
-      if (frame.includes('room.join') || frame.includes('room.leave')) events.push(frame)
+      if (!frame.startsWith('42[')) return
+      const [event, data] = JSON.parse(frame.slice(2))
+      if (event !== 'room.join' && event !== 'room.leave') return
+      events.push(frame)
+      const id = data.room.replace(/^ChatRoom:/, '')
+      if (event === 'room.join') rooms.add(id)
+      else rooms.delete(id)
     })
     socket.on('framereceived', ({ payload }) => {
       const frame = String(payload)
@@ -22,23 +31,20 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
-test.afterEach(async ({ page, request }, info) => {
+test.afterEach(async ({ page }, info) => {
   if (info.status === info.expectedStatus) return
   const room = new URL(page.url()).searchParams.get('room')
   const diagnostics = {
     socketEvents: socketEvents.get(page),
-    rounds: room ? await (await request.get(`/api/__test/rounds/${room}`)).json() : [],
-    subscription: room ? await (await request.get(`/api/__test/subscription/${room}`)).json() : null,
-    work_items: await (await request.get('/api/__test/work')).json(),
+    rounds: room ? await chatRounds(room) : [],
+    subscription: [...(joinedRooms.get(page) ?? [])],
   }
   await info.attach('runtime-state', { body: JSON.stringify(diagnostics, null, 2), contentType: 'application/json' })
   console.error('Runtime state on failure:', JSON.stringify(diagnostics))
 })
 
-async function prepare(page, request, mode = 'normal', errors) {
-  const response = await request.post(`/api/__test/seed?mode=${mode}`)
-  expect(response.ok()).toBeTruthy()
-  const fixture = await response.json()
+
+async function openChat(page, fixture, errors) {
   const initialRefresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto('/user/login')
   await initialRefresh
@@ -49,14 +55,14 @@ async function prepare(page, request, mode = 'normal', errors) {
   await errors?.settle()
   const restoredSession = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
   await page.goto(`/chat?room=${fixture.rooms[0]}`)
-  expect((await restoredSession).status()).toBe(200)
+  const session = await restoredSession
+  expect(session.status()).toBe(200)
+  const { access_token: token } = await session.json()
   await expect(page.locator('.room-id-copy')).toHaveAttribute('title', fixture.rooms[0])
   await expect(page.locator('.conversation-empty-state')).toBeVisible()
   await expect(page.locator('.composer-fields textarea')).toBeVisible()
-  await expect.poll(async () => (
-    await (await request.get(`/api/__test/subscription/${fixture.rooms[0]}`)).json()
-  ).joined).toBe(true)
-  return fixture
+  await expect.poll(() => joinedRooms.get(page)?.has(fixture.rooms[0])).toBe(true)
+  return { ...fixture, token }
 }
 
 async function readConversationCalls(request, headers, round) {
@@ -79,9 +85,6 @@ async function send(page, text = 'Vérifie le scénario de streaming') {
   return { submit_to_visible_ms: performance.now() - submitted }
 }
 
-async function release(request, room) {
-  expect((await request.post(`/api/__test/release/${room}`)).ok()).toBeTruthy()
-}
 
 async function final(page) {
   const response = page.locator('.message-row').filter({ hasText: 'Réponse progressive terminée.' })
@@ -89,11 +92,11 @@ async function final(page) {
   await expect(response).toHaveAttribute('data-message-id', /.+/)
 }
 
-for (const mixed of [false, true]) test(`internal image attachments ${mixed ? 'with a local upload ' : ''}retain their canonical URI and cards after sending and reload`, async ({ page, request }, testInfo) => {
+for (const mixed of [false, true]) test(`internal image attachments ${mixed ? 'with a local upload ' : ''}retain their canonical URI and cards after sending and reload`, async ({ page, request, progressiveChat }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await prepare(page, request, 'normal', errors)
+  const fixture = await openChat(page, await progressiveChat.seed(), errors)
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
-  const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}` }
+  const headers = { Authorization: `Bearer ${fixture.token}` }
   const upload = await request.post(`/api/file-share/files?agent_id=${fixture.agent_id}`, {
     headers, multipart: { upload: { name: 'Synthetic attachment.png', mimeType: 'image/png', buffer: png } },
   })
@@ -116,7 +119,7 @@ for (const mixed of [false, true]) test(`internal image attachments ${mixed ? 'w
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.down()
     releaseThumbnail()
-    await expect(tile.locator('img')).toHaveJSProperty('naturalWidth', 1)
+    await expect.poll(() => tile.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0)
     await page.mouse.up()
   } else await tile.click()
   await expect(tile).toHaveAttribute('aria-pressed', 'true')
@@ -128,7 +131,7 @@ for (const mixed of [false, true]) test(`internal image attachments ${mixed ? 'w
   }
   const input = page.locator('.composer-fields textarea')
   await expect(input).toHaveValue('')
-  await expect(page.getByRole('button', { name: /^(Remove|Retirer) Synthetic attachment.png$/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^(Delete|Supprimer) Synthetic attachment\.png$/ })).toBeVisible()
   const publication = page.waitForResponse(response => response.request().method() === 'POST'
     && [`/api/chat/rooms/${fixture.rooms[0]}/messages`, `/api/chat/rooms/${fixture.rooms[0]}/attachments`]
       .includes(new URL(response.url()).pathname))
@@ -148,7 +151,7 @@ for (const mixed of [false, true]) test(`internal image attachments ${mixed ? 'w
     await expect(localImage).toBeVisible()
     await expect(localImage).toHaveJSProperty('naturalWidth', 1)
   }
-  await release(request, fixture.rooms[0])
+  progressiveChat.release()
   await final(page)
   await errors.settle()
   await page.reload()
@@ -163,14 +166,14 @@ for (const mixed of [false, true]) test(`internal image attachments ${mixed ? 'w
   expect(errors()).toEqual([])
 })
 
-test('an internal work attachment opens its usual modal after sending and reload', async ({ page, request }, testInfo) => {
+test('an internal work attachment opens its usual modal after sending and reload', async ({ page, request, progressiveChat }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await prepare(page, request, 'normal', errors)
-  const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}`,
+  const fixture = await openChat(page, await progressiveChat.seed(), errors)
+  const headers = { Authorization: `Bearer ${fixture.token}`,
     'X-Editorial-Profile-Version': '1' }
   const created = await request.post('/api/work', { headers, data: {
     label: 'Synthetic attached work', objective: '<p>Full objective from the attached work</p>',
-    agent_id: fixture.agent_id, status: 'SUCCESS',
+    agent_id: fixture.agent_id, paused: true,
   } })
   expect(created.ok(), await created.text()).toBeTruthy()
   const work = await created.json()
@@ -179,6 +182,7 @@ test('an internal work attachment opens its usual modal after sending and reload
   } })
   expect(sent.ok(), await sent.text()).toBeTruthy()
   const message = await sent.json()
+  expect(message.resource_uris).toEqual([`galaris://work/${work.id}`])
   const preview = page.locator(`[data-message-id="${message.id}"] .resource-preview-main`)
   for (const reload of [false, true]) {
     if (reload) { await errors.settle(); await page.reload() }
@@ -188,14 +192,15 @@ test('an internal work attachment opens its usual modal after sending and reload
     await page.getByRole('dialog').getByRole('button', { name: /^(Close|Fermer)$/, exact: true }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
   }
-  await release(request, fixture.rooms[0])
+  progressiveChat.release()
+  await final(page)
   await errors.settle()
   expect(errors()).toEqual([])
 })
 
-test('autosave outages never hold local text and file publication', async ({ page, request }, testInfo) => {
+test('autosave outages never hold local text and file publication', async ({ page, request, progressiveChat }, testInfo) => {
   const errors = collectPageErrors(page)
-  const fixture = await prepare(page, request, 'normal', errors)
+  const fixture = await openChat(page, await progressiveChat.seed(), errors)
   let attempts = 0
   await page.route('**/api/chat/rooms/*/draft', route => {
     if (route.request().method() === 'GET') return route.continue()
@@ -220,21 +225,21 @@ test('autosave outages never hold local text and file publication', async ({ pag
   expect(message.text).toBe('Synthetic locally preserved message')
   expect(message.files).toHaveLength(1)
   expect(message.files[0].name).toBe('local-draft.txt')
-  const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}` }
+  const headers = { Authorization: `Bearer ${fixture.token}` }
   const bytes = await request.get(`/api/chat/rooms/${fixture.rooms[0]}/files/${message.files[0].id}`, { headers })
   expect((await bytes.body()).toString()).toBe('Synthetic local attachment bytes')
   await expect(page.locator('.composer-fields textarea')).toHaveValue('')
   await expect(page.locator('.conversation-error')).toHaveCount(0)
-  await release(request, fixture.rooms[0])
+  progressiveChat.release()
   await final(page)
   await errors.settle()
   expect(errors()).toEqual([])
   await page.screenshot({ path: testInfo.outputPath('local-send-during-autosave-outage.png'), fullPage: true })
 })
 
-test('progress is visible before completion and survives durable handoff and reload', async ({ page, request }, testInfo) => {
+test('progress is visible before completion and survives durable handoff and reload', async ({ page, progressiveChat }, testInfo) => {
   const started = performance.now()
-  const fixture = await prepare(page, request)
+  await openChat(page, await progressiveChat.seed())
   const prepareMs = performance.now() - started
   const timing = await send(page)
   await page.evaluate(() => {
@@ -248,7 +253,7 @@ test('progress is visible before completion and survives durable handoff and rel
     window.handoffObserver.observe(timeline, { childList: true, subtree: true, characterData: true })
   })
   const released = performance.now()
-  await release(request, fixture.rooms[0])
+  progressiveChat.release()
   await final(page)
   const completionMs = performance.now() - released
   const resources = await page.evaluate(() => {
@@ -277,14 +282,13 @@ test('progress is visible before completion and survives durable handoff and rel
 })
 
 for (const mode of embeddedWorkHarnessModes) test(
-  `human controls pause and resume, then stopping allows a new request (${mode})`, async ({ page, request }) => {
-  test.setTimeout(90_000)
-  const fixture = await prepare(page, request, mode)
-  const [room, otherRoom] = fixture.rooms
-  const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}` }
-  const readRounds = async () => (await request.get(`/api/__test/rounds/${room}`)).json()
-  const readCalls = id => readConversationCalls(request, headers, id)
-  try {
+  `human controls pause and resume, then stopping allows a new request (${mode})`, async ({ page, request, progressiveChat }) => {
+    test.setTimeout(90_000)
+    const fixture = await openChat(page, await progressiveChat.seed(mode))
+    const [room, otherRoom] = fixture.rooms
+    const headers = { Authorization: `Bearer ${fixture.token}` }
+    const readRounds = () => chatRounds(room)
+    const readCalls = id => readConversationCalls(request, headers, id)
     await send(page)
     const [{ id: roundId }] = await readRounds()
     const controlPath = `/api/chat/rooms/${room}/activity/${roundId}/control`
@@ -317,7 +321,7 @@ for (const mode of embeddedWorkHarnessModes) test(
     await expect(page.getByText('Réponse arrêtée', { exact: true })).toHaveCount(0)
 
     await send(page, 'Vérifie la nouvelle demande synthétique')
-    await release(request, room)
+    progressiveChat.release(3)
     await final(page)
     await page.reload()
     await final(page)
@@ -330,13 +334,10 @@ for (const mode of embeddedWorkHarnessModes) test(
     expect(completed[0]).toMatchObject({ status: 'completed', conversation_round_id: successful[0].id,
       agent_run_id: successful[0].id, agent_id: fixture.agent_id, llm_id: fixture.model_id })
     expect(cancelled.map(call => call.id)).not.toContain(completed[0].id)
-  } finally {
-    await release(request, room)
-  }
-})
+  })
 
-test('a second tab opened during execution catches up without duplicate messages', async ({ page, context, request }) => {
-  const fixture = await prepare(page, request)
+test('a second tab opened during execution catches up without duplicate messages', async ({ page, context, progressiveChat }) => {
+  const fixture = await openChat(page, await progressiveChat.seed())
   await send(page)
   const second = await context.newPage()
   await second.goto(`/chat?room=${fixture.rooms[0]}`)
@@ -346,51 +347,56 @@ test('a second tab opened during execution catches up without duplicate messages
   await second.reload()
   await expect(second.locator('.message-timeline')).toContainText('Réponse progressive')
   await expect(second.locator('.message-timeline')).not.toContainText('terminée.')
-  await release(request, fixture.rooms[0])
+  progressiveChat.release()
   await final(page)
   await final(second)
   await second.close()
 })
 
-test('mobile viewport preserves the response through reload', async ({ page, request }) => {
+test('mobile viewport preserves the response through reload', async ({ page, progressiveChat }) => {
   await page.setViewportSize({ width: 390, height: 844 })
-  const fixture = await prepare(page, request)
+  await openChat(page, await progressiveChat.seed())
   await send(page)
-  await release(request, fixture.rooms[0])
+  progressiveChat.release()
   await final(page)
   await page.reload()
   await final(page)
 })
 
-test('conversation admission runs a real durable Work and delivers its result once', async ({ page, request }) => {
-  test.setTimeout(90_000)
-  const fixture = await prepare(page, request, 'work')
+function captureTemporaryReads(page) {
   const temporaryReads = []
   page.on('request', request => {
     const url = new URL(request.url())
     if ((url.searchParams.get('from_message_id') ?? '').startsWith('pending:')
       || decodeURIComponent(url.pathname).includes('/messages/pending:')) temporaryReads.push(url.pathname)
   })
-  await send(page, 'Vérifie le scénario de streaming document://00000000-0000-4000-8000-000000000399')
-  await release(request, fixture.rooms[0])
-  const result = page.locator('.message-row').filter({ hasText: 'Résultat durable de le travail.' })
+  return temporaryReads
+}
+
+test('conversation admission runs a real durable Work and delivers its result once', async ({ page, progressiveChat }) => {
+  test.setTimeout(90_000)
+  await openChat(page, await progressiveChat.seedWithTool('work_run'))
+  const temporaryReads = captureTemporaryReads(page)
+  await send(page, 'Prépare un travail de synthèse du rapport.')
+  progressiveChat.release(4)
+  const result = page.locator('.message-row').filter({ hasText: 'Résultat durable du travail.' })
   await expect(result).toHaveCount(1, { timeout: 40_000 })
   await expect(result).toHaveAttribute('data-message-id', /.+/)
   await page.reload()
-  await expect(page.locator('.message-row').filter({ hasText: 'Résultat durable de le travail.' })).toHaveCount(1)
+  await expect(result).toHaveCount(1)
   expect(temporaryReads).toEqual([])
 })
 
-test('a silence warning interrupts a real model call and continues the same durable Work', async ({ page, request }) => {
+test('a silence warning interrupts a real model call and continues the same durable Work', async ({ page, progressiveChat }) => {
   test.setTimeout(90_000)
-  const fixture = await prepare(page, request, 'call-recovery')
+  const fixture = await openChat(page, await progressiveChat.seedWithTool('work_run', { recover: true }))
   await send(page)
-  await release(request, fixture.rooms[0])
-  const state = async () => (await request.get(`/api/__test/call-recovery/${fixture.agent_id}`)).json()
+  progressiveChat.release(6)
+  const state = () => progressiveChat.executedWork(fixture.agent_id)
   await expect.poll(async () => (await state()).calls, { timeout: 40_000 }).toBe(1)
   const initial = await state()
   const workId = initial.work_id
-  await expect(page.locator('.agent-work-row')).toContainText('En cours')
+  await expect(page.locator('.agent-work-row').filter({ hasText: 'Synthetic recovery step' })).toContainText('En cours')
   await page.clock.install()
   await page.clock.setSystemTime(new Date(Date.now() + 130_000))
   await page.clock.fastForward(1_000)
@@ -408,83 +414,96 @@ test('a silence warning interrupts a real model call and continues the same dura
   expect(await state()).toMatchObject({ calls: 2, closed: true, guided: true, work_id: workId,
     status: 'SUCCESS', attempts: initial.attempts, cancel_requested: false })
   await page.reload()
-  const row = page.locator('.agent-work-row')
+  const row = page.locator('.agent-work-row').filter({ hasText: 'Synthetic recovery step' })
   await row.locator('.agent-work-expansion-toggle').click()
-  await expect(row).toContainText('Synthetic guided recovery completed.')
+  await expect(row).toContainText('Terminée')
+  await row.getByRole('button', { name: 'Détails' }).click()
+  await expect(page.getByRole('dialog')).toContainText('Synthetic guided recovery completed.')
+  await expect(page.locator('.message-timeline')).toContainText('Synthetic guided recovery completed.')
   await page.screenshot({ path: '/artifacts/call-recovery-completed.png' })
 })
 
-test('tool progress and final text survive persistence', async ({ page, request }) => {
-  const fixture = await prepare(page, request, 'tools')
-  await send(page)
-  await release(request, fixture.rooms[0])
+test('tool progress and final text survive persistence', async ({ page, request, progressiveChat }) => {
+  const fixture = await openChat(page, await progressiveChat.seedWithTool('work_list'))
+  const temporaryReads = captureTemporaryReads(page)
+  await send(page, 'Vérifie le scénario de streaming document://00000000-0000-4000-8000-000000000399')
+  progressiveChat.release(2)
   await final(page)
   await page.reload()
   await final(page)
   // The durable activity API must retain the tool, not just the final text.
-  const result = await page.evaluate(async room => {
-    const token = localStorage.getItem('access_token')
-    const response = await fetch(`/api/chat/rooms/${room}/activity`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-    return response.json()
-  }, fixture.rooms[0])
-  expect(JSON.stringify(result)).toContain('fixture_lookup')
+  const response = await request.get(`/api/chat/rooms/${fixture.rooms[0]}/activity`, {
+    headers: { Authorization: `Bearer ${fixture.token}` },
+  })
+  expect(response.ok(), await response.text()).toBe(true)
+  expect(JSON.stringify(await response.json())).toContain('work_list')
+  expect(temporaryReads).toEqual([])
 })
 
-test('Work tool details remain inspectable live, after reload and after completion', async ({ page, request }) => {
+test('Work tool details remain inspectable live, after reload and after completion', async ({ page, request, progressiveChat }, testInfo) => {
   test.setTimeout(120_000)
   const errors = collectPageErrors(page)
-  const fixture = await prepare(page, request, 'work-tools', errors)
+  const fixture = await openChat(page, await progressiveChat.seedWithTool('work_run', { inspect: true }), errors)
   await send(page)
-  await release(request, fixture.rooms[0])
+  progressiveChat.release(5)
+  await expect.poll(() => progressiveChat.receiptReady, { timeout: 40_000 }).toBe(true)
+  const { work_id } = await progressiveChat.executedWork(fixture.agent_id)
+  const headers = { Authorization: 'Bearer ' + fixture.token }
+  const privateData = /synthetic-work-secret|00000000-0000-4000-8000-000000000398|Invalid Document request/
   const row = page.locator('.agent-work-row')
-  const inspect = async () => {
+  const inspect = async stage => {
+    // Historical checkpoints expose a redacted argument table. Native receipts
+    // seal the entire payload, including ordinary arguments and raw errors.
+    const response = stage === 'completed'
+      ? await request.get('/api/work/' + work_id, { headers })
+      : await request.post('/api/work/activity', { headers, data: { work_ids: [work_id] } })
+    expect(response.ok()).toBe(true)
+    const body = await response.text()
+    expect(body).not.toMatch(privateData)
+    expect(body).toContain('Tool call rejected.')
     await expect(row).toHaveCount(1, { timeout: 40_000 })
     await row.locator('.agent-work-status-dot').click()
     const dialog = page.getByRole('dialog')
-    const tool = dialog.getByRole('button', { name: /fixture_denied/ })
-    await expect(tool).toHaveCount(1)
+    const tool = dialog.getByRole('button', { name: /file_read/ })
+    await expect(tool, stage).toHaveCount(1)
     if (await tool.getAttribute('aria-expanded') !== 'true') await tool.click()
-    const detail = dialog.locator('.timeline-item').filter({ has: page.getByRole('button', { name: /fixture_denied/ }) })
+    const detail = dialog.locator('.timeline-item').filter({ has: page.getByRole('button', { name: /file_read/ }) })
     await expect(tool).toContainText('Échec')
-    await expect(detail.getByRole('cell', { name: 'Synthetic Work query', exact: true })).toBeVisible()
-    await expect(detail.getByRole('region', { name: 'Contenu retourné', exact: true })).toContainText('Synthetic denial')
-    await expect(detail.getByRole('cell', { name: '[REDACTED]', exact: true })).toBeVisible()
-    await expect(dialog).not.toContainText('synthetic-work-secret')
+    await expect(detail.getByRole('region', { name: 'Contenu retourné', exact: true })).toContainText('Tool call rejected.')
+    await expect(dialog).not.toContainText(privateData)
   }
   try {
-    await inspect()
+    await inspect('live')
     await errors.settle()
     await page.reload()
-    await inspect()
-    expect((await request.post(`/api/__test/work-tools/${fixture.agent_id}/release`)).ok()).toBeTruthy()
-    await expect(page.getByRole('dialog')).toContainText('Résultat durable de le travail.', { timeout: 40_000 })
+    await inspect('reloaded')
+    progressiveChat.finishWork()
+    await expect(page.getByRole('dialog')).toContainText('Résultat durable du travail.', { timeout: 40_000 })
     await page.reload()
-    await inspect()
-    await page.screenshot({ path: '/artifacts/work-tool-details.png' })
+    await inspect('completed')
+    await page.screenshot({ path: testInfo.outputPath('work-tool-details.png') })
   } finally {
-    await request.post(`/api/__test/work-tools/${fixture.agent_id}/release`)
+    progressiveChat.finishWork()
   }
   expect(errors()).toEqual([])
 })
 
 for (const mode of embeddedWorkHarnessModes) {
-  test(`reconnection catches up when completion happened offline (${mode})`, async ({ page, context, request }) => {
+  test(`reconnection catches up when completion happened offline (${mode})`, async ({ page, context, request, progressiveChat }) => {
     test.setTimeout(90_000)
     const errors = collectPageErrors(page)
-    const fixture = await prepare(page, request, mode, errors)
+    const fixture = await openChat(page, await progressiveChat.seed(mode), errors)
     const room = fixture.rooms[0]
-    const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}` }
+    const headers = { Authorization: `Bearer ${fixture.token}` }
     let offline = false
     try {
       await send(page)
       await context.setOffline(true)
       offline = true
-      await release(request, room)
+      progressiveChat.release()
       let round
       await expect.poll(async () => {
-        round = (await (await request.get(`/api/__test/rounds/${room}`)).json())[0]
+        round = (await chatRounds(room))[0]
         return round?.status
       }).toBe('SUCCEEDED')
       await context.setOffline(false)
@@ -495,7 +514,8 @@ for (const mode of embeddedWorkHarnessModes) {
       const response = await request.get(`/api/conversations/rounds/${round.id}`, { headers })
       expect(response.ok(), await response.text()).toBeTruthy()
       const detail = await response.json()
-      expect(detail.execution_result.metadata).toMatchObject({ driver_code: 'internal', run_id: round.id })
+      expect(detail.execution_result.metadata.producer).toMatchObject({ level: 'agent_call', call_id: round.id })
+      expect(detail.execution_result.metadata.dispatch_result.driver_code).toBe('internal')
 
       const journal = page.waitForResponse(response => {
         const url = new URL(response.url())
@@ -509,7 +529,8 @@ for (const mode of embeddedWorkHarnessModes) {
       expect(extra).toHaveLength(0)
       expect(primary).toMatchObject({ conversation_round_id: round.id, agent_run_id: round.id,
         agent_id: fixture.agent_id, llm_id: fixture.model_id, total_tokens: 16,
-        upstream_request_id: expect.stringMatching(/^chatcmpl-browser-/) })
+        upstream_request_id: 'chatcmpl-browser-1' })
+      expect(detail.execution_result.metadata.llm_call_ids).toEqual([primary.id])
       expect(primary.cost).toBeGreaterThan(0)
       expect(detail.execution_result.cost).toBeCloseTo(primary.cost, 8)
       await trace.getByRole('tab', { name: 'Détails', exact: true }).click()
@@ -522,8 +543,14 @@ for (const mode of embeddedWorkHarnessModes) {
   })
 }
 
-test('delegated chat delivers another account’s messages only while its view is open', async ({ page, request }) => {
-  const other = await (await request.post('/api/__test/seed?mode=load-dialogue')).json()
+test('delegated chat delivers another account’s messages only while its view is open', async ({ page, request, progressiveChat }) => {
+  const other = await progressiveChat.seed()
+  let delegatedSubscription = false
+  page.on('websocket', socket => socket.on('framesent', ({ payload }) => {
+    if (typeof payload !== 'string' || !payload.startsWith('42[')) return
+    const [name, data] = JSON.parse(payload.slice(2))
+    if (name === 'events.subscribe') delegatedSubscription = data.events.includes('chat.message')
+  }))
   const received = new Map()
   page.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
     const frame = String(payload)
@@ -531,8 +558,8 @@ test('delegated chat delivers another account’s messages only while its view i
     const [name, event] = JSON.parse(frame.slice(2))
     if (name === 'chat.message' || name === 'chat.personal_message') received.set(event.data.message_id, name)
   }))
-  const own = await prepare(page, request, 'load-dialogue')
-  const selfToken = await page.evaluate(() => localStorage.getItem('access_token'))
+  const own = await openChat(page, await progressiveChat.seed())
+  const selfToken = own.token
   const agents = await (await request.get('/api/chat/viewer-agents', { headers: { Authorization: 'Bearer ' + selfToken } })).json()
   const label = agents.find(agent => agent.agent_id === other.agent_id).display_name
   const { access_token: otherToken } = await (await request.post('/api/auth/login-json', {
@@ -552,20 +579,23 @@ test('delegated chat delivers another account’s messages only while its view i
     await viewer.getByRole('combobox').click()
     await page.getByRole('option').filter({ has: page.getByText(person, { exact: true }) }).click()
     await expect(viewer).toContainText(person)
-    await expect.poll(async () => (await (await request.get('/api/__test/subscription/' + own.rooms[0])).json()).delegated_users)
-      .toBe(person === 'Moi' ? 0 : 1)
+    await expect.poll(() => delegatedSubscription).toBe(person !== 'Moi')
   }
   await view(label)
   const delegated = await post(other.rooms[0], otherToken)
   await expect.poll(() => received.get(delegated)).toBe('chat.message')
+  progressiveChat.release(3)
+  await expect.poll(async () => (await chatRounds(other.rooms[0]))[0]?.status).toBe('SUCCEEDED')
   await view('Moi')
   const unrelated = await post(other.rooms[0], otherToken)
   const personal = await post(own.rooms[0], selfToken)
   await expect.poll(() => received.get(personal)).toBe('chat.personal_message')
+  await expect.poll(async () => (await chatRounds(own.rooms[0]))[0]?.status).toBe('SUCCEEDED')
+  await expect.poll(async () => (await chatRounds(other.rooms[0])).map(row => row.status)).toEqual(['SUCCEEDED', 'SUCCEEDED'])
   expect(received.has(unrelated)).toBe(false)
 })
 
-test('chat home shows an agent working on a room it has not joined', async ({ page, request }) => {
+test('chat home shows an agent working on a room it has not joined', async ({ page, request, progressiveChat }) => {
   const errors = collectPageErrors(page)
   let subscribed = false
   const received = []
@@ -580,11 +610,12 @@ test('chat home shows an agent working on a room it has not joined', async ({ pa
       const frame = String(payload)
       if (!frame.startsWith('42[')) return
       const [name, event] = JSON.parse(frame.slice(2))
-      if (name === 'chat.personal_activity') received.push(event.data.room_id)
+      if (name === 'chat.personal_activity') received.push(event.data)
     })
   })
-  const fixture = await prepare(page, request, 'normal', errors)
-  const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}` }
+  const other = await progressiveChat.seed()
+  const fixture = await openChat(page, await progressiveChat.seed(), errors)
+  const headers = { Authorization: `Bearer ${fixture.token}` }
   const recipients = await (await request.get('/api/chat/recipients', { headers })).json()
   const recipient = recipients.agents.find(agent => agent.agent_id === fixture.agent_id)
   await page.goto('/chat')
@@ -592,24 +623,35 @@ test('chat home shows an agent working on a room it has not joined', async ({ pa
   await expect(contact).toBeVisible()
   await expect(contact).not.toHaveAccessibleDescription('Agent au travail')
   await expect.poll(() => subscribed).toBe(true)
-  expect((await (await request.get(`/api/__test/subscription/${fixture.rooms[0]}`)).json()).joined).toBe(false)
+  expect(joinedRooms.get(page).has(fixture.rooms[0])).toBe(false)
 
   try {
+    // This manager can view the other agent, but never receives its personal activity.
+    const { access_token } = await (await request.post('/api/auth/login-json', {
+      data: { email: other.email, password: other.password },
+    })).json()
+    const unrelated = await request.post(`/api/chat/rooms/${other.rooms[0]}/messages`, {
+      headers: { Authorization: `Bearer ${access_token}` },
+      data: { client_message_id: crypto.randomUUID(), text: 'Autre conversation.' },
+    })
+    expect(unrelated.ok(), await unrelated.text()).toBe(true)
     const sent = await request.post(`/api/chat/rooms/${fixture.rooms[0]}/messages`, {
       headers, data: { client_message_id: crypto.randomUUID(), text: 'Vérifie le témoin d’activité.' },
     })
     expect(sent.ok(), await sent.text()).toBe(true)
     await expect(contact).toHaveAccessibleDescription('Agent au travail', { timeout: 40_000 })
-    expect(received).toContain(fixture.rooms[0])
+    expect(received).toContainEqual({ room_id: fixture.rooms[0] })
   } finally {
-    await release(request, fixture.rooms[0])
+    progressiveChat.release(2)
   }
+  await expect.poll(async () => (await chatRounds(other.rooms[0]))[0]?.status).toBe('SUCCEEDED')
   await expect(contact).not.toHaveAccessibleDescription('Agent au travail')
+  expect(received.every(event => event.room_id === fixture.rooms[0])).toBe(true)
   await errors.settle()
   expect(errors()).toEqual([])
 })
 
-test('leaving chat stops live stream packets but retains the final message notification', async ({ page, request }) => {
+test('leaving chat stops live stream packets but retains the final message notification', async ({ page, progressiveChat }) => {
   let subscriptions = []
   const received = []
   page.on('websocket', socket => {
@@ -624,12 +666,12 @@ test('leaving chat stops live stream packets but retains the final message notif
       if (frame.startsWith('42')) received.push(JSON.parse(frame.slice(2))[0])
     })
   })
-  const fixture = await prepare(page, request)
+  const fixture = await openChat(page, await progressiveChat.seed())
   await send(page)
   await page.locator('a[href="/params"]').first().click()
   await expect.poll(() => subscriptions).toEqual(['chat.personal_message', 'chat.scope_changed'])
   received.length = 0
-  await release(request, fixture.rooms[0])
+  progressiveChat.release()
   await expect.poll(() => received).toContain('chat.personal_message')
   expect(received).not.toContain('chat.runtime')
   expect(received).not.toContain('chat.activity')
@@ -637,40 +679,76 @@ test('leaving chat stops live stream packets but retains the final message notif
   await final(page)
 })
 
-test('a lost terminal event converges through the durable HTTP projection', async ({ page, request }) => {
-  const fixture = await prepare(page, request, 'missing-terminal')
+// Socket.IO notifications only identify the changed record. Once the final
+// message is published, block later notifications that might mask a lost retry.
+async function interceptTerminalMessage(page, room, deliver) {
+  let finishing = false
+  let intercepted = false
+  await page.routeWebSocket('**/socket.io/**', socket => {
+    const server = socket.connectToServer()
+    server.onMessage(frame => {
+      if (finishing && typeof frame === 'string' && frame.startsWith('42[')) {
+        if (intercepted) return
+        const [name, event] = JSON.parse(frame.slice(2))
+        if (name === 'chat.personal_message' && event.data.room_id === room && event.data.is_new) {
+          intercepted = true
+          if (!deliver) return
+        }
+      }
+      socket.send(frame)
+    })
+  })
+  return async progressiveChat => {
+    finishing = true
+    progressiveChat.release()
+    await expect.poll(() => intercepted).toBe(true)
+  }
+}
+
+test('a lost terminal event converges through the durable HTTP projection', async ({ page, progressiveChat }) => {
+  const fixture = await progressiveChat.seed()
+  const finish = await interceptTerminalMessage(page, fixture.rooms[0], false)
+  await openChat(page, fixture)
   await send(page)
-  await release(request, fixture.rooms[0])
+  await finish(progressiveChat)
   await final(page)
   await page.reload()
   await final(page)
 })
 
-test('failed HTTP projections are retried after the final socket event, without another event', async ({ page, request }) => {
-  const fixture = await prepare(page, request)
+test('failed HTTP projections are retried after the final socket event, without another event', async ({ page, progressiveChat }) => {
+  const fixture = await progressiveChat.seed()
+  const finish = await interceptTerminalMessage(page, fixture.rooms[0], true)
+  await openChat(page, fixture)
   await send(page)
   const projection = `**/api/chat/rooms/${fixture.rooms[0]}/**`
-  await page.route(projection, route => route.abort('internetdisconnected'))
-  await release(request, fixture.rooms[0])
-  await expect(page.locator('.message-timeline')).toContainText('Réponse progressive terminée.')
-  await expect.poll(async () => (await (await request.get(`/api/__test/rounds/${fixture.rooms[0]}`)).json())[0]?.status).toBe('SUCCEEDED')
+  let blocked = 0
+  await page.route(projection, route => {
+    blocked++
+    return route.abort('internetdisconnected')
+  })
+  await finish(progressiveChat)
+  await expect.poll(async () => (await chatRounds(fixture.rooms[0]))[0]?.status).toBe('SUCCEEDED')
+  await expect.poll(() => blocked).toBeGreaterThan(0)
+  // The Rust socket carries identifiers. Content comes from the HTTP projection.
+  await expect(page.locator('.message-timeline')).toContainText('Réponse progressive')
   await page.unroute(projection)
   await final(page)
   await page.reload()
   await final(page)
 })
 
-test('switching rooms isolates live content and preserves the finished response', async ({ page, request }) => {
+test('switching rooms isolates live content and preserves the finished response', async ({ page, progressiveChat }) => {
   const errors = collectPageErrors(page)
-  const fixture = await prepare(page, request, 'normal', errors)
+  const fixture = await openChat(page, await progressiveChat.seed(), errors)
   await send(page)
   const otherRoom = page.locator('.conversation-list .room-item:not([aria-current="true"])')
   await expect(otherRoom).toHaveCount(1)
   await otherRoom.click()
   await expect(page).toHaveURL(new RegExp(`/chat\\?room=${fixture.rooms[1]}$`))
   await expect(page.locator('.composer-fields textarea')).toBeVisible()
-  await release(request, fixture.rooms[0])
-  await expect.poll(async () => (await (await request.get(`/api/__test/rounds/${fixture.rooms[0]}`)).json())[0]?.status).toBe('SUCCEEDED')
+  progressiveChat.release()
+  await expect.poll(async () => (await chatRounds(fixture.rooms[0]))[0]?.status).toBe('SUCCEEDED')
   await expect(page.locator('.message-timeline')).not.toContainText('Réponse progressive')
   await page.goBack()
   await expect(page.locator('.room-id-copy')).toHaveAttribute('title', fixture.rooms[0])
@@ -685,23 +763,24 @@ test('switching rooms isolates live content and preserves the finished response'
   expect(errors()).toEqual([])
 })
 
-test('partial provider failure reaches a durable error and leaves the composer usable', async ({ page, request }) => {
-  const fixture = await prepare(page, request, 'error')
+test('partial provider failure reaches a durable error and leaves the composer usable', async ({ page, progressiveChat }) => {
+  const fixture = await openChat(page, await progressiveChat.seed())
   await send(page)
-  await release(request, fixture.rooms[0])
-  await expect.poll(async () => (await (await request.get(`/api/__test/rounds/${fixture.rooms[0]}`)).json())[0]?.status).toBe('ERROR_RESOLVED')
-  await expect(page.locator('.message-timeline')).toContainText('fixture provider interrupted')
+  progressiveChat.interrupt()
+  await expect.poll(async () => (await chatRounds(fixture.rooms[0]))[0]?.status).toBe('ERROR_RESOLVED')
+  await expect(page.locator('.message-timeline')).toContainText('L’exécution a rencontré un problème')
+  await expect(page.locator('.message-timeline')).not.toContainText('fixture provider interrupted')
   await expect(page.locator('.composer-fields textarea')).toBeEnabled()
 })
 
 for (const mode of embeddedWorkHarnessModes) {
   for (const previousState of ['active', 'paused']) {
-    test(`a correction replaces the ${previousState} round and delivers one reply (${mode})`, async ({ page, context, request }) => {
+    test(`a correction replaces the ${previousState} round and delivers one reply (${mode})`, async ({ page, context, request, progressiveChat }) => {
       test.setTimeout(90_000)
-      const fixture = await prepare(page, request, mode)
+      const fixture = await openChat(page, await progressiveChat.seed(mode))
       const [room] = fixture.rooms
-      const headers = { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('access_token'))}` }
-      const readRounds = async () => (await request.get(`/api/__test/rounds/${room}`)).json()
+      const headers = { Authorization: `Bearer ${fixture.token}` }
+      const readRounds = () => chatRounds(room)
       let offline = false
       try {
         await send(page)
@@ -716,19 +795,34 @@ for (const mode of embeddedWorkHarnessModes) {
         const correction = 'Complète la demande avec cette précision'
         const composer = page.locator('.composer-fields textarea')
         await composer.fill(correction)
+        if (previousState === 'active') {
+          // A running turn must first be paused. A rejected send must preserve
+          // the draft so the same correction can be submitted without retyping.
+          const rejected = page.waitForResponse(response => response.request().method() === 'POST'
+            && response.url().endsWith(`/api/chat/rooms/${room}/messages`))
+          await composer.press('Enter')
+          expect((await rejected).status()).toBe(409)
+          await expect(composer).toHaveValue(correction)
+          expect(await readRounds()).toHaveLength(1)
+          await page.getByRole('button', { name: 'Mettre en pause', exact: true }).click()
+          await expect(page.getByText('Réponse en pause', { exact: true })).toBeVisible()
+          await expect(composer).toHaveValue(correction)
+        }
         await composer.press('Enter')
         await expect.poll(async () => {
           const rounds = await readRounds()
           return rounds.map(round => round.status).sort()
-        }).toEqual(['RUNNING', 'SUPERSEDED'])
+        }).toEqual(['CLAIMED', 'SUPERSEDED'])
         const replacement = (await readRounds()).find(round => round.id !== originalRound)
+        await expect.poll(async () => (await readConversationCalls(request, headers, replacement.id)).map(call => call.status))
+          .toEqual(['running'])
         await expect.poll(async () => (await readConversationCalls(request, headers, originalRound)).map(call => call.status))
           .toEqual(['cancelled'])
         await expect(page.locator('.message-row').filter({ hasText: 'Réponse progressive' })).toHaveCount(1)
 
         await context.setOffline(true)
         offline = true
-        await release(request, room)
+        progressiveChat.release(2)
         await expect.poll(async () => {
           const rounds = await readRounds()
           return rounds.map(round => round.status).sort()
@@ -750,7 +844,6 @@ for (const mode of embeddedWorkHarnessModes) {
         expect(replacementCalls[0].id).not.toBe(originalCalls[0].id)
       } finally {
         if (offline && !page.isClosed()) await context.setOffline(false)
-        await release(request, room)
       }
     })
   }

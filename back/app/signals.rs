@@ -260,7 +260,10 @@ mod tests {
             size_of::<i32>() + size_of::<String>() + name.capacity()
         });
         let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?;
-        let pool = sqlx::PgPool::connect(&url).await?;
+        let client = format!("catalogue-test-{}", uuid::Uuid::new_v4());
+        let pool = sqlx::PgPool::connect_with(
+            url.parse::<sqlx::postgres::PgConnectOptions>()?.application_name(&client),
+        ).await?;
         let peer = sqlx::PgPool::connect(&url).await?;
         assert_eq!(sqlx::query_scalar::<_, String>("SELECT current_database()")
             .fetch_one(&pool).await?, "rust_test");
@@ -315,6 +318,31 @@ mod tests {
         tx.commit().await?;
         timeout(Duration::from_secs(5), marker.notified()).await?;
         assert_eq!(*read().await?, "role-peer");
+
+        // Simulate a missed invalidation, then interrupt only this test's LISTEN.
+        // The next subscription must discard the warmed value and resume caching.
+        sqlx::query("UPDATE roles SET code='role-missed' WHERE id=$1")
+            .bind(id).execute(&peer).await?;
+        assert_eq!(*read().await?, "role-peer");
+        let listener: i32 = sqlx::query_scalar(
+            "SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+             AND application_name=$1 AND query LIKE 'LISTEN %galaris_realtime%'",
+        ).bind(&client).fetch_one(&peer).await?;
+        assert!(sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend($1)")
+            .bind(listener).fetch_one(&peer).await?);
+        timeout(Duration::from_secs(8), marker.notified()).await?;
+        let recovered = read().await?;
+        assert_eq!(*recovered, "role-missed");
+        assert!(Arc::ptr_eq(&recovered, &read().await?));
+
+        let mut tx = peer.begin().await?;
+        sqlx::query("UPDATE roles SET code='role-recovered' WHERE id=$1")
+            .bind(id).execute(&mut *tx).await?;
+        store::stage(&mut tx, &["roles"]).await?;
+        websocket::notify(&mut tx, "test.marker", None, serde_json::Value::Null).await?;
+        tx.commit().await?;
+        timeout(Duration::from_secs(5), marker.notified()).await?;
+        assert_eq!(*read().await?, "role-recovered");
         shutdown.cancel();
         Ok(())
     }
