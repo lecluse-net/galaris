@@ -62,7 +62,7 @@ dependencies = [
     "lxml>=6.1.3,<7",
     "elementpath~=5.1",
     # Media — PDF documents
-    "pypdf>=6.21.4,<7",
+    "pypdf>=7.2.0,<8",
     "pypdfium2~=5.14",
     # BIFF5/8 values and formatting; formula token decoding is qualified against this release.
     "xlrd==2.0.2",
