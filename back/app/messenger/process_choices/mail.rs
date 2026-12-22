@@ -21,23 +21,9 @@ impl Recipient {
         tx: &mut Tx<'_>,
         room: Option<Uuid>,
     ) -> Result<Uuid, InferenceError> {
-        let (_, service, connection) = self.identity();
-        let existing=sqlx::query_scalar(
-            "SELECT r.id FROM public.messenger_rooms r
-             JOIN public.messenger_room_users m ON m.room_id=r.id AND NOT m.archived
-             JOIN public.messenger_users u ON u.id=m.user_id AND NOT u.is_ai AND u.deleted_at IS NULL
-             JOIN public.messenger_room_users peer ON peer.room_id=r.id
-             JOIN public.messenger_users a ON a.id=peer.user_id AND a.is_ai AND a.deleted_at IS NULL
-             WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text'
-               AND r.deleted_at IS NULL AND ($2::uuid IS NULL OR r.id=$2)
-               AND u.service_id=$3 AND u.galaris_user_id=$4 AND u.external_id=$5 AND u.agent_id IS NULL
-               AND a.service_id=$3 AND a.agent_id=$6 AND a.external_id=$7 AND a.galaris_user_id IS NULL
-               AND NOT EXISTS(SELECT FROM public.messenger_room_users extra
-                              WHERE extra.room_id=r.id AND extra.user_id NOT IN (m.user_id,peer.user_id))
-             ORDER BY coalesce(r.updated_at,r.created_at) DESC,r.id DESC LIMIT 1
-             FOR UPDATE OF r FOR SHARE OF m,u,peer,a"
-        ).bind(connection).bind(room).bind(service).bind(self.user).bind(format!("user:{}",self.user))
-            .bind(self.agent).bind(format!("agent:{}",self.agent)).fetch_optional(&mut **tx).await.map_err(db)?;
+        let existing = self
+            .private_recipient_room(tx, room, room.is_some())
+            .await?;
         if let Some(id) = existing {
             return Ok(id);
         }

@@ -15,7 +15,7 @@ use crate::app::{
     llm::{
         embedded_limit::{LimitError, enforce},
         model_admission::decision::DecisionProfileBinding,
-        store::{InferenceAuthority, InferenceStore, StoreError},
+        store::{CallAdmission, InferenceAuthority, InferenceStore, StoreError},
     },
 };
 
@@ -33,7 +33,8 @@ mod approval;
 pub(crate) mod checkpoint;
 mod claude;
 pub(crate) use approval::{
-    WaitingTool, parked_tool, ToolWait, suspend_for_tool, verified_tools, verify_publication, waiting_tool,
+    ToolWait, WaitingTool, approval_room, parked_tool, suspend_for_tool, verified_tools,
+    verify_publication, waiting_tool,
 };
 pub(crate) use claude::stream_claude;
 
@@ -234,7 +235,23 @@ async fn reserve_step(
         claim: claim.clone(),
         step,
     };
+    let profile_fallback = if claim.driver == WorkDriver::Internal
+        && decision.is_none() && active.requester_user_id.is_some()
+    {
+        crate::app::llm::profile_selection::resolve_work_fallback_in(
+            transaction,
+            claim.agent_id,
+            claim.model_id,
+            &request.purpose,
+            claim.executor_profile_effort.as_deref(),
+        )
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    } else {
+        None
+    };
     let authority = InferenceAuthority {
+        profile_fallback,
         requester_user_id: active.requester_user_id,
         source_kind: Some(SOURCE_KIND.into()),
         source_id: Some(claim.work_id.to_string()),
@@ -369,6 +386,114 @@ async fn profile_dispatch(
     decision.choice.work_projection(inferred).ok_or(InferenceError::Forbidden)
 }
 
+/// Server-only proof for opening a requester's connection. Never accept a
+/// user id from a model or a tool as evidence that the Work can use it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WorkModelSource {
+    inference: Uuid,
+    requester: i32,
+    origin: Value,
+    work: Uuid,
+    attempt: Uuid,
+    run: Uuid,
+    agent: i32,
+    purpose: String,
+}
+
+impl WorkModelSource {
+    pub(crate) fn requester(&self) -> i32 {
+        self.requester
+    }
+
+    pub(crate) fn matches_journal(
+        &self,
+        inference: Uuid,
+        authority: &InferenceAuthority,
+        call: &CallAdmission<'_>,
+    ) -> bool {
+        self.inference == inference
+            && call.work_id == Some(self.work)
+            && call.work_attempt_id == Some(self.attempt)
+            && call.conversation_round_id.is_none()
+            && call.run_id == self.run
+            && call.agent_id == Some(self.agent)
+            && call.purpose == self.purpose
+            && authority.requester_user_id == Some(self.requester)
+            && authority.origin_claim.as_ref() == Some(&self.origin)
+            && authority.source_kind.as_deref() == Some(SOURCE_KIND)
+            && authority.source_id.as_deref() == Some(self.work.to_string().as_str())
+            && !authority.authenticated_direct
+            && !authority.manual_driver
+            && !authority.messenger_origin
+            && authority.scheduled_worker.is_none()
+    }
+}
+
+/// Check the durable Work and its ancestry before the credential can be
+/// opened. The physical call also runs authorize_call under the live lease.
+pub(crate) async fn model_source(
+    pool: &PgPool,
+    inference: Uuid,
+    request: &InferenceRequest,
+    authority: &InferenceAuthority,
+) -> Result<WorkModelSource, InferenceError> {
+    let mut tx = pool.begin().await.map_err(|_| InferenceError::Storage)?;
+    let source = model_source_in(&mut tx, inference, request, authority).await?;
+    tx.commit().await.map_err(|_| InferenceError::Storage)?;
+    Ok(source)
+}
+
+async fn model_source_in(
+    tx: &mut Transaction<'_, Postgres>,
+    inference: Uuid,
+    request: &InferenceRequest,
+    authority: &InferenceAuthority,
+) -> Result<WorkModelSource, InferenceError> {
+    let proof = bound_proof(inference, request, authority)?;
+    if authority.authenticated_direct
+        || authority.manual_driver
+        || authority.messenger_origin
+        || authority.scheduled_worker.is_some()
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    let active = active_proof(tx, &proof, authority, None).await?;
+    let requester = active.requester_user_id.ok_or(InferenceError::Forbidden)?;
+    let authorized: bool = sqlx::query_scalar(
+        "WITH RECURSIVE lineage(id,parent,source,requester,platform) AS (
+            SELECT id,parent_id,source_work_id,requester_user_id,message_platform
+            FROM public.work WHERE id=$1
+            UNION
+            SELECT w.id,w.parent_id,w.source_work_id,w.requester_user_id,w.message_platform
+            FROM lineage l JOIN public.work w ON w.id IN (l.parent,l.source)
+         ) SELECT EXISTS (SELECT FROM lineage WHERE parent IS NULL AND source IS NULL)
+            AND NOT EXISTS (SELECT FROM lineage l WHERE l.requester IS DISTINCT FROM $2
+                OR l.platform <> 'internal'
+                OR EXISTS (SELECT FROM public.mail_inbound_receipts m WHERE m.work_id=l.id))",
+    )
+    .bind(proof.claim.work_id)
+    .bind(requester)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    if !authorized {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(WorkModelSource {
+        inference,
+        requester,
+        origin: authority
+            .origin_claim
+            .clone()
+            .ok_or(InferenceError::Forbidden)?,
+        work: proof.claim.work_id,
+        attempt: proof.claim.attempt_id,
+        run: proof.claim.run_id,
+        agent: proof.claim.agent_id,
+        purpose: request.purpose.clone(),
+    })
+}
+
 /// Run inside the physical admission transaction, before recording the provider
 /// call. The shared run allowance counts calls across Work attempts.
 pub(crate) async fn authorize_call(
@@ -377,25 +502,51 @@ pub(crate) async fn authorize_call(
     request: &InferenceRequest,
     authority: &InferenceAuthority,
 ) -> Result<WorkCallScope, InferenceError> {
+    authorize_bound_call(transaction, inference_id, request, authority, true).await
+}
+
+/// A provider switch completes the logical request that already acquired
+/// the allowance. The journal must also verify the failed predecessor.
+pub(crate) async fn authorize_profile_follow_up(
+    transaction: &mut Transaction<'_, Postgres>,
+    inference_id: Uuid,
+    request: &InferenceRequest,
+    authority: &InferenceAuthority,
+) -> Result<WorkCallScope, InferenceError> {
+    if authority.profile_fallback.is_none() {
+        return Err(InferenceError::Forbidden);
+    }
+    authorize_bound_call(transaction, inference_id, request, authority, false).await
+}
+
+async fn authorize_bound_call(
+    transaction: &mut Transaction<'_, Postgres>,
+    inference_id: Uuid,
+    request: &InferenceRequest,
+    authority: &InferenceAuthority,
+    new_request: bool,
+) -> Result<WorkCallScope, InferenceError> {
     let proof = bound_proof(inference_id, request, authority)?;
     if authority.manual_driver {
         return Err(InferenceError::Forbidden);
     }
     let active = active_proof(transaction, &proof, authority, Some(request)).await?;
-    enforce(
-        transaction,
-        request.run_id,
-        proof.claim.agent_id,
-        request.origin,
-        &request.purpose,
-        active.request_limit,
-    )
-    .await
-    .map_err(|error| match error {
-        LimitError::InvalidClaim => InferenceError::Forbidden,
-        LimitError::Exhausted => InferenceError::BudgetExhausted,
-        LimitError::Storage => InferenceError::Storage,
-    })?;
+    if new_request {
+        enforce(
+            transaction,
+            request.run_id,
+            proof.claim.agent_id,
+            request.origin,
+            &request.purpose,
+            active.request_limit,
+        )
+        .await
+        .map_err(|error| match error {
+            LimitError::InvalidClaim => InferenceError::Forbidden,
+            LimitError::Exhausted => InferenceError::BudgetExhausted,
+            LimitError::Storage => InferenceError::Storage,
+        })?;
+    }
     Ok(WorkCallScope {
         work_id: proof.claim.work_id,
         work_attempt_id: proof.claim.attempt_id,

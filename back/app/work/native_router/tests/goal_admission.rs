@@ -690,8 +690,22 @@ async fn model(
         .to_string()
         .contains("Select exactly one criterion for each question.");
     let arguments = if fallback {
+        let questions = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .filter_map(|text| serde_json::from_str::<Value>(text.lines().last()?).ok())
+            .find(|fields| fields["organization"]["criteria"].is_object())
+            .expect("fallback choices");
+        assert!(questions["organization"]["criteria"].get("clarify").is_none());
         json!({"selections":{"dispatch":"EXEC:standard","language":"zh","organization":"direct"}})
     } else {
+        let options = &request["tools"][0]["function"]["parameters"]["properties"]["organization"];
+        let allowed = options["enum"].as_array().expect("organization choices");
+        assert!(allowed.iter().any(|option| option == "direct"));
+        assert!(allowed.iter().any(|option| option == "tracked"));
+        assert!(!allowed.iter().any(|option| option == "clarify"));
         json!({"route":"EXEC","effort":"standard","organization":"direct","language":"fr"})
     };
     let delta = json!({"role":"assistant","tool_calls":[{"index":0,"id":"goal_fixture_tool","type":"function",
@@ -754,6 +768,11 @@ async fn specialized_decision(
     );
     let questions = body["questions"].as_object().unwrap();
     assert_eq!(questions.len(), 3);
+    assert!(
+        questions["organization"]["criteria"].get("clarify").is_none(),
+        "a scheduled Work has no Chat recipient for a clarification"
+    );
+    assert!(questions["organization"]["criteria"].get("tracked").is_some());
     for (field, supported) in [
         ("dispatch", "EXEC:high"),
         ("language", "zh"),

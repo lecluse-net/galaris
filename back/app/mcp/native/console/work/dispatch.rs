@@ -45,12 +45,13 @@ impl WorkTools {
             return Err(DENIED);
         }
         let definition = entries
-            .into_iter()
+            .iter()
             .find(|entry| entry.name == tool.name())
             .ok_or(DENIED)?;
-        let call = self.physical_call(&mut tx, id, &definition, input).await?;
-        let mut binding = definition.binding;
+        let call = self.physical_call(&mut tx, id, definition, input).await?;
+        let mut binding = definition.binding.clone();
         let mut approval_id = None;
+        let mut reviewed = None;
         if binding.ask && (is_peer(&call) || call.tool_name == caps::WORK_RUN.name) {
             return Err(DENIED);
         }
@@ -117,7 +118,7 @@ impl WorkTools {
                 checkpoint::save_wait(&mut tx, &held, key).await?;
                 tx.commit().await.map_err(|_| STORAGE)?;
                 approval_id = Some(request_id);
-                Box::pin(self.wait(&context, &held)).await?;
+                reviewed = Some(Box::pin(self.wait(&context, &held, &entries)).await?);
                 tx = self.pool.begin().await.map_err(|_| STORAGE)?;
                 Box::pin(resume(&mut tx, &context, &binding, &call, request_id, key)).await?
             } else {
@@ -129,7 +130,16 @@ impl WorkTools {
             Outcome::Rejected(value) => (value, true),
             Outcome::ApprovalRequired(_) => return Err(DENIED),
         };
-        self.grant.recheck(&mut tx, &context, key).await?;
+        let catalogue_change = if let Some((expected, change)) = reviewed {
+            // A provider may have run outside the transaction after the decision.
+            if Grant::resolve(&mut tx, &context, key).await?.0 != expected {
+                return Err(DENIED);
+            }
+            change
+        } else {
+            self.grant.recheck(&mut tx, &context, key).await?;
+            None
+        };
         if self.live_inference(&mut tx).await? != inference_id {
             return Err(DENIED);
         }
@@ -141,6 +151,7 @@ impl WorkTools {
             content,
             rejected,
             approval: approval_id,
+            catalogue_change,
             memory_query: None,
             attachment: None,
         });
@@ -155,7 +166,12 @@ impl WorkTools {
         Ok((reply, rejected))
     }
 
-    async fn wait(&self, context: &Context, held: &WaitingTool) -> Result<(), InferenceError> {
+    async fn wait(
+        &self,
+        context: &Context,
+        held: &WaitingTool,
+        entries: &[Definition],
+    ) -> Result<(Grant, Option<CatalogueChange>), InferenceError> {
         let key = self.key.as_ref();
         // Subscribe before the first read so an answer racing with commit
         // cannot be lost. The outer select also interrupts us on cancellation.
@@ -175,7 +191,10 @@ impl WorkTools {
                 }
                 continue;
             }
-            self.grant.recheck(&mut tx, context, key).await?;
+            let reviewed = self
+                .grant
+                .after_decision(&mut tx, context, key, entries, held)
+                .await?;
             self.live_inference(&mut tx).await?;
             let job = Box::pin(prepare_dispatch(
                 &mut tx,
@@ -190,7 +209,7 @@ impl WorkTools {
             if let Some(job) = job {
                 Box::pin(job.execute(&self.pool, key, self.cancellation.clone())).await?;
             }
-            return Ok(());
+            return Ok(reviewed);
         }
     }
 }

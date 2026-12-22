@@ -1186,7 +1186,7 @@ async fn postgres_frozen_profile_fallback_counts_both_physical_calls() {
     for prepared_substitute in [true, false] {
         let run_id = Uuid::new_v4();
         let substitute_authority = InferenceAuthority {
-            subscription_fallback_prepared: prepared_substitute,
+            connection_fallback_prepared: prepared_substitute,
             requester_user_id: Some(user_id),
             authenticated_direct: true,
             profile_fallback: authority.profile_fallback.clone(),
@@ -1215,7 +1215,7 @@ async fn postgres_frozen_profile_fallback_counts_both_physical_calls() {
             let mut denied = pool.begin().await.unwrap();
             assert!(matches!(
                 store
-                    .start_subscription_fallback_in(&mut denied, &lease, &admission)
+                    .start_connection_fallback_in(&mut denied, &lease, &admission)
                     .await,
                 Err(StoreError::Conflict(_))
             ));
@@ -1228,7 +1228,7 @@ async fn postgres_frozen_profile_fallback_counts_both_physical_calls() {
         }
         let mut transaction = pool.begin().await.unwrap();
         let replacement = store
-            .start_subscription_fallback_in(&mut transaction, &lease, &admission)
+            .start_connection_fallback_in(&mut transaction, &lease, &admission)
             .await
             .unwrap();
         transaction.commit().await.unwrap();
@@ -1247,7 +1247,7 @@ async fn postgres_frozen_profile_fallback_counts_both_physical_calls() {
                 primary_id,
                 profile_id,
                 false,
-                "personal subscription policy denied the primary".into()
+                "primary model connection unavailable".into()
             )
         );
         result.success = true;

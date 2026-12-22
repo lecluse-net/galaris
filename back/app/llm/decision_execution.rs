@@ -34,7 +34,7 @@ use super::{
         AdmissionError,
         decision::{
             AdmittedDecisionModel, DecisionPermit, DecisionProfileBinding, admit_decision_text,
-            admit_specialized,
+            admit_dispatch_text, admit_specialized,
         },
     },
     store::{
@@ -303,7 +303,7 @@ impl DecisionExecution<'_> {
                     .metadata
                     .insert("error".into(), json!(error.to_string()));
             }
-            let accounting = account_physical(&mut result, model.pricing, false);
+            let accounting = account_physical(&mut result, model.pricing);
             let trace =
                 (evidence.model.is_some() || evidence.upstream_request_id.is_some()).then(|| {
                     DecisionTrace {
@@ -355,15 +355,24 @@ impl DecisionExecution<'_> {
         questions: &DecisionQuestions,
         reason: String,
     ) -> Result<(), StoreError> {
-        let (model, proof) =
-            match admit_decision_text(self.pool, self.encryption, &self.binding, self.requester)
-                .await
-            {
-                Ok(text) => text,
-                Err(error) => {
-                    return finish_error(self.store, self.claim, original, error, false).await;
-                }
-            };
+        let admitted = if self.binding.is_work_dispatch() {
+            admit_dispatch_text(
+                self.pool,
+                self.encryption,
+                &self.binding,
+                self.claim,
+                original,
+            )
+            .await
+        } else {
+            admit_decision_text(self.pool, self.encryption, &self.binding, self.requester).await
+        };
+        let (model, proof) = match admitted {
+            Ok(text) => text,
+            Err(error) => {
+                return finish_error(self.store, self.claim, original, error, false).await;
+            }
+        };
         let request = match text_request(original, &self.binding, questions) {
             Ok(request) => request,
             Err(error) => {
@@ -410,7 +419,7 @@ impl DecisionExecution<'_> {
                 None => result.fail(InferenceError::InvalidOutput("Invalid decision answer.")),
             }
         }
-        let accounting = account_physical(&mut result, model.pricing, false);
+        let accounting = account_physical(&mut result, model.pricing);
         self.store
             .settle_decision_call(
                 &self.claim.lease,

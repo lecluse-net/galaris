@@ -57,7 +57,12 @@ pub(crate) async fn authorize_call_in(
     frozen: &Value,
     authority: &InferenceAuthority,
 ) -> Result<CallScope, InferenceError> {
-    let (seal, request) = decode_frozen(inference_id, frozen, authority)?;
+    let (seal, mut request) = decode_frozen(inference_id, frozen, authority)?;
+    if physical.llm_id != request.llm_id
+        && let Some(secondary) = &authority.profile_fallback
+    {
+        secondary.apply_to(&mut request);
+    }
     // The correction ticket may only extend the physical history. The logical
     // request, including the selected model and output contract, stays frozen.
     if physical.origin != request.origin
@@ -101,12 +106,55 @@ pub(crate) async fn authorize_call_in(
     })
 }
 
+/// Only a live direct request may open the requester's personal connection.
+/// A preparation has a conversation lease and no Work or Work attempt yet.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ObjectiveSource {
+    round: crate::app::conversation::inference::RoundClaim,
+    input: Uuid,
+    requester: i32,
+}
+
+impl ObjectiveSource {
+    pub(crate) fn requester(&self) -> i32 {
+        self.requester
+    }
+
+    pub(crate) fn round_id(&self) -> Uuid {
+        self.round.round_id
+    }
+
+    pub(crate) fn matches_journal(
+        &self,
+        inference: Uuid,
+        frozen: &Value,
+        authority: &InferenceAuthority,
+        call: &crate::app::llm::store::CallAdmission<'_>,
+    ) -> bool {
+        authority.requester_user_id == Some(self.requester)
+            && call.agent_id == Some(self.round.agent_id)
+            && (call.llm_id == self.round.model_id
+                || authority
+                    .profile_fallback
+                    .as_ref()
+                    .is_some_and(|model| call.llm_id == model.llm_id))
+            && call.run_id == self.round.round_id
+            && call.conversation_round_id == Some(self.round.round_id)
+            && call.purpose == PURPOSE
+            && call.priority == 1
+            && call.work_id.is_none()
+            && call.work_attempt_id.is_none()
+            && decode_frozen(inference, frozen, authority)
+                .is_ok_and(|(seal, _)| seal.round == self.round && seal.input_id == self.input)
+    }
+}
+
 pub(crate) async fn check_in_flight(
     pool: &PgPool,
     inference_id: Uuid,
     frozen: &Value,
     authority: &InferenceAuthority,
-) -> Result<(), InferenceError> {
+) -> Result<ObjectiveSource, InferenceError> {
     let (seal, _) = decode_frozen(inference_id, frozen, authority)?;
     let mut db = pool.begin().await.map_err(storage)?;
     let target = lock_target_in(&mut db, &seal, authority).await?;
@@ -125,7 +173,12 @@ pub(crate) async fn check_in_flight(
     if changed.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
-    db.commit().await.map_err(storage)
+    db.commit().await.map_err(storage)?;
+    Ok(ObjectiveSource {
+        round: seal.round,
+        input: seal.input_id,
+        requester: target.requester,
+    })
 }
 
 pub(crate) async fn project_terminal_in(

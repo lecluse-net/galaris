@@ -13,16 +13,17 @@ use uuid::Uuid;
 
 use crate::{
     app::harness::{
-        contracts::InferenceError,
+        contracts::{InferenceError, InferenceRequest},
         decision::{DecisionQuestions, DecisionRequest, ProviderDecisionResponse},
     },
     bridge::systemone::{self, DecisionError, Protocol},
     core::params::crypto::Encryption,
 };
 
-use super::super::profile_selection::effective_goal_profile_id;
+use super::super::{profile_selection::effective_goal_profile_id, store::Claim};
 use super::{
-    AdmissionError, AdmittedModel, ConfiguredModel, ModelAccess, TokenPricing, budget,
+    AdmissionError, AdmittedModel, CodexAdmission, ConfiguredModel, ModelAccess,
+    TEXT_PROVIDER_JOIN, TokenPricing, WorkSource, admit_work_model, budget,
     check_provider_capacity, provider_credential, storage_error,
 };
 
@@ -77,6 +78,10 @@ enum DecisionUsage {
 }
 
 impl DecisionUsage {
+    fn work_text_owner(self, leg: Leg, requester: i32) -> Option<i32> {
+        (self == Self::WorkDispatch && leg == Leg::Text).then_some(requester)
+    }
+
     fn is_profile(&self) -> bool {
         *self == Self::Profile
     }
@@ -328,6 +333,7 @@ pub(crate) struct DecisionPermit {
     provider_type: String,
     model_name: String,
     credential_revision: Option<[u8; 32]>,
+    work_credential: Option<Box<CodexAdmission>>,
     signed: Option<super::super::provider_signed::ProviderDeclaration>,
 }
 
@@ -340,6 +346,10 @@ impl DecisionPermit {
             super::super::provider_signed::fence(db, &declaration.code).await?;
         }
         Ok(())
+    }
+
+    pub(crate) fn work_credential(&self) -> Option<&CodexAdmission> {
+        self.work_credential.as_deref()
     }
 
     pub(crate) fn llm_id(&self) -> i32 {
@@ -587,7 +597,8 @@ async fn bind_profile_in(
     primary.authorize(Leg::Primary, requester)?;
     primary.decision_credential(encryption)?;
     let text_fallback = if let Some(id) = profile.text_id() {
-        read_model(connection, id, true)
+        let owner = usage.work_text_owner(Leg::Text, requester);
+        read_selected_model(connection, id, true, owner)
             .await
             .map_err(storage_error)?
             .filter(|model| model.authorize(Leg::Text, requester).is_ok())
@@ -746,11 +757,7 @@ pub(crate) async fn admit_specialized(
         protocol,
         provider_name: selected.model.provider_name,
         model_name: selected.model.model_name,
-        pricing: TokenPricing {
-            input: selected.model.input_rate,
-            cached_input: selected.model.cached_input_rate,
-            output: selected.model.output_rate,
-        },
+        pricing: selected.model.pricing,
         transport: super::super::rig::provider_transport()?,
         base_url: selected.model.base_url,
         api_key,
@@ -767,6 +774,66 @@ pub(crate) async fn admit_decision_text(
         return Err(InferenceError::Forbidden);
     }
     let selected = read_bound_model(pool, binding, requester, Leg::Text).await?;
+    build_text_model(pool, encryption, binding, selected).await
+}
+
+pub(in crate::app::llm) async fn admit_dispatch_text(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    binding: &DecisionProfileBinding,
+    claim: &Claim,
+    original: &InferenceRequest,
+) -> Result<(AdmittedModel, DecisionPermit), InferenceError> {
+    let requester = claim
+        .authority
+        .requester_user_id
+        .ok_or(InferenceError::Forbidden)?;
+    if !binding.is_work_dispatch()
+        || original.purpose != "agent.dispatch"
+        || original.llm_id != binding.primary_llm_id()
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    let selected = read_bound_model(pool, binding, requester, Leg::Text).await?;
+    if !selected.personal_work_connection {
+        return build_text_model(pool, encryption, binding, selected).await;
+    }
+    // Prove the original Work claim before opening the requester's connection.
+    // The text successor keeps the same attempt and the primary's decision scope.
+    let source = crate::app::work::execution::model_source(
+        pool,
+        claim.lease.inference_id,
+        original,
+        &claim.authority,
+    )
+    .await?;
+    let mut proof = selected.permit(binding, Leg::Text);
+    let mut model = admit_work_model(
+        pool,
+        encryption,
+        proof.llm_id(),
+        &WorkSource::Execution(source),
+        None,
+    )
+    .await?;
+    if model.provider_id != proof.provider_id || model.model_name != proof.model_name {
+        return Err(CHANGED_MODEL);
+    }
+    proof.work_credential = Some(Box::new(
+        model.codex.take().ok_or(InferenceError::Forbidden)?,
+    ));
+    Ok((model, proof))
+}
+
+async fn build_text_model(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    binding: &DecisionProfileBinding,
+    selected: DecisionModelRow,
+) -> Result<(AdmittedModel, DecisionPermit), InferenceError> {
+    if selected.personal_work_connection {
+        return Err(InferenceError::Forbidden);
+    }
     let mut proof = selected.permit(binding, Leg::Text);
     let signed = if selected.model.signed_code().is_some() {
         selected
@@ -809,7 +876,8 @@ pub(crate) async fn lock_decision_admission(
         .recheck_profile(connection, requester, true)
         .await
         .map_err(AdmissionError::Inference)?;
-    let selected = read_model(connection, expected.llm_id, true)
+    let owner = binding.usage.work_text_owner(proof.leg, requester);
+    let selected = read_selected_model(connection, expected.llm_id, true, owner)
         .await?
         .ok_or(AdmissionError::Inference(CHANGED_MODEL))?;
     selected
@@ -818,6 +886,7 @@ pub(crate) async fn lock_decision_admission(
     if selected.model.provider_id != proof.provider_id
         || selected.model.provider_type != proof.provider_type
         || selected.binding() != *expected
+        || selected.personal_work_connection != proof.work_credential.is_some()
         || selected.credential_revision() != proof.credential_revision
         || selected
             .model
@@ -827,6 +896,18 @@ pub(crate) async fn lock_decision_admission(
             != proof.signed
     {
         return Err(AdmissionError::Inference(CHANGED_MODEL));
+    }
+    if let Some(credential) = proof.work_credential() {
+        return super::lock_model_physical_admission(
+            connection,
+            proof.provider_id,
+            proof.llm_id(),
+            priority,
+            Some(requester),
+            None,
+            Some(credential),
+        )
+        .await;
     }
     check_provider_capacity(
         connection,
@@ -854,7 +935,8 @@ async fn read_bound_model(
         .recheck_profile(&mut transaction, requester, false)
         .await?;
     check_requester(&mut transaction, requester, true).await?;
-    let selected = read_model(&mut transaction, expected.llm_id, false)
+    let owner = binding.usage.work_text_owner(leg, requester);
+    let selected = read_selected_model(&mut transaction, expected.llm_id, false, owner)
         .await
         .map_err(storage_error)?
         .ok_or(CHANGED_MODEL)?;
@@ -1003,6 +1085,7 @@ struct DecisionModelRow {
     input_text: bool,
     output_text: bool,
     provider_limit: i32,
+    personal_work_connection: bool,
 }
 
 impl DecisionModelRow {
@@ -1023,8 +1106,11 @@ impl DecisionModelRow {
     }
 
     fn authorize(&self, leg: Leg, requester: i32) -> Result<(), InferenceError> {
-        self.model
-            .subscription_access(ModelAccess::Scoped(Some(requester)))?;
+        if self.personal_work_connection && leg == Leg::Text {
+            self.model.check_personal_connection(requester)?;
+        } else {
+            self.model.credential_access(ModelAccess::Scoped(Some(requester)))?;
+        }
         let capability = match leg {
             Leg::Primary | Leg::Backup => "decision",
             Leg::Text => "chat",
@@ -1096,6 +1182,7 @@ impl DecisionModelRow {
             provider_type: self.model.provider_type.clone(),
             model_name: self.model.model_name.clone(),
             credential_revision: self.credential_revision(),
+            work_credential: None,
             signed: None,
         }
     }
@@ -1105,6 +1192,15 @@ async fn read_model(
     connection: &mut PgConnection,
     llm_id: i32,
     lock: bool,
+) -> Result<Option<DecisionModelRow>, sqlx::Error> {
+    read_selected_model(connection, llm_id, lock, None).await
+}
+
+async fn read_selected_model(
+    connection: &mut PgConnection,
+    llm_id: i32,
+    lock: bool,
+    work_requester: Option<i32>,
 ) -> Result<Option<DecisionModelRow>, sqlx::Error> {
     let suffix = if lock {
         " FOR NO KEY UPDATE OF p, m"
@@ -1119,14 +1215,17 @@ async fn read_model(
             m.cost_per_input_token AS input_rate, m.cost_per_cached_input_token AS cached_input_rate,
             m.cost_per_output_token AS output_rate, p.configuration,
             m.service_capabilities AS capabilities, m.input_text, m.output_text,
+            ($2::integer IS NOT NULL AND p.provider_type='openai_codex') AS personal_work_connection,
             coalesce(p.max_concurrent_calls, CASE WHEN p.provider_type='ollama' OR p.catalog_code IS NULL
                  THEN 1 ELSE 10 END) AS provider_limit
-         FROM llms m JOIN llm_providers p ON p.id=m.llm_provider_id
+         FROM llms m {TEXT_PROVIDER_JOIN}
          WHERE m.id=$1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
                AND m.resource_type='model'{suffix}",
     );
     sqlx::query_as(&query)
         .bind(llm_id)
+        .bind(work_requester)
+        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
         .fetch_optional(connection)
         .await
 }

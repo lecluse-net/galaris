@@ -190,11 +190,12 @@ impl Call {
         };
         let priced =
             result.usage.token_quality != UsageQuality::Unknown && evidence["source"] == "pricing";
-        let cost = provider_cost
+        let inference_cost = provider_cost
             .or_else(|| priced.then(|| self.pricing.cost(&result.usage)).flatten())
             .unwrap_or_default();
+        let cost = self.pricing.charge(inference_cost);
         result.usage.cost = cost;
-        result.usage.cost_quality = if provider_cost.is_some() {
+        result.usage.cost_quality = if self.pricing.is_subscription || provider_cost.is_some() {
             UsageQuality::Exact
         } else if priced {
             UsageQuality::Estimated
@@ -218,9 +219,9 @@ impl Call {
             CallAccounting {
                 upstream_request_id: None,
                 cost,
-                inference_cost: cost,
+                inference_cost,
                 cost_estimated: provider_cost.is_none(),
-                is_subscription: false,
+                is_subscription: self.pricing.is_subscription,
                 finish_reason: Some(reason.into()),
                 cost_evidence: Some(evidence),
             },

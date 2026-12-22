@@ -409,7 +409,7 @@ fn inference_error(error: InferenceError) -> ApiError {
         | InferenceError::ModelNotFound => {
             invalid("No Dream model is configured for this resource")
         }
-        InferenceError::Forbidden | InferenceError::SubscriptionDenied => denied(),
+        InferenceError::Forbidden | InferenceError::ConnectionDenied => denied(),
         InferenceError::BudgetExhausted => ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "The available inference budget is exhausted.",

@@ -37,7 +37,7 @@ pub(in crate::app::work) async fn ask(
     {
         return Err(InferenceError::Forbidden);
     }
-    let questions = cleaned(output, &language).ok_or(InferenceError::Forbidden)?;
+    let questions = cleaned(output, &language, &[]).ok_or(InferenceError::Forbidden)?;
     let body = questions
         .iter()
         .enumerate()

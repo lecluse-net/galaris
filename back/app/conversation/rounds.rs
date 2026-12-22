@@ -186,6 +186,7 @@ async fn detail(
         .await?
         .ok_or_else(|| missing(headers))?;
     super::execution::projection::hydrate(&mut tx, id, &mut body["execution_result"]).await?;
+    super::activity::receipts::attach(&mut tx, id, &mut body["execution_result"]).await?;
     let calls = crate::app::llm::store::conversation_calls(&mut tx, id, agent).await?;
     let (timing, startup) = work::round_timings(&mut tx, id, agent, &calls).await?;
     body["execution_timing"] = timing;

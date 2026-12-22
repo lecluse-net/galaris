@@ -48,24 +48,28 @@ pub(crate) async fn principal_origin(
     .await
 }
 
-/// Bind a deferred Lab effect to the human decision and to the exact
-/// current owner, agent revision and connection. Policy is checked next.
+/// Bind a deferred Lab effect to the exact decision, current owner, agent
+/// revision and connection. The caller also checks the live mode and source.
 pub(crate) async fn lock_lab_approval(
     db: &mut PgConnection,
     id: Uuid,
     agent: i32,
     user: i32,
     name: &str,
-) -> Result<Option<(i32, i32)>, sqlx::Error> {
+) -> Result<Option<(i32, i32, bool, String)>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT r.connection_id,r.service_id FROM public.service_action_authorizations r
+        "SELECT r.connection_id,r.service_id,r.mode='enabled',r.policy_source
+         FROM public.service_action_authorizations r
          JOIN public.agents a ON a.id=r.agent_id AND a.user_id=r.approver_user_id
            AND a.authorization_version=r.policy_version AND a.deleted_at IS NULL
          JOIN public.connections c ON c.id=r.connection_id AND c.active AND c.agent_id=a.id
            AND c.service_id=r.service_id
          JOIN public.services s ON s.id=r.service_id AND s.code='lab'
          WHERE r.id=$1 AND r.agent_id=$2 AND r.approver_user_id=$3 AND r.status='executing'
-           AND r.capability_name=$4 AND r.decision_source='human' AND r.mode='ask'
+           AND r.capability_name=$4 AND r.source='mcp' AND r.runtime='internal'
+           AND r.capability_kind='tool' AND r.decided_at IS NOT NULL AND r.claimed_at IS NOT NULL
+           AND ((r.mode='ask' AND r.decision_source='human')
+                OR (r.mode='enabled' AND r.policy_source='connection' AND r.decision_source IN ('human','policy')))
            AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp()) FOR SHARE OF r,a,c",
     )
     .bind(id)
@@ -245,10 +249,11 @@ pub(crate) fn matches_payload(
 fn approved_phase(row: &Stored, phase: Phase) -> bool {
     row.claimed
         && row.unexpired
-        && matches!(
-            row.decision_source.as_deref(),
-            Some("human" | "runtime_policy")
-        )
+        && match row.decision_source.as_deref() {
+            Some("human" | "runtime_policy") => true,
+            Some("policy") => row.mode == "enabled" && row.policy_source == "connection",
+            _ => false,
+        }
         && match phase {
             Phase::Bind => {
                 row.status == "executing"

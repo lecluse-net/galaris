@@ -52,7 +52,7 @@ impl InferenceStore {
             || admission.work_id.is_none()
             || admission.work_attempt_id.is_none()
             || admission.purpose != "agent.exec"
-            || admission.codex.is_some()
+            || admission.codex.is_some_and(|proof| proof.work_source().is_none())
         {
             return Err(StoreError::Conflict(
                 "The Work generation is no longer recoverable",

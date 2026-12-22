@@ -501,13 +501,13 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     let merged_request: InferenceRequest = serde_json::from_value(input).unwrap();
     let mut authority: InferenceAuthority = serde_json::from_value(frozen.1).unwrap();
     assert!(
-        execution::native_round_subscriber(&pool, successor_attempt, &merged_request, &authority)
+        execution::native_round_source(&pool, successor_attempt, &merged_request, &authority)
             .await
             .is_ok()
     );
     authority.conversation_input_ids.reverse();
     assert!(
-        execution::native_round_subscriber(&pool, successor_attempt, &merged_request, &authority)
+        execution::native_round_source(&pool, successor_attempt, &merged_request, &authority)
             .await
             .is_err()
     );
@@ -646,7 +646,7 @@ async fn postgres_chat_stop_suppresses_live_and_durable_unpublished_replies() {
     assert_eq!(frozen_authority.conversation_input_ids, full_input_ids);
     let parked_request: InferenceRequest = serde_json::from_value(staged.request).unwrap();
     assert!(
-        execution::native_round_subscriber(
+        execution::native_round_source(
             &pool,
             parked_attempt,
             &parked_request,

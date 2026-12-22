@@ -1,4 +1,4 @@
-//! Durable, single-use human approval for native team directory reads.
+//! Durable approvals and account-scoped decisions for native actions.
 //!
 //! The caller owns the transaction, the authenticated agent context and lease,
 //! and the matching Work or Conversation checkpoint. The human decision and the
@@ -47,7 +47,9 @@ pub(crate) use history::{HumanDecision, matches_human_history};
 pub(crate) use inactive::{
     InactiveStatus, can_cancel, cancel_unconsumed, cancelled_history, inactive_status,
 };
-pub(crate) use remember::{can_remember, lock_remember_service, revoke_stale_remembered};
+pub(crate) use remember::{
+    can_remember, lock_remember_service, remembered_work_choice, revoke_stale_remembered,
+};
 
 const RUNTIME: &str = "internal";
 const SOURCE: &str = "mcp";
@@ -496,7 +498,7 @@ impl Snapshot {
         let mut configuration_snapshot = snapshot;
         // A shared reference's pre-image must stay equal up to dispatch.
         // Completed receipts validate the post-image instead. The extra
-        // fingerprint is never a remembered grant in Work or Principal.
+        // fingerprint also fences a change of policy before human review.
         let mut missing_reference = false;
         if matches!(proposal.read(), Action::Change(_) | Action::Service(_)) {
             let row = configuration_snapshot["tool"]["delegation"]
@@ -517,7 +519,7 @@ impl Snapshot {
             // The detached worker must reconstruct this same configuration.
             // Keep the live delegation in the second fingerprint as well.
             configuration_snapshot = generation::configuration(
-                context, mode, &configuration_snapshot,
+                context, mode, source, &configuration_snapshot,
             )?;
         }
         Ok(Self {
@@ -617,7 +619,7 @@ async fn snapshot(
         let ApprovalContext::Work {work_id, requester_user_id, ..} = proposal.context else {
             return Err(InferenceError::Forbidden);
         };
-        if requester_user_id != owner.user_id || mode != PolicyMode::Ask
+        if requester_user_id != owner.user_id
             || crate::app::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some()
         {
             return Err(InferenceError::Forbidden);
@@ -636,7 +638,7 @@ async fn snapshot(
         let ApprovalContext::Work {work_id, run_id, requester_user_id, ..} = proposal.context else {
             return Err(InferenceError::Forbidden);
         };
-        if requester_user_id != owner.user_id || mode != PolicyMode::Ask
+        if requester_user_id != owner.user_id
             || crate::app::work::skill_admission::authorized(db, proposal.agent_id, work_id).await?.is_some()
         {
             return Err(InferenceError::Forbidden);
@@ -659,7 +661,7 @@ async fn snapshot(
         let ApprovalContext::Work {work_id, requester_user_id, ..} = proposal.context else {
             return Err(InferenceError::Forbidden);
         };
-        if requester_user_id != owner.user_id || mode != PolicyMode::Ask {
+        if requester_user_id != owner.user_id {
             return Err(InferenceError::Forbidden);
         }
         let plan = search::Plan::prepare(db, work_id, args).await?;
@@ -695,9 +697,6 @@ async fn snapshot(
         let ApprovalContext::Work {work_id, ..} = proposal.context else {
             return Err(InferenceError::Forbidden);
         };
-        if mode != PolicyMode::Ask {
-            return Err(InferenceError::Forbidden);
-        }
         let account = service_skill::validate(db, proposal.agent_id, work_id, args).await?;
         let mut cfg = configuration::file_sharing(db, scope).await?;
         cfg.tool["service_skill"] = json!({"path":path, "skills_connection":account});
@@ -754,6 +753,14 @@ struct ActionRow {
 }
 
 impl ActionRow {
+    fn authorized(&self) -> bool {
+        self.human_decided
+            && (self.decision_source.as_deref() == Some("human")
+                || (self.decision_source.as_deref() == Some("policy")
+                    && self.policy_source == "connection"
+                    && self.mode == "enabled"))
+    }
+
     fn request(
         &self,
         encryption: &Encryption,
@@ -801,7 +808,7 @@ impl ActionRow {
             _ => ApprovalStatus::Closed,
         };
         if matches!(status, ApprovalStatus::Approved | ApprovalStatus::Completed)
-            && self.decision_source.as_deref() != Some("human")
+            && !self.authorized()
         {
             return Err(InferenceError::Forbidden);
         }
@@ -900,7 +907,15 @@ pub(crate) async fn reserve(
     if let Some(row) = locked_row(db, proposal, &snapshot, None).await? {
         return row.request(encryption, proposal, &snapshot);
     }
-    if snapshot.missing_reference || snapshot.mode != PolicyMode::Ask {
+    // These actions have a single dispatcher, including when a manager has
+    // enabled the function locally. Still issue one sealed permit per operation.
+    let automatic = snapshot.mode == PolicyMode::Enabled
+        && snapshot.policy_source == "connection"
+        && matches!(
+            proposal.read(),
+            Action::Service(_) | Action::Change(_) | Action::SetHarness | Action::ResetHarness
+        );
+    if snapshot.missing_reference || (snapshot.mode != PolicyMode::Ask && !automatic) {
         return Err(InferenceError::Forbidden);
     }
     let refused = sqlx::query_scalar::<_, Uuid>(
@@ -953,16 +968,23 @@ pub(crate) async fn reserve(
             id, operation_key, agent_id, approver_user_id, service_id, connection_id, source,
             capability_kind, capability_name, runtime, context_key, fingerprint, configuration_fingerprint,
             remember_configuration_fingerprint, policy_source, mode, status, policy_version,
-            preview, encrypted_arguments, notification_due_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,'mcp','tool',$15,'internal',$7,$8,$9,$10,$11,'ask','pending',$12,$13,$14,clock_timestamp())
+            preview, encrypted_arguments, notification_due_at, decision_source, decided_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,'mcp','tool',$15,'internal',$7,$8,$9,$10,$11,
+            CASE WHEN $16 THEN 'enabled' ELSE 'ask' END,
+            CASE WHEN $16 THEN 'approved' ELSE 'pending' END,$12,$13,$14,
+            CASE WHEN NOT $16 THEN clock_timestamp() END,
+            CASE WHEN $16 THEN 'policy' END,CASE WHEN $16 THEN clock_timestamp() END)
          ON CONFLICT (operation_key) DO NOTHING RETURNING id",
     ).bind(id).bind(&snapshot.operation_key).bind(proposal.agent_id).bind(snapshot.owner.user_id)
      .bind(proposal.scope.service_id).bind(proposal.scope.connection_id).bind(&snapshot.context_key)
      .bind(&snapshot.fingerprint).bind(&snapshot.configuration_fingerprint).bind(&snapshot.remember_fingerprint)
      .bind(snapshot.policy_source).bind(snapshot.owner.authorization_version).bind(preview)
-     .bind(encryption.encrypt(&principal::sealed_arguments(proposal,&snapshot.arguments)?)).bind(name).fetch_optional(&mut **db).await.map_err(storage)?;
+     .bind(encryption.encrypt(&principal::sealed_arguments(proposal,&snapshot.arguments)?)).bind(name).bind(automatic).fetch_optional(&mut **db).await.map_err(storage)?;
     if inserted != Some(id) {
         return Err(InferenceError::Forbidden);
+    }
+    if automatic {
+        return snapshot.request(encryption, proposal, id, ApprovalStatus::Approved);
     }
     notifications::requested(db).await.map_err(storage)?;
     if let DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
@@ -974,7 +996,22 @@ pub(crate) async fn reserve(
         && snapshot.arguments.len()<=256
         && snapshot.arguments.bytes().all(|c| c.is_ascii_alphanumeric() || b"{}[]\":,_ -".contains(&c)) {
         let detail=format!("Work {work_id}\n{name} {}",snapshot.arguments);
-        Box::pin(crate::app::messenger::choices::notify(db,proposal.agent_id,requester_user_id,id,&detail)).await?;
+        let room = crate::app::work::execution::approval_room(
+            db,
+            work_id,
+            proposal.agent_id,
+            requester_user_id,
+        )
+        .await?;
+        Box::pin(crate::app::messenger::choices::notify(
+            db,
+            proposal.agent_id,
+            requester_user_id,
+            id,
+            &detail,
+            room,
+        ))
+        .await?;
     }
     snapshot.request(encryption, proposal, id, ApprovalStatus::Pending)
 }
@@ -1345,7 +1382,8 @@ async fn complete_locked(
         "UPDATE public.service_action_authorizations
          SET status = 'completed', claimed_at = clock_timestamp(), finished_at = clock_timestamp(),
              encrypted_arguments = NULL, encrypted_receipt = $2, notification_due_at = NULL
-         WHERE id = $1 AND status = 'approved' AND decision_source = 'human'
+         WHERE id = $1 AND status = 'approved'
+           AND (decision_source='human' OR (decision_source='policy' AND mode='enabled' AND policy_source='connection'))
            AND (expires_at IS NULL OR expires_at > clock_timestamp()) RETURNING id",
     )
     .bind(request_id)

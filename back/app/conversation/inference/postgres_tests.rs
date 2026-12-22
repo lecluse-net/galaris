@@ -4,7 +4,7 @@ mod pending;
 pub(in crate::app::conversation) mod sources;
 
 use super::{
-    DeepClaim, DeepDriver, RoundClaim, authorize_deep, authorize_native_round_subscription,
+    DeepClaim, DeepDriver, RoundClaim, authorize_deep, authorize_native_round_source,
     authorize_round,
 };
 use crate::{
@@ -430,7 +430,7 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
     // the authenticated native input path.
     assert!(authorize_round(&mut transaction, &round).await.is_ok());
     assert!(
-        authorize_native_round_subscription(&mut transaction, &round)
+        authorize_native_round_source(&mut transaction, &round)
             .await?
             .is_none()
     );
@@ -475,7 +475,7 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
         .await?;
 
     assert!(
-        authorize_native_round_subscription(&mut transaction, &round)
+        authorize_native_round_source(&mut transaction, &round)
             .await?
             .is_none()
     );
@@ -493,7 +493,7 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
     .bind(role)
     .execute(&mut *transaction)
     .await?;
-    let proof = authorize_native_round_subscription(&mut transaction, &round)
+    let proof = authorize_native_round_source(&mut transaction, &round)
         .await?
         .expect("the live native Chat owner authorized the message");
     assert_eq!(proof.requester(), requester);
@@ -535,6 +535,32 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
     assert!(proof.same_source(&latest));
     assert_eq!(latest.lease_until(), proof.lease_until());
 
+    // Older direct rooms predate the UUID suffix. Both journal locators must
+    // still identify this agent and owner, with no arbitrary suffix.
+    for (address, allowed) in [
+        (format!("chat:direct:{agent_id}:{another_manager}"), false),
+        (format!("chat:direct:{agent_id}:{requester}:{}", Uuid::new_v4()), false),
+        (format!("chat:direct:{agent_id}:{requester}"), true),
+    ] {
+        sqlx::query("UPDATE public.messenger_rooms SET external_id = $2 WHERE id = $1")
+            .bind(room)
+            .bind(&address)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("UPDATE public.messenger_messages SET room_id = $2 WHERE id = $1")
+            .bind(message)
+            .bind(&address)
+            .execute(&mut *transaction)
+            .await?;
+        assert_eq!(
+            authorize_native_round_source(&mut transaction, &round)
+                .await?
+                .is_some(),
+            allowed,
+            "direct room {address}"
+        );
+    }
+
     sqlx::query("UPDATE public.messenger_messages SET created_by = $2 WHERE id = $1")
         .bind(message)
         .bind(another_manager)
@@ -542,13 +568,13 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
         .await?;
     assert!(authorize_round(&mut transaction, &round).await.is_ok());
     assert!(
-        authorize_native_round_subscription(&mut transaction, &round)
+        authorize_native_round_source(&mut transaction, &round)
             .await?
             .is_none()
     );
     assert!(matches!(
         proof.recheck(&mut transaction).await,
-        Err(InferenceError::SubscriptionDenied)
+        Err(InferenceError::ConnectionDenied)
     ));
     sqlx::query("UPDATE public.messenger_messages SET created_by = $2 WHERE id = $1")
         .bind(message)
@@ -558,7 +584,7 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
     sqlx::query("UPDATE public.assignments SET deleted_at = clock_timestamp() WHERE user_id = $1 AND role_id = $2")
         .bind(requester).bind(role).execute(&mut *transaction).await?;
     assert!(
-        authorize_native_round_subscription(&mut transaction, &round)
+        authorize_native_round_source(&mut transaction, &round)
             .await?
             .is_none()
     );
@@ -578,7 +604,7 @@ async fn postgres_agent_origin_permissions_and_leases() -> Result<(), Box<dyn st
     .await?;
     assert!(round_expiry < proof.lease_until());
     assert!(matches!(
-        authorize_native_round_subscription(&mut transaction, &round).await,
+        authorize_native_round_source(&mut transaction, &round).await,
         Err(InferenceError::Forbidden)
     ));
     sqlx::query("UPDATE public.conversation_rounds SET lease_expires_at = $2 WHERE id = $1")
@@ -1299,6 +1325,7 @@ async fn assert_directory_boundaries(
             panic!("missing observation")
         };
         let receipt = native::ToolReceipt {
+            catalogue_change: None,
             memory_query: None,
             attachment: None,
             call: query,
@@ -1340,6 +1367,7 @@ async fn assert_directory_boundaries(
             native::invoke(&mut controls, &ctx, read, &read_again).await?
         else { panic!("missing paused Work") };
         let observed = native::ToolReceipt {
+            catalogue_change: None,
             memory_query: None, attachment: None, call: read_again, content,
             binding: read.clone(), rejected: false, approval: None,
         };

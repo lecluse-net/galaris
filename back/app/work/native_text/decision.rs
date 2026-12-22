@@ -10,7 +10,10 @@ use crate::app::harness::{
     decision::{DecisionQuestions, DecisionResult},
 };
 
-pub(super) fn questions(choices: &[DispatchChoice]) -> Result<DecisionQuestions, InferenceError> {
+pub(super) fn questions(
+    choices: &[DispatchChoice],
+    can_clarify: bool,
+) -> Result<DecisionQuestions, InferenceError> {
     let mut routes = BTreeMap::new();
     for choice in choices {
         let name = choice.work_code().ok_or(InferenceError::Forbidden)?;
@@ -21,7 +24,7 @@ pub(super) fn questions(choices: &[DispatchChoice]) -> Result<DecisionQuestions,
             Route::End => return Err(InferenceError::Forbidden),
         });
     }
-    serde_json::from_value(json!({
+    let mut questions: DecisionQuestions = serde_json::from_value(json!({
         "dispatch":{"instructions":"Select the permitted Work route and effort.","criteria":routes},
         "language":{"instructions":"Choose the language matching the Work request.",
                     "criteria":{"en":"English","fr":"French","zh":"Chinese"}},
@@ -29,7 +32,13 @@ pub(super) fn questions(choices: &[DispatchChoice]) -> Result<DecisionQuestions,
                         "criteria":{"direct":"Bounded work with straightforward checks.",
                                     "tracked":"A mission needing durable milestones and recovery.",
                                     "clarify":"Missing intent leaves materially different possible scopes."}}
-    })).map_err(|_| InferenceError::Storage)
+    })).map_err(|_| InferenceError::Storage)?;
+    // Only a linked Chat can deliver the stock question, once per Work.
+    if !can_clarify {
+        let organization = questions.get_mut("organization").ok_or(InferenceError::Storage)?;
+        organization.criteria.remove("clarify");
+    }
+    Ok(questions)
 }
 
 pub(super) fn decode(

@@ -406,11 +406,27 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
             .status(),
         StatusCode::FORBIDDEN
     );
+    sqlx::query(
+        "UPDATE llm_calls SET is_subscription=true, cost=0, inference_cost=2.5,
+            fallback_reason='personal subscription policy denied the primary' WHERE id=$1",
+    )
+    .bind(direct)
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE llm_calls SET cost=1.5 WHERE id=$1")
         .bind(archived)
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query(
+        "UPDATE llm_calls SET fallback_reason='MailSubscriptionAccessError: legacy refusal',
+            error='subscription_denied' WHERE id=$1",
+    )
+    .bind(terminal)
+    .execute(&pool)
+    .await
+    .unwrap();
     for errors in [false, true] {
         let response = read(
             &format!("{base}/history?{filters}&errors_only={errors}"),
@@ -426,12 +442,30 @@ async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces
         assert_eq!(page["summary"]["total_cost"], 1.5);
         if !errors {
             assert_eq!(ids(&page["items"]), [terminal]);
+            assert!(page["items"][0].get("is_subscription").is_none());
+            assert_eq!(
+                page["items"][0]["error"],
+                "This inference cannot use the configured model connection."
+            );
+            assert_eq!(
+                page["items"][0]["fallback_reason"],
+                "primary model connection unavailable"
+            );
         }
     }
     let data = read(&scoped, &owner_token).await.unwrap();
     assert_eq!(data.status(), StatusCode::OK);
     let data: Value = serde_json::from_slice(&data.bytes().await.unwrap()).unwrap();
     assert_eq!(ids(&data), [direct, by_process, by_round, by_work]);
+    assert_eq!(data[0]["cost"], 0.0);
+    assert_eq!(data[0]["inference_cost"], 2.5);
+    assert_eq!(
+        data[0]["fallback_reason"],
+        "primary model connection unavailable"
+    );
+    for call in data.as_array().unwrap() {
+        assert!(call.get("is_subscription").is_none());
+    }
     assert_eq!(data[0]["agent_name"], "Managed Reader");
     assert_eq!(data[0]["call_type"], "planning");
     assert_eq!(data[0]["purpose"], "agent.planning");

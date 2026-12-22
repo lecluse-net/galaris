@@ -767,7 +767,9 @@ pub(super) async fn commands(
                 client
                     .post(format!("{approvals}/{ticket}/answer"))
                     .bearer_auth(session)
-                    .json(&json!({"approved":true})),
+                    .json(
+                        &json!({"approved":true,"remember":name == "lab_process_dataset_generate"})
+                    ),
                 StatusCode::OK
             )
             .await["accepted"],

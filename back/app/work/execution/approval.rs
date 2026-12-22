@@ -14,6 +14,32 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
+/// A Work can outlive the round that created it. Only use its internal Chat
+/// binding for the original requester. Messenger verifies the audience again.
+pub(crate) async fn approval_room(
+    tx: &mut Transaction<'_, Postgres>,
+    work: Uuid,
+    agent: i32,
+    reviewer: i32,
+) -> Result<Option<Uuid>, InferenceError> {
+    sqlx::query_scalar(
+        "SELECT r.id FROM public.work w
+         JOIN public.messenger_rooms r ON r.connection_id=w.messenger_connection_id
+           AND r.id::text=w.message_group_id AND r.deleted_at IS NULL
+         WHERE w.id=$1 AND w.agent_id=$2 AND w.requester_user_id=$3 AND w.deleted_at IS NULL
+           AND w.message_platform='internal' AND (w.messenger_message_id IS NULL OR EXISTS (
+             SELECT FROM public.messenger_messages m WHERE m.id=w.messenger_message_id
+               AND m.messenger_room_id=r.id AND m.connection_id=r.connection_id))
+         FOR UPDATE OF r",
+    )
+    .bind(work)
+    .bind(agent)
+    .bind(reviewer)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WaitingTool {
@@ -145,16 +171,8 @@ pub(crate) async fn verified_tools(
     proof: &Value,
     key: &Encryption,
 ) -> Result<Vec<ToolReceipt>, InferenceError> {
-    let proof = checkpoint::read(tx, claim.work_id, claim.attempt_id, Kind::Tools, proof).await?;
-    let sealed = proof["record"].as_str().ok_or(InferenceError::Forbidden)?;
-    let text = key.decrypt(sealed).map_err(|_| InferenceError::Forbidden)?;
-    let (work, attempt, run, receipts): (Uuid, Uuid, Uuid, Vec<ToolReceipt>) =
-        serde_json::from_str(&text).map_err(|_| InferenceError::Forbidden)?;
-    if (work, attempt, run) != (claim.work_id, claim.attempt_id, claim.run_id)
-        || receipts.is_empty()
-    {
-        return Err(InferenceError::Forbidden);
-    }
+    let receipts =
+        checkpoint::open_tools(tx, claim.work_id, claim.attempt_id, claim.run_id, proof, key).await?;
     for receipt in &receipts {
         Box::pin(receipt.verify(tx, context, key)).await?;
     }

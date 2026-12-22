@@ -125,10 +125,10 @@
         </q-card-section>
 
         <q-card-section>
-            <q-banner v-if="mailSubscriptionRouting" rounded role="alert" class="work-mail-subscription q-mb-md">
+            <q-banner v-if="mailProfileRouting" rounded role="alert" class="work-mail-profile q-mb-md">
                 <template #avatar><q-icon name="warning_amber" /></template>
-                <div class="text-h6">{{ t(`work.detail.mailSubscription.${mailSubscriptionRouting}.title`) }}</div>
-                <div>{{ t(`work.detail.mailSubscription.${mailSubscriptionRouting}.description`) }}</div>
+                <div class="text-h6">{{ t(`work.detail.mailProfile.${mailProfileRouting}.title`) }}</div>
+                <div>{{ t(`work.detail.mailProfile.${mailProfileRouting}.description`) }}</div>
             </q-banner>
 
             <!-- Parent work item link for child_work_items. -->
@@ -872,7 +872,7 @@ function onDelete() {
 // Work loading state
 const work = ref<WorkFull | null>(null)
 const { snapshots: activitySnapshots, unavailable: activityUnavailable, resultFor } = useWorkActivity(() => work.value ? [work.value] : [])
-const mailSubscriptionRouting = computed(() => work.value ? activitySnapshots.value[work.value.id]?.mail_subscription_routing : null)
+const mailProfileRouting = computed(() => work.value ? activitySnapshots.value[work.value.id]?.mail_profile_routing : null)
 const executionResultForDisplay = computed<AIResult | null>(() => work.value ? resultFor(work.value) : null)
 const working = computed(() => Boolean(work.value && shouldAnimateWorkStatus({ ...work.value,
     operationalState: activitySnapshots.value[work.value.id]?.operational.operational_state })))
@@ -1286,12 +1286,12 @@ function getHeaderBgClass(status?: string | null): string {
 </script>
 
 <style scoped>
-.work-mail-subscription {
+.work-mail-profile {
     background: var(--solaire-orange-light);
     color: inherit;
 }
-.work-mail-subscription :deep(.q-banner__avatar) { color: var(--solaire-orange-accent); }
-:global(.body--dark) .work-mail-subscription { background: var(--solaire-orange-dark); }
+.work-mail-profile :deep(.q-banner__avatar) { color: var(--solaire-orange-accent); }
+:global(.body--dark) .work-mail-profile { background: var(--solaire-orange-dark); }
 
 .work-objective-blocker {
     white-space: pre-line;

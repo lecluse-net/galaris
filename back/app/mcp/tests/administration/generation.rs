@@ -10,6 +10,7 @@ pub(super) async fn exercise(
     role: i32,
     session: &str,
     approvals: &str,
+    remember: bool,
 ) -> Result<(), sqlx::Error> {
     let root = crate::core::storage::configured_file_root()
         .filter(|r| r.starts_with(std::env::temp_dir()))
@@ -138,7 +139,7 @@ pub(super) async fn exercise(
     let approve = client
         .post(format!("{approvals}/{ticket}/answer"))
         .bearer_auth(session)
-        .json(&json!({"approved":true}));
+        .json(&json!({"approved":true,"remember":remember}));
     assert_eq!(response(approve, StatusCode::OK).await["accepted"], true);
     // The operator approved one provider binding and its current rates.
     sqlx::query("UPDATE llms SET cost_per_input_token=4 WHERE id=$1")
@@ -180,6 +181,34 @@ pub(super) async fn exercise(
         FROM service_action_authorizations a CROSS JOIN multimedia_generations g WHERE a.id=$1 AND g.id=$2")
         .bind(ticket).bind(run).fetch_one(pool).await?;
     assert!(valid);
+    if remember {
+        let mut next = args.clone();
+        next["invocation_key"] = json!(Uuid::new_v4());
+        let reply = response(call(next, json!({})), StatusCode::OK).await;
+        let next_run = &reply["result"]["structuredContent"];
+        assert_eq!(next_run["status"], "queued", "{reply}");
+        let other: Uuid = serde_json::from_value(next_run["run_id"].clone()).unwrap();
+        assert_ne!(other, run);
+        let permit: Uuid = sqlx::query_scalar(
+            "SELECT a.id FROM multimedia_generations g JOIN service_action_authorizations a
+                ON g.dispatch->>'authorization_permit'=a.id::text
+             WHERE g.id=$1 AND a.agent_id=$2 AND a.decision_source='policy'
+               AND a.mode='enabled' AND a.policy_source='connection'
+               AND a.interaction_id IS NULL AND a.dispatch_expected",
+        )
+        .bind(other)
+        .bind(agent)
+        .fetch_one(pool)
+        .await?;
+        sqlx::query("DELETE FROM multimedia_generations WHERE id=$1")
+            .bind(other)
+            .execute(pool)
+            .await?;
+        sqlx::query("DELETE FROM service_action_authorizations WHERE id=$1")
+            .bind(permit)
+            .execute(pool)
+            .await?;
+    }
     sqlx::query("DELETE FROM connections WHERE id=$1")
         .bind(files)
         .execute(pool)

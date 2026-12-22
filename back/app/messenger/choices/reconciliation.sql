@@ -23,9 +23,15 @@ WITH decisions AS (
         (SELECT item->>'label' FROM jsonb_array_elements(
             CASE WHEN jsonb_typeof(i.options)='array' THEN i.options ELSE '[]'::jsonb END
         ) item WHERE item->>'id'=d.choice LIMIT 1),
-        -- Old prompts did not offer persistent denial. This text is for
-        -- rendering the committed decision only; never extend i.options.
-        CASE WHEN d.choice='deny_always' THEN
+        -- Old prompts may lack either permanent option. Render only
+        -- the committed decision without extending the original choices.
+        CASE WHEN d.choice='allow_always' THEN
+            CASE d.language
+                WHEN 'en' THEN CASE WHEN d.source='runtime' THEN 'Always allow this action type' ELSE 'Always allow this function' END
+                WHEN 'zh' THEN CASE WHEN d.source='runtime' THEN '始终允许此类操作' ELSE '始终允许此功能' END
+                ELSE CASE WHEN d.source='runtime' THEN 'Toujours autoriser ce type d’action' ELSE 'Toujours autoriser cette fonction' END
+            END
+        WHEN d.choice='deny_always' THEN
             CASE d.language
                 WHEN 'en' THEN CASE WHEN d.source='runtime' THEN 'Always deny this action type' ELSE 'Always deny this function' END
                 WHEN 'zh' THEN CASE WHEN d.source='runtime' THEN '始终禁止此类操作' ELSE '始终禁止此功能' END

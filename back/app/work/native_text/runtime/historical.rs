@@ -1,5 +1,5 @@
 //! Pre-migration queue entries for the real Work and inference workers.
-//! A new HTTP launch may no longer select Rig for an agentic EXEC.
+//! These fixtures also cover persisted Rig turns from earlier releases.
 
 use super::super::{
     ExecutionStart, ExplicitStart, deterministic_dispatch, persist_claim, persist_execution,
@@ -104,19 +104,6 @@ pub(in crate::app::work) async fn dispatched(pool: &PgPool, id: Uuid) {
         .fetch_one(&mut *tx)
         .await
         .expect("lock the synthetic Work before changing its queued successor");
-    // Historical CREATE attempts froze Rig as the successor as well. Keep
-    // this identity consistent with the eventual claim before sealing CREATE.
-    let frozen = sqlx::query(
-        "UPDATE public.work_attempts SET data=jsonb_set(data,
-             '{native_text,dispatch,executor_claim,driver}',to_jsonb('internal'::text),false)
-         WHERE work_id=$1 AND phase='CREATE' AND status='CLAIMED' AND attempt_number=1
-           AND data#>>'{native_text,dispatch,executor_claim,driver}'='claude_embedded'",
-    )
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    assert_eq!(frozen.rows_affected(), 1);
     let work = lock_owned(&mut tx, id).await.unwrap().unwrap();
     let mut run = work.run().unwrap();
     let result = execution::record_outcome(&store, &mut tx, run.inference_id, work.lease_token)
@@ -125,6 +112,8 @@ pub(in crate::app::work) async fn dispatched(pool: &PgPool, id: Uuid) {
         .unwrap();
     run.restore_dispatch(&mut tx, id).await.unwrap();
     let dispatch = run.dispatch.as_ref().unwrap();
+    // The real reservation must match the historical Rig successor.
+    assert_eq!(dispatch.executor_claim.driver, WorkDriver::Internal);
     let (projection, error) =
         dispatch_projection(&run, dispatch, &result, work.lease_token, None, false);
     assert_eq!(error, None);

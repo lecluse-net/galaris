@@ -10,7 +10,9 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        conversation::inference::NativeRoundSubscriber,
+        conversation::inference::NativeRoundSource,
+        conversation::work_command::worker::ObjectiveSource,
+        work::execution::WorkModelSource,
         harness::contracts::{InferenceError, InferenceRequest, Usage, UsageQuality},
     },
     bridge::openai::codex::{self, CodexCredentialBinding, CodexSession},
@@ -35,7 +37,6 @@ pub(crate) struct AdmittedModel {
     pub model_name: String,
     pub model_code: String,
     pub pricing: TokenPricing,
-    pub is_subscription: bool,
     pub codex: Option<CodexAdmission>,
     signed: Option<SignedChatAdmission>,
     anthropic: Option<AnthropicTransport>,
@@ -61,14 +62,9 @@ pub(crate) struct CodexAdmission {
     credential_revision: [u8; 32],
     rejected_binding: Option<CodexCredentialBinding>,
     is_rejected_call_retry: bool,
-    is_subscription: bool,
 }
 
 impl CodexAdmission {
-    pub(crate) fn is_subscription(&self) -> bool {
-        self.is_subscription
-    }
-
     pub(crate) fn can_refresh_rejected(&self) -> bool {
         self.access.dispatch && !self.is_rejected_call_retry && self.rejected_binding.is_some()
     }
@@ -77,10 +73,17 @@ impl CodexAdmission {
         self.is_rejected_call_retry
     }
 
-    pub(crate) fn native_round_source(&self) -> Option<&NativeRoundSubscriber> {
+    pub(crate) fn native_round_source(&self) -> Option<&NativeRoundSource> {
         match &self.origin {
-            CodexOrigin::Standalone => None,
+            CodexOrigin::Standalone | CodexOrigin::Work(_) => None,
             CodexOrigin::NativeRound(witness) => Some(witness),
+        }
+    }
+
+    pub(crate) fn work_source(&self) -> Option<&WorkSource> {
+        match &self.origin {
+            CodexOrigin::Work(source) => Some(source),
+            _ => None,
         }
     }
 
@@ -96,6 +99,7 @@ impl CodexAdmission {
     ) -> Result<CodexCredentialBinding, InferenceError> {
         let same_origin = match (&self.origin, scope) {
             (CodexOrigin::Standalone, ModelAccess::AuthenticatedDirect { .. }) => true,
+            (CodexOrigin::Work(previous), ModelAccess::Work(current)) => previous == current,
             (CodexOrigin::NativeRound(previous), ModelAccess::NativeRound(current)) => {
                 previous.same_source(current)
             }
@@ -112,7 +116,6 @@ impl CodexAdmission {
         if self.provider_id != model.provider_id
             || self.llm_id != model.llm_id
             || !self.matches_model_name(&model.model_name)
-            || self.is_subscription != model.subscription
         {
             return Err(InferenceError::Unavailable(
                 "The rejected ChatGPT model no longer matches its configuration",
@@ -130,7 +133,30 @@ impl CodexAdmission {
 #[derive(Clone)]
 enum CodexOrigin {
     Standalone,
-    NativeRound(NativeRoundSubscriber),
+    NativeRound(NativeRoundSource),
+    Work(WorkSource),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum WorkSource {
+    Preparation(ObjectiveSource),
+    Execution(WorkModelSource),
+}
+
+impl WorkSource {
+    fn requester(&self) -> i32 {
+        match self {
+            Self::Preparation(source) => source.requester(),
+            Self::Execution(source) => source.requester(),
+        }
+    }
+
+    fn round_id(&self) -> Option<Uuid> {
+        match self {
+            Self::Preparation(source) => Some(source.round_id()),
+            Self::Execution(_) => None,
+        }
+    }
 }
 
 struct ManagedCodexSession {
@@ -165,7 +191,7 @@ impl AdmittedModel {
         requester: Option<i32>,
     ) -> Result<TokenPricing, InferenceError> {
         let row = configured_model_in(db, model_id, requester).await?;
-        row.subscription_access(ModelAccess::Scoped(requester))?;
+        row.credential_access(ModelAccess::Scoped(requester))?;
         if row.signed_code().is_some() {
             return Err(InferenceError::Forbidden);
         }
@@ -266,11 +292,10 @@ struct ConfiguredModel {
     api_key: Option<String>,
     has_oauth: bool,
     owner_id: Option<i32>,
-    subscription_acknowledged: bool,
-    subscription: bool,
-    input_rate: Option<f64>,
-    cached_input_rate: Option<f64>,
-    output_rate: Option<f64>,
+    #[sqlx(rename = "subscription_acknowledged")]
+    connection_confirmed: bool,
+    #[sqlx(flatten)]
+    pricing: TokenPricing,
 }
 
 /// Read only server-owned provider credentials. Caller permission for the
@@ -312,24 +337,6 @@ pub(crate) async fn prepare_direct_model(
     .await
 }
 
-/// Validate a metered fallback without granting direct personal-subscription access.
-pub(crate) async fn prepare_metered_model(
-    pool: &PgPool,
-    encryption: Option<&Encryption>,
-    llm_id: i32,
-    requester_user_id: i32,
-    check_budget: bool,
-) -> Result<AdmittedModel, InferenceError> {
-    resolve_model(
-        pool,
-        encryption,
-        llm_id,
-        ModelAccess::Scoped(Some(requester_user_id)),
-        ModelOperation::preflight(check_budget),
-    )
-    .await
-}
-
 /// Dispatch from a durable request with validated direct API provenance.
 pub(crate) async fn admit_direct_model(
     pool: &PgPool,
@@ -352,7 +359,7 @@ pub(crate) async fn admit_direct_model(
 
 /// Select the saved connection for the external Chat protocol. API keys use
 /// Chat Completions even when the native model prefers Responses. Managed
-/// subscriptions keep their own transport and account binding.
+/// connections keep their own transport and account binding.
 pub(super) async fn openai_chat_model(
     pool: &PgPool,
     encryption: Option<&Encryption>,
@@ -432,12 +439,29 @@ pub(crate) async fn admit_codex_retry(
     .await
 }
 
+pub(super) async fn admit_work_model(
+    pool: &PgPool,
+    encryption: Option<&Encryption>,
+    llm_id: i32,
+    source: &WorkSource,
+    rejected: Option<&CodexAdmission>,
+) -> Result<AdmittedModel, InferenceError> {
+    resolve_model(
+        pool,
+        encryption,
+        llm_id,
+        ModelAccess::Work(source),
+        rejected.map_or(ModelOperation::Generate, ModelOperation::RetryCodex),
+    )
+    .await
+}
+
 /// A native private Chat round may use only the account proven by its live witness.
 pub(crate) async fn admit_native_codex_model(
     pool: &PgPool,
     encryption: Option<&Encryption>,
     request: &InferenceRequest,
-    witness: &NativeRoundSubscriber,
+    witness: &NativeRoundSource,
 ) -> Result<AdmittedModel, InferenceError> {
     resolve_native_codex(pool, encryption, request, witness, ModelOperation::Generate).await
 }
@@ -446,7 +470,7 @@ pub(crate) async fn admit_native_codex_retry(
     pool: &PgPool,
     encryption: Option<&Encryption>,
     request: &InferenceRequest,
-    witness: &NativeRoundSubscriber,
+    witness: &NativeRoundSource,
     rejected: &CodexAdmission,
 ) -> Result<AdmittedModel, InferenceError> {
     resolve_native_codex(
@@ -463,7 +487,7 @@ async fn resolve_native_codex(
     pool: &PgPool,
     encryption: Option<&Encryption>,
     request: &InferenceRequest,
-    witness: &NativeRoundSubscriber,
+    witness: &NativeRoundSource,
     operation: ModelOperation<'_>,
 ) -> Result<AdmittedModel, InferenceError> {
     if !witness.permits(request) {
@@ -472,7 +496,7 @@ async fn resolve_native_codex(
     resolve_model(
         pool,
         encryption,
-        witness.llm_id(),
+        request.llm_id,
         ModelAccess::NativeRound(witness),
         operation,
     )
@@ -519,7 +543,8 @@ impl ModelOperation<'_> {
 enum ModelAccess<'a> {
     Scoped(Option<i32>),
     AuthenticatedDirect { user_id: i32, refresh_oauth: bool },
-    NativeRound(&'a NativeRoundSubscriber),
+    NativeRound(&'a NativeRoundSource),
+    Work(&'a WorkSource),
 }
 
 impl ModelAccess<'_> {
@@ -528,6 +553,7 @@ impl ModelAccess<'_> {
             Self::Scoped(requester) => requester,
             Self::AuthenticatedDirect { user_id, .. } => Some(user_id),
             Self::NativeRound(witness) => Some(witness.requester()),
+            Self::Work(source) => Some(source.requester()),
         }
     }
 }
@@ -557,15 +583,24 @@ async fn resolve_model(
     .await
 }
 
+// Text profile selection and physical admission must resolve the same
+// connection. Both queries bind the requester at $2 and the pinned URL at $3.
+// A retired catalogue entry describes a model, never a usable credential.
+const TEXT_PROVIDER_JOIN: &str = "
+         JOIN public.llm_providers template ON template.id=m.llm_provider_id AND template.deleted_at IS NULL
+         JOIN public.llm_providers p ON p.id=CASE WHEN template.catalog_code='openai-codex'
+              AND template.provider_type='openai_codex' AND rtrim(template.base_url,'/')=$3 THEN
+                coalesce((SELECT personal.id FROM public.llm_providers personal WHERE personal.user_id=$2
+                    AND personal.catalog_code='openai-codex' AND personal.deleted_at IS NULL),template.id)
+              ELSE template.id END";
+
 async fn configured_model_in(
     connection: &mut PgConnection,
     llm_id: i32,
     requester: Option<i32>,
 ) -> Result<ConfiguredModel, InferenceError> {
-    // A personal model can point at a retired catalogue row. Resolve only
-    // the requester's connection, keeping the model and its pricing intact.
-    // Without a personal row, subscription_access must deny the template.
-    sqlx::query_as(
+    static MODEL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
         "SELECT m.id AS llm_id, m.llm_name AS model_name, m.code AS model_code, m.input_image,
                 p.id AS provider_id, p.name AS provider_name,
                 p.catalog_code, p.provider_type, p.base_url, p.api_key,
@@ -575,24 +610,21 @@ async fn configured_model_in(
                 m.cost_per_input_token AS input_rate,
                 m.cost_per_cached_input_token AS cached_input_rate,
                 m.cost_per_output_token AS output_rate
-         FROM llms m JOIN llm_providers template ON template.id=m.llm_provider_id AND template.deleted_at IS NULL
-         JOIN llm_providers p ON p.id=CASE WHEN template.catalog_code='openai-codex'
-              AND template.provider_type='openai_codex' AND rtrim(template.base_url,'/')=$3 THEN
-                coalesce((SELECT personal.id FROM llm_providers personal WHERE personal.user_id=$2
-                    AND personal.catalog_code='openai-codex' AND personal.deleted_at IS NULL),template.id)
-              ELSE template.id END
+         FROM public.llms m {TEXT_PROVIDER_JOIN}
          WHERE m.id = $1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL
            AND (p.is_active OR p.catalog_code='openai-codex')
            AND m.resource_type = 'model' AND m.input_text AND m.output_text
-           AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')",
+           AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')"
     )
-    .bind(llm_id)
-    .bind(requester)
-    .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
-    .fetch_optional(connection)
-    .await
-    .map_err(storage_error)?
-    .ok_or(InferenceError::ModelNotFound)
+    });
+    sqlx::query_as(&MODEL)
+        .bind(llm_id)
+        .bind(requester)
+        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .fetch_optional(connection)
+        .await
+        .map_err(storage_error)?
+        .ok_or(InferenceError::ModelNotFound)
 }
 
 async fn resolve_model_for_wire(
@@ -610,11 +642,11 @@ async fn resolve_model_for_wire(
     let mut connection = pool.acquire().await.map_err(storage_error)?;
     let model = configured_model_in(&mut connection, llm_id, access.requester()).await?;
 
-    let subscription_access = model.subscription_access(access)?;
+    let credential_access = model.credential_access(access)?;
     let signed = model.signed_declaration(&mut connection).await?;
     let rejected_binding = match operation {
         ModelOperation::RetryCodex(rejected) => {
-            Some(rejected.retry_binding(&model, subscription_access, access)?)
+            Some(rejected.retry_binding(&model, credential_access, access)?)
         }
         _ => None,
     };
@@ -634,12 +666,13 @@ async fn resolve_model_for_wire(
     // The bridge may need its own connection and an OAuth refresh. Release the
     // model read connection before entering either of those operations.
     drop(connection);
-    let managed_session = if let Some(grant) = subscription_access {
+    let managed_session = if let Some(grant) = credential_access {
         let encryption = encryption.ok_or(InferenceError::Unavailable(
-            "The subscription credential encryption is unavailable",
+            "Credential encryption is unavailable",
         ))?;
         let origin = match access {
             ModelAccess::AuthenticatedDirect { .. } => CodexOrigin::Standalone,
+            ModelAccess::Work(source) => CodexOrigin::Work(source.clone()),
             ModelAccess::NativeRound(witness) => {
                 let mut transaction = pool.begin().await.map_err(storage_error)?;
                 let current = recheck_native_round(witness, &mut transaction).await?;
@@ -746,65 +779,77 @@ impl ConfiguredModel {
             provider_code: self.catalog_code,
             model_name: self.model_name,
             model_code: self.model_code,
-            pricing: TokenPricing {
-                input: self.input_rate,
-                cached_input: self.cached_input_rate,
-                output: self.output_rate,
-            },
-            is_subscription: false,
+            pricing: self.pricing,
             codex: None,
             signed: Some(proof),
             anthropic: None,
         })
     }
 
-    fn subscription_access(
+    fn canonical_codex(&self) -> bool {
+        self.catalog_code.as_deref() == Some("openai-codex")
+            && self.provider_type == "openai_codex"
+            && codex::is_pinned_endpoint(&self.base_url)
+    }
+
+    // Checking that an account can be selected does not authorize opening it.
+    fn check_personal_connection(&self, user_id: i32) -> Result<(), InferenceError> {
+        if !self.canonical_codex() {
+            return Err(InferenceError::Unavailable(
+                "The model connection is incomplete",
+            ));
+        }
+        if codex_policy_denies(self.owner_id, self.connection_confirmed, user_id) {
+            return Err(InferenceError::ConnectionDenied);
+        }
+        if !self.has_oauth {
+            return Err(InferenceError::Unavailable(
+                "The model connection is incomplete",
+            ));
+        }
+        Ok(())
+    }
+
+    fn credential_access(
         &self,
         access: ModelAccess<'_>,
     ) -> Result<Option<CodexAccess>, InferenceError> {
-        let codex_catalog = self.catalog_code.as_deref() == Some("openai-codex");
-        let codex_provider = self.provider_type == "openai_codex";
-        let canonical_codex =
-            codex_catalog && codex_provider && codex::is_pinned_endpoint(&self.base_url);
-        if !canonical_codex && self.owner_id.is_some() && self.owner_id != access.requester() {
+        if self.owner_id.is_some() && self.owner_id != access.requester() && !self.canonical_codex()
+        {
             return Err(InferenceError::Forbidden);
         }
-        if codex_catalog || codex_provider {
+        if self.catalog_code.as_deref() == Some("openai-codex")
+            || self.provider_type == "openai_codex"
+        {
             let (user_id, refresh_oauth) = match access {
                 ModelAccess::AuthenticatedDirect {
                     user_id,
                     refresh_oauth,
                 } => (user_id, refresh_oauth),
                 ModelAccess::NativeRound(witness) => (witness.requester(), true),
+                ModelAccess::Work(source) => (source.requester(), true),
                 ModelAccess::Scoped(_) => return Err(InferenceError::Forbidden),
             };
-            if !canonical_codex {
-                return Err(InferenceError::Unavailable(
-                    "The ChatGPT subscription model is not fully configured",
-                ));
-            }
-            if codex_policy_denies(self.owner_id, self.subscription_acknowledged, user_id) {
-                return Err(match access {
-                    ModelAccess::AuthenticatedDirect { .. } => InferenceError::SubscriptionDenied,
-                    _ => InferenceError::Forbidden,
-                });
-            }
-            if !self.has_oauth {
-                return Err(InferenceError::Unavailable(
-                    "The ChatGPT subscription model is not fully configured",
-                ));
-            }
+            self.check_personal_connection(user_id)
+                .map_err(|error| match error {
+                    InferenceError::ConnectionDenied
+                        if !matches!(access, ModelAccess::AuthenticatedDirect { .. }) =>
+                    {
+                        InferenceError::Forbidden
+                    }
+                    other => other,
+                })?;
             return Ok(Some(CodexAccess {
                 owner_id: user_id,
                 dispatch: refresh_oauth,
             }));
         }
-        if matches!(access, ModelAccess::NativeRound(_)) {
+        if matches!(access, ModelAccess::NativeRound(_) | ModelAccess::Work(_)) {
             return Err(InferenceError::Forbidden);
         }
-        if self.has_oauth || self.subscription {
+        if self.has_oauth {
             return Err(InferenceError::Unavailable(
-                "The model requires an unsupported subscription or OAuth provider",
+                "The model requires an unsupported OAuth provider",
             ));
         }
         Ok(None)
@@ -840,7 +885,6 @@ impl ConfiguredModel {
                 credential_revision: session.credential_revision(),
                 rejected_binding: session.rejected_credential_binding(),
                 is_rejected_call_retry,
-                is_subscription: self.subscription,
             };
             let driver = RigDriver::new_codex(&self.base_url, self.model_name.clone(), session)?;
             (driver, None, Some(admission))
@@ -858,12 +902,7 @@ impl ConfiguredModel {
             provider_code,
             model_name: self.model_name,
             model_code: self.model_code,
-            pricing: TokenPricing {
-                input: self.input_rate,
-                cached_input: self.cached_input_rate,
-                output: self.output_rate,
-            },
-            is_subscription: self.subscription,
+            pricing: self.pricing,
             codex,
             signed: None,
             anthropic,
@@ -1032,14 +1071,28 @@ pub(super) fn provider_credential(
     Ok(value.to_owned())
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Only accounting consumes the billing flag and rates.
+#[derive(Clone, Copy, Debug, Default, sqlx::FromRow)]
 pub(crate) struct TokenPricing {
+    #[sqlx(rename = "subscription")]
+    pub(super) is_subscription: bool,
+    #[sqlx(rename = "input_rate")]
     input: Option<f64>,
+    #[sqlx(rename = "cached_input_rate")]
     cached_input: Option<f64>,
+    #[sqlx(rename = "output_rate")]
     output: Option<f64>,
 }
 
 impl TokenPricing {
+    pub(super) fn charge(&self, inference_cost: f64) -> f64 {
+        if self.is_subscription {
+            0.0
+        } else {
+            inference_cost
+        }
+    }
+
     /// Rates are USD per million tokens. Rig's input counter includes cache usage.
     pub fn cost(&self, usage: &Usage) -> Option<f64> {
         let input = self.input.filter(|rate| valid_rate(*rate))?;
@@ -1139,8 +1192,8 @@ fn codex_policy_denies(owner_id: Option<i32>, acknowledged: bool, requester_id: 
     owner_id != Some(requester_id) || !acknowledged
 }
 
-/// Verify that the primary is still denied when the worker admits a metered fallback.
-pub(crate) async fn lock_subscription_denial(
+/// Verify that the primary is still denied when the worker admits the alternate.
+pub(crate) async fn lock_connection_denial(
     connection: &mut PgConnection,
     llm_id: i32,
     requester_id: i32,
@@ -1186,9 +1239,9 @@ pub(crate) async fn lock_physical_admission(
     priority: i32,
     requester_user_id: Option<i32>,
     round_id: Option<Uuid>,
-    subscription: Option<&CodexAdmission>,
+    credential: Option<&CodexAdmission>,
 ) -> Result<DateTime<Utc>, AdmissionError> {
-    if subscription.is_some_and(|proof| proof.is_native_round() || round_id.is_some()) {
+    if credential.is_some_and(|proof| proof.is_native_round() || proof.work_source().and_then(WorkSource::round_id) != round_id) {
         return Err(AdmissionError::Inference(InferenceError::Forbidden));
     }
     lock_model_physical_admission(
@@ -1198,12 +1251,12 @@ pub(crate) async fn lock_physical_admission(
         priority,
         requester_user_id,
         round_id,
-        subscription,
+        credential,
     )
     .await
 }
 
-/// A Chat subscription call revalidates the native source in the permit transaction.
+/// A managed Chat call revalidates the native source in the permit transaction.
 pub(crate) async fn lock_native_codex_physical_admission(
     transaction: &mut Transaction<'_, Postgres>,
     request: &InferenceRequest,
@@ -1238,14 +1291,14 @@ pub(crate) async fn lock_native_codex_physical_admission(
 }
 
 async fn recheck_native_round(
-    witness: &NativeRoundSubscriber,
+    witness: &NativeRoundSource,
     transaction: &mut Transaction<'_, Postgres>,
-) -> Result<NativeRoundSubscriber, InferenceError> {
+) -> Result<NativeRoundSource, InferenceError> {
     witness
         .recheck(transaction)
         .await
         .map_err(|error| match error {
-            InferenceError::SubscriptionDenied => InferenceError::Forbidden,
+            InferenceError::ConnectionDenied => InferenceError::Forbidden,
             _ => error,
         })
 }
@@ -1255,7 +1308,7 @@ async fn physical_model(
     provider_id: i32,
     llm_id: i32,
     requester_user_id: Option<i32>,
-    subscription: Option<&CodexAdmission>,
+    credential: Option<&CodexAdmission>,
     lock: bool,
 ) -> Result<Option<(i32, String)>, sqlx::Error> {
     const MODEL: &str = "SELECT coalesce(p.max_concurrent_calls,
@@ -1269,13 +1322,13 @@ async fn physical_model(
             AND (p.user_id IS NULL OR p.user_id = $3)
             AND (CASE WHEN $4 THEN
                   template.catalog_code='openai-codex' AND template.provider_type='openai_codex'
-                  AND rtrim(template.base_url,'/')=$6
+                  AND rtrim(template.base_url,'/')=$5
                   AND p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
                   AND p.user_id = $3 AND p.subscription_acknowledged
-                  AND NULLIF(p.oauth_credentials, '') IS NOT NULL AND m.is_subscription = $5
+                  AND NULLIF(p.oauth_credentials, '') IS NOT NULL
                 ELSE
                   template.id=p.id AND p.catalog_code IS DISTINCT FROM 'openai-codex' AND p.provider_type <> 'openai_codex'
-                  AND NULLIF(p.oauth_credentials, '') IS NULL AND NOT m.is_subscription
+                  AND NULLIF(p.oauth_credentials, '') IS NULL
                 END)";
     // Work can already hold a shared model lock when it reads the provider.
     // Share that read lock to avoid waiting on Work while holding the provider.
@@ -1287,8 +1340,7 @@ async fn physical_model(
         .bind(provider_id)
         .bind(llm_id)
         .bind(requester_user_id)
-        .bind(subscription.is_some())
-        .bind(subscription.map(CodexAdmission::is_subscription))
+        .bind(credential.is_some())
         .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
         .fetch_optional(connection)
         .await
@@ -1324,9 +1376,9 @@ async fn lock_model_physical_admission(
     priority: i32,
     requester_user_id: Option<i32>,
     round_id: Option<Uuid>,
-    subscription: Option<&CodexAdmission>,
+    credential: Option<&CodexAdmission>,
 ) -> Result<DateTime<Utc>, AdmissionError> {
-    if subscription.is_some_and(|proof| {
+    if credential.is_some_and(|proof| {
         !proof.access.dispatch
             || requester_user_id != Some(proof.access.owner_id)
             || provider_id != proof.provider_id
@@ -1335,17 +1387,17 @@ async fn lock_model_physical_admission(
         return Err(AdmissionError::Inference(InferenceError::Forbidden));
     }
     let admitted = physical_model(
-        connection, provider_id, llm_id, requester_user_id, subscription, true,
+        connection, provider_id, llm_id, requester_user_id, credential, true,
     )
     .await?;
     let Some((limit, model_name)) = admitted else {
-        if let Some(proof) = subscription
-            && lock_subscription_denial(connection, llm_id, proof.access.owner_id).await?
+        if let Some(proof) = credential
+            && lock_connection_denial(connection, llm_id, proof.access.owner_id).await?
         {
-            let error = if proof.is_native_round() {
+            let error = if proof.is_native_round() || proof.work_source().is_some() {
                 InferenceError::Forbidden
             } else {
-                InferenceError::SubscriptionDenied
+                InferenceError::ConnectionDenied
             };
             return Err(AdmissionError::Inference(error));
         }
@@ -1353,7 +1405,7 @@ async fn lock_model_physical_admission(
             "The model provider is no longer available",
         )));
     };
-    if let Some(proof) = subscription {
+    if let Some(proof) = credential {
         if !proof.matches_model_name(&model_name) {
             return Err(AdmissionError::Inference(InferenceError::Unavailable(
                 "The admitted ChatGPT model changed before dispatch",
@@ -1370,8 +1422,8 @@ async fn lock_model_physical_admission(
         }
     }
     // The locked predicate above requires exactly the shared Codex pool
-    // for subscription proofs, and excludes it for all other requests.
-    check_provider_capacity(connection, provider_id, priority, limit, subscription.is_some()).await?;
+    // for managed credentials, and excludes it for all other requests.
+    check_provider_capacity(connection, provider_id, priority, limit, credential.is_some()).await?;
     budget::admit(connection, requester_user_id, round_id).await
 }
 
@@ -1523,11 +1575,8 @@ mod tests {
             api_key: Some("synthetic-key".into()),
             has_oauth: false,
             owner_id: None,
-            subscription_acknowledged: false,
-            subscription: false,
-            input_rate: None,
-            cached_input_rate: None,
-            output_rate: None,
+            connection_confirmed: false,
+            pricing: TokenPricing::default(),
         }
     }
 
@@ -1638,6 +1687,7 @@ mod tests {
     #[test]
     fn cost_uses_rig_total_input_and_sql_rates_per_million() {
         let rates = TokenPricing {
+            is_subscription: false,
             input: Some(2.0),
             cached_input: Some(0.5),
             output: Some(5.0),
@@ -1668,6 +1718,7 @@ mod tests {
     #[test]
     fn cost_evidence_distinguishes_known_free_rates_and_missing_valuation() {
         let free = TokenPricing {
+            is_subscription: false,
             input: Some(0.0),
             cached_input: None,
             output: Some(0.0),
@@ -1714,7 +1765,7 @@ mod tests {
             ..configured_model()
         };
         assert!(matches!(
-            owned.subscription_access(ModelAccess::Scoped(Some(13))),
+            owned.credential_access(ModelAccess::Scoped(Some(13))),
             Err(InferenceError::Forbidden)
         ));
 
@@ -1724,16 +1775,19 @@ mod tests {
             ..configured_model()
         };
         assert!(matches!(
-            oauth.subscription_access(ModelAccess::Scoped(Some(12))),
+            oauth.credential_access(ModelAccess::Scoped(Some(12))),
             Err(InferenceError::Unavailable(_))
         ));
         let subscription = ConfiguredModel {
-            subscription: true,
+            pricing: TokenPricing {
+                is_subscription: true,
+                ..TokenPricing::default()
+            },
             ..configured_model()
         };
         assert!(matches!(
-            subscription.subscription_access(ModelAccess::Scoped(Some(12))),
-            Err(InferenceError::Unavailable(_))
+            subscription.credential_access(ModelAccess::Scoped(Some(12))),
+            Ok(None)
         ));
     }
 
@@ -1745,8 +1799,11 @@ mod tests {
             base_url: "https://chatgpt.com/backend-api/codex".into(),
             has_oauth: true,
             owner_id: Some(12),
-            subscription_acknowledged: true,
-            subscription: true,
+            connection_confirmed: true,
+            pricing: TokenPricing {
+                is_subscription: true,
+                ..TokenPricing::default()
+            },
             ..configured_model()
         };
         let owner = ModelAccess::AuthenticatedDirect {
@@ -1754,18 +1811,18 @@ mod tests {
             refresh_oauth: true,
         };
         assert_eq!(
-            model.subscription_access(owner).unwrap(),
+            model.credential_access(owner).unwrap(),
             Some(CodexAccess {
                 owner_id: 12,
                 dispatch: true,
             })
         );
         // The editable model flag determines billing, independent of OAuth access.
-        model.subscription = false;
-        assert!(model.subscription_access(owner).unwrap().is_some());
+        model.pricing.is_subscription = false;
+        assert!(model.credential_access(owner).unwrap().is_some());
         for access in [ModelAccess::Scoped(None), ModelAccess::Scoped(Some(12))] {
             assert!(matches!(
-                model.subscription_access(access),
+                model.credential_access(access),
                 Err(InferenceError::Forbidden)
             ));
         }
@@ -1774,34 +1831,34 @@ mod tests {
             refresh_oauth: false,
         };
         assert_eq!(
-            model.subscription_access(foreign),
-            Err(InferenceError::SubscriptionDenied)
+            model.credential_access(foreign),
+            Err(InferenceError::ConnectionDenied)
         );
         model.owner_id = None;
         assert_eq!(
-            model.subscription_access(owner),
-            Err(InferenceError::SubscriptionDenied)
+            model.credential_access(owner),
+            Err(InferenceError::ConnectionDenied)
         );
         model.owner_id = Some(12);
-        model.subscription_acknowledged = false;
+        model.connection_confirmed = false;
         assert_eq!(
-            model.subscription_access(owner),
-            Err(InferenceError::SubscriptionDenied)
+            model.credential_access(owner),
+            Err(InferenceError::ConnectionDenied)
         );
-        model.subscription_acknowledged = true;
+        model.connection_confirmed = true;
         model.has_oauth = false;
         assert!(matches!(
-            model.subscription_access(owner),
+            model.credential_access(owner),
             Err(InferenceError::Unavailable(_))
         ));
         model.has_oauth = true;
         model.base_url = "https://chatgpt.com.example.invalid/backend-api/codex".into();
         assert!(matches!(
-            model.subscription_access(owner),
+            model.credential_access(owner),
             Err(InferenceError::Unavailable(_))
         ));
         assert_eq!(
-            model.subscription_access(foreign),
+            model.credential_access(foreign),
             Err(InferenceError::Forbidden)
         );
     }
@@ -2024,12 +2081,12 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            !lock_subscription_denial(&mut transaction, model, owner)
+            !lock_connection_denial(&mut transaction, model, owner)
                 .await
                 .unwrap()
         );
         assert!(
-            lock_subscription_denial(&mut transaction, model, owner + 1)
+            lock_connection_denial(&mut transaction, model, owner + 1)
                 .await
                 .unwrap()
         );
@@ -2051,7 +2108,6 @@ mod tests {
             .unwrap(),
             rejected_binding: None,
             is_rejected_call_retry: false,
-            is_subscription: true,
         };
         assert!(matches!(
             lock_physical_admission(
@@ -2217,20 +2273,8 @@ mod tests {
             .execute(&mut *transaction)
             .await
             .unwrap();
-        assert!(
-            lock_physical_admission(
-                &mut transaction,
-                provider,
-                model,
-                1,
-                Some(owner),
-                None,
-                Some(&proof)
-            )
-            .await
-            .is_err()
-        );
-        proof.is_subscription = false;
+        // Changing how a call is billed must not invalidate an otherwise
+        // unchanged connection or the live authority for a continuation.
         assert!(
             lock_physical_admission(
                 &mut transaction,
@@ -2297,7 +2341,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            lock_subscription_denial(&mut transaction, model, owner)
+            lock_connection_denial(&mut transaction, model, owner)
                 .await
                 .unwrap()
         );
@@ -2313,7 +2357,7 @@ mod tests {
             )
             .await,
             Err(AdmissionError::Inference(
-                InferenceError::SubscriptionDenied
+                InferenceError::ConnectionDenied
             )),
         ));
         sqlx::query("UPDATE llm_providers SET base_url = 'https://example.invalid' WHERE id = $1")
@@ -2322,7 +2366,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            !lock_subscription_denial(&mut transaction, model, owner)
+            !lock_connection_denial(&mut transaction, model, owner)
                 .await
                 .unwrap()
         );

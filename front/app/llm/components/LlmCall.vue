@@ -107,7 +107,9 @@
     </div>
     <q-slide-transition>
       <div v-show="detailsExpanded" class="details">
-        <LlmCallDetails :call="call" />
+        <q-linear-progress v-if="readingReceipt" indeterminate />
+        <q-banner v-else-if="receiptError" role="alert">{{ t('llmCalls.loadError') }}</q-banner>
+        <LlmCallDetails :call="detail ?? call" />
       </div>
     </q-slide-transition>
 
@@ -117,7 +119,10 @@
 
 <script setup lang="ts">
 import { ResourceDetailDialog, type ResourceDetailTarget } from '@/core/util'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { sessionGeneration } from '@/core/api'
+import { privileges, usePrivilegeStore } from '@/core/authorize'
+import { llmCallService } from '../services/llmCallService'
 import { useI18n } from 'vue-i18n'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useAgentStore } from '@/app/agent/facade'
@@ -152,6 +157,35 @@ const { t, locale } = useI18n()
 const $q = useQuasar()
 const agentStore = useAgentStore()
 const detailsExpanded = ref(false)
+const privilegeStore = usePrivilegeStore()
+const detail = shallowRef<LLMCall | null>(null)
+const readingReceipt = ref(false)
+const receiptError = ref(false)
+const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
+
+// History rows carry only operation fingerprints. Open the protected call
+// when requested, and never cache its tool data across visits.
+watch([detailsExpanded, canRead, () => props.call], async ([open, allowed, call], _, onCleanup) => {
+  detail.value = null
+  receiptError.value = false
+  readingReceipt.value = false
+  if (!open || !allowed || call.usage?.trace_retention === 'expired'
+    || !(call.conversation_round_id || call.work_id)
+    || !call.tool_calls.some(tool => ['completed', 'rejected'].includes(tool.status) && tool.result == null)) return
+  const controller = new AbortController()
+  const session = sessionGeneration()
+  const current = () => !controller.signal.aborted && session === sessionGeneration()
+  onCleanup(() => controller.abort())
+  readingReceipt.value = true
+  try {
+    const loaded = await llmCallService.getById(call.id, controller.signal)
+    if (current() && loaded.id === call.id) detail.value = loaded
+  } catch {
+    if (current()) receiptError.value = true
+  } finally {
+    if (current()) readingReceipt.value = false
+  }
+})
 const workDialog = ref(false)
 const workTarget = computed<ResourceDetailTarget | null>(() => workDialog.value && props.call.work_id
   ? { kind: 'work', id: props.call.work_id, title: t('llmCalls.work') } : null)

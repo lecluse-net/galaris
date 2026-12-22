@@ -367,6 +367,18 @@ pub(crate) async fn lock_work_proposal_scope(
         .ok_or(InferenceError::Forbidden)
 }
 
+/// Revalidate the account after a decision may have changed its local mode.
+/// The approval journal subsequently checks the exact mode and signed call.
+pub(crate) async fn work_action_policy(
+    db: &mut Transaction<'_, Postgres>,
+    agent_id: i32,
+    action: approval::Action,
+) -> Result<(PolicyScope, PolicyMode, PolicySource), InferenceError> {
+    lock_active_manager(db, agent_id).await?;
+    lock_internal_execute(db).await?;
+    lock_policy_for(db, agent_id, action).await
+}
+
 pub(crate) async fn work_directory_policy(
     db: &mut Transaction<'_, Postgres>,
     agent_id: i32,
@@ -375,9 +387,7 @@ pub(crate) async fn work_directory_policy(
     if !DirectoryRead::WORK_APPROVAL_TOOLS.contains(&read) {
         return Err(InferenceError::Forbidden);
     }
-    lock_active_manager(db, agent_id).await?;
-    lock_internal_execute(db).await?;
-    lock_policy_for(db, agent_id, read).await
+    work_action_policy(db, agent_id, read.into()).await
 }
 
 #[derive(FromRow)]

@@ -16,7 +16,7 @@ SELECT c.id, c.inference_attempt_id, c.api_token_label, c.requester_user_id,
        c.prompt, c.system_prompt, c.response_text, c.reasoning, c.tool_calls, c.raw_response,
        c.finish_reason, c.usage, c.input_tokens, c.output_tokens, c.total_tokens,
        c.cache_read_tokens, c.cache_write_tokens, c.reasoning_tokens, c.cost, c.inference_cost,
-       c.cost_estimated, c.is_subscription, c.upstream_request_id, c.error,
+       c.cost_estimated, c.upstream_request_id, c.error,
        c.started_at, c.first_token_at, c.completed_at, c.duration, c.created_at, c.updated_at
 FROM visible
 JOIN public.llm_calls c ON c.id = visible.id

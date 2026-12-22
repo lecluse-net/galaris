@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::{
-    model_admission::{prepare_direct_model, prepare_metered_model},
+    model_admission::prepare_direct_model,
     profile_selection::resolve_standalone,
     store::{
         CommandReceipt, EventData, InferenceAction, InferenceAuthority, InferenceEvent,
@@ -314,7 +314,7 @@ async fn create(
         api["profile_fallback_llm_id"] = json!(fallback.llm_id);
         api["profile_fallback_reasoning_effort"] = json!(fallback.reasoning_effort);
     }
-    let mut subscription_fallback_prepared = false;
+    let mut connection_fallback_prepared = false;
     let mut admitted_request = request.clone();
     let model = match prepare_direct_model(
         pool,
@@ -325,12 +325,12 @@ async fn create(
     )
     .await
     {
-        Err(InferenceError::SubscriptionDenied) => {
+        Err(InferenceError::ConnectionDenied) => {
             let fallback = selection
                 .fallback
                 .as_ref()
-                .ok_or_else(|| map_admission_error(InferenceError::SubscriptionDenied, &headers))?;
-            let admitted = prepare_metered_model(
+                .ok_or_else(|| map_admission_error(InferenceError::ConnectionDenied, &headers))?;
+            let admitted = prepare_direct_model(
                 pool,
                 encryption,
                 fallback.llm_id,
@@ -345,11 +345,11 @@ async fn create(
             api["profile_fallback"] = json!({
                 "profile_id": fallback.profile_id,
                 "from_llm_id": request.llm_id,
-                "reason": InferenceError::SubscriptionDenied.to_string(),
+                "reason": InferenceError::ConnectionDenied.to_string(),
             });
             api["profile_fallback_llm_id"] = Value::Null;
             api["profile_fallback_reasoning_effort"] = Value::Null;
-            subscription_fallback_prepared = true;
+            connection_fallback_prepared = true;
             admitted
         }
         selected => selected.map_err(|error| map_admission_error(error, &headers))?,
@@ -368,7 +368,7 @@ async fn create(
         api_token_label: actor.api_token_label,
         authenticated_direct: true,
         profile_fallback: selection.fallback,
-        subscription_fallback_prepared,
+        connection_fallback_prepared,
         ..Default::default()
     };
     let id = crate::app::agent::execution::submit_owned(&store, id, &stored, &authority, query.prepared)
@@ -738,11 +738,9 @@ async fn visible_inference(
 fn public_snapshot(mut snapshot: InferenceSnapshot) -> InferenceSnapshot {
     // The historical gateway retained its original public envelope, including
     // the empty purpose. The non-empty execution purpose is internal only.
-    if snapshot.request["frozen_public_protocol"]==true {
-        snapshot.request=snapshot.request["api_request"].take();
-        return snapshot;
-    }
-    if snapshot.request["schema_version"] == NATIVE_REQUEST
+    if snapshot.request["frozen_public_protocol"] == true {
+        snapshot.request = snapshot.request["api_request"].take();
+    } else if snapshot.request["schema_version"] == NATIVE_REQUEST
         && let Some(request) = snapshot.request.get_mut("api_request")
     {
         let mut public = std::mem::take(request);
@@ -790,6 +788,13 @@ fn public_snapshot(mut snapshot: InferenceSnapshot) -> InferenceSnapshot {
         }
         snapshot.request = public;
     }
+    if snapshot.request["profile_fallback"]["reason"]
+        .as_str()
+        .is_some_and(super::store::legacy_connection_denial)
+    {
+        snapshot.request["profile_fallback"]["reason"] =
+            json!(super::store::CONNECTION_FALLBACK_REASON);
+    }
     snapshot
 }
 
@@ -812,7 +817,7 @@ pub(super) fn map_admission_error(error: InferenceError, headers: &HeaderMap) ->
         InferenceError::InvalidRequest(_) => invalid_request(headers),
         InferenceError::Forbidden
         | InferenceError::ModelNotFound
-        | InferenceError::SubscriptionDenied => ApiError::new(
+        | InferenceError::ConnectionDenied => ApiError::new(
             StatusCode::NOT_FOUND,
             localized(
                 headers,
@@ -919,6 +924,22 @@ mod tests {
             "synthetic-parity-trace"
         );
         assert!(snapshot.request.get("origin").is_none());
+
+        let mut historical = snapshot;
+        historical.request["profile_fallback"] = json!({
+            "profile_id": 8, "from_llm_id": 4,
+            "reason": "This inference cannot use the configured personal subscription.",
+        });
+        historical.request = json!({
+            "frozen_public_protocol": true,
+            "api_request": historical.request,
+        });
+        let public = public_snapshot(historical);
+        assert_eq!(public.request["profile_fallback"]["profile_id"], 8);
+        assert_eq!(
+            public.request["profile_fallback"]["reason"],
+            "primary model connection unavailable"
+        );
     }
 
     #[test]

@@ -1052,6 +1052,7 @@
       {
         "files": [
           "back/app/conversation/activity.rs",
+          "back/app/conversation/activity/receipts.rs",
           "back/app/conversation/deep_text_admission/canonical_history.rs",
           "back/app/conversation/deep_tools.rs",
           "back/app/conversation/execution/claude.rs",
@@ -1094,13 +1095,17 @@
           "back/app/conversation/execution/external_deep.rs",
           "back/app/conversation/execution/projection.rs",
           "back/app/conversation/round_control.rs",
-          "back/app/conversation/rounds.rs"
+          "back/app/conversation/rounds.rs",
+          "back/app/conversation/work_command/admission.rs",
+          "back/app/conversation/work_command/worker.rs"
         ],
         "source": "app.conversation",
         "target": "app.llm"
       },
       {
         "files": [
+          "back/app/conversation/activity.rs",
+          "back/app/conversation/activity/persisted.rs",
           "back/app/conversation/execution.rs",
           "back/app/conversation/execution/directory.rs",
           "back/app/conversation/execution/projection.rs",
@@ -1187,7 +1192,7 @@
         "files": [
           "back/app/conversation/deep_text_admission/pending_text.rs",
           "back/app/conversation/deep_text_admission/pending_text/redirect.rs",
-          "back/app/conversation/inference/subscription.rs",
+          "back/app/conversation/inference/native_source.rs",
           "back/app/conversation/process_notifications.rs",
           "back/app/conversation/round_control/deferred.rs",
           "back/app/conversation/work_command/preparation.rs",
@@ -1708,6 +1713,7 @@
           "back/app/file_share/console_browser.rs",
           "back/app/file_share/console_browser/documents.rs",
           "back/app/file_share/managed.rs",
+          "back/app/file_share/managed/directory.rs",
           "back/app/file_share/managed/passages.rs",
           "back/app/file_share/media.rs"
         ],
@@ -1805,6 +1811,7 @@
       {
         "files": [
           "back/app/file_share/directory_search.rs",
+          "back/app/file_share/managed/directory.rs",
           "back/app/file_share/managed/passages.rs",
           "back/app/file_share/pdf.rs"
         ],
@@ -2696,6 +2703,8 @@
       {
         "files": [
           "back/app/llm/embedded_anthropic/gateway.rs",
+          "back/app/llm/store/journal/codex_retry.rs",
+          "back/app/llm/store/journal/profile_fallback.rs",
           "back/app/llm/store/profile_controls.rs"
         ],
         "source": "app.llm",
@@ -2729,6 +2738,7 @@
           "back/app/llm/analysis_read/analyze.rs",
           "back/app/llm/analysis_read/analyze/evidence.rs",
           "back/app/llm/audio_transport.rs",
+          "back/app/llm/call_read.rs",
           "back/app/llm/call_read/inspection.rs",
           "back/app/llm/chat_dictation.rs",
           "back/app/llm/chat_proxy.rs",
@@ -2748,6 +2758,7 @@
           "back/app/llm/model_admission/personal_audio.rs",
           "back/app/llm/model_admission/specialist.rs",
           "back/app/llm/model_admission/specialist/avatar.rs",
+          "back/app/llm/model_admission/work.rs",
           "back/app/llm/process.rs",
           "back/app/llm/profile_selection.rs",
           "back/app/llm/provider_pricing.rs",
@@ -2894,6 +2905,7 @@
       {
         "files": [
           "back/app/llm/embedded_anthropic/gateway.rs",
+          "back/app/llm/model_admission/decision.rs",
           "back/app/llm/store/journal/tools.rs",
           "back/app/llm/store/journal/work_recovery.rs",
           "back/app/llm/worker/arbitration.rs"
@@ -3030,6 +3042,8 @@
       {
         "files": [
           "back/app/llm/model_admission.rs",
+          "back/app/llm/model_admission/decision.rs",
+          "back/app/llm/model_admission/work.rs",
           "back/app/llm/provider_admin/personal.rs",
           "back/app/llm/provider_catalog.rs",
           "back/app/llm/provider_pricing.rs",
@@ -3157,6 +3171,7 @@
       },
       {
         "files": [
+          "back/app/llm/call_read/tools.rs",
           "back/app/llm/call_reconciliation.rs",
           "back/app/llm/chat_proxy/image.rs",
           "back/app/llm/configured_embeddings.rs",
@@ -3290,7 +3305,8 @@
         "files": [
           "back/app/mcp/native.rs",
           "back/app/mcp/native/approval.rs",
-          "back/app/mcp/native/conversation_approval.rs"
+          "back/app/mcp/native/conversation_approval.rs",
+          "back/app/mcp/native/trace.rs"
         ],
         "source": "app.mcp",
         "target": "app.connection"
@@ -3425,6 +3441,7 @@
           "back/app/mcp/native.rs",
           "back/app/mcp/native/approval.rs",
           "back/app/mcp/native/audio_message.rs",
+          "back/app/mcp/native/console/work/decision.rs",
           "back/app/mcp/native/conversation_approval.rs",
           "back/app/mcp/native/desktop.rs",
           "back/app/mcp/principal.rs",
@@ -3509,6 +3526,13 @@
         ],
         "source": "app.mcp",
         "target": "core.dbadmin"
+      },
+      {
+        "files": [
+          "back/app/mcp/native/trace.rs"
+        ],
+        "source": "app.mcp",
+        "target": "core.editorial"
       },
       {
         "files": [
@@ -4648,7 +4672,8 @@
           "back/app/services/rest.rs",
           "back/app/services/service_change/generation.rs",
           "back/app/services/team_directory.rs",
-          "back/app/services/team_directory/approval/dispatch.rs"
+          "back/app/services/team_directory/approval/dispatch.rs",
+          "back/app/services/team_directory/approval/remember.rs"
         ],
         "source": "app.services",
         "target": "app.connection"
@@ -4847,6 +4872,7 @@
       {
         "files": [
           "back/app/services/authorization_read.rs",
+          "back/app/services/authorization_read/notifications.rs",
           "back/app/services/runtime_grants.rs",
           "back/app/services/team_directory/approval.rs"
         ],
@@ -5031,6 +5057,13 @@
         ],
         "source": "app.signals",
         "target": "core.events"
+      },
+      {
+        "files": [
+          "back/app/signals.rs"
+        ],
+        "source": "app.signals",
+        "target": "core.http"
       },
       {
         "files": [
@@ -9781,448 +9814,448 @@
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 634,
+        "line": 635,
         "module": "app.services",
         "name": "agent_harness_set",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 640,
+        "line": 641,
         "module": "app.services",
         "name": "agent_harness_reset",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 646,
+        "line": 647,
         "module": "app.services",
         "name": "agent_harness_get",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 652,
+        "line": 653,
         "module": "app.services",
         "name": "agent_harness_blockers",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 658,
+        "line": 659,
         "module": "app.services",
         "name": "agent_options",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 664,
+        "line": 665,
         "module": "app.services",
         "name": "agent_title_list",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 670,
+        "line": 671,
         "module": "app.services",
         "name": "agent_group_list",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 676,
+        "line": 677,
         "module": "app.services",
         "name": "agent_team_list",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 683,
+        "line": 684,
         "module": "app.services",
         "name": "audio_transcribe",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 684,
+        "line": 685,
         "module": "app.services",
         "name": "image_read",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 685,
+        "line": 686,
         "module": "app.services",
         "name": "file_to_pdf",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 703,
+        "line": 704,
         "module": "app.services",
         "name": "file_create",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 790,
+        "line": 791,
         "module": "app.services",
         "name": "services_list",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 800,
+        "line": 801,
         "module": "app.services",
         "name": "service_get",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 824,
+        "line": 825,
         "module": "app.services",
         "name": "service_connection_function_list",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 830,
+        "line": 831,
         "module": "app.services",
         "name": "service_connection_get",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 836,
+        "line": 837,
         "module": "app.services",
         "name": "service_function_get",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 842,
+        "line": 843,
         "module": "app.services",
         "name": "service_function_list",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 848,
+        "line": 849,
         "module": "app.services",
         "name": "service_impact",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 878,
+        "line": 879,
         "module": "app.services",
         "name": "file_move",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 879,
+        "line": 880,
         "module": "app.services",
         "name": "file_delete",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 880,
+        "line": 881,
         "module": "app.services",
         "name": "skill_delete",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 886,
+        "line": 887,
         "module": "app.services",
         "name": "skill_release_ownership",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 892,
+        "line": 893,
         "module": "app.services",
         "name": "skill_update",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 898,
+        "line": 899,
         "module": "app.services",
         "name": "skill_set_enabled",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 904,
+        "line": 905,
         "module": "app.services",
         "name": "skill_set_authorization",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 910,
+        "line": 911,
         "module": "app.services",
         "name": "skill_set_category_authorization",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 924,
+        "line": 925,
         "module": "app.services",
         "name": "goal_complete",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 925,
+        "line": 926,
         "module": "app.services",
         "name": "goal_update",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 926,
+        "line": 927,
         "module": "app.services",
         "name": "goal_update_suivi",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 927,
+        "line": 928,
         "module": "app.services",
         "name": "goal_delete",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 928,
+        "line": 929,
         "module": "app.services",
         "name": "goal_create",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 929,
+        "line": 930,
         "module": "app.services",
         "name": "goal_pause",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 930,
+        "line": 931,
         "module": "app.services",
         "name": "goal_resume",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 931,
+        "line": 932,
         "module": "app.services",
         "name": "goal_run_now",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 947,
+        "line": 948,
         "module": "app.services",
         "name": "topic_create",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 948,
+        "line": 949,
         "module": "app.services",
         "name": "topic_list",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 949,
+        "line": 950,
         "module": "app.services",
         "name": "topic_items_list",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1120,
+        "line": 1121,
         "module": "app.services",
         "name": "document_share",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1126,
+        "line": 1127,
         "module": "app.services",
         "name": "image_from_pdf",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1127,
+        "line": 1128,
         "module": "app.services",
         "name": "document_analyze",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1133,
+        "line": 1134,
         "module": "app.services",
         "name": "sound_generate",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1139,
+        "line": 1140,
         "module": "app.services",
         "name": "music_generate",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1146,
+        "line": 1147,
         "module": "app.services",
         "name": "image_generate",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1152,
+        "line": 1153,
         "module": "app.services",
         "name": "document_analysis_cancel",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1158,
+        "line": 1159,
         "module": "app.services",
         "name": "service_create",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1164,
+        "line": 1165,
         "module": "app.services",
         "name": "service_update",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1170,
+        "line": 1171,
         "module": "app.services",
         "name": "service_delete",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1176,
+        "line": 1177,
         "module": "app.services",
         "name": "service_connection_test",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1182,
+        "line": 1183,
         "module": "app.services",
         "name": "service_catalog_refresh",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1188,
+        "line": 1189,
         "module": "app.services",
         "name": "service_mcp_test",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1194,
+        "line": 1195,
         "module": "app.services",
         "name": "service_global_params_set",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1200,
+        "line": 1201,
         "module": "app.services",
         "name": "service_function_set",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1206,
+        "line": 1207,
         "module": "app.services",
         "name": "service_connection_create",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1212,
+        "line": 1213,
         "module": "app.services",
         "name": "service_connection_delete",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1218,
+        "line": 1219,
         "module": "app.services",
         "name": "service_connection_function_set",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1224,
+        "line": 1225,
         "module": "app.services",
         "name": "service_connection_param_delete",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1230,
+        "line": 1231,
         "module": "app.services",
         "name": "service_connection_params_set",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1236,
+        "line": 1237,
         "module": "app.services",
         "name": "service_connection_update",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1276,
+        "line": 1277,
         "module": "app.services",
         "name": "contact_create",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1364,
+        "line": 1365,
         "module": "app.services",
         "name": "memory_summarize",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1370,
+        "line": 1371,
         "module": "app.services",
         "name": "memory_remember",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1376,
+        "line": 1377,
         "module": "app.services",
         "name": "memory_forget",
         "namespace": "native_capabilities"
       },
       {
         "file": "back/app/services/native_capabilities.rs",
-        "line": 1400,
+        "line": 1401,
         "module": "app.services",
         "name": "calendar_create_event",
         "namespace": "native_capabilities"
@@ -23277,6 +23310,7 @@
         "files": [
           "front/app/llm/components/ExternalClientConfigDialog.vue",
           "front/app/llm/components/LlmActivityPanel.vue",
+          "front/app/llm/components/LlmCall.vue",
           "front/app/llm/components/LlmCallStopButton.vue",
           "front/app/llm/components/LlmCalls.vue",
           "front/app/llm/components/ProviderQuotaPanel.vue",
@@ -23301,6 +23335,7 @@
           "front/app/llm/components/CustomProviderDialog.vue",
           "front/app/llm/components/ExternalClientConfigButton.vue",
           "front/app/llm/components/LlmActivityPanel.vue",
+          "front/app/llm/components/LlmCall.vue",
           "front/app/llm/components/LlmCallStopButton.vue",
           "front/app/llm/components/LlmCalls.vue",
           "front/app/llm/components/LlmUsageManager.vue",
@@ -24085,6 +24120,7 @@
       },
       {
         "files": [
+          "front/app/work/components/ExecutionResult.vue",
           "front/app/work/components/WorkActivitySummary.vue",
           "front/app/work/components/WorkBudget.vue",
           "front/app/work/components/WorkCosts.vue",
@@ -24098,6 +24134,7 @@
       },
       {
         "files": [
+          "front/app/work/components/ExecutionResult.vue",
           "front/app/work/components/WorkActivitySummary.vue",
           "front/app/work/components/WorkDetail.vue",
           "front/app/work/components/WorkFormDialog.vue",

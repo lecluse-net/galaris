@@ -49,12 +49,13 @@ pub(super) async fn capture(
                     error_code: code,
                     error_message: match code {
                         Some("invalid_arguments") => "Invalid tool arguments.",
+                        Some("invalid_batch") => "Tool must run in a separate turn.",
                         Some("permission_denied") => "Tool approval declined or expired.",
                         Some("not_found") => "Team not found.",
                         _ => "Tool call rejected.",
                     },
                     retryable: match code {
-                        Some("invalid_arguments") => Some(true),
+                        Some("invalid_arguments" | "invalid_batch") => Some(true),
                         Some("permission_denied") => Some(false),
                         _ => None,
                     },

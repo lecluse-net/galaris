@@ -56,8 +56,8 @@ class LLMCallService {
     return response.data
   }
 
-  async getByWork(workId: string): Promise<LLMCall[]> {
-    const response = await api.get(`/llm-calls?work_id=${encodeURIComponent(workId)}`)
+  async getByWork(workId: string, signal?: AbortSignal): Promise<LLMCall[]> {
+    const response = await api.get<LLMCall[]>('/llm-calls', { signal, params: { work_id: workId, limit: 500 } })
     return response.data
   }
 

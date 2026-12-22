@@ -124,15 +124,17 @@ async fn messages(
 
     // Load provider configuration without retaining a domain row lock or a
     // second checkout from the SQL pool. Recheck the origin for the physical call.
-    let (authority, model) = resolve_model(&state, &origin, encryption, &mut body, false).await?;
+    let (authority, model, removed) =
+        resolve_model(&state, &origin, encryption, &mut body, false).await?;
 
-    let (body, tools) = provider_body_for_grant(
+    let (mut body, mut tools) = provider_body_for_grant(
         body,
         &model.model_name,
         authority.reasoning_effort.as_deref(),
         origin.directory_access(),
         origin.image_stamp(),
     )?;
+    remove_denied_tools(&mut body, &mut tools, &removed);
     let wire = serde_json::to_vec(&body)
         .map_err(|_| InferenceError::InvalidRequest("Invalid Claude Messages request."))?;
     let request = model
@@ -380,14 +382,16 @@ async fn count_tokens(
         .as_deref()
         .ok_or(InferenceError::Forbidden)?;
     let origin = EmbeddedOrigin::authenticate_request(encryption, peer, &headers, Some(&body))?;
-    let (authority, model) = resolve_model(&state, &origin, encryption, &mut body, true).await?;
-    let (body, tools) = count_body_for_grant(
+    let (authority, model, removed) =
+        resolve_model(&state, &origin, encryption, &mut body, true).await?;
+    let (mut body, mut tools) = count_body_for_grant(
         body,
         &model.model_name,
         authority.reasoning_effort.as_deref(),
         origin.directory_access(),
         origin.image_stamp(),
     )?;
+    remove_denied_tools(&mut body, &mut tools, &removed);
     let wire = serde_json::to_vec(&body)
         .map_err(|_| InferenceError::InvalidRequest("Invalid Claude token count request."))?;
     let request = model
@@ -478,13 +482,48 @@ fn with_sdk_betas(
     })
 }
 
+/// Validate the full signed SDK catalogue first. A permanently denied tool
+/// may still occur in history, but must be absent from the provider request
+/// and from the set of names accepted in the next provider response.
+fn remove_denied_tools(
+    body: &mut Map<String, Value>,
+    tools: &mut super::Tools,
+    removed: &[String],
+) {
+    if removed.is_empty() {
+        return;
+    }
+    if let super::Tools::Work {
+        names, advertised, ..
+    } = tools
+    {
+        let names = std::sync::Arc::make_mut(names);
+        for name in removed {
+            names.remove(name);
+        }
+        if names.is_empty() {
+            *advertised = false;
+            body.remove("tools");
+            body.remove("tool_choice");
+        } else if let Some(items) = body.get_mut("tools").and_then(Value::as_array_mut) {
+            items.retain(|entry| {
+                entry["name"]
+                    .as_str()
+                    .and_then(|name| name.strip_prefix("mcp__galaris__"))
+                    .is_some_and(|name| names.contains(name))
+            });
+        }
+    }
+}
+
 async fn resolve_model(
     state: &AppState,
     origin: &EmbeddedOrigin,
     encryption: &Encryption,
     body: &mut Map<String, Value>,
     count_only: bool,
-) -> Result<(EmbeddedAuthority, AdmittedModel), GatewayError> {
+) -> Result<(EmbeddedAuthority, AdmittedModel, Vec<String>), GatewayError> {
+    let mut removed = Vec::new();
     let mut transaction = state.pool.begin().await.map_err(StoreError::from)?;
     let authority = origin.authorize(&mut transaction, encryption).await?;
     if let Some(grant) = origin.claims.work_tools {
@@ -500,7 +539,10 @@ async fn resolve_model(
         for entry in body.get_mut("tools").and_then(Value::as_array_mut).into_iter().flatten() {
             let name = entry["name"].as_str().and_then(|s| s.strip_prefix("mcp__galaris__"))
                 .ok_or(InferenceError::Forbidden)?;
-            let tool = definitions.iter().find(|d| d.name == name).ok_or(InferenceError::Forbidden)?;
+            let Some(tool) = definitions.iter().find(|d| d.name == name) else {
+                removed.push(name.to_owned());
+                continue;
+            };
             entry["description"] = json!(tool.description);
             entry["input_schema"] = tool.schema.clone();
         }
@@ -526,7 +568,7 @@ async fn resolve_model(
     if model.model_code != authority.model_code {
         return Err(InferenceError::Forbidden.into());
     }
-    Ok((authority, model))
+    Ok((authority, model, removed))
 }
 
 fn call_admission<'a>(
@@ -788,15 +830,19 @@ fn accounting(
         (Some(_), UsageQuality::Partial) => UsageQuality::Partial,
         _ => UsageQuality::Unknown,
     };
-    let cost = estimate.unwrap_or_default();
+    let inference_cost = estimate.unwrap_or_default();
+    let cost = pricing.charge(inference_cost);
+    if pricing.is_subscription {
+        result.usage.cost_quality = UsageQuality::Exact;
+    }
     result.cost = cost;
     result.usage.cost = cost;
     CallAccounting {
         upstream_request_id: None,
         cost,
-        inference_cost: cost,
+        inference_cost,
         cost_estimated: true,
-        is_subscription: false,
+        is_subscription: pricing.is_subscription,
         finish_reason,
         cost_evidence: Some(pricing.evidence(&result.usage)),
     }

@@ -4,7 +4,7 @@ export const call = {
   call_type: 'chat', status: 'completed', stream: true, request_messages: [], prompt: 'User request', system_prompt: 'System instructions',
   response_text: 'Final answer', reasoning: '', tool_calls: [], raw_response: 'PRIVATE RAW TRANSPORT', finish_reason: 'stop', usage: { output_tokens: 17 },
   input_tokens: 101, output_tokens: 17, total_tokens: 118, cache_read_tokens: 23, cache_write_tokens: 0, reasoning_tokens: 0,
-  cost: 0.000123, inference_cost: 0.000456, cost_estimated: false, is_subscription: true,
+  cost: 0.000123, inference_cost: 0.000456, cost_estimated: false,
   started_at: '2026-09-01T12:00:00Z', completed_at: '2026-09-01T12:00:01Z', duration: 1, created_at: '2026-09-01T12:00:00Z', updated_at: null,
 }
 export const result = { prompt: 'Objective', system_prompt: 'Instructions', messages: [], execution_time: 1, result: 'Done', cost: 0, tools_used: [], metadata: {}, success: true }

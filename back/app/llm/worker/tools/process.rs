@@ -167,7 +167,7 @@ pub(super) async fn prepare(
     if chain
         .reads
         .iter()
-        .any(|r| r.call.policy != EffectPolicy::Read)
+        .any(|r| !r.rejected_batch() && r.call.policy != EffectPolicy::Read)
     {
         return Err(DENIED);
     }

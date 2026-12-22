@@ -124,7 +124,13 @@ pub(super) struct Source {
 struct Receipt {
     id: Uuid,
     status: String,
+    llm_id: i32,
+    fallback_profile_id: Option<i32>,
+    fallback_from_llm_id: Option<i32>,
+    finish_reason: Option<String>,
     output_retry_of: Option<String>,
+    codex_retry_of: Option<String>,
+    profile_fallback_from_call: Option<String>,
 }
 
 struct AcceptedReceipt {
@@ -363,7 +369,7 @@ async fn accepted_receipt_in(
         || accepted.number != 1
         || !ledger.cost.is_finite()
         || ledger.cost < 0.0
-        || !matches_receipts(db, &seal, scope.requester, accepted).await?
+        || !matches_receipts(db, &seal, &authority, scope.requester, accepted).await?
     {
         return Err(InferenceError::Forbidden);
     }
@@ -424,8 +430,9 @@ fn matches_frozen(
             .is_some_and(|requester| requester > 0)
         && authority.matches_conversation_inputs(&[seal.input_id])
         && authority.conversation_image.is_none()
-        && authority.profile_fallback.is_none()
-        && !authority.subscription_fallback_prepared
+        && authority.profile_fallback.as_ref().is_none_or(|secondary|
+            secondary.llm_id != round.model_id && secondary.llm_id > 0 && secondary.profile_id > 0)
+        && !authority.connection_fallback_prepared
         && !authority.manual_driver
         && authority.scheduled_worker.is_none()
         && !authority.authenticated_direct
@@ -604,6 +611,7 @@ fn round_admission(round: &RoundClaim) -> Value {
 async fn matches_receipts(
     db: &mut Tx<'_>,
     seal: &WorkObjectiveSeal,
+    authority: &InferenceAuthority,
     requester: i32,
     attempt: &AttemptSnapshot,
 ) -> Result<bool, InferenceError> {
@@ -612,20 +620,22 @@ async fn matches_receipts(
     }
     let round = &seal.round;
     let receipts = sqlx::query_as::<_, Receipt>(
-        "SELECT c.id, c.status, e.payload#>>'{request,output_retry_of}' AS output_retry_of
+        "SELECT c.id, c.status, c.llm_id, c.fallback_profile_id, c.fallback_from_llm_id, c.finish_reason,
+                e.payload#>>'{request,output_retry_of}' AS output_retry_of,
+                e.payload#>>'{request,codex_retry_of}' AS codex_retry_of,
+                e.payload#>>'{request,profile_fallback_from_call}' AS profile_fallback_from_call
          FROM public.llm_calls c JOIN public.llm_call_events e ON e.call_id=c.id AND e.sequence=1
          WHERE c.inference_attempt_id=$1 AND c.agent_run_id=$2 AND c.conversation_round_id=$2
-           AND c.agent_id=$3 AND c.requester_user_id=$4 AND c.llm_id=$5 AND c.purpose=$6
+           AND c.agent_id=$3 AND c.requester_user_id=$4 AND c.purpose=$5
            AND c.work_id IS NULL AND c.work_attempt_id IS NULL AND c.deep_session_id IS NULL
            AND c.deep_submission_id IS NULL AND c.process_run_id IS NULL AND c.media_generation_id IS NULL
-           AND NOT c.is_subscription AND c.cost>=0 AND e.payload->>'runtime'='rust'
-         ORDER BY c.started_at,c.id",
+           AND c.cost>=0 AND e.payload->>'runtime'='rust'
+         ORDER BY e.inference_sequence",
     )
     .bind(attempt.id)
     .bind(round.round_id)
     .bind(round.agent_id)
     .bind(requester)
-    .bind(round.model_id)
     .bind(PURPOSE)
     .fetch_all(&mut **db)
     .await
@@ -633,20 +643,48 @@ async fn matches_receipts(
     if receipts.len() != attempt.call_ids.len() {
         return Ok(false);
     }
-    let mut previous: Option<Uuid> = None;
+    // Each attempt is a single chain. Corrections and credential renewals keep
+    // the same model. Only a rejected primary can lead to the frozen alternate.
+    let mut alternate = None;
     for (index, (receipt, id)) in receipts.iter().zip(&attempt.call_ids).enumerate() {
-        let expected_status = if index + 1 == receipts.len() {
-            "completed"
+        let last = index + 1 == receipts.len();
+        if receipt.id != *id || receipt.status != if last { "completed" } else { "failed" } {
+            return Ok(false);
+        }
+        let mut output = None;
+        let mut renewal = None;
+        let mut replacement = None;
+        if let Some(previous) = index.checked_sub(1).map(|pos| &receipts[pos]) {
+            let predecessor = Some(previous.id.to_string());
+            match previous.finish_reason.as_deref() {
+                Some("structured_output_rejected") => output = predecessor,
+                Some("codex_auth_rejected") => renewal = predecessor,
+                Some("profile_fallback_eligible") if alternate.is_none() => {
+                    let Some(secondary) = authority.profile_fallback.as_ref() else {
+                        return Ok(false);
+                    };
+                    alternate = Some(secondary);
+                    replacement = predecessor;
+                }
+                _ => return Ok(false),
+            }
+        }
+        // The rejected primary records the target profile before the
+        // replacement obtains its own permit. Only the replacement has a source model.
+        let profile = if receipt.finish_reason.as_deref() == Some("profile_fallback_eligible") {
+            authority.profile_fallback.as_ref()
         } else {
-            "failed"
+            alternate
         };
-        if receipt.id != *id
-            || receipt.status != expected_status
-            || receipt.output_retry_of != previous.map(|id| id.to_string())
+        if receipt.llm_id != alternate.map_or(round.model_id, |model| model.llm_id)
+            || receipt.fallback_profile_id != profile.map(|model| model.profile_id)
+            || receipt.fallback_from_llm_id != alternate.map(|_| round.model_id)
+            || receipt.output_retry_of != output
+            || receipt.codex_retry_of != renewal
+            || receipt.profile_fallback_from_call != replacement
         {
             return Ok(false);
         }
-        previous = Some(receipt.id);
     }
     Ok(true)
 }

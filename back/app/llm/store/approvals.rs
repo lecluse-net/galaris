@@ -91,8 +91,12 @@ async fn requests(
                 CASE WHEN q.context_key LIKE 'work:%'
                      THEN (w.data#>>'{native_wait,operation_id}')::uuid ELSE q.id END AS operation,
                 (q.context_key NOT LIKE 'work:%' OR
-                    (q.capability_name IN ('team_list','team_members','agent_list')
-                     AND q.remember_configuration_fingerprint IS NOT NULL)) AS remember
+                    (q.remember_configuration_fingerprint IS NOT NULL AND EXISTS (
+                        SELECT FROM agents owner
+                        JOIN connections account ON account.agent_id=owner.id AND account.active
+                        WHERE owner.id=q.agent_id AND account.id=q.connection_id AND account.service_id=q.service_id
+                          AND owner.user_id=q.approver_user_id AND owner.deleted_at IS NULL
+                    ))) AS remember
            FROM llm_inferences i
            JOIN llm_inference_attempts a ON a.inference_id=i.id AND a.number=i.generation
            LEFT JOIN work_attempts w ON i.authority->>'source_kind'='work'

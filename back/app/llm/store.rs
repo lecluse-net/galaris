@@ -14,6 +14,7 @@ use crate::app::harness::{
 };
 
 mod historical;
+pub(super) use historical::legacy_connection_denial;
 pub(crate) mod managed;
 pub(crate) mod approvals;
 pub(crate) mod profile_controls;
@@ -38,12 +39,13 @@ pub(crate) use journal::specialist;
 pub(crate) use journal::voice::cancel_voice_calls_in;
 pub(crate) use journal::{
     CallAccounting, CallAdmission, DecisionTrace, DecisionUnavailableReason, DetachedCall,
-    OutputRetryDecision, OutputRetryTicket, ProfileFallbackReason, account_run_calls, usage_for_calls,
+    NativeCodexFollowup, OutputRetryDecision, OutputRetryTicket, ProfileFallbackReason, account_run_calls, usage_for_calls,
 };
 #[cfg(test)]
 mod tests;
 
 const LEASE_SECONDS: i32 = 30;
+pub(super) const CONNECTION_FALLBACK_REASON: &str = "primary model connection unavailable";
 pub(super) const PRIORITY_AGE_SECONDS: i32 = 30;
 pub(crate) const REQUEST_VERSION: &str = "galaris.rust-inference-request/v1";
 pub(crate) const CHANGES_CHANNEL: &str = "galaris_inference_changed";
@@ -152,9 +154,9 @@ pub(crate) struct InferenceAuthority {
     /// The authorized profile route frozen before queuing the request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile_fallback: Option<super::profile_selection::FallbackModel>,
-    /// Preparation resolved a personal subscription denial to its frozen paygo route.
-    #[serde(skip_serializing_if = "is_false")]
-    pub subscription_fallback_prepared: bool,
+    /// The primary connection was denied before transport. Resume on the frozen alternate.
+    #[serde(alias = "subscription_fallback_prepared", skip_serializing_if = "is_false")]
+    pub connection_fallback_prepared: bool,
     /// The exact Messenger input frozen for a source-owned conversation round.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation_input_id: Option<Uuid>,
@@ -183,6 +185,30 @@ impl InferenceAuthority {
 
     pub(crate) fn has_conversation_inputs(&self) -> bool {
         self.conversation_input_id.is_some() || !self.conversation_input_ids.is_empty()
+    }
+
+    pub(super) fn native_work_claim(&self) -> Option<&Value> {
+        if self.authenticated_direct || self.manual_driver || self.messenger_origin
+            || self.scheduled_worker.is_some() || self.has_conversation_inputs()
+            || self.source_kind.as_deref() != Some("work")
+        {
+            return None;
+        }
+        let proof = self.origin_claim.as_ref()?;
+        let claim = &proof["claim"];
+        (claim["driver"] == "internal" && claim["work_id"].as_str()? == self.source_id.as_deref()?)
+            .then_some(proof)
+    }
+
+    pub(super) fn native_objective_claim(&self) -> Option<&Value> {
+        if self.authenticated_direct || self.manual_driver || self.messenger_origin
+            || self.scheduled_worker.is_some() || self.conversation_input_id.is_none()
+            || self.source_kind.as_deref() != Some("conversation")
+        {
+            return None;
+        }
+        let seal = self.origin_claim.as_ref()?;
+        (seal["kind"] == "work_objective").then_some(&seal["round"])
     }
 
     pub(super) fn native_chat_claim(&self) -> Option<&Value> {
@@ -1607,10 +1633,11 @@ fn validate_authority(authority: &InferenceAuthority) -> Result<(), StoreError> 
             .as_ref()
             .is_some_and(|claim| !claim.is_object())
         || (authority.manual_driver && authority.origin_claim.is_none())
-        || (authority.subscription_fallback_prepared
+        || (authority.connection_fallback_prepared
             && (!authority.authenticated_direct || authority.profile_fallback.is_none()))
         || authority.profile_fallback.as_ref().is_some_and(|fallback| {
-            (!authority.authenticated_direct && authority.native_chat_claim().is_none())
+            (!authority.authenticated_direct && authority.native_chat_claim().is_none()
+                && authority.native_work_claim().is_none() && authority.native_objective_claim().is_none())
                 || authority.requester_user_id.is_none()
                 || authority.manual_driver
                 || fallback.profile_id < 1

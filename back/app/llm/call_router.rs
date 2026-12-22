@@ -90,7 +90,7 @@ async fn detail(
         id: Some(raw.parse().map_err(|_| invalid_filters(&headers))?),
         ..Default::default()
     };
-    let call = call_read::list(&mut tx, owner, query)
+    let mut call = call_read::list(&mut tx, owner, query)
         .await?
         .pop()
         .ok_or_else(|| {
@@ -106,6 +106,7 @@ async fn detail(
                 ),
             )
         })?;
+    call_read::tools::attach(&mut tx, state.encryption.as_deref(), std::slice::from_mut(&mut call)).await?;
     tx.commit().await?;
     Ok(Json(call))
 }
@@ -151,7 +152,11 @@ async fn list(
             _ => (),
         }
     }
-    let calls = call_read::list(&mut tx, owner, selection).await?;
+    let scoped = selection.round.is_some() || selection.work_id.is_some();
+    let mut calls = call_read::list(&mut tx, owner, selection).await?;
+    if scoped {
+        call_read::tools::attach(&mut tx, state.encryption.as_deref(), &mut calls).await?;
+    }
     tx.commit().await?;
     Ok(Json(calls))
 }

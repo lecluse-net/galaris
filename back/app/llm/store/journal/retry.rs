@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{CallAdmission, Lease, Operation, StoreError, admit_owned_call};
@@ -91,7 +91,7 @@ pub(super) async fn retry_predecessor(
 }
 
 pub(super) async fn admit_retry(
-    connection: &mut PgConnection,
+    connection: &mut Transaction<'_, Postgres>,
     lease: &Lease,
     operation: &Operation,
     admission: &CallAdmission<'_>,
@@ -109,6 +109,9 @@ pub(super) async fn admit_retry(
     request.remove("codex_retry_of");
     request.remove("manual_recovery_of");
     request.remove("tool_continuation_of");
+    // Only the replacement for the failed call shares its request allowance.
+    // Subsequent turns keep the fallback columns but spend their own call.
+    request.remove("profile_fallback_from_call");
     request.insert(marker.into(), json!(rejected_call));
     let call_id = admit_owned_call(
         connection,
@@ -127,7 +130,7 @@ pub(super) async fn admit_retry(
         .bind(predecessor.fallback_profile_id)
         .bind(predecessor.fallback_from_llm_id)
         .bind(reason)
-        .execute(connection)
+        .execute(&mut **connection)
         .await?;
     }
     Ok(call_id)

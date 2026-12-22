@@ -335,7 +335,7 @@ where
             }
             Err(error) => result.fail(*error),
         }
-        let accounting = account_physical(&mut result, model.pricing, false);
+        let accounting = account_physical(&mut result, model.pricing);
         let receipt = reply.as_ref().ok();
         store
             .settle_personal_audio_call(

@@ -536,7 +536,7 @@ async fn reserve(
         let mut previous_request: InferenceRequest =
             serde_json::from_value(frozen).map_err(|_| LaunchError::Unsupported)?;
         if old.attempt_id != previous
-            || old.driver != driver
+            || old.driver != target.driver
             || old.agent_id != work.agent_id
             || old.work_id != id
             || !old.permits(&previous_request)

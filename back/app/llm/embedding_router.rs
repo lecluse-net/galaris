@@ -347,7 +347,7 @@ impl Accepted {
                 result.fail(error);
             }
             result.execution_time = started.elapsed().as_secs_f64();
-            let accounting = account_physical(&mut result, model.pricing, false);
+            let accounting = account_physical(&mut result, model.pricing);
             store
                 .settle_embedding_call(
                     &call,

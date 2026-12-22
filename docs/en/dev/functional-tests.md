@@ -12,6 +12,101 @@ a voice message without a caption and the following text. A failed offset write
 must roll back the message's files too. A caption must never trigger a text
 reply, even after contact approval.
 
+Run `make tests ARGS=postgres_chat_http_plain_codex_greeting` to send a
+greeting and a directory lookup in the same private conversation. The
+simulated provider checks that optional arguments and open dictionaries
+are preserved. It receives the result of `team_list` before the second
+reply. Chat delivers both replies without creating a Work.
+
+Run `make tests ARGS=postgres_chat_http_plain_work_run_codex` to check the
+tools offered to a synthetic ChatGPT provider in a private conversation.
+The test covers a single Work created through `work_run`, the receipt sent
+back to the model and delivery of the reply. An HTTP 429 before the tool call
+must preserve the authorized tools on the fallback profile. After creation,
+the fallback must receive the receipt without repeating the action, including
+when the provider signals `usage_limit_reached` in a stream.
+If the execution model is missing, Chat receives the rejection and no Work is created.
+
+During the next model call and again after delivery, the test reads Chat
+activity, round steps and LLM calls over HTTP. It checks the name, arguments
+and result of the same `work_run` operation. Revoking the tool must hide
+its arguments and output on the next read. Public events retain the name
+and outcome.
+
+End-to-end scenarios use the same profile for Chat and execution. They check
+the SystemOne decision, the Work's `team_list` call and the final notification.
+A 429 after the tool call passes its result to the same tier on the fallback
+profile. Another case asks for clarification before execution. Receiving the
+same reply twice must trigger a single new routing decision with the answer.
+The classifier asks for clarification whenever that choice is available.
+Once the requester answers, it must choose an organization and continue in
+`EXEC:high`. Both decisions, their prompts and answers must appear in Work
+history. The test checks the `team_list` page after the profile switch.
+
+The `postgres_work_scheduled_goal_admission` and
+`postgres_work_goal_decision_dispatch` scenarios check that neither the
+decision provider nor the text model can ask for clarification when a
+scheduled Work has no recipient. The
+`postgres_chat_http_plain_work_run_codex_recovers_from_truncated_decision`
+scenario simulates truncated input. The profile allows text fallback and
+the requester has an active connection separate from the catalog entry.
+The journal must link both calls to one attempt and the Work must finish.
+If the requester disables that connection while the decision is in progress,
+the fallback must never reach the provider.
+
+The test compares the inference value with the amount charged. The
+simulated provider checks that the request carries no billing flag.
+Run `make tests ARGS=postgres_chat_http_plain_work_run_quota_then_codex`
+to check that tools remain available after an HTTP 402 when the connection
+order is reversed.
+Run `make tests ARGS=postgres_chat_http_plain_codex_explicit` to exercise
+structured preparation for `@exec` with and without a quota rejection.
+
+The `postgres_chat_http_plain_work_uses_the_durable_dispatcher` filter checks
+that a text model can ask a distinct follow-up while avoiding answered questions
+and duplicates within a single message.
+It replies to the first reminder, then sends a saved draft without an explicit target
+after the second reminder. It checks that the same Work resumes, retries have no duplicate
+effect, stale references are rejected, and an ambiguous draft is preserved when two
+Works await answers in the same room.
+
+Run `make tests-front-components ARGS='chat-recovery.spec.mjs execution.spec.mjs llm-calls.spec.mjs work-panel.spec.mjs --project chromium'`
+to check Chat headers, steps, tool arguments and results in LLM calls, dispatch
+calls in a paused Work and reopening each view. These tests use real components
+with synthetic HTTP responses. They also cover read permissions, revoked access
+and keyboard navigation. A late HTTP response must never restore a call archived
+during the request.
+
+Run `make tests-e2e ARGS='chat.spec.mjs --project=chromium -g "conversation admission runs|ordinary replies resume|Work tool details remain"'`
+to check the assembled application. The browser sends a request and finds the same
+Work ID in the tool receipt and the durable journal. It opens the steps and the LLM
+call before and after reload, then reads the routing decision in the Work. Another
+journey answers two questions with Enter, restoring the second draft after reload.
+Both answers must reach the executor in a single execution of the same Work. The last
+journey checks that a rejected call remains visible during and after execution
+without exposing the rejected arguments. The server and PostgreSQL are isolated
+and the provider is simulated.
+
+Run `make tests ARGS=postgres_running_calls_http` to check that running calls
+expose the charge and inference value. The billing flag stays inside accounting.
+The test also covers legacy denial reasons. Run
+`make tests ARGS=postgres_work_management_reads_legacy_attempts` to verify that
+the Work activity for incoming mail reports the fallback without disclosing
+the billing mode.
+
+Run `make tests ARGS=cold_start_builds_the_first_worker_http_client` to
+verify in a fresh process that the first worker can build its HTTP client
+before any other connector starts.
+
+Run `make tests ARGS=postgres_work_http_live_pause_resume` to exercise the
+PostgreSQL listener and pause and resume a Work during a provider call.
+For a second Work the test interrupts the worker before it applies the result.
+Once the receipt is durable and the lease expires, the restarted worker
+completes the Work. Two duplicate notifications leave the result, attempt
+count and physical call count unchanged.
+`make tests ARGS=postgres_chat_http_work_resume_survives` also covers
+restarting a queued Work from Chat and revoked permissions.
+
 Run `make tests ARGS=postgres_chat_http_plain_work_run` to follow a Chat
 request through its completion notice. Rig handles Chat and routing. The
 Claude CLI executes the Work. The scenarios cover amendments while waiting,
@@ -40,7 +135,9 @@ message. Changing the acknowledgement must return a conflict and leave the
 revision intact.
 
 `make tests ARGS=postgres_chat_text_directory` compares the tool usage count
-with the call journal, including revocation before delivery. The
+with the call journal, including revocation before delivery. After a later
+message, the header and steps of a failed turn must retain executed tools.
+A proposal for a disabled tool remains absent. The
 `postgres_agent_official_claude_deep_resumes` scenarios follow a directory
 proposal through a human decision. Its public ID stays stable and a late
 reply cannot count it twice. The tool list omits arguments and private results.
@@ -1290,8 +1387,34 @@ identical generated TypeScript contract. `test_functional_projection.py` also ch
 composition of both upgrade generations, rollback and persistent revocations.
 `test_source_domain_boundaries.py` covers the five HTTP audit reproductions, positive and
 foreign-scope reads, Calendar and secret-free metadata. Permission choices also check
-buttons, typed replies and interrupted delivery after revocation; restoring authority
+buttons, typed replies and interrupted delivery after revocation. Restoring authority
 never replays an old answer.
+
+In `e2e/specs/chat.spec.mjs`, a Work launched from Chat requests `image_generate`.
+Each of the four choices is exercised by keyboard after reopening on mobile. The test
+checks the original room, seven simulated minutes without an inactivity warning,
+the tool receipt and the catalogue sent to the next model call. The synthetic provider
+counts one generation after approval and none after denial. An independent revocation
+during the wait must prevent dispatch.
+
+The PostgreSQL scenarios `postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_function`
+and `postgres_work_http_mixed_media_batch_preserves_the_approved_image_and_recovers`
+cover private fallback for archived or shared rooms, the scope of remembered choices
+and recovery from an incompatible tool batch. The Work inspects the image metadata,
+converts the image to PDF and delivers both links in its final answer. A variant
+lists the private folder before conversion and corrects an invalid destination.
+The model receives the result without repeating image generation. The MCP test
+checks receipts after JSONB storage, private reads and loss of access to a listed
+file. Messenger tests exercise two concurrent
+requests and duplicate delivery. The `document-authorization.spec.mjs` and
+`tool-authorizations.spec.mjs` journeys check reopening the original thread and the
+effective rule in Permissions.
+
+`postgres_pool_isolates_interrupted_requests` interrupts transaction startup on a
+single PostgreSQL connection and separately triggers a SQL error. It checks that
+the next request has a clean transaction in both cases, with and without
+`DB_POOL_PRE_PING`. `postgres_chat_room_work_reads_external_history_under_live_membership`
+exercises the Chat panels during a concurrent room update and after access revocation.
 
 `e2e/specs/rbac-isolation.spec.mjs` opens assembled application functions using a distinct
 role for each reader/operator, including Lab sections, settings, users and RBAC management.
@@ -2696,8 +2819,8 @@ runs without a work item or round retain their owner, and direct dialogues keep 
 protected capacity and text/voice identities. Each journey covers both durable
 inference and direct text calls.
 Process, server-owned source, agent, restored requester and authenticated user
-ownership use the same scenario. Traces preserve the requester for non-subscription
-calls; a server-owned source derived from a round remains background work.
+ownership use the same scenario. Traces preserve the requester of each call.
+A server-owned source derived from a round remains background work.
 
 `test_embedded_claude_lineage` uses the OpenAI-compatible agent API in
 JSON and SSE modes with both embedded harnesses. The scenario checks the result,

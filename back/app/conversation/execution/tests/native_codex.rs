@@ -1,4 +1,4 @@
-use super::super::{NATIVE_TEXT_WORKER, enqueue_round, native_round_subscriber};
+use super::super::{NATIVE_TEXT_WORKER, enqueue_round, native_round_source};
 use super::{Room, test_pool};
 use crate::{
     app::{
@@ -114,7 +114,7 @@ async fn postgres_native_codex_journal_requires_exact_current_input_and_creates_
         .unwrap();
     transaction.commit().await.unwrap();
     let claim = store.claim(id).await.unwrap().unwrap();
-    let witness = native_round_subscriber(&pool, id, &request, &claim.authority)
+    let witness = native_round_source(&pool, id, &request, &claim.authority)
         .await
         .unwrap();
     let native = admit_native_codex_model(&pool, Some(&encryption), &request, &witness)

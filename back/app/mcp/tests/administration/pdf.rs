@@ -26,6 +26,7 @@ pub(super) async fn exercise(
     image::RgbaImage::from_pixel(120, 60, image::Rgba([70, 200, 16, 128]))
         .write_to(&mut buffer, image::ImageFormat::Png)
         .unwrap();
+    let bytes = buffer.into_inner();
     let mut tx = pool.begin().await?;
     let uri = managed::create(
         &mut tx,
@@ -35,7 +36,7 @@ pub(super) async fn exercise(
             agent_id: agent,
             name: "test.png",
             media_type: "image/png",
-            content: buffer.into_inner(),
+            content: bytes.clone(),
         },
     )
     .await
@@ -73,8 +74,40 @@ pub(super) async fn exercise(
         let pdf = managed::file_id(receipt["uri"].as_str().unwrap()).unwrap();
         assert_ne!(id, pdf);
         assert_eq!(*output.get_or_insert(pdf), pdf);
+
+        // A subsequent model turn must accept the original tool output, even
+        // after the conversion memo has made a round trip through JSONB.
+        let args = json!({"source":uri,"destination":"file://"});
+        let prior = &result["result"]["structuredContent"]["result"];
+        let mut tx = pool.begin().await?;
+        let verified = crate::app::file_share::pdf::convert(
+            &mut tx,
+            agent,
+            None,
+            args.as_object().unwrap(),
+            Some(prior),
+        )
+        .await
+        .expect("valid conversion receipt");
+        assert_eq!(&verified, prior);
+        let mut changed = receipt.clone();
+        changed["page_count"] = json!(2);
+        let forged = Value::String(changed.to_string());
+        assert!(matches!(
+            crate::app::file_share::pdf::convert(
+                &mut tx,
+                agent,
+                None,
+                args.as_object().unwrap(),
+                Some(&forged),
+            )
+            .await,
+            Err(crate::app::harness::contracts::InferenceError::Forbidden)
+        ));
+        tx.rollback().await?;
     }
     let pdf = output.unwrap();
+    Box::pin(check_private_files(pool, client, url, token, agent, &uri, pdf, &bytes)).await?;
     let mut tx = pool.begin().await?;
     let mut download = managed::open_owned(&mut tx, &root, agent, pdf)
         .await
@@ -192,6 +225,97 @@ pub(super) async fn exercise(
     ] {
         sqlx::query(sql).bind(&files).execute(pool).await?;
     }
+    Ok(())
+}
+
+async fn check_private_files(
+    pool: &PgPool,
+    client: &Client,
+    url: &str,
+    token: &str,
+    agent: i32,
+    uri: &str,
+    pdf: Uuid,
+    bytes: &[u8],
+) -> Result<(), sqlx::Error> {
+    let file = |name: &str, arguments: Value| {
+        legacy(
+            client,
+            url,
+            token,
+            "tools/call",
+            json!({"name":name,"arguments":arguments}),
+        )
+    };
+    let parse = |reply: Value| -> Value {
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        serde_json::from_str(reply["result"]["structuredContent"]["result"].as_str().unwrap())
+            .unwrap()
+    };
+    let info = parse(response(file("file_info", json!({"uri":uri})), StatusCode::OK).await);
+    assert_eq!(info["uri"], uri);
+    assert_eq!(info["name"], "test.png");
+    assert_eq!(info["size"], bytes.len());
+    let read = parse(response(file("file_read", json!({"uri":uri})), StatusCode::OK).await);
+    assert_eq!(read["encoding"], "base64");
+    assert_eq!(read["uri"], uri);
+    assert_eq!(
+        read["content"],
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+    );
+    for name in ["file_info", "file_read"] {
+        for invalid in [format!("{uri}#fragment"), format!("file://{}", Uuid::new_v4())] {
+            let denied = response(file(name, json!({"uri":invalid})), StatusCode::OK).await;
+            assert_eq!(denied["result"]["isError"], true, "{denied}");
+            assert!(!denied.to_string().contains("test.png"));
+        }
+    }
+
+    let mut seen = std::collections::BTreeSet::new();
+    let mut cursor = String::new();
+    loop {
+        let args = json!({"uri":"file://","max_entries":1,"cursor":cursor});
+        let page = parse(response(file("file_list", args), StatusCode::OK).await);
+        assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+        assert!(seen.insert(page["entries"][0]["uri"].as_str().unwrap().to_owned()));
+        if page["truncated"] == false {
+            break;
+        }
+        cursor = page["next_cursor"].as_str().unwrap().to_owned();
+    }
+    assert!(seen.contains(uri) && seen.contains(&format!("file://{pdf}")));
+
+    let listing = parse(response(file("file_list", json!({"uri":"file://"})), StatusCode::OK).await);
+    let mut tx = pool.begin().await?;
+    let (other, manager): (i32, i32) = sqlx::query_as(
+        "INSERT INTO agents(code, user_id, title_id, first_name, last_name)
+         SELECT gen_random_uuid()::text,user_id,title_id,'Another','Reader' FROM agents
+         WHERE id=$1 RETURNING id,user_id",
+    )
+    .bind(agent)
+    .fetch_one(&mut *tx)
+    .await?;
+    let arguments = |uri: &str| json!({"uri":uri}).as_object().unwrap().clone();
+    for tool in ["file_info", "file_read"] {
+        for (reader, user) in [(other, Some(manager)), (agent, None)] {
+            assert!(matches!(
+                managed::read(&mut tx, reader, user, tool, arguments(uri), None).await,
+                Err(crate::app::harness::contracts::InferenceError::Forbidden)
+            ));
+        }
+    }
+
+    // Losing an entry invalidates the previously disclosed page.
+    assert!(listing["entries"].as_array().unwrap().iter().any(|entry| entry["uri"] == uri));
+    sqlx::query("DELETE FROM file_owners WHERE file_id=$1")
+        .bind(managed::file_id(uri).unwrap())
+        .execute(&mut *tx)
+        .await?;
+    assert!(matches!(
+        managed::read(&mut tx, agent, Some(manager), "file_list", arguments("file://"), Some(&listing)).await,
+        Err(crate::app::harness::contracts::InferenceError::Forbidden)
+    ));
+    tx.rollback().await?;
     Ok(())
 }
 

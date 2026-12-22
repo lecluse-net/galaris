@@ -14,22 +14,47 @@ use crate::app::{
 
 pub(in crate::app::work) mod planner;
 
-fn cleaned(decision: &Value, language: &str) -> Option<Vec<String>> {
+fn question_key(question: &str) -> String {
+    question
+        .trim()
+        .trim_end_matches(['?', '？'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn cleaned(decision: &Value, language: &str, history: &[Value]) -> Option<Vec<String>> {
     let values = decision["clarification_questions"].as_array()?;
     if values.len() > 3 {
         return None;
     }
+    let mut seen: std::collections::HashSet<_> = history
+        .iter()
+        .filter(|turn| {
+            turn["answer"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+        })
+        .filter_map(|turn| turn["questions"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(question_key)
+        .collect();
     let mut questions = Vec::new();
     for q in values {
         let q = q.as_str()?.trim();
         if q.chars().count() > 2_000 {
             return None;
         }
-        if !q.is_empty() {
+        let key = question_key(q);
+        if !key.is_empty() && seen.insert(key) {
             questions.push(q.to_owned());
         }
     }
-    if questions.is_empty() {
+    // Never substitute another stock prompt if the dispatcher sent only
+    // previously answered questions, even if the request language changed.
+    if seen.is_empty() {
         questions.push(
             match language {
                 "fr" => "Quel résultat attendez-vous et quel périmètre faut-il couvrir ?",
@@ -41,6 +66,22 @@ fn cleaned(decision: &Value, language: &str) -> Option<Vec<String>> {
     }
     Some(questions)
 }
+
+#[test]
+fn answered_scope_cannot_be_requested_again_as_a_default_or_duplicate() {
+    let history = [json!({"questions":["Which gallery?"],"answer":"North."})];
+    for values in [
+        json!([]),
+        json!([" "]),
+        json!(["Which  gallery ?", "WHICH GALLERY?"]),
+    ] {
+        let decision = json!({"clarification_questions":values});
+        assert!(cleaned(&decision, "fr", &history).unwrap().is_empty());
+        assert_eq!(cleaned(&decision, "fr", &[]).unwrap().len(), 1);
+    }
+}
+
+pub(super) const REPEATED_QUESTION: &str = "The dispatcher requested clarification again without asking a new question.";
 
 pub(super) async fn park(
     db: &mut Tx<'_>,
@@ -54,15 +95,25 @@ pub(super) async fn park(
     let language = projection["decision"]["language"]
         .as_str()
         .ok_or(InferenceError::Forbidden)?;
-    let questions = cleaned(&projection["decision"], language).ok_or(InferenceError::Forbidden)?;
-    let (room,anchor,number):(Uuid,Uuid,i32)=sqlx::query_as(
-        "SELECT r.room_id,w.messenger_message_id,w.attempt_count FROM public.work w
+    let (room,anchor,number,history):(Uuid,Uuid,i32,Option<Value>)=sqlx::query_as(
+        "SELECT r.room_id,w.messenger_message_id,w.attempt_count,w.data->'clarifications' FROM public.work w
          JOIN public.conversation_work_links l ON l.work_id=w.id AND l.id=$2
          JOIN public.conversation_rounds r ON r.id=l.round_id
          WHERE w.id=$1 AND w.status='CREATE' AND w.lease_token=$3 AND w.lease_expires_at>clock_timestamp()
            AND NOT w.paused AND NOT w.cancel_requested AND w.deleted_at IS NULL")
         .bind(work.work_id).bind(link.id).bind(work.lease_token)
         .fetch_optional(&mut **db).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
+    let history = history
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let questions =
+        cleaned(&projection["decision"], language, history).ok_or(InferenceError::Forbidden)?;
+    if questions.is_empty() {
+        // A request for clarification is never an execution grant.
+        return Err(InferenceError::InvalidRequest(REPEATED_QUESTION));
+    }
     if !valid_chat_work_source_in(db, work.work_id, work.attempt_id)
         .await
         .map_err(storage)?
@@ -141,13 +192,10 @@ pub(crate) async fn answer(
     store: &InferenceStore,
     target: &Target,
     message: Uuid,
-    anchor: Option<Uuid>,
+    pending: clarification::Pending,
     text: &str,
     encryption: Option<&Encryption>,
 ) -> Result<(), LaunchError> {
-    let pending = clarification::pending(db, target, anchor)
-        .await?
-        .ok_or(LaunchError::Conflict)?;
     if pending.planner {
         return planner::resume(
             db,
@@ -263,7 +311,9 @@ pub(crate) async fn answer(
         run,
         executor,
         DispatchStart {
+            clarification_answered: true,
             profile: target_model.profile,
+            executor_driver: target_model.executor_driver,
             contact_infos,
             choices,
             language: dispatch.language,

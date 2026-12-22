@@ -47,6 +47,70 @@ struct Batch {
     queued: std::collections::VecDeque<(EffectCall, Binding)>,
 }
 
+// These handlers own a continuation or a separate provider permit. Reject
+// an incompatible batch before reserving any action or requesting consent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Single {
+    Desktop,
+    Console,
+    Screenshot,
+    ServiceSkill,
+    Media,
+    File,
+    Probe,
+    Mail,
+    Process,
+    Summary,
+    Delegate,
+    MailChange,
+    Input,
+    ConversationStart,
+}
+
+fn single_turn(context: &Context, call: &EffectCall, binding: &Binding) -> Option<Single> {
+    let name = call.tool_name.as_str();
+    if native::desktop::is_tool(name) {
+        return Some(Single::Desktop);
+    }
+    if native::console::command(name) {
+        return Some(Single::Console);
+    }
+    if native::service_skill::direct(binding) {
+        return Some(Single::ServiceSkill);
+    }
+    #[cfg(target_os = "linux")]
+    if native::audio_message::direct(binding)
+        || matches!(
+            name,
+            "image_read" | "audio_listen" | "audio_transcribe" | "video_read"
+        )
+    {
+        return Some(Single::Media);
+    }
+    match name {
+        #[cfg(target_os = "linux")]
+        "chat_screenshot" => Some(Single::Screenshot),
+        #[cfg(target_os = "linux")]
+        "messenger_room_send_file" | "messenger_send_file_to_user" => Some(Single::File),
+        _ if native::probe::required(call, binding) => Some(Single::Probe),
+        _ if native::is_mail_read(name) => Some(Single::Mail),
+        "mail_reply" | "mail_forward" | "mail_send" | "mail_set_flags" | "mail_move"
+        | "mail_trash" => Some(Single::MailChange),
+        "process_prepare" => Some(Single::Process),
+        "process_start_conversation" if matches!(context, Context::Conversation { .. }) => {
+            Some(Single::ConversationStart)
+        }
+        "memory_summarize" => Some(Single::Summary),
+        "goal_ask_referrer" | "process_activity_question" => Some(Single::Input),
+        _ if matches!(context, Context::Work { .. })
+            && (name == "work_run" || native::is_peer(call)) =>
+        {
+            Some(Single::Delegate)
+        }
+        _ => None,
+    }
+}
+
 pub(super) struct PendingBatch {
     turn: Turn,
     chain: Chain,
@@ -363,17 +427,30 @@ impl Turn {
         mut chain: Chain,
         mut batch: Batch,
     ) -> Result<Progress, InferenceError> {
-        if batch.queued.iter().any(|(call, _)| native::desktop::is_tool(&call.tool_name)) {
-            if batch.queued.len() != 1 {
-                return Err(InferenceError::InvalidRequest("Use one desktop action per turn."));
+        let single = batch
+            .queued
+            .iter()
+            .find_map(|(call, binding)| single_turn(&self.context, call, binding));
+        if single.is_some() && batch.queued.len() > 1 {
+            let key = encryption.ok_or(InferenceError::Forbidden)?;
+            self.verify(tx, Some(key)).await?;
+            // Return one matching tool result per proposal. Keep all earlier
+            // receipts and count every proposal against the normal budget.
+            for (call, binding) in batch.queued {
+                let rejected = Outcome::Rejected(Value::String(Read::SEPARATE_TURN.into()));
+                chain.record(call, binding, rejected, None)?;
             }
+            self.trace_tools(tx, &chain.reads[batch.first..]).await?;
+            return self
+                .advance(tx, chain, batch.first, key)
+                .await
+                .map(Progress::Continue);
+        }
+        if single == Some(Single::Desktop) {
             let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(desktop::prepare(tx, self, chain, call, binding, encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
-        if batch.queued.iter().any(|(call, _)| native::console::command(&call.tool_name)) {
-            if batch.queued.len() != 1 {
-                return Err(InferenceError::InvalidRequest("Run Console commands in a separate turn."));
-            }
+        if single == Some(Single::Console) {
             let (call, binding) = batch.queued.front().ok_or(InferenceError::Forbidden)?;
             let key = encryption.ok_or(InferenceError::Forbidden)?;
             self.verify(tx, Some(key)).await?;
@@ -388,16 +465,18 @@ impl Turn {
             }
         }
         #[cfg(target_os="linux")]
-        if batch.queued.iter().any(|(call,_)|call.tool_name=="chat_screenshot") {
-            if batch.queued.len()!=1 {return Err(InferenceError::InvalidRequest("Request a screenshot separately."))}
+        if single == Some(Single::Screenshot) {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(screenshot::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
-        if matches!(self.context, Context::Conversation { .. })
-            && batch.queued.iter().any(|(call,_)|call.tool_name=="process_start_conversation")
-            && (batch.queued.len()!=1 ||
-                !chain.reads.iter().any(|read|read.call.tool_name=="process_prepare" && read.content["status"]=="ready") ||
-                chain.reads.iter().any(|read|read.call.policy!=EffectPolicy::Read && read.call.tool_name!="process_prepare"))
+        if single == Some(Single::ConversationStart)
+            && (!chain.reads.iter().any(|read| {
+                read.call.tool_name == "process_prepare" && read.content["status"] == "ready"
+            }) || chain.reads.iter().any(|read| {
+                !read.rejected_batch()
+                    && read.call.policy != EffectPolicy::Read
+                    && read.call.tool_name != "process_prepare"
+            }))
         {
             return Err(InferenceError::Forbidden);
         }
@@ -428,10 +507,7 @@ impl Turn {
             }
             return Ok(Progress::Deferred(pending));
         }
-        if batch.queued.iter().any(|(_, binding)| native::service_skill::direct(binding)) {
-            if batch.queued.len() != 1 {
-                return Err(InferenceError::InvalidRequest("Create a Service skill in a separate turn."));
-            }
+        if single == Some(Single::ServiceSkill) {
             let key = encryption.ok_or(InferenceError::Forbidden)?;
             self.verify(tx, Some(key)).await?;
             let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
@@ -447,14 +523,12 @@ impl Turn {
             });
         }
         #[cfg(target_os="linux")]
-        if batch.queued.iter().any(|(call,binding)| native::audio_message::direct(binding) || matches!(call.tool_name.as_str(),"image_read"|"audio_listen"|"audio_transcribe"|"video_read")){
-            if batch.queued.len()!=1{return Err(InferenceError::InvalidRequest("Use media tools in a separate turn."))}
+        if single == Some(Single::Media) {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(media::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
         #[cfg(target_os="linux")]
-        if batch.queued.iter().any(|(call,_)|matches!(call.tool_name.as_str(),"messenger_room_send_file"|"messenger_send_file_to_user")){
-            if batch.queued.len()!=1{return Err(InferenceError::InvalidRequest("Deliver a file in a separate turn."))}
+        if single == Some(Single::File) {
             let key=encryption.ok_or(InferenceError::Forbidden)?;
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             let (outcome,pending)=Box::pin(native::delivery::prepare(tx,&self.context,&binding,&call)).await?;
@@ -463,39 +537,30 @@ impl Turn {
             let next=self.advance(tx,chain,batch.first,key).await?;
             return Ok(Progress::File(next,Box::new(pending)));
         }
-        if batch.queued.iter().any(|(call, binding)| native::probe::required(call, binding)) {
-            if batch.queued.len()!=1 {
-                return Err(InferenceError::InvalidRequest("Run this remote operation in a separate turn."));
-            }
+        if single == Some(Single::Probe)
+            || (single == Some(Single::Console)
+                && batch
+                    .queued
+                    .front()
+                    .is_some_and(|(_, binding)| native::console::direct(binding)))
+        {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(probe::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
-        if batch.queued.iter().any(|(call,_)|native::is_mail_read(&call.tool_name)){
-            if batch.queued.len()!=1 {
-                return Err(InferenceError::InvalidRequest("Read Mail in a separate turn."));
-            }
+        if single == Some(Single::Mail) {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(mail::prepare(tx,self,chain,call,binding,encryption.ok_or(InferenceError::Forbidden)?)).await;
         }
-        if batch.queued.iter().any(|(call,_)|call.tool_name=="process_prepare"){
-            if batch.queued.len()!=1{return Err(InferenceError::Forbidden)}
+        if single == Some(Single::Process) {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(process::prepare(tx,store,inference,self,chain,call,binding)).await;
         }
-        if batch.queued.iter().any(|(call,_)|call.tool_name=="memory_summarize"){
-            if batch.queued.len()!=1 {
-                return Err(InferenceError::InvalidRequest("Summarize in a separate turn."));
-            }
+        if single == Some(Single::Summary) {
             let (call,binding)=batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
             return Box::pin(summary::prepare(tx,store,inference,self,chain,call,binding)).await;
         }
-        if matches!(self.context, Context::Work { .. })
-            && batch
-                .queued
-                .iter()
-                .any(|(call, _)| call.tool_name == "work_run" || native::is_peer(call))
-        {
-            if batch.queued.len() != 1 || chain.reads.iter().any(|receipt| {
+        if single == Some(Single::Delegate) {
+            if chain.reads.iter().filter(|r| !r.rejected_batch()).any(|receipt| {
                 receipt.rejected || receipt.approval.is_some()
                     || receipt.call.policy != EffectPolicy::Read
                     || !matches!(receipt.call.tool_name.as_str(), "agent_list"|"agent_get"|"team_list"|"team_members")
@@ -707,7 +772,9 @@ impl Chain {
             return Err(InferenceError::BudgetExhausted);
         }
         let receipt = json!({"digest":format!("{:x}",Sha256::digest(bytes)),"rejected":rejected});
-        if rejected && !native::desktop::is_tool(&call.tool_name) {
+        if rejected
+            && (content == Read::SEPARATE_TURN || !native::desktop::is_tool(&call.tool_name))
+        {
             self.journal
                 .reject_before_dispatch(&call, approval, receipt)
                 .map_err(|_| InferenceError::Forbidden)?;
@@ -725,6 +792,7 @@ impl Chain {
                 .map_err(|_| InferenceError::Forbidden)?;
         }
         self.reads.push(Read {
+            catalogue_change: None,
             memory_query: None,
             attachment: None,
             call,

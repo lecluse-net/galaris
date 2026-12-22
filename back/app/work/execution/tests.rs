@@ -80,6 +80,31 @@ async fn postgres_agent_work_inference_stays_with_its_lease()
             .fetch_one(&mut *tx)
             .await?;
     let authority = serde_json::from_value(proof)?;
+    let source = model_source_in(&mut tx, inference, &request, &authority).await?;
+    assert_eq!(Some(source.requester()), authority.requester_user_id);
+    // A native child cannot turn an external or foreign origin into access to
+    // a personal connection. Check both kinds of links in the real database.
+    for external in [true, false] {
+        let mut linked = sqlx::Acquire::begin(&mut tx).await?;
+        let (ancestor, _) = if external {
+            seed_attempt(&mut linked, WorkDriver::Internal, work.model_id, &work.model_code, source.requester(), work.agent_id).await?
+        } else {
+            seed_work(&mut linked, WorkDriver::Internal).await?
+        };
+        if external {
+            sqlx::query("UPDATE public.work SET message_platform='matrix' WHERE id=$1")
+                .bind(ancestor.work_id).execute(&mut *linked).await?;
+        }
+        sqlx::query("UPDATE public.work SET parent_id=CASE WHEN $3 THEN $2::uuid END,
+                         source_work_id=CASE WHEN NOT $3 THEN $2::uuid END WHERE id=$1")
+            .bind(work.work_id).bind(ancestor.work_id).bind(external)
+            .execute(&mut *linked).await?;
+        assert!(matches!(
+            model_source_in(&mut linked, inference, &request, &authority).await,
+            Err(InferenceError::Forbidden)
+        ));
+        linked.rollback().await?;
+    }
     let scope = authorize_call(&mut tx, inference, &request, &authority).await?;
     assert_eq!(scope.work_id, work.work_id);
     assert_eq!(scope.work_attempt_id, work.attempt_id);
@@ -253,6 +278,10 @@ async fn postgres_agent_work_inference_stays_with_its_lease()
         .bind(work.work_id)
         .execute(&mut *tx)
         .await?;
+    assert!(matches!(
+        model_source_in(&mut tx, inference, &request, &authority).await,
+        Err(InferenceError::Forbidden)
+    ));
     assert!(matches!(
         authorize_call(&mut tx, inference, &request, &authority).await,
         Err(InferenceError::Forbidden)

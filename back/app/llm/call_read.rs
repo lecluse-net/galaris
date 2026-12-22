@@ -11,6 +11,7 @@ use super::document_summary::PRIVATE_REQUEST_FIELD;
 use crate::core::{authorize, user::Actor};
 pub(crate) mod inspection;
 mod queries;
+pub(super) mod tools;
 pub(super) use queries::{History, Page, Selection, history, list, preview};
 
 pub(crate) const ACCESS: &[&str] = &["LLM_CALL_ACCESS", "LLM_CALL_CONTROL"];
@@ -106,7 +107,6 @@ pub(crate) struct CallRead {
     cost: f64,
     inference_cost: f64,
     cost_estimated: bool,
-    is_subscription: bool,
     upstream_request_id: Option<String>,
     error: Option<String>,
     started_at: DateTime<Utc>,
@@ -267,6 +267,22 @@ impl RawCall {
         {
             call.prompt = objective.to_owned();
         }
+        if call
+            .fallback_reason
+            .as_deref()
+            .is_some_and(super::store::legacy_connection_denial)
+        {
+            call.fallback_reason = Some(super::store::CONNECTION_FALLBACK_REASON.into());
+        }
+        if call
+            .error
+            .as_deref()
+            .is_some_and(super::store::legacy_connection_denial)
+        {
+            call.error = Some(
+                crate::app::harness::contracts::InferenceError::ConnectionDenied.to_string(),
+            );
+        }
         call.agent_name = call.agent_name.map(|name| trim(&name).to_owned());
         call.response_text = trim(&call.response_text).to_owned();
         call.reasoning = trim(&call.reasoning).to_owned();
@@ -279,7 +295,12 @@ impl RawCall {
                 .collect(),
         );
         let system = call.system_prompt.to_lowercase();
-        call.call_type = call_type(&call.request_messages, &system);
+        call.call_type = match call.purpose.as_deref() {
+            Some("agent.dispatch") => "dispatch",
+            Some("agent.planning" | "agent.planning_recovery") => "planning",
+            Some("agent.synthesis") => "synthesis",
+            _ => call_type(&call.request_messages, &system),
+        };
         if call.purpose.is_none() {
             call.purpose = legacy_purpose(&call.request_messages, &system).map(str::to_owned);
         }

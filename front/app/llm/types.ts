@@ -61,7 +61,6 @@ export interface LLMCall {
   cost: number
   inference_cost: number
   cost_estimated: boolean
-  is_subscription: boolean
   upstream_request_id?: string
   error?: string
   started_at: string

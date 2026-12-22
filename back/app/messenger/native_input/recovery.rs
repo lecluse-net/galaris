@@ -132,7 +132,7 @@ async fn retry(
     let role = lock_contact_role(db, target.agent_id, requester, &roles)
         .await?
         .ok_or_else(denied)?;
-    if pending_interaction(db, &target).await?.is_some() {
+    if waiting_interactions(db, &target).await?.is_some() {
         return Err(TextRejection::Busy);
     }
     let (text,metadata,reply):(String,Value,Option<String>)=sqlx::query_as(

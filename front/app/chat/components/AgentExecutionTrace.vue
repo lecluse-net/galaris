@@ -22,7 +22,7 @@
             :execution-result="displayedExecutionResult"
             :running="Boolean(liveRound?.active)"
             :suspended="waitingForAuthorization"
-            :llm-calls="llmCalls"
+            :llm-calls="canReadCalls ? llmCalls : undefined"
             :llm-calls-loading="llmCallsLoading"
             :llm-calls-error="llmCallsError"
             show-memory
@@ -46,6 +46,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { isAxiosError } from 'axios'
 import { usePrivilegeStore, privileges } from '@/core/authorize'
 import { apiErrorDetail, sessionGeneration } from '@/core/api'
 import { websocket } from '@/core/websocket'
@@ -53,7 +54,7 @@ import {
   conversationService, ConversationExecutionDetails, useConversationCallInvalidation,
   useConversationCallProgress, type ConversationRoundDetail,
 } from '@/app/conversation'
-import { ExecutionResultComponent, reconcileAIResult, type ExecutionResult } from '@/app/work'
+import { ExecutionResultComponent, reconcileAIResult, type AIMessage, type ExecutionResult } from '@/app/work'
 import type { ConversationActivity, ConversationControlAction, LiveAgentRound } from '../types'
 import { chatService } from '../services/chatService'
 import { conversationRoundId } from '../liveState'
@@ -61,6 +62,7 @@ import ChatExecutionDetails from './ChatExecutionDetails.vue'
 
 const props = defineProps<{
   roomId: string
+  viewerAgentId?: number | null
   activity?: ConversationActivity
   liveRound?: LiveAgentRound | null
   allowControl?: boolean
@@ -68,6 +70,8 @@ const props = defineProps<{
 const emit = defineEmits<{ controlled: [] }>()
 const { t } = useI18n()
 const privilegeStore = usePrivilegeStore()
+const canReadRound = computed(() => privilegeStore.hasAnyPrivilege([privileges.CONVERSATION_ACCESS, privileges.CONVERSATION_CONTROL]))
+const canReadCalls = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
 const pendingAction = ref<ConversationControlAction | null>(null)
 const controlError = ref('')
 const actions = computed(() => (props.activity?.available_actions ?? []).filter(action => action !== 'respond'))
@@ -97,6 +101,7 @@ const expanded = ref(false)
 const loading = ref(false)
 const loadError = ref('')
 const roundDetail = ref<ConversationRoundDetail | null>(null)
+const publicResult = ref<ExecutionResult | null>(null)
 const bufferedExecutionResult = ref<{ roundId: string; result: ExecutionResult } | null>(null)
 const llmCalls = ref<Awaited<ReturnType<typeof conversationService.llmCalls>>>([])
 const llmCallsLoading = ref(false)
@@ -117,6 +122,7 @@ const detailStatus = computed(() => {
   return props.activity?.status ?? roundDetail.value?.status
 })
 let detailRequest = 0
+let archivedDuringRead: Set<string> | null = null
 type ConversationLlmCall = Awaited<ReturnType<typeof conversationService.llmCalls>>[number]
 
 const visible = computed(() => Boolean(props.liveRound || props.activity))
@@ -143,14 +149,16 @@ const summaryLabel = computed(() => {
   if (props.liveRound?.active) return ''
   return t('chat.executionDetail')
 })
-const liveMessages = computed(() => props.liveRound?.ai_result.messages || [])
 const displayedExecutionResult = computed(() => {
-  const result = reconcileAIResult(
-    roundDetail.value?.execution_result ?? null,
-    bufferedExecutionResult.value?.roundId === roundId.value
-      ? bufferedExecutionResult.value.result
-      : null,
-  )
+  const saved = roundDetail.value?.execution_result ?? publicResult.value
+  const live = bufferedExecutionResult.value?.roundId === roundId.value
+    ? bufferedExecutionResult.value.result : null
+  // The public Chat reply and the saved provider text use independent stream IDs.
+  // Once delivered, keep the saved text and merge only missing live tool steps.
+  const delivered = !props.liveRound?.active && saved?.messages?.some(message => message.type === 'text' && message.content)
+  const result = delivered && live
+    ? reconcileAIResult({ ...live, result: '', messages: live.messages?.filter(message => message.type === 'tool') }, saved)
+    : reconcileAIResult(saved, live)
   if (!result) return null
   const hasDetail = Boolean(
     (result.messages?.length ?? 0)
@@ -164,21 +172,20 @@ const displayedExecutionResult = computed(() => {
   return hasDetail ? result : null
 })
 const toolNames = computed(() => {
-  let names: string[]
-  if (props.liveRound) {
-    names = liveMessages.value
-      .filter(message => message.type === 'tool')
-      .map(message => message.tool_name || 'tool')
-  } else {
-    names = props.activity?.tools_used ?? []
+  const result = displayedExecutionResult.value
+  const names = (result?.messages ?? [])
+    .filter(message => message.type === 'tool')
+    .map(message => message.tool_name || 'tool')
+  for (const name of [...(props.activity?.tools_used ?? []), ...(result?.tools_used ?? [])]) {
+    if (!names.includes(name)) names.push(name)
   }
   return names
 })
-const summaryExecutionTime = computed(() => (
-  props.liveRound ? props.liveRound.ai_result.execution_time || 0 : props.activity?.execution_time || 0
+const summaryExecutionTime = computed(() => Math.max(
+  props.activity?.execution_time ?? 0, displayedExecutionResult.value?.execution_time ?? 0,
 ))
-const summaryCost = computed(() => (
-  props.liveRound ? props.liveRound.ai_result.cost || 0 : props.activity?.cost || 0
+const summaryCost = computed(() => Math.max(
+  props.activity?.cost ?? 0, displayedExecutionResult.value?.cost ?? 0,
 ))
 
 function eventData<T>(response: { data?: T } | T): T {
@@ -197,7 +204,7 @@ function mergeLlmCalls(
 }
 
 function upsertLlmCall(call: ConversationLlmCall): void {
-  if (call.conversation_round_id !== roundId.value) return
+  if (!expanded.value || !canReadCalls.value || call.conversation_round_id !== roundId.value) return
   llmCalls.value = mergeLlmCalls(
     llmCalls.value.filter(item => item.id !== call.id),
     [call],
@@ -213,10 +220,43 @@ const onLlmCallUpdate = (
 useConversationCallProgress(id => llmCalls.value.find(call => call.id === id), upsertLlmCall)
 const onLlmCallDelete = (response: { data?: { id: string } } | { id: string }) => {
   const { id } = eventData(response)
+  archivedDuringRead?.add(id)
   llmCalls.value = llmCalls.value.filter(call => call.id !== id)
 }
 const onLlmCallCleanup = () => { if (expanded.value) void loadDetail() }
-useConversationCallInvalidation(() => expanded.value && roundId.value ? `${props.roomId}/${roundId.value}` : null, loadDetail)
+useConversationCallInvalidation(() => expanded.value && canReadCalls.value && roundId.value ? `${props.roomId}/${roundId.value}` : null, loadDetail)
+
+// Chat participants may read a room's public steps without permission to
+// supervise the agent. Do not fetch prompts or sealed tool data for them.
+async function readTrace(room: string, id: string) {
+  if (canReadRound.value) {
+    try {
+      return { round: await conversationService.getRound(id), result: null }
+    } catch (error) {
+      // A shared room can belong to an agent outside the viewer's scope.
+      if (!isAxiosError(error) || ![403, 404].includes(error.response?.status ?? 0)) throw error
+    }
+  }
+  const activity = await chatService.activityDetail(room, id, props.viewerAgentId)
+  const messages = activity.interactions.map((step): AIMessage => {
+    const tool = step.kind === 'tool_call' || step.kind === 'thinking'
+    return {
+      type: tool ? 'tool' : 'text',
+      content: step.content,
+      tool_name: step.kind === 'thinking' ? 'thinking' : step.tool_name ?? undefined,
+      tool_call_external_id: step.tool_call_external_id,
+      success: step.success,
+      execution_time: step.execution_time,
+      cost: step.cost,
+    }
+  })
+  const result: ExecutionResult = {
+    prompt: '', system_prompt: '', messages,
+    tools_used: activity.tools_used, result: activity.result, success: activity.success,
+    execution_time: activity.execution_time, cost: activity.cost,
+  }
+  return { round: null, result }
+}
 
 async function loadDetail(): Promise<void> {
   const currentRoundId = roundId.value
@@ -225,25 +265,31 @@ async function loadDetail(): Promise<void> {
   const request = ++detailRequest
   const session = sessionGeneration()
   const previous = new Map(llmCalls.value.map(call => [call.id, call]))
+  const archived = new Set<string>()
+  archivedDuringRead = canReadCalls.value ? archived : null
   loading.value = true
-  llmCallsLoading.value = true
+  llmCallsLoading.value = canReadCalls.value
   loadError.value = ''
   llmCallsError.value = ''
   const [roundResult, callsResult] = await Promise.allSettled([
-    conversationService.getRound(currentRoundId),
-    conversationService.llmCalls(currentRoundId),
+    readTrace(room, currentRoundId),
+    canReadCalls.value ? conversationService.llmCalls(currentRoundId) : [],
   ])
+  if (archivedDuringRead === archived) archivedDuringRead = null
   if (request !== detailRequest || currentRoundId !== roundId.value || room !== props.roomId || session !== sessionGeneration()) return
   if (roundResult.status === 'fulfilled') {
-    roundDetail.value = roundResult.value
+    roundDetail.value = roundResult.value.round
+    publicResult.value = roundResult.value.result
   } else {
+    roundDetail.value = null
+    publicResult.value = null
     loadError.value = apiErrorDetail(roundResult.reason) ?? t('chat.error')
   }
   if (callsResult.status === 'fulfilled') {
     // Keep only events newer than this snapshot request. Older local rows can
     // otherwise mask a terminal state or resurrect a call no longer visible.
     const changed = llmCalls.value.filter(call => previous.get(call.id) !== call)
-    llmCalls.value = mergeLlmCalls(callsResult.value, changed)
+    llmCalls.value = mergeLlmCalls(callsResult.value, changed).filter(call => !archived.has(call.id))
   } else {
     llmCalls.value = []
     llmCallsError.value = apiErrorDetail(callsResult.reason) ?? t('chat.error')
@@ -252,13 +298,33 @@ async function loadDetail(): Promise<void> {
   llmCallsLoading.value = false
 }
 
-watch([() => props.roomId, roundId], () => {
+// Preserve the selected tab, but never replay protected receipts from a
+// previous opening while the next authorization check is in flight.
+watch(expanded, open => {
+  if (open) return
+  detailRequest += 1
+  archivedDuringRead = null
+  llmCalls.value = []
+  loading.value = false
+  llmCallsLoading.value = false
+})
+
+watch([canReadRound, canReadCalls], () => {
+  detailRequest += 1
+  roundDetail.value = null
+  publicResult.value = null
+  llmCalls.value = []
+  if (expanded.value) void loadDetail()
+})
+
+watch([() => props.roomId, () => props.viewerAgentId, roundId], () => {
   pendingAction.value = null
   controlError.value = ''
   detailRequest += 1
   loading.value = false
   llmCallsLoading.value = false
   roundDetail.value = null
+  publicResult.value = null
   llmCalls.value = []
   expanded.value = false
   loadError.value = ''

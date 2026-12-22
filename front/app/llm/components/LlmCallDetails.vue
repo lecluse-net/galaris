@@ -56,7 +56,11 @@
           </div>
 
           <div class="timeline-content-col">
-            <div class="timeline-header" @click="toggleStep(index)">
+            <div class="timeline-header" role="button" tabindex="0"
+              :aria-expanded="expandedSteps.has(index)"
+              @click="toggleStep(index)"
+              @keydown.enter.prevent="toggleStep(index)"
+              @keydown.space.prevent="toggleStep(index)">
               <div class="timeline-header-left">
                 <q-icon :name="getStepIcon(step)" :color="getStepColor(step)" size="xs" class="q-mr-xs" />
                 <span v-if="stepKind(step) === 'thinking'" class="text-caption text-solaire-yellow">
@@ -129,7 +133,12 @@
                       </template>
                     </q-table>
 
-                    <Markdown :content="step.content" />
+                    <Markdown v-if="step.content" :content="step.content" />
+                    <div v-else-if="step.tool_result == null" class="text-caption">{{ $t('work.execution.noTrace') }}</div>
+                    <div v-if="step.tool_result != null" role="region" :aria-label="$t('work.execution.returnedContent')">
+                      <div class="text-caption q-mt-sm">{{ $t('work.execution.returnedContent') }}</div>
+                      <pre class="tool-result">{{ JSON.stringify(step.tool_result, null, 2) }}</pre>
+                    </div>
                   </q-card-section>
                 </q-card>
               </div>
@@ -484,6 +493,7 @@ body.body--dark .timeline-line {
 }
 
 .timeline-content-col {
+  min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -534,6 +544,8 @@ body.body--dark .timeline-header--pending:hover {
 .timeline-expanded {
   padding: 4px 0;
 }
+
+.tool-result { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 
 .tool-card .q-card__section {
   max-height: 300px;

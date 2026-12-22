@@ -229,7 +229,7 @@ impl Selected {
             return Err(UNCONFIGURED);
         }
         self.model
-            .subscription_access(ModelAccess::Scoped(Some(requester)))
+            .credential_access(ModelAccess::Scoped(Some(requester)))
             .map_err(AdmissionError::Inference)?;
         provider_credential(self.model.api_key.as_deref(), encryption)
             .map_err(AdmissionError::Inference)
@@ -269,11 +269,7 @@ impl Selected {
             started_at,
             driver,
             ticket,
-            pricing: TokenPricing {
-                input: model.input_rate,
-                cached_input: model.cached_input_rate,
-                output: model.output_rate,
-            },
+            pricing: model.pricing,
         })
     }
 }

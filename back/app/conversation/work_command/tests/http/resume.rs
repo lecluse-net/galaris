@@ -62,6 +62,7 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
         encryption: Some(key.clone()),
         shutdown: shutdown.clone(),
     };
+    crate::app::signals::test_work_listener(state.clone()).await;
     let app = message_router::routes()
         .merge(crate::app::work::native_router::routes())
         .merge(crate::app::llm::embedded_anthropic::routes())
@@ -237,6 +238,7 @@ async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attem
         shutdown.clone(),
     ));
     let success = api.terminal(work).await;
+    assert!(crate::app::signals::online());
     assert_eq!(success["status"], "SUCCESS", "{success}");
     assert_eq!(success["execution_result"]["result"], RESULT);
     let attempts = sqlx::query_scalar::<_, Value>(

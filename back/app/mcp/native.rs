@@ -41,6 +41,7 @@ pub(crate) use control::{invoke_conversation_control, verify_conversation_contro
 mod plan;
 pub(crate) use plan::plan_catalogue;
 mod receipts;
+pub(crate) mod trace;
 pub(crate) mod memory_search;
 use crate::app::conversation::work_command::submit;
 mod submission;
@@ -292,7 +293,7 @@ pub(crate) struct Binding {
     requester: Option<i32>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Definition {
     pub name: String,
     pub description: String,
@@ -2188,6 +2189,19 @@ pub(crate) async fn verify_receipt_with_key(
         return crate::app::work::progress::verify_read(tx, claim, *lease_token, uri, result).await;
     }
     if call.policy == EffectPolicy::Read {
+        #[cfg(target_os = "linux")]
+        if binding.name == caps::FILE_LIST.name
+            && call.arguments.get("uri").and_then(Value::as_str) == Some("file://")
+            && let Some(text) = result.as_str().filter(|s| s.starts_with('{'))
+        {
+            verify(tx, context, binding, call).await?;
+            let page = serde_json::from_str(text).map_err(|_| InferenceError::Forbidden)?;
+            return Box::pin(crate::app::file_share::managed::read(
+                tx, binding.agent, binding.requester, &binding.name, call.arguments.clone(), Some(&page),
+            ))
+            .await
+            .map(drop);
+        }
         if binding.name == caps::VOICE_LIST.name {
             // The same turn can hang up after listing calls. Recheck access to
             // the sealed observation without requiring the call to stay live.
@@ -2282,6 +2296,12 @@ pub(crate) async fn verify_receipt_with_key(
     }
     let (claim, _) = context.work()?;
     crate::app::work::inference::tool_effects::verify(tx, claim, call, binding, result).await?;
+    // A schema rejection is a recorded Work result, with no resource to
+    // prove. Recheck the live grant and the exact journal entry above before
+    // passing the rejection back to the model for a corrected call.
+    if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
+        return Ok(());
+    }
     if matches!(permit, Permit::Browser | Permit::VoiceStart(..) | Permit::VoiceStop(..)) { return Ok(()); }
     if matches!(permit,Permit::Mail(caps::mail::Read::Change(_),_)){
         let current=Box::pin(mail_plan(tx,context,binding,call,encryption.ok_or(InferenceError::Forbidden)?)).await?;
@@ -2310,9 +2330,13 @@ pub(crate) async fn verify_receipt_with_key(
         let proof=crate::app::work::inference::tool_effects::read_media(tx,claim,call,key).await?;
         return Box::pin(op.verify(tx,binding.agent,&call.arguments,result,&proof,Some(key))).await;
     }
-    #[cfg(target_os="linux")]
-    if matches!(permit,Permit::Pdf){
-        return Box::pin(crate::app::file_share::pdf::convert(tx,binding.agent,Some(claim.work_id),&call.arguments,Some(result))).await.map(|_|());
+    #[cfg(target_os = "linux")]
+    if matches!(permit, Permit::Pdf) {
+        return Box::pin(crate::app::file_share::pdf::convert(
+            tx, binding.agent, Some(claim.work_id), &call.arguments, Some(result),
+        ))
+        .await
+        .map(drop);
     }
     if matches!(permit,Permit::RoomMessage(_) | Permit::Recipient(_)){
         return match Box::pin(dispatch(tx,context,binding,call,encryption,false)).await?{
@@ -2333,9 +2357,7 @@ pub(crate) async fn verify_receipt_with_key(
         .await
         .map(|_| ());
     }
-    if let Permit::Remember(requester) = permit
-        && result.as_str() != Some(INVALID_TOOL_ARGUMENTS)
-    {
+    if let Permit::Remember(requester) = permit {
         return Box::pin(crate::app::memory::acquisition::verify(
             tx,
             requester,
@@ -2348,7 +2370,7 @@ pub(crate) async fn verify_receipt_with_key(
     }
     if let Permit::CreateServiceSkill(path) = &permit {
         use crate::app::work::inference::tool_effects::service_skill;
-        if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | service_skill::EXISTS)) {
+        if result.as_str() == Some(service_skill::EXISTS) {
             return Ok(());
         }
         return service_skill::verify(tx, binding.agent, &Value::Object(call.arguments.clone()), path, result).await;
@@ -2366,9 +2388,6 @@ pub(crate) async fn verify_receipt_with_key(
         .await;
     }
     if let Permit::Process(op, _) = permit {
-        if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
-            return Ok(());
-        }
         let current =
             crate::app::process::mcp::read(tx, binding.agent, op, &call.arguments, binding.connection.filter(|_| binding.ask)).await?;
         return (current == *result)
@@ -2376,15 +2395,9 @@ pub(crate) async fn verify_receipt_with_key(
             .ok_or(InferenceError::Forbidden);
     }
     if let Permit::Topic(crate::app::topic::tools::Operation::Create) = permit {
-        if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
-            return Ok(());
-        }
         return crate::app::topic::change::verify_created(tx, result).await;
     }
     if let Permit::Lab(op) = permit {
-        if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
-            return Ok(());
-        }
         let current = crate::app::lab::mcp::read(tx, binding.agent, op, &call.arguments).await?;
         return (current == *result)
             .then_some(())
@@ -2398,8 +2411,7 @@ pub(crate) async fn verify_receipt_with_key(
             .then_some(())
             .ok_or(InferenceError::Forbidden);
     }
-    if matches!(permit, Permit::WorkControl(..)) && result.as_str() != Some(INVALID_TOOL_ARGUMENTS)
-    {
+    if matches!(permit, Permit::WorkControl(..)) {
         let uri = call
             .arguments
             .get("work_id")
@@ -2409,28 +2421,20 @@ pub(crate) async fn verify_receipt_with_key(
         return crate::app::work::progress::verify_read(tx, claim, *lease, uri, result).await;
     }
     if let Permit::Review(review) = &permit {
-        if result.as_str()==Some(INVALID_TOOL_ARGUMENTS){return Ok(())}
         let current=Box::pin(review.call(tx,&call.arguments,Some(result))).await?;
         return (current==*result).then_some(()).ok_or(InferenceError::Forbidden);
     }
     if let Permit::AskReferrer(q) = &permit {
-        if result.as_str()==Some(INVALID_TOOL_ARGUMENTS){return Ok(())}
         let current=Box::pin(q.call(tx,&call.arguments,call.operation_id,false)).await?;
         return (current==*result).then_some(()).ok_or(InferenceError::Forbidden);
     }
     if let Permit::ProcessQuestion(q) = &permit {
-        if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
-            return Ok(());
-        }
         let current = Box::pin(q.call(tx, &call.arguments, false)).await?;
         return (current == *result)
             .then_some(())
             .ok_or(InferenceError::Forbidden);
     }
     if let Permit::ProcessComplete(activity) = &permit {
-        if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
-            return Ok(());
-        }
         return activity.verify(&call.arguments, result);
     }
     if result.is_string() || binding.name == caps::WORK_UPDATE.name {
@@ -2574,6 +2578,21 @@ async fn dispatch_admitted(
             }
         }
         Permit::Skill(source) => skills::dispatch(tx, binding.agent, &source, call).await?,
+        #[cfg(target_os = "linux")]
+        Permit::Source(read, _)
+            if matches!(read.name(), "file_info" | "file_read" | "file_list")
+                && call.arguments.get("uri").and_then(Value::as_str)
+                    .is_some_and(|uri| uri.starts_with("file://")) =>
+        {
+            match Box::pin(crate::app::file_share::managed::read(
+                tx, binding.agent, binding.requester, read.name(), call.arguments.clone(), None,
+            )).await {
+                Ok(value) => Outcome::Completed(Value::String(value.to_string())),
+                Err(InferenceError::Forbidden) => Outcome::Rejected(Value::String("Managed file unavailable.".into())),
+                Err(InferenceError::InvalidRequest(message)) => Outcome::Rejected(Value::String(message.into())),
+                Err(error) => return Err(error),
+            }
+        }
         Permit::Source(read, _)
             if matches!(read.name(), "file_info" | "file_read")
                 && call.arguments.get("uri").and_then(Value::as_str)

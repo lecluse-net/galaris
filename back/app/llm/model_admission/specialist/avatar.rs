@@ -15,7 +15,6 @@ pub(crate) struct AvatarModel {
     delegated_agent: Option<i32>,
     profile: i32,
     provider_owner: Option<i32>,
-    subscription: bool,
     pub(crate) model_code: String,
     pub(crate) pricing: TokenPricing,
 }
@@ -34,7 +33,6 @@ impl AvatarModel {
             && self.delegated_agent == current.delegated_agent
             && self.profile == current.profile
             && self.provider_owner == current.provider_owner
-            && self.subscription == current.subscription
             && self.rates() == current.rates()
             && self.model.binding == current.model.binding
             && self.model.credential == current.model.credential
@@ -62,7 +60,8 @@ impl AvatarModel {
             self.requester,
             self.profile,
             self.provider_owner,
-            self.subscription,
+            // Keep the historical v1 slot. This used to be false for every permitted approval.
+            false,
             self.binding(),
             self.model_code,
             self.rates(),
@@ -150,7 +149,7 @@ async fn select_in(
     .ok_or(MISSING)?;
     let model = selected.model;
     model
-        .subscription_access(ModelAccess::Scoped(Some(requester)))
+        .credential_access(ModelAccess::Scoped(Some(requester)))
         .map_err(AdmissionError::Inference)?;
     crate::app::llm::provider_resources::safe_endpoint(&model.base_url).map_err(|_| MISSING)?;
     let credential = provider_credential(model.api_key.as_deref(), encryption)
@@ -165,11 +164,7 @@ async fn select_in(
         provider_base_url: model.base_url,
         model: model.model_name,
     };
-    let pricing = TokenPricing {
-        input: model.input_rate,
-        cached_input: model.cached_input_rate,
-        output: model.output_rate,
-    };
+    let pricing = model.pricing;
     Ok(AvatarModel {
         model: Model {
             specialty: super::Specialty::ImageGenerate,
@@ -184,7 +179,6 @@ async fn select_in(
         delegated_agent,
         profile,
         provider_owner: model.owner_id,
-        subscription: model.subscription,
         model_code: model.model_code,
         pricing,
     })

@@ -444,7 +444,7 @@ pub(super) async fn by_id(
         WHERE t.work_id=w.id AND t.attempt_number=w.attempt_count AND t.worker_id=")
         .push_bind(super::native_text::WORKER)
         .push(" AND w.status IN ('SUCCESS','ERROR') AND t.status=w.status::text
-          AND t.finished_at IS NOT NULL AND t.data#>>'{agent_run,driver_code}'='claude_embedded'
+          AND t.finished_at IS NOT NULL AND t.data#>>'{agent_run,driver_code}' IN ('internal','claude_embedded')
           AND t.data#>'{agent_run,attempt_id}'=to_jsonb(t.id)) AS _effects");
     scope.visible(&mut query);
     query.push(" AND w.id=").push_bind(id).push(") visible");

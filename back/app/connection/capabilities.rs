@@ -288,6 +288,38 @@ pub(crate) fn project(
     }
 }
 
+/// Recheck the sealed accounts in one read while a supervisor inspects a
+/// completed turn. Only an execution lease can grant new operations.
+pub(crate) async fn tool_account_policies(
+    db: &mut PgConnection,
+    agent: i32,
+    tools: &[(i32, i32, &str)],
+) -> Result<Vec<(Option<String>, Option<State>)>, sqlx::Error> {
+    let accounts: Vec<_> = tools.iter().map(|t| t.0).collect();
+    let services: Vec<_> = tools.iter().map(|t| t.1).collect();
+    let names: Vec<_> = tools.iter().map(|t| t.2).collect();
+    sqlx::query_as(
+        "SELECT s.code, COALESCE(
+            l.state, CASE l.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END,
+            g.state, CASE g.enabled WHEN true THEN 'enabled' WHEN false THEN 'disabled' END)::text
+         FROM unnest($2::int[], $3::int[], $4::text[]) WITH ORDINALITY AS r(account,service,name,pos)
+         LEFT JOIN public.connections c ON c.id=r.account AND c.service_id=r.service
+             AND c.agent_id=$1 AND c.active
+         LEFT JOIN public.services s ON s.id=c.service_id
+         LEFT JOIN public.connection_function_state l ON l.connection_id=c.id
+             AND l.capability_kind='tool' AND l.function_name=r.name
+         LEFT JOIN public.service_function_state g ON g.service_id=c.service_id
+             AND g.capability_kind='tool' AND g.function_name=r.name
+         ORDER BY r.pos",
+    )
+    .bind(agent)
+    .bind(accounts)
+    .bind(services)
+    .bind(names)
+    .fetch_all(db)
+    .await
+}
+
 /// Read both levels for each exact (connection, Service) pair in the caller's
 /// snapshot. Inactive accounts remain inspectable by authorized administrators.
 pub(crate) async fn account_policies(

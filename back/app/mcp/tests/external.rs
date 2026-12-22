@@ -353,7 +353,7 @@ pub(super) async fn exercise(
             client
                 .post(format!("{approvals}/{id}/answer"))
                 .bearer_auth(session)
-                .json(&json!({"approved":true})),
+                .json(&json!({"approved":true,"remember":kind == "resource"})),
             StatusCode::OK,
         )
         .await;
@@ -491,7 +491,11 @@ pub(super) async fn exercise(
             json!({"name":name,"arguments":{"label":label},"_meta":meta}),
         )
     };
-    for (label, approved) in [("decline", false), ("grant", true)] {
+    for (label, approved, remember) in [
+        ("decline", false, false),
+        ("disable", false, true),
+        ("grant", true, true),
+    ] {
         let proposal = response(request(label, json!({})), StatusCode::OK).await;
         let meta = &proposal["result"]["_meta"];
         let control = &meta["galaris.authorization/v1"];
@@ -525,7 +529,7 @@ pub(super) async fn exercise(
             client
                 .post(format!("{approvals}/{id}/answer"))
                 .bearer_auth(session)
-                .json(&json!({"approved":approved})),
+                .json(&json!({"approved":approved,"remember":remember})),
             StatusCode::OK,
         )
         .await;
@@ -539,7 +543,21 @@ pub(super) async fn exercise(
             let reply = response(request(label, meta.clone()), StatusCode::OK).await;
             assert_eq!(reply["result"]["isError"], !approved, "{reply}");
         }
-        if !approved {
+        if !approved && remember {
+            assert!(
+                !response(list(), StatusCode::OK)
+                    .await
+                    .to_string()
+                    .contains(&name)
+            );
+            sqlx::query(
+                "UPDATE public.connection_function_state SET state='ask',enabled=true
+                WHERE connection_id=$1 AND function_name='write' AND state='disabled'",
+            )
+            .bind(connection)
+            .execute(pool)
+            .await?;
+        } else if !approved {
             let refused = response(request(label, json!({})), StatusCode::OK).await;
             assert_eq!(
                 refused["result"]["_meta"]["galaris.authorization/v1"]["status"],
@@ -548,7 +566,16 @@ pub(super) async fn exercise(
         }
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    sqlx::query("UPDATE public.connection_function_state SET state='enabled' WHERE connection_id=$1 AND function_name='write'").bind(connection).execute(pool).await?;
+    // The local rule set by the reviewer now covers a new operation.
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT enabled AND state='enabled' FROM connection_function_state
+         WHERE connection_id=$1 AND function_name='write' AND capability_kind='tool'",
+        )
+        .bind(connection)
+        .fetch_one(pool)
+        .await?
+    );
     let uncertain = Uuid::new_v4();
     for _ in 0..2 {
         assert_eq!(
@@ -573,7 +600,7 @@ pub(super) async fn exercise(
     .bind(connection)
     .fetch_all(pool)
     .await?;
-    assert_eq!(statuses.len(), 11);
+    assert_eq!(statuses.len(), 12);
     assert_eq!(
         statuses
             .iter()

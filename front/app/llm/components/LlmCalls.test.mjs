@@ -33,6 +33,7 @@ function setup(t, component = 'LlmCalls') {
       onConnect: fn => connections.add(fn), offConnect: fn => connections.delete(fn),
     } },
     './LlmCallWorkDetail.vue': {},
+    '../progress': { applyLlmCallProgress, isNewerCallRevision },
     '../services/llmCallService': { llmCallService: { getByWork(id) { const r = deferred(); requests.set(id, r); return r.promise } } },
   }
   if (component === 'LlmActivityPanel') {
@@ -55,7 +56,7 @@ function setup(t, component = 'LlmCalls') {
     '@/core/websocket': dependencies['@/core/websocket'],
     '@/core/authorize': dependencies['@/core/authorize'],
     './services/llmCallService': dependencies['../services/llmCallService'],
-    './progress': { applyLlmCallProgress, isNewerCallRevision },
+    './progress': dependencies['../progress'],
   })
   dependencies['../useLlmInvalidation'] = loadTypescript(new URL('../useLlmInvalidation.ts', import.meta.url),
     dependencies, { document })

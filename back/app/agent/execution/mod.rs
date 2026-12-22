@@ -41,6 +41,7 @@ type Code = &'static str;
 
 fn problem(code: &str) -> Value {
     let code = match code {
+        "subscription_denied" => "forbidden",
         "invalid_request"
         | "unsupported_version"
         | "unsupported"
@@ -60,7 +61,6 @@ fn problem(code: &str) -> Value {
         | "storage"
         | "effect_unknown"
         | "outcome_unknown"
-        | "subscription_denied"
         | "model_not_found"
         | "request_limit"
         | "output_retries_exhausted" => code,

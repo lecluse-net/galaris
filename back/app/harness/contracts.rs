@@ -291,7 +291,7 @@ pub(crate) trait InferenceDriver: Send + Sync {
 pub(crate) enum InferenceError {
     InvalidRequest(&'static str),
     Forbidden,
-    SubscriptionDenied,
+    ConnectionDenied,
     ModelNotFound,
     Unavailable(&'static str),
     Provider(&'static str),
@@ -314,8 +314,8 @@ impl fmt::Display for InferenceError {
             | Self::Protocol(detail)
             | Self::InvalidOutput(detail) => detail,
             Self::Forbidden => "This inference is not authorized.",
-            Self::SubscriptionDenied => {
-                "This inference cannot use the configured personal subscription."
+            Self::ConnectionDenied => {
+                "This inference cannot use the configured model connection."
             }
             Self::ModelNotFound => "The requested model was not found.",
             Self::Cancelled => "The inference was cancelled.",
@@ -343,8 +343,7 @@ impl InferenceError {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::InvalidRequest(_) => "invalid_request",
-            Self::Forbidden => "forbidden",
-            Self::SubscriptionDenied => "subscription_denied",
+            Self::Forbidden | Self::ConnectionDenied => "forbidden",
             Self::ModelNotFound => "model_not_found",
             Self::Unavailable(_) => "unavailable",
             Self::Provider(_) => "provider",

@@ -55,16 +55,20 @@ async fn cached(
     {
         return Err(DENIED);
     }
-    let initial = Value::String(receipt.to_string());
-    receipt["reused"] = json!(true);
-    let reused = Value::String(receipt.to_string());
     if let Some(prior) = prior {
-        if prior != &initial && prior != &reused {
-            return Err(DENIED);
+        // JSONB can reorder object keys. Compare the complete contents, but
+        // keep the exact tool output bound to the Work's recorded effect.
+        let observed: Value =
+            serde_json::from_str(prior.as_str().ok_or(DENIED)?).map_err(|_| DENIED)?;
+        if observed["reused"] == true {
+            receipt["reused"] = json!(true);
         }
-        return Ok(Some(prior.clone()));
+        return (observed == receipt)
+            .then(|| Some(prior.clone()))
+            .ok_or(DENIED);
     }
-    Ok(Some(reused))
+    receipt["reused"] = json!(true);
+    Ok(Some(Value::String(receipt.to_string())))
 }
 
 pub(crate) async fn convert(

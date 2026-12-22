@@ -345,6 +345,27 @@ export function formatCallMessages(
     .join('\n\n---\n\n') || call.prompt
 }
 
+export function callToolMessages(call: LLMCall, toolPending: string): AIMessage[] {
+  const expired = call.usage?.trace_retention === 'expired'
+  return (call.tool_calls ?? []).map(tool => {
+    const value = expired ? null : tool.result
+    const elapsed = Date.parse(tool.completed_at ?? '') - Date.parse(tool.started_at ?? '')
+    const pending = !expired && ['pending', 'running', 'proposed'].includes(tool.status)
+    const structured = value != null && typeof value === 'object' && !Array.isArray(value)
+    return {
+      type: 'tool',
+      tool_name: displayToolName(tool.name || 'tool'),
+      tool_call_external_id: tool.id,
+      tool_arguments: tool.arguments ?? {},
+      success: !['failed', 'rejected', 'error', 'cancelled'].includes(tool.status),
+      content: value == null ? (pending ? toolPending : '')
+        : typeof value === 'string' ? value : structured ? '' : JSON.stringify(value, null, 2),
+      ...(structured ? { tool_result: value as Record<string, unknown> } : {}),
+      ...(elapsed >= 0 ? { execution_time: elapsed / 1000 } : {}),
+    }
+  })
+}
+
 export function callExecutionResult(
   call: LLMCall,
   toolPending: string,
@@ -354,23 +375,7 @@ export function callExecutionResult(
   if (call.reasoning) {
     messages.push({ type: 'tool', tool_name: 'thinking', content: call.reasoning })
   }
-  const expired = call.usage?.trace_retention === 'expired'
-  for (const tool of call.tool_calls || []) {
-    let result = toolPending
-    if (expired) {
-      result = ''
-    } else if (tool.result != null) {
-      result = typeof tool.result === 'string' ? tool.result : JSON.stringify(tool.result, null, 2)
-    }
-    const elapsed = Date.parse(tool.completed_at ?? '') - Date.parse(tool.started_at ?? '')
-    messages.push({
-      type: 'tool',
-      tool_name: displayToolName(tool.name || 'tool'),
-      tool_arguments: tool.arguments || {},
-      content: result,
-      ...(expired && elapsed >= 0 ? { execution_time: elapsed / 1000 } : {}),
-    })
-  }
+  messages.push(...callToolMessages(call, toolPending))
   if (call.response_text) messages.push({ type: 'text', content: call.response_text })
   return {
     prompt: formatCallMessages(call, labels),

@@ -174,7 +174,7 @@ async fn gate_profile(
          JOIN public.llms m ON m.id=p.decision_llm_id JOIN public.llm_providers c ON c.id=m.llm_provider_id
          WHERE (p.id=$1 OR ($1::integer IS NULL AND $2 AND p.is_default_fallback))
            AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND c.is_active
-           AND m.service_capabilities ? 'decision' AND NOT m.is_subscription
+           AND m.service_capabilities ? 'decision'
          ORDER BY p.id LIMIT 1 FOR SHARE OF p")
         .bind(id).bind(fallback).fetch_optional(db).await?
         .filter(|(_, _, code, kind)| decision_provider(code.as_deref(), kind).is_some())
@@ -231,7 +231,7 @@ impl Decision {
                     m.service_capabilities ? 'chat'
             FROM public.llms m JOIN public.llm_providers p
             ON p.id=m.llm_provider_id WHERE m.id=$1 AND p.is_active AND p.deleted_at IS NULL
-            AND m.deleted_at IS NULL AND NOT m.is_subscription",
+            AND m.deleted_at IS NULL",
         )
         .bind(self.model)
         .fetch_optional(db)

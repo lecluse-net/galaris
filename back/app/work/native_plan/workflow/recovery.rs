@@ -164,7 +164,7 @@ pub(super) async fn maybe_start(
         Ok(_) => reservation.commit().await?,
         Err(
             InferenceError::Forbidden
-            | InferenceError::SubscriptionDenied
+            | InferenceError::ConnectionDenied
             | InferenceError::ModelNotFound
             | InferenceError::BudgetExhausted
             | InferenceError::InvalidRequest(_)

@@ -109,7 +109,7 @@ pub(crate) async fn enforce(
             OR ($3='conversation.text' AND c.purpose='conversation.process_inputs'))
            AND c.work_id IS NOT DISTINCT FROM $4 AND c.deep_session_id IS NOT DISTINCT FROM $5
            AND ($6::uuid IS NULL OR c.conversation_round_id = $6)
-           AND NOT ($6::uuid IS NOT NULL AND $3 = 'conversation.text' AND EXISTS (
+           AND NOT ((($6::uuid IS NOT NULL AND $3 = 'conversation.text') OR $4::uuid IS NOT NULL) AND EXISTS (
                 SELECT 1 FROM public.llm_call_events e WHERE e.call_id = c.id AND e.sequence = 1
                   AND e.payload->>'runtime' = 'rust'
                   AND e.payload#>>'{request,profile_fallback_from_call}' IS NOT NULL

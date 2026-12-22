@@ -562,7 +562,7 @@ async fn resume(
             Action::Resume.acknowledged_status(),
             None,
         ))),
-        Err(InferenceError::Forbidden | InferenceError::SubscriptionDenied) => {
+        Err(InferenceError::Forbidden | InferenceError::ConnectionDenied) => {
             Ok(Control::Unavailable)
         }
         Err(error) => Err(error),

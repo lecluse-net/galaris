@@ -100,7 +100,7 @@ async fn resolve(
          CROSS JOIN LATERAL (VALUES ($2 OR greatest(octet_length(a.first_name),
              octet_length(a.last_name)) > 4096)) AS prompt(include_text)
          WHERE a.id=$1 AND a.deleted_at IS NULL
-           AND m.deleted_at IS NULL AND m.resource_type='model' AND NOT m.is_subscription
+           AND m.deleted_at IS NULL AND m.resource_type='model'
            AND m.service_capabilities ? 'realtime_conversation'
            AND p.deleted_at IS NULL AND p.is_active AND p.user_id IS NULL
            AND coalesce(nullif(p.catalog_code,''),p.provider_type)='openai-api'

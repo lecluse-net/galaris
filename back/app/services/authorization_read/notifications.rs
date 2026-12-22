@@ -122,13 +122,36 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
     // owner's room before detail() locks the round and its attempt, so the
     // later participant check cannot wait on a heartbeat waiting on us.
     // Other approvers still receive the standard private delivery.
-    let room = if let Some((round, _)) = super::conversation_context(&lease.context_key) {
+    let context = lease.context_key.as_str();
+    let live = super::live_context(context);
+    let work = match live {
+        Some(("native-work", id, _)) => Some(id),
+        _ => context.strip_prefix("work:").and_then(|id| id.parse().ok()),
+    };
+    let room = if let Some(("conversation", round, _)) = live {
         sqlx::query_scalar(
             "SELECT m.id FROM conversation_rounds r JOIN messenger_rooms m ON m.id=r.room_id
-             WHERE r.id=$1 AND r.requester_user_id=$2 FOR SHARE OF m",
+             WHERE r.id=$1 AND r.requester_user_id=$2 FOR UPDATE OF m",
         )
         .bind(round)
         .bind(user)
+        .fetch_optional(&mut **db)
+        .await
+        .map_err(storage)?
+    } else if let Some((session, submission)) = match live {
+        Some(("native-deep", session, submission)) => Some((session, submission)),
+        _ => super::deep_context(context),
+    } {
+        sqlx::query_scalar(
+            "SELECT m.id FROM deep_sessions s JOIN deep_submissions d ON d.session_id=s.id
+             JOIN messenger_rooms m ON m.id=s.room_id
+             WHERE s.id=$1 AND d.id=$2 AND s.requester_user_id=$3 AND s.agent_id=$4
+             FOR UPDATE OF m",
+        )
+        .bind(session)
+        .bind(submission)
+        .bind(user)
+        .bind(lease.agent)
         .fetch_optional(&mut **db)
         .await
         .map_err(storage)?
@@ -208,6 +231,13 @@ async fn deliver(db: &mut Tx<'_>, key: &Encryption, lease: &Lease) -> Result<boo
     else {
         return Err(InferenceError::Forbidden);
     };
+    // Work takes the attempt and approval owner before its room, also
+    // when dispatching a directory prompt inline. Keep that lock order.
+    let room = if let Some(work) = work {
+        crate::app::work::execution::approval_room(db, work, lease.agent, user).await?
+    } else {
+        room
+    };
     let mut options = vec![
         json!({"id":"allow","label":allow}),
         json!({"id":"deny","label":deny}),
@@ -249,7 +279,14 @@ pub(crate) async fn deliver_in_test(db: &mut Tx<'_>, key: &Encryption, id: Uuid)
 }
 
 #[cfg(test)]
-pub(crate) async fn verify(pool: &PgPool, key: &Encryption, id: Uuid, role: i32, token: i32) {
+pub(crate) async fn verify(
+    pool: &PgPool,
+    key: &Encryption,
+    id: Uuid,
+    second: Uuid,
+    role: i32,
+    token: i32,
+) {
     let count = || {
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM messenger_interactions
@@ -310,12 +347,22 @@ pub(crate) async fn verify(pool: &PgPool, key: &Encryption, id: Uuid, role: i32,
     let mut tx = pool.begin().await.unwrap();
     assert!(!Box::pin(deliver(&mut tx, key, &first)).await.unwrap());
     tx.rollback().await.unwrap();
-    let (a, b) = tokio::join!(
+    // Concurrent first delivery, including a duplicate wake for the same
+    // request, must yield two independent choices in a single private room.
+    let (a, b, c) = tokio::join!(
         Box::pin(attempt(pool, key, id)),
-        Box::pin(attempt(pool, key, id))
+        Box::pin(attempt(pool, key, id)),
+        Box::pin(attempt(pool, key, second))
     );
     a.unwrap();
     b.unwrap();
+    c.unwrap();
+    let deliveries: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(DISTINCT i.id), count(DISTINCT i.prompt_message_id), count(DISTINCT i.room_id)
+         FROM service_action_authorizations a JOIN messenger_interactions i ON i.id=a.interaction_id
+         WHERE a.id IN ($1,$2) AND i.status='PENDING'",
+    ).bind(id).bind(second).fetch_one(pool).await.unwrap();
+    assert_eq!(deliveries, (2, 2, 1));
     attempt(pool, key, id).await.unwrap();
     assert_eq!(count().await.unwrap(), 1);
     // The historical sender could commit a prompt before attaching its ID.
@@ -329,7 +376,9 @@ pub(crate) async fn verify(pool: &PgPool, key: &Encryption, id: Uuid, role: i32,
           AND a.notification_failed_at IS NULL AND a.encrypted_arguments IS NOT NULL
           AND i.status='PENDING' AND i.user_id='user:'||a.approver_user_id::text
           AND i.metadata->>'language'='fr' AND i.options->0->>'label'='Autoriser une fois'
-          AND jsonb_array_length(i.options)=2 AND i.expires_at IS NOT DISTINCT FROM a.expires_at
+          AND (SELECT array_agg(item->>'id' ORDER BY item->>'id') FROM jsonb_array_elements(i.options) item)
+              = ARRAY['allow','allow_always','deny','deny_always']
+          AND i.expires_at IS NOT DISTINCT FROM a.expires_at
           AND m.direction='outbound' AND m.platform='internal' AND m.text LIKE '%team_list%'
           AND m.text NOT LIKE '%synthetic%' AND m.text NOT LIKE '%search%'
         FROM service_action_authorizations a JOIN messenger_interactions i ON i.id=a.interaction_id

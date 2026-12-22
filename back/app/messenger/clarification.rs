@@ -1,7 +1,7 @@
 //! Native free-text questions. The room, recipient, inbound anchor and prompt
 //! are joined again before accepting a reply, even for an explicit reply ID.
 use super::{
-    native_input::Target,
+    native_input::{self, PendingInteraction, Target},
     native_reply::{self, Reply, ReplySource},
 };
 use crate::app::harness::contracts::InferenceError;
@@ -10,6 +10,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
+const REFERENCE_LENGTH: usize = 12;
 
 pub(crate) struct Question<'a> {
     pub room: Uuid,
@@ -30,7 +31,7 @@ pub(crate) async fn ask(db: &mut Tx<'_>, question: Question<'_>) -> Result<Uuid,
         _ => "Clarification needed",
     };
     let id = Uuid::new_v4();
-    let reference = id.simple().to_string()[..12].to_owned();
+    let reference = id.simple().to_string()[..REFERENCE_LENGTH].to_owned();
     let text = format!("{title}\n{}", question.body);
     let anchor = native_reply::publish_reply(
         db,
@@ -72,18 +73,76 @@ pub(crate) struct Pending {
     pub number: i32,
 }
 
-pub(crate) async fn pending(
+fn references(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace().filter_map(|word| {
+        let code = word.strip_prefix('#')?.trim_end_matches([':', ',', '.', ';']);
+        (code.len() == REFERENCE_LENGTH && code.bytes().all(|c| c.is_ascii_hexdigit()))
+            .then_some(code)
+    })
+}
+
+/// A reference to a closed question still addresses that question. Only
+/// recognize references in the current requester's own dialogue.
+pub(super) async fn addressed(
     db: &mut Tx<'_>,
     target: &Target,
-    anchor: Option<Uuid>,
-) -> Result<Option<Pending>, sqlx::Error> {
-    // Implicit replies are safe only for one unambiguous first question.
+    text: &str,
+) -> Result<bool, sqlx::Error> {
+    let Some(code) = references(text).next() else {
+        return Ok(false);
+    };
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.messenger_interactions
+         WHERE reference=lower($1) AND kind='planner_clarification' AND room_id=$2
+           AND agent_id=$3 AND connection_id=$4 AND service_id=$5 AND user_id='user:'||$6::integer::text)",
+    )
+    .bind(code)
+    .bind(target.room_id.to_string())
+    .bind(target.agent_id)
+    .bind(target.connection_id)
+    .bind(target.service_id)
+    .bind(target.requester)
+    .fetch_one(&mut **db)
+    .await
+}
+
+/// An explicit reference or reply must identify the current question. Without
+/// either, only a single live question at the end of the dialogue can be answered.
+/// The attempt number still guards against stale replies at every round.
+pub(super) async fn resolve_reply(
+    db: &mut Tx<'_>,
+    target: &Target,
+    reply: Option<Uuid>,
+    text: &str,
+    single: bool,
+) -> Result<Option<PendingInteraction>, sqlx::Error> {
+    use PendingInteraction::{Clarification, Unresolved};
+
+    let mut references = references(text);
+    let reference = references.next();
+    if references.next().is_some()
+        || (reference.is_some() && text.split_whitespace().nth(1).is_none())
+    {
+        return Ok(Some(Unresolved));
+    }
+    let anchor = if reply.is_some() || reference.is_some() {
+        reply
+    } else if single {
+        match native_input::reply_anchor(db, target, None).await? {
+            Some(message) if message.clarification => Some(message.id()),
+            _ => return Ok(None),
+        }
+    } else {
+        return Ok(Some(Unresolved));
+    };
     let mut replies = sqlx::query_as::<_, Pending>(
         "SELECT i.id, w.id AS work,a.id AS attempt,w.attempt_count AS number,a.phase='PLAN' AS planner
        FROM public.messenger_interactions i
        JOIN public.messenger_messages m ON i.prompt_message_id=m.id::text AND m.direction='outbound'
          AND m.messenger_room_id=$1 AND m.status='accepted' AND m.deleted_at IS NULL
          AND m.connection_id=i.connection_id AND m.service_id=i.service_id
+         AND m.platform='internal' AND m.user_id=i.user_id
+         AND m.messenger_user_id=$8 AND m.sender_messenger_user_id=$9
          AND m.metadata->'native_clarification'=to_jsonb(i.id)
        JOIN public.work w ON i.metadata->'work_id'=to_jsonb(w.id)
          AND w.data->'native_clarification'=to_jsonb(i.id) AND w.agent_id=i.agent_id
@@ -93,11 +152,14 @@ pub(crate) async fn pending(
        WHERE i.room_id=$1::uuid::text AND i.agent_id=$2 AND i.connection_id=$3 AND i.service_id=$4
          AND i.user_id='user:'||$5::integer::text AND w.requester_user_id=$5 AND i.status='PENDING'
          AND i.kind='planner_clarification' AND i.free_text AND i.expires_at>clock_timestamp()
+         AND ($7::text IS NULL OR i.reference=lower($7))
          AND ($6::uuid IS NULL OR m.id=$6 OR EXISTS (
            SELECT FROM public.messenger_messages reminder WHERE reminder.id=$6
            AND reminder.messenger_room_id=$1 AND reminder.connection_id=i.connection_id
            AND reminder.service_id=i.service_id AND reminder.direction='outbound'
            AND reminder.status='accepted' AND reminder.deleted_at IS NULL
+           AND reminder.platform=m.platform AND reminder.user_id=m.user_id
+           AND reminder.messenger_user_id=$8 AND reminder.sender_messenger_user_id=$9
            AND reminder.reply_to=m.remote_message_id AND reminder.metadata->'native_clarification'=to_jsonb(i.id)
            AND reminder.metadata->'interaction_reminder_prompt'=to_jsonb(m.id))) LIMIT 2",
     )
@@ -107,12 +169,15 @@ pub(crate) async fn pending(
     .bind(target.service_id)
     .bind(target.requester)
     .bind(anchor)
+    .bind(reference)
+    .bind(target.sender_id)
+    .bind(target.agent_identity)
     .fetch_all(&mut **db)
     .await?;
-    if replies.len() != 1 || (anchor.is_none() && replies[0].number != 1 && !replies[0].planner) {
-        return Ok(None);
-    }
-    Ok(replies.pop())
+    Ok(Some(match replies.pop() {
+        Some(pending) if replies.is_empty() => Clarification(pending),
+        _ => Unresolved,
+    }))
 }
 
 pub(crate) async fn resolve(db: &mut Tx<'_>, id: Uuid, message: Uuid) -> Result<bool, sqlx::Error> {

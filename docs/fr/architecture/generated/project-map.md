@@ -11,7 +11,7 @@ tests restent l’autorité sur le comportement.
 
 - 76 modules backend déclarés ;
 - 39 modules frontend déclarés ;
-- 708 arêtes de dépendance backend ;
+- 710 arêtes de dépendance backend ;
 - 239 arêtes de dépendance frontend ;
 - 449 arêtes entre domaines `app`/`bridge` ;
 - 114 paires de domaines directement bidirectionnelles ;
@@ -277,11 +277,11 @@ tests restent l’autorité sur le comportement.
 | `app.conversation` | `app.document` | `back/app/conversation/process_notifications/outputs.rs` |
 | `app.conversation` | `app.file_share` | `back/app/conversation/process_notifications/outputs.rs` |
 | `app.conversation` | `app.goal` | `back/app/conversation/external_text_admission.rs` |
-| `app.conversation` | `app.harness` | `back/app/conversation/activity.rs`, `back/app/conversation/deep_text_admission/canonical_history.rs`, `back/app/conversation/deep_tools.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/claude_history.rs`, `back/app/conversation/execution/claude_queue.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/inference/postgres_tests/pending.rs` |
+| `app.conversation` | `app.harness` | `back/app/conversation/activity.rs`, `back/app/conversation/activity/receipts.rs`, `back/app/conversation/deep_text_admission/canonical_history.rs`, `back/app/conversation/deep_tools.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/claude_history.rs`, `back/app/conversation/execution/claude_queue.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/inference/postgres_tests/pending.rs` |
 | `app.conversation` | `app.harnesses` | `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/work_command/admission.rs`, `back/app/conversation/work_command/preparation.rs` |
 | `app.conversation` | `app.incident` | `back/app/conversation/execution/incident.rs` |
-| `app.conversation` | `app.llm` | `back/app/conversation/activity.rs`, `back/app/conversation/approval_wait.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/deep_text_admission/pending_text.rs`, `back/app/conversation/deep_text_admission/pending_text/redirect.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/round_control.rs`, `back/app/conversation/rounds.rs` |
-| `app.conversation` | `app.mcp` | `back/app/conversation/execution.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/work_command/submit.rs` |
+| `app.conversation` | `app.llm` | `back/app/conversation/activity.rs`, `back/app/conversation/approval_wait.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/deep_text_admission/pending_text.rs`, `back/app/conversation/deep_text_admission/pending_text/redirect.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/round_control.rs`, `back/app/conversation/rounds.rs`, `back/app/conversation/work_command/admission.rs`, `back/app/conversation/work_command/worker.rs` |
+| `app.conversation` | `app.mcp` | `back/app/conversation/activity.rs`, `back/app/conversation/activity/persisted.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/work_command/submit.rs` |
 | `app.conversation` | `app.messenger` | `back/app/conversation/execution.rs`, `back/app/conversation/execution/external_text/binding.rs`, `back/app/conversation/external_text_admission.rs`, `back/app/conversation/resources.rs`, `back/app/conversation/work_notifications.rs` |
 | `app.conversation` | `app.process` | `back/app/conversation/rounds/active.rs` |
 | `app.conversation` | `app.services` | `back/app/conversation/approval_wait/resolve.rs`, `back/app/conversation/approval_wait/service_deleted.rs`, `back/app/conversation/execution/external_deep.rs` |
@@ -290,7 +290,7 @@ tests restent l’autorité sur le comportement.
 | `app.conversation` | `bridge.nextcloud` | `back/app/conversation/execution/external_text.rs`, `back/app/conversation/execution/external_text/binding.rs` |
 | `app.conversation` | `bridge.openai_messages` | `back/app/conversation/execution/external_deep.rs` |
 | `app.conversation` | `bridge.telegram` | `back/app/conversation/execution/external_text/binding.rs`, `back/app/conversation/execution/external_text/queue.rs` |
-| `app.conversation` | `core.authorize` | `back/app/conversation/deep_text_admission/pending_text.rs`, `back/app/conversation/deep_text_admission/pending_text/redirect.rs`, `back/app/conversation/inference/subscription.rs`, `back/app/conversation/process_notifications.rs`, `back/app/conversation/round_control/deferred.rs`, `back/app/conversation/work_command/preparation.rs`, `back/app/conversation/work_command/submit.rs`, `back/app/conversation/work_notifications.rs` |
+| `app.conversation` | `core.authorize` | `back/app/conversation/deep_text_admission/pending_text.rs`, `back/app/conversation/deep_text_admission/pending_text/redirect.rs`, `back/app/conversation/inference/native_source.rs`, `back/app/conversation/process_notifications.rs`, `back/app/conversation/round_control/deferred.rs`, `back/app/conversation/work_command/preparation.rs`, `back/app/conversation/work_command/submit.rs`, `back/app/conversation/work_notifications.rs` |
 | `app.conversation` | `core.database` | `back/app/conversation/resources.rs` |
 | `app.conversation` | `core.dbadmin` | `back/app/conversation/models.rs` |
 | `app.conversation` | `core.health` | `back/app/conversation/execution/claude_queue.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/execution/external_text/delivery.rs` |
@@ -346,7 +346,7 @@ tests restent l’autorité sur le comportement.
 | `app.dream` | `core.params` | `back/app/dream/events/queue.rs`, `back/app/dream/live.rs` |
 | `app.dream` | `core.user` | `back/app/dream/structure.rs` |
 | `app.dream` | `core.websocket` | `back/app/dream/events/queue.rs` |
-| `app.file_share` | `app.agent` | `back/app/file_share/access.rs`, `back/app/file_share/chat_image.rs`, `back/app/file_share/console_browser.rs`, `back/app/file_share/console_browser/documents.rs`, `back/app/file_share/managed.rs`, `back/app/file_share/managed/passages.rs`, `back/app/file_share/media.rs` |
+| `app.file_share` | `app.agent` | `back/app/file_share/access.rs`, `back/app/file_share/chat_image.rs`, `back/app/file_share/console_browser.rs`, `back/app/file_share/console_browser/documents.rs`, `back/app/file_share/managed.rs`, `back/app/file_share/managed/directory.rs`, `back/app/file_share/managed/passages.rs`, `back/app/file_share/media.rs` |
 | `app.file_share` | `app.audio` | `back/app/file_share/downloads/thumbnail.rs` |
 | `app.file_share` | `app.browser` | `back/app/file_share/catalogue_resources/preview/render.rs` |
 | `app.file_share` | `app.calendar` | `back/app/file_share/console_browser/native/data.rs` |
@@ -357,7 +357,7 @@ tests restent l’autorité sur le comportement.
 | `app.file_share` | `app.documentation` | `back/app/file_share/media_admission.rs` |
 | `app.file_share` | `app.dream` | `back/app/file_share/console_browser.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/indexing.rs`, `back/app/file_share/uploads.rs` |
 | `app.file_share` | `app.goal` | `back/app/file_share/console_browser/native/data.rs` |
-| `app.file_share` | `app.harness` | `back/app/file_share/directory_search.rs`, `back/app/file_share/managed/passages.rs`, `back/app/file_share/pdf.rs` |
+| `app.file_share` | `app.harness` | `back/app/file_share/directory_search.rs`, `back/app/file_share/managed/directory.rs`, `back/app/file_share/managed/passages.rs`, `back/app/file_share/pdf.rs` |
 | `app.file_share` | `app.image` | `back/app/file_share/pdf_insights.rs` |
 | `app.file_share` | `app.llm` | `back/app/file_share/discovery.rs`, `back/app/file_share/managed/passages.rs` |
 | `app.file_share` | `app.memory` | `back/app/file_share/console_browser/native/data.rs`, `back/app/file_share/downloads.rs` |
@@ -454,11 +454,11 @@ tests restent l’autorité sur le comportement.
 | `app.llm` | `app.agent` | `back/app/llm/analysis_read.rs`, `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/responses.rs`, `back/app/llm/chat_proxy/responses/compact.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/chat_speech/message.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/process.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/tools/summary.rs` |
 | `app.llm` | `app.chat` | `back/app/llm/worker/tools/screenshot.rs` |
 | `app.llm` | `app.contact` | `back/app/llm/worker/tools/summary.rs` |
-| `app.llm` | `app.conversation` | `back/app/llm/embedded_anthropic/gateway.rs`, `back/app/llm/store/profile_controls.rs` |
+| `app.llm` | `app.conversation` | `back/app/llm/embedded_anthropic/gateway.rs`, `back/app/llm/store/journal/codex_retry.rs`, `back/app/llm/store/journal/profile_fallback.rs`, `back/app/llm/store/profile_controls.rs` |
 | `app.llm` | `app.dream` | `back/app/llm/decision_execution.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/worker.rs` |
 | `app.llm` | `app.file_share` | `back/app/llm/analysis_read.rs` |
 | `app.llm` | `app.goal` | `back/app/llm/store.rs` |
-| `app.llm` | `app.harness` | `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/analysis_read/analyze/evidence.rs`, `back/app/llm/audio_transport.rs`, `back/app/llm/call_read/inspection.rs`, `back/app/llm/chat_dictation.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/client_tools.rs`, `back/app/llm/chat_speech.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/image.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedded_receipts.rs`, `back/app/llm/embedding.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/process.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/rig.rs`, `back/app/llm/rig/generation_capacity.rs`, `back/app/llm/rig/image.rs`, `back/app/llm/rig/partial_usage.rs`, `back/app/llm/rig/retry_history.rs`, `back/app/llm/rig/structured_tools.rs`, `back/app/llm/run_usage.rs`, `back/app/llm/speech_transport.rs`, `back/app/llm/store.rs`, `back/app/llm/store/journal.rs`, `back/app/llm/store/journal/content.rs`, `back/app/llm/store/journal/gateway.rs`, `back/app/llm/store/journal/personal_audio.rs`, `back/app/llm/store/journal/specialist/avatar.rs`, `back/app/llm/store/observation.rs`, `back/app/llm/store/stream.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/chat_journal.rs`, `back/app/llm/worker/tools.rs`, `back/app/llm/worker/tools/recovery.rs` |
+| `app.llm` | `app.harness` | `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/analysis_read/analyze/evidence.rs`, `back/app/llm/audio_transport.rs`, `back/app/llm/call_read.rs`, `back/app/llm/call_read/inspection.rs`, `back/app/llm/chat_dictation.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/client_tools.rs`, `back/app/llm/chat_speech.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/image.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedded_receipts.rs`, `back/app/llm/embedding.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/model_admission/work.rs`, `back/app/llm/process.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/rig.rs`, `back/app/llm/rig/generation_capacity.rs`, `back/app/llm/rig/image.rs`, `back/app/llm/rig/partial_usage.rs`, `back/app/llm/rig/retry_history.rs`, `back/app/llm/rig/structured_tools.rs`, `back/app/llm/run_usage.rs`, `back/app/llm/speech_transport.rs`, `back/app/llm/store.rs`, `back/app/llm/store/journal.rs`, `back/app/llm/store/journal/content.rs`, `back/app/llm/store/journal/gateway.rs`, `back/app/llm/store/journal/personal_audio.rs`, `back/app/llm/store/journal/specialist/avatar.rs`, `back/app/llm/store/observation.rs`, `back/app/llm/store/stream.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/chat_journal.rs`, `back/app/llm/worker/tools.rs`, `back/app/llm/worker/tools/recovery.rs` |
 | `app.llm` | `app.harnesses` | `back/app/llm/store/managed.rs` |
 | `app.llm` | `app.image` | `back/app/llm/analysis_read/analyze/preparation.rs` |
 | `app.llm` | `app.incident` | `back/app/llm/store/journal/incident.rs`, `back/app/llm/worker/tools/incident.rs` |
@@ -472,7 +472,7 @@ tests restent l’autorité sur le comportement.
 | `app.llm` | `app.services` | `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/store.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/tools/conversation_approval.rs`, `back/app/llm/worker/tools/desktop.rs`, `back/app/llm/worker/tools/mail.rs` |
 | `app.llm` | `app.signals` | `back/app/llm/analysis_read/analyze/preparation.rs`, `back/app/llm/contact.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/store/result_wait.rs`, `back/app/llm/store/stream.rs`, `back/app/llm/worker/tools/conversation_approval.rs`, `back/app/llm/worker/tools/screenshot.rs` |
 | `app.llm` | `app.skill` | `back/app/llm/worker/tools.rs` |
-| `app.llm` | `app.work` | `back/app/llm/embedded_anthropic/gateway.rs`, `back/app/llm/store/journal/tools.rs`, `back/app/llm/store/journal/work_recovery.rs`, `back/app/llm/worker/arbitration.rs` |
+| `app.llm` | `app.work` | `back/app/llm/embedded_anthropic/gateway.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/store/journal/tools.rs`, `back/app/llm/store/journal/work_recovery.rs`, `back/app/llm/worker/arbitration.rs` |
 | `app.llm` | `bridge.anthropic` | `back/app/llm/provider_catalog.rs` |
 | `app.llm` | `bridge.azure_speech` | `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/speech_transport.rs` |
 | `app.llm` | `bridge.cerebras` | `back/app/llm/provider_catalog.rs` |
@@ -489,7 +489,7 @@ tests restent l’autorité sur le comportement.
 | `app.llm` | `bridge.models_dev` | `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs` |
 | `app.llm` | `bridge.nvidia` | `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_resources.rs` |
 | `app.llm` | `bridge.ollama` | `back/app/llm/rig.rs` |
-| `app.llm` | `bridge.openai` | `back/app/llm/model_admission.rs`, `back/app/llm/provider_admin/personal.rs`, `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/rig.rs` |
+| `app.llm` | `bridge.openai` | `back/app/llm/model_admission.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/work.rs`, `back/app/llm/provider_admin/personal.rs`, `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/rig.rs` |
 | `app.llm` | `bridge.openrouter` | `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_seed.rs` |
 | `app.llm` | `bridge.perplexity` | `back/app/llm/model_admission/embedding.rs`, `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_resources.rs` |
 | `app.llm` | `bridge.sunoapi` | `back/app/llm/provider_catalog.rs`, `back/app/llm/provider_specialized.rs` |
@@ -501,7 +501,7 @@ tests restent l’autorité sur le comportement.
 | `app.llm` | `core.events` | `back/app/llm/profile_admin/changes.rs`, `back/app/llm/provider_admin.rs` |
 | `app.llm` | `core.health` | `back/app/llm/contact.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/worker.rs` |
 | `app.llm` | `core.http` | `back/app/llm/call_router.rs`, `back/app/llm/chat_proxy/anthropic.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/discovery.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/personal_preferences.rs`, `back/app/llm/profile_admin.rs`, `back/app/llm/profile_admin/changes.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_router/quota.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/store.rs`, `back/app/llm/worker/tools/media.rs` |
-| `app.llm` | `core.params` | `back/app/llm/call_reconciliation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/embedded_anthropic.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause/ask.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/model_admission.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/embedding.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/model_admission/specialist/transcript.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/setup_status.rs`, `back/app/llm/trace_retention.rs` |
+| `app.llm` | `core.params` | `back/app/llm/call_read/tools.rs`, `back/app/llm/call_reconciliation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/embedded_anthropic.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause/ask.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/model_admission.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/embedding.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/model_admission/specialist/transcript.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/setup_status.rs`, `back/app/llm/trace_retention.rs` |
 | `app.llm` | `core.storage` | `back/app/llm/analysis_read.rs`, `back/app/llm/analysis_read/analyze/preparation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/embedded_anthropic/image.rs`, `back/app/llm/store/files/disk.rs` |
 | `app.llm` | `core.store` | `back/app/llm/configured_models.rs`, `back/app/llm/profile_admin/catalogue.rs`, `back/app/llm/profile_admin/changes.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_admin/personal.rs`, `back/app/llm/provider_router.rs` |
 | `app.llm` | `core.team` | `back/app/llm/budget_router.rs`, `back/app/llm/budget_router/credit.rs` |
@@ -512,7 +512,7 @@ tests restent l’autorité sur le comportement.
 | `app.mcp` | `app.calendar` | `back/app/mcp/native.rs`, `back/app/mcp/tools.rs` |
 | `app.mcp` | `app.chat` | `back/app/mcp/native.rs`, `back/app/mcp/native/desktop.rs` |
 | `app.mcp` | `app.code` | `back/app/mcp/native.rs`, `back/app/mcp/native/repository.rs` |
-| `app.mcp` | `app.connection` | `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/native/conversation_approval.rs` |
+| `app.mcp` | `app.connection` | `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/native/conversation_approval.rs`, `back/app/mcp/native/trace.rs` |
 | `app.mcp` | `app.console` | `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/native/console.rs`, `back/app/mcp/tools.rs` |
 | `app.mcp` | `app.conversation` | `back/app/mcp/native.rs`, `back/app/mcp/native/display.rs`, `back/app/mcp/native/repository.rs` |
 | `app.mcp` | `app.dispatch` | `back/app/mcp/native/plan.rs` |
@@ -527,7 +527,7 @@ tests restent l’autorité sur le comportement.
 | `app.mcp` | `app.messenger` | `back/app/mcp/native.rs`, `back/app/mcp/native/recipient.rs` |
 | `app.mcp` | `app.multimedia` | `back/app/mcp/native.rs`, `back/app/mcp/tools.rs`, `back/app/mcp/tools/approval.rs` |
 | `app.mcp` | `app.process` | `back/app/mcp/native.rs`, `back/app/mcp/native/response.rs`, `back/app/mcp/tools.rs` |
-| `app.mcp` | `app.services` | `back/app/mcp/credentials.rs`, `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/native/audio_message.rs`, `back/app/mcp/native/conversation_approval.rs`, `back/app/mcp/native/desktop.rs`, `back/app/mcp/principal.rs`, `back/app/mcp/tools.rs`, `back/app/mcp/tools/approval.rs`, `back/app/mcp/tools/inventory.rs`, `back/app/mcp/tools/mail.rs`, `back/app/mcp/transport.rs`, `back/app/mcp/transport/external.rs` |
+| `app.mcp` | `app.services` | `back/app/mcp/credentials.rs`, `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/native/audio_message.rs`, `back/app/mcp/native/console/work/decision.rs`, `back/app/mcp/native/conversation_approval.rs`, `back/app/mcp/native/desktop.rs`, `back/app/mcp/principal.rs`, `back/app/mcp/tools.rs`, `back/app/mcp/tools/approval.rs`, `back/app/mcp/tools/inventory.rs`, `back/app/mcp/tools/mail.rs`, `back/app/mcp/transport.rs`, `back/app/mcp/transport/external.rs` |
 | `app.mcp` | `app.signals` | `back/app/mcp/native/console/work/dispatch.rs` |
 | `app.mcp` | `app.skill` | `back/app/mcp/native.rs`, `back/app/mcp/native/service_skill.rs`, `back/app/mcp/native/skills.rs` |
 | `app.mcp` | `app.topic` | `back/app/mcp/native.rs`, `back/app/mcp/tools.rs` |
@@ -536,6 +536,7 @@ tests restent l’autorité sur le comportement.
 | `app.mcp` | `bridge.mail` | `back/app/mcp/native.rs`, `back/app/mcp/native/mail.rs`, `back/app/mcp/tools/mail.rs` |
 | `app.mcp` | `core.authorize` | `back/app/mcp/native.rs`, `back/app/mcp/native/delivery.rs`, `back/app/mcp/native/recipient.rs` |
 | `app.mcp` | `core.dbadmin` | `back/app/mcp/models.rs` |
+| `app.mcp` | `core.editorial` | `back/app/mcp/native/trace.rs` |
 | `app.mcp` | `core.http` | `back/app/mcp/credentials.rs`, `back/app/mcp/native/audio_message.rs`, `back/app/mcp/native/probe.rs`, `back/app/mcp/principal.rs`, `back/app/mcp/tools/voices.rs`, `back/app/mcp/transport.rs` |
 | `app.mcp` | `core.params` | `back/app/mcp/documentation.rs`, `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/transport/external.rs` |
 | `app.mcp` | `core.storage` | `back/app/mcp/native.rs`, `back/app/mcp/native/audio_message.rs`, `back/app/mcp/native/delivery.rs` |
@@ -652,7 +653,7 @@ tests restent l’autorité sur le comportement.
 | `app.services` | `app.browser` | `back/app/services/team_directory/approval.rs`, `back/app/services/team_directory/approval/dispatch.rs` |
 | `app.services` | `app.calendar` | `back/app/services/service_change.rs` |
 | `app.services` | `app.chat` | `back/app/services/desktop_mcp/socket.rs` |
-| `app.services` | `app.connection` | `back/app/services/administration.rs`, `back/app/services/administration/deletion.rs`, `back/app/services/assistant_installation.rs`, `back/app/services/authorization_read.rs`, `back/app/services/calendar.rs`, `back/app/services/definition_update.rs`, `back/app/services/delegated_definition.rs`, `back/app/services/desktop_mcp/register.rs`, `back/app/services/external_mcp.rs`, `back/app/services/external_mcp/http.rs`, `back/app/services/global_policy.rs`, `back/app/services/inventory_router.rs`, `back/app/services/inventory_router/agent_tools.rs`, `back/app/services/inventory_router/permissions.rs`, `back/app/services/legacy_service_administration.rs`, `back/app/services/management_read.rs`, `back/app/services/mandatory.rs`, `back/app/services/mcp_preview/candidates.rs`, `back/app/services/mod.rs`, `back/app/services/native_capabilities/calendar.rs`, `back/app/services/native_capabilities/mail.rs`, `back/app/services/parameter_schema.rs`, `back/app/services/rest.rs`, `back/app/services/service_change/generation.rs`, `back/app/services/team_directory.rs`, `back/app/services/team_directory/approval/dispatch.rs` |
+| `app.services` | `app.connection` | `back/app/services/administration.rs`, `back/app/services/administration/deletion.rs`, `back/app/services/assistant_installation.rs`, `back/app/services/authorization_read.rs`, `back/app/services/calendar.rs`, `back/app/services/definition_update.rs`, `back/app/services/delegated_definition.rs`, `back/app/services/desktop_mcp/register.rs`, `back/app/services/external_mcp.rs`, `back/app/services/external_mcp/http.rs`, `back/app/services/global_policy.rs`, `back/app/services/inventory_router.rs`, `back/app/services/inventory_router/agent_tools.rs`, `back/app/services/inventory_router/permissions.rs`, `back/app/services/legacy_service_administration.rs`, `back/app/services/management_read.rs`, `back/app/services/mandatory.rs`, `back/app/services/mcp_preview/candidates.rs`, `back/app/services/mod.rs`, `back/app/services/native_capabilities/calendar.rs`, `back/app/services/native_capabilities/mail.rs`, `back/app/services/parameter_schema.rs`, `back/app/services/rest.rs`, `back/app/services/service_change/generation.rs`, `back/app/services/team_directory.rs`, `back/app/services/team_directory/approval/dispatch.rs`, `back/app/services/team_directory/approval/remember.rs` |
 | `app.services` | `app.console` | `back/app/services/native_capabilities/console.rs`, `back/app/services/team_directory/approval.rs`, `back/app/services/team_directory/approval/dispatch.rs` |
 | `app.services` | `app.conversation` | `back/app/services/authorization_read.rs`, `back/app/services/runtime_grants.rs`, `back/app/services/team_directory/approval/inspection.rs` |
 | `app.services` | `app.dispatch` | `back/app/services/inventory_router/agent_tools.rs` |
@@ -675,7 +676,7 @@ tests restent l’autorité sur le comportement.
 | `app.services` | `app.skill` | `back/app/services/service_change.rs`, `back/app/services/team_directory/approval/dispatch.rs` |
 | `app.services` | `app.topic` | `back/app/services/service_change.rs` |
 | `app.services` | `app.voice` | `back/app/services/team_directory/approval/inspection.rs` |
-| `app.services` | `app.work` | `back/app/services/authorization_read.rs`, `back/app/services/runtime_grants.rs`, `back/app/services/team_directory/approval.rs` |
+| `app.services` | `app.work` | `back/app/services/authorization_read.rs`, `back/app/services/authorization_read/notifications.rs`, `back/app/services/runtime_grants.rs`, `back/app/services/team_directory/approval.rs` |
 | `app.services` | `bridge.mail` | `back/app/services/team_directory/approval.rs`, `back/app/services/team_directory/approval/dispatch.rs`, `back/app/services/team_directory/approval/principal.rs` |
 | `app.services` | `core.authorize` | `back/app/services/authorization_views.rs`, `back/app/services/external_mcp/approval.rs`, `back/app/services/inventory_router/visibility.rs`, `back/app/services/native_capabilities.rs`, `back/app/services/native_capabilities/catalogue.rs` |
 | `app.services` | `core.database` | `back/app/services/authorization_views.rs`, `back/app/services/team_directory.rs` |
@@ -693,6 +694,7 @@ tests restent l’autorité sur le comportement.
 | `app.signals` | `app.memory` | `back/app/signals.rs` |
 | `app.signals` | `app.realtime` | `back/app/signals.rs` |
 | `app.signals` | `core.events` | `back/app/signals.rs` |
+| `app.signals` | `core.http` | `back/app/signals.rs` |
 | `app.signals` | `core.store` | `back/app/signals.rs` |
 | `app.signals` | `core.websocket` | `back/app/signals.rs` |
 | `app.skill` | `app.agent` | `back/app/skill/change.rs`, `back/app/skill/files.rs`, `back/app/skill/mcp/administration.rs`, `back/app/skill/ownership.rs`, `back/app/skill/router/generation.rs`, `back/app/skill/router/policy.rs`, `back/app/skill/service.rs` |
@@ -983,8 +985,8 @@ tests restent l’autorité sur le comportement.
 | `app/lab` | `core/navigation` | `front/app/lab/navigation.ts`, `front/app/lab/pages/ai-evaluations.vue`, `front/app/lab/pages/index.vue` |
 | `app/lab` | `core/util` | `front/app/lab/components/LabCaptureConfirmation.vue`, `front/app/lab/components/LabComparisonDialog.vue`, `front/app/lab/components/LabCostComparison.vue`, `front/app/lab/components/LabDatasetCaptureDialog.vue`, `front/app/lab/components/LabHumanReviewDialog.vue`, `front/app/lab/components/LabResultsPanel.vue`, `front/app/lab/components/LabValueEditor.vue`, `front/app/lab/components/LabWorkbench.vue`, `front/app/lab/components/MemoryExtractionCaseEditor.vue`, `front/app/lab/components/TopicMessageRangeImportDialog.vue`, `front/app/lab/pages/ai-evaluations.vue`, `front/app/lab/pages/index.vue`, `front/app/lab/pages/processes.vue`, `front/app/lab/stores/evaluationStore.ts`, `front/app/lab/textPresentation.ts` |
 | `app/llm` | `app/agent` | `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCall.vue`, `front/app/llm/components/LlmCallDetails.vue`, `front/app/llm/presentation.ts` |
-| `app/llm` | `core/api` | `front/app/llm/components/ExternalClientConfigDialog.vue`, `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/components/ProviderQuotaPanel.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/services/budgetService.ts`, `front/app/llm/services/llmCallService.ts`, `front/app/llm/services/llmProfileService.ts`, `front/app/llm/services/llmProviderService.ts`, `front/app/llm/services/personalLlmService.ts`, `front/app/llm/services/profileCatalogService.ts`, `front/app/llm/stores/budgetStore.ts`, `front/app/llm/stores/catalogues.ts`, `front/app/llm/useLlmCallProgress.ts`, `front/app/llm/useLlmInvalidation.ts` |
-| `app/llm` | `core/authorize` | `front/app/llm/components/ConfiguredLlmManager.vue`, `front/app/llm/components/CustomProviderDialog.vue`, `front/app/llm/components/ExternalClientConfigButton.vue`, `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/components/LlmUsageManager.vue`, `front/app/llm/components/ProviderConfigPanel.vue`, `front/app/llm/components/ProviderListPanel.vue`, `front/app/llm/components/ProviderModelsPanel.vue`, `front/app/llm/components/ProviderWorkspace.vue`, `front/app/llm/navigation.ts`, `front/app/llm/pages/index.vue`, `front/app/llm/stores/budgetStore.ts`, `front/app/llm/useCallPresentation.ts`, `front/app/llm/useLlmCallProgress.ts` |
+| `app/llm` | `core/api` | `front/app/llm/components/ExternalClientConfigDialog.vue`, `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCall.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/components/ProviderQuotaPanel.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/services/budgetService.ts`, `front/app/llm/services/llmCallService.ts`, `front/app/llm/services/llmProfileService.ts`, `front/app/llm/services/llmProviderService.ts`, `front/app/llm/services/personalLlmService.ts`, `front/app/llm/services/profileCatalogService.ts`, `front/app/llm/stores/budgetStore.ts`, `front/app/llm/stores/catalogues.ts`, `front/app/llm/useLlmCallProgress.ts`, `front/app/llm/useLlmInvalidation.ts` |
+| `app/llm` | `core/authorize` | `front/app/llm/components/ConfiguredLlmManager.vue`, `front/app/llm/components/CustomProviderDialog.vue`, `front/app/llm/components/ExternalClientConfigButton.vue`, `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCall.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/components/LlmUsageManager.vue`, `front/app/llm/components/ProviderConfigPanel.vue`, `front/app/llm/components/ProviderListPanel.vue`, `front/app/llm/components/ProviderModelsPanel.vue`, `front/app/llm/components/ProviderWorkspace.vue`, `front/app/llm/navigation.ts`, `front/app/llm/pages/index.vue`, `front/app/llm/stores/budgetStore.ts`, `front/app/llm/useCallPresentation.ts`, `front/app/llm/useLlmCallProgress.ts` |
 | `app/llm` | `core/navigation` | `front/app/llm/navigation.ts`, `front/app/llm/pages/index.vue` |
 | `app/llm` | `core/user` | `front/app/llm/components/PersonalLlmSettings.vue`, `front/app/llm/components/ProviderConfigPanel.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/stores/budgetStore.ts`, `front/app/llm/tokenAction.ts`, `front/app/llm/userTab.ts` |
 | `app/llm` | `core/util` | `front/app/llm/components/BudgetCreditRequests.vue`, `front/app/llm/components/BudgetGauge.vue`, `front/app/llm/components/ChatGptConnectionCards.vue`, `front/app/llm/components/ConfiguredLlmManager.vue`, `front/app/llm/components/ExternalClientConfigDialog.vue`, `front/app/llm/components/LlmActivityPanel.vue`, `front/app/llm/components/LlmCall.vue`, `front/app/llm/components/LlmCallDetails.vue`, `front/app/llm/components/LlmCallStopButton.vue`, `front/app/llm/components/LlmCallWorkDetail.vue`, `front/app/llm/components/LlmCalls.vue`, `front/app/llm/components/LlmUsageManager.vue`, `front/app/llm/components/PersonalChatGptConnection.vue`, `front/app/llm/components/ProviderConfigPanel.vue`, `front/app/llm/components/ProviderDeviceDialog.vue`, `front/app/llm/components/ProviderModelsPanel.vue`, `front/app/llm/components/ProviderQuotaPanel.vue`, `front/app/llm/components/ProviderWorkspace.vue`, `front/app/llm/index.ts`, `front/app/llm/pages/index.vue`, `front/app/llm/pages/usage.vue`, `front/app/llm/stores/budgetStore.ts`, `front/app/llm/stores/catalogues.ts`, `front/app/llm/stores/llmProfileStore.ts`, `front/app/llm/stores/llmProviderStore.ts`, `front/app/llm/useCallPresentation.ts`, `front/app/llm/useEditorVoice.ts`, `front/app/llm/useLlmInvalidation.ts`, `front/app/llm/workColors.ts` |
@@ -1054,8 +1056,8 @@ tests restent l’autorité sur le comportement.
 | `app/work` | `app/llm` | `front/app/work/activity.ts`, `front/app/work/components/ExecutionResult.vue`, `front/app/work/components/WorkStartupTiming.vue`, `front/app/work/useWorkActivity.ts` |
 | `app/work` | `app/memory` | `front/app/work/components/ExecutionMemoryPanel.vue`, `front/app/work/components/MemoryItemCard.vue` |
 | `app/work` | `app/topic` | `front/app/work/components/ActiveWorkItemsPanel.vue`, `front/app/work/components/ActiveWorkNode.vue`, `front/app/work/components/WorkDetail.vue` |
-| `app/work` | `core/api` | `front/app/work/components/WorkActivitySummary.vue`, `front/app/work/components/WorkBudget.vue`, `front/app/work/components/WorkCosts.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/richContent.ts`, `front/app/work/services/workService.ts`, `front/app/work/useWorkActivity.ts` |
-| `app/work` | `core/authorize` | `front/app/work/components/WorkActivitySummary.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/components/WorkFormDialog.vue`, `front/app/work/components/WorkRowMenu.vue`, `front/app/work/navigation.ts`, `front/app/work/useWorkActivity.ts` |
+| `app/work` | `core/api` | `front/app/work/components/ExecutionResult.vue`, `front/app/work/components/WorkActivitySummary.vue`, `front/app/work/components/WorkBudget.vue`, `front/app/work/components/WorkCosts.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/richContent.ts`, `front/app/work/services/workService.ts`, `front/app/work/useWorkActivity.ts` |
+| `app/work` | `core/authorize` | `front/app/work/components/ExecutionResult.vue`, `front/app/work/components/WorkActivitySummary.vue`, `front/app/work/components/WorkDetail.vue`, `front/app/work/components/WorkFormDialog.vue`, `front/app/work/components/WorkRowMenu.vue`, `front/app/work/navigation.ts`, `front/app/work/useWorkActivity.ts` |
 | `app/work` | `core/i18n` | `front/app/work/services/workStatusService.ts` |
 | `app/work` | `core/navigation` | `front/app/work/navigation.ts` |
 | `app/work` | `core/user` | `front/app/work/components/WorkDetail.vue`, `front/app/work/stores/workStore.ts` |
@@ -2747,70 +2749,70 @@ Aucune composante cyclique détectée.
 | `agent_connection_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:552` |
 | `agent_connection_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:558` |
 | `agent_service_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:564` |
-| `agent_harness_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:634` |
-| `agent_harness_reset` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:640` |
-| `agent_harness_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:646` |
-| `agent_harness_blockers` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:652` |
-| `agent_options` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:658` |
-| `agent_title_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:664` |
-| `agent_group_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:670` |
-| `agent_team_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:676` |
-| `audio_transcribe` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:683` |
-| `image_read` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:684` |
-| `file_to_pdf` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:685` |
-| `file_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:703` |
-| `services_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:790` |
-| `service_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:800` |
-| `service_connection_function_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:824` |
-| `service_connection_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:830` |
-| `service_function_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:836` |
-| `service_function_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:842` |
-| `service_impact` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:848` |
-| `file_move` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:878` |
-| `file_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:879` |
-| `skill_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:880` |
-| `skill_release_ownership` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:886` |
-| `skill_update` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:892` |
-| `skill_set_enabled` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:898` |
-| `skill_set_authorization` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:904` |
-| `skill_set_category_authorization` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:910` |
-| `goal_complete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:924` |
-| `goal_update` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:925` |
-| `goal_update_suivi` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:926` |
-| `goal_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:927` |
-| `goal_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:928` |
-| `goal_pause` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:929` |
-| `goal_resume` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:930` |
-| `goal_run_now` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:931` |
-| `topic_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:947` |
-| `topic_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:948` |
-| `topic_items_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:949` |
-| `document_share` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1120` |
-| `image_from_pdf` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1126` |
-| `document_analyze` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1127` |
-| `sound_generate` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1133` |
-| `music_generate` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1139` |
-| `image_generate` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1146` |
-| `document_analysis_cancel` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1152` |
-| `service_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1158` |
-| `service_update` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1164` |
-| `service_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1170` |
-| `service_connection_test` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1176` |
-| `service_catalog_refresh` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1182` |
-| `service_mcp_test` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1188` |
-| `service_global_params_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1194` |
-| `service_function_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1200` |
-| `service_connection_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1206` |
-| `service_connection_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1212` |
-| `service_connection_function_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1218` |
-| `service_connection_param_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1224` |
-| `service_connection_params_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1230` |
-| `service_connection_update` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1236` |
-| `contact_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1276` |
-| `memory_summarize` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1364` |
-| `memory_remember` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1370` |
-| `memory_forget` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1376` |
-| `calendar_create_event` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1400` |
+| `agent_harness_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:635` |
+| `agent_harness_reset` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:641` |
+| `agent_harness_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:647` |
+| `agent_harness_blockers` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:653` |
+| `agent_options` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:659` |
+| `agent_title_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:665` |
+| `agent_group_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:671` |
+| `agent_team_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:677` |
+| `audio_transcribe` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:684` |
+| `image_read` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:685` |
+| `file_to_pdf` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:686` |
+| `file_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:704` |
+| `services_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:791` |
+| `service_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:801` |
+| `service_connection_function_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:825` |
+| `service_connection_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:831` |
+| `service_function_get` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:837` |
+| `service_function_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:843` |
+| `service_impact` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:849` |
+| `file_move` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:879` |
+| `file_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:880` |
+| `skill_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:881` |
+| `skill_release_ownership` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:887` |
+| `skill_update` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:893` |
+| `skill_set_enabled` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:899` |
+| `skill_set_authorization` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:905` |
+| `skill_set_category_authorization` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:911` |
+| `goal_complete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:925` |
+| `goal_update` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:926` |
+| `goal_update_suivi` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:927` |
+| `goal_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:928` |
+| `goal_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:929` |
+| `goal_pause` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:930` |
+| `goal_resume` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:931` |
+| `goal_run_now` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:932` |
+| `topic_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:948` |
+| `topic_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:949` |
+| `topic_items_list` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:950` |
+| `document_share` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1121` |
+| `image_from_pdf` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1127` |
+| `document_analyze` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1128` |
+| `sound_generate` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1134` |
+| `music_generate` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1140` |
+| `image_generate` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1147` |
+| `document_analysis_cancel` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1153` |
+| `service_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1159` |
+| `service_update` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1165` |
+| `service_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1171` |
+| `service_connection_test` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1177` |
+| `service_catalog_refresh` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1183` |
+| `service_mcp_test` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1189` |
+| `service_global_params_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1195` |
+| `service_function_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1201` |
+| `service_connection_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1207` |
+| `service_connection_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1213` |
+| `service_connection_function_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1219` |
+| `service_connection_param_delete` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1225` |
+| `service_connection_params_set` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1231` |
+| `service_connection_update` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1237` |
+| `contact_create` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1277` |
+| `memory_summarize` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1365` |
+| `memory_remember` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1371` |
+| `memory_forget` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1377` |
+| `calendar_create_event` | `native_capabilities` | `app.services` | `back/app/services/native_capabilities.rs:1401` |
 
 ## Privilèges déclarés
 

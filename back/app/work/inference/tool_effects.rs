@@ -111,28 +111,39 @@ pub(crate) async fn reserve(
     let op = digest((claim.run_id, call.operation_id))?;
     let provider = digest((claim.run_id, call.turn_id, &call.tool_call_id))?;
     let proof = digest((account, call))?;
-    let rows = sqlx::query(
+    // Keep the sealed wait until settlement, but report that the human
+    // has answered as soon as the approved effect starts (even for slow I/O).
+    let resumed = sqlx::query_scalar::<_, bool>(
         "UPDATE public.work_attempts SET data=jsonb_set(data,'{native_mutations}',
              COALESCE(data->'native_mutations','{}'::jsonb) ||
              jsonb_build_object($3::text,$5::text,$4::text,$5::text))
+             || CASE WHEN data ? 'native_wait' THEN jsonb_build_object('runtime_activity',
+                    jsonb_build_object('run_id',$6::uuid,'at',clock_timestamp(),'approval',false))
+                ELSE '{}'::jsonb END
          WHERE id=$1 AND work_id=$2 AND jsonb_typeof(data)='object'
            AND NOT EXISTS (
              SELECT FROM public.work_attempts other
               WHERE other.work_id=$2 AND other.data ? 'native_mutations'
                 AND (jsonb_typeof(other.data->'native_mutations') <> 'object'
-                     OR (other.data->'native_mutations') ?| ARRAY[$3::text,$4::text]))",
+                     OR (other.data->'native_mutations') ?| ARRAY[$3::text,$4::text]))
+         RETURNING data ? 'native_wait'",
     )
     .bind(claim.attempt_id)
     .bind(claim.work_id)
     .bind(op)
     .bind(provider)
     .bind(proof)
-    .execute(&mut **tx)
+    .bind(claim.run_id)
+    .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| InferenceError::Storage)?;
-    (rows.rows_affected() == 1)
-        .then_some(())
-        .ok_or(InferenceError::Forbidden)
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)?;
+    if resumed {
+        crate::app::work::control::publish(tx, claim.work_id)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+    }
+    Ok(())
 }
 
 /// Commit this marker before SSH I/O. If the lease expires after dispatch,

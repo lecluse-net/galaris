@@ -1,4 +1,4 @@
-//! Personal subscription provenance for a native direct text conversation.
+//! Requester and input provenance for a native direct text conversation.
 
 use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Transaction};
@@ -9,7 +9,7 @@ use crate::{
     app::{
         conversation::execution::{NATIVE_TEXT_WORKER, OriginClaim},
         harness::contracts::{InferenceError, InferenceRequest, Output},
-        llm::store::InferenceAuthority,
+        llm::{profile_selection::FallbackModel, store::InferenceAuthority},
     },
     core::authorize,
 };
@@ -18,8 +18,9 @@ use crate::{
 /// This type is never restored from request or queue data. Re-derive it
 /// inside the transaction that admits each physical call.
 #[derive(Clone)]
-pub(crate) struct NativeRoundSubscriber {
+pub(crate) struct NativeRoundSource {
     claim: RoundClaim,
+    fallback: Option<FallbackModel>,
     requester: i32,
     room: Uuid,
     inputs: Vec<Uuid>,
@@ -27,13 +28,21 @@ pub(crate) struct NativeRoundSubscriber {
     lease_until: DateTime<Utc>,
 }
 
-impl NativeRoundSubscriber {
+impl NativeRoundSource {
     pub(crate) fn requester(&self) -> i32 {
         self.requester
     }
 
     pub(crate) fn llm_id(&self) -> i32 {
         self.claim.model_id
+    }
+
+    pub(in crate::app::conversation) fn with_fallback(
+        mut self,
+        route: Option<&FallbackModel>,
+    ) -> Self {
+        self.fallback = route.cloned();
+        self
     }
 
     pub(crate) fn round_id(&self) -> Uuid {
@@ -45,7 +54,20 @@ impl NativeRoundSubscriber {
     }
 
     pub(crate) fn permits(&self, request: &InferenceRequest) -> bool {
-        matches!(request.output, Output::Text) && self.claim.permits(request)
+        if !matches!(request.output, Output::Text) {
+            return false;
+        }
+        if self.claim.permits(request) {
+            return true;
+        }
+        self.fallback.as_ref().is_some_and(|route| {
+            let mut selected = self.claim.clone();
+            selected.model_id = route.llm_id;
+            selected
+                .reasoning_effort
+                .clone_from(&route.reasoning_effort);
+            selected.permits(request)
+        })
     }
 
     pub(crate) fn same_source(&self, current: &Self) -> bool {
@@ -72,6 +94,7 @@ impl NativeRoundSubscriber {
             && !authority.messenger_origin
             && !authority.manual_driver
             && authority.scheduled_worker.is_none()
+            && (request.llm_id == self.llm_id() || self.fallback == authority.profile_fallback)
             && self.permits(request)
             && serde_json::to_value(OriginClaim::Round(self.claim.clone()))
                 .is_ok_and(|frozen| authority.origin_claim.as_ref() == Some(&frozen))
@@ -81,34 +104,33 @@ impl NativeRoundSubscriber {
         &self,
         transaction: &mut Transaction<'_, Postgres>,
     ) -> Result<Self, InferenceError> {
-        authorize_native_round_subscription(transaction, &self.claim)
+        authorize_native_round_source(transaction, &self.claim)
             .await?
             .filter(|current| self.same_source(current))
-            .ok_or(InferenceError::SubscriptionDenied)
+            .map(|current| current.with_fallback(self.fallback.as_ref()))
+            .ok_or(InferenceError::ConnectionDenied)
     }
 }
 
 /// Check the live round and the server-authenticated native input identity.
-/// Metered providers can continue to serve a valid round without this evidence.
-pub(crate) async fn authorize_native_round_subscription(
+/// This evidence authenticates the requester, independently of model pricing.
+pub(crate) async fn authorize_native_round_source(
     transaction: &mut Transaction<'_, Postgres>,
     claim: &RoundClaim,
-) -> Result<Option<NativeRoundSubscriber>, InferenceError> {
+) -> Result<Option<NativeRoundSource>, InferenceError> {
     let active = authorize_round(transaction, claim).await?;
     let Some(requester) = active.requester_user_id else {
         return Ok(None);
     };
-    // The canonical locator binds the private transcript to the same human for
-    // its lifetime, even if a later membership edit leaves a sole new owner.
-    let locator = format!(
-        "chat:direct:{}:{requester}:{}",
-        claim.agent_id, active.room_id
-    );
+    // Both generations bind the original agent and owner. Older rooms omit
+    // the UUID suffix, but the round and every input must still match room.id.
+    let legacy = format!("chat:direct:{}:{requester}", claim.agent_id);
+    let locator = format!("{legacy}:{}", active.room_id);
     let inputs = sqlx::query_scalar::<_, Uuid>(
         "SELECT message.id
          FROM public.conversation_rounds round
          JOIN public.conversation_round_attempts attempt ON attempt.id = $2 AND attempt.round_id = round.id
-         JOIN public.messenger_rooms room ON room.id = round.room_id AND room.external_id = $3
+         JOIN public.messenger_rooms room ON room.id = round.room_id AND room.external_id IN ($3, $7)
          JOIN public.connections connection ON connection.id = room.connection_id
          JOIN public.conversation_round_messages source ON source.round_id = round.id
               AND source.role = 'input' AND source.consumed_at IS NULL
@@ -137,6 +159,7 @@ pub(crate) async fn authorize_native_round_subscription(
     .bind(requester)
     .bind(claim.agent_id)
     .bind(NATIVE_TEXT_WORKER)
+    .bind(legacy)
     .fetch_all(&mut **transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
@@ -153,8 +176,9 @@ pub(crate) async fn authorize_native_round_subscription(
         return Ok(None);
     }
     check_lease(transaction, active.lease_until, None).await?;
-    Ok(Some(NativeRoundSubscriber {
+    Ok(Some(NativeRoundSource {
         claim: claim.clone(),
+        fallback: None,
         requester,
         room: active.room_id,
         inputs,

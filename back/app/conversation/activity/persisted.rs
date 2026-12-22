@@ -1,8 +1,6 @@
 //! Only the terminal answer and
 //! public tool fields may leave this module, never the prompt or raw narration.
-use std::sync::LazyLock;
-
-use regex::Regex;
+use crate::app::mcp::native::trace::{projected, text};
 
 use super::*;
 
@@ -31,50 +29,6 @@ pub(super) async fn rounds(
            ELSE ARRAY[]::text[] END AS actions) controls
          WHERE r.room_id=$1 ORDER BY r.created_at DESC,r.id DESC OFFSET $2 LIMIT $3"
     )).bind(room).bind(offset).bind(limit).bind(INLINE_SECRET).fetch_all(&mut **db).await
-}
-
-static INLINE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!("(?i){INLINE_SECRET}")).unwrap());
-static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)authorization|cookie|credential|password|passwd|secret|private[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|bearer").unwrap()
-});
-
-fn text(value: &str, limit: usize) -> String {
-    INLINE
-        .replace_all(value, "${1}${2}[redacted]")
-        .chars()
-        .take(limit)
-        .collect()
-}
-
-fn projected(value: &Value, depth: usize) -> Value {
-    if depth >= 4 {
-        return json!("…");
-    }
-    match value {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .take(50)
-                .map(|(key, value)| {
-                    let child = if SENSITIVE.is_match(key) {
-                        json!("[redacted]")
-                    } else {
-                        projected(value, depth + 1)
-                    };
-                    (key.chars().take(200).collect(), child)
-                })
-                .collect(),
-        ),
-        Value::Array(values) => Value::Array(
-            values
-                .iter()
-                .take(50)
-                .map(|v| projected(v, depth + 1))
-                .collect(),
-        ),
-        Value::String(s) => Value::String(text(s, 4_000)),
-        value => value.clone(),
-    }
 }
 
 fn mapping(value: &Value) -> Value {
@@ -136,6 +90,7 @@ pub(super) async fn detail(
                 kind: if thinking { "thinking" } else { "tool_call" },
                 content: text(message["content"].as_str().unwrap_or_default(), 40_000),
                 tool_name,
+                tool_call_external_id: None,
                 arguments: if thinking {
                     json!({})
                 } else {

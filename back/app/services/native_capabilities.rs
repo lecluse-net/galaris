@@ -610,13 +610,14 @@ impl AgentReference {
         lock_internal_execute(db).await?;
         let (service, connection) = lock_native_account(db, agent, "agent").await?;
         if asking {
+            // A remembered local allow still uses the sealed management
+            // operation, including the manager and delegation checks below.
+            let rule = policy(db, service, connection, self.tool().capability()).await?;
             if !matches!(
                 self,
                 Self::SetHarness | Self::ResetHarness | Self::Change(_)
-            ) || policy(db, service, connection, self.tool().capability())
-                .await?
-                .effective_state
-                != State::Ask
+            ) || !(rule.effective_state == State::Ask
+                || (rule.effective_state == State::Enabled && rule.policy_source() == "connection"))
             {
                 return Err(InferenceError::Forbidden);
             }

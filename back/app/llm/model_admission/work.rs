@@ -1,6 +1,10 @@
 //! Locked routing choices for native Work. Dispatch freezes identifiers only.
 //! Admission still validates the chosen live provider and model.
+use super::{RigDriver, RigProtocol, RigProviderSettings, TEXT_PROVIDER_JOIN};
+use crate::app::harness::contracts::{InferenceError, InferenceRequest, ModelParameters, Output};
+use serde_json::json;
 use sqlx::{FromRow, PgConnection};
+use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, FromRow)]
 pub(crate) struct DispatchTargets {
@@ -32,14 +36,87 @@ pub(crate) async fn dispatch_targets(
 pub(crate) struct Model {
     pub(crate) id: i32,
     pub(crate) code: String,
-    pub(crate) name: String,
+    name: String,
     pub(crate) reasoning_effort: Option<String>,
     pub(crate) executor_high: bool,
-    pub(crate) provider_type: String,
-    pub(crate) catalog_code: Option<String>,
-    pub(crate) base_url: String,
-    pub(crate) has_key: bool,
-    pub(crate) encrypted_key: bool,
+    provider_type: String,
+    catalog_code: Option<String>,
+    base_url: String,
+    has_key: bool,
+    encrypted_key: bool,
+}
+
+impl Model {
+    pub(crate) fn check_supported(&self, can_decrypt: bool) -> Result<RigProtocol, InferenceError> {
+        if self.provider_type == "openai_codex"
+            && self.catalog_code.as_deref() == Some("openai-codex")
+        {
+            if !can_decrypt {
+                return Err(InferenceError::Unavailable(
+                    "The model provider credential is unavailable",
+                ));
+            }
+            return Ok(RigProtocol::Codex {
+                priority: self.name.ends_with(":fast"),
+            });
+        }
+        let protocol =
+            RigProtocol::for_provider(&self.provider_type, self.catalog_code.as_deref())?;
+        // The worker verifies the real credential and endpoint before starting
+        // a call. Admission only reads availability, never the secret itself.
+        let allows_empty_key = protocol == RigProtocol::Ollama || self.catalog_code.is_none();
+        if (!self.has_key && !allows_empty_key) || (self.encrypted_key && !can_decrypt) {
+            return Err(InferenceError::Unavailable(
+                "The model provider credential is unavailable",
+            ));
+        }
+        Ok(protocol)
+    }
+
+    pub(crate) fn check_turn(
+        &self,
+        protocol: RigProtocol,
+        reasoning_effort: Option<&str>,
+        output: Output,
+        purpose: &str,
+        temperature: f64,
+    ) -> Result<(), InferenceError> {
+        // Check the configured transport's encoding locally. The inference
+        // worker loads the actual key before making a request.
+        let settings = RigProviderSettings {
+            protocol,
+            base_url: self.base_url.clone(),
+            api_key: if self.has_key {
+                "catalog-validation".into()
+            } else {
+                String::new()
+            },
+            model: self.name.clone(),
+        };
+        RigDriver::validate_catalog_request(
+            settings,
+            &InferenceRequest {
+                run_id: Uuid::new_v4(),
+                llm_id: self.id,
+                origin: Default::default(),
+                prompt: "Return the Work result.".into(),
+                system_prompt: String::new(),
+                history: Vec::new(),
+                parameters: ModelParameters {
+                    temperature: Some(temperature),
+                    additional: reasoning_effort
+                        .into_iter()
+                        .map(|value| ("reasoning_effort".into(), json!(value)))
+                        .collect(),
+                    ..Default::default()
+                },
+                output,
+                purpose: purpose.into(),
+                deadline_seconds: None,
+            },
+        )?;
+        Ok(())
+    }
 }
 
 /// A denied high provider never causes a fallback to standard.
@@ -52,36 +129,44 @@ pub(crate) async fn load_model(
     if !matches!(tier, "dispatch" | "planner" | "executor_high" | "standard") {
         return Ok(None);
     }
-    sqlx::query_as(
+    static MODEL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
         "SELECT m.id, m.code, m.llm_name AS name,
-                CASE WHEN $3::text='dispatch' THEN profile.text_low_reasoning_effort
-                    WHEN $3::text='planner' OR selected.executor_high THEN profile.text_high_reasoning_effort
+                CASE WHEN $4::text='dispatch' THEN profile.text_low_reasoning_effort
+                    WHEN $4::text='planner' OR selected.executor_high THEN profile.text_high_reasoning_effort
                     ELSE profile.text_standard_reasoning_effort END AS reasoning_effort,
                 selected.executor_high,
                 p.provider_type, p.catalog_code, p.base_url, NULLIF(p.api_key, '') IS NOT NULL AS has_key,
                 COALESCE(left(p.api_key, 5) = 'gAAAA', false) AS encrypted_key
          FROM public.llm_profiles profile
          CROSS JOIN LATERAL (
-             SELECT $3::text='executor_high' AND EXISTS (
+             SELECT $4::text='executor_high' AND EXISTS (
                  SELECT FROM public.llms configured
                  WHERE configured.id=profile.text_high_llm_id AND configured.deleted_at IS NULL
              ) AS executor_high
          ) selected
-         JOIN public.llms m ON m.id = CASE WHEN $3::text='dispatch' THEN profile.text_low_llm_id
-            WHEN $3::text='planner' OR selected.executor_high THEN profile.text_high_llm_id
+         JOIN public.llms m ON m.id = CASE WHEN $4::text='dispatch' THEN profile.text_low_llm_id
+            WHEN $4::text='planner' OR selected.executor_high THEN profile.text_high_llm_id
             ELSE profile.text_standard_llm_id END
-         JOIN public.llm_providers p ON p.id = m.llm_provider_id
-         WHERE profile.id = $1 AND ($3::text <> 'dispatch' OR profile.decision_llm_id IS NULL)
-           AND m.deleted_at IS NULL AND NOT m.is_subscription
+         {TEXT_PROVIDER_JOIN}
+         WHERE profile.id = $1 AND ($4::text <> 'dispatch' OR profile.decision_llm_id IS NULL)
+           AND m.deleted_at IS NULL
            AND m.resource_type = 'model' AND m.input_text AND m.output_text
            AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
-           AND p.deleted_at IS NULL AND p.is_active AND NULLIF(p.oauth_credentials, '') IS NULL
-           AND (p.user_id IS NULL OR p.user_id = $2)
-         FOR SHARE OF profile, m, p",
+           AND p.deleted_at IS NULL AND p.is_active AND (p.user_id IS NULL OR p.user_id = $2)
+           AND CASE WHEN p.provider_type='openai_codex' OR p.catalog_code='openai-codex' THEN
+                p.user_id=$2 AND p.subscription_acknowledged AND p.catalog_code='openai-codex'
+                AND p.provider_type='openai_codex' AND rtrim(p.base_url,'/')=$3
+                AND NULLIF(p.oauth_credentials, '') IS NOT NULL
+              ELSE NULLIF(p.oauth_credentials, '') IS NULL END
+         FOR SHARE OF profile, m, template, p"
     )
-    .bind(profile)
-    .bind(requester)
-    .bind(tier)
-    .fetch_optional(db)
-    .await
+    });
+    sqlx::query_as(&MODEL)
+        .bind(profile)
+        .bind(requester)
+        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .bind(tier)
+        .fetch_optional(db)
+        .await
 }

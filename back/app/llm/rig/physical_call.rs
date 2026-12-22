@@ -151,6 +151,10 @@ impl<'a> PhysicalRigCall<'a> {
         self.evidence.upstream_error_status()
     }
 
+    pub(in crate::app::llm) fn upstream_error_code(&self) -> Option<String> {
+        self.evidence.rejection.lock().ok()?.code.clone()
+    }
+
     fn is_codex_unauthorized(&self, reason: ProfileFallbackReason) -> bool {
         matches!(self.driver.protocol, RigProtocol::Codex { .. })
             && reason == ProfileFallbackReason::Http(401)
@@ -173,7 +177,11 @@ impl InferenceDriver for PhysicalRigCall<'_> {
             }
         };
         let has_image = image.is_some()
-            || self.evidence.tools.get().is_some_and(|tools| tools.desktop_frame.is_some());
+            || self
+                .evidence
+                .tools
+                .get()
+                .is_some_and(|tools| tools.desktop_frame.is_some());
         let open = || {
             if self.native_responses {
                 return self.driver.native_responses_call(
@@ -216,6 +224,7 @@ pub(super) struct PhysicalEvidence {
 struct Rejection {
     chat: Option<u16>,
     profile: Option<ProfileFallbackReason>,
+    code: Option<String>,
 }
 
 impl Witness for PhysicalEvidence {
@@ -283,9 +292,33 @@ impl PhysicalEvidence {
         let chat = matches!(error, ProviderError::ProviderResponse(_))
             .then_some(http_status)
             .filter(|status| matches!(status, 400 | 404 | 422));
+        // A provider can report quota exhaustion inside a successful HTTP
+        // stream. Trust only recognized machine codes, never free-form messages.
+        let code = error
+            .provider_response()
+            .and_then(|response| response.machine_code())
+            .filter(|code| {
+                matches!(
+                    code.as_str(),
+                    "invalid_function_parameters"
+                        | "invalid_json_schema"
+                        | "context_length_exceeded"
+                        | "unsupported_value"
+                        | "unsupported_parameter"
+                        | "model_not_found"
+                        | "insufficient_quota"
+                        | "usage_limit_reached"
+                        | "rate_limit_exceeded"
+                )
+            });
         let profile = match (http_status, error) {
-            (status @ (401 | 403 | 404 | 408 | 429 | 500 | 502 | 503 | 504 | 529), _) => {
-                Some(ProfileFallbackReason::Http(status))
+            (200 | 400 | 403 | 422, _)
+                if matches!(
+                    code.as_deref(),
+                    Some("insufficient_quota" | "usage_limit_reached" | "rate_limit_exceeded")
+                ) =>
+            {
+                Some(ProfileFallbackReason::Quota)
             }
             (0, ProviderError::InvalidAuthentication(_)) => {
                 Some(ProfileFallbackReason::Authentication)
@@ -296,10 +329,14 @@ impl PhysicalEvidence {
                 Some(ProfileFallbackReason::Transport)
             }
             (200, error) if reports_overload(error) => Some(ProfileFallbackReason::Unavailable),
-            _ => None,
+            (status, _) => ProfileFallbackReason::from_http(status),
         };
         if let Ok(mut rejection) = self.rejection.lock() {
-            *rejection = Rejection { chat, profile };
+            *rejection = Rejection {
+                chat,
+                profile,
+                code,
+            };
         }
     }
 

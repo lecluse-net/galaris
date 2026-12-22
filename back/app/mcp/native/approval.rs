@@ -233,7 +233,9 @@ async fn add_approvals(
         }
     }
     for op in super::work_changes() {
-        if matches!(op, caps::ServiceChange::Calendar(_)) && list.iter().any(|d| d.name == op.tool().name) { continue; }
+        if list.iter().any(|d| d.name == op.tool().name) {
+            continue;
+        }
         let grant = match crate::app::services::service_change::grant(tx, agent, op).await {
             Ok(held) if requester == Some(held.manager) => held,
             Ok(_) | Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
@@ -588,7 +590,7 @@ pub(super) async fn proposal(
             return Err(InferenceError::Forbidden);
         }
     } else if let DirectoryApprovalInput::Inspect(op, _) = &proposal.arguments {
-        let grant = approval::inspection::grant(tx, claim.agent_id, *op).await?;
+        let grant = approval::inspection::for_receipt(tx, claim.agent_id, *op).await?;
         if active.requester_user_id != Some(grant.manager)
             || grant.scope != proposal.scope
             || binding.context_hash != Some(grant.scope_hash()?)
@@ -599,22 +601,28 @@ pub(super) async fn proposal(
         Box::pin(console::check(tx, context, binding, call)).await?;
     } else if let DirectoryApprovalInput::Browser(tool, _, _) = &proposal.arguments {
         active.owner()?;
-        if caps::browser::ask(tx, claim.agent_id, tool).await?
-            != (proposal.scope.service_id, proposal.scope.connection_id)
+        if team_directory::work_action_policy(tx, claim.agent_id, approval::Action::Browser(tool))
+            .await?
+            .0
+            != proposal.scope
         {
             return Err(InferenceError::Forbidden);
         }
     } else if let DirectoryApprovalInput::SearchWeb(input) = &proposal.arguments {
         active.owner()?;
-        if search::account(tx, claim.agent_id, State::Ask).await?
-            != (proposal.scope.service_id, proposal.scope.connection_id)
+        if team_directory::work_action_policy(tx, claim.agent_id, proposal.read())
+            .await?
+            .0
+            != proposal.scope
         {
             return Err(InferenceError::Forbidden);
         }
         search::Plan::prepare(tx, claim.work_id, input).await?;
     } else if let DirectoryApprovalInput::CreateFile(input) = &proposal.arguments {
-        if caps::file_proposal(tx, claim.agent_id).await?
-            != (proposal.scope.service_id, proposal.scope.connection_id)
+        if team_directory::work_action_policy(tx, claim.agent_id, proposal.read())
+            .await?
+            .0
+            != proposal.scope
         {
             return Err(InferenceError::Forbidden);
         }
@@ -628,7 +636,15 @@ pub(super) async fn proposal(
         } else {
             crate::app::document::work_files::data::validate_creation(tx, input.clone()).await?;
         }
-    } else if proposal.read().administration().is_none() {
+    } else if let Some(query) = proposal.read().administration() {
+        let (service, connection, permit) =
+            agent_management::Permit::authorize_with_mode(tx, claim.agent_id, query, true).await?;
+        if (service, connection) != (proposal.scope.service_id, proposal.scope.connection_id)
+            || binding.context_hash != Some(permit.scope_hash()?)
+        {
+            return Err(InferenceError::Forbidden);
+        }
+    } else {
         // The exact parked request can now carry a local allow or deny rule.
         // reserve/inspect checks that rule against the sealed decision.
         let read = proposal.read().directory()?;
@@ -665,7 +681,9 @@ pub(crate) async fn invoke_with_approval(
         context.lock(tx).await?;
     }
     match request.status {
-        ApprovalStatus::Pending => Ok(Outcome::ApprovalRequired(request.id)),
+        ApprovalStatus::Pending | ApprovalStatus::Approved => {
+            Ok(Outcome::ApprovalRequired(request.id))
+        }
         ApprovalStatus::Closed => Ok(Outcome::Rejected(Value::String(refused(binding).into()))),
         _ => Err(InferenceError::Forbidden),
     }
@@ -703,7 +721,8 @@ async fn still_requires_approval(
         if matches!(op, caps::ServiceChange::Generation(_)) { return Ok(false); }
         return match crate::app::services::service_change::grant(tx, agent, op).await {
             Ok(grant) => {
-                Ok(grant.scope.service_id == service && grant.scope.connection_id == connection)
+                Ok(grant.requires_approval
+                    && grant.scope.service_id == service && grant.scope.connection_id == connection)
             }
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
             Err(error) => Err(error),
@@ -752,7 +771,13 @@ async fn still_requires_approval(
         approval::Action::from_name(name).and_then(approval::Action::administration)
     {
         return match agent_management::Permit::authorize_with_mode(tx, agent, query, true).await {
-            Ok((s, c, _)) => Ok(s == service && c == connection),
+            Ok((s, c, _)) if (s, c) == (service, connection) => {
+                Ok(caps::policy(tx, s, c, query.tool().capability())
+                    .await?
+                    .effective_state
+                    == State::Ask)
+            }
+            Ok(_) => Ok(false),
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => Ok(false),
             Err(error) => Err(error),
         };
@@ -767,6 +792,40 @@ async fn still_requires_approval(
     }
 }
 
+/// Ordinary receipts still require live authority. A permanent denial can
+/// itself remove that authority. Recheck the lease and the original signed
+/// refusal without admitting any operation or returning any tool data.
+async fn resumed_proposal(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    binding: &Binding,
+    call: &EffectCall,
+    id: Uuid,
+    key: &Encryption,
+) -> Result<Option<DirectoryApprovalProposal>, InferenceError> {
+    match proposal(tx, context, binding, call).await {
+        Ok(proposal) => Ok(Some(proposal)),
+        Err(InferenceError::Forbidden) => {
+            let (claim, lease) = context.work()?;
+            let active = authorize_work(tx, claim).await?;
+            if active.lease_token != *lease || active.leaf.is_some() {
+                return Err(InferenceError::Forbidden);
+            }
+            let proposal = work_proposal(
+                claim,
+                active.requester_user_id.ok_or(InferenceError::Forbidden)?,
+                binding,
+                call,
+            )?;
+            if approval::remembered_work_choice(tx, key, &proposal, id).await? != Some(false) {
+                return Err(InferenceError::Forbidden);
+            }
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) async fn resume(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -775,7 +834,11 @@ pub(crate) async fn resume(
     request_id: Uuid,
     encryption: &Encryption,
 ) -> Result<Outcome, InferenceError> {
-    let proposal = proposal(tx, context, binding, call).await?;
+    let Some(proposal) =
+        resumed_proposal(tx, context, binding, call, request_id, encryption).await?
+    else {
+        return Ok(Outcome::Rejected(Value::String(refused(binding).into())));
+    };
     if call.policy != EffectPolicy::Read || proposal.read() == approval::Action::SearchWeb {
         use crate::app::work::inference::tool_effects;
         let (claim, lease) = context.work()?;
@@ -832,7 +895,13 @@ pub(crate) async fn verify_approved_receipt(
     encryption: &Encryption,
     result: &Value,
 ) -> Result<(), InferenceError> {
-    let proposal = proposal(tx, context, binding, call).await?;
+    let Some(proposal) =
+        resumed_proposal(tx, context, binding, call, request_id, encryption).await?
+    else {
+        return (result.as_str() == Some(refused(binding)))
+            .then_some(())
+            .ok_or(InferenceError::Forbidden);
+    };
     let status = approval::inspect(tx, encryption, &proposal, request_id)
         .await?
         .status;
@@ -873,7 +942,9 @@ pub(crate) async fn prepare_dispatch(
     id: Uuid,
     key: &Encryption,
 ) -> Result<Option<approval::dispatch::Job>, InferenceError> {
-    let proposal = proposal(tx, context, binding, call).await?;
+    let Some(proposal) = resumed_proposal(tx, context, binding, call, id, key).await? else {
+        return Ok(None);
+    };
     if !proposal.dispatch() {
         return Ok(None);
     }

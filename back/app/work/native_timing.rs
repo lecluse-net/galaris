@@ -267,9 +267,9 @@ pub(super) async fn attach(
             "phase_seconds": lifecycle.as_ref().map_or_else(||json!({}), |l|json!(l.phases)),
         });
         if private["mail_blocked"] == true {
-            row["mail_subscription_routing"] = "blocked".into();
+            row["mail_profile_routing"] = "blocked".into();
         } else if intervals.iter().any(|c| c.mail_fallback) {
-            row["mail_subscription_routing"] = "fallback".into();
+            row["mail_profile_routing"] = "fallback".into();
         }
     }
     Ok(())

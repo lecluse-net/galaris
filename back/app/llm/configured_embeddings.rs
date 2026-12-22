@@ -78,7 +78,7 @@ async fn selected(
 ) -> Result<Option<Selection>, sqlx::Error> {
     let scope = match projection {
         Projection::FileSearch => "AND f.id::text=btrim(v.value) AND p.user_id IS NULL
-            AND NOT m.is_subscription FOR SHARE OF v,f FOR NO KEY UPDATE OF m,p",
+            FOR SHARE OF v,f FOR NO KEY UPDATE OF m,p",
         _ => "",
     };
     sqlx::query_as::<_, Selection>(&format!(

@@ -66,6 +66,9 @@ pub(super) fn annotate(row: &mut Value) {
             waits.push(wait(child, &child["marker"]));
         }
     }
+    if !terminal && (row["_approval"] == true || reasons.iter().any(|r| r == "approval")) {
+        waits.push(json!({"kind":"APPROVAL","status":"PENDING"}));
+    }
     if reasons.iter().any(|r| r == "clarify") {
         let questions = row["_clarifications"]
             .as_array()

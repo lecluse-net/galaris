@@ -591,7 +591,9 @@ pub(super) async fn launch_draft_in(
             run,
             request,
             DispatchStart {
+                clarification_answered: false,
                 profile: target.profile,
+                executor_driver: target.executor_driver,
                 contact_infos,
                 choices,
                 language,
@@ -644,7 +646,9 @@ pub(super) enum ScheduledSource {
 }
 
 struct DispatchStart<'a> {
+    clarification_answered: bool,
     profile: i32,
+    executor_driver: WorkDriver,
     contact_infos: Vec<Value>,
     choices: DispatchChoices,
     language: Language,
@@ -739,12 +743,22 @@ async fn reserve_dispatch_in(
         Language::Fr => "fr",
         Language::Zh => "zh",
     };
+    // Match the delivery path in settle_dispatch. A closed-choice model
+    // cannot ask a new question after the requester answered its stock one.
+    let clarification = if start.chat_link.is_none() {
+        Clarification::Unavailable
+    } else if start.clarification_answered && model.decision.is_some() {
+        Clarification::Answered
+    } else {
+        Clarification::Available
+    };
+    let can_clarify = matches!(clarification, Clarification::Available);
     let mut decision_questions = model
         .decision
         .as_ref()
-        .map(|_| decision::questions(start.choices.choices()))
+        .map(|_| decision::questions(start.choices.choices(), can_clarify))
         .transpose()?;
-    let mut system_prompt = dispatch_prompt(&start.choices, language);
+    let mut system_prompt = dispatch_prompt(&start.choices, language, clarification);
     hints.describe(&mut system_prompt, decision_questions.is_some());
     if let Some(questions) = &mut decision_questions {
         hints.questions(questions);
@@ -753,7 +767,13 @@ async fn reserve_dispatch_in(
         Some(questions) => Output::Decision {
             questions: questions.clone(),
         },
-        None => start.choices.output()?,
+        None => {
+            let mut output = start.choices.output()?;
+            if !can_clarify && let Output::Registered { spec } = &mut output {
+                spec.context.insert("allow_clarification".into(), json!(false));
+            }
+            output
+        }
     };
     let request = InferenceRequest {
         origin: claim.origin(),
@@ -792,7 +812,7 @@ async fn reserve_dispatch_in(
             // The dispatcher itself uses Rig. Freeze the agentic successor
             // independently so publication can compare the entire claim.
             executor_claim: WorkClaim {
-                driver: WorkDriver::for_execution(true),
+                driver: start.executor_driver,
                 ..executor_run.claim
             },
             executor_id: executor_run.inference_id,
@@ -939,15 +959,28 @@ async fn launch_explicit_plan_in(
     Ok(evidence.inference_id)
 }
 
-fn dispatch_prompt(choices: &DispatchChoices, language: &str) -> String {
+enum Clarification {
+    Unavailable,
+    Available,
+    Answered,
+}
+
+fn dispatch_prompt(choices: &DispatchChoices, language: &str, clarification: Clarification) -> String {
+    let organization = match clarification {
+        Clarification::Unavailable => "This Work has no Chat recipient. Choose direct or tracked \
+            within the stated scope and permissions. Leave questions empty.",
+        Clarification::Answered => "The requester answered the scope question. Use their answer \
+            to choose direct or tracked. The answer does not grant additional permissions.",
+        Clarification::Available => "Choose clarify only when missing intent prevents choosing \
+            scope or depth. Ask at most three specific questions and never repeat an answered question.",
+    };
     let choices = json!(choices.choices());
     format!(
         "Classify the Work objective. Choose only an available route and effort: {choices}. \
          Choose EXEC standard for bounded direct work with straightforward checks, EXEC high for \
          one cognitively complex outcome, or PLAN high for independently executable outcomes \
          requiring durable coordination. Choose organization independently: direct for bounded work, \
-         tracked when durable milestones are needed, or clarify when the user's missing intent \
-         prevents choosing scope or depth. Return at most three questions for clarify. \
+         tracked when durable milestones are needed. {organization} \
          The user's work language is {language}. Return the registered Work dispatch decision."
     )
 }

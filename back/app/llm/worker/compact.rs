@@ -106,7 +106,7 @@ pub(super) async fn execute(
             );
         }
     }
-    let accounting = account_physical(&mut result, model.pricing, model.is_subscription);
+    let accounting = account_physical(&mut result, model.pricing);
     if let Some(gateway) = &claim.authority.work_gateway {
         let mut tx = pool.begin().await?;
         authorize_gateway_result(&mut tx, gateway, encryption, &mut result).await?;

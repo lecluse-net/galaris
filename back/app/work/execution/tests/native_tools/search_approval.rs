@@ -158,24 +158,31 @@ async fn exercise(calls: &AtomicUsize, revoke: bool) -> Result<(), Box<dyn std::
         api_token_hash: None,
     };
     let mut tx = pool.begin().await?;
-    for (approve, remember, expected) in [(true, true, false), (true, false, true)] {
-        assert_eq!(
-            authorization_read::answer(
-                &mut tx,
-                Some(&key),
-                Scope {
-                    viewer: owner,
-                    manage_all: false
-                },
-                &actor,
-                ticket,
-                approve,
-                remember
-            )
-            .await?,
-            Some(expected)
-        );
-    }
+    // A one-time answer and a remembered answer must authorize the same sealed
+    // request. Neither may bypass a subsequent account revocation.
+    assert_eq!(
+        authorization_read::answer(
+            &mut tx,
+            Some(&key),
+            Scope {
+                viewer: owner,
+                manage_all: false
+            },
+            &actor,
+            ticket,
+            true,
+            !revoke,
+        )
+        .await?,
+        Some(true)
+    );
+    let policy: String = sqlx::query_scalar(
+        "SELECT state FROM connection_function_state WHERE connection_id=$1 AND function_name='search_web'",
+    )
+    .bind(connection)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(policy, if revoke { "ask" } else { "enabled" });
     tx.commit().await?;
     let mut tx = pool.begin().await?;
     let mut changed = call.clone();

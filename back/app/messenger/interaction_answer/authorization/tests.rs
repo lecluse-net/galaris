@@ -110,6 +110,20 @@ async fn postgres_chat_authorization_requires_the_linked_live_action_and_settles
         .await
         .unwrap()
         .id;
+    let parallel = approval::principal::propose(
+        &mut db,
+        agent,
+        token,
+        approval::Action::List,
+        Uuid::new_v4(),
+        json!({"search":"another topic"}),
+    )
+    .await
+    .unwrap();
+    let second = approval::reserve(&mut db, &key, &parallel)
+        .await
+        .unwrap()
+        .id;
     let mut rolled_back = db.begin().await.unwrap();
     choices::notify(
         &mut rolled_back,
@@ -117,6 +131,7 @@ async fn postgres_chat_authorization_requires_the_linked_live_action_and_settles
         owner,
         request,
         "Synthetic directory read",
+        None,
     )
     .await
     .unwrap();
@@ -128,7 +143,7 @@ async fn postgres_chat_authorization_requires_the_linked_live_action_and_settles
         .unwrap();
     db.commit().await.unwrap();
     crate::app::services::authorization_read::notifications::verify(
-        &pool, &key, request, role, token,
+        &pool, &key, request, second, role, token,
     )
     .await;
     let mut db = pool.begin().await.unwrap();
@@ -142,7 +157,7 @@ async fn postgres_chat_authorization_requires_the_linked_live_action_and_settles
     .unwrap();
     for (linked, option) in [
         (Uuid::new_v4(), "allow"),
-        (id, "allow_always"),
+        (Uuid::new_v4(), "allow_always"),
         (id, "other"),
     ] {
         assert_eq!(
@@ -193,8 +208,13 @@ async fn postgres_chat_authorization_requires_the_linked_live_action_and_settles
     );
     disabled.rollback().await.unwrap();
 
-    // Exercise both answers, including a rollback by the enclosing Chat writer.
-    for (option, status, retained) in [("allow", "approved", true), ("deny", "denied", false)] {
+    // Each decision and its connection policy must roll back with the Chat writer.
+    for (option, status, retained, state) in [
+        ("allow", "approved", true, "ask"),
+        ("deny", "denied", false, "ask"),
+        ("allow_always", "approved", true, "enabled"),
+        ("deny_always", "denied", false, "disabled"),
+    ] {
         let mut answer = db.begin().await.unwrap();
         apply(
             &mut answer,
@@ -233,6 +253,39 @@ async fn postgres_chat_authorization_requires_the_linked_live_action_and_settles
         .await
         .unwrap();
         assert_eq!(outcome, (status.into(), retained, true));
+        let policy: String = sqlx::query_scalar(
+            "SELECT p.state FROM connection_function_state p
+             JOIN service_action_authorizations a ON a.connection_id=p.connection_id
+               AND a.capability_name=p.function_name AND a.capability_kind=p.capability_kind
+             WHERE a.id=$1 AND a.mode=p.state",
+        )
+        .bind(request)
+        .fetch_one(&mut *answer)
+        .await
+        .unwrap();
+        assert_eq!(policy, state);
+
+        // A decision made on the Permissions page may also settle a prompt
+        // originally delivered with only one-time options.
+        if option.ends_with("_always") {
+            sqlx::query("UPDATE messenger_interactions SET options=options - 3 - 2 WHERE id=$1")
+                .bind(id)
+                .execute(&mut *answer)
+                .await
+                .unwrap();
+        }
+        choices::sync_authorizations(&mut answer, Some(request))
+            .await
+            .unwrap();
+        let choice: (String, bool) = sqlx::query_as(
+            "SELECT resolution->>'option_id',length(resolution->>'text')>0
+             FROM messenger_interactions WHERE id=$1 AND status='RESOLVED'",
+        )
+        .bind(id)
+        .fetch_one(&mut *answer)
+        .await
+        .unwrap();
+        assert_eq!(choice, (option.into(), true));
         answer.rollback().await.unwrap();
     }
     apply(&mut db, Some(&key), &actor, agent, id, &metadata, "deny")

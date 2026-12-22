@@ -44,7 +44,7 @@ impl From<AdmissionError> for Error {
     fn from(error: AdmissionError) -> Self {
         match error {
             AdmissionError::Inference(
-                InferenceError::Forbidden | InferenceError::SubscriptionDenied,
+                InferenceError::Forbidden | InferenceError::ConnectionDenied,
             ) => Self::Forbidden,
             AdmissionError::Inference(InferenceError::Storage) => Self::Storage,
             AdmissionError::ProviderCapacity | AdmissionError::BudgetBusy => Self::Capacity,

@@ -1,6 +1,7 @@
 use super::*;
 
 mod clarification;
+mod codex;
 mod delegation;
 mod executor;
 
@@ -23,6 +24,7 @@ const REPLAY_DEMAND: &str = "Repeat the prior replacement for ";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
+    Chat,
     Submit,
     Inspect,
     Amend,
@@ -42,6 +44,8 @@ enum Phase {
 
 struct DispatcherFixture {
     held: bool,
+    clarify_first: bool,
+    truncated_decision: bool,
     peer: Mutex<Option<(i32, Uuid, bool)>>,
     started: Semaphore,
     release: Semaphore,
@@ -107,6 +111,7 @@ async fn postgres_chat_http_plain_work_run_blocks_changed_predecessor() {
 }
 
 enum Journey {
+    Codex(codex::Scenario),
     Direct,
     Submit,
     Held,
@@ -132,14 +137,25 @@ async fn serve_journey(journey: Journey) {
             .unwrap(),
         "rust_test"
     );
-    crate::app::llm::fixture_catalog::with_catalog_slot(
+    let inherited = matches!(journey, Journey::Codex(scenario) if scenario.work_quota());
+    let exercise = crate::app::llm::fixture_catalog::with_catalog_slot(
         &pool, "anthropic-api", exercise_journey(pool.clone(), journey),
-    ).await;
+    );
+    if inherited {
+        codex::with_global_profiles(&pool, exercise).await;
+    } else {
+        exercise.await;
+    }
 }
 
 async fn exercise_journey(pool: PgPool, journey: Journey) {
     let fixture = Arc::new(DispatcherFixture {
         held: matches!(journey, Journey::Held),
+        clarify_first: matches!(journey, Journey::Codex(codex::Scenario::ClarifiedQuota)),
+        truncated_decision: matches!(
+            journey,
+            Journey::Codex(codex::Scenario::TruncatedDecision { .. })
+        ),
         peer: Mutex::new(None),
         started: Semaphore::new(0),
         release: Semaphore::new(0),
@@ -149,6 +165,8 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let upstream = Router::new()
         .route("/v1/chat/completions", post(model))
+        .route("/backend-api/codex/responses", post(codex::reply))
+        .route("/v1/systemone", post(codex::decide))
         .route("/v1/messages", post(executor::reply))
         .route("/v1/messages/count_tokens", post(|| async { Json(json!({"input_tokens":7})) }))
         .with_state(fixture.clone());
@@ -189,6 +207,11 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     crate::app::llm::embedded_anthropic::fixture::configure(
         &pool, source.model, Some(high), &upstream_url, &encryption,
     ).await;
+    let _codex = if let Journey::Codex(scenario) = journey {
+        Some(codex::configure(&pool, &source, low, &upstream_url, &encryption, scenario).await)
+    } else {
+        None
+    };
     let key = params::auth_key(&pool, &encryption).await.unwrap();
     let sender = token(
         source.requester,
@@ -212,6 +235,9 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         source.room
     );
     let app = message_router::routes()
+        .merge(crate::app::chat::activity_router::routes())
+        .merge(crate::app::llm::call_router::routes())
+        .merge(crate::app::conversation::rounds::routes())
         .merge(crate::app::work::native_router::routes())
         .merge(crate::app::llm::embedded_anthropic::routes())
         .with_state(state);
@@ -702,7 +728,7 @@ async fn submit_work(
 ) {
     let queued = matches!(
         journey,
-        Journey::QueuedReplacement | Journey::ChangedPredecessor | Journey::Held
+        Journey::QueuedReplacement | Journey::ChangedPredecessor | Journey::Held | Journey::Codex(_)
     );
     // A genuine Chat turn, without @work, publishes a single Work even if
     // the provider repeats the same tool action with a new call ID.
@@ -716,6 +742,17 @@ async fn submit_work(
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO connections(service_id,agent_id,active) SELECT id,$1,true FROM services WHERE code='work'")
         .bind(source.agent).execute(&pool).await.unwrap();
+    if matches!(journey, Journey::Codex(_)) {
+        sqlx::query(
+            "INSERT INTO connection_function_state(connection_id,function_name,enabled,state)
+             SELECT c.id,'work_pause',false,'disabled' FROM connections c
+             JOIN services s ON s.id=c.service_id WHERE c.agent_id=$1 AND s.code='work'",
+        )
+        .bind(source.agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
     if matches!(
         journey,
         Journey::Delegation
@@ -728,16 +765,103 @@ async fn submit_work(
         )
         .await;
     }
+    if matches!(journey, Journey::Codex(codex::Scenario::Greeting)) {
+        return codex::ordinary_chat(&pool, client, &endpoint, &sender, &fixture).await;
+    }
+    if let Journey::Codex(scenario) = journey && scenario.directive() {
+        let request = json!({"client_message_id":Uuid::new_v4(),"text":format!("@exec {SUBMIT_DEMAND}"),
+            "text_format":"composer","expected_deep":false,"language":"en"});
+        let (status, receipt) = send(client, &endpoint, &sender, &request).await;
+        assert_eq!(status, StatusCode::CREATED, "{receipt}");
+        let input = serde_json::from_value(receipt["id"].clone()).unwrap();
+        return codex::verify(&pool, input, &fixture, source.requester, scenario).await;
+    }
     let before = fixture.calls.lock().unwrap().len();
     let mut slot = pool.begin().await.unwrap();
     if queued {
         native_text::occupy_agent_slot(&mut slot, source.agent).await;
     }
-    fixture.release.add_permits(1);
+    let inspect_chat = matches!(journey, Journey::Codex(codex::Scenario::Execute));
+    if inspect_chat || fixture.clarify_first {
+        sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+                     SELECT $1,id FROM privileges WHERE code IN ('CHAT_ACCESS','CONVERSATION_ACCESS','LLM_CALL_ACCESS','WORK_ACCESS')
+                     ON CONFLICT DO NOTHING")
+            .bind(source.role).execute(&pool).await.unwrap();
+    }
+    if !inspect_chat && !fixture.clarify_first && !fixture.truncated_decision {
+        fixture.release.add_permits(1);
+    }
     let request = json!({"client_message_id":Uuid::new_v4(),"text":SUBMIT_DEMAND,"text_format":"composer","expected_deep":false,"language":"en"});
     let (status, receipt) = send(client, &endpoint, &sender, &request).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     let input = serde_json::from_value(receipt["id"].clone()).unwrap();
+    if let Journey::Codex(scenario) = journey {
+        if inspect_chat {
+            tokio::time::timeout(Duration::from_secs(20), fixture.started.acquire())
+                .await.unwrap().unwrap().forget();
+            check_work_run_trace(client, &endpoint, &sender, input, false).await;
+            fixture.release.add_permits(1);
+        }
+        let work = if scenario.executes() {
+            let id = acknowledged(&pool, input).await;
+            if inspect_chat {
+                check_work_run_trace(client, &endpoint, &sender, input, true).await;
+            }
+            slot.rollback().await.unwrap();
+            Some(id)
+        } else {
+            None
+        };
+        if let codex::Scenario::TruncatedDecision { revoke } = scenario {
+            tokio::time::timeout(Duration::from_secs(20), fixture.started.acquire())
+                .await
+                .expect("Work reached the decision provider")
+                .unwrap()
+                .forget();
+            if revoke {
+                let revoked = sqlx::query(
+                    "UPDATE llm_providers SET is_active=false
+                     WHERE user_id=$1 AND catalog_code='openai-codex' AND is_active",
+                )
+                .bind(source.requester)
+                .execute(&pool)
+                .await
+                .unwrap();
+                assert_eq!(revoked.rows_affected(), 1);
+            }
+            fixture.release.add_permits(1);
+        }
+        if fixture.clarify_first {
+            let (prompt, count, _) = clarification::pending(&pool, input).await;
+            assert_eq!(count, 1);
+            check_work_calls(client, &endpoint, &sender, work.unwrap(), false).await;
+            let answer = json!({
+                "client_message_id": Uuid::new_v4(), "text": clarification::FIRST_ANSWER,
+                "reply_to_message_id": prompt, "text_format":"composer",
+                "expected_deep": false, "language":"en"
+            });
+            clarification::reply_twice(client, &endpoint, &sender, &answer).await;
+            tokio::time::timeout(Duration::from_secs(20), fixture.started.acquire())
+                .await.expect("Work model should receive the tool receipt").unwrap().forget();
+            let base = endpoint.split_once("/api/chat/").unwrap().0;
+            let response = client.post(format!("{base}/api/work/activity")).bearer_auth(&sender)
+                .json(&json!({"work_ids":[work.unwrap()]})).send().await.unwrap()
+                .error_for_status().unwrap().json::<Vec<Value>>().await.unwrap();
+            fixture.release.add_permits(1);
+            let live = &response[0]["live"]["result"];
+            assert_eq!(live["messages"][0]["tool_name"], "team_list", "running Work step");
+            assert!(live["messages"][0]["tool_arguments"].is_null());
+            assert!(live["messages"][0]["tool_result"].is_null());
+        }
+        codex::verify(&pool, input, &fixture, source.requester, scenario).await;
+        if fixture.clarify_first {
+            check_work_calls(client, &endpoint, &sender, work.unwrap(), true).await;
+        }
+        if inspect_chat {
+            check_receipt_visibility(&pool, client, &endpoint, &sender, input, source.agent).await;
+        }
+        return;
+    }
     let original = if queued {
         acknowledged(&pool, input).await
     } else {
@@ -936,18 +1060,7 @@ async fn submit_work(
     let (status, receipt) = send(client, &endpoint, &sender, &request).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     let input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
-    let delivered=tokio::time::timeout(Duration::from_secs(22),async {
-        loop {
-            let finished:Option<(String,i64)>=sqlx::query_as(
-                "SELECT r.status,(SELECT count(*) FROM public.conversation_work_links l WHERE l.round_id=r.id)
-                 FROM public.conversation_rounds r JOIN public.conversation_round_messages i ON i.round_id=r.id
-                 WHERE i.message_id=$1 AND i.role='input' AND r.delivery_state='DELIVERED'"
-            ).bind(input).fetch_optional(&pool).await.unwrap();
-            if let Some(result)=finished{break result}
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }).await.expect("cross-turn replay delivered");
-    assert_eq!(delivered, ("SUCCEEDED".to_owned(), 0));
+    delivered_without_new_work(&pool, input).await;
     assert_eq!(
         &fixture.calls.lock().unwrap()[before..],
         &[Phase::Inspect, Phase::Replace, Phase::Confirm]
@@ -958,6 +1071,297 @@ async fn submit_work(
         .await
         .unwrap();
     assert_eq!(count, 1);
+}
+
+async fn delivered_without_new_work(pool: &PgPool, input: Uuid) {
+    let delivered=tokio::time::timeout(Duration::from_secs(22),async {
+        loop {
+            let finished:Option<(String,i64)>=sqlx::query_as(
+                "SELECT r.status,(SELECT count(*) FROM public.conversation_work_links l WHERE l.round_id=r.id)
+                 FROM public.conversation_rounds r JOIN public.conversation_round_messages i ON i.round_id=r.id
+                 WHERE i.message_id=$1 AND i.role='input' AND r.delivery_state='DELIVERED'"
+            ).bind(input).fetch_optional(pool).await.unwrap();
+            if let Some(result)=finished{break result}
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("Chat response delivered");
+    assert_eq!(delivered, ("SUCCEEDED".to_owned(), 0));
+}
+
+async fn check_work_calls(
+    client: &reqwest::Client,
+    endpoint: &str,
+    sender: &str,
+    work: Uuid,
+    resumed: bool,
+) {
+    let base = endpoint.split_once("/api/chat/").unwrap().0;
+    let url = format!("{base}/api/llm-calls?work_id={work}");
+    let response = client.get(&url).bearer_auth(sender).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let calls = response.json::<Vec<Value>>().await.unwrap();
+    let dispatches: Vec<_> = calls
+        .iter()
+        .filter(|c| c["purpose"] == "agent.dispatch")
+        .collect();
+    assert_eq!(
+        dispatches.len(),
+        if resumed { 2 } else { 1 },
+        "Work dispatch history"
+    );
+    for (index, call) in dispatches.iter().enumerate() {
+        assert_eq!(call["work_id"], json!(work));
+        assert_eq!(call["requested_model"], "decisions");
+        assert_eq!(call["call_type"], "dispatch");
+        assert_eq!(call["status"], "completed");
+        assert!(call.get("is_subscription").is_none());
+        let answer: Value = serde_json::from_str(call["response_text"].as_str().unwrap()).unwrap();
+        assert_eq!(answer["answers"]["dispatch"]["choice"], "EXEC:high");
+        assert_eq!(
+            answer["answers"]["organization"]["choice"],
+            if index == 0 { "clarify" } else { "direct" }
+        );
+        assert_eq!(
+            call["prompt"]
+                .as_str()
+                .unwrap()
+                .contains(clarification::FIRST_ANSWER),
+            index == 1
+        );
+    }
+    if resumed {
+        assert_ne!(
+            dispatches[0]["work_attempt_id"],
+            dispatches[1]["work_attempt_id"]
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c["purpose"] == "agent.exec")
+                .count(),
+            3
+        );
+        let operations: Vec<_> = calls
+            .iter()
+            .flat_map(|call| call["tool_calls"].as_array().unwrap())
+            .collect();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0]["name"], "team_list");
+        assert_eq!(operations[0]["arguments"]["search"], "lighthouse team");
+        let page = &operations[0]["result"];
+        let items = page["items"].as_array().expect("team_list returns a page");
+        assert_eq!(page["count"], items.len());
+        let response = client
+            .get(format!("{base}/api/work/{work}/full"))
+            .bearer_auth(sender)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let full = response.json::<Value>().await.unwrap();
+        let steps: Vec<_> = full["execution_result"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["type"] == "tool")
+            .collect();
+        assert_eq!(steps.len(), 1, "settled Work operation in execution steps");
+        assert_eq!(steps[0]["tool_name"], operations[0]["name"]);
+        assert_eq!(steps[0]["stream_id"], operations[0]["id"]);
+        assert!(steps[0]["tool_arguments"].is_null());
+        assert!(steps[0]["tool_result"].is_null());
+        assert!(items.iter().any(|entry| {
+            entry["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Synthetic lighthouse team"))
+        }));
+    }
+    assert!(calls.iter().all(|c| c["work_id"] == json!(work)));
+}
+
+async fn check_work_run_trace(
+    client: &reqwest::Client,
+    endpoint: &str,
+    sender: &str,
+    input: Uuid,
+    finished: bool,
+) {
+    async fn read(client: &reqwest::Client, url: &str, sender: &str) -> Value {
+        let response = client.get(url).bearer_auth(sender).send().await.unwrap();
+        let status = response.status();
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{url} {body}");
+        body
+    }
+
+    let activity = endpoint.replace("/messages", "/activity");
+    let page = read(client, &activity, sender).await;
+    let item = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["message_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(input))
+        })
+        .expect("Chat input linked to its round");
+    let id = item["id"].as_str().unwrap();
+    let runtime = &page["runtime"];
+    assert_eq!(runtime["round_id"], id);
+    assert_eq!(
+        runtime["kind"],
+        if finished { "finished" } else { "snapshot" }
+    );
+    assert_eq!(item["tools_used"], json!(["work_run"]), "Chat header");
+    assert_eq!(
+        runtime["result"]["tools_used"], item["tools_used"],
+        "live tools"
+    );
+    let detail = read(client, &format!("{activity}/{id}"), sender).await;
+    assert_eq!(detail["tools_used"], item["tools_used"]);
+    let interactions = detail["interactions"].as_array().unwrap();
+    assert_eq!(interactions.len(), 1 + usize::from(finished));
+    assert_eq!(interactions[0]["kind"], "tool_call");
+    assert_eq!(interactions[0]["tool_name"], "work_run");
+    assert_eq!(interactions[0]["success"], true);
+    if finished {
+        assert_eq!(interactions[1]["kind"], "ai_message");
+        assert!(item["execution_time"].as_f64().unwrap() > 0.0);
+        assert_eq!(runtime["result"]["execution_time"], item["execution_time"]);
+        assert_eq!(runtime["result"]["cost"], item["cost"]);
+    }
+    let base = endpoint.split_once("/api/chat/").unwrap().0;
+    let calls = read(
+        client,
+        &format!("{base}/api/llm-calls?conversation_round_id={id}"),
+        sender,
+    )
+    .await;
+    let called: Vec<_> = calls
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|call| !call["tool_calls"].as_array().unwrap().is_empty())
+        .collect();
+    assert_eq!(called.len(), 1);
+    let operation = &called[0]["tool_calls"][0];
+    assert_eq!(operation["name"], "work_run");
+    assert_eq!(interactions[0]["tool_call_external_id"], operation["id"]);
+    assert_eq!(interactions[0]["arguments"], json!({}));
+    assert_eq!(interactions[0]["result"], json!({}));
+    assert_eq!(operation["status"], "completed");
+    assert_eq!(
+        operation["arguments"],
+        json!({
+            "label": "Synthetic shell", "objective":format!("<p>{PREPARED_CONTEXT}"),"mode":"exec"
+        })
+    );
+    assert_eq!(operation["result"]["action"], "CREATE_NEW");
+    assert_eq!(operation["result"]["created"], true);
+    assert_eq!(operation["result"]["queued"], true);
+    assert_eq!(
+        operation["result"]["resource_uri"],
+        format!(
+            "galaris://work/{}",
+            operation["result"]["id"].as_str().unwrap()
+        )
+    );
+    let call_id = called[0]["id"].as_str().unwrap();
+    let one = read(client, &format!("{base}/api/llm-calls/{call_id}"), sender).await;
+    assert_eq!(one["tool_calls"], called[0]["tool_calls"]);
+    let round = read(
+        client,
+        &format!("{base}/api/conversations/rounds/{id}"),
+        sender,
+    )
+    .await;
+    for trace in [&runtime["result"], &round["execution_result"]] {
+        assert_eq!(trace["tools_used"], item["tools_used"]);
+        let messages = trace["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1 + usize::from(finished));
+        assert_eq!(messages[0]["type"], "tool");
+        assert_eq!(messages[0]["tool_name"], "work_run");
+        assert_eq!(messages[0]["success"], true);
+        assert!(messages[0]["tool_arguments"].is_null());
+        assert!(messages[0]["tool_result"].is_null());
+        assert_eq!(messages[0]["tool_call_external_id"], operation["id"]);
+        assert!(
+            operation["id"]
+                .as_str()
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        );
+        if finished {
+            assert_eq!(messages[1]["type"], "text");
+            assert_eq!(messages[1]["content"], interactions[1]["content"]);
+        }
+    }
+    assert_eq!(
+        runtime["result"]["messages"][0],
+        round["execution_result"]["messages"][0]
+    );
+}
+
+async fn check_receipt_visibility(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    endpoint: &str,
+    sender: &str,
+    input: Uuid,
+    agent: i32,
+) {
+    let base = endpoint.split_once("/api/chat/").unwrap().0;
+    let (round, call): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT l.round_id,c.id FROM public.conversation_round_messages l
+         JOIN public.llm_calls c ON c.conversation_round_id=l.round_id
+         WHERE l.message_id=$1 AND c.tool_calls->0->>'name'='work_run'",
+    )
+    .bind(input)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let compact = client
+        .get(format!("{base}/api/llm-calls?agent_run_ids={round}"))
+        .bearer_auth(sender)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Vec<Value>>()
+        .await
+        .unwrap();
+    let summary = compact.iter().find(|row| row["id"] == json!(call)).unwrap();
+    let tool = &summary["tool_calls"][0];
+    assert_eq!(tool["status"], "completed");
+    assert!(tool["arguments"].as_object().is_none_or(|o| o.is_empty()));
+    assert!(tool["result"].is_null());
+
+    // A previous grant is not authority to reveal the sealed receipt today.
+    let changed = sqlx::query(
+        "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+         SELECT c.id,'work_run',false,'disabled' FROM public.connections c
+         JOIN public.services s ON s.id=c.service_id WHERE c.agent_id=$1 AND s.code='work'",
+    )
+    .bind(agent)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    let response = client
+        .get(format!("{base}/api/llm-calls/{call}"))
+        .bearer_auth(sender)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(response["tool_calls"], summary["tool_calls"]);
 }
 
 async fn acknowledged(pool: &PgPool, input: Uuid) -> Uuid {
@@ -989,7 +1393,7 @@ async fn completed(pool: &PgPool, input: Uuid) -> Option<CompletedWork> {
     sqlx::query_as(
         "SELECT t.id AS work,l.round_id AS round,o.message_id AS ack,l.notification_message_id AS notice,
                 t.agent_id,t.requester_user_id AS requester,t.forced_route,t.forced_effort,t.status::text,
-                t.cost,t.dispatch_result AS dispatch,t.execution_result AS execution,t.plan,t.attempt_count,
+                t.cost,coalesce(t.dispatch_result,'null'::jsonb) AS dispatch,t.execution_result AS execution,t.plan,t.attempt_count,
                 l.notification_work_attempt_count AS notified_attempt
          FROM public.work t JOIN public.conversation_work_links l ON l.work_id=t.id
          JOIN public.conversation_round_messages o ON o.round_id=l.round_id AND o.role='output' AND o.sequence=1
@@ -1007,14 +1411,37 @@ async fn model(
         .as_str()
         .unwrap();
     let tool = &request["tools"][0]["function"];
-    let (phase, fields) = if model == LOW_MODEL
+    if model == "synthetic-empty-primary" {
+        assert!(request["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "work_run"));
+        assert!(!request.to_string().contains("is_subscription"));
+        return (StatusCode::PAYMENT_REQUIRED, Json(json!({"error":{"message":"Quota exhausted"}}))).into_response();
+    }
+    let (phase, fields) = if model == codex::BACKUP && tool["name"] == "final_result" {
+        assert!(!request.to_string().contains("is_subscription"));
+        assert!(prompt.contains(SUBMIT_DEMAND), "{prompt}");
+        (Phase::Prepare, Some(json!({
+            "label":PREPARED_LABEL,"objective":format!("<p>{PREPARED_CONTEXT}</p>"),"write_targets":[]
+        })))
+    } else if model == codex::BACKUP {
+        assert!(!request.to_string().contains("is_subscription"));
+        assert!(request["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "team_list"));
+        assert!(prompt.contains("Synthetic lighthouse team"), "{prompt}");
+        (Phase::Execute, None)
+    } else if model == LOW_MODEL && prompt.contains(clarification::OTHER_TOPIC) {
+        (Phase::Chat, None)
+    } else if model == LOW_MODEL
         && request["tools"]
             .as_array()
             .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "work_run"))
     {
         let last = request["messages"].as_array().unwrap().last().unwrap();
         let last_id = last["tool_call_id"].as_str().unwrap_or_default();
-        if last_id.is_empty() && prompt.contains(HELD_DEMAND) {
+        if last_id == "call_shell" {
+            let receipt: Value = serde_json::from_str(prompt).unwrap();
+            assert_eq!(receipt["created"], true);
+            assert_eq!(receipt["queued"], true);
+            (Phase::Confirm, None)
+        } else if last_id.is_empty() && prompt.contains(HELD_DEMAND) {
             let id = prompt.split_once(HELD_DEMAND).unwrap().1;
             let held = Uuid::parse_str(&id[..36]).unwrap();
             (
@@ -1181,7 +1608,12 @@ async fn model(
         if prompt.contains(clarification::DEMAND) && !prompt.contains(clarification::FINAL_ANSWER) {
             decision["organization"] = json!(" Clarify ");
             decision["route"] = json!(" exec ");
-            decision["clarification_questions"] = json!("Which exhibit should I summarize?");
+            decision["clarification_questions"] = if prompt.contains(clarification::FIRST_ANSWER) {
+                json!([" WHICH  wing should I cover ? ", "Which exhibit should I summarize?",
+                       "Which exhibit should I summarize?"])
+            } else {
+                json!("Which wing should I cover?")
+            };
         } else if prompt.contains(clarification::DEMAND) {
             decision["organization"] = json!("tracked");
         }
@@ -1238,8 +1670,13 @@ async fn model(
             "tool_calls",
         )
     } else {
-        assert_eq!(phase, Phase::Confirm);
-        (json!({"role":"assistant","content":"The synthetic Work has been queued."}), "stop")
+        let text = match phase {
+            Phase::Chat => "The synthetic gallery opens at ten.",
+            Phase::Execute => ANSWER,
+            Phase::Confirm => "The synthetic Work has been queued.",
+            _ => panic!("unexpected text phase {phase:?}"),
+        };
+        (json!({"role":"assistant","content":text}), "stop")
     };
     let chunk = json!({"id":"plain_chat_work_fixture","object":"chat.completion.chunk","created":1,
         "model":model,"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
@@ -1250,5 +1687,5 @@ async fn model(
     (
         [(CONTENT_TYPE, "text/event-stream")],
         format!("data: {chunk}\n\ndata: {end}\n\ndata: [DONE]\n\n"),
-    )
+    ).into_response()
 }

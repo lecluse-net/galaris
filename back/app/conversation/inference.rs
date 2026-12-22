@@ -20,8 +20,8 @@ use crate::{
 pub(crate) mod runtime_snapshot;
 mod display;
 pub(crate) use display::{lock_current_input, lock_repository_origin};
-mod subscription;
-pub(crate) use subscription::{NativeRoundSubscriber, authorize_native_round_subscription};
+mod native_source;
+pub(crate) use native_source::{NativeRoundSource, authorize_native_round_source};
 
 use super::{
     deep_checkout::{self, CheckoutBinding},

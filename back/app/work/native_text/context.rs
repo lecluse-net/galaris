@@ -308,7 +308,7 @@ mod tests {
             route: Route::Exec,
             effort: Effort::Standard,
         }];
-        let mut questions = decision::questions(&choices).unwrap();
+        let mut questions = decision::questions(&choices, false).unwrap();
         let base = serde_json::to_vec(&questions).unwrap().len();
         Hints::default().questions(&mut questions);
         assert_eq!(base, serde_json::to_vec(&questions).unwrap().len());

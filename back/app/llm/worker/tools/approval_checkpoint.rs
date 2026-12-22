@@ -128,6 +128,8 @@ impl Turn {
         // is recorded by finish_tool_turn_in after the usage is available.
         if settled {
             record_control(tx, inference).await.map_err(|_| STORAGE)?;
+        } else if let Context::Work { claim, lease_token } = &self.context {
+            checkpoint::mark_approval_batch(tx, claim, *lease_token, inference).await?;
         }
         Ok(())
     }

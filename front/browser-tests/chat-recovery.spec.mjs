@@ -1,5 +1,5 @@
 import { test, expect, mount, jsonRoute } from './fixtures.mjs'
-import { document as documentFixture } from './data.mjs'
+import { document as documentFixture, call } from './data.mjs'
 
 async function conversation(page, privileges = ['CHAT_SEND'], commandsHandler = null, activityHandler = null, options = {}) {
   const rooms = ['a', 'b'].map(code => ({ id: `room-${code}`, label: `Conversation ${code}`,
@@ -20,7 +20,8 @@ async function conversation(page, privileges = ['CHAT_SEND'], commandsHandler = 
     await jsonRoute(page, `**/api/chat/rooms/${room.id}/activity?*`, { items: [], total: 0 })
     if (activityHandler) await page.route(`**/api/chat/rooms/${room.id}/activity?*`, activityHandler)
     await page.route(`**/api/chat/rooms/${room.id}/messages?*`, route => route.fulfill({
-      json: { items: options.empty ? [] : [messages[room.id]], total: options.empty ? 0 : 1, page: 1 },
+      json: { items: options.empty ? [] : [messages[room.id], ...(options.reply?.room_id === room.id ? [options.reply] : [])],
+        total: options.empty ? 0 : options.reply?.room_id === room.id ? 2 : 1, page: 1 },
     }))
     await jsonRoute(page, `**/api/chat/rooms/${room.id}/read`, {})
     await jsonRoute(page, `**/api/chat/rooms/${room.id}/commands`, { commands: [] })
@@ -492,6 +493,106 @@ test('conversation activity bursts retain new messages without concurrent histor
   expect(requests).toBe(2)
   expect(roomLists).toBe(0)
 })
+
+for (const width of [390, 1280]) {
+  test(`Chat tool receipts remain visible in the header and the steps after delivery and reopening (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const reply = { id: 'shell-response', external_id: 'shell-response', room_id: 'room-a',
+      text: 'The shell survey has been queued.', files: [], sender: null, direction: 'outbound',
+      created_at: '2026-09-01T12:00:02Z', is_mine: false, status: 'sent' }
+    const activity = { id: 'shell-round', status: 'SUCCEEDED', attempt: 1,
+      response_message_id: reply.id, message_ids: ['message-room-a', reply.id],
+      tools_used: ['work_run'], execution_time: 2, cost: 0.02, created_at: '2026-09-01T12:00:00Z' }
+    const text = { type: 'text', content: reply.text, stream_id: 'conversation:shell-round:1',
+      stream_mode: 'snapshot', stream_complete: true }
+    const result = { prompt: '', system_prompt: '', result: reply.text, messages: [text],
+      success: true, cost: 0, execution_time: 0, tools_used: [], metadata: {} }
+    // A compact terminal event can trail the full activity list. The saved
+    // provider text and the public reply do not share a stream identity.
+    let runtime = { kind: 'finished', sequence: 3, attempt: 1, round_id: activity.id, result, success: true }
+    const tool = { type: 'tool', tool_name: 'work_run', content: '', success: true,
+      tool_call_external_id: 'operation-a', stream_id: 'tool:operation-a', stream_complete: true }
+    await jsonRoute(page, '**/api/conversations/rounds/shell-round', {
+      id: activity.id, status: 'SUCCEEDED', attempt_count: 1,
+      execution_result: { ...result, tools_used: activity.tools_used, execution_time: 2, cost: 0.02,
+        messages: [tool, { ...text, stream_id: 'provider-reply' }] },
+    })
+    const operation = { id: tool.tool_call_external_id, name: 'work_run', type: 'function', status: 'completed',
+      arguments: { label: 'Shell survey', objective: 'Catalogue a shell', mode: 'exec' },
+      result: { action: 'CREATE_NEW', created: true, queued: true, resource_uri: 'galaris://work/shell' } }
+    await jsonRoute(page, '**/api/llm-calls?*', [
+      { ...call, purpose: 'conversation.text', conversation_round_id: activity.id,
+        response_text: '', tool_calls: [operation], finish_reason: 'tool_calls' },
+      { ...call, id: 'shell-followup', purpose: 'conversation.text', conversation_round_id: activity.id,
+        response_text: reply.text, started_at: '2026-09-01T12:00:01Z' },
+    ])
+    await jsonRoute(page, '**/api/llm-providers/llms*', [])
+    const privileges = ['CHAT_SEND', 'CONVERSATION_ACCESS', 'LLM_CALL_ACCESS']
+    await conversation(page, privileges, null, route => route.fulfill({
+      json: { items: [activity], total: 1, runtime },
+    }), { reply })
+    const summary = page.locator('.trace-summary')
+    const steps = page.locator('.trace-detail .timeline-item')
+    for (const phase of ['initial', 'history']) {
+      if (phase === 'history') {
+        runtime = null
+        await mount(page, 'app/chat/pages/index.vue', { route: '/chat?room=room-a', privileges })
+        await page.evaluate(() => window.testApp.dark(true))
+      }
+      await expect(summary.getByText('work_run', { exact: true })).toBeVisible()
+      await expect(summary).toContainText('2.0 s')
+      await summary.press('Enter')
+      await expect(steps.first()).toContainText('work_run')
+      await expect(steps.first()).toContainText('Success')
+      await expect(steps.last()).toContainText(reply.text)
+      await expect(steps).toHaveCount(2)
+      await expect(steps.first().getByText('work_run', { exact: true })).toBeInViewport()
+      const header = steps.first().getByRole('button', { name: /work_run/ })
+      if (await header.getAttribute('aria-expanded') === 'false') await header.press('Enter')
+      await expect(steps.first().getByRole('cell', { name: 'Catalogue a shell' })).toBeVisible()
+      await expect(steps.first().getByRole('region', { name: 'Returned content' })).toContainText('CREATE_NEW')
+      await expect(steps.first().getByRole('region', { name: 'Returned content' })).toBeInViewport()
+      await page.screenshot({ animations: 'disabled', path: test.info().outputPath(`chat-tool-${phase}-${width}.png`) })
+      await page.getByRole('tab', { name: /LLM calls/i }).click()
+      const physical = page.locator('.llm-call-work-detail')
+      await expect(physical).toHaveCount(2)
+      await physical.first().locator('.q-expansion-item__toggle-icon').click()
+      await expect(physical.first().getByRole('cell', { name: 'Catalogue a shell' })).toBeVisible()
+      await expect(physical.first()).toContainText('CREATE_NEW')
+      await expect(physical.first()).not.toContainText('pending')
+      const toggle = physical.first().getByRole('button', { name: /work_run/ })
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      await toggle.press('Space')
+      await expect(physical.first().getByRole('region', { name: 'Returned content' })).toHaveCount(0)
+      await toggle.press('Enter')
+      await expect(physical.first().getByRole('region', { name: 'Returned content' })).toBeInViewport()
+      await page.screenshot({ animations: 'disabled', path: test.info().outputPath(`chat-call-${phase}-${width}.png`) })
+      await summary.click()
+      await expect(summary.getByText('work_run', { exact: true })).toBeVisible()
+      if (phase === 'history' && width === 1280) {
+        // A supervisor can archive the call while the next opening is in flight.
+        let release, reading = false
+        const held = new Promise(resolve => { release = resolve })
+        await page.route('**/api/llm-calls?*', async route => {
+          reading = true
+          await held
+          await route.fallback()
+        }, { times: 1 })
+        await summary.click()
+        try {
+          await expect.poll(() => reading).toBe(true)
+          await expect(physical).toHaveCount(0)
+          await page.evaluate(id => window.testApp.emitSocket('llm_call.delete', { data: { id } }), call.id)
+        } finally { release() }
+        await expect(physical).toHaveCount(1)
+        await expect(physical).toContainText(reply.text)
+        await page.getByRole('tab', { name: /Reasoning steps/i }).click()
+        await expect(steps.first()).toContainText('work_run')
+        await expect(steps.first()).not.toContainText('Catalogue a shell')
+      }
+    }
+  })
+}
 
 test('opening a conversation retains its running response when history refresh overlaps the initial activity', async ({ page }) => {
   let releaseActivity

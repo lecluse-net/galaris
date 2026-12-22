@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     app::{
-        conversation::inference::{RoundClaim, authorize_native_round_subscription},
+        conversation::inference::{RoundClaim, authorize_native_round_source},
         harness::contracts::InferenceError,
     },
     core::params::crypto::Encryption,
@@ -16,7 +16,7 @@ async fn source(
     tx: &mut Tx<'_>,
     claim: &RoundClaim,
 ) -> Result<(Uuid, Uuid, String), InferenceError> {
-    let user = authorize_native_round_subscription(tx, claim)
+    let user = authorize_native_round_source(tx, claim)
         .await?
         .ok_or(InferenceError::Forbidden)?
         .requester();

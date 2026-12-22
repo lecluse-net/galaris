@@ -151,7 +151,7 @@ fn project(row: &mut Value) {
     }
 }
 
-// Embedded tool inputs and outputs are sealed. Unlike historical checkpoints,
+// Native tool inputs and outputs are sealed. Unlike historical checkpoints,
 // only the public operation identity, name and outcome may leave the journal.
 pub(super) fn native_tool_messages(effects: &[Value]) -> Vec<Value> {
     effects[effects.len().saturating_sub(40)..].iter().filter_map(|effect| {

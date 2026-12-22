@@ -82,7 +82,11 @@ pub(super) async fn reserve(
             "{}\nRespond in the work language ({language}) unless asked otherwise.",
             target.system_prompt
         );
-        if claim.model_id != target.model_id
+        // Older reservations bound an internal dispatcher to the SDK at
+        // handoff. No other change of driver is a compatible frozen claim.
+        if (claim.driver != target.driver
+            && !(claim.driver == WorkDriver::Internal && target.driver == WorkDriver::ClaudeEmbedded))
+            || claim.model_id != target.model_id
             || claim.model_code != target.model_code
             || claim.reasoning_effort != target.reasoning_effort
             || claim.request_limit != Some(target.request_limit)
@@ -100,7 +104,7 @@ pub(super) async fn reserve(
         // The current phase still owns its concurrency slot.
         native_budget::admit(tx, work.work_id).await?;
     }
-    Ok((execute && effort == Effort::High).then_some(target))
+    Ok(execute.then_some(target))
 }
 
 pub(super) async fn deny(

@@ -229,6 +229,34 @@ fn observe(event: Option<(&str, &serde_json::Value)>) {
 }
 
 /// Isolated PostgreSQL scenarios run their HTTP handlers on other tasks.
+/// Start the production LISTEN loop before exercising a Work journey. A
+/// socket client is unnecessary. The AppState shutdown token owns the loop.
+#[cfg(test)]
+pub(crate) async fn test_work_listener(state: crate::core::http::AppState) {
+    use crate::{
+        app::{llm, realtime::POLICIES, work},
+        core::websocket,
+    };
+    let ready = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (_router, _io) = websocket::attach_with_wakeups(
+        axum::Router::new(),
+        state,
+        "https://example.invalid",
+        &POLICIES,
+        vec![
+            llm::worker::capacity_wakeup(),
+            llm::store::result_wakeup(),
+            work::control_wakeup(),
+            wakeup(),
+            Wakeup::Notice("test.ready", ready.clone()),
+        ],
+    );
+    tokio::time::timeout(Duration::from_secs(5), ready.notified())
+        .await
+        .expect("PostgreSQL listener did not start");
+    assert!(online());
+}
+
 /// Install the same committed-fact publisher as main before warming a store.
 #[cfg(test)]
 pub(crate) async fn test_catalogues(pool: &sqlx::PgPool) {

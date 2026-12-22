@@ -1,3 +1,4 @@
+import { loginViaPage } from '../account.mjs'
 import { test } from '../document-authorization.mjs'
 import { expect } from '@playwright/test'
 import { collectPageErrors } from '../page-errors.mjs'
@@ -12,12 +13,7 @@ for (const scenario of [
     await page.setViewportSize({ width: scenario.width, height: 1000 })
     const errors = collectPageErrors(page)
     const { account: fixture, read } = authorization
-    const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
-    await page.goto('/user/login')
-    await refresh
-    await page.locator('input[type=email]').fill(fixture.email)
-    await page.locator('input[type=password]').fill(fixture.password)
-    await page.locator('button[type=submit]').click()
+    await loginViaPage(page, fixture)
     await expect(page.locator('input[type=password]')).toHaveCount(0)
     await errors.settle()
     await page.goto(`/chat?room=${fixture.rooms[0]}`)
@@ -49,13 +45,16 @@ for (const scenario of [
         expect(state.documents[0].content).not.toContain('Background work contribution.')
       }
 
-      // Each request has its own private conversation. Reloading must recover it
-      // without a second model call or an effect before the user's decision.
+      // Both requests must reach the original room without navigation.
+      // Reopening must not call the model or apply the pending change.
+      expect(approval.room).toBe(fixture.rooms[0])
       await errors.settle()
-      await page.goto(`/chat?room=${approval.room}`)
       const pending = page.getByRole('region', { name: 'Demande d’autorisation' }).filter({ hasText: operation })
       const action = pending.getByRole('button', { name: allowed ? 'Autoriser une fois' : 'Refuser une fois', exact: true })
       await expect(action).toBeEnabled()
+      for (const name of ['Toujours autoriser', 'Toujours interdire']) {
+        await expect(pending.getByRole('button', { name, exact: true })).toBeEnabled()
+      }
       await errors.settle()
       await page.reload()
       await expect(action).toBeEnabled()

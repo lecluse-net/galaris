@@ -101,11 +101,13 @@ pub(super) async fn run(
     let media = account("multimedia").await?;
     #[cfg(target_os = "linux")]
     crate::app::llm::fixture_catalog::with_catalog_slot(pool, "elevenlabs", async {
-        Box::pin(super::generation::exercise(
-            pool, client, url, token, agent, role, session, approvals,
-        ))
-        .await
-        .expect("MCP sound generation fixture");
+        for remember in [false, true] {
+            Box::pin(super::generation::exercise(
+                pool, client, url, token, agent, role, session, approvals, remember,
+            ))
+            .await
+            .expect("MCP sound generation fixture");
+        }
     })
     .await;
     let run = Uuid::new_v4();
@@ -137,7 +139,7 @@ pub(super) async fn run(
             client
                 .post(format!("{approvals}/{request}/answer"))
                 .bearer_auth(session)
-                .json(&json!({"approved":true})),
+                .json(&json!({"approved":true,"remember":name == "multimedia_get_run"})),
             StatusCode::OK,
         )
         .await;

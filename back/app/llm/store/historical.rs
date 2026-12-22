@@ -17,6 +17,18 @@ use sqlx::PgConnection;
 #[cfg(test)]
 mod tests;
 
+/// Normalize only known diagnostics from older servers, never prompts or provider content.
+pub(in crate::app::llm) fn legacy_connection_denial(detail: &str) -> bool {
+    matches!(
+        detail,
+        "personal subscription policy denied the primary"
+            | "This inference cannot use the configured personal subscription."
+            | "Subscription access denied"
+            | "subscription_denied"
+            | "MailSubscriptionAccessError"
+    ) || detail.starts_with("MailSubscriptionAccessError:")
+}
+
 fn invalid() -> StoreError {
     StoreError::Conflict("This historical inference cannot be executed as a standalone request")
 }
@@ -62,10 +74,10 @@ fn fallback(
     let (llm_id, reasoning_effort) = match (secondary, route.from_llm_id) {
         (Some(id), None) if route.reason.is_none() && id != *primary => (id, effort),
         (None, Some(id)) if route.reason.is_some() && effort.is_none() && id != *primary => {
-            // Python persisted the selected pay-as-you-go model on a
-            // subscription denial. Keep that choice and the original model
-            // for accounting, without first trying the subscription again.
-            authority.subscription_fallback_prepared = true;
+            // Python persisted the selected fallback model on a
+            // connection denial. Keep that choice and the original model
+            // for accounting, without trying the primary again.
+            authority.connection_fallback_prepared = true;
             (
                 std::mem::replace(primary, id),
                 serde_json::from_value(original["reasoning_effort"].clone())

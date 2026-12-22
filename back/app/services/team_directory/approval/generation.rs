@@ -19,9 +19,15 @@ pub(super) fn applies(proposal: &DirectoryApprovalProposal) -> bool {
 pub(super) fn configuration(
     context: ApprovalContext,
     mode: PolicyMode,
+    source: PolicySource,
     snapshot: &Value,
 ) -> Result<Value, InferenceError> {
-    if mode != PolicyMode::Ask || !matches!(context, ApprovalContext::Principal { .. }) {
+    // The configuration fingerprint is independent of the reviewed mode.
+    // The ledger and detached worker both check the live mode and source.
+    if !matches!(context, ApprovalContext::Principal { .. })
+        || !(mode == PolicyMode::Ask
+            || (mode == PolicyMode::Enabled && source == PolicySource::Connection))
+    {
         return Err(InferenceError::Forbidden);
     }
     let mut tool = snapshot["tool"].clone();
@@ -94,7 +100,9 @@ pub(crate) async fn generation(
             let changed = sqlx::query(
                 "UPDATE public.service_action_authorizations
                 SET status='executing',claimed_at=clock_timestamp(),notification_due_at=NULL
-                WHERE id=$1 AND status='approved' AND decision_source='human' AND mode='ask'
+                WHERE id=$1 AND status='approved'
+                  AND ((mode='ask' AND decision_source='human') OR
+                      (mode='enabled' AND policy_source='connection' AND decision_source IN ('human','policy')))
                   AND claimed_at IS NULL AND finished_at IS NULL AND NOT dispatch_expected
                   AND dispatch_claimed_at IS NULL AND deferred_payload_fingerprint IS NULL
                   AND (expires_at IS NULL OR expires_at>clock_timestamp())",
@@ -219,23 +227,44 @@ mod tests {
         };
         let mut snapshot = multimedia::principal_configuration(true);
         snapshot["tool"]["delegation"] = json!({"authority":"synthetic"});
-        let current = configuration(context, PolicyMode::Ask, &snapshot).unwrap();
+        let current =
+            configuration(context, PolicyMode::Ask, PolicySource::Software, &snapshot).unwrap();
         assert_eq!(
             current["context_snapshot"],
             json!({"token_id":7,"token_hash":"0c".repeat(32)})
         );
         assert_eq!(current["classification"], "ask");
         assert!(current["tool"].get("delegation").is_none());
-        assert!(configuration(context, PolicyMode::Enabled, &snapshot).is_err());
+        assert!(
+            configuration(
+                context,
+                PolicyMode::Enabled,
+                PolicySource::Software,
+                &snapshot
+            )
+            .is_err()
+        );
+        assert_eq!(
+            configuration(
+                context,
+                PolicyMode::Enabled,
+                PolicySource::Connection,
+                &snapshot
+            )
+            .unwrap(),
+            current
+        );
         let other = ApprovalContext::Principal {
             token_id: 7,
             token_hash: [13; 32],
         };
         assert_ne!(
-            configuration(other, PolicyMode::Ask, &snapshot).unwrap(),
+            configuration(other, PolicyMode::Ask, PolicySource::Software, &snapshot).unwrap(),
             current
         );
         snapshot["params"] = json!({"account_email":"synthetic@example.invalid"});
-        assert!(configuration(context, PolicyMode::Ask, &snapshot).is_err());
+        assert!(
+            configuration(context, PolicyMode::Ask, PolicySource::Software, &snapshot).is_err()
+        );
     }
 }

@@ -50,5 +50,85 @@
     "evidence": "_bmad-output/audits/2026-09-12-functional-regressions.md",
     "test": "app::process::external_refresh::tests::postgres_process_n8n_refresh_and_cancel_revalidate_access_and_preserve_terminal_runs",
     "historical_mutation": "concurrent-discovery-uses-expired-owner"
+  },
+  {
+    "id": "2026-12-22-chat-native-tools",
+    "guarantee": "Private Chat can answer a greeting and use authorized tools with optional inputs, including after a profile switch. A quota error after a tool call must never repeat its effect.",
+    "evidence": "docs/en/dev/functional-tests.md",
+    "test": "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_codex_greeting_with_optional_and_open_tool_arguments",
+    "additional_tests": [
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_reports_missing_executor_without_creating_work",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_returns_the_tool_receipt",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_quota_preserves_tools_on_fallback",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_quota_after_tool_keeps_the_receipt",
+      "app::chat::message_router::tests::directory_http::postgres_chat_text_directory_rechecks_the_tool_before_delivery"
+    ],
+    "rust_scope": "A loopback provider checks the actual function declarations and requests a team lookup. A separate submission exercises the same Chat endpoint and injects HTTP 429 before or after a durable effect. The historical header and details must retain settled tools when delivery fails, without reporting a disabled proposal as an execution."
+  },
+  {
+    "id": "2026-12-22-chat-work-execution",
+    "guarantee": "Work uses the same authorized profile as Chat through dispatch, tool execution, quota fallback and final delivery. A pricing flag cannot deny a call.",
+    "evidence": "docs/en/dev/functional-tests.md",
+    "test": "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_executes_with_the_same_profile",
+    "additional_tests": [
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_work_quota_keeps_receipt_and_tier",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_resumes_after_clarification_and_quota",
+      "app::conversation::work_command::tests::http::plain::postgres_chat_http_plain_work_uses_the_durable_dispatcher",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_codex_explicit_work_prepares_and_executes",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_codex_explicit_quota_uses_the_preparation_profile",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_quota_then_codex_retains_tools",
+      "app::llm::model_admission::tests::postgres_codex_rechecks_confirmation_owner_and_credential_before_permit",
+      "app::llm::call_router::tests::postgres_running_calls_http_keeps_live_scope_filters_and_private_traces",
+      "app::llm::inference_router::tests::token_parameter_aliases_have_one_meaning_and_keep_the_public_request",
+      "app::work::native_router::tests::management_reads::postgres_work_management_reads_legacy_attempts_with_current_agent_scope"
+    ],
+    "rust_scope": "Loopback providers exercise the same authorized profile through work_run and @exec, SystemOne, a duplicated clarification reply, a tool result, recovery from quota errors in either profile order, and separate charges and valuations. The HTTP projections must retain settled tools in live and historical Chat activity, expose authorized receipts only while access remains, and include both dispatch calls in Work history. Reusing an answered question cannot start a second wait. A plain draft can answer the latest unique follow-up after a reminder. Stale and ambiguous answers preserve the current question and draft, and an unrelated exchange leaves the Work paused. Historical fallback diagnostics expose the profile outcome without identifying a billing mode."
+  },
+  {
+    "id": "2026-12-22-work-dispatch",
+    "guarantee": "Work only offers clarification when someone can answer. A truncated decision uses the configured text fallback under the same Work authority.",
+    "evidence": "docs/en/dev/functional-tests.md",
+    "test": "app::work::native_router::tests::goal_admission::postgres_work_goal_decision_dispatch_uses_live_authority_and_low_fallback",
+    "additional_tests": [
+      "app::work::native_router::tests::goal_admission::postgres_work_scheduled_goal_admission_is_atomic_and_executes_once",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_recovers_from_truncated_decision"
+    ],
+    "rust_scope": "Check unattended choices in the specialized and text routes, live account selection, predecessor journaling and execution after fallback."
+  },
+  {
+    "id": "2026-12-22-work-event-recovery",
+    "guarantee": "A live Work resumes after a pause and recovers committed results after scheduler loss without duplicate attempts or model calls.",
+    "evidence": "docs/en/dev/functional-tests.md",
+    "test": "app::work::native_router::tests::explicit_exec::postgres_work_http_live_pause_resume_and_restart_from_committed_receipt",
+    "additional_tests": [
+      "app::work::execution::tests::postgres_agent_work_inference_stays_with_its_lease",
+      "app::work::native_router::tests::explicit_exec::postgres_work_http_explicit_exec_reopens_historical_rig_turns",
+      "app::conversation::work_command::tests::http::resume::postgres_chat_http_work_resume_survives_restart_without_duplicate_attempts",
+      "app::work::native_text::runtime::tests::postgres_work_native_recovers_durable_results_and_preserves_cancellation",
+      "app::signals::tests::postgres_queue_commits_wake_all_consumers_and_rollback_stays_idle"
+    ],
+    "rust_scope": "Exercise the PostgreSQL listener, HTTP controls, scheduler restart, duplicated signals, cancellation, and committed and rolled-back events."
+  },
+  {
+    "id": "2026-12-22-work-tool-approval",
+    "guarantee": "A Work asks in its original private Chat, waits for one of four choices, and can correct incompatible tool batches without repeating an approved effect.",
+    "evidence": "docs/en/dev/functional-tests.md",
+    "test": "app::work::execution::tests::native_tools::image_approval::postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_function",
+    "additional_tests": [
+      "app::messenger::interaction_answer::authorization::tests::postgres_chat_authorization_requires_the_linked_live_action_and_settles_once",
+      "app::work::native_router::tests::explicit_exec::mixed_media::postgres_work_http_mixed_media_batch_preserves_the_approved_image_and_recovers",
+      "app::work::execution::tests::native_tools::postgres_work_approval_binds_parked_operation_and_current_permissions"
+    ],
+    "rust_scope": "Exercise the persisted decision, concurrent notifications, room privacy, approval wait and resumption, tool feedback and exact image dispatch count."
+  },
+  {
+    "id": "2026-12-22-request-isolation-after-interruption",
+    "guarantee": "An interrupted request cannot pass an open or failed transaction to a subsequent Chat read or inference write.",
+    "evidence": "docs/en/dev/functional-tests.md",
+    "test": "core::dbadmin::driver::postgresql::connection::tests::postgres_pool_isolates_interrupted_requests",
+    "additional_tests": [
+      "app::chat::room_work::postgres_chat_room_work_reads_external_history_under_live_membership"
+    ],
+    "rust_scope": "Interrupt BEGIN on a real PostgreSQL connection, then check session isolation and recovery with and without pre-ping. Exercise the Chat panels during a concurrent room update and after membership revocation."
   }
 ]

@@ -1,8 +1,92 @@
 use super::*;
 
+pub(super) const OTHER_TOPIC: &str = "When does the synthetic gallery open?";
 pub(super) const DEMAND: &str = "Summarize the selected synthetic exhibit.";
 pub(super) const FIRST_ANSWER: &str = "Restrict the scope to the northern wing.";
 pub(super) const FINAL_ANSWER: &str = "Use the synthetic pottery exhibit.";
+
+pub(super) async fn pending(pool: &PgPool, input: Uuid) -> (Uuid, i32, f64) {
+    tokio::time::timeout(Duration::from_secs(22), async {
+        loop {
+            let question = sqlx::query_as(
+                "SELECT m.id,w.attempt_count,w.cost FROM public.work w
+                 JOIN public.messenger_interactions i ON w.data->'native_clarification'=to_jsonb(i.id)
+                 JOIN public.messenger_messages m ON m.id::text=i.prompt_message_id
+                 WHERE w.messenger_message_id=$1 AND w.status='PLAN' AND w.paused AND w.lease_token IS NULL
+                   AND w.execution_result IS NULL AND i.status='PENDING' AND i.free_text AND m.direction='outbound'",
+            )
+            .bind(input)
+            .fetch_optional(pool)
+            .await
+            .unwrap();
+            if let Some(row) = question {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a durable question before execution")
+}
+
+pub(super) async fn reply_twice(
+    client: &reqwest::Client,
+    endpoint: &str,
+    sender: &str,
+    reply: &Value,
+) {
+    let (status, sent) = send(client, endpoint, sender, reply).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    let (status, replay) = send(client, endpoint, sender, reply).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(sent["id"].is_string());
+    assert_eq!(sent["id"], replay["id"]);
+}
+
+async fn save_draft(
+    client: &reqwest::Client,
+    url: &str,
+    sender: &str,
+    revision: i32,
+    reply: &mut Value,
+) -> Value {
+    let saved = client
+        .put(url)
+        .bearer_auth(sender)
+        .json(&json!({
+            "expected_revision": revision,
+            "mutation_key": Uuid::new_v4(),
+            "content": {"client_message_id":reply["client_message_id"], "text":reply["text"]},
+        }))
+        .send().await.unwrap()
+        .error_for_status().unwrap()
+        .json::<Value>().await.unwrap();
+    reply["draft_revision"] = saved["revision"].clone();
+    reply["draft_file_keys"] = json!([]);
+    reply["reply_to_message_id"] = Value::Null;
+    saved
+}
+
+async fn read_draft(client: &reqwest::Client, url: &str, sender: &str) -> Value {
+    client.get(url).bearer_auth(sender)
+        .send().await.unwrap()
+        .error_for_status().unwrap()
+        .json().await.unwrap()
+}
+
+async fn question_conflict(
+    client: &reqwest::Client,
+    endpoint: &str,
+    sender: &str,
+    reply: &Value,
+) {
+    let (status, error) = send(client, endpoint, sender, reply).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(
+        error["detail"].as_str().is_some_and(|s| s.contains("question")),
+        "the conflict must identify the question, not a busy room or a reused message ID: {error}"
+    );
+}
 
 pub(super) async fn exercise(
     pool: &PgPool,
@@ -20,46 +104,59 @@ pub(super) async fn exercise(
     let (status, receipt) = send(client, endpoint, sender, &request).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt}");
     let input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
-    let mut previous = None;
+    let draft_url = format!("{}/draft", endpoint.strip_suffix("/messages").unwrap());
+    let mut previous: Option<(Uuid, String, Value)> = None;
     for (number, answer) in [FIRST_ANSWER, FINAL_ANSWER].into_iter().enumerate() {
         fixture.release.add_permits(1);
-        let (prompt,count,amount):(Uuid,i32,f64)=tokio::time::timeout(Duration::from_secs(22),async {
-            loop {
-                let pending=sqlx::query_as("SELECT m.id,w.attempt_count,w.cost FROM public.work w
-                    JOIN public.messenger_interactions i ON w.data->'native_clarification'=to_jsonb(i.id)
-                    JOIN public.messenger_messages m ON m.id::text=i.prompt_message_id
-                    WHERE w.messenger_message_id=$1 AND w.status='PLAN' AND w.paused AND w.lease_token IS NULL
-                    AND w.execution_result IS NULL AND i.status='PENDING' AND i.free_text AND m.direction='outbound'")
-                    .bind(input).fetch_optional(pool).await.unwrap();
-                if let Some(row)=pending{break row}
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }).await.expect("a durable question before execution");
+        let (prompt, count, amount) = pending(pool, input).await;
         assert_eq!(count, number as i32 + 1);
+        let questions: Value = sqlx::query_scalar(
+            "SELECT data->'clarification_questions' FROM public.work WHERE messenger_message_id=$1",
+        ).bind(input).fetch_one(pool).await.unwrap();
+        let expected = ["Which wing should I cover?", "Which exhibit should I summarize?"];
+        assert_eq!(questions, json!([expected[number]]), "only new questions may be asked");
         assert!(close_cost(amount, 0.013 * (number + 2) as f64));
         assert_eq!(fixture.calls.lock().unwrap().len(), before + number + 2);
-        let prompt = if number == 0 {
-            Box::pin(crate::app::messenger::process_choices::reminders::tests::planner(pool, prompt)).await
-        } else {
-            prompt
-        };
-        let reply = json!({"client_message_id":Uuid::new_v4(),"text":answer,"reply_to_message_id":prompt,
+        let reminder =
+            Box::pin(crate::app::messenger::process_choices::reminders::tests::planner(pool, prompt)).await;
+        let mut reply = json!({"client_message_id":Uuid::new_v4(),"text":answer,
             "text_format":"composer","expected_deep":false,"language":"en"});
+        if number == 0 {
+            reply["reply_to_message_id"] = json!(reminder);
+        }
         assert_eq!(
             send(client, endpoint, outsider, &reply).await.0,
             StatusCode::FORBIDDEN
         );
-        if let Some(stale) = previous {
+        let reference: String = sqlx::query_scalar(
+            "SELECT reference FROM messenger_interactions WHERE prompt_message_id=$1",
+        )
+        .bind(prompt.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if let Some((stale, old_reference, old_reply)) = previous {
+            // A retry after the next question appeared returns the original receipt.
+            reply_twice(client, endpoint, sender, &old_reply).await;
             let mut old = reply.clone();
             old["reply_to_message_id"] = json!(stale);
-            assert!(!send(client, endpoint, sender, &old).await.0.is_success());
+            question_conflict(client, endpoint, sender, &old).await;
+            old["reply_to_message_id"] = Value::Null;
+            old["text"] = json!(format!("#{old_reference} {answer}"));
+            question_conflict(client, endpoint, sender, &old).await;
+            old["reply_to_message_id"] = json!(prompt);
+            question_conflict(client, endpoint, sender, &old).await;
+            // The composer persists a plain reply without a selected anchor.
+            // None of the rejected attempts consumes the new client ID.
+            save_draft(client, &draft_url, sender, 0, &mut reply).await;
         }
-        let (status, sent) = send(client, endpoint, sender, &reply).await;
-        assert_eq!(status, StatusCode::CREATED, "{sent}");
-        let (status, replay) = send(client, endpoint, sender, &reply).await;
-        assert_eq!(status, StatusCode::CREATED);
-        assert_eq!(sent["id"], replay["id"]);
-        previous = Some(prompt);
+        reply_twice(client, endpoint, sender, &reply).await;
+        if number == 1 {
+            let cleared = read_draft(client, &draft_url, sender).await;
+            assert!(cleared["content"].is_null());
+            assert_eq!(cleared["revision"], 2, "one draft consumed exactly once");
+        }
+        previous = Some((reminder, reference, reply));
     }
     fixture.release.add_permits(1);
     let result = tokio::time::timeout(Duration::from_secs(25), async {
@@ -100,27 +197,48 @@ pub(super) async fn exercise(
             Phase::Execute
         ]
     );
-    // Expiration closes the same attempt, preserves its receipt, and cannot
-    // authorize a later execution or turn the stale reply into ordinary chat.
-    for cancel in [false, true] {
-        let before_wait = fixture.calls.lock().unwrap().len();
-        let mut expired = request.clone();
-        expired["client_message_id"] = json!(Uuid::new_v4());
-        let (status, receipt) = send(client, endpoint, sender, &expired).await;
+    // Two independent Works may ask for input in the same room. A new
+    // directive opens the second Work. A plain answer must not choose one.
+    let before_wait = fixture.calls.lock().unwrap().len();
+    let mut waiting = Vec::new();
+    for _ in 0..2 {
+        let mut next = request.clone();
+        next["client_message_id"] = json!(Uuid::new_v4());
+        let (status, receipt) = send(client, endpoint, sender, &next).await;
         assert_eq!(status, StatusCode::CREATED, "{receipt}");
-        let expired: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
+        let input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
         fixture.release.add_permits(1);
-        let (anchor,work,revision):(Uuid,Uuid,i32)=tokio::time::timeout(Duration::from_secs(22),async{
-        loop{
-            if let Some(id)=sqlx::query_as(
-                "UPDATE public.messenger_interactions i SET expires_at=CASE WHEN $3 THEN expires_at ELSE clock_timestamp()-interval '1 second' END
-                 FROM public.work w WHERE w.messenger_message_id=$1 AND w.status='PLAN' AND w.paused
-                  AND i.room_id=$2 AND i.status='PENDING' AND w.data->'native_clarification'=to_jsonb(i.id)
-                 RETURNING i.prompt_message_id::uuid,w.id,w.revision")
-                .bind(expired).bind(source.room.to_string()).bind(cancel).fetch_optional(pool).await.unwrap(){break id}
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        let (anchor, _, _) = pending(pool, input).await;
+        let (work, revision): (Uuid, i32) = sqlx::query_as(
+            "SELECT id, revision FROM work WHERE messenger_message_id=$1",
+        )
+        .bind(input)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting.is_empty() {
+            // Reply to a different message, then continue that conversation
+            // without an anchor. Neither line is an answer to the Work.
+            for target in [Some(input), None] {
+                let unrelated = json!({"client_message_id":Uuid::new_v4(), "text":OTHER_TOPIC,
+                    "reply_to_message_id":target,"text_format":"composer","expected_deep":false,"language":"en"});
+                let (status, receipt) = send(client, endpoint, sender, &unrelated).await;
+                assert_eq!(status, StatusCode::CREATED, "{receipt}");
+                delivered_without_new_work(pool, serde_json::from_value(receipt["id"].clone()).unwrap()).await;
+            }
+            assert_eq!(pending(pool, input).await.0, anchor);
         }
-    }).await.expect("a new wait, independent of the completed one");
+        waiting.push((input, anchor, work, revision));
+    }
+    let mut ambiguous = json!({"client_message_id":Uuid::new_v4(),"text":FINAL_ANSWER,
+        "text_format":"composer","expected_deep":false,"language":"en"});
+    let saved = save_draft(client, &draft_url, sender, 2, &mut ambiguous).await;
+    question_conflict(client, endpoint, sender, &ambiguous).await;
+    let retained = read_draft(client, &draft_url, sender).await;
+    assert_eq!(retained, saved, "ambiguous send preserves the draft");
+    // Expiration and cancellation close the same attempt. An obsolete
+    // anchor must never resume the other Work or start a new conversation.
+    for (cancel, (expired, anchor, work, revision)) in [true, false].into_iter().zip(waiting) {
         if cancel {
             let manager: i32 = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
                 .bind(source.agent)
@@ -161,13 +279,31 @@ pub(super) async fn exercise(
                 "{}",
                 stopped.text().await.unwrap()
             );
+        } else {
+            let changed = sqlx::query(
+                "UPDATE messenger_interactions SET expires_at=clock_timestamp()-interval '1 second'
+                 WHERE prompt_message_id=$1 AND status='PENDING'",
+            )
+            .bind(anchor.to_string())
+            .execute(pool)
+            .await
+            .unwrap();
+            assert_eq!(changed.rows_affected(), 1);
         }
         let late = json!({"client_message_id":Uuid::new_v4(),"text":FINAL_ANSWER,"reply_to_message_id":anchor,
         "text_format":"composer","expected_deep":false,"language":"en"});
-        assert_eq!(
-            send(client, endpoint, sender, &late).await.0,
-            StatusCode::CONFLICT
-        );
+        question_conflict(client, endpoint, sender, &late).await;
+        let reference: String = sqlx::query_scalar(
+            "SELECT reference FROM messenger_interactions WHERE prompt_message_id=$1",
+        )
+        .bind(anchor.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let mut late_reference = late;
+        late_reference["reply_to_message_id"] = Value::Null;
+        late_reference["text"] = json!(format!("#{reference} {FINAL_ANSWER}"));
+        question_conflict(client, endpoint, sender, &late_reference).await;
         if cancel {
             let closed:bool=sqlx::query_scalar("SELECT w.status='ERROR' AND w.attempt_count=1 AND NOT w.paused
              AND l.notification_state='SKIPPED' AND i.status='CANCELLED' AND i.resolved_at IS NOT NULL
@@ -190,11 +326,11 @@ pub(super) async fn exercise(
             assert_eq!(timeout.attempt_count, 1);
             assert_eq!(timeout.execution.unwrap()["metadata"]["stage"], "dispatch");
         }
-        assert_eq!(
-            &fixture.calls.lock().unwrap()[before_wait..],
-            &[Phase::Prepare, Phase::Dispatch]
-        );
     }
+    assert_eq!(
+        &fixture.calls.lock().unwrap()[before_wait..],
+        &[Phase::Prepare, Phase::Dispatch, Phase::Chat, Phase::Chat, Phase::Prepare, Phase::Dispatch]
+    );
     for (answer, revoke) in [(true, false), (false, false), (false, true)] {
         let before = fixture.calls.lock().unwrap().len();
         let control = if answer { "@work @high" } else { "@work" };
@@ -204,10 +340,10 @@ pub(super) async fn exercise(
         assert_eq!(status, StatusCode::CREATED, "{receipt}");
         let input: Uuid = serde_json::from_value(receipt["id"].clone()).unwrap();
         fixture.release.add_permits(1);
-        let (id, anchor): (Uuid, Uuid) = tokio::time::timeout(Duration::from_secs(22), async {
+        let (id, reference): (Uuid, String) = tokio::time::timeout(Duration::from_secs(22), async {
             loop {
                 if let Some(row) = sqlx::query_as(
-                    "SELECT i.id,i.prompt_message_id::uuid FROM public.messenger_interactions i
+                    "SELECT i.id,i.reference FROM public.messenger_interactions i
                      JOIN public.work w ON w.data->'native_clarification'=to_jsonb(i.id)
                      WHERE w.messenger_message_id=$1 AND w.status='PLAN' AND w.paused
                       AND w.attempt_count=2 AND i.status='PENDING' AND w.plan IS NULL",
@@ -246,8 +382,10 @@ pub(super) async fn exercise(
             None
         };
         if answer {
-            let reply = json!({"client_message_id":Uuid::new_v4(),"text":PLAN_ANSWER,"reply_to_message_id":anchor,
+            let mut reply = json!({"client_message_id":Uuid::new_v4(),"text":format!("#{reference}"),
                 "text_format":"composer","expected_deep":false,"language":"en"});
+            question_conflict(client, endpoint, sender, &reply).await;
+            reply["text"] = json!(format!("#{reference} {PLAN_ANSWER}"));
             let (status, sent) = send(client, endpoint, sender, &reply).await;
             assert_eq!(status, StatusCode::CREATED, "{sent}");
         } else {

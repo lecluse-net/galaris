@@ -141,6 +141,7 @@
               v-else-if="entry.activity || entry.liveRound"
               :room-id="roomId"
               :activity="entry.activity"
+              :viewer-agent-id="viewerAgentId"
               :live-round="entry.liveRound"
               :allow-control="allowReply && viewerAgentId === null"
               @controlled="emit('controlled')"

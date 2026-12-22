@@ -89,7 +89,7 @@ export type ConversationControlAction = 'pause' | 'stop' | 'resume' | 'restart' 
 export interface ConversationControlResult { round_id: string; status: string; control_action: string | null }
 export interface ConversationActivity { id: string; response_message_id: string | null; message_ids?: string[]; topic_id: string | null; status: string; control_action?: string | null; response_only?: boolean; available_actions?: ConversationControlAction[]; attempt?: number; effect_started: boolean; tools_used: string[]; execution_time: number; cost: number; process_started: boolean; created_at: string; finished_at: string | null }
 export type ConversationInteractionKind = 'thinking' | 'tool_call' | 'ai_message' | 'error'
-export interface ConversationActivityInteraction { sequence: number; kind: ConversationInteractionKind; content: string; tool_name: string | null; arguments: Record<string, unknown>; result: Record<string, unknown>; success: boolean; execution_time: number; cost: number }
+export interface ConversationActivityInteraction { sequence: number; kind: ConversationInteractionKind; content: string; tool_name: string | null; tool_call_external_id?: string; arguments: Record<string, unknown>; result: Record<string, unknown>; success: boolean; execution_time: number; cost: number }
 export interface ConversationActivityDetail { id: string; status: string; success: boolean; execution_time: number; cost: number; result: string; tools_used: string[]; interactions: ConversationActivityInteraction[]; created_at: string; finished_at: string | null }
 export interface ConversationWork extends Work { tree_parent_id: string | null; directly_linked: boolean }
 export interface ConversationWorkTree extends Page<ConversationWork> {}

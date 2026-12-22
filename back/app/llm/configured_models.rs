@@ -417,7 +417,6 @@ fn validate_provider_model(
     if model.get("resource_type") != Some(&json!("model"))
         || model.get("primary_capability") != Some(&json!(capability))
         || model.get("service_capabilities") != Some(&json!([capability]))
-        || model.get("is_subscription") == Some(&Value::Bool(true))
     {
         return Err(provider_admin::invalid(error));
     }

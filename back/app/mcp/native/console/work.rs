@@ -11,7 +11,9 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+mod decision;
 mod dispatch;
+pub(crate) use decision::CatalogueChange;
 mod journal;
 pub(crate) use journal::{attest, complete};
 const STORAGE: InferenceError = InferenceError::Storage;
@@ -132,9 +134,6 @@ impl Grant {
                 Err(error) => return Err(error),
             }
         }
-        if entries.is_empty() {
-            return Err(DENIED);
-        }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         if entries.windows(2).any(|pair| pair[0].name == pair[1].name) {
             return Err(DENIED);
@@ -167,7 +166,8 @@ impl Grant {
     ) -> Result<Vec<Definition>, InferenceError> {
         let (observed, entries) = Self::resolve(tx, context, key).await?;
         if observed != self {
-            return Err(DENIED);
+            let history = verified(tx, context, key).await?;
+            self.check_catalogue(observed, &history)?;
         }
         Ok(entries)
     }
@@ -179,14 +179,21 @@ impl Grant {
         key: &Encryption,
         history: &[Exchange],
     ) -> Result<(), InferenceError> {
-        let entries = self.recheck(tx, context, key).await?;
+        let (observed, entries) = Self::resolve(tx, context, key).await?;
         let receipts = verified(tx, context, key).await?;
+        self.check_catalogue(observed, &receipts)?;
         if history.len() != receipts.len()
             || history
                 .iter()
                 .zip(receipts.iter())
                 .any(|(exchange, receipt)| {
-                    !entries.iter().any(|entry| entry.name == exchange.tool.name())
+                    let removed = receipt.rejected
+                        && receipt.approval.is_some()
+                        && receipt.catalogue_change.is_some();
+                    (!removed
+                        && !entries
+                            .iter()
+                            .any(|entry| entry.name == exchange.tool.name()))
                         || exchange.id != receipt.call.tool_call_id
                         || exchange.tool.name() != receipt.call.tool_name
                         || exchange.input != receipt.call.arguments
@@ -259,6 +266,7 @@ impl WorkTools {
         };
         let mut tx = pool.begin().await.map_err(|_| STORAGE)?;
         let (grant, entries) = match Grant::resolve(&mut tx, &context, key).await {
+            Ok((_, entries)) if entries.is_empty() => return Ok(None),
             Ok(pair) => pair,
             Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => return Ok(None),
             Err(error) => return Err(error),

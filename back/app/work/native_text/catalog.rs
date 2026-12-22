@@ -1,8 +1,6 @@
 //! Freeze the driver for the current phase, execution model and limits.
 
-use serde_json::json;
 use sqlx::{Postgres, Transaction};
-use uuid::Uuid;
 
 use super::super::native_plan::{MAX_PLAN_LEAVES, planning_output};
 use super::{LaunchError, WorkDriver};
@@ -14,13 +12,13 @@ use crate::{
             DispatchSelection, DriverPolicy, Effort, WorkConstraints, plan::PlanLimits,
             work_dispatch,
         },
-        harness::contracts::{InferenceError, InferenceRequest, ModelParameters, Output},
+        harness::contracts::{InferenceError, Output},
         harnesses::configuration::{self, ExecutionPolicy, ReadError},
         llm::{
             model_admission::decision::{
                 DecisionProfileBinding, resolve_work_dispatch_decision_in,
             },
-            rig::{RigDriver, RigProtocol, RigProviderSettings},
+            rig::RigProtocol,
         },
     },
     core::params::crypto::Encryption,
@@ -29,6 +27,7 @@ use crate::{
 pub(in crate::app::work) struct Target {
     pub profile: i32,
     pub driver: WorkDriver,
+    pub executor_driver: WorkDriver,
     pub model_id: i32,
     pub model_code: String,
     pub executor_profile_effort: Effort,
@@ -133,19 +132,30 @@ pub(in crate::app::work) async fn resolve_target(
     driver: WorkDriver,
 ) -> Result<Target, LaunchError> {
     let agent = embedded_agent(tx, agent_id).await?;
-    let default_parallelism = match driver {
-        WorkDriver::Internal => None,
-        WorkDriver::ClaudeEmbedded if encryption.is_some() => Some(1_i64),
-        WorkDriver::ClaudeEmbedded => return Err(LaunchError::Unsupported),
-    };
-    let policy = load_policy(tx, driver.code()).await?;
     let tier = match requested {
         Effort::Standard => Tier::Standard,
         Effort::High => Tier::ExecutorHigh,
     };
     let profile = effective_profile_id(tx, agent.profile_id).await?;
     let model = load_model(tx, profile, requester, tier).await?;
-    let protocol = model.check_supported(driver, encryption.is_some())?;
+    let protocol = model.check_supported(encryption.is_some())?;
+    // Only the Anthropic Messages transport can run through the embedded
+    // Claude SDK. Rig also executes agent turns with the authorized tools.
+    let executor_driver = if protocol == RigProtocol::Anthropic {
+        WorkDriver::ClaudeEmbedded
+    } else {
+        WorkDriver::Internal
+    };
+    let driver = match driver {
+        WorkDriver::Internal => WorkDriver::Internal,
+        WorkDriver::ClaudeEmbedded => executor_driver,
+    };
+    let default_parallelism = match driver {
+        WorkDriver::Internal => None,
+        WorkDriver::ClaudeEmbedded if encryption.is_some() => Some(1_i64),
+        WorkDriver::ClaudeEmbedded => return Err(LaunchError::Unsupported),
+    };
+    let policy = load_policy(tx, driver.code()).await?;
     let reasoning_effort = model.resolve_effort(reasoning_override)?;
     if requested == Effort::High && driver == WorkDriver::Internal {
         model.check_turn(
@@ -164,6 +174,7 @@ pub(in crate::app::work) async fn resolve_target(
     Ok(Target {
         profile,
         driver,
+        executor_driver,
         model_id: model.id,
         model_code: model.code,
         executor_profile_effort: if model.executor_high {
@@ -214,7 +225,7 @@ pub(in crate::app::work) async fn resolve_dispatch_profile(
         return Ok(None);
     }
     let model = load_model(tx, profile, requester, Tier::Dispatch).await?;
-    let protocol = model.check_supported(WorkDriver::Internal, encryption.is_some())?;
+    let protocol = model.check_supported(encryption.is_some())?;
     let reasoning_effort = model.resolve_effort(None)?;
     let policy =
         DriverPolicy::for_driver(Some("internal")).map_err(|_| LaunchError::Unsupported)?;
@@ -247,7 +258,7 @@ pub(in crate::app::work) async fn resolve_planner(
     encryption: Option<&Encryption>,
 ) -> Result<PlannerTarget, LaunchError> {
     let (model, policy) = load_internal_high(tx, agent_id, requester).await?;
-    let protocol = model.check_supported(WorkDriver::Internal, encryption.is_some())?;
+    let protocol = model.check_supported(encryption.is_some())?;
     let reasoning_effort = model.resolve_effort(reasoning_override)?;
     model.check_turn(
         protocol,
@@ -282,7 +293,7 @@ pub(in crate::app::work) async fn resolve_synthesis(
     encryption: Option<&Encryption>,
 ) -> Result<SynthesisTarget, LaunchError> {
     let (model, policy) = load_internal_high(tx, agent_id, requester).await?;
-    let protocol = model.check_supported(WorkDriver::Internal, encryption.is_some())?;
+    let protocol = model.check_supported(encryption.is_some())?;
     let reasoning_effort = model.resolve_effort(reasoning_override)?;
     model.check_turn(
         protocol,
@@ -401,71 +412,6 @@ impl Model {
         };
         Ok(value.map(str::to_owned))
     }
-
-    fn check_supported(
-        &self,
-        driver: WorkDriver,
-        can_decrypt: bool,
-    ) -> Result<RigProtocol, LaunchError> {
-        let protocol = RigProtocol::for_provider(&self.provider_type, self.catalog_code.as_deref())
-            .map_err(LaunchError::Inference)?;
-        if driver == WorkDriver::ClaudeEmbedded && protocol != RigProtocol::Anthropic {
-            return Err(LaunchError::Inference(InferenceError::Unavailable(
-                "Claude Agent requires a native Anthropic model",
-            )));
-        }
-        // The worker verifies the real credential and endpoint before starting
-        // a call. Admission only reads availability, never the secret itself.
-        let allows_empty_key = protocol == RigProtocol::Ollama || self.catalog_code.is_none();
-        if (!self.has_key && !allows_empty_key) || (self.encrypted_key && !can_decrypt) {
-            return Err(LaunchError::Inference(InferenceError::Unavailable(
-                "The model provider credential is unavailable",
-            )));
-        }
-        Ok(protocol)
-    }
-
-    fn check_turn(
-        &self,
-        protocol: RigProtocol,
-        reasoning_effort: Option<&str>,
-        output: Output,
-        purpose: &str,
-        temperature: f64,
-    ) -> Result<(), LaunchError> {
-        // Check the configured transport's encoding locally. The inference
-        // worker loads the actual key before making a request.
-        let driver = RigDriver::new(RigProviderSettings {
-            protocol,
-            base_url: self.base_url.clone(),
-            api_key: if self.has_key {
-                "catalog-validation".into()
-            } else {
-                String::new()
-            },
-            model: self.name.clone(),
-        })?;
-        driver.validate_request(&InferenceRequest {
-            run_id: Uuid::new_v4(),
-            llm_id: self.id,
-            origin: Default::default(),
-            prompt: "Return the Work result.".into(),
-            system_prompt: String::new(),
-            history: Vec::new(),
-            parameters: ModelParameters {
-                temperature: Some(temperature),
-                additional: reasoning_effort
-                    .into_iter()
-                    .map(|value| ("reasoning_effort".into(), json!(value)))
-                    .collect(),
-                ..Default::default()
-            },
-            output,
-            purpose: purpose.into(),
-            deadline_seconds: None,
-        })?;
-        Ok(())
-    }
 }
 
 fn bounded_plan_limit(
@@ -499,6 +445,8 @@ pub(in crate::app::work) fn normalized_effort(value: &str) -> Option<&'static st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use uuid::Uuid;
     use crate::core::{database, settings::Settings};
 
     #[tokio::test]

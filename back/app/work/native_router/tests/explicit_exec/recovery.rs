@@ -331,6 +331,9 @@ pub(super) async fn exercise(
     provider: &Provider,
     work: Uuid,
 ) {
+    // A previous paused connection can close before consuming its release.
+    // The target call must remain in flight until the recovery command.
+    provider.release.forget_permits(usize::MAX);
     let url = format!("{base}/{work}");
     let recovery = format!("{url}/recover-call");
     let activity = || {
@@ -459,6 +462,7 @@ pub(super) async fn exercise(
 }
 
 pub(super) enum PausedTurn {
+    Native,
     Project {
         task: i32,
         agent: i32,
@@ -467,6 +471,101 @@ pub(super) enum PausedTurn {
     },
     Text,
     Dispatched,
+}
+
+/// Drop the reconciler after a real provider call starts. The inference
+/// worker is independent and can still commit the result under the live lease.
+pub(super) async fn interrupt_projection(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    base: &str,
+    owner: &str,
+    provider: &Provider,
+    work: Uuid,
+    worker: tokio::task::JoinHandle<()>,
+) {
+    provider.release.forget_permits(usize::MAX);
+    let running = response(
+        client.post(format!("{base}/{work}/run")).bearer_auth(owner),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(running["status"], "EXEC", "{running}");
+    tokio::time::timeout(Duration::from_secs(15), provider.started.acquire())
+        .await
+        .expect("execution reached the provider")
+        .unwrap()
+        .forget();
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+    provider.release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let recorded: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM public.work w
+                 JOIN public.work_attempts a ON a.work_id=w.id AND a.attempt_number=w.attempt_count
+                 WHERE w.id=$1 AND w.status='EXEC' AND w.lease_token=a.lease_token
+                    AND a.data#>>ARRAY['agent_inference_receipts',a.data#>>'{native_text,inference_id}','status']='completed')",
+            ).bind(work).fetch_one(pool).await.unwrap();
+            if recorded { break; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.expect("durable inference receipt before projection");
+    assert_eq!(physical_calls(pool, work).await, 1);
+    let changed = sqlx::query(
+        "UPDATE public.work SET lease_expires_at=clock_timestamp()-interval '1 second'
+         WHERE id=$1 AND status='EXEC' AND execution_result IS NULL",
+    )
+    .bind(work)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+pub(super) async fn check_restarted(
+    pool: &PgPool,
+    client: &reqwest::Client,
+    base: &str,
+    owner: &str,
+    work: Uuid,
+) {
+    let full = || {
+        response(
+            client.get(format!("{base}/{work}/full")).bearer_auth(owner),
+            StatusCode::OK,
+        )
+    };
+    let finished = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let item = full().await;
+            assert_ne!(item["status"], "ERROR", "{item}");
+            if item["status"] == "SUCCESS" {
+                break item;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("startup recovered the missed result");
+    assert_eq!(finished["execution_result"]["result"], ANSWER);
+    let before = attempts(pool, work).await;
+    assert_eq!(before.len(), 2);
+    let mut clock = crate::app::signals::WORK.clock(Duration::from_secs(30));
+    clock.tick().await;
+    for _ in 0..2 {
+        let mut tx = pool.begin().await.unwrap();
+        crate::core::websocket::notify(&mut tx, "work.wake", None, json!({"id":work}))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), clock.tick())
+            .await
+            .unwrap();
+    }
+    assert_eq!(full().await["revision"], finished["revision"]);
+    assert_eq!(attempts(pool, work).await, before);
+    assert_eq!(physical_calls(pool, work).await, 1);
 }
 
 pub(super) async fn pause_active(

@@ -5,6 +5,8 @@ use crate::app::mcp::native::{Context, Outcome, catalogue, invoke, verify_receip
 use sqlx::Acquire;
 mod activity;
 mod control;
+#[cfg(target_os = "linux")]
+mod image_approval;
 mod memory;
 mod memory_search;
 mod messenger;
@@ -694,6 +696,36 @@ async fn approval_journey(name: &str, filter: &str) -> Result<(), Box<dyn std::e
             .execute(&mut *tx)
             .await?;
         if choice == "approve" {
+            // The leased attempt is waiting for its human even before a restart
+            // converts the hold into a durable, unleased pause.
+            use crate::app::work::native_read;
+            let ids = [claim.work_id];
+            let viewer = native_read::Scope {
+                user: owner,
+                global: false,
+            };
+            let activity = native_read::activity(&mut tx, viewer, &ids).await?;
+            let workflow = native_read::inspect_workflow_work_items(&mut tx, &ids).await?;
+            for state in [&activity[0]["operational"], &workflow[&claim.work_id]] {
+                assert_eq!(state["operational_state"], "WAITING");
+                assert_eq!(
+                    state["waits"],
+                    json!([{"kind":"APPROVAL","status":"PENDING"}])
+                );
+            }
+            assert!(!activity[0].to_string().contains(&id.to_string()));
+            let mut resumed = tx.begin().await?;
+            crate::app::work::execution::checkpoint::clear_wait(&mut resumed, claim.attempt_id, id)
+                .await?;
+            let activity = native_read::activity(&mut resumed, viewer, &ids).await?;
+            assert_eq!(activity[0]["operational"]["operational_state"], "RUNNING");
+            assert!(
+                activity[0]["operational"]["waits"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            resumed.rollback().await?;
             assert!(matches!(
                 authorization_read::answer(
                     &mut tx,
@@ -941,6 +973,7 @@ async fn goal_directory_receipts(
             assert_eq!(body["next_cycle_at"], "2026-01-05T11:00:00Z");
         }
         let receipt = ToolReceipt {
+            catalogue_change: None,
             memory_query: None,
             attachment: None,
             call,
@@ -2052,6 +2085,43 @@ async fn delegated_harnesses(
                 .await?,
             endpoint
         );
+        // Exercise the same live permits under a remembered decision, then
+        // roll the branch back to retain the one-time and revocation checks.
+        let mut remembered = probe.begin().await?;
+        assert_eq!(
+            authorization_read::answer(
+                &mut remembered,
+                Some(&encryption),
+                scope(),
+                &actor,
+                ticket,
+                approve,
+                true,
+            )
+            .await?,
+            Some(true),
+            "remembering {name}"
+        );
+        let replay = native::resume(&mut remembered, context, grant, &call, ticket, &encryption)
+            .await
+            .unwrap_or_else(|error| panic!("remembered {name}: {error:?}"));
+        let value = match replay {
+            Outcome::Rejected(value) if !approve => value,
+            Outcome::Completed(value) if approve => value,
+            _ => panic!("incorrect decision for {name}"),
+        };
+        native::verify_approved_receipt(
+            &mut remembered,
+            context,
+            grant,
+            &call,
+            ticket,
+            &encryption,
+            &value,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("remembered receipt {name}: {error:?}"));
+        remembered.rollback().await?;
         assert_eq!(
             authorization_read::answer(
                 &mut probe,

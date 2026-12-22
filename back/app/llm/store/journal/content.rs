@@ -67,6 +67,7 @@ pub(super) fn receipt(mut result: Value) -> Value {
         "finish_reason",
         "decision_fallback_reason",
         "profile_fallback_reason",
+        "provider_error_code",
         "error_code",
     ] {
         if let Some(value) = result["metadata"][key].as_str() {

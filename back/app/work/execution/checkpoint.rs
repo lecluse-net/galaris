@@ -39,23 +39,23 @@ pub(crate) async fn save_tools(
     }
     let proof = stage(tx, claim, lease, Kind::Tools, proof).await?;
     let written = sqlx::query(
-        "UPDATE public.work_attempts a SET data=(data-'native_wait')||jsonb_build_object('native_tools',$3::jsonb)
+        "UPDATE public.work_attempts a SET data=(data-'native_wait')||jsonb_build_object(
+            'native_tools',$3::jsonb,'runtime_activity',jsonb_build_object('run_id',$4::uuid,'at',clock_timestamp()))
          WHERE a.id=$1 AND a.lease_token=$2 AND a.status='CLAIMED' AND a.finished_at IS NULL
            AND a.data->'call_recovery' IS NULL AND NOT a.data ? 'native_pending_effect'
            AND EXISTS(SELECT FROM public.work w WHERE w.id=a.work_id AND w.lease_token=$2
                AND w.status='EXEC' AND NOT w.cancel_requested AND NOT w.paused
                AND w.lease_expires_at>clock_timestamp())",
-    ).bind(claim.attempt_id).bind(lease).bind(proof)
+    ).bind(claim.attempt_id).bind(lease).bind(proof).bind(claim.run_id)
         .execute(&mut **tx).await.map_err(|_|InferenceError::Storage)?;
     if written.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
-    if claim.driver == super::WorkDriver::ClaudeEmbedded {
-        crate::app::work::control::publish(tx, claim.work_id)
-            .await
-            .map_err(|_| InferenceError::Storage)?;
-    }
-    Ok(())
+    // Both execution drivers publish the committed checkpoint. Subscribers
+    // re-read the authorized Work activity, including settled tool steps.
+    crate::app::work::control::publish(tx, claim.work_id)
+        .await
+        .map_err(|_| InferenceError::Storage)
 }
 
 const PREFIX: &str = "run_file:v1:";
@@ -186,6 +186,54 @@ pub(crate) async fn read(
     Ok(blob["proof"].take())
 }
 
+/// Authenticate the immutable checkpoint. Runtime reuse also requires
+/// reauthorizing each operation under its current execution lease.
+pub(super) async fn open_tools(
+    tx: &mut Tx<'_>,
+    work_id: Uuid,
+    attempt_id: Uuid,
+    run_id: Uuid,
+    proof: &Value,
+    key: &Encryption,
+) -> Result<Vec<ToolReceipt>, InferenceError> {
+    let proof = read(tx, work_id, attempt_id, Kind::Tools, proof).await?;
+    let sealed = proof["record"].as_str().ok_or(InferenceError::Forbidden)?;
+    let text = key.decrypt(sealed).map_err(|_| InferenceError::Forbidden)?;
+    let (work, attempt, run, receipts): (Uuid, Uuid, Uuid, Vec<ToolReceipt>) =
+        serde_json::from_str(&text).map_err(|_| InferenceError::Forbidden)?;
+    if (work, attempt, run) != (work_id, attempt_id, run_id) || receipts.is_empty() {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(receipts)
+}
+
+pub(crate) async fn supervised_tools(
+    tx: &mut Tx<'_>,
+    work: Uuid,
+    attempt: Uuid,
+    run: Uuid,
+    agent: i32,
+    key: &Encryption,
+) -> Result<Vec<ToolReceipt>, InferenceError> {
+    let proof: Option<Value> = sqlx::query_scalar(
+        "SELECT a.data->'native_tools' FROM public.work_attempts a
+         JOIN public.work w ON w.id=a.work_id AND w.agent_id=$4 AND w.deleted_at IS NULL
+         WHERE a.id=$2 AND a.work_id=$1 AND a.data ? 'native_tools'
+           AND a.data#>'{agent_run,request_run_id}'=to_jsonb($3::uuid)",
+    )
+    .bind(work)
+    .bind(attempt)
+    .bind(run)
+    .bind(agent)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    match proof {
+        None => Ok(Vec::new()),
+        Some(proof) => open_tools(tx, work, attempt, run, &proof, key).await,
+    }
+}
+
 pub(crate) async fn stage(
     tx: &mut Tx<'_>,
     claim: &WorkClaim,
@@ -243,7 +291,11 @@ pub(crate) async fn save_wait(
         "operation_id":held.call.operation_id,"turn_id":held.call.turn_id});
     let waiting = stage(tx, &held.claim, held.lease_token, Kind::Wait, waiting).await?;
     let changed = sqlx::query(
-        "UPDATE public.work_attempts SET data=data||jsonb_build_object('native_wait',$2::jsonb)
+        "UPDATE public.work_attempts SET data=data||jsonb_build_object(
+            'native_wait',$2::jsonb,'runtime_activity',jsonb_build_object(
+               'run_id',$5::uuid,'at',clock_timestamp(),
+               'approval',EXISTS(SELECT FROM public.service_action_authorizations
+                                 WHERE id=$6 AND status='pending')))
          WHERE id=$1 AND NOT(data ? 'native_wait' OR data ? 'call_recovery') AND lease_token=$3
            AND data#>'{native_text,inference_id}'=to_jsonb($4::uuid)",
     )
@@ -251,11 +303,45 @@ pub(crate) async fn save_wait(
     .bind(waiting)
     .bind(held.lease_token)
     .bind(held.inference_id)
+    .bind(held.claim.run_id)
+    .bind(held.request_id)
     .execute(&mut **tx)
     .await
     .map_err(|_| InferenceError::Storage)?;
     if changed.rows_affected() != 1 {
         return Err(InferenceError::Forbidden);
     }
-    Ok(())
+    crate::app::work::control::publish(tx, held.claim.work_id)
+        .await
+        .map_err(|_| InferenceError::Storage)
+}
+
+/// A live batch is sealed by Inference instead of native_wait. Keep only its
+/// waiting state on the attempt. The next tool checkpoint replaces it.
+pub(crate) async fn mark_approval_batch(
+    tx: &mut Tx<'_>,
+    claim: &WorkClaim,
+    lease: Uuid,
+    inference: Uuid,
+) -> Result<(), InferenceError> {
+    let written = sqlx::query(
+        "UPDATE public.work_attempts SET data=data||jsonb_build_object('runtime_activity',
+             jsonb_build_object('run_id',$4::uuid,'at',clock_timestamp(),'approval',true))
+         WHERE id=$1 AND lease_token=$2 AND status='CLAIMED' AND finished_at IS NULL
+           AND data#>'{native_text,inference_id}'=to_jsonb($3::uuid)
+           AND data#>'{agent_run,request_run_id}'=to_jsonb($4::uuid)",
+    )
+    .bind(claim.attempt_id)
+    .bind(lease)
+    .bind(inference)
+    .bind(claim.run_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    if written.rows_affected() != 1 {
+        return Err(InferenceError::Forbidden);
+    }
+    crate::app::work::control::publish(tx, claim.work_id)
+        .await
+        .map_err(|_| InferenceError::Storage)
 }

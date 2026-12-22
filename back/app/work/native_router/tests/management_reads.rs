@@ -410,9 +410,10 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
         .bind(parent).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO public.llm_calls (id,work_id,purpose,provider_name,requested_model,effective_model,status,
         stream,request_messages,prompt,system_prompt,response_text,reasoning,tool_calls,usage,input_tokens,output_tokens,
-        total_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,duration,started_at,completed_at,created_at,updated_at,deleted_at,cost)
+        total_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,duration,started_at,completed_at,created_at,updated_at,deleted_at,cost,fallback_reason)
         VALUES ($1,$2,'agent.exec','synthetic','test','test','completed',false,'[]','timing-fixture-prompt','','','','[]','{}',1,1,
-                2,0,0,0,4,'2026-01-01T00:00:11Z','2026-01-01T00:00:15Z',now(),now(),now(),0.01)")
+                2,0,0,0,4,'2026-01-01T00:00:11Z','2026-01-01T00:00:15Z',now(),now(),now(),0.01,
+                'MailSubscriptionAccessError: legacy refusal')")
         .bind(call_id).bind(parent).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO public.llm_call_events (id,call_id,sequence,created_at,payload)
         VALUES ($1,$3,1,'2026-01-01T00:00:12Z','{\"kind\":\"message\",\"message\":{\"type\":\"text\",\"content\":\" \"}}'),
@@ -434,6 +435,8 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     assert!(!response.contains("timing-fixture-"));
     let activity: Vec<Value> = serde_json::from_str(&response).unwrap();
     assert_eq!(activity.len(), 1);
+    assert_eq!(activity[0]["mail_profile_routing"], "fallback");
+    assert!(!response.to_lowercase().contains("subscription"));
     let timing = &activity[0]["startup_timing"];
     assert_eq!(timing["work_id"], json!(parent));
     assert_eq!(timing["queue_wait_upper_bound_seconds"], json!(5.0));

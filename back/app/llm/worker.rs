@@ -40,14 +40,14 @@ use super::{
         is_responses_stream_request, protocol_request,
     },
     model_admission::{
-        AdmissionError, AdmittedModel, CodexAdmission, TokenPricing, admit_codex_retry,
-        admit_direct_model, admit_model, admit_native_codex_model, admit_native_codex_retry,
+        AdmissionError, AdmittedModel, CodexAdmission, TokenPricing, WorkSource, admit_codex_retry,
+        admit_direct_model, admit_model, admit_native_codex_model, admit_native_codex_retry, admit_work_model,
         openai_chat_model, openai_responses_model,
     },
     rig::{MAX_RIG_IMAGE_BYTES, PhysicalRigCall, RigMedia},
     store::{
         CallAccounting, CallAdmission, Claim, ExecutionControl, InferenceStore,
-        OutputRetryDecision, OutputRetryTicket, PendingInference, StoreError,
+        NativeCodexFollowup, OutputRetryDecision, OutputRetryTicket, PendingInference, StoreError,
     },
 };
 
@@ -103,8 +103,8 @@ enum NextCall {
     RecoverWork(Uuid),
     RestoreInterrupted(Uuid),
     Chat(Uuid),
-    Profile(Uuid),
-    Subscription,
+    Profile(Uuid, Option<Box<tools::Chain>>),
+    ConnectionFallback,
     Codex(Uuid, CodexAdmission),
     Output(OutputRetryTicket),
 }
@@ -411,9 +411,14 @@ pub(crate) async fn execute(
         Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,false).await,
     };
     let mut use_perplexity_chat = false;
-    if claim.authority.subscription_fallback_prepared {
+    if let Some(NextCall::Tools(turn, _)) = &next_call
+        && let Some(fallback) = &claim.authority.profile_fallback
+        && store.tool_turn_used_fallback(&claim.lease, *turn, fallback.llm_id).await?
+    {
+        fallback.apply_to(&mut request);
+    } else if claim.authority.connection_fallback_prepared {
         apply_fallback(&claim, &mut request)?;
-        next_call.get_or_insert(NextCall::Subscription);
+        next_call.get_or_insert(NextCall::ConnectionFallback);
     }
     loop {
         if matches!(next_call, Some(NextCall::Codex(..))) {
@@ -442,11 +447,11 @@ pub(crate) async fn execute(
         .await;
         let mut model = match selection {
             Ok(model) => model,
-            Err(InferenceError::SubscriptionDenied)
+            Err(InferenceError::ConnectionDenied)
                 if next_call.is_none() && claim.authority.profile_fallback.is_some() =>
             {
                 apply_fallback(&claim, &mut request)?;
-                next_call = Some(NextCall::Subscription);
+                next_call = Some(NextCall::ConnectionFallback);
                 continue;
             }
             Err(error) => {
@@ -495,10 +500,10 @@ pub(crate) async fn execute(
             Ok(Some(admission)) => admission,
             Ok(None) => return Ok(()),
             Err(StoreError::Admission(AdmissionError::Inference(
-                InferenceError::SubscriptionDenied,
+                InferenceError::ConnectionDenied,
             ))) => {
                 apply_fallback(&claim, &mut request)?;
-                next_call = Some(NextCall::Subscription);
+                next_call = Some(NextCall::ConnectionFallback);
                 continue;
             }
             Err(error) => return Err(error),
@@ -537,20 +542,28 @@ pub(crate) async fn execute(
             scope,
             &transport,
             call_deadline(&claim, timeout_minutes),
-            next_call.is_none() && !work_objective,
+            next_call.is_none(),
+            matches!(next_call, Some(NextCall::Tools(..)))
+                && matches!(request.origin, InferenceOrigin::Conversation { .. } | InferenceOrigin::Work { .. })
+                && !uses_profile_alternate(&claim, &request),
             shutdown,
         ))
         .await?;
+        // Deferred tools are authorized against the original source and model
+        // binding even when a secondary provider generated the proposal.
+        let original = original_source_request(&claim, &request)
+            .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+        let tool_request = original.as_ref().unwrap_or(&request);
         next_call = match outcome {
             PhysicalOutcome::Desktop(pending) => {
-                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await {
+                match Box::pin(pending.run(store,pool,encryption,&claim,tool_request,shutdown)).await {
                     Ok(chain) => Some(NextCall::Tools(call_id,chain)),
                     Err(error) => return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
                 }
             }
             #[cfg(target_os="linux")]
             PhysicalOutcome::Screenshot(pending) => {
-                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await {
+                match Box::pin(pending.run(store,pool,encryption,&claim,tool_request,shutdown)).await {
                     Ok(chain)=>Some(NextCall::Tools(call_id,chain)),
                     Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
                 }
@@ -562,27 +575,27 @@ pub(crate) async fn execute(
                 }
             }
             PhysicalOutcome::Deferred(pending) => {
-                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await{
+                match Box::pin(pending.run(store,pool,encryption,&claim,tool_request,shutdown)).await{
                     Ok(chain)=>Some(NextCall::Tools(call_id,chain)),
                     Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
                 }
             }
             PhysicalOutcome::Probe(pending) => {
-                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await{
+                match Box::pin(pending.run(store,pool,encryption,&claim,tool_request,shutdown)).await{
                     Ok(None)=>return Ok(()),
                     Ok(Some(chain))=>Some(NextCall::Tools(call_id,chain)),
                     Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
                 }
             }
             PhysicalOutcome::Mail(pending) => {
-                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await{
+                match Box::pin(pending.run(store,pool,encryption,&claim,tool_request,shutdown)).await{
                     Ok(chain)=>Some(NextCall::Tools(call_id,chain)),
                     Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
                 }
             }
             #[cfg(target_os="linux")]
             PhysicalOutcome::Media(pending) => {
-                match Box::pin(pending.run(store,pool,encryption,&claim,&request,shutdown)).await{
+                match Box::pin(pending.run(store,pool,encryption,&claim,tool_request,shutdown)).await{
                     Ok(chain)=>Some(NextCall::Tools(call_id,chain)),
                     Err(error)=>return end_without_call(store,pool,encryption,&claim,&request,error,shutdown.is_cancelled()).await,
                 }
@@ -602,7 +615,11 @@ pub(crate) async fn execute(
             }
             PhysicalOutcome::RetryWithProfile => {
                 apply_fallback(&claim, &mut request)?;
-                Some(NextCall::Profile(call_id))
+                let history = match next_call {
+                    Some(NextCall::Tools(_, chain)) => Some(chain),
+                    _ => None,
+                };
+                Some(NextCall::Profile(call_id, history))
             }
             PhysicalOutcome::RetryWithCodex(rejected) => Some(NextCall::Codex(call_id, rejected)),
             PhysicalOutcome::RetryOutput(ticket) => {
@@ -660,6 +677,39 @@ async fn prepare_conversation_image(
     RigMedia::new(bytes.media_type, bytes.bytes).map(Some)
 }
 
+async fn work_connection_source(
+    pool: &PgPool,
+    claim: &Claim,
+    request: &InferenceRequest,
+) -> Result<WorkSource, InferenceError> {
+    match request.origin {
+        InferenceOrigin::Work { .. } => {
+            let original = original_source_request(claim, request)?;
+            work::execution::model_source(
+                pool,
+                claim.lease.inference_id,
+                original.as_ref().unwrap_or(request),
+                &claim.authority,
+            )
+            .await
+            .map(WorkSource::Execution)
+        }
+        InferenceOrigin::Conversation { .. }
+            if work_preparation::is_preparation_purpose(&request.purpose) =>
+        {
+            work_preparation::check_in_flight(
+                pool,
+                claim.lease.inference_id,
+                &claim.request,
+                &claim.authority,
+            )
+            .await
+            .map(WorkSource::Preparation)
+        }
+        _ => Err(InferenceError::Forbidden),
+    }
+}
+
 async fn select_model(
     pool: &PgPool,
     encryption: Option<&Encryption>,
@@ -670,11 +720,17 @@ async fn select_model(
 ) -> Result<AdmittedModel, InferenceError> {
     let requester = claim.authority.requester_user_id;
     if let Some(NextCall::Codex(_, rejected)) = next_call {
+        if rejected.work_source().is_some() {
+            let source = work_connection_source(pool, claim, request).await?;
+            return admit_work_model(pool, encryption, request.llm_id, &source, Some(rejected))
+                .await;
+        }
         if rejected.is_native_round() {
-            let witness = conversation::execution::native_round_subscriber(
+            let original = original_source_request(claim, request)?;
+            let witness = conversation::execution::native_round_source(
                 pool,
                 claim.lease.inference_id,
-                request,
+                original.as_ref().unwrap_or(request),
                 &claim.authority,
             )
             .await?;
@@ -685,18 +741,37 @@ async fn select_model(
     }
     if request.origin == InferenceOrigin::Standalone
         && claim.authority.authenticated_direct
-        && request.llm_id == primary_llm_id
+        && (request.llm_id == primary_llm_id
+            || claim
+                .authority
+                .profile_fallback
+                .as_ref()
+                .is_some_and(|route| route.llm_id == request.llm_id))
     {
         let requester = requester.ok_or(InferenceError::Forbidden)?;
         return match external_protocol(claim, request) {
             Some(ExternalProtocol::Chat) => {
-                openai_chat_model(pool, encryption, request.llm_id, requester, claim.authority.work_gateway.is_none()).await
+                openai_chat_model(
+                    pool,
+                    encryption,
+                    request.llm_id,
+                    requester,
+                    claim.authority.work_gateway.is_none(),
+                )
+                .await
             }
             Some(ExternalProtocol::Responses) => {
-                openai_responses_model(pool, encryption, request.llm_id, requester, claim.authority.work_gateway.is_none()).await
+                openai_responses_model(
+                    pool,
+                    encryption,
+                    request.llm_id,
+                    requester,
+                    claim.authority.work_gateway.is_none(),
+                )
+                .await
             }
             Some(ExternalProtocol::Compact) => {
-                // Compact never refreshes a subscription credential.
+                // Compact never refreshes a managed credential.
                 openai_responses_model(pool, encryption, request.llm_id, requester, false).await
             }
             None => admit_direct_model(pool, encryption, request.llm_id, requester).await,
@@ -704,13 +779,22 @@ async fn select_model(
     }
     match admit_model(pool, encryption, request.llm_id, requester).await {
         Err(InferenceError::Forbidden)
+            if matches!(request.origin, InferenceOrigin::Work { .. })
+                || (matches!(request.origin, InferenceOrigin::Conversation { .. })
+                    && work_preparation::is_preparation_purpose(&request.purpose)) =>
+        {
+            let source = work_connection_source(pool, claim, request).await?;
+            admit_work_model(pool, encryption, request.llm_id, &source, None).await
+        }
+        Err(InferenceError::Forbidden)
             if matches!(request.origin, InferenceOrigin::Conversation { .. })
                 && !work_preparation::is_preparation_purpose(&request.purpose) =>
         {
-            let witness = conversation::execution::native_round_subscriber(
+            let original = original_source_request(claim, request)?;
+            let witness = conversation::execution::native_round_source(
                 pool,
                 claim.lease.inference_id,
-                request,
+                original.as_ref().unwrap_or(request),
                 &claim.authority,
             )
             .await?;
@@ -797,7 +881,7 @@ async fn wait_for_call(
             Some(Err(StoreError::Admission(AdmissionError::BudgetBusy))) => ticket.defer(false),
             Some(Err(
                 error @ StoreError::Admission(AdmissionError::Inference(
-                    InferenceError::SubscriptionDenied,
+                    InferenceError::ConnectionDenied,
                 )),
             )) if next_call.is_none() && claim.authority.profile_fallback.is_some() => {
                 return Err(error);
@@ -898,6 +982,11 @@ async fn admit_call(
         None
     };
     model.lock_signed_registry(&mut transaction).await?;
+    // The logical source and lease stay bound to the initial request, even
+    // when the next physical call is served by the other profile.
+    let original = original_source_request(claim, request)
+        .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
+    let origin_request = original.as_ref().unwrap_or(request);
     let mut tool_context = None;
     let mut scope = match request.origin {
         InferenceOrigin::Standalone if claim.authority.source_kind.as_deref()==Some("lab_run") => {
@@ -923,7 +1012,7 @@ async fn admit_call(
         InferenceOrigin::Standalone if claim.authority.work_gateway.is_some() => {
             let gateway=claim.authority.work_gateway.as_ref().expect("checked above");
             let denied=||StoreError::Admission(AdmissionError::Inference(InferenceError::Forbidden));
-            if model.model_code!=gateway.model || model.codex.is_some() || model.is_subscription
+            if model.model_code!=gateway.model || model.codex.is_some()
                 || claim.authority.requester_user_id!=Some(gateway.requester)
                 || !matches!(external_protocol(claim,request), Some(ExternalProtocol::Chat|ExternalProtocol::Responses|ExternalProtocol::Compact))
                 || !gateway.valid(&mut transaction,encryption.ok_or_else(denied)?).await? {
@@ -1017,13 +1106,16 @@ async fn admit_call(
             CallScope { agent_id, ..CallScope::default() }
         }
         InferenceOrigin::Work { .. } => {
-            let scope = work::execution::authorize_call(
-                &mut transaction,
-                claim.lease.inference_id,
-                request,
-                &claim.authority,
-            )
-            .await
+            let scope = if let (Some(source), Some(NextCall::Profile(..))) = (&original, next_call) {
+                work::execution::authorize_profile_follow_up(
+                    &mut transaction, claim.lease.inference_id, source, &claim.authority,
+                ).await
+            } else {
+                work::execution::authorize_call(
+                    &mut transaction, claim.lease.inference_id,
+                    origin_request, &claim.authority,
+                ).await
+            }
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
             tool_context = scope.native_tools;
             CallScope {
@@ -1038,7 +1130,7 @@ async fn admit_call(
         InferenceOrigin::Conversation { .. }
             if work_preparation::is_preparation_purpose(&request.purpose) =>
         {
-            if model.codex.is_some() || !matches!(next_call, None | Some(NextCall::Output(_))) {
+            if !matches!(next_call, None | Some(NextCall::Output(_) | NextCall::Codex(..) | NextCall::Profile(_, None))) {
                 return Err(StoreError::Admission(AdmissionError::Inference(
                     InferenceError::Forbidden,
                 )));
@@ -1061,10 +1153,7 @@ async fn admit_call(
             }
         }
         InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. } => {
-            let original = original_round_request(claim, request)
-                .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
-            let origin_request = original.as_ref().unwrap_or(request);
-            let scope = if original.is_some() && matches!(next_call, Some(NextCall::Profile(_))) {
+            let scope = if original.is_some() && matches!(next_call, Some(NextCall::Profile(..))) {
                 conversation::execution::authorize_profile_follow_up(
                     &mut transaction,
                     claim.lease.inference_id,
@@ -1084,9 +1173,7 @@ async fn admit_call(
                 .await
             }
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
-            if original.is_none() {
-                tool_context = scope.directory;
-            }
+            tool_context = scope.directory;
             CallScope {
                 agent_id: Some(scope.agent_id),
                 round_id: scope.conversation_round_id,
@@ -1115,7 +1202,7 @@ async fn admit_call(
     // Domain admission owns the authority. Initial calls and continuations
     // use the same journal and tool catalogue checks across Work and Chat.
     scope.tools = match (tool_context, next_call) {
-        (Some(context),Some(NextCall::RestoreInterrupted(previous))) if model.codex.is_none()=>{
+        (Some(context),Some(NextCall::RestoreInterrupted(previous))) => {
             tools::Turn::recover(&mut transaction,context,request,&claim.request,*previous,true,encryption)
                 .await.map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?
         }
@@ -1124,9 +1211,10 @@ async fn admit_call(
             tools::Turn::recover(&mut transaction,context,request,&claim.request,*predecessor,false,encryption)
                 .await.map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?
         }
-        (Some(context), None | Some(NextCall::Tools(..))) if model.codex.is_none() => {
+        (Some(_), Some(NextCall::Output(_))) => None,
+        (Some(context), _) => {
             let previous = match next_call {
-                Some(NextCall::Tools(_, chain)) => Some(chain.as_ref()),
+                Some(NextCall::Tools(_, chain) | NextCall::Profile(_, Some(chain))) => Some(chain.as_ref()),
                 _ => None,
             };
             tools::Turn::admit(
@@ -1141,7 +1229,7 @@ async fn admit_call(
             .await
             .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?
         }
-        (_, Some(NextCall::Tools(..))) => {
+        (_, Some(NextCall::Tools(..) | NextCall::Profile(_, Some(_)))) => {
             return Err(StoreError::Admission(AdmissionError::Inference(
                 InferenceError::Forbidden,
             )));
@@ -1191,14 +1279,13 @@ async fn admit_call(
         priority: if scope.round_id.is_some() { 1 } else { 2 },
         codex: model.codex.as_ref(),
     };
-    let use_round_subscription = model
-        .codex
-        .as_ref()
-        .is_some_and(CodexAdmission::is_native_round);
-    let call_id = match (use_round_subscription, next_call) {
-        (true, None | Some(NextCall::Codex(..))) => {
+    let primary_round = original.is_none()
+        && model.codex.as_ref().is_some_and(CodexAdmission::is_native_round);
+    let call_id = match (primary_round, next_call) {
+        (true, None | Some(NextCall::Codex(..) | NextCall::Tools(..))) => {
             let predecessor = match next_call {
-                Some(NextCall::Codex(predecessor, _)) => Some(*predecessor),
+                Some(NextCall::Codex(id, _)) => Some(NativeCodexFollowup::Refresh(*id)),
+                Some(NextCall::Tools(id, _)) => Some(NativeCodexFollowup::Tools(*id)),
                 _ => None,
             };
             store
@@ -1213,7 +1300,7 @@ async fn admit_call(
         }
         (true, _) => {
             return Err(StoreError::InvalidRequest(
-                "Invalid native subscription continuation",
+                "Invalid native connection continuation",
             ));
         }
         (false, Some(NextCall::Tools(predecessor,_))) => {
@@ -1229,14 +1316,14 @@ async fn admit_call(
                 .start_fallback_call_in(&mut transaction, &claim.lease, *predecessor, &admission)
                 .await?
         }
-        (false, Some(NextCall::Profile(predecessor))) => {
+        (false, Some(NextCall::Profile(predecessor, _))) => {
             store
                 .start_profile_fallback_in(&mut transaction, &claim.lease, *predecessor, &admission)
                 .await?
         }
-        (false, Some(NextCall::Subscription)) => {
+        (false, Some(NextCall::ConnectionFallback)) => {
             store
-                .start_subscription_fallback_in(&mut transaction, &claim.lease, &admission)
+                .start_connection_fallback_in(&mut transaction, &claim.lease, &admission)
                 .await?
         }
         (false, Some(NextCall::Codex(predecessor, _))) => {
@@ -1260,7 +1347,7 @@ async fn admit_call(
             native_skills::project(catalogue, &mut transaction, agent, &request.system_prompt)
                 .await
                 .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
-        if next_call.is_none() && let Some(turn) = &scope.tools {
+        if let Some(turn) = &scope.tools && turn.tool_calls() == 0 {
             let hints = turn.message_context(&mut transaction, &request.prompt).await?;
             if !hints.is_empty() {
                 hints.append(prompt.get_or_insert_with(|| request.system_prompt.clone()));
@@ -1282,7 +1369,7 @@ async fn admit_call(
         work::execution::check_in_flight_in(
             &mut transaction,
             claim.lease.inference_id,
-            request,
+            origin_request,
             &claim.authority,
         )
         .await
@@ -1315,6 +1402,7 @@ async fn drive(
     transport: &PhysicalRigCall<'_>,
     deadline_seconds: f64,
     can_fall_back: bool,
+    primary_tool_turn: bool,
     shutdown: &CancellationToken,
 ) -> Result<PhysicalOutcome, StoreError> {
     let cancellation = CancellationToken::new();
@@ -1365,6 +1453,8 @@ async fn drive(
         || claim.authority.source_kind.as_deref()==Some(tools::process::SOURCE)
         || claim.authority.source_kind.as_deref()==Some(memory_capture::SOURCE)
         || claim.authority.source_kind.as_deref()==Some(tools::summary::SOURCE);
+    let original = original_source_request(claim, request)
+        .map_err(|error| StoreError::Admission(AdmissionError::Inference(error)))?;
     let mut chat = chat_journal::ChatJournal::new(store, claim, call_id);
     let mut journal = if claim.request.get("run_file").is_some() {
         match super::store::stream::Writer::open(
@@ -1413,7 +1503,7 @@ async fn drive(
                     }
                     cancellation.cancel();
                 } else if scope.work_lease.is_some() && request.purpose=="agent.exec" {
-                    match work::execution::check_generation(pool,claim.lease.inference_id,request,&claim.authority,call_id).await {
+                    match work::execution::check_generation(pool,claim.lease.inference_id,original.as_ref().unwrap_or(request),&claim.authority,call_id).await {
                         Ok(false)=>{},
                         Ok(true)=>{recovering=true; cancellation.cancel();},
                         Err(error)=>{failure=Some(error); cancellation.cancel();},
@@ -1596,13 +1686,21 @@ async fn drive(
                         return Ok(PhysicalOutcome::RetryWithChat);
                     }
                     result.metadata.insert("llm_call_ids".into(), serde_json::json!([call_id]));
+                    if !result.success {
+                        if let Some(status) = transport.upstream_error_status() {
+                            result.metadata.insert("provider_http_status".into(), serde_json::json!(status));
+                        }
+                        if let Some(code) = transport.upstream_error_code() {
+                            result.metadata.insert("provider_error_code".into(), Value::String(code));
+                        }
+                    }
                     if !result.success && super::chat_proxy::is_protocol_request(&claim.request["api_request"]) {
                         if let Some(status) = failure.map(super::chat_proxy::gateway_status).map(|status| status.as_u16())
                             .or_else(|| transport.upstream_error_status()) {
                             result.metadata.insert("gateway_status".into(), serde_json::json!(status));
                         }
                     }
-                    if uses_round_alternate(claim, request) {
+                    if uses_profile_alternate(claim, request) {
                         result.metadata.insert("profile_fallback_used".into(), Value::Bool(true));
                     }
                     if result.success
@@ -1613,7 +1711,7 @@ async fn drive(
                     if recovering {
                         result.fail(InferenceError::Cancelled);
                     }
-                    let mut accounting = account_physical(&mut result, model.pricing, model.is_subscription);
+                    let mut accounting = account_physical(&mut result, model.pricing);
                     accounting.upstream_request_id = transport.chat_response_id();
                     if recovering && !shutdown.is_cancelled() &&
                         store.settle_work_interruption(&claim.lease,call_id,&result,accounting.clone()).await? {
@@ -1651,7 +1749,8 @@ async fn drive(
                         partial_failure.filter(|partial| partial.only_text && matches!(request.output, Output::Text))
                             .and_then(|partial| partial.profile_reason)
                     });
-                    if can_fall_back && can_continue && let Some(reason) = profile_failure
+                    if can_continue && let Some(reason) = profile_failure
+                        && (can_fall_back || (primary_tool_turn && reason.is_quota()))
                         && store.settle_profile_rejection(
                             &claim.lease, call_id, &result, accounting.clone(), reason,
                         ).await?
@@ -1815,11 +1914,7 @@ async fn drive(
     }
 }
 
-pub(super) fn account_physical(
-    result: &mut AIResult,
-    pricing: TokenPricing,
-    is_subscription: bool,
-) -> CallAccounting {
+pub(super) fn account_physical(result: &mut AIResult, pricing: TokenPricing) -> CallAccounting {
     result.usage.requests = 1;
     let reported = result.usage.cost_quality == UsageQuality::Exact
         && result.usage.cost.is_finite()
@@ -1829,13 +1924,9 @@ pub(super) fn account_physical(
     } else {
         pricing.cost(&result.usage)
     };
-    result.cost = if is_subscription {
-        0.0
-    } else {
-        inference_value.unwrap_or(0.0)
-    };
+    result.cost = pricing.charge(inference_value.unwrap_or_default());
     result.usage.cost = result.cost;
-    if is_subscription {
+    if pricing.is_subscription {
         result.usage.cost_quality = UsageQuality::Exact;
     } else if !reported
         && inference_value.is_some()
@@ -1848,7 +1939,7 @@ pub(super) fn account_physical(
         cost: result.cost,
         inference_cost: inference_value.unwrap_or(0.0),
         cost_estimated: !reported,
-        is_subscription,
+        is_subscription: pricing.is_subscription,
         finish_reason: result
             .metadata
             .get("finish_reason")
@@ -1863,21 +1954,23 @@ pub(super) fn account_physical(
     }
 }
 
-fn uses_round_alternate(claim: &Claim, request: &InferenceRequest) -> bool {
-    matches!(request.origin, InferenceOrigin::Conversation { .. })
-        && claim
-            .authority
-            .profile_fallback
-            .as_ref()
-            .is_some_and(|fallback| fallback.llm_id == request.llm_id)
+fn uses_profile_alternate(claim: &Claim, request: &InferenceRequest) -> bool {
+    matches!(
+        request.origin,
+        InferenceOrigin::Conversation { .. } | InferenceOrigin::Work { .. }
+    ) && claim
+        .authority
+        .profile_fallback
+        .as_ref()
+        .is_some_and(|fallback| fallback.llm_id == request.llm_id)
         && claim.request["llm_id"] != request.llm_id
 }
 
-fn original_round_request(
+fn original_source_request(
     claim: &Claim,
     request: &InferenceRequest,
 ) -> Result<Option<InferenceRequest>, InferenceError> {
-    if !uses_round_alternate(claim, request) {
+    if !uses_profile_alternate(claim, request) {
         return Ok(None);
     }
     let original: InferenceRequest =
@@ -1959,10 +2052,11 @@ async fn check_origin(
         }
         InferenceOrigin::Standalone => Ok(()),
         InferenceOrigin::Work { .. } => {
+            let original = original_source_request(claim, request)?;
             work::execution::check_in_flight(
                 pool,
                 claim.lease.inference_id,
-                request,
+                original.as_ref().unwrap_or(request),
                 &claim.authority,
             )
             .await
@@ -1976,10 +2070,10 @@ async fn check_origin(
                 &claim.request,
                 &claim.authority,
             )
-            .await
+            .await.map(|_| ())
         }
         InferenceOrigin::Conversation { .. } | InferenceOrigin::Deep { .. } => {
-            let original = original_round_request(claim, request)?;
+            let original = original_source_request(claim, request)?;
             conversation::execution::renew_call(
                 pool,
                 claim.lease.inference_id,

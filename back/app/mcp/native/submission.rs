@@ -2,6 +2,9 @@
 use super::*;
 use crate::app::work::progress::amendment;
 
+const MODEL_UNAVAILABLE: &str =
+    "Work was not created. No usable model is configured for the requested Work route.";
+
 impl Binding {
     pub(crate) fn is_submission(
         &self,
@@ -70,14 +73,16 @@ pub(crate) async fn invoke_submission(
                 .map_err(|_| InferenceError::Storage)?;
             Ok(Outcome::Completed(value))
         }
-        Err(InferenceError::InvalidRequest(_)) => {
+        Err(error @ (InferenceError::InvalidRequest(_) | InferenceError::ModelNotFound)) => {
             transaction
                 .rollback()
                 .await
                 .map_err(|_| InferenceError::Storage)?;
-            Ok(Outcome::Rejected(Value::String(
-                INVALID_TOOL_ARGUMENTS.into(),
-            )))
+            let reason = match error {
+                InferenceError::InvalidRequest(_) => INVALID_TOOL_ARGUMENTS,
+                _ => MODEL_UNAVAILABLE,
+            };
+            Ok(Outcome::Rejected(Value::String(reason.into())))
         }
         Err(error) => Err(error),
     }
@@ -96,7 +101,7 @@ pub(super) async fn verify(
     let (_, Permit::WorkRun(input)) = admit(tx, context, binding, call).await? else {
         return Err(InferenceError::Forbidden);
     };
-    if result.as_str() == Some(INVALID_TOOL_ARGUMENTS) {
+    if matches!(result.as_str(), Some(INVALID_TOOL_ARGUMENTS | MODEL_UNAVAILABLE)) {
         return Ok(());
     }
     if amendment::requested(call) {

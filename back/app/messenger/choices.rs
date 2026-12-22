@@ -51,13 +51,14 @@ pub(crate) async fn notify(
     user: i32,
     request: Uuid,
     detail: &str,
+    room: Option<Uuid>,
 ) -> Result<(), InferenceError> {
     let recipient = match channel(tx, agent, user).await {
         Err(InferenceError::Forbidden) => return Ok(()),
         other => other?,
     };
     let interaction = recipient
-        .ask_once(tx, request, "Directory access", detail)
+        .ask_once(tx, request, "Directory access", detail, room)
         .await?;
     let linked=sqlx::query("WITH linked AS (
         UPDATE public.service_action_authorizations SET interaction_id=$2,notification_due_at=NULL

@@ -212,6 +212,21 @@ impl RigDriver {
         })
     }
 
+    /// Check the wire encoding before a Work is queued. A validation
+    /// driver never leaves this function and cannot send a request.
+    pub(super) fn validate_catalog_request(
+        settings: RigProviderSettings,
+        request: &InferenceRequest,
+    ) -> Result<(), InferenceError> {
+        let driver = match settings.protocol {
+            RigProtocol::Codex { .. } if is_pinned_endpoint(&settings.base_url) => {
+                Self::codex_at_endpoint(&settings.base_url, settings.model, "validation".into(), None)?
+            }
+            _ => Self::new(settings)?,
+        };
+        driver.validate_request(request)
+    }
+
     pub(crate) fn new(settings: RigProviderSettings) -> Result<Self, InferenceError> {
         Self::build(settings, true, false)
     }
@@ -510,16 +525,7 @@ impl RigDriver {
             }
             completion.options.on_unsupported = Some(OnUnsupported::Error);
         }
-        let chat = self
-            .chat_wire
-            .as_ref()
-            .filter(|wire| relaxed && wire.strict_tools)
-            .map(|wire| {
-                let mut wire = wire.clone();
-                wire.strict_tools = false;
-                Ok::<_, InferenceError>(Model::new(wire, provider_transport()?).erase())
-            })
-            .transpose()?;
+        let chat = self.relaxed_chat(relaxed)?;
         let model = chat
             .as_ref()
             .unwrap_or_else(|| self.responses_model(relaxed));
@@ -557,6 +563,19 @@ impl RigDriver {
             }
             _ => None,
         }
+    }
+
+    fn relaxed_chat(&self, relaxed: bool) -> Result<Option<DynModel<RigCompletion>>, InferenceError> {
+        self
+            .chat_wire
+            .as_ref()
+            .filter(|wire| relaxed && wire.strict_tools)
+            .map(|wire| {
+                let mut wire = wire.clone();
+                wire.strict_tools = false;
+                Ok::<_, InferenceError>(Model::new(wire, provider_transport()?).erase())
+            })
+            .transpose()
     }
 
     fn responses_model(&self, relaxed: bool) -> &DynModel<RigCompletion> {
@@ -632,7 +651,7 @@ impl RigDriver {
         }
         if codex && matches!(request.output, Output::Json { .. }) {
             return Err(InferenceError::InvalidRequest(
-                "The ChatGPT subscription requires a result tool for JSON output",
+                "This model requires a result tool for JSON output",
             ));
         }
         let mut controls = request.parameters.additional;
@@ -1262,13 +1281,15 @@ impl RigDriver {
             .unwrap_or(run_id);
         let protocol = self.protocol;
         let expects_json = matches!(request.output, Output::Json { .. });
-        let relaxed = needs_relaxed_tool(&request.output);
+        let tools = evidence.as_ref().and_then(|value| value.tools.get());
+        let relaxed = needs_relaxed_tool(&request.output)
+            || tools.is_some_and(ToolTurn::needs_relaxed_schema);
         let output_tool: Option<Arc<str>> = match &request.output {
             Output::ToolJson { name, .. } => Some(Arc::from(name.as_str())),
             _ => None,
         };
         let reply = self.completion_request(request, image,evidence.as_deref()).and_then(|request| {
-            let request = match evidence.as_ref().and_then(|value| value.tools.get()) {
+            let request = match tools {
                 Some(tools) => tools.configure(request, self.protocol)?,
                 None => request,
             };
@@ -1280,7 +1301,7 @@ impl RigDriver {
                     tool_name::ToolNameFragments::new(provider_transport()?, name.clone());
                 Some(Model::new(wire, transport).erase())
             } else {
-                None
+                self.relaxed_chat(relaxed)?
             };
             let model = chat
                 .as_ref()

@@ -8,7 +8,7 @@ use crate::app::{
     llm::{
         decision_execution::{owns_lab_decision, text_request},
         model_admission::{
-            AdmissionError,
+            AdmissionError, WorkSource,
             decision::{DecisionPermit, DecisionProfileBinding, lock_decision_admission},
         },
     },
@@ -176,6 +176,13 @@ impl InferenceStore {
             || admission.run_id != scope.request.run_id
             || admission.purpose != scope.request.purpose
             || admission.codex.is_some()
+            || permit.work_credential().is_some_and(|credential| {
+                !binding.is_work_dispatch()
+                    || !permit.is_text_fallback()
+                    || authority.work_gateway.is_some()
+                    || !matches!(credential.work_source(), Some(WorkSource::Execution(source))
+                        if source.matches_journal(operation.id, &authority, admission))
+            })
             || admission.agent_id != scope.agent_id
             || admission.work_id != scope.work_id
             || admission.work_attempt_id != scope.work_attempt_id

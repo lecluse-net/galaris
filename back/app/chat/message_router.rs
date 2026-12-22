@@ -24,7 +24,7 @@ use crate::{
         },
         harness::contracts::InferenceError,
         llm::store::InferenceStore,
-        messenger::native_input::{self as journal, Receipt, TextInput, WorkInput},
+        messenger::native_input::{self as journal, PendingInteraction, Receipt, TextInput, WorkInput},
     },
     core::{
         authorize,
@@ -223,6 +223,8 @@ enum Rejection {
     Invalid(&'static str),
     Unsupported,
     Busy,
+    QuestionConflict(&'static str),
+    AnswerConflict(&'static str),
     DraftConflict(&'static str),
     DraftFileUnavailable,
     Upload(ApiError),
@@ -268,6 +270,22 @@ impl IntoResponse for Rejection {
                 Self::Busy => (
                     StatusCode::CONFLICT,
                     "A conversation is already in progress.",
+                ),
+                Self::QuestionConflict(language) => (
+                    StatusCode::CONFLICT,
+                    match language {
+                        "fr" => "Impossible de rattacher cette réponse à une question en attente. Utilisez « Répondre » sur la question actuelle ou sa relance.",
+                        "zh" => "无法将此答复与待处理的问题关联。请在当前问题或其提醒上选择“回复”。",
+                        _ => "This reply could not be matched to a pending question. Use Reply on the current question or its reminder.",
+                    },
+                ),
+                Self::AnswerConflict(language) => (
+                    StatusCode::CONFLICT,
+                    match language {
+                        "fr" => "La réponse n’a pas pu être enregistrée. Vérifiez que la question est toujours en attente, puis réessayez.",
+                        "zh" => "未能保存答复。请确认问题仍待回复，然后重试。",
+                        _ => "The answer could not be saved. Check that the question is still pending and try again.",
+                    },
                 ),
                 Self::DraftConflict(detail) => (StatusCode::CONFLICT, detail),
                 Self::Upload(error)=>return error.into_response(),
@@ -547,24 +565,23 @@ async fn submit(
         !raw.resource_uris.is_empty(),
     )
     .await?;
+    let separate_request = work.requested()
+        || !raw.resource_uris.is_empty()
+        || contains_directive(standard.text);
     let pending = if matches!(mode, Mode::Standard) {
         if standard.text.trim().is_empty() && resources.is_empty() {
             return Err(Rejection::Invalid("A valid text message is required."));
         }
-        journal::pending_interaction(&mut db, &target).await?
+        journal::interaction_for_text(&mut db, &target, reply.as_ref(), standard.text, separate_request).await?
+    } else if reply.as_ref().is_some_and(|anchor| anchor.clarification) {
+        return Err(Rejection::QuestionConflict(language));
     } else {
         None
     };
-    let answer = pending.is_some();
-    let model_turn = matches!(pending, Some(journal::PendingInteraction::Process|journal::PendingInteraction::Choice(_)));
-    if !matches!(pending, Some(journal::PendingInteraction::Other))
-        && reply.as_ref().is_some_and(|anchor| anchor.clarification)
-    {
-        return Err(Rejection::IdConflict);
+    if matches!(pending, Some(PendingInteraction::Unresolved)) {
+        return Err(Rejection::QuestionConflict(language));
     }
-    if answer
-        && (work.requested() || !raw.resource_uris.is_empty() || contains_directive(standard.text))
-    {
+    if pending.is_some() && separate_request {
         return Err(Rejection::Unsupported);
     }
     if raw.displayed_repository.is_some() && !matches!(mode, Mode::Deep { .. }) {
@@ -667,42 +684,39 @@ async fn submit(
         prompt
     };
     let store = InferenceStore::new(pool.clone());
-    match mode {
-        Mode::Standard if answer && !model_turn => {
-            use crate::app::work::{LaunchError, native_text::answer_clarification};
-            if let Some(journal::PendingInteraction::Goal(id)) = pending {
-                Box::pin(crate::app::goal::mcp::question::answer(
-                    pool,
-                    &mut db,
-                    encryption.ok_or(Rejection::Unsupported)?,
-                    &target,
-                    id,
-                    message_id,
-                    reply.as_ref().map(journal::Anchor::id),
-                    input.text,
-                ))
-                .await
-            } else {
-                answer_clarification(
-                    &mut db,
-                    &store,
-                    &target,
-                    message_id,
-                    reply.as_ref().map(journal::Anchor::id),
-                    input.text,
-                    encryption,
-                )
-                .await
-            }
-            .map_err(|error| match error {
-                LaunchError::Storage(error) => Rejection::Storage(error),
-                LaunchError::Inference(error) => Rejection::Inference(error),
-                LaunchError::Forbidden => Rejection::Denied,
-                LaunchError::Conflict => Rejection::Busy,
-                _ => Rejection::Unsupported,
-            })?;
+    let answer_error = |error| {
+        use crate::app::work::LaunchError;
+        match error {
+            LaunchError::Storage(error) => Rejection::Storage(error),
+            LaunchError::Inference(error) => Rejection::Inference(error),
+            LaunchError::Forbidden => Rejection::Denied,
+            LaunchError::Conflict => Rejection::AnswerConflict(language),
+            _ => Rejection::Unsupported,
         }
-        Mode::Standard if direct_work.is_some() => {
+    };
+    match (mode, pending) {
+        (Mode::Standard, Some(PendingInteraction::Goal(id))) => {
+            Box::pin(crate::app::goal::mcp::question::answer(
+                pool,
+                &mut db,
+                encryption.ok_or(Rejection::Unsupported)?,
+                &target,
+                id,
+                message_id,
+                reply.as_ref().map(journal::Anchor::id),
+                input.text,
+            ))
+            .await
+            .map_err(answer_error)?;
+        }
+        (Mode::Standard, Some(PendingInteraction::Clarification(question))) => {
+            crate::app::work::native_text::answer_clarification(
+                &mut db, &store, &target, message_id, question, input.text, encryption,
+            )
+            .await
+            .map_err(answer_error)?;
+        }
+        (Mode::Standard, _) if direct_work.is_some() => {
             let (effort, demand) = direct_work.ok_or(Rejection::Unsupported)?;
             work_admission::admit(
                 &mut db,
@@ -721,7 +735,7 @@ async fn submit(
             )
             .await?;
         }
-        Mode::Standard => {
+        (Mode::Standard, pending) => {
             let plan = text_admission::prepare(&mut db, &store, &target, language).await?;
             text_admission::admit(
                 &mut db,
@@ -737,15 +751,15 @@ async fn submit(
                 },
             )
             .await?;
-            if let Some(journal::PendingInteraction::Choice(id))=pending {
+            if let Some(PendingInteraction::Choice(id))=pending {
                 Box::pin(crate::app::messenger::choices::seal(&mut db,encryption.ok_or(Rejection::Unsupported)?,actor,&target,
                     id,message_id,body.reply_to_message_id,input.text)).await.map_err(|err| match err {InferenceError::InvalidRequest(detail)=>Rejection::Invalid(detail),e=>Rejection::Inference(e)})?;
             }
         }
-        Mode::Toggle { enabled } => {
+        (Mode::Toggle { enabled }, _) => {
             deep::toggle(&mut db, &target, message_id, enabled, language, encryption).await?;
         }
-        Mode::Deep { prompt } => {
+        (Mode::Deep { prompt }, _) => {
             deep::admit_for_requester_role(
                 &mut db,
                 &store,
@@ -763,7 +777,7 @@ async fn submit(
             )
             .await?;
         }
-        Mode::Redirect { prompt } => {
+        (Mode::Redirect { prompt }, _) => {
             deep::admit_redirect(
                 &mut db,
                 &target,

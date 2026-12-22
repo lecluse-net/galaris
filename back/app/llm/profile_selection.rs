@@ -512,6 +512,34 @@ pub(crate) async fn resolve_chat_fallback_in(
     .fallback)
 }
 
+/// Freeze only the same configured usage, even when multiple slots use
+/// the same model. A decision service owns its own fallback policy.
+pub(crate) async fn resolve_work_fallback_in(
+    connection: &mut PgConnection,
+    agent_id: i32,
+    primary_llm_id: i32,
+    purpose: &str,
+    executor_effort: Option<&str>,
+) -> Result<Option<FallbackModel>, sqlx::Error> {
+    let field = match (purpose, executor_effort) {
+        ("agent.exec", Some("high")) => HIGH,
+        _ => match preferred_usage(purpose) {
+            Some(field) => field,
+            None => return Ok(None),
+        },
+    };
+    Ok(resolve(
+        connection,
+        Some(agent_id),
+        primary_llm_id,
+        Some(field.model),
+        purpose,
+        true,
+    )
+    .await?
+    .fallback)
+}
+
 async fn resolve(
     connection: &mut PgConnection,
     agent_id: Option<i32>,

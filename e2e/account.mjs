@@ -115,16 +115,34 @@ export async function seedAccount({ memoryGraph = false, calendar = false, calen
   }
 }
 
-// Browser sessions share a single client IP. Respect the login window once during setup.
 export async function loginAccount(request, fixture) {
-  const login = () => request.post('/api/auth/login-json', {
+  return loginWithRetry(() => request.post('/api/auth/login-json', {
     data: { email: fixture.email, password: fixture.password },
+  }))
+}
+
+export async function loginViaPage(page, fixture) {
+  const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
+  await page.goto('/user/login')
+  await refresh
+  const login = await loginWithRetry(async () => {
+    await page.locator('input[type=email]').fill(fixture.email)
+    await page.locator('input[type=password]').fill(fixture.password)
+    const submitted = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
+    await page.locator('button[type=submit]').click()
+    return submitted
   })
+  if (login.status() !== 200) throw new Error(`Login failed with HTTP ${login.status()}`)
+  return login
+}
+
+// UI and API logins share a single browser IP. Respect the server window once.
+export async function loginWithRetry(login) {
   let response = await login()
   if (response.status() === 429) {
     const seconds = Number(response.headers()['retry-after'])
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > 60) throw new Error('Invalid login retry window')
-    await response.dispose()
+    await response.dispose?.()
     await delay((seconds + 1) * 1000)
     response = await login()
   }

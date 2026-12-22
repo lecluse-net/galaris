@@ -37,6 +37,7 @@ import { usePrivilegeStore, privileges } from '@/core/authorize'
 import LlmCallWorkDetail from './LlmCallWorkDetail.vue'
 import { llmCallService } from '../services/llmCallService'
 import type { LLMCall } from '../types'
+import { isNewerCallRevision } from '../progress'
 import { useLlmCallProgress } from '../useLlmCallProgress'
 import { useLlmInvalidation } from '../useLlmInvalidation'
 
@@ -57,6 +58,7 @@ const privilegeStore = usePrivilegeStore()
 const calls = ref<LLMCall[]>([])
 const internalLoading = ref(false)
 let generation = 0
+let duringRead: Map<string, LLMCall | null> | null = null
 let disposed = false
 const canPurge = computed(() => privilegeStore.hasPrivilege(privileges.LLM_CALL_PURGE))
 const canRead = computed(() => privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL]))
@@ -70,36 +72,67 @@ async function load(background = false): Promise<void> {
   const current = () => !disposed && canRead.value && request === generation && workId === props.workId && session === sessionGeneration()
   if (!background) calls.value = []
   internalLoading.value = Boolean(workId) && canRead.value
+  duringRead = null
   if (!workId || !canRead.value) return
+  // A slow snapshot can race a completion, a second attempt or an archive.
+  // Retain mutations only for the lifetime of this request and Work.
+  const changes = new Map<string, LLMCall | null>()
+  duringRead = changes
   try {
     const result = await llmCallService.getByWork(workId)
-    if (current()) calls.value = result
+    if (!current()) return
+    if (!changes.size) {
+      // The server already orders a complete snapshot chronologically.
+      calls.value = result
+      return
+    }
+    const merged = new Map(result.map(call => [call.id, call]))
+    for (const [id, change] of changes) {
+      if (!change) merged.delete(id)
+      else if (accepts(merged.get(id), change)) merged.set(id, change)
+    }
+    calls.value = [...merged.values()].sort(byStart)
   } catch {
     if (current()) {
       calls.value = []
       $q.notify({ type: 'negative', message: t('llmCalls.loadError') })
     }
   } finally {
+    if (duringRead === changes) duringRead = null
     if (current()) internalLoading.value = false
   }
 }
 
+function byStart(left: LLMCall, right: LLMCall): number {
+  return left.started_at.localeCompare(right.started_at)
+}
+
+function accepts(current: LLMCall | undefined, incoming: LLMCall): boolean {
+  if (!current) return true
+  if (current.status !== 'running' && incoming.status === 'running') return false
+  return !isNewerCallRevision(current.updated_at, incoming.updated_at)
+}
+
 function upsert(call: LLMCall): void {
-  if (!canRead.value) return
+  if (!canRead.value || !props.workId) return
   if (!isWorkOwnedCall(call)) {
-    removeCall(call.id)
+    if (calls.value.some(item => item.id === call.id)) removeCall(call.id)
     return
   }
   const index = calls.value.findIndex(item => item.id === call.id)
+  if (!accepts(calls.value[index], call)) return
+  duringRead?.set(call.id, call)
   if (index >= 0) calls.value[index] = call
   else calls.value.push(call)
-  calls.value.sort((a, b) => a.started_at.localeCompare(b.started_at))
+  calls.value.sort(byStart)
 }
 
 function isWorkOwnedCall(call: LLMCall): boolean {
-  return call.work_id === props.workId
-    && (!call.process_run_id || call.purpose?.startsWith('agent.') === true)
-    && !call.correlation_ref
+  if (!props.workId || call.work_id !== props.workId) return false
+  if (!call.correlation_ref && !call.process_run_id) return true
+  if (call.work_attempt_id && call.correlation_ref === `work:${call.work_id}:attempt:${call.work_attempt_id}`) return true
+  return (!call.correlation_ref || Boolean(call.work_attempt_id))
+    && ['agent.exec', 'agent.execution', 'agent.dispatch', 'agent.planning', 'agent.planning_recovery', 'agent.synthesis'].includes(call.purpose ?? '')
 }
 
 const onCreate = (response: { data: LLMCall }) => upsert(response.data)
@@ -124,6 +157,7 @@ watch([() => props.workId, canRead], () => void load(), { immediate: true })
 useLlmInvalidation(() => canRead.value && props.workId ? props.workId : null, () => load(true))
 
 function removeCall(callId: string): void {
+  duringRead?.set(callId, null)
   calls.value = calls.value.filter(call => call.id !== callId)
 }
 
@@ -161,6 +195,7 @@ async function deleteCall(callId: string): Promise<void> {
 <style scoped>
 .llm-call-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   width: 100%;
   min-width: 0;

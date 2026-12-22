@@ -267,9 +267,9 @@ async fn lock_models(
          WHERE m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
            AND (q.capability<>'vision' OR (m.input_image AND m.input_text AND m.output_text))
            AND (q.capability<>'chat' OR (m.input_text AND m.output_text AND p.provider_type='openai_compatible'
-             AND p.user_id IS NULL AND NOT m.is_subscription))
+             AND p.user_id IS NULL))
            AND (q.capability<>'document' OR (m.input_file AND m.output_text AND p.provider_type='openai_compatible'
-             AND p.user_id IS NULL AND NOT m.is_subscription))
+             AND p.user_id IS NULL))
            AND (q.capability='document' OR m.primary_capability=q.capability OR m.service_capabilities ? q.capability OR
              (m.primary_capability='chat' AND m.output_text
                AND ((q.capability='vision' AND m.input_image) OR (q.capability='audio_understanding' AND m.input_audio) OR (q.capability='video_understanding' AND m.input_video))))
@@ -291,7 +291,7 @@ fn checked_model(
 ) -> Result<Model, AdmissionError> {
     let model = selected.model;
     model
-        .subscription_access(ModelAccess::Scoped(requester))
+        .credential_access(ModelAccess::Scoped(requester))
         .map_err(AdmissionError::Inference)?;
     let code = model
         .catalog_code
@@ -319,11 +319,7 @@ fn checked_model(
     Ok(Model {
         specialty,
         pricing_snapshot: selected.pricing_snapshot,
-        pricing: super::TokenPricing {
-            input: model.input_rate,
-            cached_input: model.cached_input_rate,
-            output: model.output_rate,
-        },
+        pricing: model.pricing,
         binding,
         provider_name: model.provider_name,
         credential,
@@ -342,7 +338,7 @@ pub(in crate::app::llm) async fn reserve_in(
         PRIORITY,
         model.provider_limit,
         // Both normal and avatar selection require scoped API-key access.
-        // subscription_access rejects any shared Codex account.
+        // credential_access rejects any shared Codex account.
         false,
     )
     .await?;

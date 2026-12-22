@@ -2,7 +2,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test as base, expect } from '@playwright/test'
 import { fixtureClient, seedAccount } from './account.mjs'
-import { replyMessages } from './agent/messages.mjs'
+import { replyMessages, replyModelMetadata } from './agent/messages.mjs'
 
 const title = 'Synthetic briefing'
 const initial = '<p>Initial content preserved.</p>'
@@ -22,7 +22,8 @@ export const test = base.extend({
     const server = createServer(async (req, res) => {
       try {
         const path = req.url.split('?')[0]
-        if (path === '/v1/messages/count_tokens') return res.end(JSON.stringify({ input_tokens: 7 }))
+        if (replyModelMetadata(req, res, path)) return
+        if (req.method !== 'POST') throw new Error(`Unexpected provider request: ${req.method} ${path}`)
         const chunks = []
         let length = 0
         for await (const chunk of req) {
@@ -31,7 +32,7 @@ export const test = base.extend({
           chunks.push(chunk)
         }
         const { model, messages, tools = [], stream } = JSON.parse(Buffer.concat(chunks))
-        if (req.method !== 'POST' || stream !== true) throw new Error('Expected streamed POST')
+        if (stream !== true) throw new Error('Expected streamed POST')
         calls.push(model)
         const id = 'document-' + calls.length
         if (path === '/v1/chat/completions' && tools[0]?.function.parameters.required.includes('route')) {

@@ -8,6 +8,7 @@ use super::decision::DecisionQuestions;
 use super::inference::OutputViolation;
 
 const DECISION: &str = "galaris.decision.selection/v1";
+const WORK_DISPATCH: &str = "galaris.dispatcher.active/v5";
 pub(crate) const DOCUMENT_SUMMARY: &str = "galaris.document.generated-summary/v1";
 const SCHEMAS: &str = include_str!("structured_output/schemas.json");
 const SHAPE_ERROR: InferenceError =
@@ -30,6 +31,20 @@ static CONTRACTS: LazyLock<BTreeMap<String, Contract>> = LazyLock::new(|| {
             (key, Contract { schema, validator })
         })
         .collect()
+});
+
+// Preserve the registered schema for in-flight requests. For a Work without
+// a Chat recipient, narrow both the provider's choices and result validation.
+static UNATTENDED_DISPATCH: LazyLock<Contract> = LazyLock::new(|| {
+    let mut schema = CONTRACTS[WORK_DISPATCH].schema.clone();
+    let properties = &mut schema["properties"];
+    properties["organization"]["enum"] = json!(["direct", "tracked"]);
+    properties["organization"]["description"] =
+        json!("Choose direct for bounded work or tracked for durable milestones and recovery.");
+    properties["clarification_questions"]["maxItems"] = json!(0);
+    properties["clarification_questions"]["description"] = json!("Leave this list empty.");
+    let validator = jsonschema::validator_for(&schema).expect("valid unattended Work choices");
+    Contract { schema, validator }
 });
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -66,7 +81,7 @@ impl StructuredOutputSpec {
     }
 
     pub fn resolve(&self) -> Result<ResolvedOutput, InferenceError> {
-        let (key, definition) = definition(&self.contract)?;
+        let (key, mut definition) = definition(&self.contract)?;
         if self.json_schema != definition.schema {
             return Err(InferenceError::InvalidRequest(
                 "The registered inference output schema changed.",
@@ -74,6 +89,12 @@ impl StructuredOutputSpec {
         }
         let choices = if key == DECISION {
             Some(parse_choices(&self.context)?)
+        } else if key == WORK_DISPATCH
+            && self.context.len() == 1
+            && self.context.get("allow_clarification") == Some(&Value::Bool(false))
+        {
+            definition = &UNATTENDED_DISPATCH;
+            None
         } else {
             if !self.context.is_empty() {
                 return Err(InferenceError::InvalidRequest(
@@ -195,7 +216,7 @@ impl ResolvedOutput {
         }
         match self.key {
             DOCUMENT_SUMMARY => object.retain(|name, _| name == "description"),
-            "galaris.dispatcher.active/v5" => {
+            WORK_DISPATCH => {
                 if object.get("organization").and_then(Value::as_str) == Some("clarify")
                     && let Some(Value::String(question)) = object.get("clarification_questions")
                     && !question.trim().is_empty()

@@ -100,7 +100,7 @@ impl Model {
             if let Some(usage) = physical.partial_failure().and_then(|p| p.usage) {
                 result.usage = usage
             }
-            let accounting = account_physical(&mut result, pricing, false);
+            let accounting = account_physical(&mut result, pricing);
             let mut write = pool.begin().await?;
             call.settle_summary(
                 &mut write,

@@ -670,7 +670,7 @@ async fn submit(
         Err(error) => return Err(admission_error(error)),
     };
     if authority.work_gateway.as_ref().is_some_and(|gateway| {
-        model.model_code != gateway.model || model.codex.is_some() || model.is_subscription
+        model.model_code != gateway.model || model.codex.is_some()
     }) {
         return Err(runtime_required(headers));
     }
@@ -749,7 +749,7 @@ fn admission_error(error: InferenceError) -> ApiError {
 
 pub(super) fn gateway_status(error: InferenceError) -> StatusCode {
     match error {
-        InferenceError::InvalidRequest(_) | InferenceError::SubscriptionDenied => {
+        InferenceError::InvalidRequest(_) | InferenceError::ConnectionDenied => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
         InferenceError::Forbidden | InferenceError::ModelNotFound => StatusCode::NOT_FOUND,

@@ -82,7 +82,7 @@ pub(in crate::app::llm) async fn admit_embedding_in(
         )));
     }
     model
-        .subscription_access(ModelAccess::Scoped(Some(requester)))
+        .credential_access(ModelAccess::Scoped(Some(requester)))
         .map_err(AdmissionError::Inference)?;
     let ollama = model.provider_type == "ollama" || model.catalog_code.as_deref() == Some("ollama");
     let huggingface = model.catalog_code.as_deref() == Some("huggingface")
@@ -134,9 +134,8 @@ pub(in crate::app::llm) async fn admit_embedding_in(
         provider_code: model.catalog_code,
         model: model.model_name,
         pricing: TokenPricing {
-            input: model.input_rate,
             cached_input: None,
-            output: model.output_rate,
+            ..model.pricing
         },
     })
 }

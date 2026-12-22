@@ -8,7 +8,7 @@ test('LLM trace deltas preserve context, recover one missing batch and ignore la
     prompt: 'Synthetic retained context', system_prompt: '', raw_response: '', usage: {}, cost: 0,
     inference_cost: 0, total_tokens: 0, started_at: '2026-01-01T12:00:00Z',
     updated_at: '2026-01-01T12:00:00.000001Z' }
-  await jsonRoute(page, '**/api/llm-calls?work_id=synthetic-work', [call])
+  await jsonRoute(page, '**/api/llm-calls?work_id=synthetic-work*', [call])
   await jsonRoute(page, '**/api/llm-providers/llms', [])
   let release, reads = 0
   await page.route('**/api/llm-calls/synthetic-call', async route => {

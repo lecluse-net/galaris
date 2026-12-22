@@ -251,6 +251,9 @@ pub(crate) async fn admit(
         source_kind: Some("conversation".to_owned()),
         source_id: Some(format!("round:{}:attempt:{id}", claim.round_id)),
         conversation_input_id: Some(command.message_id),
+        profile_fallback: crate::app::llm::profile_selection::resolve_work_fallback_in(
+            db, target.agent_id, claim.model_id, PURPOSE, None,
+        ).await?,
         origin_claim: Some(
             serde_json::to_value(WorkObjectiveSeal {
                 topic_id: target.topic_id,

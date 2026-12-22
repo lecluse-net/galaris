@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::{FromRow, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{catalogue, native_reply::lock_text_room};
+use super::{catalogue, clarification, native_reply::lock_text_room};
 use crate::app::harness::contracts::{InferenceError, PromptMessage, PromptRole};
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -226,32 +226,50 @@ pub(crate) async fn voice_channel(
     .await
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum PendingInteraction {
     Goal(Uuid),
     Choice(Uuid),
     Process,
-    Other,
+    Clarification(clarification::Pending),
+    Unresolved,
 }
 
-pub(crate) async fn pending_interaction(
+#[derive(FromRow)]
+struct Waiting {
+    process: bool,
+    goal: Option<Uuid>,
+    choice: Option<Uuid>,
+    // Only populated when every pending interaction is a Work question.
+    clarifications: Option<i64>,
+}
+
+async fn waiting_interactions(
     db: &mut Tx<'_>,
     target: &Target,
-) -> Result<Option<PendingInteraction>, sqlx::Error> {
-    sqlx::query_as::<_, (Option<bool>,Option<Uuid>,Option<Uuid>)>(
+) -> Result<Option<Waiting>, sqlx::Error> {
+    sqlx::query_as::<_, Waiting>(
         "SELECT bool_and(COALESCE(kind='process_human_activity' AND free_text AND user_id=$6
                   AND metadata->'interpretation_required'='true'::jsonb
-                  AND metadata->'assigned_user_id'=to_jsonb($7::integer), false)),
+                  AND metadata->'assigned_user_id'=to_jsonb($7::integer), false)) AS process,
                  CASE WHEN count(*)=1 AND bool_and(kind='goal_referrer_question' AND free_text AND metadata ? 'native_referrer')
-                     THEN min(id::text)::uuid END,
-                 CASE WHEN count(*)=1 AND bool_and(kind='tool_action_authorization' AND NOT free_text AND user_id=$6 AND metadata->'native_decision'='true'::jsonb) THEN min(id::text)::uuid END
+                     THEN min(id::text)::uuid END AS goal,
+                 CASE WHEN count(*)=1 AND bool_and(kind='tool_action_authorization' AND NOT free_text AND user_id=$6 AND metadata->'native_decision'='true'::jsonb)
+                     THEN min(id::text)::uuid END AS choice,
+                 CASE WHEN bool_and(COALESCE(kind='planner_clarification' AND free_text AND user_id=$6, false))
+                     THEN count(*) END AS clarifications
          FROM public.messenger_interactions i
           WHERE connection_id = $1 AND service_id = $2 AND agent_id = $3 AND room_id IN ($4, $5)
             AND (user_id IS NULL OR user_id = $6) AND status = 'PENDING'
             AND (expires_at IS NULL OR expires_at > clock_timestamp())
+            -- A button-only approval shares the conversation but never owns
+            -- its next ordinary message. Only explicitly text-bound prompts do.
+            AND NOT (kind='tool_action_authorization' AND NOT free_text
+                AND i.metadata ? 'authorization_request_id'
+                AND i.metadata->'native_decision' IS DISTINCT FROM 'true'::jsonb)
             AND (i.metadata->'native_decision' IS DISTINCT FROM 'true'::jsonb OR EXISTS (
               SELECT FROM public.service_action_authorizations a WHERE a.interaction_id=i.id AND a.status='pending'
-                AND a.agent_id=$3 AND a.approver_user_id=$7 AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())))",
+                AND a.agent_id=$3 AND a.approver_user_id=$7 AND (a.expires_at IS NULL OR a.expires_at>clock_timestamp())))
+          HAVING count(*) > 0",
     )
     .bind(target.connection_id)
     .bind(target.service_id)
@@ -260,19 +278,42 @@ pub(crate) async fn pending_interaction(
     .bind(&target.locator)
     .bind(&target.sender_external)
     .bind(target.requester)
-    .fetch_one(&mut **db)
+    .fetch_optional(&mut **db)
     .await
-    .map(|(p,goal,choice)| {
-            if let Some(id)=choice{return Some(PendingInteraction::Choice(id))}
-        if let Some(id)=goal{return Some(PendingInteraction::Goal(id))}
-        p.map(|b| {
-            if b {
-                PendingInteraction::Process
-            } else {
-                PendingInteraction::Other
-            }
-        })
-    })
+}
+
+/// Resolve the addressee before appending the message. An explicit reply to
+/// a closed question must not become an ordinary turn or another decision.
+pub(crate) async fn interaction_for_text(
+    db: &mut Tx<'_>,
+    target: &Target,
+    reply: Option<&Anchor>,
+    text: &str,
+    separate_request: bool,
+) -> Result<Option<PendingInteraction>, sqlx::Error> {
+    let explicit = reply.is_some_and(|message| message.clarification);
+    if explicit
+        || (reply.is_none() && !separate_request && text.contains('#')
+            && clarification::addressed(db, target, text).await?)
+    {
+        return clarification::resolve_reply(db, target, reply.map(Anchor::id), text, false).await;
+    }
+    let Some(waiting) = waiting_interactions(db, target).await? else {
+        return Ok(None);
+    };
+    if let Some(id) = waiting.choice {
+        return Ok(Some(PendingInteraction::Choice(id)));
+    }
+    if let Some(id) = waiting.goal {
+        return Ok(Some(PendingInteraction::Goal(id)));
+    }
+    if waiting.process {
+        return Ok(Some(PendingInteraction::Process));
+    }
+    if separate_request || reply.is_some() {
+        return Ok(waiting.clarifications.is_none().then_some(PendingInteraction::Unresolved));
+    }
+    clarification::resolve_reply(db, target, None, text, waiting.clarifications == Some(1)).await
 }
 
 #[derive(FromRow)]
@@ -303,15 +344,26 @@ pub(crate) async fn resolve_reply(
     target: &Target,
     reply: Uuid,
 ) -> Result<Option<Anchor>, sqlx::Error> {
+    reply_anchor(db, target, Some(reply)).await
+}
+
+/// With no explicit reply, consider only the last visible message in this dialogue.
+/// Resolve it under the room lock, before inserting the new message.
+pub(super) async fn reply_anchor(
+    db: &mut Tx<'_>,
+    target: &Target,
+    reply: Option<Uuid>,
+) -> Result<Option<Anchor>, sqlx::Error> {
     sqlx::query_as::<_, Anchor>(
-        "SELECT id, remote_message_id, left(text, 100000) AS text, direction, metadata ? 'native_clarification' AS clarification
+        "SELECT id, remote_message_id, CASE WHEN $1::uuid IS NULL THEN '' ELSE left(text, 100000) END AS text,
+                direction, metadata ? 'native_clarification' AS clarification
          FROM public.messenger_messages
-         WHERE id = $1 AND messenger_room_id = $2 AND connection_id = $3 AND service_id = $4
+         WHERE ($1::uuid IS NULL OR id = $1) AND messenger_room_id = $2 AND connection_id = $3 AND service_id = $4
            AND platform = 'internal' AND deleted_at IS NULL
            AND metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb
            AND ((direction = 'inbound' AND status = 'admitted' AND sender_messenger_user_id = $5)
              OR (direction = 'outbound' AND status IN ('accepted', 'sent') AND sender_messenger_user_id = $6))
-         FOR SHARE",
+         ORDER BY journal_position DESC LIMIT 1 FOR SHARE",
     ).bind(reply).bind(target.room_id).bind(target.connection_id).bind(target.service_id)
      .bind(target.sender_id).bind(target.agent_identity).fetch_optional(&mut **db).await
 }

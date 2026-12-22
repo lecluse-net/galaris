@@ -2,9 +2,7 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::app::llm::{
-    model_admission::lock_subscription_denial, profile_selection::FallbackModel,
-};
+use crate::app::llm::{model_admission::lock_connection_denial, profile_selection::FallbackModel};
 
 use super::{
     AIResult, CallAccounting, CallAdmission, InferenceAuthority, InferenceState, InferenceStore,
@@ -21,23 +19,37 @@ pub(crate) enum ProfileFallbackReason {
     Transport,
     Authentication,
     Unavailable,
+    Quota,
     Http(u16),
     StreamTransport,
     StreamOverload,
 }
 
 impl ProfileFallbackReason {
+    pub(crate) fn from_http(status: u16) -> Option<Self> {
+        matches!(
+            status,
+            401 | 402 | 403 | 404 | 408 | 429 | 500 | 502 | 503 | 504 | 529
+        )
+        .then_some(Self::Http(status))
+    }
+
+    pub(crate) fn is_quota(self) -> bool {
+        matches!(self, Self::Quota | Self::Http(402 | 429))
+    }
+
     fn audit_reason(self) -> Option<String> {
         let reason = match self {
             Self::Transport => "provider transport failed",
             Self::Authentication => "provider authentication failed",
             Self::Unavailable => "provider unavailable",
+            Self::Quota => "provider quota exhausted",
             Self::StreamTransport => "provider stream transport failed",
             Self::StreamOverload => "provider reported overload during streaming",
-            Self::Http(status @ (401 | 403 | 404 | 408 | 429 | 500 | 502 | 503 | 504 | 529)) => {
+            Self::Http(status) => {
+                Self::from_http(status)?;
                 return Some(format!("provider returned HTTP {status}"));
             }
-            Self::Http(_) => return None,
         };
         Some(reason.to_owned())
     }
@@ -53,6 +65,8 @@ struct ProfileRoute<'a> {
     requester_id: i32,
     run_id: Uuid,
     conversation_round_id: Option<Uuid>,
+    work_id: Option<Uuid>,
+    work_attempt_id: Option<Uuid>,
     purpose: &'a str,
     secondary: &'a FallbackModel,
 }
@@ -70,12 +84,47 @@ impl<'a> ProfileRoute<'a> {
         let requester_id = authority.requester_user_id?;
         let run_id: Uuid = request["run_id"].as_str()?.parse().ok()?;
         let purpose = request["purpose"].as_str()?;
+        let mut work_id = None;
+        let mut work_attempt_id = None;
         let conversation_round_id = match request.pointer("/origin/kind")?.as_str()? {
+            "work" => {
+                let proof = authority.native_work_claim()?;
+                let claim = &proof["claim"];
+                let work = request.pointer("/origin/work_id")?.as_str()?.parse().ok()?;
+                let attempt = request
+                    .pointer("/origin/attempt_id")?
+                    .as_str()?
+                    .parse()
+                    .ok()?;
+                if proof["inference_id"] != json!(operation.id)
+                    || claim["work_id"] != json!(work)
+                    || claim["attempt_id"] != json!(attempt)
+                    || claim["run_id"] != json!(run_id)
+                    || claim["agent_id"] != agent_id
+                    || claim["model_id"] != primary_llm_id
+                    || request.get("decision_profile_binding").is_some()
+                {
+                    return None;
+                }
+                work_id = Some(work);
+                work_attempt_id = Some(attempt);
+                None
+            }
             "standalone" if authority.authenticated_direct && authority.origin_claim.is_none() => {
                 None
             }
-            "conversation" if purpose == "conversation.text" && is_text_request(request) => {
-                let claim = authority.native_chat_claim()?;
+            "conversation" => {
+                let claim = if purpose == "conversation.text" && is_text_request(request) {
+                    authority.native_chat_claim()?
+                } else if crate::app::conversation::work_command::worker::is_preparation_operation(
+                    operation.id,
+                    request,
+                    authority,
+                ) {
+                    authority.native_objective_claim()?
+                } else {
+                    return None;
+                };
                 let round_id: Uuid = request
                     .pointer("/origin/round_id")?
                     .as_str()?
@@ -105,6 +154,8 @@ impl<'a> ProfileRoute<'a> {
             requester_id,
             run_id,
             conversation_round_id,
+            work_id,
+            work_attempt_id,
             purpose,
             secondary,
         })
@@ -115,8 +166,8 @@ impl<'a> ProfileRoute<'a> {
             && admission.run_id == self.run_id
             && admission.purpose == self.purpose
             && admission.agent_id == Some(self.agent_id)
-            && admission.work_id.is_none()
-            && admission.work_attempt_id.is_none()
+            && admission.work_id == self.work_id
+            && admission.work_attempt_id == self.work_attempt_id
             && admission.conversation_round_id == self.conversation_round_id
             && admission.deep_session_id.is_none()
             && admission.deep_submission_id.is_none()
@@ -142,6 +193,40 @@ impl<'a> ProfileRoute<'a> {
         }
         Ok(request)
     }
+}
+
+/// Opening a personal connection on the secondary route still requires
+/// the exact original native round and its live owner in this transaction.
+pub(super) async fn lock_native_alternate(
+    transaction: &mut Transaction<'_, Postgres>,
+    operation: &Operation,
+    authority: &InferenceAuthority,
+    admission: &CallAdmission<'_>,
+    proof: &super::CodexAdmission,
+) -> Result<chrono::DateTime<chrono::Utc>, StoreError> {
+    let route = ProfileRoute::frozen(operation, authority)
+        .filter(|route| route.admits(admission) && route.conversation_round_id.is_some())
+        .ok_or(StoreError::Conflict("No frozen native alternate"))?;
+    let mut request = serde_json::from_value(operation.request.clone())
+        .map_err(|_| StoreError::InvalidRequest("Invalid native request"))?;
+    route.secondary.apply_to(&mut request);
+    if admission.provider_code != Some("openai-codex")
+        || admission.priority != 1
+        || !proof.native_round_source().is_some_and(|source| {
+            source.matches_journal(operation.id, authority, admission.agent_id, &request)
+        })
+    {
+        return Err(StoreError::Conflict("Invalid native alternate source"));
+    }
+    crate::app::llm::model_admission::lock_native_codex_physical_admission(
+        transaction,
+        &request,
+        admission.provider_id,
+        admission.priority,
+        proof,
+    )
+    .await
+    .map_err(StoreError::Admission)
 }
 
 impl InferenceStore {
@@ -174,13 +259,15 @@ impl InferenceStore {
             return Ok(false);
         }
         let eligible: bool = sqlx::query_scalar(
-            "SELECT count(*)=1 AND COALESCE(bool_or(
-                 id=$2 AND llm_id=$3 AND agent_id=$4 AND agent_run_id=$5 AND purpose=$6
+            "SELECT count(*) FILTER(WHERE id=$2)=1 AND COALESCE(bool_and(COALESCE(
+                 (id=$2 OR ($9 AND (conversation_round_id IS NOT NULL OR work_id IS NOT NULL)
+                            AND status='completed' AND finish_reason='tool_calls'))
+                 AND llm_id=$3 AND agent_id=$4 AND agent_run_id=$5 AND purpose=$6
                  AND requester_user_id=$7 AND fallback_profile_id IS NULL
-                 AND work_id IS NULL AND work_attempt_id IS NULL
+                 AND work_id IS NOT DISTINCT FROM $10 AND work_attempt_id IS NOT DISTINCT FROM $11
                  AND conversation_round_id IS NOT DISTINCT FROM $8 AND deep_session_id IS NULL
                  AND deep_submission_id IS NULL
-             ),false) FROM llm_calls WHERE inference_attempt_id=$1",
+             ,false)),false) FROM llm_calls WHERE inference_attempt_id=$1",
         )
         .bind(lease.attempt_id)
         .bind(call_id)
@@ -190,6 +277,9 @@ impl InferenceStore {
         .bind(route.purpose)
         .bind(route.requester_id)
         .bind(route.conversation_round_id)
+        .bind(reason.is_quota())
+        .bind(route.work_id)
+        .bind(route.work_attempt_id)
         .fetch_one(&mut *transaction)
         .await?;
         if !eligible {
@@ -296,9 +386,20 @@ impl InferenceStore {
                AND c.requester_user_id=$8 AND c.fallback_from_llm_id IS NULL
                AND (c.fallback_profile_id=$9 OR c.fallback_profile_id IS NULL)
                AND c.conversation_round_id IS NOT DISTINCT FROM $10
-               AND c.work_id IS NULL AND c.work_attempt_id IS NULL
+               AND c.work_id IS NOT DISTINCT FROM $11 AND c.work_attempt_id IS NOT DISTINCT FROM $12
                AND c.deep_session_id IS NULL AND c.deep_submission_id IS NULL
-               AND (SELECT count(*) FROM llm_calls WHERE inference_attempt_id=$2)=1",
+               AND NOT EXISTS (
+                 SELECT FROM llm_calls prior WHERE prior.inference_attempt_id=$2 AND prior.id<>c.id
+                   AND NOT COALESCE((c.conversation_round_id IS NOT NULL OR c.work_id IS NOT NULL)
+                     AND prior.status='completed' AND prior.finish_reason='tool_calls'
+                     AND prior.conversation_round_id IS NOT DISTINCT FROM c.conversation_round_id
+                     AND prior.work_id IS NOT DISTINCT FROM c.work_id
+                     AND prior.work_attempt_id IS NOT DISTINCT FROM c.work_attempt_id
+                     AND prior.requester_user_id=c.requester_user_id AND prior.agent_id=c.agent_id
+                     AND prior.purpose=c.purpose
+                     AND prior.agent_run_id=c.agent_run_id AND prior.llm_id=c.llm_id
+                     AND prior.fallback_profile_id IS NULL AND prior.started_at<=c.started_at,false)
+               )",
         )
         .bind(rejected_call)
         .bind(lease.attempt_id)
@@ -310,6 +411,8 @@ impl InferenceStore {
         .bind(route.requester_id)
         .bind(route.secondary.profile_id)
         .bind(route.conversation_round_id)
+        .bind(route.work_id)
+        .bind(route.work_attempt_id)
         .fetch_optional(&mut **transaction)
         .await?
         .flatten();
@@ -328,9 +431,9 @@ impl InferenceStore {
         .await
     }
 
-    /// Substitute the frozen paygo model when personal subscription policy
+    /// Use the frozen alternate when the primary connection policy
     /// refused the primary before transport. Only the real provider call is counted.
-    pub(crate) async fn start_subscription_fallback_in(
+    pub(crate) async fn start_connection_fallback_in(
         &self,
         transaction: &mut Transaction<'_, Postgres>,
         lease: &Lease,
@@ -344,9 +447,9 @@ impl InferenceStore {
         }
         let authority = operation.authority()?;
         let route = ProfileRoute::frozen(&operation, &authority)
-            .filter(|route| route.admits(admission) && admission.codex.is_none())
+            .filter(|route| route.admits(admission) && authority.authenticated_direct)
             .ok_or(StoreError::Conflict(
-                "The secondary differs from the frozen paygo profile route",
+                "The secondary differs from the frozen profile route",
             ))?;
         validate_admission(admission)?;
         let call_exists: bool = sqlx::query_scalar(
@@ -360,12 +463,12 @@ impl InferenceStore {
                 "The inference already has a physical call",
             ));
         }
-        if !authority.subscription_fallback_prepared
-            && !lock_subscription_denial(transaction, route.primary_llm_id, route.requester_id)
+        if !authority.connection_fallback_prepared
+            && !lock_connection_denial(transaction, route.primary_llm_id, route.requester_id)
                 .await?
         {
             return Err(StoreError::Conflict(
-                "The primary subscription is not refused by current policy",
+                "The primary connection is still authorized",
             ));
         }
         admit_profile_call(
@@ -374,7 +477,7 @@ impl InferenceStore {
             &operation,
             &route,
             admission,
-            "personal subscription policy denied the primary",
+            super::super::CONNECTION_FALLBACK_REASON,
             None,
         )
         .await

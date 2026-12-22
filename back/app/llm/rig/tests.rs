@@ -765,6 +765,49 @@ async fn native_anthropic_returns_tool_json_as_structured_output() {
 }
 
 #[tokio::test]
+async fn native_tools_preserve_optional_arguments_and_open_objects_on_text_turns() {
+    let schema = json!({
+        "type":"object", "additionalProperties":false,
+        "properties":{
+            "name":{"type":"string"},
+            "values":{"type":"object","additionalProperties":{"type":"integer"}}
+        },
+        "required":["name"]
+    });
+    for (protocol, path) in [
+        (RigProtocol::OpenAiChat, "/tools/0/function"),
+        (RigProtocol::OpenAiResponses, "/tools/0"),
+        (
+            RigProtocol::Compatible {
+                dialect: &CUSTOM,
+                responses: false,
+            },
+            "/tools/0/function",
+        ),
+    ] {
+        let mut provider =
+            mock_provider(StatusCode::BAD_REQUEST, HeaderMap::new(), "{}".into()).await;
+        let driver = driver(&provider, protocol, "gpt-4.1-mini");
+        let mut turn = ToolTurn::default();
+        turn.definitions
+            .push(("lookup".into(), "Look up a value".into(), schema.clone()));
+        let call = driver.physical_call().with_tools(turn);
+        let _ = call.stream(request()).collect::<Vec<_>>().await;
+        let request = provider.requests.try_recv().unwrap().body;
+        let tool = request.pointer(path).unwrap();
+        assert_eq!(tool["parameters"]["required"], json!(["name"]));
+        assert_eq!(
+            tool["parameters"]["properties"]["values"]["additionalProperties"],
+            json!({"type":"integer"})
+        );
+        assert_ne!(tool["strict"], true);
+        if protocol == RigProtocol::OpenAiResponses {
+            assert_eq!(tool["strict"], false);
+        }
+    }
+}
+
+#[tokio::test]
 async fn registered_process_tool_does_not_close_open_dictionaries() {
     for (protocol, tool_path) in [
         (RigProtocol::OpenAiChat, "/tools/0/function"),
@@ -1182,6 +1225,7 @@ async fn perplexity_never_falls_back_after_a_successful_http_open() {
 async fn profile_fallback_keeps_only_allowlisted_transport_evidence() {
     let statuses = [
         (401, true),
+        (402, true),
         (403, true),
         (404, true),
         (408, true),
@@ -1219,22 +1263,28 @@ async fn profile_fallback_keeps_only_allowlisted_transport_evidence() {
         assert!(provider.requests.try_recv().is_err());
     }
 
-    let mut provider = sse_provider(event_stream(vec![json!({
-        "type": "error", "error": {"code": "overloaded_error", "message": "private fixture"}
-    })]))
-    .await;
-    let model = driver(&provider, RigProtocol::OpenAiResponses, "gpt-4.1-mini");
-    let physical = model.physical_call();
-    assert!(matches!(
-        physical.stream(request()).next().await,
-        Some(Err(InferenceError::Provider(_)))
-    ));
-    assert_eq!(physical.chat_fallback_status(), None);
-    assert_eq!(
-        physical.eligible_profile_failure(),
-        Some(ProfileFallbackReason::Unavailable)
-    );
-    assert_eq!(provider.requests.try_recv().unwrap().path, "/v1/responses");
+    for (code, expected) in [
+        ("overloaded_error", Some(ProfileFallbackReason::Unavailable)),
+        ("insufficient_quota", Some(ProfileFallbackReason::Quota)),
+        ("usage_limit_reached", Some(ProfileFallbackReason::Quota)),
+        ("rate_limit_exceeded", Some(ProfileFallbackReason::Quota)),
+        ("invalid_function_parameters", None),
+        ("private fixture", None),
+    ] {
+        let mut provider = sse_provider(event_stream(vec![json!({
+            "type": "error", "error": {"code": code, "message": "insufficient_quota"}
+        })]))
+        .await;
+        let model = driver(&provider, RigProtocol::OpenAiResponses, "gpt-4.1-mini");
+        let physical = model.physical_call();
+        assert!(matches!(
+            physical.stream(request()).next().await,
+            Some(Err(InferenceError::Provider(_)))
+        ));
+        assert_eq!(physical.chat_fallback_status(), None);
+        assert_eq!(physical.eligible_profile_failure(), expected, "{code}");
+        assert_eq!(provider.requests.try_recv().unwrap().path, "/v1/responses");
+    }
 }
 
 #[tokio::test]

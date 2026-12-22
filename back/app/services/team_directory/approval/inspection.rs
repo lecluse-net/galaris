@@ -19,19 +19,35 @@ impl Grant {
         Ok(Sha256::digest(serde_json::to_vec(self).map_err(|_| InferenceError::Storage)?).into())
     }
 }
+enum Access {
+    Ask,
+    Enabled,
+    Receipt,
+}
+
 pub(crate) async fn grant(
     db: &mut Tx<'_>,
     agent: i32,
     inspection: Inspection,
 ) -> Result<Grant, InferenceError> {
-    authorize(db, agent, inspection, PolicyMode::Ask).await
+    authorize(db, agent, inspection, Access::Ask).await
 }
 pub(crate) async fn enabled(
     db: &mut Tx<'_>,
     agent: i32,
     inspection: Inspection,
 ) -> Result<Grant, InferenceError> {
-    authorize(db, agent, inspection, PolicyMode::Enabled).await
+    authorize(db, agent, inspection, Access::Enabled).await
+}
+
+// The parked binding can have moved from Ask to a local allow. The
+// ledger still verifies the exact account, policy and sealed response.
+pub(crate) async fn for_receipt(
+    db: &mut Tx<'_>,
+    agent: i32,
+    inspection: Inspection,
+) -> Result<Grant, InferenceError> {
+    authorize(db, agent, inspection, Access::Receipt).await
 }
 
 impl Grant {
@@ -95,11 +111,19 @@ async fn authorize(
     db: &mut Tx<'_>,
     agent: i32,
     inspection: Inspection,
-    expected: PolicyMode,
+    access: Access,
 ) -> Result<Grant, InferenceError> {
     lock_internal_execute(db).await?;
-    let (scope, mode, _) = lock_policy_for(db, agent, Action::Inspect(inspection)).await?;
-    if mode != expected {
+    let (scope, mode, source) = lock_policy_for(db, agent, Action::Inspect(inspection)).await?;
+    let allowed = match access {
+        Access::Ask => mode == PolicyMode::Ask,
+        Access::Enabled => mode == PolicyMode::Enabled,
+        Access::Receipt => {
+            mode == PolicyMode::Ask
+                || (mode == PolicyMode::Enabled && source == PolicySource::Connection)
+        }
+    };
+    if !allowed {
         return Err(InferenceError::Forbidden);
     }
     let manager = native::lock_active_manager(db, agent).await?;
@@ -162,7 +186,7 @@ pub(super) async fn snapshot(
     inspection: Inspection,
     args: &Value,
 ) -> Result<(configuration::AgentConfiguration, String), InferenceError> {
-    let held = grant(db, proposal.agent_id, inspection).await?;
+    let held = for_receipt(db, proposal.agent_id, inspection).await?;
     if held.scope != proposal.scope
         || matches!(proposal.context,ApprovalContext::Work{requester_user_id,..} if held.manager!=requester_user_id)
     {

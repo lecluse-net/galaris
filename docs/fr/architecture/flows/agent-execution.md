@@ -132,7 +132,11 @@ Le serveur MCP privé de Claude publie les outils natifs autorisés pour la tent
 de Work, y compris les lectures des compétences attribuées. Une connexion Console
 est nécessaire uniquement pour les outils Console. La passerelle reconstruit les
 déclarations à partir du catalogue signé et vérifie chaque résultat précédent.
-Une modification des droits ou du compte invalide l'autorisation en cours.
+Un choix permanent peut modifier la règle de la fonction examinée sur sa connexion.
+Le reçu signé relie alors le catalogue initial au catalogue recalculé. Après un refus
+permanent, l’appel suivant conserve le refus dans l’historique et retire la fonction
+des outils disponibles. Un changement simultané d’une autre fonction, du compte ou
+du budget invalide l’autorisation en cours.
 
 Pendant la construction d’un catalogue MCP, les outils d’un même compte
 partagent les lectures de la politique du service et des délégations. Les
@@ -146,6 +150,11 @@ La passerelle transmet le texte au fil de l’eau. Elle retient la fin du premie
 d’outil et la suite ordonnée du flux jusqu’à l’enregistrement de la proposition et
 de l’issue de l’appel. Si le fournisseur coupe le flux avant sa fin, le SDK ne reçoit
 aucun bloc d’outil complet à exécuter.
+
+Quand un appel exige un tour distinct, par exemple pour lire une image, le pilote
+interne refuse tout lot qui le combine avec un autre appel avant de lancer un outil.
+Il renvoie un refus à chaque proposition du lot et conserve les reçus antérieurs.
+Le modèle peut alors séparer ses appels dans la limite du budget restant.
 
 Pour une approbation de Work, le serveur s’abonne avant de lire l’état durable,
 puis libère la transaction. Une décision, une annulation ou l’échéance de la
@@ -164,6 +173,16 @@ Pour un Work, le résultat énumère les outils dont l’appel a été traité,
 dans l’ordre de leur première utilisation. Le compteur inclut chaque appel,
 y compris les répétitions. Une erreur ultérieure du modèle conserve ces
 informations sans publier les arguments ni le contenu des reçus privés.
+
+Dans le Chat, le journal des appels terminés ou refusés alimente l’en-tête et
+les étapes. Une proposition du modèle seule ne prouve aucune exécution.
+La supervision d’un tour, d’un Travail ou d’un appel peut compléter les étapes
+avec les paramètres et le retour du reçu chiffré. Le serveur vérifie la portée
+de lecture, la tentative, l’agent, l’opération et les droits actuels de la
+connexion. Les valeurs sont bornées et les secrets masqués. Un reçu indisponible
+ne provoque aucun nouvel appel. Les décisions de routage restent rattachées à
+leur tentative de Travail, même si elles portent une référence de profil.
+
 La passerelle enregistre les refus HTTP 400 et 422 du fournisseur comme
 des requêtes invalides. Ce reçu interdit un nouvel envoi au fournisseur
 pour la même tentative signée, même si le SDK reformule la demande.
@@ -200,9 +219,17 @@ exécutant garde la responsabilité du livrable. Les résultats indépendants re
 par le Planner ; les étapes transmettent leur organisation à leurs feuilles.
 
 Une intention ambiguë entraîne une question durable et une suspension. La réponse relance
-le choix avec les précisions reçues. Si le Dispatcher demande encore une clarification,
-une nouvelle question suspend le même travail ; les réponses précédentes restent conservées.
-Les retours d'une ancienne série ne résolvent pas la suivante. Une question impossible à
+le choix avec les précisions reçues. Le classifieur à choix fermés retire alors la question
+générique. Le Dispatcher texte peut poser une question distincte. Le serveur filtre les
+doublons et les questions déjà traitées. Une demande sans nouvelle question échoue sans
+déclencher l’exécution. Une réponse de clarification ne modifie aucun droit.
+
+Dans le Chat privé, Messenger identifie la question sous le verrou de la salle,
+avant d’inscrire la réponse. À chaque tentative, une réponse sans cible reprend le
+travail uniquement si la seule question active ou sa relance est le dernier message
+visible. Une réponse explicite ou une référence doit viser la question courante.
+Une cible périmée ou ambiguë entraîne un conflit sans envoi ni perte du brouillon.
+Les retours d’une ancienne série ne résolvent pas la suivante. Une question impossible à
 transmettre ou expirée sans réponse termine en erreur, sans travail ni retry automatique.
 Les inconnues techniques inspectables
 ne demandent pas de clarification humaine. `work_get` expose révision et suivi. Les écritures
@@ -556,19 +583,31 @@ la réhydratation et la distinction avec le futur contrôle générique des effe
 
 ## Autorité du demandeur
 
-Une connexion `openai-codex` représente un abonnement personnel. Sans titulaire Galaris, elle
-ne peut pas servir au transport. Avant tout transport, la façade LLM recoupe le titulaire avec
-le requester durable du travail et de sa lignée. Un Goal fige le requester de son référent lors de sa configuration et le
-transmet à chaque cycle. Les enfants, délégations, Processes et harnais conservent ainsi la
-même autorité sans accepter un identifiant déclaré par le runtime. Sur une instance
-mono-utilisateur, les travaux internes sans auteur explicite peuvent revenir au seul titulaire ;
-ce repli ne s’applique jamais aux origines Messenger. Pour la relève Mail, une entrée du journal
-Mail dans la lignée bloque l’abonnement ChatGPT avant le transport, y compris pour un travail
-enfant. En cas de refus de l’abonnement ChatGPT, les appels LLM de l’agent qui prennent en
-charge le secours peuvent utiliser un modèle hors abonnement chez un fournisseur actif.
-La façade d’inférence sélectionne le même usage dans le profil secondaire de l’agent ou dans
-le profil de secours global si l’agent n’a pas de secondaire. Pour Mail, la trace du routage
-alimente le bandeau du travail. Sans modèle compatible, le refus de l’abonnement est conservé.
+Une connexion personnelle `openai-codex` requiert un titulaire Galaris actif.
+Le catalogue peut désigner un modèle commun. La façade LLM retrouve alors
+la connexion du demandeur et vérifie ses droits avant chaque appel. Pour le
+Chat privé, elle contrôle le salon, ses participants, les messages entrants
+et le bail du tour. La préparation de `@exec` vérifie le message d’origine et
+le rôle du demandeur. Pour un Travail, elle contrôle le demandeur, la tentative,
+le bail et les origines du Travail. Une origine Mail ou Messenger externe dans
+cette lignée interdit l’utilisation de la connexion personnelle.
+Un Goal conserve le demandeur de son référent au fil des cycles. Enfants,
+délégations, Processes et harnais conservent cette autorité sans accepter un
+identifiant déclaré par le runtime. Sur une instance mono-utilisateur, le
+repli sur le seul titulaire pour les travaux internes sans auteur explicite
+ne s’applique jamais aux origines Messenger.
+
+Le mode de facturation sert uniquement à calculer les coûts. Il ne détermine
+ni le choix du modèle, ni les outils, ni le contenu envoyé au fournisseur.
+Pour les appels gérés par Rig, la façade fige le même usage dans le profil
+secondaire de l’agent, ou dans le profil de secours global si le secondaire
+est absent. En cas d’épuisement du quota, le modèle de secours reprend le
+tour avec les outils autorisés et les résultats déjà obtenus. Chaque appel
+physique possède son propre reçu. Un effet déjà enregistré n’est pas rejoué.
+La décision SystemOne conserve sa propre sélection de modèles. Pour Mail,
+le champ `mail_profile_routing` signale dans le Travail si le traitement
+a utilisé le profil de secours ou s’il est bloqué. Les anciens motifs de
+refus restent lisibles sans exposer le mode de facturation.
 
 Ce flux explique le chemin commun d’un travail, indépendamment du runtime concret. Le control plane
 texte de `app.conversation` possède un contrôleur interne distinct ; les conversations vocales
@@ -1443,6 +1482,13 @@ Pour un ancien tour Chat ordinaire avec un checkpoint ou un effet, l’expiratio
 clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propres messages.
 
 ## Matrice d’exécution
+
+La matrice indique le moteur retenu pour la phase en cours. Lors de la
+préparation d’un Travail natif, Galaris vérifie le protocole du modèle
+d’exécution. Le SDK Claude Agent requiert le protocole Anthropic Messages.
+Pour les autres protocoles pris en charge, Rig exécute le Travail avec ses
+outils autorisés. La réservation et la notification finale conservent
+l’identité du moteur retenu.
 
 | Driver | Effort `standard` | Effort `high` |
 |---|---|---|

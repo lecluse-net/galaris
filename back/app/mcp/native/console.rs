@@ -164,18 +164,17 @@ pub(super) async fn check(
         return Err(DENIED);
     }
     let (service, connection, hash) = caps::console::binding(tx, agent).await?;
-    let mode = caps::policy(tx, service, connection, op.tool().capability())
-        .await?
-        .effective_state;
+    let policy = caps::policy(tx, service, connection, op.tool().capability()).await?;
+    let allowed = if binding.ask {
+        policy.effective_state == State::Ask
+            || (policy.effective_state == State::Enabled && policy.policy_source() == "connection")
+    } else {
+        policy.effective_state == State::Enabled
+    };
     if binding.service != Some(service)
         || binding.connection != Some(connection)
         || binding.context_hash != Some(hash)
-        || mode
-            != if binding.ask {
-                State::Ask
-            } else {
-                State::Enabled
-            }
+        || !allowed
     {
         return Err(DENIED);
     }

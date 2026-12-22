@@ -22,12 +22,19 @@ pub(in crate::app::lab) async fn authorized(
         tx, id, agent, user, OP.tool().name,
     )
     .await?;
-    let Some((account, service)) = pair else {
+    let Some((account, service, enabled, source)) = pair else {
         return Ok(false);
     };
     capabilities::lock_service_policy_read(tx, service).await?;
     match capabilities::resolve(tx, account, service, OP.tool().capability()).await {
-        Ok(policy) => Ok(policy.effective_state == capabilities::State::Ask),
+        Ok(policy) => {
+            let mode = if enabled {
+                capabilities::State::Enabled
+            } else {
+                capabilities::State::Ask
+            };
+            Ok(policy.effective_state == mode && policy.policy_source() == source)
+        }
         Err(capabilities::Error::Storage(e)) => Err(e),
         _ => Ok(false),
     }

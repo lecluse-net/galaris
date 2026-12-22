@@ -37,7 +37,7 @@ pub(crate) async fn answer(
         return Err(InferenceError::Forbidden);
     }
     if remember.is_some() {
-        if !super::remember::supports_remember(proposal) {
+        if !super::remember::supports_remember(db, proposal).await? {
             return Err(InferenceError::Forbidden);
         }
         // Same order as parking and consumption. Take the Service writer lock

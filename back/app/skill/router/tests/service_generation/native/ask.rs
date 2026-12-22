@@ -86,7 +86,7 @@ pub(super) async fn exercise(
     ))
     .await?
     else {
-        panic!("missing single-use approval")
+        panic!("missing skill approval")
     };
     let held = WaitingTool {
         claim: claim.clone(),
@@ -138,8 +138,10 @@ pub(super) async fn exercise(
         api_token_label: None,
         api_token_hash: None,
     };
-    let mut tx = pool.begin().await?;
-    for remember in [true, false] {
+    // Both choices refer to the same sealed file. Only a remembered
+    // decision should change the local rule for subsequent calls.
+    for remember in [false, true] {
+        let mut tx = pool.begin().await?;
         assert_eq!(
             Box::pin(authorization_read::answer(
                 &mut tx,
@@ -154,10 +156,22 @@ pub(super) async fn exercise(
                 remember
             ))
             .await?,
-            Some(!remember)
+            Some(true)
         );
+        let effective: String = sqlx::query_scalar(
+            "SELECT state FROM connection_function_state
+             WHERE connection_id=$1 AND function_name='file_create' AND capability_kind='tool'",
+        )
+        .bind(connection)
+        .fetch_one(&mut *tx)
+        .await?;
+        assert_eq!(effective, if remember { "enabled" } else { "ask" });
+        if remember {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
     }
-    tx.commit().await?;
     let mut tx = pool.begin().await?;
     let mut changed = call.clone();
     changed.arguments.insert(

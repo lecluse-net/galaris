@@ -529,11 +529,6 @@ impl StoredApproval {
     }
 }
 
-fn conversation_context(key: &str) -> Option<(Uuid, Uuid)> {
-    let (round, attempt) = key.strip_prefix("conversation:")?.split_once(':')?;
-    Some((round.parse().ok()?, attempt.parse().ok()?))
-}
-
 fn live_context(key: &str) -> Option<(&str, Uuid, Uuid)> {
     let (origin, rest) = key.split_once(':')?;
     if !matches!(origin, "conversation" | "native-work" | "native-deep") { return None; }
@@ -582,7 +577,9 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
     OR (connection.id IS NOT NULL AND request.source='mcp' AND (request.capability_kind='tool' OR (request.dispatch_expected AND request.capability_kind IN ('resource','prompt'))) AND
          ((NOT request.dispatch_expected AND request.context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%']) AND request.capability_kind='tool')
          OR (request.dispatch_expected AND service.can_disable AND service.mcp_config->>'type' IN ('http','sse')
-           AND request.context_key LIKE 'principal:%' AND request.mode='ask' AND request.status IN ('pending','approved'))
+           AND request.context_key LIKE 'principal:%' AND request.status IN ('pending','approved')
+           AND (request.mode='ask' OR (request.mode='enabled' AND request.status='approved'
+                AND request.decision_source='human' AND request.policy_source='connection')))
          OR (NOT request.dispatch_expected AND (service.code || ':' || request.capability_name)=ANY($1::text[])
              AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%'))
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name='mail_process' AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
@@ -746,20 +743,17 @@ pub(super) async fn detail(
             && request.status == "pending";
         let can_cancel = can_revoke && request.managed_by(&scope);
         let runtime_action = request.runtime_action;
-        let native_call = request.native_call();
         return Ok(Some(Detail {
             summary: request.remote_summary(&review),
             can_answer,
             can_approve: can_answer,
             can_deny: can_answer,
-            can_remember: can_answer && (runtime_action || native_call),
+            can_remember: can_answer,
             can_cancel,
             decision_scope: if runtime_action && can_answer {
                 runtime_scope
-            } else if native_call && can_answer {
-                remembered_scope.or(decision_scope)
             } else {
-                decision_scope.filter(|_| can_answer)
+                remembered_scope.or(decision_scope).filter(|_| can_answer)
             },
         }));
     }
@@ -874,17 +868,21 @@ async fn decide(
     remember: bool,
 ) -> Result<Option<bool>, InferenceError> {
     if request.external {
-        if remember && !request.runtime_action && !request.native_call() {
-            return Ok(Some(false));
+        if remember && !request.runtime_action {
+            approval::lock_approval_owner(db, request.agent_id).await?;
+            if !capabilities::lock_service(db, request.service_id)
+                .await
+                .map_err(storage)?
+            {
+                return Ok(Some(false));
+            }
         }
         let Some(review) = request.review(db, encryption).await? else {
             return Ok(None);
         };
-        if remember && request.native_call() {
-            approval::lock_approval_owner(db, request.agent_id).await?;
-            if !capabilities::lock_service(db, request.service_id).await.map_err(storage)?
-                || request.review(db, encryption).await?.is_none() {
-                return Ok(Some(false));
+        if remember && !request.runtime_action {
+            if !request.native_call() {
+                return review.remember(db, actor, approved).await.map(Some);
             }
             if !review.decide(db, actor, Some(approved)).await? { return Ok(Some(false)); }
             request.remember_call(db, approved).await?;

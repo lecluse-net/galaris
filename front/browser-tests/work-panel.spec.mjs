@@ -22,6 +22,60 @@ async function panel(page, items, total = items.length, activity = [], privilege
 const scrolling = page => page.locator('.agent-work_items-scroll .q-scrollarea__container')
 const bottomGap = page => scrolling(page).evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop)
 
+test('a paused Work shows its dispatch calls across a clarification, live updates and reopening', async ({ page }) => {
+  const item = { ...work(1), status: 'PLAN', paused: true, execution_result: null, plan: null,
+    data: { pause_reasons: ['clarify'] }, dispatch_result: { ...result, decision: {
+      route: 'EXEC', effort: 'high', language: 'en', organization: 'clarify',
+      clarification_questions: ['Which shelf?'],
+    } } }
+  const decision = { ...call, work_id: item.id, work_attempt_id: 'first-attempt',
+    purpose: 'agent.dispatch', call_type: 'dispatch', correlation_ref: 'synthetic/selector/default',
+    effective_model: 'shelf-classifier', provider_name: 'Synthetic decisions', prompt: 'Select a shelf',
+    output_tokens: 0, response_text: JSON.stringify({ answers: { organization: { choice: 'clarify' } } }) }
+  const calls = [decision]
+  await jsonRoute(page, '**/api/work/work-1/full', item)
+  await jsonRoute(page, '**/api/work/work-1', item)
+  await jsonRoute(page, '**/api/work/work-1/children?summary=true', [])
+  await jsonRoute(page, '**/api/work/work-1/budget', { work_id: item.id, limits: {}, usage: {}, exceeded: false })
+  await jsonRoute(page, '**/api/llm-providers/llms*', [])
+  await page.route('**/api/llm-calls?work_id=work-1*', route => route.fulfill({ json: calls }))
+  await panel(page, [item], 1, [], ['WORK_ACCESS', 'LLM_CALL_ACCESS'])
+  const open = async () => {
+    await page.locator('.agent-work-row').getByRole('button', { name: 'Details', exact: true }).click()
+    await page.getByRole('dialog').getByRole('tab', { name: /LLM calls/i }).click()
+  }
+  await open()
+  const rows = page.getByRole('dialog').locator('.llm-call-work-detail')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('shelf-classifier')
+  await expect(rows.first()).toContainText('clarify')
+  const second = { ...decision, id: 'second-call', work_attempt_id: 'second-attempt',
+    started_at: '2026-09-01T12:05:00Z', response_text: JSON.stringify({ answers: { organization: { choice: 'direct' } } }) }
+  calls.push(second)
+  await page.evaluate(([first, next]) => {
+    window.testApp.emitSocket('llm_call.update', { data: first })
+    window.testApp.emitSocket('llm_call.create', { data: next })
+    window.testApp.emitSocket('llm_call.update', { data: next })
+    window.testApp.emitSocket('llm_call.create', { data: { ...first, id: 'foreign', work_id: 'other' } })
+    window.testApp.emitSocket('llm_call.create', { data: { ...first, id: 'context', purpose: 'process.execute',
+      process_run_id: 'unrelated', work_attempt_id: null } })
+  }, calls)
+  await expect(rows).toHaveCount(2)
+  await expect(rows.first()).toContainText('clarify')
+  await expect(rows.last()).toContainText('direct')
+  await page.keyboard.press('Escape')
+  await expect(rows).toHaveCount(0)
+  await open()
+  await expect(rows).toHaveCount(2)
+  await rows.first().locator('.q-expansion-item__toggle-icon').click()
+  await expect(rows.first()).toContainText('clarify')
+  await rows.first().getByRole('tab', { name: 'Prompt', exact: true }).click()
+  await expect(rows.first().getByText('Select a shelf', { exact: true })).toBeVisible()
+  await rows.first().getByRole('tab', { name: 'Response', exact: true }).click()
+  await expect(rows.first().getByRole('tabpanel').filter({ hasText: /"response".*clarify/ })).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: test.info().outputPath('work-dispatch-history.png') })
+})
+
 test('a late message boundary preserves an open work detail but a room change closes it', async ({ page }) => {
   const item = { ...work(1), execution_result: result, plan: null, dispatcher_result: null, llm_calls: [] }
   await jsonRoute(page, '**/api/work/work-1', item)
@@ -299,7 +353,7 @@ test('work details restore activity and expose the admitted demand and recorded 
     execution_result: undefined, effort: 'standard', ai: true, cost: 0, messages: [] }
   const snapshot = { ...activityFor(item), phase: 'EXEC', pause_pending: true,
     operational: { operational_state: 'PAUSED', resume_phase: 'EXEC', waits: [] },
-    mail_subscription_routing: 'fallback',
+    mail_profile_routing: 'fallback',
     original_demand: 'The original report request',
     amended_tool_history: [{ attempt_id: 'previous-attempt', message: {
       type: 'tool', tool_name: 'file_create', content: '', success: true,

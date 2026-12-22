@@ -12,6 +12,106 @@ la relecture d’une photo, un message vocal sans légende et le texte suivant.
 Une erreur d’écriture du curseur doit annuler aussi les fichiers du message.
 Une légende ne doit déclencher aucune réponse, même après accord du contact.
 
+Le filtre `make tests ARGS=postgres_chat_http_plain_codex_greeting` envoie
+une salutation, puis une demande de consultation de l’annuaire dans la même
+conversation privée. Le fournisseur simulé vérifie que les paramètres
+facultatifs et les dictionnaires ouverts restent utilisables. Il reçoit le
+résultat de `team_list` avant la seconde réponse. Les deux réponses sont
+livrées sans créer de Travail.
+
+Le filtre `make tests ARGS=postgres_chat_http_plain_work_run_codex` vérifie
+les outils reçus par un fournisseur ChatGPT simulé dans une conversation
+privée. Il couvre la création d’un seul Travail avec `work_run`, le retour du
+reçu au modèle et la livraison de la réponse. Un refus HTTP 429 avant l’appel
+de l’outil doit conserver les outils autorisés sur le profil de secours.
+Après la création, ce profil doit recevoir le reçu sans répéter l’action,
+y compris si le fournisseur signale `usage_limit_reached` en cours de flux.
+Si le modèle d’exécution manque, le Chat reçoit le refus sans créer de Travail.
+
+Pendant l’appel suivant puis après livraison, le test relit l’activité du Chat,
+les étapes du tour et les appels LLM via HTTP. Il vérifie le nom, les paramètres
+et le résultat de `work_run` sur la même opération. Après révocation de l’outil,
+les paramètres et le retour doivent disparaître de la consultation. Les événements
+publics conservent le nom et le statut.
+
+Les scénarios de bout en bout utilisent le même profil pour le Chat et
+l’exécution. Ils vérifient la décision SystemOne, l’appel de `team_list`
+dans le Travail et la notification finale. Un refus 429 après cet appel
+transmet son résultat au modèle du même niveau sur le profil de secours.
+Une variante demande une précision avant l’exécution. La même réponse reçue
+deux fois doit relancer le routage une seule fois avec la précision donnée.
+Le classifieur préfère toujours demander une précision si cette option est
+disponible. Après la réponse, il doit choisir une organisation et poursuivre
+en `EXEC:high`. Les deux appels de décision doivent se retrouver dans le
+Travail, avec leurs entrées et sorties. Le test vérifie aussi la page renvoyée
+par `team_list` après changement de profil.
+
+Les parcours `postgres_work_scheduled_goal_admission` et
+`postgres_work_goal_decision_dispatch` vérifient que le routage d’un Travail
+planifié sans interlocuteur exclut la demande de précision. Ils contrôlent les
+choix envoyés au service de décision et au modèle texte. Le parcours
+`postgres_chat_http_plain_work_run_codex_recovers_from_truncated_decision`
+simule une entrée tronquée. Le profil autorise le repli texte et le demandeur
+dispose d’une connexion active distincte de la fiche du catalogue. Le journal
+doit relier les deux appels à la même tentative, puis le Travail doit finir.
+Si le demandeur désactive sa connexion pendant la décision, aucun appel
+de secours ne doit partir.
+
+Le test compare la valeur de l’inférence et le montant facturé. Le fournisseur
+simulé vérifie que le mode de facturation reste absent de la requête.
+Le filtre `make tests ARGS=postgres_chat_http_plain_work_run_quota_then_codex`
+inverse l’ordre des connexions et vérifie que les outils restent utilisables
+après un refus HTTP 402.
+Le filtre `make tests ARGS=postgres_chat_http_plain_codex_explicit` couvre
+la préparation structurée de `@exec`, avec et sans épuisement des jetons.
+
+Le filtre `postgres_chat_http_plain_work_uses_the_durable_dispatcher` vérifie
+qu’un modèle texte peut demander une nouvelle précision sans répéter une
+question déjà traitée ou la poser deux fois dans le même message.
+Il envoie une réponse à la première relance, puis un brouillon sans cible explicite
+après la deuxième relance. Il vérifie la reprise du même travail, le rejeu sans doublon,
+le refus des anciennes références et la conservation du brouillon quand deux travaux
+attendent une réponse dans la même discussion.
+
+La commande `make tests-front-components ARGS='chat-recovery.spec.mjs execution.spec.mjs llm-calls.spec.mjs work-panel.spec.mjs --project chromium'`
+vérifie l’en-tête du Chat, les étapes, les paramètres et le retour dans l’appel
+LLM, les appels de décision d’un Travail en pause et la réouverture des fiches.
+Ces tests utilisent les composants réels avec des réponses HTTP synthétiques.
+Ils exercent aussi les droits de lecture, la perte de droits et la navigation
+au clavier. Un appel archivé pendant une lecture ne doit pas réapparaître
+lorsque la réponse HTTP arrive.
+
+La commande `make tests-e2e ARGS='chat.spec.mjs --project=chromium -g "conversation admission runs|ordinary replies resume|Work tool details remain"'`
+parcourt l’application assemblée. Le navigateur envoie une demande et retrouve le même
+identifiant de Travail dans le retour de l’outil et le journal persistant. Il ouvre les
+étapes et l’appel LLM avant et après rechargement, puis lit la décision dans le Travail.
+Un autre parcours répond avec Entrée à deux questions du même Travail, dont la seconde
+depuis un brouillon restauré après rechargement. Les deux réponses doivent parvenir
+à l’exécuteur en une seule exécution. Le dernier parcours vérifie qu’un refus reste
+visible pendant l’exécution et après sa fin,
+sans exposer les paramètres refusés. Le serveur et PostgreSQL sont isolés.
+Le fournisseur est simulé.
+
+Le filtre `make tests ARGS=postgres_running_calls_http` vérifie que les
+appels en cours exposent le coût et la valeur de l’inférence. Le mode de
+facturation reste réservé au calcul des coûts. Ce contrôle couvre aussi les
+anciens motifs de refus. `make tests ARGS=postgres_work_management_reads_legacy_attempts`
+vérifie que le détail d’un Travail issu du courrier indique le recours au
+profil de secours sans exposer le mode de facturation.
+
+`make tests ARGS=cold_start_builds_the_first_worker_http_client` démarre un
+processus isolé pour vérifier que le premier client HTTP peut être construit
+sans dépendre du démarrage préalable d’un autre connecteur.
+
+Le filtre `make tests ARGS=postgres_work_http_live_pause_resume` active
+l’écoute PostgreSQL, met un Travail en pause pendant un appel puis le reprend.
+Sur un second Travail, le test interrompt le worker avant la projection du
+résultat. Après enregistrement du reçu et expiration du bail, le worker
+redémarré termine le Travail. Deux notifications identiques laissent le
+résultat, le nombre de tentatives et le nombre d’appels inchangés.
+`make tests ARGS=postgres_chat_http_work_resume_survives` vérifie également
+la reprise d’un Travail en attente depuis le Chat et la révocation des droits.
+
 Le filtre `make tests ARGS=postgres_chat_http_plain_work_run` suit une
 demande depuis le Chat jusqu’à la notification de fin. Rig assure le dialogue
 et le choix de la route. Le CLI Claude exécute le Travail. Les scénarios
@@ -43,7 +143,9 @@ conflit sans changer la révision.
 
 `make tests ARGS=postgres_chat_text_directory` rapproche le compteur d’usage
 des outils et le journal des appels, y compris si l’accès est retiré avant
-la publication. Les scénarios `postgres_agent_official_claude_deep_resumes`
+la publication. Après un nouveau message, l’en-tête et les étapes du tour
+en erreur doivent conserver les outils exécutés. Une proposition d’outil
+désactivé reste absente. Les scénarios `postgres_agent_official_claude_deep_resumes`
 suivent la même proposition d’annuaire avant et après la décision humaine.
 Son identifiant public reste stable et la réponse tardive ne la compte pas
 deux fois. Ni les arguments ni le résultat privé ne figurent dans cette liste.
@@ -1444,7 +1546,34 @@ la composition des deux générations de reprise, avec rollback et révocations 
 `test_source_domain_boundaries.py` couvre les cinq reproductions HTTP de l'audit, les
 lectures positives et étrangères, les calendriers et les métadonnées sans secrets.
 Les choix de permissions vérifient aussi les boutons, réponses textuelles et reprises après
-retrait du droit ; réattribuer le droit ne rejoue pas une ancienne réponse.
+retrait du droit. Réattribuer le droit ne rejoue pas une ancienne réponse.
+
+Dans `e2e/specs/chat.spec.mjs`, un Work lancé depuis le Chat propose `image_generate`.
+Chacun des quatre choix est exercé au clavier après réouverture sur mobile. Le test
+vérifie la discussion d’origine, les sept minutes d’attente simulées sans alerte, le
+reçu de l’outil et le catalogue transmis au modèle suivant. Le fournisseur synthétique
+compte une génération après accord et aucune après refus. Une révocation indépendante
+pendant l’attente doit empêcher l’envoi au fournisseur.
+
+Les scénarios PostgreSQL `postgres_work_image_approval_returns_to_origin_and_remembers_the_exact_function`
+et `postgres_work_http_mixed_media_batch_preserves_the_approved_image_and_recovers`
+couvrent le repli hors d’un fil archivé ou partagé, la portée du choix permanent
+et la reprise après un lot d’outils incompatible. Le Work consulte les métadonnées
+de l’image, la convertit en PDF et livre les deux liens dans sa réponse finale.
+Une variante consulte le dossier privé avant la conversion et corrige une
+destination invalide. Le modèle reçoit le résultat sans répéter la génération.
+Le test MCP vérifie les reçus après stockage JSONB, les lectures privées et le
+retrait d’accès à un fichier de la liste. Les tests de messagerie exercent
+deux demandes concurrentes et une notification dupliquée. Les parcours
+`document-authorization.spec.mjs` et `tool-authorizations.spec.mjs` vérifient
+la réouverture du même fil et la règle effective dans Permissions.
+
+`postgres_pool_isolates_interrupted_requests` interrompt l’ouverture d’une transaction
+sur une connexion PostgreSQL unique, puis provoque une erreur SQL. Il vérifie que la
+requête suivante dispose d’une transaction propre dans les deux cas, avec et sans
+`DB_POOL_PRE_PING`. `postgres_chat_room_work_reads_external_history_under_live_membership`
+exerce les panneaux du Chat pendant une mise à jour concurrente du fil et après
+révocation de l’accès.
 
 `e2e/specs/rbac-isolation.spec.mjs` ouvre les fonctions de l'application assemblée avec un
 rôle distinct pour chaque lecteur et opérateur, y compris les rubriques Lab, les réglages,
@@ -2917,8 +3046,8 @@ les runs sans Work ni round conservent leur propriétaire, et les dialogues dire
 gardent leur capacité protégée et leurs identités texte/voix. Chaque parcours est
 exercé par l'inférence durable et par l'appel texte direct.
 Les propriétaires Process, source serveur, agent, demandeur restauré et utilisateur
-authentifié exercent le même scénario. Les traces conservent le demandeur des appels
-hors abonnement ; une source serveur issue d'un round reste du fond.
+authentifié exercent le même scénario. Les traces conservent le demandeur des appels.
+Une source serveur issue d’un tour reste une tâche de fond.
 
 `test_embedded_claude_lineage` traverse l’API agent compatible OpenAI en
 JSON et en SSE avec chacun des deux harnais embarqués. Le scénario vérifie le résultat,

@@ -2,8 +2,8 @@ import { notificationPrompt } from '../notification-prompt.mjs'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test as base, expect } from '@playwright/test'
-import { fixtureClient, seedAccount } from '../account.mjs'
-import { replyMessages } from '../agent/messages.mjs'
+import { fixtureClient, seedAccount, loginViaPage } from '../account.mjs'
+import { replyMessages, replyModelMetadata } from '../agent/messages.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
 import { selectOption } from '../select-option.mjs'
 
@@ -34,7 +34,8 @@ const test = base.extend({
     const server = createServer(async (req, res) => {
       try {
         const path = req.url.split('?')[0]
-        if (path === '/v1/messages/count_tokens') return res.end(JSON.stringify({ input_tokens: 7 }))
+        if (replyModelMetadata(req, res, path)) return
+        if (req.method !== 'POST') throw new Error(`Unexpected provider request: ${req.method} ${path}`)
         const chunks = []
         let length = 0
         for await (const chunk of req) {
@@ -44,7 +45,7 @@ const test = base.extend({
         }
         const { model, messages, tools = [], stream } = JSON.parse(Buffer.concat(chunks))
         const id = 'mission-' + ++calls
-        if (path !== '/v1/messages' || req.method !== 'POST' || stream !== true) throw new Error('Expected streamed Messages')
+        if (path !== '/v1/messages' || stream !== true) throw new Error('Expected streamed Messages')
         if (tools[0]?.name === 'final_result') {
           return replyMessages(res, model, tool('prepare', 'final_result', {
             label: title, objective: 'Create a document summarizing the venue booking.', write_targets: [],
@@ -101,13 +102,8 @@ test('Welcome keeps the first mission and its saved document available on deskto
   const errors = collectPageErrors(page)
   await page.addLocatorHandler(notificationPrompt(page), prompt => prompt.getByRole('button', { name: 'Plus tard', exact: true }).click())
   const fixture = mission.account
-  const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
-  await page.goto('/user/login'); await refresh
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-  await page.locator('button[type=submit]').click()
-  const session = await (await login).json()
+  const login = await loginViaPage(page, fixture)
+  const session = await login.json()
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   const headers = { Authorization: `Bearer ${session.access_token}`, 'X-Editorial-Profile-Version': '1' }
   await mission.setLanguage(headers)

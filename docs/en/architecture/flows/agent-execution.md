@@ -123,8 +123,11 @@ findings use that same setting. LLM work remains outside the detection budget. S
 Claude's private MCP server publishes the native tools authorized for the current
 Work attempt, including reads of assigned skills. Only Console tools require a
 Console connection. The gateway rebuilds declarations from the signed catalogue
-and checks each previous result. A change in permissions or account invalidates
-the current grant.
+and checks each previous result. A remembered choice may change the reviewed
+function on its connection. The sealed receipt binds the initial catalogue to
+the new one. After a permanent denial the next call keeps the refusal in history
+and omits the function from the available tools. A simultaneous change to another
+function, the account or the budget invalidates the grant.
 
 While building one MCP catalogue, tools for the same account share reads of
 service policy and delegation under the caller’s existing locks. Another
@@ -137,6 +140,11 @@ earlier text immediately. It holds the end of the first tool block and the
 rest of the stream in order until the proposal and call outcome are durable.
 If the upstream stream breaks before completion, the SDK receives no complete
 tool block to execute.
+
+Some calls, including reading an image, require a separate turn. The internal
+driver rejects a batch containing such a call and another proposal before any
+tool runs. It returns a rejection for each proposal and preserves previous
+receipts. The model can then submit the calls separately within its remaining budget.
 
 For Work approvals the server subscribes before reading the durable state,
 then releases the transaction. A decision, cancellation or request expiry
@@ -154,6 +162,15 @@ retry cannot replay the write. Deep keeps its own grants.
 For Work, the result lists settled tools in order of first use. The count
 includes every call, including repeated uses. A later model failure preserves
 this information without exposing arguments or private receipt contents.
+
+Chat builds its header and steps from completed and rejected operations.
+A model proposal alone is insufficient evidence of execution. A supervised
+round, Work or call can include arguments and results from its sealed receipt.
+The server checks read scope, attempt, agent, operation and current account
+access. It limits the size of the values and redacts secrets. Missing receipts
+never trigger a replay. Dispatch decisions belong to their Work attempt even
+when the correlation field identifies a profile selection.
+
 The gateway records upstream HTTP 400 and 422 responses as invalid requests.
 This receipt prevents another provider request for the same signed attempt,
 even when the SDK reformulates it. A separate attempt retains its own authority.
@@ -188,9 +205,17 @@ milestones through `work_update`, including when one executor owns a coherent de
 Independent outputs remain coordinated by the Planner; steps pass their organization to leaves.
 
 Ambiguous intent triggers a durable question and suspension. The answer restarts routing with
-the clarification. If the Dispatcher still requires clarification, another question suspends
-the same Work while retaining earlier answers. Replies to an earlier round cannot resolve
-the next one. A question that cannot be delivered, or expires unanswered, fails without work
+the clarification. The fixed-choice classifier then removes the generic question. A text
+dispatcher can ask a distinct follow-up. The server filters duplicates and answered questions.
+A clarification request with no new question fails without starting execution. Answers never
+grant permissions.
+
+In private Chat, Messenger identifies the question under the room lock before recording
+the answer. At any attempt, a plain reply resumes the Work only if the sole pending
+question or its reminder is the latest visible message. An explicit reply or reference
+must identify the current question. A stale or ambiguous target returns a conflict
+without sending the message or discarding the draft. Replies to an earlier round cannot
+resolve the next one. A question that cannot be delivered, or expires unanswered, fails without work
 or automatic retry. Inspectable technical unknowns do not require human clarification. `work_get`
 exposes revision and tracking. Writes check ownership and phase, lock the work item and preserve
 checkpoints. Routine updates apply by key to the saved plan. Version checks are available
@@ -524,18 +549,28 @@ rehydration and the distinction from future generic effect authorization.
 
 ## Requester authority
 
-An `openai-codex` connection represents a personal subscription. Without an assigned Galaris
-user it cannot be used for transport. Before any transport, the LLM facade cross-checks the holder against the durable
-requester of the work item and its lineage. A Goal freezes the requester of its referent during its
-configuration and passes it to each cycle. Children, delegations, Processes, and harnesses thus
-retain the same authority without accepting an identifier declared by the runtime. On a
-single-user instance, internal work without an explicit author may fall back to the sole holder;
-this fallback never applies to Messenger origins. An inbound Mail journal entry in the work item lineage
-blocks the ChatGPT subscription before transport, including for child work items. When access to the
-ChatGPT subscription is refused, agent LLM calls that support failover can use a non-subscription
-model from an active provider. The inference facade selects the same usage in the agent’s secondary
-profile, or the shared default if the agent has no secondary profile. For Mail, the routing trace
-drives the work item banner. With no compatible model, the subscription refusal is preserved.
+A personal `openai-codex` connection requires an active Galaris owner.
+A catalogue entry can refer to a shared template. The LLM facade resolves
+the requester’s connection and verifies access before each call. For private
+Chat it checks the room, its participants, incoming messages and the round
+lease. Preparation for `@exec` verifies the original message and requester
+role. For Work it checks the requester, attempt, lease and lineage. A Mail
+or external Messenger origin in that lineage prevents use of the personal
+connection. A Goal retains its referent’s requester across cycles. Children,
+delegations, Processes and harnesses preserve requester authority without
+trusting an identity supplied by the runtime. On single-user instances the
+sole-owner fallback for internal work without an explicit author never
+applies to Messenger origins.
+
+Billing mode only affects cost accounting. It has no effect on model
+selection, available tools or request contents. For Rig calls the facade
+freezes the same usage in the agent’s secondary profile, or the shared
+fallback profile if no secondary is configured. On quota exhaustion the
+alternate model continues with the authorized tools and existing results.
+Each provider call has its own receipt. A recorded effect is never repeated.
+SystemOne decisions retain their own model selection. For Mail, the Work
+banner uses `mail_profile_routing` to report a fallback or blocked processing.
+Historical denial reasons remain readable without disclosing the billing mode.
 
 This flow explains the common path of a work item, independently of the concrete runtime. The text
 control plane of `app.conversation` has a separate internal controller; real-time voice
@@ -1374,6 +1409,12 @@ For an earlier ordinary Chat round with a checkpoint or effect, lease expiry clo
 round and preserves its evidence. The next round uses its own input messages.
 
 ## Execution Matrix
+
+The matrix lists the driver selected for the current phase. When preparing
+a native Work, Galaris checks the executor model's protocol. The Claude
+Agent SDK requires Anthropic Messages. Rig executes the Work with its
+authorized tools for other supported protocols. The reservation and final
+notification retain the identity of the selected driver.
 
 | Driver | `standard` effort | `high` effort |
 |---|---|---|

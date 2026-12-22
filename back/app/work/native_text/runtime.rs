@@ -874,9 +874,13 @@ async fn settle_dispatch(
         match clarification::park(&mut savepoint, work, projection, attempt_cost, total_cost).await {
             Ok(()) => return savepoint.commit().await.map_err(storage),
             Err(InferenceError::Storage) => return Err(InferenceError::Storage),
-            Err(_) => {
+            Err(cause) => {
                 savepoint.rollback().await.map_err(storage)?;
-                error = Some("The clarification could not be delivered.".into());
+                error = Some(match cause {
+                    InferenceError::InvalidRequest(clarification::REPEATED_QUESTION) =>
+                        clarification::REPEATED_QUESTION,
+                    _ => "The clarification could not be delivered.",
+                }.into());
             }
         }
     }
@@ -885,7 +889,7 @@ async fn settle_dispatch(
         && dispatch_result.as_ref().is_some_and(|projection| {
             projection["decision"]["clarification_questions"] == json!([])
         });
-    let mut high_target = None;
+    let mut executor_target = None;
     if lease_active && (planning || error.is_none()) {
         let reservation = if work.deferred || !planning {
             deferred::reserve(tx, work, dispatch_result.as_ref(), dispatch, encryption).await
@@ -893,7 +897,7 @@ async fn settle_dispatch(
             native_budget::admit(tx, work.work_id).await.map(|_| None)
         };
         match reservation {
-            Ok(target) => high_target = target,
+            Ok(target) => executor_target = target,
             Err(
                 LaunchError::Conflict | LaunchError::Inference(InferenceError::BudgetExhausted),
             ) => {
@@ -961,17 +965,6 @@ async fn settle_dispatch(
             }
         }
     }
-    let high = high_target.filter(|_| !planning).map(|target| {
-        text_turn(
-            &target,
-            work.work_id,
-            work.agent_id,
-            total_cost,
-            dispatch.executor.prompt.clone(),
-            dispatch_result.as_ref().and_then(|projection| projection["decision"]["language"].as_str())
-                .unwrap_or(language_code(dispatch.language)),
-        )
-    });
     if let Some(error) = error {
         let mut failure = result.clone();
         failure.success = false;
@@ -1003,7 +996,7 @@ async fn settle_dispatch(
             attempt_cost,
             total_cost,
             &dispatch_result,
-            high,
+            executor_target.ok_or(InferenceError::Forbidden)?,
         )
         .await
     }
@@ -1304,29 +1297,36 @@ async fn handoff_dispatch(
     attempt_cost: f64,
     total_cost: f64,
     projected: &Value,
-    high: Option<(NativeRun, InferenceRequest)>,
+    target: catalog::Target,
 ) -> Result<(), InferenceError> {
-    let (effort, mut next, mut request) = match high {
-        Some((next, request)) => (Effort::High, next, request),
-        None => (
-            Effort::Standard,
-            NativeRun {
-                inference_id: dispatch.executor_id,
-                claim: dispatch.executor_claim.clone(),
-                base_cost: total_cost,
-                dispatch: None,
-            },
-            dispatch.executor.clone(),
-        ),
-    };
-    // The dispatcher used Rig. Keep the frozen standard model and inference
-    // identity, but bind the admitted EXEC phase to the Claude worker.
-    if effort == Effort::Standard {
-        next.claim.driver = WorkDriver::ClaudeEmbedded;
-        request.parameters.temperature = None;
-    }
-    let claim = &next.claim;
     let language = projected["decision"]["language"].as_str().ok_or(InferenceError::Forbidden)?;
+    let (effort, next, mut request) = if projected["decision"]["effort"] == "high" {
+        let (next, request) = text_turn(
+            &target,
+            work.work_id,
+            work.agent_id,
+            total_cost,
+            dispatch.executor.prompt.clone(),
+            language,
+        );
+        (Effort::High, next, request)
+    } else {
+        // Keep the frozen standard model, request and inference identity.
+        // The live target determines the driver for the execution phase.
+        let mut next = NativeRun {
+            inference_id: dispatch.executor_id,
+            claim: dispatch.executor_claim.clone(),
+            base_cost: total_cost,
+            dispatch: None,
+        };
+        next.claim.driver = target.driver;
+        let mut request = dispatch.executor.clone();
+        if target.driver == WorkDriver::ClaudeEmbedded {
+            request.parameters.temperature = None;
+        }
+        (Effort::Standard, next, request)
+    };
+    let claim = &next.claim;
     if effort == Effort::Standard && dispatch.decision_questions.is_some() {
         let previous_suffix = format!("\nRespond in the work language ({}) unless asked otherwise.", language_code(dispatch.language));
         let system = request.system_prompt.strip_suffix(&previous_suffix).ok_or(InferenceError::Forbidden)?;
@@ -1345,7 +1345,7 @@ async fn handoff_dispatch(
     if claim.work_id != work.work_id
         || claim.agent_id != work.agent_id
         || claim.attempt_id == work.attempt_id
-        || claim.driver != WorkDriver::ClaudeEmbedded
+        || claim.driver != target.driver
         || !claim.permits_step(&request, WorkStep::Execute)
         || projected["decision"]["effort"] != effort_code(effort)
     {
@@ -1565,7 +1565,7 @@ fn is_incident_failure(result: &AIResult) -> bool {
             .is_some_and(|message| {
                 [
                     InferenceError::Forbidden,
-                    InferenceError::SubscriptionDenied,
+                    InferenceError::ConnectionDenied,
                     InferenceError::Cancelled,
                 ]
                 .iter()

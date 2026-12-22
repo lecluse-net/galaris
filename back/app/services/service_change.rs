@@ -68,6 +68,7 @@ pub(crate) fn schema(op: Op) -> Value {
 }
 pub(crate) struct Grant {
     pub(crate) scope: PolicyScope,
+    pub(crate) requires_approval: bool,
     pub(crate) manager: i32,
     pub(crate) hash: [u8; 32],
     level: String,
@@ -78,8 +79,12 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
     }
     let manager = caps::lock_active_manager(tx, caller).await?;
     caps::lock_internal_execute(tx).await?;
-    let (scope, mode, _) = team_directory::lock_policy_for(tx, caller, Action::Service(op)).await?;
-    if mode != PolicyMode::Ask {
+    let (scope, mode, source) =
+        team_directory::lock_policy_for(tx, caller, Action::Service(op)).await?;
+    // A local allow uses the same sealed dispatch and live delegation checks.
+    if mode != PolicyMode::Ask
+        && !(mode == PolicyMode::Enabled && source == team_directory::PolicySource::Connection)
+    {
         return Err(DENIED);
     }
     let owner = matches!(op,Op::AudioMessage | Op::Generation(_) | Op::GenerateImage | Op::PdfPage | Op::File(_) | Op::Topic(_) | Op::Lab(_) | Op::Calendar(_))||matches!(op,Op::Process(change) if change.owner())||matches!(op,Op::Goal(caps::GoalChange::RunNow|caps::GoalChange::Tracking));
@@ -171,6 +176,7 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
     let hash=Sha256::digest(authority.to_string()).into();
     Ok(Grant {
         scope,
+        requires_approval: mode == PolicyMode::Ask,
         manager,
         hash,
         level,

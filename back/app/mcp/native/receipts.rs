@@ -8,17 +8,26 @@ pub(crate) struct ToolReceipt {
     pub rejected: bool,
     pub approval: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue_change: Option<console::work::CatalogueChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_query: Option<memory_search::Evidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment: Option<[u8; 32]>,
 }
 
 impl ToolReceipt {
+    pub(crate) const SEPARATE_TURN: &'static str = "None of these tools ran. Retry the required calls in separate turns, one at a time. Reuse earlier results.";
+
+    pub(crate) fn rejected_batch(&self) -> bool {
+        self.rejected && self.content == Self::SEPARATE_TURN
+    }
+
     pub(crate) fn rejection_code(&self) -> Option<&'static str> {
         if !self.rejected {
             return None;
         }
         match self.content.as_str()? {
+            Self::SEPARATE_TURN => Some("invalid_batch"),
             INVALID_TOOL_ARGUMENTS => Some("invalid_arguments"),
             console::INVALID => Some("invalid_arguments"),
             conversation_approval::REFUSED if self.binding.ask => Some("permission_denied"),
@@ -42,6 +51,20 @@ impl ToolReceipt {
         key: &Encryption,
     ) -> Result<(), InferenceError> {
         use crate::app::mcp::native;
+        // A pre-dispatch rejection contains no tool output or grant. Its
+        // sealed call still belongs to this run, even after a worker restart.
+        if self.rejected_batch() {
+            if self.approval.is_some()
+                || self.attachment.is_some()
+                || self.memory_query.is_some()
+                || self.catalogue_change.is_some()
+                || self.call.tool_name != self.binding.name
+                || context.lock(tx).await?.identity != (self.binding.agent, self.binding.run)
+            {
+                return Err(InferenceError::Forbidden);
+            }
+            return Ok(());
+        }
         if desktop::is_tool(&self.call.tool_name) {
             if self.approval.is_some() || self.attachment.is_some() || self.memory_query.is_some() {
                 return Err(InferenceError::Forbidden);

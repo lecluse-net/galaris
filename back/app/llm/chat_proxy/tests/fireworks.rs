@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use super::*;
 use crate::app::{
     harness::contracts::{DriverEvent, InferenceDriver},
-    llm::{model_admission::prepare_metered_model, rig::RigMedia},
+    llm::{model_admission::prepare_direct_model, rig::RigMedia},
 };
 
 const MODEL: &str = "accounts/fireworks/models/synthetic-catalog-vision";
@@ -194,7 +194,7 @@ async fn postgres_fireworks_admits_chat_controls_and_only_catalogue_approved_vis
                 .execute(&pool)
                 .await
                 .unwrap();
-            let model = prepare_metered_model(&pool, None, model_id, owner, false)
+            let model = prepare_direct_model(&pool, None, model_id, owner, false)
                 .await
                 .unwrap();
             assert_eq!(model.driver.supports_image_input(), allowed);

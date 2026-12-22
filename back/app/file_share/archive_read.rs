@@ -146,21 +146,7 @@ impl Plan {
                 .map_err(|_| InferenceError::Storage)?
                 .ok_or(InferenceError::Forbidden);
         }
-        let mime = item
-            .mime
-            .split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let text = mime.starts_with("text/")
-            || matches!(
-                mime.as_str(),
-                "application/json" | "application/xml" | "application/javascript"
-            )
-            || mime.ends_with("+json")
-            || mime.ends_with("+xml");
-        let limit = if text { TEXT_LIMIT } else { BINARY_LIMIT };
+        let (text, limit) = page_limits(&item.mime);
         let file = item
             .read(state, self.agent, &self.uri, limit)
             .await
@@ -176,6 +162,23 @@ impl Plan {
         }
         page(&self.uri, &item.mime, &bytes, text, self.offset, self.count)
     }
+}
+
+pub(super) fn page_limits(mime: &str) -> (bool, u64) {
+    let mime = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let text = mime.starts_with("text/")
+        || matches!(
+            mime.as_str(),
+            "application/json" | "application/xml" | "application/javascript"
+        )
+        || mime.ends_with("+json")
+        || mime.ends_with("+xml");
+    (text, if text { TEXT_LIMIT } else { BINARY_LIMIT })
 }
 
 pub(super) fn page(

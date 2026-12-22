@@ -174,6 +174,7 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
     let router = routes()
         .merge(crate::app::llm::embedded_anthropic::routes())
         .merge(crate::app::chat::history_router::panel_routes())
+        .merge(crate::app::chat::activity_router::routes())
         .merge(crate::app::llm::call_router::routes())
         .merge(crate::app::llm::run_usage::routes())
         .with_state(state.clone());
@@ -873,6 +874,60 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
                 assert_eq!(result["tools_used"], json!([tool]));
             }
             assert_eq!(result["usage"]["tool_calls"], action_count);
+        }
+        if matches!(scenario, Revoked | Disabled | BadArguments | CancelRevoked) {
+            if !hidden {
+                // A later message removes the terminal round from the live slot.
+                // Failed delivery must not hide a preceding committed operation.
+                let later = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO public.messenger_messages
+                     (id,connection_id,messenger_room_id,platform,remote_message_id,direction,status,text)
+                     VALUES($1,$2,$3,'internal',$4,'outbound','accepted','Later message')",
+                )
+                .bind(later)
+                .bind(chat)
+                .bind(room)
+                .bind(later.to_string())
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+            let page = read(format!("{base}/{room}/activity")).await;
+            if hidden {
+                // A disabled proposal can still be waiting for a retry.
+                if let Some(runtime) = page["runtime"].as_object() {
+                    assert_eq!(runtime["result"]["tools_used"], json!([]));
+                }
+            } else {
+                assert!(page["runtime"].is_null());
+            }
+            let row = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == json!(round))
+                .unwrap();
+            let names = match scenario {
+                Disabled => json!([]),
+                CancelRevoked => json!(["work_get", "work_cancel"]),
+                _ => json!(["team_list"]),
+            };
+            assert_eq!(row["tools_used"], names, "historical Chat header");
+            let detail = read(format!("{base}/{room}/activity/{round}")).await;
+            assert_eq!(detail["tools_used"], names);
+            let steps: Vec<_> = detail["interactions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["kind"] == "tool_call")
+                .collect();
+            assert_eq!(steps.len(), action_count);
+            for (step, name) in steps.iter().zip(names.as_array().unwrap()) {
+                assert_eq!(&step["tool_name"], name);
+                assert_eq!(step["success"], scenario != BadArguments);
+                assert!(step["tool_arguments"].is_null() && step["tool_result"].is_null());
+            }
         }
         if let Some(previous) = restore {
             sqlx::query("UPDATE params SET value=$1 WHERE name='MESSENGER_ENABLED_CHANNELS'")

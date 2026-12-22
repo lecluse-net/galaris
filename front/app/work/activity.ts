@@ -56,7 +56,7 @@ export interface WorkActivitySnapshot {
   parent_work_id?: string | null
   source_work_id?: string | null
   messenger_message_id?: string | null
-  mail_subscription_routing?: 'fallback' | 'blocked' | null
+  mail_profile_routing?: 'fallback' | 'blocked' | null
   delivery_policy?: string | null
   resources?: { type: string; reference: string; label: string; state: string; producer_work_id: string | null }[]
 }

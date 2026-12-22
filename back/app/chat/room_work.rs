@@ -6,7 +6,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    history_router::panel_routes, message_router::tests::new_user, push_delivery::tests::test_pool,
+    history_router::history_routes, message_router::tests::new_user,
+    push_delivery::tests::test_pool,
 };
 use crate::core::http::AppState;
 
@@ -74,7 +75,7 @@ async fn postgres_chat_room_work_reads_external_history_under_live_membership()
         "http://{}/api/chat/rooms/{room}/work",
         listener.local_addr()?
     );
-    let router = panel_routes()
+    let router = history_routes()
         .merge(super::profile_routes())
         .with_state(AppState {
             pool: pool.clone(),
@@ -94,19 +95,34 @@ async fn postgres_chat_room_work_reads_external_history_under_live_membership()
             .bearer_auth(&token)
             .send()
     };
-    let mut write = pool.begin().await?;
-    sqlx::query("UPDATE messenger_rooms SET label='Updated room' WHERE id=$1")
-        .bind(room)
-        .execute(&mut *write)
-        .await?;
-    let (status, page) = super::history_router::tests::get_during_write(&pool, write, async {
-        let response = read(&format!("?from_message_id={anchor}&page_size=500"))
-            .await
-            .unwrap();
-        (response.status(), response.json::<Value>().await.unwrap())
-    })
-    .await;
-    assert_eq!(status, StatusCode::OK, "{page:?}");
+    // A committed prompt updates the room while Chat reloads all three panels.
+    let panel = |name: &str| {
+        let base = url.trim_end_matches("/work");
+        match name {
+            "previews" => format!("{base}/messages/{anchor}/previews"),
+            _ => format!("{base}/{name}?from_message_id={anchor}&page_size=500"),
+        }
+    };
+    let load_panel = async |name: &str| -> Result<Value, sqlx::Error> {
+        let mut write = pool.begin().await?;
+        sqlx::query("UPDATE messenger_rooms SET updated_at=clock_timestamp() WHERE id=$1")
+            .bind(room)
+            .execute(&mut *write)
+            .await?;
+        let (status, body) = super::history_router::tests::get_during_write(&pool, write, async {
+            let response = client
+                .get(panel(name))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap();
+            (response.status(), response.json::<Value>().await.unwrap())
+        })
+        .await;
+        assert_eq!(status, StatusCode::OK, "{name}: {body:?}");
+        Ok(body)
+    };
+    let page = load_panel("work").await?;
     assert_eq!(page["total"], 1);
     let work = &page["items"][0];
     assert_eq!(work["id"], json!(root));
@@ -125,8 +141,30 @@ async fn postgres_chat_room_work_reads_external_history_under_live_membership()
     let detail = format!("{activity}/{round}");
     let get = |url: &str| client.get(url).bearer_auth(&token).send();
     assert_eq!(get(&detail).await?.status(), StatusCode::FORBIDDEN);
-    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='CHAT_ACCESS'")
-        .bind(role).execute(&pool).await?;
+    let resources = [
+        "documents",
+        "processes",
+        #[cfg(target_os = "linux")]
+        "previews",
+    ];
+    for name in resources {
+        assert_eq!(get(&panel(name)).await?.status(), StatusCode::FORBIDDEN);
+    }
+    sqlx::query(
+        "INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges
+         WHERE code IN ('CHAT_ACCESS','PROCESS_READ','DOCUMENT_ACCESS')",
+    )
+    .bind(role)
+    .execute(&pool)
+    .await?;
+    for name in resources {
+        let body = load_panel(name).await?;
+        if name == "previews" {
+            assert_eq!(body, json!([]));
+        } else {
+            assert_eq!(body["total"], 0, "{name}: {body:?}");
+        }
+    }
     let result = json!({
         "result":"Final answer", "prompt":"private-prompt", "tools_used":["search"],
         "success":false, "cost":-2, "execution_time":1.5,
@@ -208,6 +246,9 @@ async fn postgres_chat_room_work_reads_external_history_under_live_membership()
         .await?;
     // A user:<id> alias has no authority on an external service.
     assert_eq!(read("").await?.status(), StatusCode::FORBIDDEN);
+    for name in resources {
+        assert_eq!(get(&panel(name)).await?.status(), StatusCode::FORBIDDEN);
+    }
     assert_eq!(get(&activity).await?.status(), StatusCode::FORBIDDEN);
     assert_eq!(get(&detail).await?.status(), StatusCode::FORBIDDEN);
     server.abort();

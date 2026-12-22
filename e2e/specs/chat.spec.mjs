@@ -1,5 +1,6 @@
 import { test, expect, chatRounds } from '../progressive-chat.mjs'
 import { collectPageErrors } from '../page-errors.mjs'
+import { loginAccount, loginViaPage } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 
 const joinedRooms = new WeakMap()
@@ -45,12 +46,7 @@ test.afterEach(async ({ page }, info) => {
 
 
 async function openChat(page, fixture, errors) {
-  const initialRefresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
-  await page.goto('/user/login')
-  await initialRefresh
-  await page.locator('input[type=email]').fill(fixture.email)
-  await page.locator('input[type=password]').fill(fixture.password)
-  await page.locator('button[type=submit]').click()
+  await loginViaPage(page, fixture)
   await expect(page.locator('input[type=password]')).toHaveCount(0)
   await errors?.settle()
   const restoredSession = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
@@ -373,18 +369,200 @@ function captureTemporaryReads(page) {
   return temporaryReads
 }
 
-test('conversation admission runs a real durable Work and delivers its result once', async ({ page, progressiveChat }) => {
+test('conversation admission runs a real durable Work and delivers its result once', async ({ page, progressiveChat }, testInfo) => {
   test.setTimeout(90_000)
-  await openChat(page, await progressiveChat.seedWithTool('work_run'))
+  const errors = collectPageErrors(page)
+  const fixture = await openChat(page, await progressiveChat.seedWithTool('work_run'), errors)
   const temporaryReads = captureTemporaryReads(page)
   await send(page, 'Prépare un travail de synthèse du rapport.')
   progressiveChat.release(4)
   const result = page.locator('.message-row').filter({ hasText: 'Résultat durable du travail.' })
   await expect(result).toHaveCount(1, { timeout: 40_000 })
   await expect(result).toHaveAttribute('data-message-id', /.+/)
+  const { work_id: workId } = await progressiveChat.executedWork(fixture.agent_id)
+  expect(workId).toBeTruthy()
+  const response = page.locator('.message-row').filter({ hasText: 'Réponse progressive terminée.' })
+  const inspectReceipt = async (container) => {
+    await expect(container.getByRole('cell', { name: 'Synthetic browser Work', exact: true })).toBeVisible()
+    const output = container.getByRole('region', { name: 'Contenu retourné', exact: true })
+    await expect(output).toContainText('CREATE_NEW')
+    await expect(output).toContainText('galaris://work/' + workId)
+  }
+  for (const stage of ['delivered', 'reopened']) {
+    if (stage === 'reopened') await page.reload()
+    await expect(result).toHaveCount(1)
+    await expect(response).toHaveCount(1)
+    const summary = response.locator('.trace-summary')
+    await expect(summary.getByText('work_run', { exact: true })).toBeVisible()
+    await summary.press('Enter')
+    const steps = response.locator('.timeline-item')
+    const tool = steps.filter({ has: page.getByRole('button', { name: /work_run/ }) })
+    await expect(tool).toHaveCount(1)
+    const header = tool.getByRole('button', { name: /work_run/ })
+    if (await header.getAttribute('aria-expanded') === 'false') await header.press('Enter')
+    await inspectReceipt(tool)
+    await expect(steps.filter({ hasText: 'Réponse progressive terminée.' })).toHaveCount(1)
+    await response.getByRole('tab', { name: /Appels LLM/i }).click()
+    const physical = response.locator('.llm-call-work-detail')
+    await expect(physical).toHaveCount(2)
+    await physical.first().locator('.q-expansion-item__toggle-icon').click()
+    await inspectReceipt(physical.first())
+    await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('chat-tool-' + stage + '.png') })
+    await summary.click()
+  }
+  const work = page.locator('.agent-work-row').filter({ hasText: 'Synthetic browser Work' })
+  await work.getByRole('button', { name: 'Détails', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('tab', { name: /Appels LLM/i }).click()
+  const workCalls = dialog.locator('.llm-call-work-detail')
+  await expect(workCalls).toHaveCount(2)
+  const decision = workCalls.filter({ hasText: 'Agent · Dispatcher' })
+  await expect(decision).toHaveCount(1)
+  await expect(workCalls.filter({ hasText: 'Travail · Exécution' })).toHaveCount(1)
+  await decision.locator('.q-expansion-item__toggle-icon').click()
+  await decision.getByRole('tab', { name: 'Réponse', exact: true }).click()
+  const decisionOutput = decision.getByRole('textbox', { name: 'JSON', exact: true })
+  await expect(decisionOutput).toBeVisible()
+  await expect(decisionOutput).toHaveValue(/"response".*direct/)
+  const recorded = JSON.parse(await decisionOutput.inputValue())
+  expect(JSON.parse(recorded.response)).toMatchObject({ route: 'EXEC', organization: 'direct' })
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('work-dispatch.png') })
+  await errors.settle()
+  expect(errors()).toEqual([])
+  expect(temporaryReads).toEqual([])
+})
+
+for (const [option, allow, always] of [
+  ['Toujours interdire', false, true], ['Autoriser une fois', true, false],
+  ['Toujours autoriser', true, true], ['Refuser une fois', false, false],
+]) {
+  test(`image approval stays in the source Chat and resumes after ${option}`, async ({ page, progressiveChat }, testInfo) => {
+    test.setTimeout(90_000)
+    const errors = collectPageErrors(page)
+    const png = allow ? await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 1024
+      const context = canvas.getContext('2d')
+      context.fillStyle = 'green'
+      context.fillRect(0, 0, canvas.width, canvas.height)
+      return canvas.toDataURL('image/png').split(',')[1]
+    }) : undefined
+    const fixture = await openChat(page,
+      await progressiveChat.seedWithTool('work_run', { image: { allow, always, png } }), errors)
+    await send(page, 'Prépare une illustration verte.')
+    progressiveChat.release(5)
+    const approval = page.getByRole('region', { name: 'Demande d’autorisation' })
+    const decision = approval.getByRole('button', { name: option, exact: true })
+    const checkPrompt = async () => {
+      await expect(approval).toContainText('image_generate', { timeout: 40_000 })
+      await expect(approval).toContainText('A green tile.')
+      await expect(page.locator('.room-id-copy')).toHaveAttribute('title', fixture.rooms[0])
+      for (const name of ['Autoriser une fois', 'Refuser une fois', 'Toujours autoriser', 'Toujours interdire']) {
+        const button = approval.getByRole('button', { name, exact: true })
+        await expect(button).toBeVisible()
+        await expect(button).toBeEnabled()
+      }
+    }
+    await checkPrompt()
+    const activity = page.locator('.agent-work-row').filter({ hasText: 'Synthetic browser Work' }).getByRole('status')
+    await expect(activity).toContainText('Autorisation attendue')
+    if (allow && !always) {
+      await page.clock.install()
+      await page.clock.setSystemTime(new Date(Date.now() + 420_000))
+      await page.clock.fastForward(1_000)
+      await expect(activity).toContainText('En attente')
+      await expect(page.getByRole('alert').filter({ hasText: 'Aucune activité reçue' })).toHaveCount(0)
+      await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('approval-wait.png') })
+      await page.clock.setSystemTime(new Date())
+    }
+    await errors.settle()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.reload()
+    await checkPrompt()
+    const backdrop = page.locator('.q-drawer__backdrop')
+    if (await backdrop.isVisible()) await backdrop.click({ position: { x: 380, y: 150 } })
+    await decision.click({ trial: true })
+    await decision.focus()
+    await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('image-approval.png') })
+    await decision.press('Enter')
+    await expect(decision).toBeDisabled()
+    await expect(page.locator('.message-row').filter({ hasText: allow ? 'Illustration enregistrée.' : 'Génération refusée.' })).toHaveCount(1, { timeout: 40_000 })
+    await errors.settle()
+    await page.reload()
+    await expect(decision).toHaveAttribute('aria-pressed', 'true')
+    await expect(decision).toBeDisabled()
+    await expect(approval.getByRole('button')).toHaveCount(1)
+    expect(await progressiveChat.executedWork(fixture.agent_id)).toMatchObject({ status: 'SUCCESS', calls: 2 })
+    await errors.settle()
+    expect(errors()).toEqual([])
+  })
+}
+
+test('an image approval cannot authorize a different change to the live Work catalogue', async ({ page, progressiveChat }) => {
+  test.setTimeout(75_000)
+  const errors = collectPageErrors(page)
+  const fixture = await openChat(page, await progressiveChat.seedWithTool('work_run', {
+    image: { allow: true, always: true, revokeRead: true },
+  }), errors)
+  await send(page, 'Crée une illustration pour le rapport.')
+  progressiveChat.release(4)
+  const approval = page.getByRole('region', { name: 'Demande d’autorisation' })
+  await expect(approval).toContainText('image_generate', { timeout: 40_000 })
+  await progressiveChat.revokeWorkRead(fixture.agent_id)
+  const allow = approval.getByRole('button', { name: 'Toujours autoriser', exact: true })
+  await allow.click()
+  await expect(allow).toHaveAttribute('aria-pressed', 'true')
+  await expect.poll(() => progressiveChat.executedWork(fixture.agent_id), { timeout: 25_000 })
+    .toMatchObject({ status: 'ERROR', calls: 1 })
+  await errors.settle()
+  expect(errors()).toEqual([])
+})
+
+test('ordinary replies resume the same Work through successive questions after reload', async ({ page, progressiveChat }, testInfo) => {
+  test.setTimeout(90_000)
+  const errors = collectPageErrors(page)
+  const clarify = [
+    { question: 'Quelle période du rapport faut-il couvrir ?', answer: 'Le deuxième trimestre.' },
+    { question: 'Quel service doit figurer dans la synthèse ?', answer: 'Le service des archives.' },
+  ]
+  const fixture = await openChat(page, await progressiveChat.seedWithTool('work_run', { clarify }), errors)
+  const room = '/api/chat/rooms/' + fixture.rooms[0]
+  const input = page.locator('.composer-fields textarea')
+  const rows = page.locator('.message-row')
+  await send(page, 'Prépare un travail de synthèse du rapport.')
+  progressiveChat.release(6)
+  for (const [index, { question, answer }] of clarify.entries()) {
+    const prompt = rows.filter({ hasText: question })
+    await expect(prompt).toHaveCount(1, { timeout: 30_000 })
+    if (index === 1) {
+      const saved = page.waitForResponse(response => response.url().endsWith(room + '/draft')
+        && response.request().method() === 'PUT' && response.request().postDataJSON().content?.text === answer)
+      await input.fill(answer)
+      expect((await saved).ok()).toBeTruthy()
+      await page.reload()
+      await expect(prompt).toHaveCount(1)
+      await expect(input).toHaveValue(answer)
+    } else await input.fill(answer)
+    const posted = page.waitForResponse(response => response.url().endsWith(room + '/messages')
+      && response.request().method() === 'POST')
+    await input.press('Enter')
+    const response = await posted
+    expect(response.status(), await response.text()).toBe(201)
+    expect(response.request().postDataJSON().reply_to_message_id).toBeNull()
+    await expect(input).toHaveValue('')
+    await expect(rows.filter({ hasText: answer })).toHaveCount(1)
+  }
+  const result = rows.filter({ hasText: 'Résultat durable du travail.' })
+  await expect(result).toHaveCount(1, { timeout: 30_000 })
+  expect(await progressiveChat.executedWork(fixture.agent_id)).toMatchObject({
+    work_id: progressiveChat.submittedWork, status: 'SUCCESS', calls: 1,
+  })
   await page.reload()
   await expect(result).toHaveCount(1)
-  expect(temporaryReads).toEqual([])
+  await expect(input).toHaveValue('')
+  await page.screenshot({ animations: 'disabled', path: testInfo.outputPath('resumed-work.png') })
+  await errors.settle()
+  expect(errors()).toEqual([])
 })
 
 test('a silence warning interrupts a real model call and continues the same durable Work', async ({ page, progressiveChat }) => {
@@ -482,6 +660,23 @@ test('Work tool details remain inspectable live, after reload and after completi
     await page.reload()
     await inspect('completed')
     await page.screenshot({ path: testInfo.outputPath('work-tool-details.png') })
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('tab', { name: /Appels LLM/i }).click()
+    const execution = dialog.locator('.llm-call-work-detail').filter({ hasText: 'Travail · Exécution' })
+    await expect(execution).toHaveCount(2)
+    const rejected = execution.first()
+    await rejected.locator('.q-expansion-item__toggle-icon').click()
+    const failure = rejected.getByRole('button', { name: /file_read/ })
+    await expect(failure).toBeVisible()
+    if (await failure.getAttribute('aria-expanded') !== 'true') await failure.press('Enter')
+    await expect(rejected.getByRole('region', { name: 'Contenu retourné', exact: true })).toContainText('Tool call rejected.')
+    await expect(dialog).not.toContainText(privateData)
+    const calls = await request.get('/api/llm-calls?work_id=' + work_id, { headers })
+    expect(calls.ok()).toBe(true)
+    const payload = await calls.json()
+    const rejectedTools = payload.flatMap(call => call.tool_calls).filter(tool => tool?.name === 'file_read')
+    expect(rejectedTools).toHaveLength(1)
+    expect(JSON.stringify(payload)).not.toMatch(privateData)
   } finally {
     progressiveChat.finishWork()
   }
@@ -562,9 +757,7 @@ test('delegated chat delivers another account’s messages only while its view i
   const selfToken = own.token
   const agents = await (await request.get('/api/chat/viewer-agents', { headers: { Authorization: 'Bearer ' + selfToken } })).json()
   const label = agents.find(agent => agent.agent_id === other.agent_id).display_name
-  const { access_token: otherToken } = await (await request.post('/api/auth/login-json', {
-    data: { email: other.email, password: other.password },
-  })).json()
+  const { access_token: otherToken } = await (await loginAccount(request, other)).json()
   async function post(room, token) {
     const response = await request.post('/api/chat/rooms/' + room + '/messages', {
       headers: { Authorization: 'Bearer ' + token },
@@ -627,9 +820,7 @@ test('chat home shows an agent working on a room it has not joined', async ({ pa
 
   try {
     // This manager can view the other agent, but never receives its personal activity.
-    const { access_token } = await (await request.post('/api/auth/login-json', {
-      data: { email: other.email, password: other.password },
-    })).json()
+    const { access_token } = await (await loginAccount(request, other)).json()
     const unrelated = await request.post(`/api/chat/rooms/${other.rooms[0]}/messages`, {
       headers: { Authorization: `Bearer ${access_token}` },
       data: { client_message_id: crypto.randomUUID(), text: 'Autre conversation.' },

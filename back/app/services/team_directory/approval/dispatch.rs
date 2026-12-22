@@ -163,7 +163,8 @@ pub(crate) async fn start(
     decision(db, original.owner.user_id).await?;
     let mut tx = db.begin().await.map_err(storage)?;
     let claimed=sqlx::query("UPDATE public.service_action_authorizations SET status='executing',claimed_at=clock_timestamp(),notification_due_at=NULL
-        WHERE id=$1 AND status='approved' AND decision_source='human' AND claimed_at IS NULL
+        WHERE id=$1 AND status='approved' AND claimed_at IS NULL
+          AND (decision_source='human' OR (decision_source='policy' AND mode='enabled' AND policy_source='connection'))
           AND (expires_at IS NULL OR expires_at>clock_timestamp())")
         .bind(id).execute(&mut *tx).await.map_err(storage)?;
     if claimed.rows_affected() != 1 {
@@ -390,8 +391,7 @@ impl Claim {
             || now.fingerprint != self.original.fingerprint
             || row.status != "executing"
             || !row.unexpired
-            || !row.human_decided
-            || row.decision_source.as_deref() != Some("human")
+            || !row.authorized()
             || row.mode != now.mode()
             || row.policy_source != now.policy_source
             || row.configuration_fingerprint != now.configuration_fingerprint

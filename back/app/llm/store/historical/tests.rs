@@ -445,7 +445,7 @@ fn historical_profile_selection_keeps_the_frozen_model_and_billing_origin() {
         authority["profile_fallback"],
         json!({"llm_id":41,"profile_id":15,"reasoning_effort":"medium"})
     );
-    assert_ne!(authority["subscription_fallback_prepared"], true);
+    assert_ne!(authority["connection_fallback_prepared"], true);
 
     op.request["profile_fallback"] =
         json!({"profile_id":15,"from_llm_id":33,"reason":"Subscription access denied"});
@@ -457,7 +457,12 @@ fn historical_profile_selection_keeps_the_frozen_model_and_billing_origin() {
     let (route, authority) = super::convert(&op).unwrap();
     assert_eq!(route["api_request"], op.request);
     assert_eq!(route["llm_id"], 33);
-    assert_eq!(authority["subscription_fallback_prepared"], true);
+    assert_eq!(authority["connection_fallback_prepared"], true);
+    assert!(authority.get("subscription_fallback_prepared").is_none());
+    let previous: crate::app::llm::store::InferenceAuthority = serde_json::from_value(
+        json!({"subscription_fallback_prepared":true}),
+    ).unwrap();
+    assert!(previous.connection_fallback_prepared);
     assert_eq!(
         authority["profile_fallback"],
         json!({"llm_id":41,"profile_id":15,"reasoning_effort":"medium"})

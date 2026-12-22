@@ -89,7 +89,9 @@ pub(super) async fn admit_as(
         source,
         if ask { "ask" } else { "enabled" },
     );
-    let request = if ask {
+    // A remembered approval changed the live mode. A continuation must
+    // still consume or replay the exact reviewed operation.
+    let request = if ask || resume.is_some() {
         let Principal::Bearer(token) = principal else { return Ok(Admission::Denied) };
         use approval::Decision;
         match approval::reserve(
@@ -104,9 +106,6 @@ pub(super) async fn admit_as(
             Decision::Invalid => return Ok(Admission::Denied),
         }
     } else {
-        if resume.is_some() {
-            return Ok(Admission::Denied);
-        }
         let request = Uuid::new_v4();
         let op = &id.operation;
         let fingerprint = &id.fingerprint;

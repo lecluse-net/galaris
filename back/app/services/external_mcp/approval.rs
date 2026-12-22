@@ -98,6 +98,7 @@ struct Stored {
     capability_kind: String,
     policy_name: Option<String>,
     context_key: String,
+    mode: String,
     policy_source: String,
     operation_key: String,
     configuration_fingerprint: String,
@@ -138,11 +139,12 @@ async fn stored(
     op: Option<&str>,
 ) -> Result<Option<Stored>, sqlx::Error> {
     sqlx::query_as("SELECT id,agent_id,connection_id,service_id,approver_user_id,policy_version,capability_name,capability_kind,policy_name,
-        context_key,policy_source,operation_key,configuration_fingerprint,fingerprint,encrypted_arguments,encrypted_receipt,
+        context_key,mode,policy_source,operation_key,configuration_fingerprint,fingerprint,encrypted_arguments,encrypted_receipt,
         status,(decision_source IS NOT DISTINCT FROM 'human' AND decided_at IS NOT NULL) AS human,
         (expires_at IS NULL OR expires_at>clock_timestamp()) AS current FROM public.service_action_authorizations
         WHERE ($1::uuid IS NULL OR id=$1) AND ($2::text IS NULL OR operation_key=$2) AND dispatch_expected
-        AND source='mcp' AND runtime='internal' AND mode='ask' AND capability_kind IN ('tool','resource','prompt')
+        AND source='mcp' AND runtime='internal' AND capability_kind IN ('tool','resource','prompt')
+        AND (mode='ask' OR (mode='enabled' AND policy_source='connection' AND decision_source='human' AND decided_at IS NOT NULL))
         AND connection_id IS NOT NULL AND service_id IS NOT NULL AND runtime_grant_id IS NULL
         AND runtime_grant_ref IS NULL AND runtime_permission_id IS NULL FOR UPDATE")
         .bind(request).bind(op).fetch_optional(&mut **tx).await
@@ -254,7 +256,17 @@ pub(crate) struct Review {
     pub(crate) preview: String,
     request: Uuid,
     owner: i32,
+    external: Option<ExternalPolicy>,
 }
+
+struct ExternalPolicy {
+    service: i32,
+    connection: i32,
+    kind: Kind,
+    name: String,
+    enabled_configuration: String,
+}
+
 pub(crate) async fn review(
     db: &mut Tx<'_>,
     key: &Encryption,
@@ -315,10 +327,13 @@ pub(crate) async fn review(
     {
         return Ok(None);
     }
-    let Some((source, true)) = account.policy(&row.capability_name, template.as_deref()) else {
+    let Some((source, ask)) = account.policy(&row.capability_name, template.as_deref()) else {
         return Ok(None);
     };
-    let id = Identity::new(
+    if (row.mode == "ask") != ask || (!ask && row.status != "approved") {
+        return Ok(None);
+    }
+    let identity = |source, mode| Identity::new(
         key,
         account,
         proposal.token,
@@ -326,8 +341,9 @@ pub(crate) async fn review(
         &proposal.definition,
         &proposal.args,
         source,
-        "ask",
+        mode,
     );
+    let id = identity(source, &row.mode);
     if !row.matches(&id, account, proposal.token, &row.capability_name, source) {
         return Ok(None);
     }
@@ -351,6 +367,13 @@ pub(crate) async fn review(
         ),
         request,
         owner: row.approver_user_id,
+        external: Some(ExternalPolicy {
+            service: account.service,
+            connection: account.connection,
+            kind,
+            name: row.capability_name,
+            enabled_configuration: identity("connection", "enabled").configuration,
+        }),
     }))
 }
 
@@ -370,8 +393,68 @@ impl Review {
             owner,
             preview: format!("{title} · {fields}"),
             title,
+            external: None,
         }
     }
+
+    /// Keep a continuation bound to the exact reviewed definition and
+    /// account after changing the local policy. For a template this grants
+    /// only the reviewed URI. It never writes a rule for the whole template.
+    pub(in crate::app::services) async fn remember(
+        mut self,
+        tx: &mut Tx<'_>,
+        actor: &Actor,
+        approved: bool,
+    ) -> Result<bool, InferenceError> {
+        use capabilities::{Capability, Level, State};
+        let policy = self.external.take().ok_or(InferenceError::Forbidden)?;
+        let request = self.request;
+        if !self.decide(tx, actor, Some(approved)).await? {
+            return Ok(false);
+        }
+        let capability = Capability {
+            kind: policy.kind,
+            name: &policy.name,
+            default: State::Enabled,
+            native: false,
+        };
+        let state = if approved {
+            State::Enabled
+        } else {
+            State::Disabled
+        };
+        capabilities::write(
+            tx,
+            policy.connection,
+            policy.service,
+            capability,
+            Level::Connection,
+            state,
+        )
+        .await
+        .map_err(|error| match error {
+            capabilities::Error::Storage(_) => InferenceError::Storage,
+            _ => InferenceError::Forbidden,
+        })?;
+        let changed = sqlx::query(
+            "UPDATE public.service_action_authorizations SET policy_source='connection',
+                 mode=CASE WHEN $2 THEN 'enabled' ELSE 'disabled' END,
+                 configuration_fingerprint=CASE WHEN $2 THEN $3 ELSE configuration_fingerprint END
+             WHERE id=$1 AND decision_source='human' AND mode='ask' AND dispatch_expected
+                 AND status=CASE WHEN $2 THEN 'approved' ELSE 'denied' END",
+        )
+        .bind(request)
+        .bind(approved)
+        .bind(policy.enabled_configuration)
+        .execute(&mut **tx)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+        if changed.rows_affected() != 1 {
+            return Err(InferenceError::Forbidden);
+        }
+        Ok(true)
+    }
+
     pub(crate) async fn decide(
         self,
         tx: &mut Tx<'_>,

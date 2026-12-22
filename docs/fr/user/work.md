@@ -255,10 +255,18 @@ Pour actualiser les documents d’un dossier déjà identifié dans l’échange
 ce dossier sans répéter chaque document. Galaris vérifie l’appartenance au dossier et les droits
 à chaque édition ; cette demande n’autorise pas leur suppression ni leur envoi ailleurs.
 
-Dans les étapes de réflexion, ouvrir un appel d’outil affiche son nom, ses arguments et son
-retour, avec son état de réussite ou d’échec. Ces détails restent disponibles pendant le suivi
-en direct et après reconnexion. Les aperçus volumineux sont tronqués explicitement et les clés
-de secrets sont masquées ; les anciens suivis qui ne contenaient pas ces détails restent incomplets.
+Dans le Chat, le nom des outils apparaît à côté de **Détails**. Ouvrez **Étapes de réflexion**
+puis l’outil pour voir son état. Si vous avez accès aux appels LLM et que le reçu est encore
+accessible, vous pouvez consulter les paramètres et le retour, même après reconnexion.
+Les aperçus sont limités et les secrets masqués. Un appel refusé conserve sa trace sans
+révéler les paramètres rejetés.
+
+Pour retrouver le travail créé par `work_run`, ouvrez **Appels LLM** dans la réponse du Chat
+et dépliez l’appel qui a lancé l’outil. Le champ `resource_uri` du retour identifie le travail.
+Pour comprendre le choix de l’exécutant, ouvrez **Détails** sur ce travail puis
+**Résultat de l’exécution → Appels LLM**. Chaque décision de routage possède sa propre entrée
+avec le modèle, la demande et la réponse, y compris pendant une attente de précision.
+
 Quand l'agent amende un travail en cours, sa trace conserve les appels déjà effectués. L'agent
 reprend avec la consigne révisée et les résultats consignés dans son checkpoint.
 
@@ -344,16 +352,21 @@ choix irréversible. L’agent doit alors poser une question courte et attendre 
 deviner. Une question est un résultat valide du tour en cours ; répondez dans la même
 conversation pour continuer.
 
-Utilisez **Répondre** sur la question ou sa relance, ou indiquez sa référence `#…`.
+Dans le Chat privé, si la question du travail ou sa relance est le dernier message
+et qu’une seule réponse est attendue, écrivez directement votre réponse. Cela fonctionne
+aussi pour une deuxième précision. Si plusieurs questions sont en attente ou si la
+discussion a continué, utilisez **Répondre** sur la bonne question ou sa relance,
+ou indiquez sa référence `#…` avec votre réponse. Une réponse ambiguë reste dans le
+brouillon pour vous permettre de préciser sa destination.
 Les nouvelles demandes de clarification du Planner sont relancées dans la même conversation
 après environ 4 heures puis 24 heures et expirent au bout de trois jours.
 Lorsqu’un travail de Process pose une question en cours d’activité, les deux relances sont
 espacées davantage, après environ un jour puis trois jours. Les relances portent la référence
 de la question initiale et cessent dès que la réponse est enregistrée.
 
-Deux attentes doivent être distinguées. Pour choisir l’organisation d’une mission ambiguë,
-l’agent peut poser une nouvelle question si votre réponse laisse une ambiguïté essentielle.
-La même travail conserve vos précisions précédentes et attend sans démarrer le travail.
+Le travail conserve les précisions déjà données. Après votre réponse, le service de décision
+ne peut plus redemander le même cadrage général. Un modèle texte peut poser une question
+différente si une ambiguïté essentielle subsiste. Le travail attend alors votre réponse.
 Une ancienne réponse ne résout pas la nouvelle question. Une question impossible à transmettre
 ou expirée sans réponse termine le travail en erreur, sans travail ni réessai automatique.
 Un réessai explicite repasse par le routage. Pour le cadrage d’un
@@ -377,6 +390,19 @@ Un effet dont le résultat reste incertain doit d'abord être réconcilié.
 ## Examiner une demande d’autorisation
 
 Dans **Superviser → Permissions**, sélectionnez l’agent et ouvrez sa demande en attente. Vérifiez l’action demandée et la ressource concernée. Pour décider uniquement de cette exécution, autorisez ou refusez l’action. Les options « Toujours » s’appliquent aussi aux demandes futures dans le périmètre indiqué.
+
+Quand une fonction comme `image_generate` demande votre accord, le Work affiche
+**En attente** et **Autorisation attendue**. Cette attente ne déclenche aucune alerte
+d’inactivité. La demande arrive dans la discussion privée à l’origine du Work si elle
+vous réunit encore avec l’agent. Sinon, Galaris réutilise votre discussion privée active
+la plus récente avec lui ou en ouvre une si nécessaire.
+
+Dans le Chat, **Autoriser une fois** et **Refuser une fois** concernent l’appel affiché.
+**Toujours autoriser** et **Toujours interdire** modifient la règle de cette fonction
+sur cette connexion, y compris pour de futurs paramètres. Une personne chargée de
+valider un envoi pour le compte d’un tiers peut seulement décider de cet envoi.
+Vous pouvez rouvrir le Chat pendant l’attente. Une fois la décision enregistrée,
+le message indique le choix retenu.
 
 Pour créer puis compléter un document, l’agent peut demander un accord de création et
 confier la suite à un travail de fond sur le même document. Si l’écriture est **Sur demande**,

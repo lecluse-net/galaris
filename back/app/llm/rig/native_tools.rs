@@ -21,6 +21,15 @@ pub(crate) struct ToolTurn {
 }
 
 impl ToolTurn {
+    /// Rig applies strictness to the whole catalogue. A single open dictionary
+    /// or optional argument must survive projection, even for a text-only reply.
+    pub(super) fn needs_relaxed_schema(&self) -> bool {
+        !self.preserve_client_history
+            && self.definitions.iter().any(|(_, _, schema)| {
+                !structured_tools::strict_compatible(schema)
+            })
+    }
+
     pub(crate) fn attach_desktop_frame(&mut self, jpeg: Vec<u8>) -> Result<(), InferenceError> {
         let media = RigMedia::new("image/jpeg", jpeg)?;
         self.desktop_frame = Some(Arc::new(media.user_prompt(
@@ -149,11 +158,16 @@ impl ToolTurn {
         for (name, description, schema) in &self.definitions {
             let name = ToolName::new(name.clone())
                 .map_err(|_| InferenceError::InvalidRequest("Invalid native tool name"))?;
-            request = request.tool(ToolDefinition::new(
-                name,
-                description.clone(),
-                schema.clone(),
-            ));
+            let mut parameters = schema.clone();
+            if !self.preserve_client_history
+                && matches!(
+                    protocol,
+                    RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses | RigProtocol::Codex { .. }
+                )
+            {
+                project_openai_schema(&mut parameters);
+            }
+            request = request.tool(ToolDefinition::new(name, description.clone(), parameters));
         }
         if self.preserve_client_history
             && let Some(enabled) = self.client_parallel

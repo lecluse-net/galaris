@@ -2,11 +2,11 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test as base, expect } from '@playwright/test'
 import { fixtureClient, seedAccount } from './account.mjs'
-import { replyMessages } from './agent/messages.mjs'
+import { replyMessages, replyModelMetadata } from './agent/messages.mjs'
 
 export { expect }
 
-async function seedProgressiveChat(workDriver = 'internal', workTools = false, plan = false) {
+async function seedProgressiveChat(workDriver = 'internal', workTools = false, plan = false, imageApproval = false) {
   const account = await seedAccount()
   const db = fixtureClient()
   await db.connect()
@@ -32,6 +32,22 @@ async function seedProgressiveChat(workDriver = 'internal', workTools = false, p
       VALUES ($1,'Browser plan',now(),now(),$2,$2,$2) RETURNING id)
       UPDATE agents SET profile_id=survey.id FROM survey WHERE agents.id=$3`,
       ['browser-plan-' + account.agent_id, model.id, account.agent_id])
+    if (imageApproval) {
+      await db.query(`INSERT INTO connections(service_id,agent_id,active)
+        SELECT id,$1,true FROM services WHERE code='multimedia'`, [account.agent_id])
+      await db.query(`WITH provider AS (
+          INSERT INTO llm_providers(name,provider_type,base_url,api_key)
+          VALUES ($1,'openai_compatible','http://agent-ui:9108/v1','synthetic') RETURNING id
+        ), model AS (
+          INSERT INTO llms(llm_provider_id,code,llm_name,label,primary_capability,input_text,output_text,output_image)
+          SELECT id,$1,'gpt-image-1','Synthetic draw','image_generation',true,false,true FROM provider RETURNING id
+        ), profile AS (
+          INSERT INTO llm_profiles(code,label,created_at,updated_at,text_low_llm_id,text_standard_llm_id,image_llm_id)
+          SELECT $1,'Browser media',now(),now(),p.text_low_llm_id,p.text_standard_llm_id,model.id
+          FROM llm_profiles p CROSS JOIN model WHERE p.code='synthetic-survey' RETURNING id
+        ) UPDATE agents SET profile_id=profile.id FROM profile WHERE agents.id=$2`,
+        ['browser-image-' + account.agent_id, account.agent_id])
+    }
     return { ...account, model_id: model.id }
   } finally {
     await db.end()
@@ -66,7 +82,11 @@ export const test = base.extend({
     let tool
     let review
     let inspectWork = false
+    let imageApproval
+    let images = 0
     let recoverWork = false
+    let questions = []
+    let submittedWork
     let guided = false
     let closed = false
     let executionCalls = 0
@@ -77,8 +97,8 @@ export const test = base.extend({
     const server = createServer(async (req, res) => {
       try {
         const path = req.url.split('?')[0]
-        if (req.method !== 'POST') throw new Error('Expected model request')
-        if (path === '/v1/messages/count_tokens') return res.end(JSON.stringify({ input_tokens: 7 }))
+        if (replyModelMetadata(req, res, path)) return
+        if (req.method !== 'POST') throw new Error(`Unexpected provider request: ${req.method} ${path}`)
         let size = 0
         const chunks = []
         for await (const chunk of req) {
@@ -87,9 +107,40 @@ export const test = base.extend({
           chunks.push(chunk)
         }
         const { model, stream, messages, tools = [] } = JSON.parse(Buffer.concat(chunks))
+        if (path === '/v1/images/generations') {
+          if (!imageApproval?.png || model !== 'gpt-image-1' || ++images !== 1) {
+            throw new Error('Unapproved or duplicate image generation')
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ data: [{ b64_json: imageApproval.png }],
+            usage: { input_tokens: 11, output_tokens: 7, total_tokens: 18 } }))
+        }
         if (stream !== true) throw new Error('Unexpected stream mode')
         const id = 'chatcmpl-browser-' + ++calls
         if (path === '/v1/messages' && tool === 'work_run' && model === 'claude-sonnet-4-6') {
+          if (questions.some(({ answer }) => !JSON.stringify(messages).includes(answer))) {
+            throw new Error('Work execution is missing an answer')
+          }
+          if (imageApproval) {
+            const name = 'mcp__galaris__image_generate'
+            const exposed = tools.some(item => item.name === name)
+            if (++executionCalls === 1) {
+              if (!exposed) throw new Error('Missing image tool')
+              if (imageApproval.revokeRead && !tools.some(t => t.name === 'mcp__galaris__work_get')) {
+                throw new Error('Missing independent Work read permission')
+              }
+              return replyMessages(res, model, proposal(name, { prompt: 'A green tile.', destination: 'file://' }), id)
+            }
+            const result = messages.at(-1).content.find(item => item.type === 'tool_result')
+            const { allow, always } = imageApproval
+            if (exposed !== (allow || !always)) throw new Error('Incorrect catalogue after the decision')
+            const receipt = typeof result?.content === 'string' ? result.content : result?.content?.[0]?.text
+            if (result?.tool_use_id !== 'synthetic-' + name || Boolean(result.is_error) === allow ||
+              !receipt?.includes(allow ? 'file://' : 'declined')) {
+              throw new Error('Wrong image receipt after the decision')
+            }
+            return replyMessages(res, model, { content: allow ? 'Illustration enregistrée.' : 'Génération refusée.' }, id)
+          }
           if (inspectWork) {
             if (++executionCalls === 1) {
               const names = tools.map(item => item.name)
@@ -152,13 +203,20 @@ export const test = base.extend({
             return finish({ role: 'assistant', content: 'Synthetic guided recovery completed.' })
           }
           if (tool === 'work_run' && available.includes('final_result')) {
+            const prompt = JSON.stringify(messages.at(-1).content)
+            const next = questions.find(({ answer }) => !prompt.includes(answer))
             return finish({ role: 'assistant', ...proposal('final_result', {
-              route: 'EXEC', effort: 'standard', organization: 'direct', language: 'fr',
+              route: 'EXEC', effort: 'standard', language: 'fr',
+              ...next ? { organization: 'clarify', clarification_questions: [next.question] } : { organization: 'direct' },
             }) }, 'tool_calls')
           }
           const receipt = messages.at(-1)
           if (receipt.role !== 'tool' || receipt.tool_call_id !== 'synthetic-' + tool) throw new Error('Missing tool receipt')
-          if (tool === 'work_run' && !JSON.parse(receipt.content).created) throw new Error('No Work was created')
+          if (tool === 'work_run') {
+            const result = JSON.parse(receipt.content)
+            if (!result.created || !result.id) throw new Error('No Work was created')
+            submittedWork = result.id
+          }
           return finish({ role: 'assistant', content: 'Réponse progressive terminée.' })
         }
         res.write(frame({ role: 'assistant', content: 'Réponse progressive' }))
@@ -190,11 +248,30 @@ export const test = base.extend({
           review = text
           expectedCalls = 3
         },
-        seedWithTool(name, { inspect = false, recover = false } = {}) {
+        get submittedWork() { return submittedWork },
+        seedWithTool(name, { inspect = false, recover = false, clarify = [], image = false } = {}) {
           tool = name
+          questions = clarify
           inspectWork = inspect
           recoverWork = recover
-          return seedProgressiveChat('internal', true, recover)
+          imageApproval = image
+          return seedProgressiveChat('internal', true, recover, image)
+        },
+        async revokeWorkRead(agent) {
+          const db = fixtureClient()
+          await db.connect()
+          try {
+            const result = await db.query(`INSERT INTO connection_function_state
+                (connection_id,capability_kind,function_name,enabled,state)
+              SELECT c.id,'tool','work_get',false,'disabled'
+                FROM connections c JOIN services s ON s.id=c.service_id
+                WHERE c.agent_id=$1 AND c.active AND s.code='work'
+              ON CONFLICT ON CONSTRAINT uq_connection_function DO UPDATE SET enabled=false,state='disabled'`,
+            [agent])
+            expect(result.rowCount).toBe(1)
+          } finally {
+            await db.end()
+          }
         },
         async executedWork(agent) {
           const db = fixtureClient()
@@ -222,6 +299,7 @@ export const test = base.extend({
       })
       if (failure) throw failure
       if (testInfo.status === testInfo.expectedStatus) {
+        if (imageApproval) expect(images, 'physical image count').toBe(imageApproval.allow && !imageApproval.revokeRead ? 1 : 0)
         expect(calls, 'physical generation count').toBe(interrupted ? 2 : expectedCalls)
       }
     } finally {

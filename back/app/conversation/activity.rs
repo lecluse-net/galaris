@@ -17,12 +17,13 @@ use crate::app::harness::contracts::{AIMessage, AIResult, StreamMode};
 use crate::app::llm::store::stream;
 
 mod persisted;
+pub(super) mod receipts;
 
 const RUNTIME_LIMIT: i32 = 8_000;
 const DETAIL_LIMIT: i32 = 100_000;
 const FRAGMENT_LIMIT: i64 = 512;
 const BLOCK_LIMIT: usize = 32;
-const INLINE_SECRET: &str = r"(bearer[[:space:]]+)[a-z0-9._~+/=-]+|((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret)[[:space:]]*[:=][[:space:]]*)[^[:space:],;]+|(?:sk|ghp|gho|github_pat|xox[baprs])[-_][a-z0-9_-]{12,}|eyj[a-z0-9_-]{10,}\.[a-z0-9_-]{10,}\.[a-z0-9_-]{10,}";
+use crate::app::mcp::native::trace::INLINE_SECRET;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -141,6 +142,8 @@ struct Interaction {
     kind: &'static str,
     content: String,
     tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_external_id: Option<String>,
     arguments: Value,
     result: Value,
     success: bool,
@@ -324,6 +327,14 @@ async fn build_page(
     } else {
         runtime(db, room).await?
     };
+    if !coexist {
+        receipts::include_history(db, &mut items, runtime.as_ref().map(|live| live.round_id)).await?;
+    }
+    if let Some(live) = &runtime
+        && let Some(item) = items.iter_mut().find(|item| item.id == live.round_id)
+    {
+        receipts::include_names(&mut item.tools_used, &live.result.messages);
+    }
     Ok(Page {
         items,
         total,
@@ -402,15 +413,26 @@ pub(crate) async fn detail(
     else {
         return Ok(None);
     };
-    let row = detail.round;
+    let mut row = detail.round;
     let result = detail.reply.unwrap_or_default();
     let success = !matches!(
         row.status.as_str(),
         "FAILED" | "ERROR_RESOLVED" | "CANCELLED"
     );
-    let mut interactions = Vec::new();
+    let tools = receipts::read(db, id, 1000).await?;
+    receipts::include_names(&mut row.tools_used, &tools);
+    let mut interactions = Vec::with_capacity(tools.len() + 1);
+    for tool in tools {
+        let mut step = interaction("tool_call", String::new(), tool.success);
+        step.sequence = interactions.len();
+        step.tool_name = tool.tool_name;
+        step.tool_call_external_id = tool.tool_call_external_id;
+        interactions.push(step);
+    }
     if !result.trim().is_empty() {
-        interactions.push(interaction("ai_message", result.clone(), true));
+        let mut answer = interaction("ai_message", result.clone(), true);
+        answer.sequence = interactions.len();
+        interactions.push(answer);
     }
     if matches!(row.status.as_str(), "FAILED" | "ERROR_RESOLVED") {
         let mut failure = interaction("error", "The conversation did not complete.".into(), false);
@@ -437,6 +459,7 @@ fn interaction(kind: &'static str, content: String, success: bool) -> Interactio
         kind,
         content,
         tool_name: None,
+        tool_call_external_id: None,
         arguments: json!({}),
         result: json!({}),
         success,
@@ -470,6 +493,9 @@ struct CurrentRound {
     event_sequence: i32,
     live_lease: bool,
     image_input: bool,
+    has_tools: bool,
+    execution_time: Option<Value>,
+    cost: Option<Value>,
     reply: Option<String>,
 }
 
@@ -479,6 +505,10 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
     let row = sqlx::query_as::<_, CurrentRound>(&format!(
         "SELECT r.id, r.topic_id, r.status, r.attempt_count, i.id AS inference_id,
                 ia.id AS attempt_id, i.event_sequence, i.request ? 'run_file' AS file_backed,
+                r.execution_result->'execution_time' AS execution_time,
+                r.execution_result->'cost' AS cost,
+                (r.attempt_count > 1 OR a.inference_admission->>'tool_calls_used' <> '0'
+                    OR r.execution_result->'tools_used'->0 IS NOT NULL) IS TRUE AS has_tools,
                 (SELECT c.id FROM public.llm_calls c WHERE c.inference_attempt_id=ia.id
                     AND c.conversation_round_id=r.id AND c.purpose='conversation.text'
                     ORDER BY c.started_at DESC, c.id DESC LIMIT 1) AS latest_call,
@@ -549,17 +579,22 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
         },
     };
     let text = public_text(db, draft, RUNTIME_LIMIT).await?;
-    let messages = if text.is_empty() && !finished {
-        Vec::new()
+    let mut messages = if row.has_tools {
+        receipts::read(db, row.id, 100).await?
     } else {
+        Vec::new()
+    };
+    let mut tools_used = Vec::new();
+    receipts::include_names(&mut tools_used, &messages);
+    if !text.is_empty() || (finished && messages.is_empty()) {
         let mut message = AIMessage::text(
             text.clone(),
             format!("conversation:{}:{}", row.id, row.attempt_count),
         );
         message.stream_mode = StreamMode::Snapshot;
         message.stream_complete = Some(finished);
-        vec![message]
-    };
+        messages.push(message);
+    }
     Ok(Some(Runtime {
         round_id: row.id,
         kind: if finished { "finished" } else { "snapshot" },
@@ -572,11 +607,11 @@ async fn runtime(db: &mut Tx<'_>, room: Uuid) -> Result<Option<Runtime>, sqlx::E
             system_prompt: String::new(),
             messages,
             result: text,
-            execution_time: 0.0,
+            execution_time: number(row.execution_time.as_ref()),
             structured_output: None,
-            cost: 0.0,
+            cost: number(row.cost.as_ref()),
             usage: Default::default(),
-            tools_used: Vec::new(),
+            tools_used,
             metadata: Default::default(),
             success,
         },

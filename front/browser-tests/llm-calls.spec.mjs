@@ -35,12 +35,12 @@ test('work call invalidations coalesce, replay during a read and discard late re
   await jsonRoute(page, '**/api/llm-providers/llms*', [])
   const pending = []
   let reads = 0
-  await page.route('**/api/llm-calls?work_id=first', route => {
+  await page.route('**/api/llm-calls?work_id=first*', route => {
     reads++
     if (reads === 1) return route.fulfill({ json: [] })
     pending.push(route)
   })
-  await jsonRoute(page, '**/api/llm-calls?work_id=second', [])
+  await jsonRoute(page, '**/api/llm-calls?work_id=second*', [])
   const invalidate = () => page.evaluate(() => {
     for (let i = 0; i < 6; i++) window.testApp.emitSocket('llm_call.invalidate', { data: {} })
   })
@@ -51,13 +51,24 @@ test('work call invalidations coalesce, replay during a read and discard late re
   await invalidate()
   await expect.poll(() => pending.length).toBe(1)
   await invalidate()
-  await pending.shift().fulfill({ json: [{ ...call, work_id: 'first' }] })
+  const first = { ...call, work_id: 'first' }
+  const decision = { ...first, id: 'later', purpose: 'agent.dispatch', work_attempt_id: 'next-attempt',
+    correlation_ref: 'synthetic/selector', response_text: 'Newest decision' }
+  const removed = { ...first, id: 'deleted-during-load', response_text: 'Archived response' }
   const rows = page.locator('.llm-call-work-detail')
+  await page.evaluate(([created, deleted]) => {
+    window.testApp.emitSocket('llm_call.create', { data: created })
+    window.testApp.emitSocket('llm_call.delete', { data: { id: deleted } })
+  }, [decision, removed.id])
   await expect(rows).toHaveCount(1)
+  await pending.shift().fulfill({ json: [first, removed] })
   await expect.poll(() => pending.length).toBe(1)
+  await expect(rows).toHaveCount(2)
+  await expect(rows.filter({ hasText: 'Newest decision' })).toHaveCount(1)
+  await expect(page.getByText('Archived response', { exact: true })).toHaveCount(0)
   await page.evaluate(() => window.testApp.setProps({ workId: 'second' }))
   await expect(rows).toHaveCount(0)
-  const late = page.waitForResponse('**/api/llm-calls?work_id=first')
+  const late = page.waitForResponse('**/api/llm-calls?work_id=first*')
   await pending.shift().fulfill({ json: [{ ...call, work_id: 'first' }] })
   await (await late).finished()
   await expect(rows).toHaveCount(0)
@@ -88,6 +99,37 @@ test('the details of an expired LLM call show saved tools and durations', async 
   await page.getByRole('button', { name: 'Details', exact: true }).click()
   await expect(page.getByText('file_read', { exact: true })).toBeVisible()
   await expect(page.getByText('2.35s')).toBeVisible()
+  await expect(page.getByText('Tool result pending the next LLM call.')).toHaveCount(0)
+})
+
+test('opening a retained call loads its own tool receipt and drops it on close and revocation', async ({ page }) => {
+  await jsonRoute(page, '**/api/llm-providers/llms*', [])
+  const operation = { id: 'saved-operation', type: 'function', name: 'work_run', status: 'completed', arguments: {} }
+  const summary = { ...call, id: 'stored-call', conversation_round_id: 'stored-round',
+    purpose: 'conversation.text', tool_calls: [operation], response_text: '' }
+  const detail = { ...summary, tool_calls: [{ ...operation, arguments: { label: 'Synthetic ferry' },
+    result: { action: 'CREATE_NEW', id: 'ferry-work' } }] }
+  let reads = 0
+  await page.route('**/api/llm-calls/stored-call', route => {
+    reads++
+    return route.fulfill({ json: reads === 1 ? detail : summary })
+  })
+  await mount(page, 'app/llm/components/LlmCall.vue', {
+    props: { call: summary, workColor: { name: 'primary', hex: '#087FF5' } },
+    privileges: ['LLM_CALL_ACCESS'],
+  })
+  const toggle = page.getByRole('button', { name: 'Details', exact: true })
+  await expect(toggle).toBeVisible()
+  expect(reads).toBe(0)
+  await toggle.click()
+  await expect(page.getByRole('cell', { name: 'Synthetic ferry' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Returned content' })).toContainText('ferry-work')
+  await toggle.click()
+  await expect(page.getByText('Synthetic ferry')).toHaveCount(0)
+  await toggle.click()
+  await expect.poll(() => reads).toBe(2)
+  await expect(page.getByText('work_run', { exact: true })).toBeVisible()
+  await expect(page.getByText('Synthetic ferry')).toHaveCount(0)
   await expect(page.getByText('Tool result pending the next LLM call.')).toHaveCount(0)
 })
 

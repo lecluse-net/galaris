@@ -16,6 +16,7 @@ mod delegation;
 mod direct;
 mod choice;
 mod files;
+mod mixed_media;
 mod browser;
 mod recovery;
 mod summary;
@@ -26,10 +27,12 @@ enum Journey {
     Delegation { dispatched: bool },
     Choice,
     Files,
+    MixedMedia,
     Browser,
     Summary(Uuid),
     RigHistory,
     ProjectRetry,
+    SignalRecovery,
 }
 
 impl Journey {
@@ -121,6 +124,12 @@ async fn postgres_work_http_internal_delegation_waits_for_one_proven_contributio
     }
 }
 
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_work_http_live_pause_resume_and_restart_from_committed_receipt() {
+    explicit_journey(Journey::SignalRecovery).await
+}
+
 async fn explicit_journey(journey: Journey) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let pool = PgPoolOptions::new()
@@ -139,6 +148,8 @@ async fn explicit_journey(journey: Journey) {
     let exercise = Box::pin(exercise_journey(pool.clone(), journey));
     if journey.uses_claude() {
         crate::app::llm::fixture_catalog::with_catalog_slot(&pool, "anthropic-api", exercise).await;
+    } else if journey == Journey::MixedMedia {
+        crate::app::llm::fixture_catalog::with_catalog_slot(&pool, "openrouter", exercise).await;
     } else {
         exercise.await;
     }
@@ -181,6 +192,10 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         Router::new()
             .route("/v1/chat/completions", post(browser::serve))
             .with_state((pool.clone(), slot.clone()))
+    } else if journey == Journey::MixedMedia {
+        Router::new()
+            .route("/v1/chat/completions", post(mixed_media::serve))
+            .route("/v1/images/generations", post(mixed_media::generate))
     } else if journey == Journey::Files {
         Router::new()
             .route("/v1/messages", post(files::serve))
@@ -276,6 +291,9 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         encryption: Some(encryption.clone()),
         shutdown: shutdown.clone(),
     };
+    if journey == Journey::SignalRecovery {
+        crate::app::signals::test_work_listener(state.clone()).await;
+    }
     let operator = crate::core::user::Actor::authenticate(
         &state, &axum::http::HeaderMap::new(), &owner_token,
     ).await.unwrap();
@@ -327,13 +345,23 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         Journey::Files => Some(Box::pin(files::journey(
             &pool, client, &base, agent, owner, editor, &owner_token, slot,
         ))),
+        Journey::MixedMedia => Some(Box::pin(mixed_media::journey(
+            &pool,
+            client,
+            &base,
+            agent,
+            editor,
+            &owner_token,
+            standard,
+            standard_provider,
+        ))),
         Journey::Choice => Some(Box::pin(choice::journey(
             &pool, client, &base, agent, owner, editor, &owner_token, &email, &signing_key, slot,
         ))),
         Journey::Summary(room) => Some(Box::pin(summary::journey(
             &pool, &provider, &base, &owner_token, agent, owner, room, &encryption, slot,
         ))),
-        Journey::Direct | Journey::RigHistory | Journey::ProjectRetry | Journey::Delegation { .. } => None,
+        Journey::Direct | Journey::RigHistory | Journey::ProjectRetry | Journey::SignalRecovery | Journey::Delegation { .. } => None,
     };
     if let Some(exercise) = tool_journey {
         exercise.await;
@@ -512,6 +540,32 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
                 "project_task_uri":project.map(|id|format!("galaris://task/{id}")),
             }).to_string())
     };
+    if journey == Journey::SignalRecovery {
+        let create = || async {
+            let item = response(submit(Some("standard"), None), StatusCode::CREATED).await;
+            serde_json::from_value::<Uuid>(item["id"].clone()).unwrap()
+        };
+        recovery::pause_active(
+            &pool, client, &base, &owner_token, &provider, create().await,
+            recovery::PausedTurn::Native,
+        ).await;
+        assert!(crate::app::signals::online());
+        let interrupted = create().await;
+        recovery::interrupt_projection(
+            &pool, client, &base, &owner_token, &provider, interrupted, work_worker,
+        ).await;
+        let restarted = tokio::spawn(native_text::serve(
+            pool.clone(), Some(encryption.clone()), shutdown.clone(),
+        ));
+        recovery::check_restarted(&pool, client, &base, &owner_token, interrupted).await;
+        assert!(crate::app::signals::online());
+        shutdown.cancel();
+        restarted.await.unwrap();
+        inference_worker.await.unwrap();
+        server.abort();
+        upstream.abort();
+        return;
+    }
     if journey == Journey::ProjectRetry {
         settle.cancel();
         work_worker.await.unwrap();
@@ -1121,13 +1175,15 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     );
 
     } else {
-    // The OpenAI-compatible provider can still serve queued Rig operations.
-    // It must not be used to admit a new agentic EXEC.
-    assert_eq!(
-        create(Some("high")).send().await.unwrap().status(),
-        StatusCode::CONFLICT
-    );
+    // A fresh high-tier agentic execution and its resumption both use the
+    // configured Rig model. Below we also reopen the older serialized turns.
+    let fresh = response(create(Some("high")), StatusCode::CREATED).await;
     assert!(provider.models.lock().unwrap().is_empty());
+    recovery::pause_active(
+        &pool, client, &base, &owner_token, &provider,
+        serde_json::from_value(fresh["id"].clone()).unwrap(), recovery::PausedTurn::Native,
+    ).await;
+    assert_eq!(*provider.models.lock().unwrap(), [HIGH, HIGH]);
     let recovery_work = response(create(None), StatusCode::CREATED).await;
     let recovery_id = serde_json::from_value(recovery_work["id"].clone()).unwrap();
     native_text::historical::forced(&pool, recovery_id).await;

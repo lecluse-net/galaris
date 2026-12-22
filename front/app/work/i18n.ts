@@ -100,6 +100,7 @@ export default {
         PROCESS: 'Processus en cours',
         DELEGATED_WORK: 'Délégation en cours',
         PLAN_STEP: 'Étape du plan en cours',
+        APPROVAL: 'Autorisation attendue',
         CLARIFICATION: 'Précision attendue',
       },
       budget: {
@@ -222,14 +223,14 @@ export default {
       detail: {
         detailedState: 'État détaillé',
         objectiveNextAction: 'Prochaine action — {action}',
-        mailSubscription: {
+        mailProfile: {
           fallback: {
             title: 'Profil de secours utilisé pour le courrier entrant',
-            description: 'Galaris a écarté l’abonnement personnel ChatGPT pour cette relève automatique et a utilisé le modèle du profil de secours de l’agent.',
+            description: 'Le modèle principal était indisponible. Galaris a traité le courrier avec le profil de secours de l’agent.',
           },
           blocked: {
             title: 'Traitement du courrier bloqué',
-            description: 'Pour traiter automatiquement ce courrier, configurez un modèle chez un fournisseur API actif dans le profil de secours de l’agent, pour le même usage.',
+            description: 'Vérifiez qu’un modèle est disponible pour ce même usage dans le profil de secours de l’agent.',
           },
         },
         copyIdTitle: 'Cliquer pour copier l\'identifiant du travail',
@@ -482,6 +483,7 @@ export default {
         PROCESS: 'Process running',
         DELEGATED_WORK: 'Delegation running',
         PLAN_STEP: 'Plan step running',
+        APPROVAL: 'Waiting for authorization',
         CLARIFICATION: 'Waiting for clarification',
       },
       costs: costMessages.en,
@@ -604,14 +606,14 @@ export default {
       detail: {
         detailedState: 'Detailed state',
         objectiveNextAction: 'Next action — {action}',
-        mailSubscription: {
+        mailProfile: {
           fallback: {
             title: 'Fallback profile used for incoming mail',
-            description: 'Galaris excluded the personal ChatGPT subscription from this automatic mail processing and used the model from the agent’s fallback profile.',
+            description: 'The primary model was unavailable. Galaris processed the mail with the agent’s fallback profile.',
           },
           blocked: {
             title: 'Mail processing blocked',
-            description: 'To process this mail automatically, configure a model for the same usage in the agent’s fallback profile with an active API provider.',
+            description: 'Check that a model is available for the same purpose in the agent’s fallback profile.',
           },
         },
         copyIdTitle: 'Click to copy the work item identifier',
@@ -861,6 +863,7 @@ export default {
         PROCESS: '进程运行中',
         DELEGATED_WORK: '委派进行中',
         PLAN_STEP: '计划步骤进行中',
+        APPROVAL: '等待授权',
         CLARIFICATION: '等待澄清',
       },
       costs: costMessages.zh,
@@ -899,14 +902,14 @@ export default {
       detail: {
         detailedState: '详细状态',
         objectiveNextAction: '下一步 — {action}',
-        mailSubscription: {
+        mailProfile: {
           fallback: {
             title: '收件邮件已使用备用配置',
-            description: 'Galaris 在此次自动邮件处理中停用了个人 ChatGPT 订阅，并使用了代理备用配置中的模型。',
+            description: '主要模型不可用。Galaris 已使用智能体的备用配置处理邮件。',
           },
           blocked: {
             title: '邮件处理受阻',
-            description: '要自动处理此邮件，请在代理的备用配置中为相同用途配置来自已启用 API 提供商的模型。',
+            description: '请确认智能体的备用配置中有可用于相同用途的模型。',
           },
         },
         copyIdTitle: '点击复制工作事项标识符', jsonExport: '导出 JSON', copyJsonTooltip: '复制工作事项 JSON 数据', pausedBadge: '已暂停', waitingColleague: '等待同事',

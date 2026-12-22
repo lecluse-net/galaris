@@ -230,7 +230,9 @@ async fn reserve(
             run,
             request,
             DispatchStart {
+                clarification_answered: false,
                 profile: target.profile,
+                executor_driver: target.executor_driver,
                 contact_infos: contacts,
                 choices,
                 language,

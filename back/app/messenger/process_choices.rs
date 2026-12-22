@@ -251,12 +251,67 @@ impl Recipient {
             .await
     }
 
+    // Permission prompts must stay between this agent and its reviewer.
+    // The source wins over recency. A previously delivered prompt is pinned.
+    async fn private_recipient_room(
+        &self,
+        tx: &mut Tx<'_>,
+        preferred: Option<Uuid>,
+        pinned: bool,
+    ) -> Result<Option<Uuid>, InferenceError> {
+        let (_, service, connection) = self.identity();
+        sqlx::query_scalar(
+            "SELECT r.id FROM public.messenger_rooms r
+             JOIN public.messenger_room_users m ON m.room_id=r.id AND NOT m.archived
+             JOIN public.messenger_users u ON u.id=m.user_id AND NOT u.is_ai AND u.deleted_at IS NULL
+             JOIN public.messenger_room_users peer ON peer.room_id=r.id
+             JOIN public.messenger_users a ON a.id=peer.user_id AND a.is_ai AND a.deleted_at IS NULL
+             WHERE r.connection_id=$1 AND r.kind='direct' AND r.conversation_type='text'
+               AND r.deleted_at IS NULL AND (NOT $8 OR r.id=$2::uuid)
+               AND u.service_id=$3 AND u.galaris_user_id=$4 AND u.external_id=$5 AND u.agent_id IS NULL
+               AND a.service_id=$3 AND a.agent_id=$6 AND a.external_id=$7 AND a.galaris_user_id IS NULL
+               AND NOT EXISTS(SELECT FROM public.messenger_room_users extra
+                              WHERE extra.room_id=r.id AND extra.user_id NOT IN (m.user_id,peer.user_id))
+             ORDER BY (r.id=$2) DESC NULLS LAST, coalesce(r.updated_at,r.created_at) DESC,r.id DESC LIMIT 1
+             FOR UPDATE OF r FOR SHARE OF m,u,peer,a"
+        ).bind(connection).bind(preferred).bind(service).bind(self.user).bind(format!("user:{}",self.user))
+            .bind(self.agent).bind(format!("agent:{}",self.agent))
+            .bind(pinned)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)
+    }
+
+    async fn permission_room(
+        &self,
+        tx: &mut Tx<'_>,
+        preferred: Option<Uuid>,
+    ) -> Result<Option<Uuid>, InferenceError> {
+        if let Some(room) = self.private_recipient_room(tx, preferred, false).await? {
+            return Ok(Some(room));
+        }
+        // Two independent decisions can arrive before the first private
+        // thread exists. Recheck after the creator commits, keeping the lock
+        // through insertion of the room and the prompt.
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended(
+                 'galaris-permission-room:' || $1::integer::text || ':' || $2::integer::text, 0))",
+        )
+        .bind(self.connection.connection_id())
+        .bind(self.user)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+        self.private_recipient_room(tx, preferred, false).await
+    }
+
     pub(super) async fn ask_once(
         &self,
         tx: &mut Tx<'_>,
         request: Uuid,
         title: &str,
         detail: &str,
+        room: Option<Uuid>,
     ) -> Result<Uuid, InferenceError> {
         let id = Uuid::new_v4();
         let reference = id.simple().to_string()[..12].to_ascii_uppercase();
@@ -269,7 +324,7 @@ impl Recipient {
             title,
             &body,
             serde_json::json!({"native_decision":true,"authorization_request_id":request}),
-            Purpose::Approval(request, super::choices::options(), None),
+            Purpose::Approval(request, super::choices::options(), room),
         )
         .await?;
         Ok(id)
@@ -313,7 +368,7 @@ impl Recipient {
         .fetch_optional(&mut **tx).await.map_err(db)?;
         if let Some((id, room, valid)) = prior {
             let room = room.filter(|_| valid).and_then(|v| Uuid::parse_str(&v).ok()).ok_or(DENIED)?;
-            Participant::lock(tx,self.agent,self.user,room).await?;
+            self.private_recipient_room(tx, Some(room), true).await?.ok_or(DENIED)?;
             return Ok(id);
         }
         let id = Uuid::new_v4();
@@ -379,28 +434,10 @@ impl Recipient {
             )
         };
         let reference = id.simple().to_string()[..12].to_ascii_uppercase();
-        let existing = if let Purpose::Approval(_, _, Some(room)) = &purpose {
-            Some(*room)
-        } else if matches!(purpose, Purpose::Remembered(_)) {
-            sqlx::query_scalar::<_, Uuid>(
-                "SELECT r.id FROM public.messenger_rooms r
-                 JOIN public.messenger_room_users m ON m.room_id=r.id
-                 JOIN public.messenger_users u ON u.id=m.user_id
-                 WHERE r.connection_id=$1 AND r.kind='direct' AND r.deleted_at IS NULL
-                   AND u.service_id=$2 AND u.galaris_user_id=$3 AND u.external_id=$4
-                   AND NOT u.is_ai AND u.deleted_at IS NULL
-                 ORDER BY coalesce(r.updated_at,r.created_at) DESC,r.id DESC LIMIT 1
-                 FOR SHARE OF r,m,u",
-            )
-            .bind(self.connection.connection_id())
-            .bind(self.connection.service_id())
-            .bind(self.user)
-            .bind(format!("user:{}", self.user))
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(db)?
-        } else {
-            None
+        let existing = match &purpose {
+            Purpose::Approval(_, _, preferred) => self.permission_room(tx, *preferred).await?,
+            Purpose::Remembered(_) => self.permission_room(tx, None).await?,
+            _ => None,
         };
         let room = match existing {
             Some(room) => room,

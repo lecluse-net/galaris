@@ -225,7 +225,7 @@ pub(super) async fn activate(
     .map_err(storage)?;
     match execution::enqueue_round(&mut promotion, store, claim, &request).await {
         Ok(_) => promotion.commit().await.map_err(storage),
-        Err(InferenceError::Forbidden | InferenceError::SubscriptionDenied) => {
+        Err(InferenceError::Forbidden | InferenceError::ConnectionDenied) => {
             promotion.rollback().await.map_err(storage)?;
             resolve_without_call(db, id, attempt_id).await
         }

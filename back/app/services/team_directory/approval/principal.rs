@@ -45,7 +45,7 @@ pub(crate) async fn scope(
         return Ok((grant.scope, Some(grant.hash)));
     }
     if let Action::Inspect(op) = action {
-        return Ok((inspection::grant(db, agent, op).await?.scope, None));
+        return Ok((inspection::for_receipt(db, agent, op).await?.scope, None));
     }
     if let Some(query) = action.administration() {
         let (service_id, connection_id, permit) =
@@ -58,7 +58,15 @@ pub(crate) async fn scope(
             Some(permit.scope_hash()?),
         ))
     } else {
-        let scope = super::super::lock_work_proposal_scope(db, agent, action.directory()?).await?;
+        // A continuation can carry the decision that enabled this exact
+        // directory read. A new enabled call uses the ordinary read path.
+        let (scope, mode, source) =
+            super::super::work_directory_policy(db, agent, action.directory()?).await?;
+        if mode != PolicyMode::Ask
+            && !(mode == PolicyMode::Enabled && source == PolicySource::Connection)
+        {
+            return Err(InferenceError::Forbidden);
+        }
         Ok((scope, None))
     }
 }
@@ -141,8 +149,9 @@ pub(crate) async fn recover(
         .and_then(|id| id.parse::<i32>().ok())
         .ok_or(InferenceError::Forbidden)?;
     let encrypted:String=sqlx::query_scalar("SELECT encrypted_arguments FROM public.service_action_authorizations
-        WHERE id=$1 AND context_key=$2 AND agent_id=$3 AND encrypted_arguments IS NOT NULL AND mode='ask'
-        AND status IN ('pending','approved') AND (expires_at IS NULL OR expires_at>clock_timestamp())")
+        WHERE id=$1 AND context_key=$2 AND agent_id=$3 AND encrypted_arguments IS NOT NULL
+        AND ((mode='ask' AND status IN ('pending','approved'))
+             OR (mode='enabled' AND policy_source='connection' AND status='approved' AND decision_source='human')) AND (expires_at IS NULL OR expires_at>clock_timestamp())")
         .bind(request).bind(context).bind(agent).fetch_optional(&mut **db).await.map_err(storage)?.ok_or(InferenceError::Forbidden)?;
     #[derive(Deserialize)]
     struct Envelope {

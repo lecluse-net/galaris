@@ -1,5 +1,5 @@
 WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
-        w.lease_token IS NOT NULL AS leased, w.parent_id, w.source_work_id,
+        w.lease_token IS NOT NULL AS leased, w.lease_token, w.parent_id, w.source_work_id,
         w.messenger_message_id, w.next_attempt_at, w.data, w.label, w.lifecycle_timing,
         w.last_error, w.feedback,w.lease_owner,w.lease_expires_at,w.cancel_requested,
         w.objective,w.agent_id,w.requester_agent_id,w.requester_user_id,w.plan IS NOT NULL AS planned
@@ -22,7 +22,7 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
           '_effects',CASE WHEN w.status='EXEC' AND latest.status='CLAIMED'
               AND latest.worker_id=$4 AND latest.finished_at IS NULL
               AND latest.data->'agent_run'=w.data->'_agent_run_identity'
-              AND latest.data#>>'{agent_run,driver_code}'='claude_embedded'
+              AND latest.data#>>'{agent_run,driver_code}' IN ('internal','claude_embedded')
               AND latest.data#>'{agent_run,attempt_id}'=to_jsonb(latest.id)
               THEN latest.data#>'{native_tools,effects}' END,
           '_resources',w.data#>'{working_set,resources}',
@@ -44,6 +44,10 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
               AND w.data#>'{_agent_run_identity,local_interrupt}'='true'::jsonb,false),
           'call_recovery',CASE WHEN latest.data#>>'{call_recovery,run_id}'=w.data#>>'{_agent_run_identity,request_run_id}'
               THEN latest.data->'call_recovery' END,
+          '_approval',w.status='EXEC' AND NOT w.cancel_requested
+              AND latest.status='CLAIMED' AND latest.finished_at IS NULL AND latest.lease_token=w.lease_token
+              AND coalesce(latest.data#>'{runtime_activity,approval}'='true'::jsonb,
+                   latest.data#>>'{native_wait,request_id}' IS NOT NULL),
           '_leased',w.leased,'_paused',w.paused,'_reasons',w.data->'pause_reasons',
           '_clarifications',w.data->'clarification_questions', '_own_wait',w.data->'awaiting_reply',
           '_operations',jsonb_build_object(
@@ -97,7 +101,7 @@ WITH visible AS (SELECT w.id, w.revision, w.status, w.paused,
         ) children ON true
         LEFT JOIN public.work_attempts initial ON initial.work_id=w.id AND initial.attempt_number=1
         LEFT JOIN LATERAL (
-            SELECT a.id,a.worker_id,a.attempt_number,a.phase,a.status,a.started_at,a.finished_at,a.error,a.data,
+            SELECT a.id,a.worker_id,a.lease_token,a.attempt_number,a.phase,a.status,a.started_at,a.finished_at,a.error,a.data,
               (SELECT count(*) FROM public.work_attempts p WHERE p.work_id=a.work_id AND p.phase=a.phase) AS phase_count
             FROM public.work_attempts a WHERE a.work_id=w.id ORDER BY a.attempt_number DESC LIMIT 1
         ) latest ON true ORDER BY w.id

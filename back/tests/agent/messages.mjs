@@ -1,3 +1,19 @@
+// Catalogue refresh and token counting can run during a human wait.
+// Neither is a generation or a turn in the simulated conversation.
+export function replyModelMetadata(req, res, path) {
+  let payload
+  if (req.method === 'GET' && path === '/v1/models') {
+    payload = { object: 'list', data: [] }
+  } else if (req.method === 'POST' && path === '/v1/messages/count_tokens') {
+    payload = { input_tokens: 7 }
+  } else {
+    return false
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(payload))
+  return true
+}
+
 // The isolated profile uses Messages for its standard model, including the
 // embedded Work executor. Only the upstream response is synthetic.
 export function replyMessages(response, model, delta, id) {

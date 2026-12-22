@@ -1,5 +1,5 @@
 import { setupAgentAdministration } from '../agent-administration.mjs'
-import { seedAccount } from '../account.mjs'
+import { seedAccount, loginViaPage } from '../account.mjs'
 import { notificationPrompt } from '../notification-prompt.mjs'
 import { randomUUID } from 'node:crypto'
 import { test, expect } from '@playwright/test'
@@ -15,14 +15,8 @@ for (const width of [390, 1440]) {
       await prompt.getByRole('button', { name: 'Plus tard', exact: true }).click()
     })
     const fixture = await seedAccount()
-    const refresh = page.waitForResponse(response => response.url().endsWith('/api/auth/refresh'))
-    await page.goto('/user/login')
-    await refresh
-    await page.locator('input[type=email]').fill(fixture.email)
-    await page.locator('input[type=password]').fill(fixture.password)
-    const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
-    await page.locator('button[type=submit]').click()
-    const session = await (await login).json()
+    const login = await loginViaPage(page, fixture)
+    const session = await login.json()
     const headers = { Authorization: `Bearer ${session.access_token}` }
     const setup = await setupAgentAdministration(request, headers, fixture.agent_id)
     const targetResponse = await request.post('/api/agents', {
@@ -82,12 +76,13 @@ for (const width of [390, 1440]) {
     expect(permanentControl.disposition).toBe('authorization_required')
     await errors.settle()
     await page.goto(`/connection/permissions?request=${permanentControl.request_id}`)
-    // External MCP requests cannot persist a decision from the approval dialog.
     const dialog = page.getByRole('dialog')
     await expect(dialog).toContainText('Synthetic permanent denial')
-    await expect(dialog.getByRole('button', { name: 'Toujours interdire cette fonction', exact: true })).toHaveCount(0)
-    await dialog.getByRole('button', { name: 'Refuser cette action', exact: true }).click()
-    await expect(dialog.getByRole('button', { name: 'Refuser cette action', exact: true })).toBeDisabled()
+    const deny = dialog.getByRole('button', { name: 'Toujours interdire cette fonction', exact: true })
+    await expect(dialog.getByRole('button', { name: 'Toujours autoriser cette fonction', exact: true })).toBeEnabled()
+    await deny.click()
+    await expect(deny).toHaveAttribute('aria-pressed', 'true')
+    await expect(deny).toBeDisabled()
     await page.getByRole('dialog').getByRole('button', { name: 'Annuler', exact: true }).first().click()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     if (width < 1024 && await page.locator('.q-drawer__backdrop').isVisible()) {
@@ -108,7 +103,7 @@ for (const width of [390, 1440]) {
     await functionPanel.getByRole('complementary', { name: 'Service', exact: true }).getByRole('button', { name: 'Agent', exact: true }).click()
     await expect(functionPanel.getByText('browser_open', { exact: true })).toHaveCount(0)
     const decision = width < 1024 ? functionPanel.getByRole('article', { name: 'agent_update', exact: true }) : functionPanel.locator('tr').filter({ hasText: 'agent_update' })
-    await decision.getByRole('button', { name: 'Interdire', exact: true }).click()
+    // The denial in the dialog must have persisted on the same connection.
     await expect(decision).toContainText('Interdits')
     expect((await invoke(randomUUID(), 'Blocked synthetic mutation')).isError).toBe(true)
     expect((await read()).job_title).toBe(`Synthetic approved ${fixture.agent_id}`)

@@ -24,8 +24,8 @@ use crate::{
 };
 
 use super::inference::{
-    ConversationAuthority, DeepClaim, DeepDriver, NativeRoundSubscriber, RoundClaim,
-    authorize_deep, authorize_deep_terminal, authorize_native_round_subscription, authorize_round,
+    ConversationAuthority, DeepClaim, DeepDriver, NativeRoundSource, RoundClaim,
+    authorize_deep, authorize_deep_terminal, authorize_native_round_source, authorize_round,
     authorize_round_terminal,
 };
 use super::{image_input, work_command::worker as work_preparation};
@@ -153,14 +153,14 @@ pub(crate) struct CallScope {
     pub lease_until: DateTime<Utc>,
 }
 
-/// Bind the personal subscription to the immutable native inference origin
+/// Bind the personal connection to the immutable native inference origin
 /// before its worker opens the provider credentials.
-pub(crate) async fn native_round_subscriber(
+pub(crate) async fn native_round_source(
     pool: &PgPool,
     inference_id: Uuid,
     request: &InferenceRequest,
     authority: &InferenceAuthority,
-) -> Result<NativeRoundSubscriber, InferenceError> {
+) -> Result<NativeRoundSource, InferenceError> {
     let claim = decode_claim(inference_id, request, authority)?;
     let OriginClaim::Round(round) = &claim else {
         return Err(InferenceError::Forbidden);
@@ -168,14 +168,14 @@ pub(crate) async fn native_round_subscriber(
     let mut transaction = pool.begin().await.map_err(|_| InferenceError::Storage)?;
     check_bound_authority(&mut transaction, &claim, authority, None, None).await?;
     claim.require_fresh_text(&mut transaction).await?;
-    let subscriber = authorize_native_round_subscription(&mut transaction, round)
+    let source = authorize_native_round_source(&mut transaction, round)
         .await?
         .ok_or(InferenceError::Forbidden)?;
     transaction
         .commit()
         .await
         .map_err(|_| InferenceError::Storage)?;
-    Ok(subscriber)
+    Ok(source.with_fallback(authority.profile_fallback.as_ref()))
 }
 
 /// Submit one logical text inference for the current native round attempt.

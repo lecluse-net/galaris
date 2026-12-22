@@ -8,6 +8,8 @@ use uuid::Uuid;
 use crate::core::storage::{self, DiskError, DiskIdentity, FileRegistration, file_key};
 
 const MAX_BYTES: usize = 100_000_000;
+mod directory;
+pub(crate) use directory::read;
 mod passages;
 mod semantic;
 pub(crate) use semantic::Search;

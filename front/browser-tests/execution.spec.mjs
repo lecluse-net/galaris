@@ -28,6 +28,36 @@ for (const width of [390, 1280]) {
   })
 }
 
+test('a settled Work step requests its receipt on expansion and discards it on revocation', async ({ page }) => {
+  const operation = { id: 'tool-operation', name: 'team_list', type: 'function', status: 'completed',
+    arguments: { search: 'coastal team' }, result: { count: 1, items: [{ name: 'Northern coastal team' }] } }
+  const step = { type: 'tool', stream_id: operation.id, stream_complete: true,
+    tool_name: operation.name, success: true, content: '', tool_arguments: null, tool_result: null }
+  const workId = 'coastal-work'
+  let reads = 0
+  await page.route('**/api/llm-calls?work_id=coastal-work*', route => {
+    reads++
+    return route.fulfill({ json: [{ ...call, work_id: workId, purpose: 'agent.exec', tool_calls: [operation] }] })
+  })
+  await jsonRoute(page, '**/api/work/coastal-work/budget', { work_id: workId, limits: {}, usage: {}, exceeded: false })
+  await mount(page, 'app/work/components/ExecutionResult.vue', { props: {
+    workId, executionResult: { ...result, tools_used: ['team_list'], messages: [step,
+      { type: 'text', content: 'Finished', stream_id: 'text' }] },
+  }, privileges: ['WORK_ACCESS', 'LLM_CALL_ACCESS'] })
+  const header = page.getByRole('button', { name: /team_list/ })
+  await expect(header).toBeVisible()
+  expect(reads).toBe(0)
+  await header.press('Enter')
+  const output = page.getByRole('region', { name: 'Returned content' })
+  await expect(output).toContainText('Northern coastal team')
+  await expect(page.getByRole('cell', { name: 'coastal team' })).toBeVisible()
+  await setPrivileges(page, ['WORK_ACCESS'])
+  await expect(output).toHaveCount(0)
+  await expect(page.getByText('coastal team', { exact: true })).toHaveCount(0)
+  await expect(header).toBeVisible()
+  expect(reads).toBe(1)
+})
+
 test('work activity warns only during silence and clears as soon as motion resumes', async ({ page }) => {
   const at = new Date()
   await page.clock.install({ time: at })
@@ -49,8 +79,15 @@ test('work activity warns only during silence and clears as soon as motion resum
     await expect(page.getByRole('alert')).toContainText('No activity received')
   }
   await page.evaluate(activity => window.testApp.setProps({ activity: {
-    ...activity, operational: { operational_state: 'WAITING', waits: [] },
+    ...activity, operational: { operational_state: 'WAITING', waits: [{ kind: 'APPROVAL', status: 'PENDING' }] },
   } }), activity)
+  await page.clock.fastForward(7 * 60_000)
+  await expect(page.getByText('Waiting for authorization')).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.evaluate(activity => window.testApp.setProps({ activity: {
+    ...activity, last_activity_at: new Date().toISOString(),
+  } }), activity)
+  await expect(page.getByText('Waiting for authorization')).toHaveCount(0)
   await expect(page.getByRole('alert')).toHaveCount(0)
   await page.evaluate(activity => window.testApp.setProps({ activity, unavailable: true }), activity)
   await expect(page.getByRole('alert')).toHaveCount(0)
@@ -72,9 +109,10 @@ test('silence warning allows a scoped manual recovery and explains refusals with
   })
   await mount(page, 'app/work/components/WorkActivitySummary.vue', { props: { activity }, privileges: ['WORK_EDIT'] })
   const action = page.getByRole('button', { name: 'Interrupt call and resume' })
+  const requested = page.getByText('Recovery requested; the runtime is checking the current call.')
   await action.focus()
   await page.keyboard.press('Enter')
-  await expect(page.getByText('Recovery requested; the runtime is checking the current call.')).toBeVisible()
+  await expect(requested).toBeVisible()
   await expect(action).toBeDisabled()
   expect(requests).toHaveLength(1)
   expect(requests[0].run_id).toBe(activity.run_id)
@@ -86,7 +124,11 @@ test('silence warning allows a scoped manual recovery and explains refusals with
   await expect(page.getByText(/Call was not interrupted/)).toBeVisible()
   await expect(action).toBeEnabled()
   await action.click()
+  await expect(requested).toBeVisible()
   await expect(action).toBeDisabled()
+  expect(requests).toHaveLength(2)
+  expect(requests[1].run_id).toBe(activity.run_id)
+  expect(requests[1].request_id).not.toBe(requests[0].request_id)
   expect(requests[1].expected_control_version).toBe(1)
   await page.evaluate(({ activity, request }) => window.testApp.setProps({ activity: { ...activity,
     last_activity_at: new Date().toISOString(),
@@ -280,7 +322,7 @@ test('live conversation progress survives delayed detail loading and stale snaps
   })
   const liveRound = { room_id: 'room-a', round_id: 'round-a', active: true, success: null, last_sequence: 1, topic_id: null,
     ai_result: { ...result, result: '', messages: [{ type: 'text', content: 'Current progress' }] } }
-  await mount(page, 'app/chat/components/AgentExecutionTrace.vue', { props: { roomId: 'room-a', liveRound } })
+  await mount(page, 'app/chat/components/AgentExecutionTrace.vue', { privileges: ['CONVERSATION_ACCESS', 'LLM_CALL_ACCESS'], props: { roomId: 'room-a', liveRound } })
   try {
     expect(viewReads).toBe(0)
     await page.locator('.trace-summary').click()
@@ -318,7 +360,7 @@ test('a context change rewrites the response without reporting an execution fail
   const liveRound = { room_id: 'room-a', round_id: 'round-a', active: true, success: true,
     last_sequence: 1, topic_id: null, ai_result: { ...result, metadata: {} } }
   const activity = { id: 'round-a', status: 'RUNNING', tools_used: [], cost: 0, execution_time: 1 }
-  await mount(page, 'app/chat/components/AgentExecutionTrace.vue', { props: { roomId: 'room-a', liveRound, activity } })
+  await mount(page, 'app/chat/components/AgentExecutionTrace.vue', { privileges: ['CONVERSATION_ACCESS', 'LLM_CALL_ACCESS'], props: { roomId: 'room-a', liveRound, activity } })
   const summary = page.getByRole('button', { name: /Thinking/ })
   await expect(summary).toBeVisible()
   // The terminal runtime event can arrive before the durable activity projection.
@@ -360,7 +402,7 @@ for (const width of [390, 1280]) {
     const liveRound = { room_id: 'room-a', round_id: 'round-a', active: false, success: false,
       last_sequence: 2, topic_id: null, ai_result: waiting }
     const activity = { id: 'round-a', status: 'RUNNING', tools_used: [], cost: 0, execution_time: 1 }
-    await mount(page, 'app/chat/components/AgentExecutionTrace.vue', { props: { roomId: 'room-a', liveRound, activity } })
+    await mount(page, 'app/chat/components/AgentExecutionTrace.vue', { privileges: ['CONVERSATION_ACCESS', 'LLM_CALL_ACCESS'], props: { roomId: 'room-a', liveRound, activity } })
     // The wait reaches the browser before the durable activity refresh.
     const summary = page.getByRole('button', { name: /Waiting for authorization/ })
     await expect(summary).toBeVisible()
@@ -389,6 +431,42 @@ for (const width of [390, 1280]) {
   })
 }
 
+test('a Chat reader can reopen public tool steps without access to supervision or sealed receipts', async ({ page }) => {
+  const activity = { id: 'public-round', status: 'SUCCEEDED', tools_used: ['team_list'], cost: 0, execution_time: 1 }
+  const reply = 'A team is available.'
+  let privateReads = 0
+  for (const route of ['**/api/conversations/rounds/*', '**/api/llm-calls?*']) {
+    await page.route(route, r => {
+      privateReads++
+      return r.fulfill({ status: 403, json: { detail: 'Supervision denied' } })
+    })
+  }
+  await jsonRoute(page, '**/api/chat/rooms/room-a/activity/public-round*', {
+    ...activity, result: reply, success: true,
+    interactions: [
+      { sequence: 0, kind: 'tool_call', tool_name: 'team_list', tool_call_external_id: 'catalogue',
+        success: true, arguments: {}, result: {}, content: '' },
+      { sequence: 1, kind: 'ai_message', success: true, arguments: {}, result: {}, content: reply },
+    ],
+  })
+  await mount(page, 'app/chat/components/AgentExecutionTrace.vue', {
+    props: { roomId: 'room-a', activity }, privileges: ['CHAT_ACCESS'],
+  })
+  const summary = page.locator('.trace-summary')
+  await expect(summary).toContainText('team_list')
+  for (let visit = 0; visit < 2; visit++) {
+    await summary.press('Enter')
+    const steps = page.locator('.timeline-item')
+    await expect(steps).toHaveCount(2)
+    await expect(steps.first()).toContainText('team_list')
+    await expect(steps.last()).toContainText(reply)
+    await expect(page.getByRole('tab', { name: /LLM calls/i })).toHaveCount(0)
+    await expect(page.getByText('Supervision denied')).toHaveCount(0)
+    await summary.press('Enter')
+  }
+  expect(privateReads).toBe(0)
+})
+
 test('chat execution details ignore a late previous round and recover usage after a failed load', async ({ page }) => {
   let release
   const pending = new Promise(resolve => { release = resolve })
@@ -412,7 +490,7 @@ test('chat execution details ignore a late previous round and recover usage afte
     await route.fulfill({ json: [{ ...call, conversation_round_id: previous ? 'round-a' : 'round-b', total_tokens: previous ? 999 : 118 }] })
   })
   const activity = { id: 'round-a', status: 'SUCCEEDED', tools_used: [], cost: 0, execution_time: 1 }
-  await mount(page, 'app/chat/components/AgentExecutionTrace.vue', { props: { roomId: 'room-a', activity } })
+  await mount(page, 'app/chat/components/AgentExecutionTrace.vue', { privileges: ['CONVERSATION_ACCESS', 'LLM_CALL_ACCESS'], props: { roomId: 'room-a', activity } })
   try {
     await page.locator('.trace-summary').click()
     await expect.poll(() => requested).toBe(true)
@@ -611,7 +689,7 @@ test('LLM detail switches between real editors and normalized terminal response'
 
 test('work call stream keeps agent process calls, excludes unrelated ownership and handles deletion', async ({ page }) => {
   await jsonRoute(page, '**/api/llm-providers/llms', [])
-  await jsonRoute(page, '**/api/llm-calls?work_id=work-a', [])
+  await jsonRoute(page, '**/api/llm-calls?work_id=work-a*', [])
   await mount(page, 'app/llm/components/LlmCalls.vue', { props: { workId: 'work-a' }, privileges: ['LLM_CALL_ACCESS'] })
   for (const item of [
     { ...call, id: 'owned', work_id: 'work-a', process_run_id: 'process-a', purpose: 'agent.execution' },

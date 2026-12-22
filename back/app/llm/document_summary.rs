@@ -14,7 +14,7 @@ use crate::{
 };
 
 use super::{
-    model_admission::{prepare_direct_model, prepare_metered_model},
+    model_admission::prepare_direct_model,
     profile_selection::{StandaloneProfileSelection, resolve_summary_model},
     store::{InferenceAction, InferenceAuthority, InferenceState, InferenceStore, StoreError},
 };
@@ -91,7 +91,7 @@ impl DocumentSummaryModel {
             deadline_seconds: None,
         };
         InferenceFacade::validate(&request)?;
-        let mut subscription_fallback_prepared = false;
+        let mut connection_fallback_prepared = false;
         let mut admitted_request = request.clone();
         let model = match prepare_direct_model(
             &state.pool,
@@ -102,13 +102,13 @@ impl DocumentSummaryModel {
         )
         .await
         {
-            Err(InferenceError::SubscriptionDenied) => {
+            Err(InferenceError::ConnectionDenied) => {
                 let fallback = self
                     .selection
                     .fallback
                     .as_ref()
-                    .ok_or(InferenceError::SubscriptionDenied)?;
-                let model = prepare_metered_model(
+                    .ok_or(InferenceError::ConnectionDenied)?;
+                let model = prepare_direct_model(
                     &state.pool,
                     encryption,
                     fallback.llm_id,
@@ -117,7 +117,7 @@ impl DocumentSummaryModel {
                 )
                 .await?;
                 fallback.apply_to(&mut admitted_request);
-                subscription_fallback_prepared = true;
+                connection_fallback_prepared = true;
                 model
             }
             admitted => admitted?,
@@ -141,7 +141,7 @@ impl DocumentSummaryModel {
             requester_user_id: Some(requester_user_id),
             authenticated_direct: true,
             profile_fallback: self.selection.fallback.clone(),
-            subscription_fallback_prepared,
+            connection_fallback_prepared,
             ..Default::default()
         };
         let store = InferenceStore::new(state.pool.clone());

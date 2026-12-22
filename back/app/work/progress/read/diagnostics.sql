@@ -48,8 +48,11 @@ SELECT jsonb_build_object(
                 'finish_reason',left(c.finish_reason,256),'error',left(c.error,1000),
                 'started_at',c.started_at,'completed_at',c.completed_at,'duration',c.duration)
             FROM public.llm_calls c WHERE c.work_id=w.id AND c.deleted_at IS NULL
-              AND ((c.correlation_ref IS NULL AND (c.process_run_id IS NULL OR c.purpose IN (
-                 'agent.exec','agent.dispatch','agent.planning','agent.planning_recovery','agent.synthesis')))
+              AND ((c.correlation_ref IS NULL AND c.process_run_id IS NULL)
+                -- A Work decision carries its profile selector as its correlation.
+                OR ((c.correlation_ref IS NULL OR c.work_attempt_id IS NOT NULL)
+                    AND c.purpose IN ('agent.exec','agent.execution','agent.dispatch','agent.planning',
+                                      'agent.planning_recovery','agent.synthesis'))
                 OR (c.work_attempt_id IS NOT NULL AND c.correlation_ref =
                      concat('work:',c.work_id,':attempt:',c.work_attempt_id)))
             ORDER BY c.started_at DESC,c.id DESC LIMIT 1

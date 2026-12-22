@@ -199,8 +199,12 @@
                                                     </q-table>
 
                                                     <!-- Response -->
-                                                    <Markdown :content="step.content" />
-                                                    <div v-if="step.tool_result && Object.keys(step.tool_result).length"
+                                                    <Markdown v-if="step.content" :content="step.content" />
+                                                    <q-spinner v-else-if="step.tool_result == null && receiptLoading" color="primary" />
+                                                    <div v-else-if="step.tool_result == null" class="text-caption">
+                                                        {{ $t(receiptFailed ? 'llmCalls.loadError' : 'work.execution.noTrace') }}
+                                                    </div>
+                                                    <div v-if="step.tool_result != null"
                                                         role="region" :aria-label="$t('work.execution.returnedContent')">
                                                         <div class="text-caption q-mt-sm">{{ $t('work.execution.returnedContent') }}</div>
                                                         <pre class="tool-result">{{ JSON.stringify(step.tool_result, null, 2) }}</pre>
@@ -291,12 +295,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { sessionGeneration } from '@/core/api'
+import { privileges, usePrivilegeStore } from '@/core/authorize'
 import { useI18n } from 'vue-i18n'
 import { copyToClipboard, useQuasar } from 'quasar'
 import type { AIMessage, ExecutionResult } from '../types'
 import type { LLMCall } from '@/app/llm/types'
-import { callExecutionResult } from '@/app/llm/facade'
+import { callExecutionResult, callToolMessages, llmCallService } from '@/app/llm/facade'
 import { Markdown } from '@/core/util'
 import { StatusBadge } from '@/core/util'
 import { LlmCalls } from '@/app/llm'
@@ -385,7 +391,73 @@ const executionSuspended = computed(
 const executionSucceeded = computed(
     () => props.executionSuccess ?? displayedExecutionResult.value?.success ?? false,
 )
-const displayedMessages = computed<AIMessage[]>(() => displayedExecutionResult.value?.messages || [])
+// The Work activity payload intentionally contains no sealed arguments or results.
+// Only ask for protected details while a confirmed operation is expanded.
+const privilegeStore = usePrivilegeStore()
+const expandedWorkTools = computed(() => {
+    if (!props.workId || props.llmCalls || activeTab.value !== 'trace'
+        || !privilegeStore.hasAnyPrivilege([privileges.LLM_CALL_ACCESS, privileges.LLM_CALL_CONTROL])) return ''
+    return (props.executionResult?.messages ?? [])
+        .filter((step, index) => step.type === 'tool' && step.stream_complete === true
+            && step.success === true && !step.tool_result && !step.content
+            && expandedSteps.value.has(stepKey(step, index)))
+        .map(step => step.tool_call_external_id || step.stream_id)
+        .filter(Boolean).join(',')
+})
+const workTools = shallowRef<AIMessage[]>([])
+const receiptLoading = ref(false)
+const receiptFailed = ref(false)
+watch([() => props.workId, expandedWorkTools], async ([workId, operations], _, onCleanup) => {
+    workTools.value = []
+    receiptLoading.value = false
+    receiptFailed.value = false
+    if (!workId || !operations) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    const session = sessionGeneration()
+    const current = () => !controller.signal.aborted && session === sessionGeneration()
+    receiptLoading.value = true
+    try {
+        const calls = await llmCallService.getByWork(workId, controller.signal)
+        if (!current()) return
+        const ids = new Set(operations.split(','))
+        workTools.value = calls
+            .filter(call => call.work_id === workId && call.purpose === 'agent.exec')
+            .flatMap(call => callToolMessages(call, t('work.llmCalls.toolPending')))
+            .filter(tool => tool.tool_call_external_id && ids.has(tool.tool_call_external_id))
+    } catch {
+        if (current()) receiptFailed.value = true
+    } finally {
+        if (current()) receiptLoading.value = false
+    }
+}, { immediate: true })
+
+// Only enrich operations confirmed by the execution trace. Physical calls
+// may also contain proposals that were never admitted.
+const toolDetails = computed(() => {
+    const details = new Map<string, AIMessage>()
+    const messages = props.llmCalls?.flatMap(call => callToolMessages(call, t('work.llmCalls.toolPending'))) ?? workTools.value
+    for (const tool of messages) {
+        if (tool.tool_call_external_id) details.set(tool.tool_call_external_id, tool)
+    }
+    return details
+})
+const displayedMessages = computed<AIMessage[]>(() => {
+    const messages = displayedExecutionResult.value?.messages ?? []
+    if (!props.executionResult || !toolDetails.value.size) return messages
+    return messages.map(message => {
+        const operation = message.tool_call_external_id || (props.workId && message.stream_id)
+        if (message.type !== 'tool' || !operation) return message
+        const tool = toolDetails.value.get(operation)
+        if (!tool || message.tool_name !== tool.tool_name) return message
+        return {
+            ...message,
+            content: message.content || tool.content,
+            tool_arguments: message.tool_arguments ?? tool.tool_arguments,
+            tool_result: message.tool_result ?? tool.tool_result,
+        }
+    })
+})
 
 // ExecutionResult.prompt is the objective passed to the runtime, not the complete
 // provider request. Conversation and voice monitoring already preload the persisted
@@ -850,6 +922,7 @@ body.body--dark .timeline-line {
 }
 
 .timeline-content-col {
+    min-width: 0;
     flex: 1;
     display: flex;
     flex-direction: column;

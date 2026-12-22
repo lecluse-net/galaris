@@ -12,8 +12,11 @@
       ))
       -- A contextual Work reference alone does not make a Process call part of the Work pipeline.
       AND (($4 IS NULL AND $5 IS NULL)
-        OR (c.correlation_ref IS NULL AND (c.process_run_id IS NULL OR c.purpose IN (
-            'agent.exec','agent.dispatch','agent.planning','agent.planning_recovery','agent.synthesis')))
+        OR (c.correlation_ref IS NULL AND c.process_run_id IS NULL)
+        -- A Work decision carries its profile selector as its correlation.
+        OR ((c.correlation_ref IS NULL OR c.work_attempt_id IS NOT NULL)
+            AND c.purpose IN ('agent.exec','agent.execution','agent.dispatch','agent.planning',
+                              'agent.planning_recovery','agent.synthesis'))
         OR (c.work_attempt_id IS NOT NULL AND c.correlation_ref =
             concat('work:', c.work_id, ':attempt:', c.work_attempt_id)))
     ORDER BY c.started_at DESC, c.id DESC

@@ -129,15 +129,14 @@ async fn list(
     path: Result<Path<(Uuid, Uuid)>, axum::extract::rejection::PathRejection>,
     query: Result<Query<Viewer>, axum::extract::rejection::QueryRejection>,
 ) -> Result<Json<Vec<Value>>, ApiError> {
-    let mut db =
-        super::super::recipients_router::authorize_snapshot(&state, &actor, &headers, &[ACCESS])
-            .await?;
-    let Path((room, message)) = path.map_err(|_| invalid_filters(&headers))?;
-    let Query(query) = query.map_err(|_| invalid_filters(&headers))?;
-    if query.agent_id.is_some_and(|id| id < 1) {
-        return Err(invalid_filters(&headers));
-    }
-    let agent = panels::panel_agent(&mut db, room, &actor, &headers, query.agent_id).await?;
+    let target = path
+        .ok()
+        .zip(query.ok())
+        .map(|(Path((room, message)), Query(viewer))| {
+            (room, viewer.agent_id, (message, viewer.agent_id))
+        });
+    let (mut db, room, agent, (message, viewer)) =
+        panels::open_panel(&state, &actor, &headers, &[ACCESS], target).await?;
     let (uris, native_image) =
         native_history::repository::message_references(&mut db, room, message)
             .await?
@@ -163,7 +162,7 @@ async fn list(
             && let Some(label) = work::message_work_label(&mut db, &actor, agent, id).await?
         {
             previews.push(reference_preview(uri, "work", &label, json!({})));
-        } else if query.agent_id.is_none() && file_share::managed::file_id(uri).is_some()
+        } else if viewer.is_none() && file_share::managed::file_id(uri).is_some()
             || uri.starts_with("https://") && uri.chars().count() <= 2048
         {
             deferred.push((previews.len(), uri));
@@ -199,7 +198,7 @@ async fn list(
     // Image receipts need an exclusive room writer lock. Release the read
     // snapshot before rechecking membership, message and immutable binding.
     if native_image
-        && query.agent_id.is_none()
+        && viewer.is_none()
         && let Some((db, uri, item)) =
             authorized_image(&state, &actor, &headers, (room, message), None, None).await?
     {

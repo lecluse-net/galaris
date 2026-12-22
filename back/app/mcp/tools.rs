@@ -655,7 +655,7 @@ async fn list_authorized(
                 let description = if principal.managed {
                     description.to_owned()
                 } else {
-                    format!("{description} List galaris:// for Work, contacts, code, conversations, project tasks, calendars, topics, processes and skills. Use file_info or file_read on exact memory://<uuid> results for private text memories. For external Messenger attachments, pass the exact received URI to file_info or file_read. Binary reads return up to 1 MiB as base64. For native process runs, file_read accepts selector /nodes/<page> or /events/<cursor>.")
+                    format!("{description} List file:// for your private files. Pass the exact file://<uuid> to file_info or file_read. List galaris:// for Work, contacts, code, conversations, project tasks, calendars, topics, processes and skills. Use file_info or file_read on exact memory://<uuid> results for private text memories. For external Messenger attachments, pass the exact received URI to file_info or file_read. Binary reads return up to 1 MiB as base64. For native process runs, file_read accepts selector /nodes/<page> or /events/<cursor>.")
                 };
                 definition["description"] = json!(description);
                 definition["inputSchema"]["properties"]["uri"]["description"] = json!(description);
@@ -819,13 +819,16 @@ pub(super) async fn dispatch(
         tool,
         Tool::Documentation(Operation::ReadSource) | Tool::NavigateDocumentation(_)
     );
-    let memory = principal.internal_driver && !principal.managed && principal.task.is_none()
-        && params["arguments"]["uri"].as_str().is_some_and(|uri| uri.starts_with("memory://"));
+    let private = principal.internal_driver && !principal.managed && principal.task.is_none();
+    let uri = params["arguments"]["uri"].as_str().unwrap_or_default();
+    let memory = private && uri.starts_with("memory://");
+    let managed_file = cfg!(target_os = "linux") && uri.starts_with("file://");
+    if files && managed_file && !private {
+        return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
+    }
     if files
         && (principal.task.is_some() || principal.internal_driver)
-        && (memory || params["arguments"]["uri"]
-            .as_str()
-            .is_some_and(|uri| uri.starts_with("document://") || uri.starts_with("data://")))
+        && (memory || managed_file || uri.starts_with("document://") || uri.starts_with("data://"))
     {
         if tool.authorize(tx, principal).await?.is_none() {
             return Ok(Dispatch::Complete(tool_error(NOT_AVAILABLE)));
@@ -843,7 +846,16 @@ pub(super) async fn dispatch(
                 (None, owner)
             }
         };
-        let response = if memory {
+        let response = if managed_file {
+            #[cfg(target_os = "linux")]
+            {
+                Box::pin(crate::app::file_share::managed::read(
+                    tx, principal.agent_id, Some(requester), tool.name(), arguments, None,
+                )).await
+            }
+            #[cfg(not(target_os = "linux"))]
+            { Err(InferenceError::Forbidden) }
+        } else if memory {
             Box::pin(crate::app::memory::read_file(tx, requester, principal.agent_id, work,
                 tool.name(), Value::Object(arguments), true)).await
         } else {

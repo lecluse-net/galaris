@@ -351,7 +351,7 @@ async fn create(
         return Err(invalid("Unsupported Responses replay for this provider"));
     }
     if authority.work_gateway.as_ref().is_some_and(|gateway| {
-        model.model_code != gateway.model || model.codex.is_some() || model.is_subscription
+        model.model_code != gateway.model || model.codex.is_some()
     }) {
         return Err(runtime_required(&headers));
     }

@@ -1,7 +1,7 @@
 use super::{
-    ApprovalProof, DirectoryApprovalProposal, Encryption, HumanDecision, InferenceError, Owner,
-    PolicyMode, Snapshot, Tx, Uuid, configuration, fingerprint_bytes, lock_internal_execute,
-    lock_policy_for, storage,
+    ApprovalProof, ApprovalStatus, DirectoryApprovalProposal, Encryption, HumanDecision,
+    InferenceError, Owner, PolicyMode, Tx, Uuid, fingerprint_bytes, lock_internal_execute,
+    locked_row, snapshot, storage,
 };
 
 /// Serialize with Services administration, including insertion of a new local rule.
@@ -10,23 +10,41 @@ pub(crate) async fn lock_remember_service(
     service_id: i32,
 ) -> Result<(), InferenceError> {
     lock_internal_execute(db).await?;
-    sqlx::query_scalar::<_, bool>(
-        "SELECT true FROM public.services WHERE id=$1 AND code='agent' FOR UPDATE",
+    if !crate::app::connection::capabilities::lock_service(db, service_id)
+        .await
+        .map_err(storage)?
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    Ok(())
+}
+
+// Delegated SMTP review and access to a shared mailbox grant only the
+// submitted action. Neither conveys authority over another owner's policy.
+pub(super) async fn supports_remember(
+    db: &mut Tx<'_>,
+    proposal: &DirectoryApprovalProposal,
+) -> Result<bool, InferenceError> {
+    let super::DirectoryApprovalInput::Mail(mail) = &proposal.arguments else {
+        return Ok(true);
+    };
+    if mail.delegate.is_some() {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM public.connections
+          WHERE id=$1 AND service_id=$2 AND agent_id=$3 AND active FOR SHARE)",
     )
-    .bind(service_id)
-    .fetch_optional(&mut **db)
+    .bind(proposal.scope.connection_id)
+    .bind(proposal.scope.service_id)
+    .bind(proposal.agent_id)
+    .fetch_one(&mut **db)
     .await
-    .map_err(storage)?
-    .map(|_| ())
-    .ok_or(InferenceError::Forbidden)
+    .map_err(storage)
 }
 
-pub(super) fn supports_remember(proposal: &DirectoryApprovalProposal) -> bool {
-    matches!(proposal.context, super::ApprovalContext::Deep(_) | super::ApprovalContext::Work { .. })
-        && proposal.read().directory().is_ok()
-}
-
-/// The review projection checks the live policy without taking decision locks.
+/// Verify the same operation, account, owner and service-specific inputs
+/// that the decision and subsequent dispatch will verify.
 pub(crate) async fn can_remember(
     db: &mut Tx<'_>,
     encryption: &Encryption,
@@ -34,78 +52,37 @@ pub(crate) async fn can_remember(
     request: Uuid,
     proof: ApprovalProof,
 ) -> Result<bool, InferenceError> {
-    if !supports_remember(proposal) {
+    if !supports_remember(db, proposal).await? {
         return Ok(false);
     }
-    let identity = proposal.identity(encryption)?;
-    let (scope, mode, source) = lock_policy_for(db, proposal.agent_id, proposal.read()).await?;
-    if scope != proposal.scope || mode != PolicyMode::Ask {
-        return Ok(false);
-    }
-    let row: Option<(i32, i32, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT r.approver_user_id,r.policy_version,r.policy_source,r.configuration_fingerprint,
-                r.remember_configuration_fingerprint
-         FROM public.service_action_authorizations r
-         JOIN public.agents a ON a.id=r.agent_id AND a.user_id=r.approver_user_id
-              AND a.authorization_version=r.policy_version AND a.deleted_at IS NULL
-         JOIN public.users u ON u.id=r.approver_user_id AND u.is_active
-         WHERE r.id=$1 AND r.operation_key=$2 AND r.agent_id=$3 AND r.context_key=$4 AND r.fingerprint=$5
-           AND r.service_id=$6 AND r.connection_id=$7 AND r.capability_name=$8
-           AND r.source='mcp' AND r.runtime='internal' AND r.capability_kind='tool'
-           AND r.mode='ask' AND r.status='pending' AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())
-           AND r.runtime_grant_id IS NULL AND r.runtime_grant_ref IS NULL AND r.runtime_permission_id IS NULL
-           AND NOT r.dispatch_expected",
-    )
-    .bind(request)
-    .bind(&identity.operation_key)
-    .bind(proposal.agent_id)
-    .bind(&identity.context_key)
-    .bind(fingerprint_bytes(encryption, &identity.arguments))
-    .bind(scope.service_id)
-    .bind(scope.connection_id)
-    .bind(proposal.read().name())
-    .fetch_optional(&mut **db)
-    .await
-    .map_err(storage)?;
-    let Some((user_id, authorization_version, policy_source, original, Some(remember))) = row
-    else {
-        return Ok(false);
-    };
-    let owner = Owner {
-        user_id,
-        authorization_version,
-    };
-    let configuration = match configuration::load(db, scope).await {
-        Ok(configuration) => configuration,
-        Err(InferenceError::Forbidden) => return Ok(false),
+    let current = match Box::pin(snapshot(db, encryption, proposal)).await {
+        Ok(current) if current.mode == PolicyMode::Ask => current,
+        Ok(_) | Err(InferenceError::Forbidden) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let current = Snapshot::new(
-        encryption,
-        proposal,
-        identity,
-        owner,
-        mode,
-        source,
-        configuration,
-    )?;
-    Ok(current.policy_source == policy_source
-        && current.configuration_fingerprint == original
-        && current.remember_fingerprint == remember
-        && ApprovalProof::new(encryption, proposal, request, &current.owner, &original)? == proof)
+    let Some(row) = locked_row(db, proposal, &current, Some(request)).await? else {
+        return Ok(false);
+    };
+    if row.remember_configuration_fingerprint.as_deref() != Some(&current.remember_fingerprint) {
+        return Ok(false);
+    }
+    match row.request(encryption, proposal, &current) {
+        Ok(held) => Ok(held.status == ApprovalStatus::Pending && held.proof == Some(proof)),
+        Err(InferenceError::Forbidden) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
-/// A live-account check already rejected this proposal. Only the authenticated
-/// original parked proof may close an unconsumed remembered decision.
-pub(crate) async fn revoke_stale_remembered(
+// The operation key binds the original run, account and operation. Check
+// the signed arguments as well, even when returning a refusal without data.
+async fn unconsumed(
     db: &mut Tx<'_>,
     encryption: &Encryption,
     proposal: &DirectoryApprovalProposal,
     request: Uuid,
-    proof: ApprovalProof,
-) -> Result<Option<HumanDecision>, InferenceError> {
+) -> Result<Option<(i32, i32, String, bool)>, InferenceError> {
     let identity = proposal.identity(encryption)?;
-    let row: Option<(i32, i32, String, bool)> = sqlx::query_as(
+    sqlx::query_as(
         "SELECT approver_user_id,policy_version,configuration_fingerprint,status='approved'
          FROM public.service_action_authorizations
          WHERE id=$1 AND operation_key=$2 AND agent_id=$3 AND context_key=$4 AND fingerprint=$5
@@ -128,7 +105,39 @@ pub(crate) async fn revoke_stale_remembered(
     .bind(proposal.read().name())
     .fetch_optional(&mut **db)
     .await
-    .map_err(storage)?;
+    .map_err(storage)
+}
+
+/// Only the decision for the exact sealed operation can justify a change
+/// in the Work's available tools. This is never an execution grant.
+pub(crate) async fn remembered_work_choice(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    proposal: &DirectoryApprovalProposal,
+    request: Uuid,
+) -> Result<Option<bool>, InferenceError> {
+    let super::ApprovalContext::Work {
+        requester_user_id, ..
+    } = proposal.context
+    else {
+        return Ok(None);
+    };
+    Ok(match unconsumed(db, encryption, proposal, request).await? {
+        Some((reviewer, _, _, allowed)) if reviewer == requester_user_id => Some(allowed),
+        _ => None,
+    })
+}
+
+/// A live-account check already rejected this proposal. Only the authenticated
+/// original parked proof may close an unconsumed remembered decision.
+pub(crate) async fn revoke_stale_remembered(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    proposal: &DirectoryApprovalProposal,
+    request: Uuid,
+    proof: ApprovalProof,
+) -> Result<Option<HumanDecision>, InferenceError> {
+    let row = unconsumed(db, encryption, proposal, request).await?;
     let Some((user_id, authorization_version, original, approved)) = row else {
         return Ok(None);
     };

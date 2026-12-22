@@ -230,10 +230,18 @@ To update documents in a folder already identified in the conversation, you can 
 folder without listing every document. Galaris checks membership and permissions for each edit;
 this request does not authorize deleting documents or sending them elsewhere.
 
-In reasoning steps, expanding a tool call shows its name, arguments and returned content,
-with its success or failure state. These details remain available during live monitoring and
-after reconnection. Large previews are explicitly truncated and secret keys are redacted;
-older activity records that did not contain these details remain incomplete.
+In Chat, tool names appear next to **Details**. Open **Reasoning steps** and expand the tool
+to see its status. If you have LLM call access and the receipt remains available, you can
+inspect the arguments and returned content, including after reconnecting. Previews have a
+size limit and secrets are redacted. Rejected calls retain their outcome without exposing
+the rejected arguments.
+
+To find a Work created by `work_run`, open **LLM calls** in the Chat reply and expand the
+call that invoked the tool. Its `resource_uri` identifies the Work. To see the routing
+decision, open **Details** on that Work and choose **Execution result → LLM calls**.
+Each decision has an entry with the model, prompt and answer, including while the Work
+waits for clarification.
+
 When the agent amends a running Work, its trace retains previously executed tool calls. The agent
 resumes with the revised instruction and the outcomes recorded in its checkpoint.
 
@@ -311,16 +319,20 @@ Hermès therefore retains its own capabilities without being confined to a secon
 
 Essential information may be missing: recipient, file, period, authorization, or an irreversible choice. The Agent must then ask a short question and wait rather than guess. A question is a valid result of the current turn; reply in the same conversation to continue.
 
-Use **Reply** on the question or its reminder, or include its `#…` reference.
+In a private Chat, type your answer directly when the Work question or its reminder
+is the latest message and only one answer is pending. This also works for a follow-up
+question. If several questions are pending or the conversation has moved on, use
+**Reply** on the relevant question or its reminder, or include its `#…` reference
+with your answer. An ambiguous reply stays in your draft so you can select the question.
 New Planner clarification requests prompt reminders in the same conversation after about
 4 hours and 24 hours. These requests expire after three days.
 When a Process Work asks a question during an activity, the reminders are spaced further apart,
 after about one day and three days. Reminders carry the original question reference and stop
 once the answer is recorded.
 
-Two waits have different outcomes. When choosing the organization of an ambiguous mission,
-the agent may ask another question if your answer leaves an essential ambiguity. The same Work
-retains earlier answers and waits without starting work. An old reply cannot resolve the new
+The Work retains your earlier answers. After you reply, the decision service can no longer
+ask the same general scope question. If essential information is still missing, a text
+model can ask a distinct follow-up. The Work then waits for your reply. An old reply cannot resolve the new
 question. A question that cannot be delivered or expires unanswered ends the work item in error
 without work or automatic retry. An explicit retry goes through routing again. When clarifying an already
 selected plan, the Planner may ask one series of questions and resume at expiry with
@@ -335,6 +347,18 @@ arguments; this refusal does not automatically create an approval request or a w
 ## Review an action authorization
 
 In **Monitor → Permissions**, select the agent and open its pending request. Check what the agent wants to do and which resource it will affect. To decide just this request, allow or deny the action. The “Always” options also apply to future requests within the indicated scope.
+
+When a function such as `image_generate` needs your approval, the Work shows
+**Waiting** and **Waiting for authorization**. This wait never triggers an inactivity
+warning. The prompt goes to the private conversation where the Work started if you
+and the agent are still its only participants. Otherwise Galaris reuses your most
+recent active private conversation with the agent or starts one if necessary.
+
+In Chat, **Allow once** and **Deny once** apply to the displayed call. **Always allow**
+and **Always deny** change the rule for that function on that connection, including
+future calls with different arguments. A delegated email reviewer may decide only
+whether to send that message. You can reopen Chat during the wait. Once your decision
+is saved, the message shows the selected choice.
 
 To create and then extend a document, the agent can request creation approval and hand the
 continuation to a background Work using the same document. If writing is set to **Ask**, a

@@ -3,6 +3,25 @@ use super::*;
 use crate::app::work::execution::ToolWait;
 
 impl InferenceStore {
+    /// An approval wake-up resumes the provider that proposed the tool.
+    /// Admission still verifies the latest predecessor and its full scope.
+    pub(crate) async fn tool_turn_used_fallback(
+        &self,
+        lease: &Lease,
+        turn: Uuid,
+        secondary: i32,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM llm_calls WHERE id=$1 AND inference_attempt_id=$2
+             AND llm_id=$3 AND fallback_from_llm_id IS NOT NULL AND finish_reason='tool_calls')",
+        )
+        .bind(turn)
+        .bind(lease.attempt_id)
+        .bind(secondary)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) async fn check_tool_lease_in(
         &self, tx: &mut Transaction<'_, Postgres>, lease: &Lease,
@@ -54,18 +73,34 @@ impl InferenceStore {
         if op.status != InferenceState::Running || op.deadline_expired(database_now(tx).await?) {
             return Err(StoreError::LostLease);
         }
-        if crate::app::work::execution::suspend_for_tool(
-            tx,
-            lease.inference_id,
-            wait,
-            &op.authority()?,
-        )
-        .await
-        .map_err(|error| {
-            StoreError::Admission(crate::app::llm::model_admission::AdmissionError::Inference(
-                error,
-            ))
-        })? {
+        // A stored rule can already have issued the permit for this exact
+        // operation. Preserve the continuation and release the provider slot,
+        // but do not manufacture a human wait or another Work attempt.
+        let ready = matches!(wait, ToolWait::Approval(_))
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM public.service_action_authorizations
+                 WHERE id=$1 AND context_key='work:' || $2 AND source='mcp' AND runtime='internal'
+                   AND status='approved' AND decision_source='policy'
+                   AND mode='enabled' AND policy_source='connection')",
+            )
+            .bind(request)
+            .bind(op.authority["source_id"].as_str())
+            .fetch_one(&mut **tx)
+            .await?;
+        if !ready
+            && crate::app::work::execution::suspend_for_tool(
+                tx,
+                lease.inference_id,
+                wait,
+                &op.authority()?,
+            )
+            .await
+            .map_err(|error| {
+                StoreError::Admission(crate::app::llm::model_admission::AdmissionError::Inference(
+                    error,
+                ))
+            })?
+        {
             let mut result = partial_result(
                 &op.request,
                 if input{"Waiting for human input"}else if child {
@@ -93,10 +128,12 @@ impl InferenceStore {
             .bind(lease.attempt_id).execute(&mut **tx).await?;
         sqlx::query(
             "UPDATE llm_inferences SET status='queued',revision=revision+1,
-            authority=authority||jsonb_build_object('parked_tool',$2::uuid) WHERE id=$1",
+            authority=CASE WHEN $3 THEN authority-'parked_tool'
+                ELSE authority||jsonb_build_object('parked_tool',$2::uuid) END WHERE id=$1",
         )
         .bind(lease.inference_id)
         .bind(request)
+        .bind(ready)
         .execute(&mut **tx)
         .await?;
         super::super::record_control(tx, lease.inference_id).await?;
@@ -169,23 +206,13 @@ impl InferenceStore {
         let (operation, _) = verify_lease(tx, lease).await?;
         if operation.status != InferenceState::Running
             || operation.deadline_expired(database_now(tx).await?)
-            || admission.codex.is_some()
+            || admission.codex.is_some_and(|proof| proof.work_source().is_none() && !proof.is_native_round())
             || admission.agent_id.is_none()
         {
             return Err(StoreError::Conflict("Invalid tool continuation"));
         }
         validate_admission(admission)?;
-        // Consume a restored approval checkpoint in the same transaction as
-        // admission of the next physical call. A rollback keeps it resumable.
-        if operation.authority.get("approval_batch").is_some() {
-            let consumed = sqlx::query("UPDATE llm_inferences SET authority=authority-'approval_batch'
-                WHERE id=$1 AND authority#>'{approval_batch,turn}'=to_jsonb($2::uuid)
-                  AND authority#>'{approval_batch,settled}'='true'::jsonb")
-                .bind(lease.inference_id).bind(predecessor).execute(&mut **tx).await?;
-            if consumed.rows_affected() != 1 {
-                return Err(StoreError::LostLease);
-            }
-        }
+        consume_approval(tx, lease, &operation, predecessor).await?;
         if retry::physical_calls(tx, lease).await?.total == 0 {
             let previous:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.llm_calls c
                 JOIN public.work_attempts a ON a.work_id=c.work_id AND a.id=$3
@@ -216,4 +243,24 @@ impl InferenceStore {
         )
         .await
     }
+}
+
+pub(super) async fn consume_approval(
+    tx: &mut Transaction<'_, Postgres>,
+    lease: &Lease,
+    operation: &Operation,
+    predecessor: Uuid,
+) -> Result<(), StoreError> {
+    // Consume a restored approval checkpoint in the same transaction as
+    // admission of the next physical call. A rollback keeps it resumable.
+    if operation.authority.get("approval_batch").is_some() {
+        let consumed = sqlx::query("UPDATE llm_inferences SET authority=authority-'approval_batch'
+            WHERE id=$1 AND authority#>'{approval_batch,turn}'=to_jsonb($2::uuid)
+              AND authority#>'{approval_batch,settled}'='true'::jsonb")
+            .bind(lease.inference_id).bind(predecessor).execute(&mut **tx).await?;
+        if consumed.rows_affected() != 1 {
+            return Err(StoreError::LostLease);
+        }
+    }
+    Ok(())
 }

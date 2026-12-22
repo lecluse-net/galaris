@@ -308,7 +308,10 @@ async fn fail_primary(
     };
     (
         status,
-        Json(json!({"error":{"message":"untrusted provider response"}})),
+        Json(json!({"error":{
+            "code":if order == 0 { "untrusted upstream code" } else { "invalid_function_parameters" },
+            "message":"untrusted provider response"
+        }})),
     )
         .into_response()
 }
@@ -450,6 +453,25 @@ async fn postgres_profile_fallback_switches_on_a_provider_failure_and_keeps_one_
         let result = attempt.result.as_ref().unwrap();
         assert_eq!(result["success"], should_resume, "{result:?}");
         assert_eq!(attempt.call_ids.len(), if should_resume { 2 } else { 1 });
+        if prompt == PROFILE_PROMPT {
+            let receipt: Value = sqlx::query_scalar(
+                "SELECT payload->'result' FROM llm_call_events
+                 WHERE call_id=$1 AND payload->>'kind'='result'",
+            )
+            .bind(attempt.call_ids[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let metadata = &receipt["metadata"];
+            if should_resume {
+                assert_eq!(metadata["provider_http_status"], 503);
+                assert!(metadata.get("provider_error_code").is_none());
+            } else {
+                assert_eq!(metadata["provider_http_status"], 400);
+                assert_eq!(metadata["provider_error_code"], "invalid_function_parameters");
+            }
+            assert!(!receipt.to_string().contains("untrusted"));
+        }
         if should_resume {
             assert_eq!(result["result"], "Synthetic answer");
             let fallback: (Option<i32>, Option<i32>) = sqlx::query_as(
@@ -460,6 +482,10 @@ async fn postgres_profile_fallback_switches_on_a_provider_failure_and_keeps_one_
             .await
             .unwrap();
             assert_eq!(fallback, (Some(profile), Some(primary)));
+        } else {
+            assert_eq!(result["metadata"]["provider_http_status"], 400);
+            assert_eq!(result["metadata"]["provider_error_code"], "invalid_function_parameters");
+            assert!(!result.to_string().contains("untrusted provider response"));
         }
         let events = store.read_events(id, attempt.id, 0, 100).await.unwrap();
         assert_eq!(

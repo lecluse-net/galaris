@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::app::{harness::contracts::Usage, realtime::notify_llm_call};
 
 use super::super::model_admission::{
-    CodexAdmission, insert_permit, lock_physical_admission, release_permit,
+    CodexAdmission, WorkSource, insert_permit, lock_physical_admission, release_permit,
 };
 use super::{
     AIMessage, AIResult, InferenceAuthority, InferenceState, InferenceStore, Lease, Operation,
@@ -39,6 +39,7 @@ pub(crate) use content::{
 };
 pub(crate) use decision::{DecisionTrace, DecisionUnavailableReason};
 pub(crate) use gateway::check_gateway_attempt;
+pub(crate) use codex_retry::NativeCodexFollowup;
 pub(crate) use output_retry::{OutputRetryDecision, OutputRetryTicket};
 pub(crate) use profile_fallback::ProfileFallbackReason;
 
@@ -440,7 +441,7 @@ impl InferenceStore {
 }
 
 async fn start_owned_call(
-    connection: &mut PgConnection,
+    connection: &mut Transaction<'_, Postgres>,
     lease: &Lease,
     admission: &CallAdmission<'_>,
     rejected_call: Option<Uuid>,
@@ -460,7 +461,7 @@ async fn start_owned_call(
     let prior_calls: i64 =
         sqlx::query_scalar("SELECT count(*) FROM llm_calls WHERE inference_attempt_id=$1")
             .bind(lease.attempt_id)
-            .fetch_one(&mut *connection)
+            .fetch_one(&mut **connection)
             .await?;
     match (rejected_call, prior_calls) {
         (None, 0) => {}
@@ -494,7 +495,7 @@ fn request_limit(request: &Value) -> Option<u64> {
 }
 
 async fn admit_owned_call(
-    connection: &mut PgConnection,
+    connection: &mut Transaction<'_, Postgres>,
     lease: &Lease,
     operation: &Operation,
     request: &Value,
@@ -506,30 +507,51 @@ async fn admit_owned_call(
         ));
     }
     let authority = operation.authority()?;
-    if admission.codex.is_some()
-        && (!authority.authenticated_direct
-            || operation.request["origin"]["kind"] != "standalone"
-            || admission.work_id.is_some()
-            || admission.work_attempt_id.is_some()
-            || admission.conversation_round_id.is_some()
-            || admission.deep_session_id.is_some()
-            || admission.deep_submission_id.is_some())
-    {
-        return Err(StoreError::InvalidRequest(
-            "Invalid subscription inference authority",
-        ));
-    }
-    let started_at = lock_physical_admission(
-        connection,
-        admission.provider_id,
-        admission.llm_id,
-        admission.priority,
-        authority.requester_user_id,
-        admission.conversation_round_id,
-        admission.codex,
-    )
-    .await
-    .map_err(StoreError::Admission)?;
+    let started_at = if let Some(proof) = admission.codex.filter(|proof| proof.is_native_round()) {
+        // The primary round goes through start_native_codex_call_in. An alternate
+        // has already proved its predecessor through the ordinary profile/turn path.
+        profile_fallback::lock_native_alternate(connection, operation, &authority, admission, proof)
+            .await?
+    } else {
+        if let Some(proof) = admission.codex {
+            let authorized = match proof.work_source() {
+                Some(WorkSource::Preparation(source)) => {
+                    source.matches_journal(operation.id, &operation.request, &authority, admission)
+                }
+                Some(WorkSource::Execution(source)) => {
+                    operation.request["origin"]["kind"] == "work"
+                        && source.matches_journal(operation.id, &authority, admission)
+                }
+                None => {
+                    authority.authenticated_direct
+                        && admission.conversation_round_id.is_none()
+                        && operation.request["origin"]["kind"] == "standalone"
+                        && admission.work_id.is_none()
+                        && admission.work_attempt_id.is_none()
+                }
+            };
+            if !authorized
+                || authority.work_gateway.is_some()
+                || admission.deep_session_id.is_some()
+                || admission.deep_submission_id.is_some()
+            {
+                return Err(StoreError::InvalidRequest(
+                    "Invalid model connection authority",
+                ));
+            }
+        }
+        lock_physical_admission(
+            connection,
+            admission.provider_id,
+            admission.llm_id,
+            admission.priority,
+            authority.requester_user_id,
+            admission.conversation_round_id,
+            admission.codex,
+        )
+        .await
+        .map_err(StoreError::Admission)?
+    };
     // A provider or budget lock can wait. Recheck the deadline and lease once
     // admitted, before the call or permit becomes visible.
     verify_lease(connection, lease).await?;
@@ -696,8 +718,8 @@ async fn insert_physical_call(
             input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,
             reasoning_tokens,started_at,duration,created_at,updated_at,correlation_ref,reasoning_effort,is_subscription,process_run_id
          ) VALUES (
-            $1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15,$25,$16,'running',$24,
-            $17,$18,$19,'','','[]','{}',0,0,0,0,0,0,$20,0,$20,$20,$21,$22,$23,$26
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15,$24,$16,'running',$23,
+            $17,$18,$19,'','','[]','{}',0,0,0,0,0,0,$20,0,$20,$20,$21,$22,(SELECT is_subscription FROM llms WHERE id=$13),$25
          )",
     )
     .bind(call_id).bind(lease.map(|lease| lease.attempt_id)).bind(admission.deep_session_id).bind(admission.deep_submission_id)
@@ -706,7 +728,6 @@ async fn insert_physical_call(
     .bind(admission.purpose).bind(admission.agent_id).bind(admission.llm_id).bind(admission.provider_name)
     .bind(admission.provider_code).bind(admission.model).bind(request_messages).bind(prompt).bind(system_prompt).bind(started_at)
     .bind(correlation_ref).bind(reasoning_effort)
-    .bind(admission.codex.is_some_and(CodexAdmission::is_subscription))
     .bind(stream)
     .bind(requested_model)
     .bind(crate::app::llm::process::call_owner(authority))

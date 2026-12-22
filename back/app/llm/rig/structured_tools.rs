@@ -12,7 +12,7 @@ pub(super) fn needs_relaxed_tool(output: &Output) -> bool {
     !strict_compatible(schema)
 }
 
-fn strict_compatible(schema: &Value) -> bool {
+pub(super) fn strict_compatible(schema: &Value) -> bool {
     if schema.get("default").is_some()
         || schema.get("maxItems").is_some()
         || schema.get("minItems").is_some()

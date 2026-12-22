@@ -17,6 +17,12 @@ use super::{
 
 const REJECTED_AUTHENTICATION: &str = "codex_auth_rejected";
 
+#[derive(Clone, Copy)]
+pub(crate) enum NativeCodexFollowup {
+    Refresh(Uuid),
+    Tools(Uuid),
+}
+
 impl InferenceStore {
     /// Accept only a managed Codex 401 that the driver observed before output.
     pub(crate) async fn settle_codex_rejection(
@@ -50,12 +56,15 @@ impl InferenceStore {
         let eligible: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM llm_calls WHERE id=$1 AND provider_code='openai-codex'
              AND requester_user_id=$2 AND conversation_round_id IS NOT DISTINCT FROM $3
-             AND work_id IS NULL AND work_attempt_id IS NULL AND deep_session_id IS NULL
+             AND work_id IS NOT DISTINCT FROM $4 AND work_attempt_id IS NOT DISTINCT FROM $5
+             AND deep_session_id IS NULL
              AND deep_submission_id IS NULL)",
         )
         .bind(call_id)
         .bind(operation.requester_user_id)
         .bind(scope.round_id())
+        .bind(scope.work().map(|ids| ids.0))
+        .bind(scope.work().map(|ids| ids.1))
         .fetch_one(&mut *transaction)
         .await?;
         if !eligible {
@@ -91,12 +100,16 @@ impl InferenceStore {
         admission: &CallAdmission<'_>,
     ) -> Result<Uuid, StoreError> {
         let (operation, _) = verify_lease(transaction, lease).await?;
+        let scope =
+            codex_scope(&operation)?.ok_or(StoreError::Conflict("Missing connection source"))?;
         if admission.provider_code != Some("openai-codex")
             || !admission
                 .codex
                 .is_some_and(|proof| !proof.is_native_round() && proof.is_rejected_call_retry())
-            || codex_scope(&operation)? != Some(CodexScope::Standalone)
-            || codex_calls_available(transaction, lease, &operation, CodexScope::Standalone)
+            || matches!(scope, CodexScope::NativeRound(_))
+            || scope.round_id() != admission.conversation_round_id
+            || scope.work() != admission.work_id.zip(admission.work_attempt_id)
+            || codex_calls_available(transaction, lease, &operation, scope)
                 .await?
                 .is_none()
         {
@@ -133,25 +146,26 @@ impl InferenceStore {
         lease: &Lease,
         request: &InferenceRequest,
         admission: &CallAdmission<'_>,
-        rejected_call: Option<Uuid>,
+        followup: Option<NativeCodexFollowup>,
     ) -> Result<Uuid, StoreError> {
         let (operation, _) = verify_lease(transaction, lease).await?;
         let Some(CodexScope::NativeRound(round_id)) = codex_scope(&operation)? else {
             return Err(StoreError::Conflict(
-                "The inference has no native subscription authority",
+                "The inference has no native connection authority",
             ));
         };
         let authority = operation.authority()?;
         let Some(proof) = admission.codex else {
             return Err(StoreError::Conflict(
-                "The model has no native subscription admission",
+                "The model has no native connection admission",
             ));
         };
         let source = proof.native_round_source().ok_or(StoreError::Conflict(
-            "The model has no native subscription authority",
+            "The model has no native connection authority",
         ))?;
         if admission.provider_code != Some("openai-codex")
-            || proof.is_rejected_call_retry() != rejected_call.is_some()
+            || proof.is_rejected_call_retry()
+                != matches!(followup, Some(NativeCodexFollowup::Refresh(_)))
             || !source.matches_journal(lease.inference_id, &authority, admission.agent_id, request)
             || admission.conversation_round_id != Some(round_id)
             || admission.run_id != request.run_id
@@ -165,32 +179,37 @@ impl InferenceStore {
             || !matches_frozen_request(&operation.request, request)?
         {
             return Err(StoreError::Conflict(
-                "The subscription differs from the frozen native round",
+                "The connection differs from the frozen native round",
             ));
         }
         validate_admission(admission)?;
         let scope = CodexScope::NativeRound(round_id);
-        let Some(calls) = codex_calls_available(transaction, lease, &operation, scope).await?
+        let Some(calls) = codex_calls_within_limit(transaction, lease, &operation, scope).await?
         else {
             return Err(StoreError::Conflict(
-                "The native round no longer admits the subscription call",
+                "The native round no longer admits the connection call",
             ));
         };
         let mut stored_request = operation.request.clone();
-        if let Some(rejected_call) = rejected_call {
-            retry_predecessor(
-                transaction,
-                lease,
-                rejected_call,
-                REJECTED_AUTHENTICATION,
-                admission,
-            )
-            .await?;
-            stored_request["codex_retry_of"] = json!(rejected_call);
-        } else if calls.total != 0 {
-            return Err(StoreError::Conflict(
-                "The native round already has a physical call",
-            ));
+        match followup {
+            Some(NativeCodexFollowup::Tools(id)) => {
+                retry_predecessor(transaction, lease, id, "tool_calls", admission).await?;
+                super::tools::consume_approval(transaction, lease, &operation, id).await?;
+                stored_request["tool_continuation_of"] = json!(id);
+            }
+            Some(NativeCodexFollowup::Refresh(id))
+                if calls.total == 1 && calls.codex_retries == 0 =>
+            {
+                retry_predecessor(transaction, lease, id, REJECTED_AUTHENTICATION, admission)
+                    .await?;
+                stored_request["codex_retry_of"] = json!(id);
+            }
+            None if calls.total == 0 => {}
+            _ => {
+                return Err(StoreError::Conflict(
+                    "Invalid native connection predecessor",
+                ));
+            }
         }
         let started_at = lock_native_codex_physical_admission(
             transaction,
@@ -222,13 +241,22 @@ impl InferenceStore {
 enum CodexScope {
     Standalone,
     NativeRound(Uuid),
+    Preparation(Uuid),
+    Work(Uuid, Uuid),
 }
 
 impl CodexScope {
     fn round_id(self) -> Option<Uuid> {
         match self {
-            Self::Standalone => None,
-            Self::NativeRound(id) => Some(id),
+            Self::Standalone | Self::Work(..) => None,
+            Self::NativeRound(id) | Self::Preparation(id) => Some(id),
+        }
+    }
+
+    fn work(self) -> Option<(Uuid, Uuid)> {
+        match self {
+            Self::Work(work, attempt) => Some((work, attempt)),
+            _ => None,
         }
     }
 }
@@ -236,21 +264,35 @@ impl CodexScope {
 fn codex_scope(operation: &Operation) -> Result<Option<CodexScope>, StoreError> {
     let authority = operation.authority()?;
     let origin: InferenceOrigin = serde_json::from_value(operation.request["origin"].clone())
-        .map_err(|_| StoreError::InvalidRequest("Invalid subscription inference origin"))?;
+        .map_err(|_| StoreError::InvalidRequest("Invalid model connection origin"))?;
     Ok(match origin {
         InferenceOrigin::Standalone
             if authority.authenticated_direct && authority.origin_claim.is_none() =>
         {
             Some(CodexScope::Standalone)
         }
-        InferenceOrigin::Conversation { round_id }
-            if authority.source_kind.as_deref() == Some("conversation")
-                && authority.has_conversation_inputs()
-                && authority.origin_claim.is_some()
-                && !authority.authenticated_direct
-                && !authority.manual_driver =>
-        {
+        InferenceOrigin::Conversation { round_id } if authority.native_chat_claim().is_some() => {
             Some(CodexScope::NativeRound(round_id))
+        }
+        InferenceOrigin::Conversation { round_id }
+            if crate::app::conversation::work_command::worker::is_preparation_operation(
+                operation.id,
+                &operation.request,
+                &authority,
+            ) =>
+        {
+            Some(CodexScope::Preparation(round_id))
+        }
+        InferenceOrigin::Work {
+            work_id,
+            attempt_id,
+        } if authority.native_work_claim().is_some_and(|proof| {
+            proof["inference_id"] == json!(operation.id)
+                && proof["claim"]["work_id"] == json!(work_id)
+                && proof["claim"]["attempt_id"] == json!(attempt_id)
+        }) =>
+        {
+            Some(CodexScope::Work(work_id, attempt_id))
         }
         _ => None,
     })
@@ -272,6 +314,19 @@ async fn codex_calls_available(
     operation: &Operation,
     scope: CodexScope,
 ) -> Result<Option<PhysicalCalls>, StoreError> {
+    Ok(
+        codex_calls_within_limit(transaction, lease, operation, scope)
+            .await?
+            .filter(|calls| calls.codex_retries == 0),
+    )
+}
+
+async fn codex_calls_within_limit(
+    transaction: &mut Transaction<'_, Postgres>,
+    lease: &Lease,
+    operation: &Operation,
+    scope: CodexScope,
+) -> Result<Option<PhysicalCalls>, StoreError> {
     if operation.status != InferenceState::Running
         || operation.deadline_expired(database_now(transaction).await?)
     {
@@ -279,12 +334,19 @@ async fn codex_calls_available(
     }
     let calls = physical_calls(transaction, lease).await?;
     let within_limit = match scope {
-        CodexScope::Standalone => allows_next_call(&operation.request, calls.total),
+        CodexScope::Standalone | CodexScope::Preparation(_) => {
+            allows_next_call(&operation.request, calls.total)
+        }
+        CodexScope::Work(..) => operation
+            .authority
+            .pointer("/origin_claim/claim/request_limit")
+            .and_then(Value::as_i64)
+            .is_none_or(|limit| calls.total < limit),
         CodexScope::NativeRound(_) => operation
             .authority
             .pointer("/origin_claim/request_limit")
             .and_then(Value::as_i64)
             .is_none_or(|limit| calls.total < limit),
     };
-    Ok((calls.codex_retries == 0 && within_limit).then_some(calls))
+    Ok(within_limit.then_some(calls))
 }

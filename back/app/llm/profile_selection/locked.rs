@@ -157,7 +157,7 @@ pub(crate) async fn lock_deep_provider(
     sqlx::query_as(
         "SELECT p.provider_type, p.catalog_code, NULLIF(p.api_key, '') IS NOT NULL
          FROM public.llms m JOIN public.llm_providers p ON p.id=m.llm_provider_id
-         WHERE m.id=$1 AND m.deleted_at IS NULL AND NOT m.is_subscription
+         WHERE m.id=$1 AND m.deleted_at IS NULL
            AND p.deleted_at IS NULL AND p.is_active AND NULLIF(p.oauth_credentials, '') IS NULL
            AND (p.user_id IS NULL OR p.user_id=$2) FOR SHARE OF p",
     )

@@ -179,17 +179,16 @@ pub(crate) async fn settle_media_in(
     call: Uuid,
     outcome: MediaOutcome,
 ) -> Result<(), StoreError> {
-    let state:Option<String>=sqlx::query_scalar(
-        "SELECT status FROM llm_calls WHERE id=$1 AND media_generation_id=$2 AND purpose=$3 AND agent_id=$4
+    let state: Option<(String, bool)> = sqlx::query_as(
+        "SELECT status,is_subscription FROM llm_calls WHERE id=$1 AND media_generation_id=$2 AND purpose=$3 AND agent_id=$4
          AND inference_attempt_id IS NULL AND work_id IS NOT DISTINCT FROM $5 FOR UPDATE",
     ).bind(call).bind(subject.generation).bind(subject.specialty.purpose()).bind(subject.agent).bind(subject.work)
         .fetch_optional(&mut **tx).await?;
-    match state.as_deref() {
-        Some("running") => (),
-        Some("completed" | "failed" | "cancelled") => return Ok(()),
-        _ => return Err(StoreError::Conflict("Invalid specialist call permit")),
+    match state {
+        Some((status, included)) if status == "running" => settle(tx, call, outcome, included).await,
+        Some((status, _)) if matches!(status.as_str(), "completed" | "failed" | "cancelled") => Ok(()),
+        _ => Err(StoreError::Conflict("Invalid specialist call permit")),
     }
-    settle(tx, call, outcome).await
 }
 
 /// Close only calls left running by the former video worker. A provider might
@@ -200,8 +199,8 @@ pub(crate) async fn retire_video_calls_in(
     agent: i32,
     work: Option<Uuid>,
 ) -> Result<(), StoreError> {
-    let calls = sqlx::query_scalar(
-        "SELECT id FROM llm_calls WHERE media_generation_id=$1 AND agent_id=$2
+    let calls = sqlx::query_as::<_, (Uuid, bool)>(
+        "SELECT id,is_subscription FROM llm_calls WHERE media_generation_id=$1 AND agent_id=$2
          AND work_id IS NOT DISTINCT FROM $3 AND inference_attempt_id IS NULL
          AND purpose='multimedia.video_generate' AND status='running' FOR UPDATE",
     )
@@ -210,8 +209,8 @@ pub(crate) async fn retire_video_calls_in(
     .bind(work)
     .fetch_all(&mut **tx)
     .await?;
-    for call in calls {
-        settle(tx, call, MediaOutcome::Unknown).await?;
+    for (call, included) in calls {
+        settle(tx, call, MediaOutcome::Unknown, included).await?;
     }
     Ok(())
 }
@@ -224,8 +223,8 @@ pub(crate) async fn settle_analysis(
     outcome: MediaOutcome,
     work: Option<avatar::WorkSource>,
 ) -> Result<(), StoreError> {
-    verify_analysis(tx, call, agent, specialty, work).await?;
-    settle(tx, call, outcome).await
+    let included = verify_analysis(tx, call, agent, specialty, work).await?;
+    settle(tx, call, outcome, included).await
 }
 
 pub(crate) async fn settle_transcript(
@@ -247,14 +246,17 @@ async fn verify_analysis(
     agent: i32,
     specialty: Specialty,
     work: Option<avatar::WorkSource>,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     if !matches!(
         specialty,
         Specialty::Transcription | Specialty::ImageRead | Specialty::AudioRead | Specialty::VideoRead |
         Specialty::AudioSegment | Specialty::AudioFinal |
         Specialty::DreamSummary | Specialty::DreamDocument
-    ) || sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM llm_calls WHERE id=$1 AND agent_id=$2 AND purpose=$3
+    ) {
+        return Err(StoreError::LostLease);
+    }
+    let included = sqlx::query_scalar(
+        "SELECT is_subscription FROM llm_calls WHERE id=$1 AND agent_id=$2 AND purpose=$3
             AND media_generation_id IS NULL AND inference_attempt_id IS NULL AND work_id IS NOT DISTINCT FROM $4
             AND agent_run_id IS NOT DISTINCT FROM $5 AND work_attempt_id IS NOT DISTINCT FROM $6
             AND status='running' FOR UPDATE",
@@ -265,17 +267,16 @@ async fn verify_analysis(
     .bind(work.map(|w|w.work_id)).bind(work.map(|w|w.run_id)).bind(work.map(|w|w.attempt_id))
     .fetch_optional(&mut **tx)
     .await?
-    .is_none()
-    {
-        return Err(StoreError::LostLease);
-    }
-    super::verify_detached_permit(tx, call).await
+    .ok_or(StoreError::LostLease)?;
+    super::verify_detached_permit(tx, call).await?;
+    Ok(included)
 }
 
 async fn settle(
     tx: &mut Transaction<'_, Postgres>,
     call: Uuid,
     outcome: MediaOutcome,
+    is_subscription: bool,
 ) -> Result<(), StoreError> {
     let (success, cancelled, cost, reason) = match outcome {
         MediaOutcome::Completed(cost) => (true, false, cost, "success"),
@@ -289,10 +290,10 @@ async fn settle(
             .map_err(|_| StoreError::InvalidRequest("Invalid specialist outcome"))?;
     let accounting = CallAccounting {
         upstream_request_id: None,
-        cost: cost.unwrap_or(0.0),
+        cost: if is_subscription { 0.0 } else { cost.unwrap_or_default() },
         inference_cost: cost.unwrap_or(0.0),
         cost_estimated: cost.is_none(),
-        is_subscription: false,
+        is_subscription,
         finish_reason: Some(reason.into()),
         cost_evidence: Some(json!({"source":if cost.is_some(){"provider"}else{"unknown"}})),
     };
