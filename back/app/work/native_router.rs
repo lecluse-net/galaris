@@ -111,9 +111,40 @@ async fn remove(
 ) -> Result<StatusCode, ApiError> {
     let mut transaction = state.pool.begin().await?;
     let scope = lock_scope(&mut transaction, &actor, &[EDIT], &headers).await?;
-    native_retention::soft_delete(&mut transaction, scope, work)
+    if let Some(block) = native_retention::soft_delete(&mut transaction, scope, work)
         .await
-        .map_err(|error| map_error(error, &headers))?;
+        .map_err(|error| map_error(error, &headers))?
+    {
+        use native_retention::DeletionBlock;
+        let message = match block {
+            DeletionBlock::AwaitingReply => [
+                "This work or a subtask is waiting for a reply. Resolve the request before deleting.",
+                "Ce travail ou un sous-travail attend une réponse. Traitez la demande avant de supprimer le travail.",
+                "此工作或子工作正在等待回复。请先处理请求再删除。",
+            ],
+            DeletionBlock::Active => [
+                "This work or a subtask is still active or paused. Wait for it to finish before deleting.",
+                "Ce travail ou un sous-travail est encore actif ou en pause. Attendez la fin de son exécution avant de le supprimer.",
+                "此工作或子工作仍在运行或已暂停。请等待执行结束后再删除。",
+            ],
+            DeletionBlock::Notification => [
+                "A conversation notification is pending. Retry deletion after delivery.",
+                "Une notification de conversation est en attente. Réessayez la suppression après son envoi.",
+                "会话通知尚未发送。请在发送后重试删除。",
+            ],
+            DeletionBlock::Goal => [
+                "The goal still needs this result. Retry deletion after evaluation.",
+                "L’objectif a encore besoin de ce résultat. Réessayez la suppression après son évaluation.",
+                "目标仍需要此结果。请在评估后重试删除。",
+            ],
+            DeletionBlock::Retained => [
+                "A retention rule prevents deletion of this work or a subtask.",
+                "Une règle de conservation empêche la suppression de ce travail ou d’un sous-travail.",
+                "保留规则阻止删除此工作或子工作。",
+            ],
+        };
+        return Err(ApiError::new(StatusCode::CONFLICT, localized(&headers, message)));
+    }
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

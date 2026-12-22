@@ -119,6 +119,7 @@
                       <q-tooltip>{{ t('work.detail.forceTerminateTooltip') }}</q-tooltip>
                     </q-btn>
                     <q-btn
+                      v-if="!canForceTerminateWork(row.work)"
                       flat
                       round
                       dense
@@ -822,7 +823,7 @@ function workContextActions(work: Work): ContextAction[] {
   if (canResumeWork(work)) actions.push({ key: 'resume', icon: 'play_arrow', label: t('work.detail.resumeTooltip'), disabled, run: () => resumeWork(work) })
   if (canRetryWork(work)) actions.push({ key: 'retry', icon: 'replay', label: t('work.detail.retry'), disabled, run: () => startWork(work, 'retry') })
   if (canForceTerminateWork(work)) actions.push({ key: 'terminate', icon: 'cancel', label: t('work.detail.forceTerminateTooltip'), negative: true, disabled, run: () => confirmWorkForceTerminate(work) })
-  actions.push({ key: 'delete', icon: 'delete', label: t('work.detail.deleteServicetip'), negative: true, separator: true, disabled, run: () => confirmWorkDelete(work) })
+  else actions.push({ key: 'delete', icon: 'delete', label: t('work.detail.deleteServicetip'), negative: true, separator: true, disabled, run: () => confirmWorkDelete(work) })
   return actions
 }
 function openWork(workId: string): void {

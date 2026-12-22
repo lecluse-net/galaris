@@ -544,15 +544,25 @@ async fn postgres_work_management_reads_legacy_attempts_with_current_agent_scope
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        remove().send().await.unwrap().status(),
-        StatusCode::CONFLICT
-    );
+    let active = remove().header("accept-language", "en").send().await.unwrap();
+    assert_eq!(active.status(), StatusCode::CONFLICT);
+    assert!(active.text().await.unwrap().contains("still active"));
+    sqlx::query(
+        "UPDATE public.work SET status='DISPATCH',paused=true,
+         data=data || '{\"input_request\":{\"status\":\"pending\"}}'::jsonb WHERE id=$1",
+    )
+    .bind(child)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let waiting = remove().header("accept-language", "fr").send().await.unwrap();
+    assert_eq!(waiting.status(), StatusCode::CONFLICT);
+    assert!(waiting.text().await.unwrap().contains("attend une réponse"));
     assert_eq!(
         get(format!("/{parent}")).send().await.unwrap().status(),
         StatusCode::OK
     );
-    sqlx::query("UPDATE public.work SET status='ERROR' WHERE id=$1")
+    sqlx::query("UPDATE public.work SET status='ERROR',paused=false,data=data-'input_request' WHERE id=$1")
         .bind(child)
         .execute(&pool)
         .await

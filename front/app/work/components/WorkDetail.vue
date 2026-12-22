@@ -102,7 +102,7 @@
                                 @click="onRetry" :loading="retrying">
                                 <q-tooltip>{{ $t(isDeliveryRecoveryReady ? 'work.detail.retryDeliveryTooltip' : 'work.detail.retryTooltip') }}</q-tooltip>
                             </q-btn>
-                            <q-btn v-if="canEdit" size="sm" color="negative" icon="delete" :label="$t('common.delete')" @click="onDelete"
+                            <q-btn v-if="canEdit && terminalStatuses.has(work.status)" size="sm" color="negative" icon="delete" :label="$t('common.delete')" @click="onDelete"
                                 :disable="isSystemWork">
                                 <q-tooltip v-if="isSystemWork">{{ $t('work.detail.systemCantDelete') }}</q-tooltip>
                                 <q-tooltip v-else>{{ $t('work.detail.deleteServicetip') }}</q-tooltip>

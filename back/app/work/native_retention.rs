@@ -204,25 +204,48 @@ pub(super) async fn deletion_tree(
     Ok(descendants)
 }
 
+pub(super) enum DeletionBlock {
+    AwaitingReply,
+    Active,
+    Notification,
+    Goal,
+    Retained,
+}
+
 pub(super) async fn soft_delete(
     tx: &mut Transaction<'_, Postgres>,
     scope: Scope,
     id: Uuid,
-) -> Result<(), LaunchError> {
+) -> Result<Option<DeletionBlock>, LaunchError> {
     let descendants = deletion_tree(tx, scope, id).await?;
     // A live task, pending delivery or retention reason needs its owning runtime to stop or
     // finalize it. Do not mask incomplete work by hiding the related durable receipts.
-    let unsettled = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM public.work w WHERE w.id=ANY($1) AND (
-            w.status NOT IN ('SUCCESS','ERROR') OR w.lease_token IS NOT NULL OR w.cancel_requested
-            OR (CASE WHEN jsonb_typeof(w.data->'retention_reasons')='array'
+    let (waiting, active, notification, goal, retained): (bool, bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT bool_or(w.status NOT IN ('SUCCESS','ERROR') AND w.paused AND
+                COALESCE(w.data#>>'{input_request,status}'='pending' OR w.data ? 'awaiting_reply',false)),
+            bool_or(w.status NOT IN ('SUCCESS','ERROR') OR w.lease_token IS NOT NULL OR w.cancel_requested
+                OR EXISTS (SELECT FROM public.work_attempts a WHERE a.work_id=w.id AND a.finished_at IS NULL AND a.status='CLAIMED')),
+            bool_or(EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id
+                        AND l.notification_state NOT IN ('DELIVERED','SKIPPED'))),
+            bool_or(COALESCE(w.data->'retention_reasons' @> '[\"goal_judgement\"]'::jsonb,false)),
+            bool_or(CASE WHEN jsonb_typeof(w.data->'retention_reasons')='array'
                 THEN jsonb_array_length(w.data->'retention_reasons')>0 ELSE false END)
-            OR EXISTS (SELECT FROM public.work_attempts a WHERE a.work_id=w.id AND a.finished_at IS NULL AND a.status='CLAIMED')
-            OR EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id
-                        AND l.notification_state NOT IN ('DELIVERED','SKIPPED'))))",
+         FROM public.work w WHERE w.id=ANY($1)",
     ).bind(&descendants).fetch_one(&mut **tx).await?;
-    if unsettled {
-        return Err(LaunchError::Conflict);
+    if waiting {
+        return Ok(Some(DeletionBlock::AwaitingReply));
+    }
+    if active {
+        return Ok(Some(DeletionBlock::Active));
+    }
+    if notification {
+        return Ok(Some(DeletionBlock::Notification));
+    }
+    if goal {
+        return Ok(Some(DeletionBlock::Goal));
+    }
+    if retained {
+        return Ok(Some(DeletionBlock::Retained));
     }
     sqlx::query(
         "UPDATE public.work SET deleted_at=clock_timestamp(),deleted_by=$2,
@@ -234,5 +257,5 @@ pub(super) async fn soft_delete(
     .await?;
     let notices = descendants.into_iter().rev().map(|id| json!({"id":id})).collect();
     websocket::notify_many(tx, "task.delete", None, notices).await?;
-    Ok(())
+    Ok(None)
 }
