@@ -1,17 +1,12 @@
 ---
 name: general
-description: Principes de travail transversaux du dépôt Galaris — environnement Docker, commandes Make, hot reload, dépendances, sécurité du worktree et validation. À utiliser pour toute modification, investigation ou documentation dans ce projet.
+description: Choisir les commandes Docker et Make de Galaris, gérer les dépendances, le rechargement et les vérifications transversales.
 ---
 
 # Travailler dans Galaris
 
-## Préserver le contexte
-
-1. Lire `git status --short` avant toute édition.
-2. Considérer les modifications présentes comme appartenant à l’utilisateur.
-3. Inspecter les contrats, tests et surfaces publiques avant de proposer une structure.
-4. Consulter `AGENTS.md`, `docs/fr/dev/README.md` et la cartographie générée du projet.
-5. Limiter le diff à la demande ; ne pas profiter d’un changement pour réécrire un domaine.
+Pour une correction locale, partir du code et des tests concernés. Utiliser la cartographie
+générée ou `docs/fr/dev/README.md` si le domaine ou ses consommateurs sont difficiles à situer.
 
 `make tests` isole chaque exécution dans son propre projet
 Compose. La pile de développement, elle, dérive ses noms de conteneurs de
@@ -27,7 +22,7 @@ Consulter `make help` pour l’application et `make help-dev` pour le développe
 | Commande | Usage |
 |---|---|
 | `APP_ENV=dev make start` | Démarrer la stack de développement |
-| `make log SERVICE=backend` / `make log SERVICE=frontend` | Diagnostiquer un service |
+| `make log SERVICE=back` / `make log SERVICE=frontend` | Diagnostiquer un service |
 | `make tests` | Exécuter les tests backend avec une base éphémère |
 | `make typecheck` | Vérifier les types Rust et Vue, les tests frontend et la parité i18n |
 | `make architecture-check` | Vérifier frontières et documentation générée |
@@ -56,56 +51,22 @@ nécessitent une reconstruction avec `make update`.
 
 ## Gérer configuration et données
 
-- Ajouter toute variable permanente à `.env.example` et à la classe de settings concernée.
+- Ajouter toute variable permanente à `.env.example` et à la structure de configuration concernée.
 - Ne jamais exposer le contenu de `.env` ni un secret dans les logs, tests ou réponses.
 - Utiliser DbAdmin Rust via `make sync-db` en développement.
 - Sur un site actif, `make update` vérifie la compatibilité puis bascule en ligne ou refuse le changement.
   La synchronisation DbAdmin nécessite une installation déjà arrêtée.
 - `make uninstall FORCE` supprime les volumes sans demander confirmation.
 
-## Respecter les formats éditoriaux
+## Références selon le changement
 
-Lire `docs/fr/dev/editorial-html.md` pour tout champ éditorial. Documents HTML, contenus Memory,
-objectifs Work, description/suivi Goal et personnalité/fiche de poste Agent utilisent des
-fragments HTML et leur profil versionné. Les prompts, exemples d'outils et tests doivent porter
-ce contrat. Ne pas généraliser la conversion aux titres, messages de transport, JSON, code,
-fichiers Markdown ou `SKILL.md`. Pour les agents connectés, maintenir aussi
-`back/assets/system_skills/galaris/SKILL.md`.
-
-`app.document` possède les documents Texte (HTML) et Données (JSON), leurs métadonnées,
-droits, classements et révisions communs. Les sous-modules `app.document.text` et
-`app.document.data` fournissent le comportement de contenu ; `app.dataset` est un relais
-de compatibilité. `data://` reste l'URI des Données, avec le même UUID documentaire.
-Le JSON UTF-8 reste libre et ne devient jamais du HTML. Le codec typé partagé avec Process
-reste public ; les définitions et données de run Process ne deviennent pas des documents.
-La migration DbAdmin conserve les sources historiques et ne rejoue pas les droits révoqués.
-Voir `docs/fr/dev/datasets.md` et la décision 0252.
-
-Les documents HTML acceptent directement formulaires, CSS et JavaScript. La barre d'outils
-et l'édition normales restent présentes. Les documents n'ont pas de vue Source ; celle-ci
-reste réservée aux champs `rich-text` hors documents. Ne pas ajouter
-de mode lecture/édition, de manifeste à rédiger ou d'assistant de formulaire. Lire
-`docs/fr/dev/document-apps.md` pour l'isolation interne, le pont Dataset et les lecteurs inertes.
-L'accès applicatif aux Datasets exige un accord personnel côté serveur pour la révision
-courante, distinct des ACL et du HTML généré. L'icône et la modale de permissions ont été retirées ;
-ne pas orienter le lecteur vers cette interface. Le SDK et MCP ne peuvent pas accorder cet accès.
-Les quotas d'écriture serveur sont partagés entre applications.
-
-Les documents et leurs résumés partagés appartiennent à `app.document`. Ils existent sans
-souvenir Memory. Les souvenirs personnels sont privés par agent, sans grants ; le graphe
-natif ne conserve que des références facultatives soumises aux droits de leur source.
-
-Lorsqu'un résultat appelle un contenu rédigé durable à conserver, réviser ou partager,
-les documents Galaris en sont le support canonique. Une Work ne nécessite pas à elle seule
-un document ; les échanges restent dans la conversation et l'état dans la ressource métier.
-Privilégier le document pertinent existant :
-une URI `document://` stable, enrichie au fil du travail, plutôt que des fichiers Markdown
-ou HTML concurrents. Galaris, Chat, Documents, Memory, Partage de fichiers, Agenda, Contact et Travaux sont des services système
-obligatoires dont les connexions restent actives. Leurs fonctions ont les mêmes modes
-Actif/Bloqué/Sur demande et héritage global/local que les autres Services ; seules leurs
-définitions sont protégées. Les ACL des ressources et les restrictions de contexte restent
-applicables après tout accord. Le contrat complet est dans
-la section « Documents comme pivot de l'information » de `docs/fr/dev/editorial-html.md`.
+- [Installation et mise à niveau](references/installation.md)
+- [Persistance, caches et réveil des workers](references/backend.md)
+- [Documents, Memory et Process](references/resources.md)
+- [Formats éditoriaux et applications HTML](references/editorial.md)
+- [Éditeurs de connexion](references/connections.md)
+- [Boutons, modales et pagination](references/frontend.md)
+- [Documentation produit et BMAD](references/documentation.md)
 
 ## Valider proportionnellement
 
@@ -131,12 +92,3 @@ Pour une régression de reprise ou de compatibilité, enrichir le scénario exis
 état initial synthétique reproductible, l'interruption ou la transition en cause et l'effet
 durable attendu. Pour un travail relancé après un effet externe, vérifier à la fois le nombre
 d'effets produits et le résultat finalement accessible à l'utilisateur.
-
-Lors d'une qualification de livraison, rattacher les résultats au bundle effectivement testé.
-Dans les sorties du workflow `.github/workflows/release-artifact.yml`, consulter
-`QUALIFICATION.json` et `UPGRADE_QUALIFICATION.json` pour identifier les images et la mise
-à niveau exercées. Préciser séparément les parcours fonctionnels exécutés sur ces images.
-
-Exécuter les tests ciblés, puis les contrôles du domaine. Pour une livraison complète, lancer
-`make typecheck`, `make architecture-check`, les tests pertinents et `git diff --check`.
-Régénérer la cartographie si les modules, routes, modèles, outils MCP ou settings changent.
