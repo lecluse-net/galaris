@@ -183,7 +183,7 @@ pub(in crate::app::work) async fn resolve_target(
             Effort::Standard
         },
         reasoning_effort,
-        system_prompt: system_prompt(&agent),
+        system_prompt: system_prompt(tx, agent_id, &agent).await?,
         parallel_work_items,
         request_limit,
         deadline_seconds: policy.execution_timeout_seconds,
@@ -370,20 +370,18 @@ async fn load_policy(
     Ok(policy)
 }
 
-pub(super) fn system_prompt(agent: &ConversationProfile) -> String {
+pub(super) async fn system_prompt(tx: &mut Transaction<'_, Postgres>, agent_id: i32, agent: &ConversationProfile) -> Result<String, sqlx::Error> {
+    let instructions = crate::app::agent::prompts::render(tx, agent_id, "work", &[
+        "ai.galaris-operating-prompt", "ai.executor-system-prompt",
+    ]).await?;
     let name = format!("{} {}", agent.first_name, agent.last_name);
-    format!(
-        "Carry out the authorized objective using the tools offered for this Work. \
-         Read the objective and profile as editorial HTML when present. Check results against the request, \
-         correct recoverable errors and check prior effects before retrying. Respect denials and delivery rules. \
-         If human input is essential, ask a focused question through an authorized interaction or state the missing decision. \
-         Report what was achieved and what remains uncertain. Never claim an external action without a confirmed result.\n\n\
-         Agent: {}\nPosition: {}\nPersonality: {}\nJob description: {}",
+    Ok(format!(
+        "{instructions}\n\nAgent: {}\nPosition: {}\nPersonality: {}\nJob description: {}",
         name.trim(),
         agent.job_title.as_deref().unwrap_or_default(),
         agent.personality.as_deref().unwrap_or_default(),
         agent.job_description.as_deref().unwrap_or_default(),
-    )
+    ))
 }
 
 fn check_text_policy(policy: &ExecutionPolicy) -> Result<(), LaunchError> {
@@ -580,10 +578,30 @@ mod tests {
         assert_eq!(high_target.model_id, high);
         assert_eq!(high_target.executor_profile_effort, Effort::High);
         assert_eq!(high_target.reasoning_effort.as_deref(), Some("medium"));
+        let connection: i32 = sqlx::query_scalar(
+            "INSERT INTO public.connections(service_id,agent_id,active)
+             SELECT id,$1,true FROM public.services WHERE code='work' RETURNING id",
+        ).bind(agent).fetch_one(&mut *tx).await?;
+        sqlx::query("INSERT INTO params(name,value) VALUES
+            ('ai.galaris-operating-prompt',''), ('ai.executor-system-prompt','Synthetic executor
+{{#if service:work}}
+Active Work connection
+{{/if}}')
+            ON CONFLICT(name) DO UPDATE SET value=excluded.value")
+            .execute(&mut *tx).await?;
         let standard_target = resolve(&mut tx, agent, requester, None, None)
             .await
             .expect("the current profile's standard executor");
         assert_eq!(standard_target.model_id, standard);
+        assert_eq!(standard_target.system_prompt.split_once("\n\nAgent:").unwrap().0,
+            "Synthetic executor\nActive Work connection");
+        let prompt = &[crate::app::agent::prompts::WORK];
+        assert_eq!(crate::app::agent::prompts::render(&mut tx, -1, "work", prompt).await?,
+            "Synthetic executor");
+        sqlx::query("UPDATE public.connections SET active=false WHERE id=$1")
+            .bind(connection).execute(&mut *tx).await?;
+        assert_eq!(crate::app::agent::prompts::render(&mut tx, agent, "work", prompt).await?,
+            "Synthetic executor");
         assert_eq!(standard_target.executor_profile_effort, Effort::Standard);
         assert_eq!(standard_target.parallel_work_items, Some(3));
 

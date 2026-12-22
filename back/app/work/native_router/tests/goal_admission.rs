@@ -688,7 +688,7 @@ async fn model(
     calls.low.fetch_add(1, Ordering::SeqCst);
     let fallback = request["messages"]
         .to_string()
-        .contains("Select exactly one criterion for each question.");
+        .contains("Decision questions (JSON):");
     let arguments = if fallback {
         let questions = request["messages"]
             .as_array()
@@ -735,7 +735,7 @@ async fn executor(
         assert!(
             request
                 .to_string()
-                .contains("Respond in the work language (zh)")
+                .contains("Work language: zh")
         );
     }
     let step = calls.executor.fetch_add(1, Ordering::SeqCst);

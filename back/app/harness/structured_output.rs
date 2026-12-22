@@ -39,10 +39,7 @@ static UNATTENDED_DISPATCH: LazyLock<Contract> = LazyLock::new(|| {
     let mut schema = CONTRACTS[WORK_DISPATCH].schema.clone();
     let properties = &mut schema["properties"];
     properties["organization"]["enum"] = json!(["direct", "tracked"]);
-    properties["organization"]["description"] =
-        json!("Choose direct for bounded work or tracked for durable milestones and recovery.");
     properties["clarification_questions"]["maxItems"] = json!(0);
-    properties["clarification_questions"]["description"] = json!("Leave this list empty.");
     let validator = jsonschema::validator_for(&schema).expect("valid unattended Work choices");
     Contract { schema, validator }
 });
@@ -140,6 +137,14 @@ impl ResolvedOutput {
     pub fn prepare_driver_request(&self, request: &mut InferenceRequest) {
         let mut schema = self.definition.schema.clone();
         strip_titles(&mut schema);
+        // Keep frozen schema identities intact while exposing only the dispatch constraints.
+        if self.key.starts_with("galaris.dispatcher.") {
+            for field in schema["properties"].as_object_mut().into_iter().flat_map(|p| p.values_mut()) {
+                if let Some(fields) = field.as_object_mut() {
+                    fields.remove("description");
+                }
+            }
+        }
         request.output = match self.mode {
             StructuredMode::Tool => Output::ToolJson {
                 name: "final_result".to_owned(),
@@ -151,7 +156,7 @@ impl ResolvedOutput {
                     request.system_prompt.push_str("\n\n");
                 }
                 request.system_prompt.push_str(&format!(
-                    "Always respond with a JSON object that's compatible with this schema:\n\n{schema}\n\nDon't include any text or Markdown fencing before or after."
+                    "Output JSON schema:\n{schema}"
                 ));
                 Output::Text
             }

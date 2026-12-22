@@ -21,18 +21,23 @@ pub(crate) struct Question<'a> {
     pub requester: i32,
     pub number: i32,
     pub language: &'a str,
-    pub body: &'a str,
+    pub title: &'a str,
+    pub questions: &'a [String],
 }
 
 pub(crate) async fn ask(db: &mut Tx<'_>, question: Question<'_>) -> Result<Uuid, InferenceError> {
-    let title = match question.language {
-        "fr" => "Précision nécessaire",
-        "zh" => "需要补充说明",
-        _ => "Clarification needed",
+    let text = match question.questions {
+        [] => return Err(InferenceError::InvalidRequest("Missing clarification question.")),
+        [single] => single.clone(),
+        questions => questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| format!("{}. {q}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n"),
     };
     let id = Uuid::new_v4();
     let reference = id.simple().to_string()[..REFERENCE_LENGTH].to_owned();
-    let text = format!("{title}\n{}", question.body);
     let anchor = native_reply::publish_reply(
         db,
         Reply {
@@ -55,7 +60,7 @@ pub(crate) async fn ask(db: &mut Tx<'_>, question: Question<'_>) -> Result<Uuid,
             m.user_id,$4,$5,'[]',true,$6,m.id::text,clock_timestamp()+interval '72 hours'
         FROM public.messenger_messages m
         WHERE m.id=$7 AND m.user_id='user:'||$8::integer::text AND m.messenger_room_id=$9")
-        .bind(id).bind(reference).bind(question.agent).bind(title).bind(question.body)
+        .bind(id).bind(reference).bind(question.agent).bind(question.title).bind(&text)
         .bind(metadata).bind(anchor).bind(question.requester).bind(question.room)
         .execute(&mut **db).await.map_err(|_|InferenceError::Storage)?;
     if inserted.rows_affected() != 1 {

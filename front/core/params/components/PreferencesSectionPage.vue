@@ -143,7 +143,9 @@
 
                     <q-tab-panel name="instructions" class="settings-panel">
                         <div class="text-h6 text-primary q-mb-xs">{{ t('params.agentInstructions') }}</div>
-                        <div class="text-body2 text-grey-7 q-mb-lg">{{ t('params.executorInstructionsHelp') }}</div>
+                        <div class="text-body2 text-grey-7 q-mb-lg">
+                            {{ t('params.promptConditions', promptTags) }}
+                        </div>
                         <SettingsBlock v-for="field in instructionFields" :key="field.name"
                             :title="t(field.labelKey)" :description="field.descriptionKey ? t(field.descriptionKey) : undefined"
                             icon="description" advanced>
@@ -218,6 +220,7 @@ const WorkSettingsPanel = defineAsyncView(() => import('./WorkSettingsPanel.vue'
 const { section } = defineProps<{ section: PreferenceSectionKey }>()
 
 const { t } = useI18n()
+const promptTags = { service: '{{#if service:calendar}}', stage: '{{#if stage:dispatcher}}', end: '{{/if}}' }
 const $q = useQuasar()
 const paramsStore = useParamsStore()
 const paramsRead = storeCatalogueReadState(paramsStore, 'params')

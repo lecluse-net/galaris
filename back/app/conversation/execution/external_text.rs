@@ -134,7 +134,7 @@ fn prepare(
     {
         return Err(DENIED);
     }
-    system_prompt.push_str(text_admission::NATIVE_INSTRUCTIONS);
+    system_prompt.push_str(text_admission::READ_ONLY_CONTEXT);
     let mut parameters = ModelParameters {
         temperature: Some(0.0),
         ..Default::default()

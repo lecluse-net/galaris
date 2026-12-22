@@ -769,7 +769,6 @@ async fn start_in(
                 run,
                 request,
                 DispatchStart {
-                    clarification_answered: false,
                     profile: executor.profile,
                     executor_driver: executor.executor_driver,
                     contact_infos,

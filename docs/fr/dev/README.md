@@ -975,6 +975,13 @@ cet arbre complet en une seule passe et évalue la décomposition d'après les c
 substantiels et vérifiables du travail. Un fichier ou livrable unique n'est donc pas assimilé à
 une feuille unique lorsqu'il exige plusieurs passes cohérentes de construction, de raffinement ou
 de validation ; les feuilles concernées modifient alors séquentiellement la même ressource durable.
+
+Les consignes proviennent des Params. `app::agent::prompts::render` applique les conditions
+avant de joindre les données de la requête. Le prompt de travail couvre notamment
+`work`, `dispatcher`, `step`, `plan-recovery` et `synthesis`. Les codes de service proviennent
+des connexions actives de l’agent. Sans condition de service, aucune lecture des connexions
+n’est nécessaire pour le rendu. Voir la [syntaxe dans les préférences](../user/navigation.md).
+
 La consigne Markdown de décomposition est le Param `ai.planner-system-prompt`. Les limites de
 taille et l'état du cycle de clarification restent ajoutés par le serveur. Un dataset Planner du
 Lab copie la consigne runtime lors de sa création, peut l'éditer indépendamment, puis la fige dans

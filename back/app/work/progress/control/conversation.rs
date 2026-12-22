@@ -132,12 +132,12 @@ impl ConversationControl {
             current["action"] = json!(action);
             let reason = match (action, current["operational_state"].as_str()) {
                 (_, Some("WAITING")) => Some(
-                    "An automatic wait is still active. Check waits and pause_reasons before continuing.",
+                    "An automatic wait is still active.",
                 ),
                 ("unchanged", Some("QUEUED")) => Some("The Work is already queued."),
                 ("unchanged", Some("RUNNING")) => Some("The Work is already running."),
                 ("unchanged", _) if root.status == "ERROR" => Some(
-                    "This failure has no compatible safe retry. Inspect the error and prior effects before starting a new Work.",
+                    "This failure has no compatible safe retry.",
                 ),
                 ("unchanged", _) if root.terminal() => Some("The Work is already complete."),
                 ("unchanged", _) => Some("No manual hold can be released."),

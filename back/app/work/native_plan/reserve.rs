@@ -221,9 +221,6 @@ async fn reserve_locked(
             pending.objective.clone()
         }
     };
-    if !has_text_result_contract(&planning_objective) {
-        return Err(PlanPublishError::Unsupported);
-    }
     let scope = &pending.data["execution_scope"];
     validate_scope(lease.work_id, scope)?;
     let language = pending.data["language"]
@@ -238,19 +235,16 @@ async fn reserve_locked(
         encryption,
     )
     .await?;
-    let editable = crate::core::params::lock_stored_value(tx, "ai.planner-system-prompt").await?;
-    let base = editable
-        .as_deref()
-        .map(str::trim)
-        .filter(|base| !base.is_empty())
-        .unwrap_or(include_str!("planner-default.md"));
+    let base = crate::app::agent::prompts::render(
+        tx, pending.agent_id, "planner", &["ai.planner-system-prompt"],
+    ).await?;
     let (prompt, mut system_prompt) = planner_prompts(PlannerPrompt {
         label: &pending.label,
         objective: &planning_objective,
         language,
         scope,
         limits: target.limits,
-        base,
+        base: &base,
     })?;
     let catalogue = crate::app::mcp::native::plan_catalogue(tx, pending.agent_id).await?;
     crate::app::work::native_text::context::append_live(
@@ -264,16 +258,11 @@ async fn reserve_locked(
             .collect::<Vec<_>>()
             .join(", ");
         system_prompt.push_str(&format!(
-            "\n\nAvailable tools: {names}. Select only the exact names needed in each leaf's tools array. Leave tools empty on groups. Access is checked again on execution. Reserve file_create exclusively for inventory_tools on a collection."
+            "\n\nAvailable tools: {names}"
         ));
     }
-    if pending.chat_linked {
-        system_prompt.push_str(if pending.data.get("clarifications").is_some() {
-            "\n\nThe requester has already been asked for clarification. Produce the plan now using the recorded answers. If an answer is missing, state assumptions in the brief's constraints. Do not ask again or infer permission."
-        } else {
-            "\n\nIf essential information cannot be inferred from the conversation, ask up to three concise questions in clarification_questions and leave brief and steps empty. Ask only when needed to proceed."
-        });
-    }
+    let can_clarify = pending.chat_linked && pending.data.get("clarifications").is_none();
+    system_prompt.push_str(&format!("\nallow_clarification: {can_clarify}"));
     let evidence = PlanningEvidence {
         work_id: lease.work_id,
         attempt_id: lease.attempt_id,
@@ -398,44 +387,6 @@ async fn replay(
         run_id: claim.run_id,
         inference_id,
     })
-}
-
-/// Match the Python root's artifact postconditions before admitting a text plan.
-pub(in crate::app::work) fn has_text_result_contract(objective: &str) -> bool {
-    // Inline formatting can split a requested deliverable across text nodes.
-    allows_text_result(objective)
-        && plain_objective(objective, "text/html").is_none_or(|text| allows_text_result(&text))
-}
-
-fn allows_text_result(objective: &str) -> bool {
-    let objective = objective.to_lowercase();
-    let document = [
-        "créer un document",
-        "crée un document",
-        "rédiger un document",
-        "rédige un document",
-        "document de travail",
-        "create a document",
-        "write a document",
-        "draft a document",
-        "working document",
-        "document://",
-    ];
-    let file = [
-        ".html",
-        ".pdf",
-        ".docx",
-        ".xlsx",
-        "fichier final",
-        "final file",
-        "page html",
-    ];
-    let production = [
-        "génér", "generat", "cré", "create", "produ", "build", "écri", "write", "assembl",
-    ];
-    !document.iter().any(|marker| objective.contains(marker))
-        && !(file.iter().any(|marker| objective.contains(marker))
-            && production.iter().any(|marker| objective.contains(marker)))
 }
 
 #[cfg(test)]

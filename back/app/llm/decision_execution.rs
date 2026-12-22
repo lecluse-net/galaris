@@ -693,7 +693,7 @@ pub(super) fn text_request(
     let mut request = original.clone();
     request.llm_id = llm_id;
     request.prompt = format!(
-        "{}\n\nSelect exactly one criterion for each question. Return selections.\n{serialized}",
+        "{}\n\nDecision questions (JSON):\n{serialized}",
         original.prompt
     );
     request.output = Output::Registered { spec };

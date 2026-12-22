@@ -44,7 +44,7 @@ enum Phase {
 
 struct DispatcherFixture {
     held: bool,
-    clarify_first: bool,
+    high_quota: bool,
     truncated_decision: bool,
     peer: Mutex<Option<(i32, Uuid, bool)>>,
     started: Semaphore,
@@ -151,7 +151,7 @@ async fn serve_journey(journey: Journey) {
 async fn exercise_journey(pool: PgPool, journey: Journey) {
     let fixture = Arc::new(DispatcherFixture {
         held: matches!(journey, Journey::Held),
-        clarify_first: matches!(journey, Journey::Codex(codex::Scenario::ClarifiedQuota)),
+        high_quota: matches!(journey, Journey::Codex(codex::Scenario::HighQuota)),
         truncated_decision: matches!(
             journey,
             Journey::Codex(codex::Scenario::TruncatedDecision { .. })
@@ -782,13 +782,13 @@ async fn submit_work(
         native_text::occupy_agent_slot(&mut slot, source.agent).await;
     }
     let inspect_chat = matches!(journey, Journey::Codex(codex::Scenario::Execute));
-    if inspect_chat || fixture.clarify_first {
+    if inspect_chat || fixture.high_quota {
         sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
                      SELECT $1,id FROM privileges WHERE code IN ('CHAT_ACCESS','CONVERSATION_ACCESS','LLM_CALL_ACCESS','WORK_ACCESS')
                      ON CONFLICT DO NOTHING")
             .bind(source.role).execute(&pool).await.unwrap();
     }
-    if !inspect_chat && !fixture.clarify_first && !fixture.truncated_decision {
+    if !inspect_chat && !fixture.high_quota && !fixture.truncated_decision {
         fixture.release.add_permits(1);
     }
     let request = json!({"client_message_id":Uuid::new_v4(),"text":SUBMIT_DEMAND,"text_format":"composer","expected_deep":false,"language":"en"});
@@ -831,18 +831,10 @@ async fn submit_work(
             }
             fixture.release.add_permits(1);
         }
-        if fixture.clarify_first {
-            let (prompt, count, _) = clarification::pending(&pool, input).await;
-            assert_eq!(count, 1);
-            check_work_calls(client, &endpoint, &sender, work.unwrap(), false).await;
-            let answer = json!({
-                "client_message_id": Uuid::new_v4(), "text": clarification::FIRST_ANSWER,
-                "reply_to_message_id": prompt, "text_format":"composer",
-                "expected_deep": false, "language":"en"
-            });
-            clarification::reply_twice(client, &endpoint, &sender, &answer).await;
+        if fixture.high_quota {
             tokio::time::timeout(Duration::from_secs(20), fixture.started.acquire())
                 .await.expect("Work model should receive the tool receipt").unwrap().forget();
+            check_work_calls(client, &endpoint, &sender, work.unwrap(), false).await;
             let base = endpoint.split_once("/api/chat/").unwrap().0;
             let response = client.post(format!("{base}/api/work/activity")).bearer_auth(&sender)
                 .json(&json!({"work_ids":[work.unwrap()]})).send().await.unwrap()
@@ -854,7 +846,7 @@ async fn submit_work(
             assert!(live["messages"][0]["tool_result"].is_null());
         }
         codex::verify(&pool, input, &fixture, source.requester, scenario).await;
-        if fixture.clarify_first {
+        if fixture.high_quota {
             check_work_calls(client, &endpoint, &sender, work.unwrap(), true).await;
         }
         if inspect_chat {
@@ -1093,7 +1085,7 @@ async fn check_work_calls(
     endpoint: &str,
     sender: &str,
     work: Uuid,
-    resumed: bool,
+    settled: bool,
 ) {
     let base = endpoint.split_once("/api/chat/").unwrap().0;
     let url = format!("{base}/api/llm-calls?work_id={work}");
@@ -1104,12 +1096,8 @@ async fn check_work_calls(
         .iter()
         .filter(|c| c["purpose"] == "agent.dispatch")
         .collect();
-    assert_eq!(
-        dispatches.len(),
-        if resumed { 2 } else { 1 },
-        "Work dispatch history"
-    );
-    for (index, call) in dispatches.iter().enumerate() {
+    assert_eq!(dispatches.len(), 1, "Work dispatch history");
+    for call in dispatches {
         assert_eq!(call["work_id"], json!(work));
         assert_eq!(call["requested_model"], "decisions");
         assert_eq!(call["call_type"], "dispatch");
@@ -1117,23 +1105,10 @@ async fn check_work_calls(
         assert!(call.get("is_subscription").is_none());
         let answer: Value = serde_json::from_str(call["response_text"].as_str().unwrap()).unwrap();
         assert_eq!(answer["answers"]["dispatch"]["choice"], "EXEC:high");
-        assert_eq!(
-            answer["answers"]["organization"]["choice"],
-            if index == 0 { "clarify" } else { "direct" }
-        );
-        assert_eq!(
-            call["prompt"]
-                .as_str()
-                .unwrap()
-                .contains(clarification::FIRST_ANSWER),
-            index == 1
-        );
+        assert_eq!(answer["answers"]["organization"]["choice"], "direct");
+        assert!(call["prompt"].as_str().unwrap().contains(PREPARED_CONTEXT));
     }
-    if resumed {
-        assert_ne!(
-            dispatches[0]["work_attempt_id"],
-            dispatches[1]["work_attempt_id"]
-        );
+    if settled {
         assert_eq!(
             calls
                 .iter()

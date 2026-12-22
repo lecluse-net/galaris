@@ -525,7 +525,7 @@ async fn reserve(
         data["language"].as_str().unwrap_or("en"),
     );
     if data.get("native_service_skill").is_some() {
-        skill_admission::configure(&mut request, data["language"].as_str().unwrap_or("en"));
+        skill_admission::configure(tx, work.agent_id, &mut request, data["language"].as_str().unwrap_or("en")).await?;
     }
     if let Some(frozen) = work.paused_request {
         // A continuation retains its model and request budget. Only the

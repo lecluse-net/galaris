@@ -130,7 +130,7 @@ async fn postgres_work_http_explicit_plan_skips_dispatch_and_reuses_the_active_a
             .header(CONTENT_TYPE, "application/json")
             .header("X-Editorial-Profile-Version", "1")
             .body(json!({
-                "label":"Synthetic explicit plan", "objective":"<p>Complete the synthetic explicit plan with a written answer.</p>",
+                "label":"Synthetic explicit plan", "objective":"<p>Complete the synthetic explicit plan with a written answer explaining the phrase “write a document”.</p>",
                 "agent_id":agent,"forced_route":"PLAN","forced_effort":effort,
             }).to_string())
     };

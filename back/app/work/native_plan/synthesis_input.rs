@@ -6,19 +6,6 @@ use uuid::Uuid;
 
 use crate::app::dispatch::plan::PlanBrief;
 
-// Match the dedicated Python planner_service synthesis prompt.
-const SYSTEM_PROMPT: &str = concat!(
-    "You synthesize the overall result of a work that was split into steps. ",
-    "You receive the initial objective and the result of each step. Produce a ",
-    "coherent, complete, and concise final answer that satisfies the objective ",
-    "by integrating the step results. Do not invent anything: rely only on the ",
-    "provided results. If success criteria are provided, explicitly flag any ",
-    "criterion that is not fully met.",
-);
-const FAILURE_INSTRUCTIONS: &str = concat!(
-    "The plan failed. Preserve the exact failure cause, distinguish completed and skipped work, ",
-    "include the closing report and any requested question about retrying. Do not claim overall success.\n\n",
-);
 const MAX_STEP_RESULT_CHARS: usize = 12_000;
 
 pub(super) struct SynthesisLeaf<'a> {
@@ -67,6 +54,7 @@ pub(super) fn ordered_leaf_text<'a>(
 
 /// Return the system prompt and user prompt for the final plain-text inference.
 pub(super) fn synthesis_prompts(
+    instructions: &str,
     language: &str,
     work_objective: Option<&str>,
     work_label: &str,
@@ -81,9 +69,9 @@ pub(super) fn synthesis_prompts(
         .or_else(|| work_objective.filter(|value| !value.is_empty()))
         .unwrap_or(work_label);
 
-    let mut prompt = format!("Language: {language}\nWrite the final answer in this language.\n\n");
+    let mut prompt = format!("Language: {language}\n\n");
     if failed {
-        prompt.push_str(FAILURE_INSTRUCTIONS);
+        prompt.push_str("Plan status: failed\n\n");
     }
     writeln!(prompt, "Objective:\n{objective}\n").expect("writing to a String cannot fail");
     if let Some(brief) = brief {
@@ -107,7 +95,7 @@ pub(super) fn synthesis_prompts(
         .map_or(steps_block.len(), |(offset, _)| offset);
     prompt.push_str("Step results:\n");
     prompt.push_str(&steps_block[..end]);
-    (SYSTEM_PROMPT.to_owned(), prompt)
+    (instructions.to_owned(), prompt)
 }
 
 fn work_language(language: &str) -> &'static str {
@@ -129,12 +117,9 @@ fn strip(value: &str) -> &str {
 mod tests {
     use super::*;
 
-    // Both fixtures replay Python planner_service._aggregate_child_results and
-    // _synthesize with the real i18n catalogs and a captured run_structured call.
-    const PYTHON_SYSTEM: &str = "You synthesize the overall result of a work that was split into steps. You receive the initial objective and the result of each step. Produce a coherent, complete, and concise final answer that satisfies the objective by integrating the step results. Do not invent anything: rely only on the provided results. If success criteria are provided, explicitly flag any criterion that is not fully met.";
 
     #[test]
-    fn matches_python_for_a_french_brief_and_stored_leaf_result() {
+    fn renders_a_french_brief_and_stored_leaf_result() {
         let brief = PlanBrief {
             objective: "  Rédiger la conclusion  ".into(),
             success_criteria: vec![
@@ -156,6 +141,7 @@ mod tests {
             "en",
         );
         let (system, prompt) = synthesis_prompts(
+            "Custom synthesis",
             " FR ",
             Some("<p>Objectif durable</p>"),
             "Secours",
@@ -164,15 +150,15 @@ mod tests {
             false,
         );
         assert_eq!(block, "### Étape α\nCafé et β\nFin");
-        assert_eq!(system, PYTHON_SYSTEM);
+        assert_eq!(system, "Custom synthesis");
         assert_eq!(
             prompt,
-            "Language: fr\nWrite the final answer in this language.\n\nObjective:\nRédiger la conclusion\n\nSuccess criteria:\n- Citer l’élément β\n- Répondre brièvement\n\nStep results:\n### Étape α\nCafé et β\nFin"
+            "Language: fr\n\nObjective:\nRédiger la conclusion\n\nSuccess criteria:\n- Citer l’élément β\n- Répondre brièvement\n\nStep results:\n### Étape α\nCafé et β\nFin"
         );
     }
 
     #[test]
-    fn matches_python_for_a_failed_leaf_without_a_result_in_the_work_language() {
+    fn renders_a_failed_leaf_without_a_result_in_the_work_language() {
         let brief = PlanBrief {
             objective: "   ".into(),
             success_criteria: vec!["  ".into()],
@@ -190,6 +176,7 @@ mod tests {
             "fr",
         );
         let (system, prompt) = synthesis_prompts(
+            "Custom synthesis",
             "zh",
             None,
             "Objectif de secours",
@@ -201,10 +188,10 @@ mod tests {
             block,
             "### Étape héritée (galaris://work/00000000-0000-0000-0000-000000000002)\n(aucun résultat)"
         );
-        assert_eq!(system, PYTHON_SYSTEM);
+        assert_eq!(system, "Custom synthesis");
         assert_eq!(
             prompt,
-            "Language: zh\nWrite the final answer in this language.\n\nThe plan failed. Preserve the exact failure cause, distinguish completed and skipped work, include the closing report and any requested question about retrying. Do not claim overall success.\n\nObjective:\nObjectif de secours\n\nStep results:\n### Étape héritée (galaris://work/00000000-0000-0000-0000-000000000002)\n(aucun résultat)"
+            "Language: zh\n\nPlan status: failed\n\nObjective:\nObjectif de secours\n\nStep results:\n### Étape héritée (galaris://work/00000000-0000-0000-0000-000000000002)\n(aucun résultat)"
         );
     }
 
@@ -213,6 +200,7 @@ mod tests {
         let expected = "é".repeat(12_000);
         let steps = format!("{expected}尾");
         let (_, prompt) = synthesis_prompts(
+            "Custom synthesis",
             "fr-CA",
             Some("<p>Objectif</p>"),
             "Fallback",
@@ -223,7 +211,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "Language: en\nWrite the final answer in this language.\n\nObjective:\n<p>Objectif</p>\n\nStep results:\n{expected}"
+                "Language: en\n\nObjective:\n<p>Objectif</p>\n\nStep results:\n{expected}"
             )
         );
     }

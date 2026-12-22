@@ -184,6 +184,10 @@ async fn update(
         let value = parameter
             .normalize(requested, super::is_dev())
             .map_err(|message| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+        if current_digest.is_some() && let Some(text) = value.as_deref() {
+            super::prompt::render(text, "", &[])
+                .map_err(|message| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, message))?;
+        }
         let stored = match value {
             Some(value) if parameter.secret && !value.is_empty() => Some(
                 state

@@ -1362,7 +1362,7 @@ async fn admit_call(
     }
     if matches!(next_call, Some(NextCall::RecoverWork(_))) {
         let prompt=scope.eager_system_prompt.get_or_insert_with(||request.system_prompt.clone());
-        prompt.push_str("\n\nThe user interrupted the previous generation. Continue this work within its original budget. Discard unfinished reasoning. Reuse recorded evidence and never repeat completed effects. Resolve the remaining uncertainty or explain the precise blocker.");
+        prompt.push_str("\n\nRecovery context: previous generation interrupted by the user.");
         store.record_effective_system_prompt_in(&mut transaction,&claim.lease,call_id,prompt).await?;
     }
     if scope.work_lease.is_some() {

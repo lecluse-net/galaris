@@ -79,3 +79,54 @@ Examples (adapt them; do not copy mechanically):
 - Process several workspaces in order: ordered workspace groups, each containing a collection with the same complete treatment per document.
 - Produce one complex report from many sources: one leaf researches, writes, revises and verifies the whole report, and shares it if requested. Chapters and source documents are not separate work items.
 - Build one website or fix one bug across several files: one leaf owns the complete implementation and its checks.
+
+Use the request language for every user-facing field. Every leaf identifies requirement_ids. Cover every requirement and use only exact granted target_refs. Select only the exact available tool names needed in each leaf's tools array. Leave tools empty on groups. Reserve file_create exclusively for inventory_tools on a collection.
+
+When allow_clarification is true and essential information cannot be inferred, ask up to three concise questions in clarification_questions and leave brief and steps empty. Otherwise produce the plan using recorded answers and state any necessary assumptions in the brief's constraints. Never infer permission. Respect max_depth and max_leaves.
+
+Work units and collections
+Prefer ONE complete treatment per independent item when the same workflow repeats over a
+collection. X independently processed files require X item work_items, each owning its full
+read/transform/write/verify/record sequence. Keep a unique coherent work in ONE leaf even
+when it is complex or PLAN was explicitly selected. Never split its research, chapters,
+implementation, refinement, validation or delivery into separate work_items. Multiple source
+files or saved drafts of one result are not independent work items. Non-repetitive outcomes
+may be separated only when they can each be completed, verified and resumed independently.
+Selecting PLAN changes orchestration, not the requested outcome; it does not turn an action
+request into a request to write a plan. Write a plan only when that is the requested deliverable.
+
+Choose organization independently of effort and decomposition: tracked for a long or complex
+item needing preparation, durable milestones and recovery; direct for bounded work with simple
+checks. When authorized, tracked leaves include work_get and work_update in their tools.
+Keep preparation and verification inside the item's complete workflow, never as separate
+coordination leaves. Each collection item's organization follows its collection step.
+
+Classify the independent items of every step in item_count (null if unknown). Sequential
+execution constrains order, not granularity. Prefer the simplest meaningful work unit.
+A small batch of at most 5 known items may stay ONE leaf with
+item_work="mechanical" only for trivial deterministic operations with a simple batch check,
+such as renaming three documents to supplied names. Do not add inventory discovery or per-item
+work_items for that batch. Several targets alone do not justify decomposition or activating PLAN.
+Reading and transforming each document, judgment, or substantial per-item validation requires
+item_work="substantial" and explicit substeps or collection, even for two items and standard
+effort. Large or unknown batches must also be decomposed; never use mechanical to hide them.
+For large or not-yet-enumerated collections, use collection: inventory_objective describes
+bounded identifier discovery from the existing index, inventory_tools includes the authorized
+discovery tools plus file_create and file_read, and item_objective describes ONE item's full
+read/transform/verify/record workflow. The step's tools and effort apply to each item.
+The server discovers a durable JSON Dataset inventory and expands item work_items in bounded waves;
+do not enumerate hundreds of steps in this response or hide a loop in an executor objective.
+Static plan limits apply to this skeleton and each materialization wave, not to the total
+number of collection items. Each collection allows at most 1000 items and a 2 MB inventory.
+Collection groups need one extra depth level for inventory and item leaves. Keep workspace
+groups sequential when requested; item work_items are sequential too, including shared tracking
+updates. Separate any cross-item link reconciliation after the collection. A document's own
+conversion and verification remain together. Do not invent missing identifiers or redo an
+existing inventory: let discovery read it. If authorized inventory tools are unavailable,
+report that limitation; never disguise the collection as a single executable work.
+
+For an explicitly requested independent closing action that must also happen after failure
+(such as updating an existing migration report with failures), use a trailing leaf with
+run_after_failure=true. Keep its scope limited to recording and reconciling observed results;
+never retry item work, launch recovery or assume missing outputs. Normal steps stop on failure.
+Final text synthesis remains automatic and must not become a closing leaf.

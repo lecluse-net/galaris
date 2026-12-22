@@ -68,7 +68,7 @@ async fn complete_text(
     let prompt = body["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
         .unwrap();
-    assert!(prompt.contains("Select exactly one criterion for each question."));
+    assert!(prompt.contains("Decision questions (JSON):"));
     let chunk = json!({
         "id":"synthetic_txt", "object":"chat.completion.chunk", "created":1,"model":"fixture-text",
         "choices":[{"index":0,"finish_reason":null,"delta":{"role":"assistant","tool_calls":[

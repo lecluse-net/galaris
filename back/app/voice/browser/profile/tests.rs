@@ -42,16 +42,16 @@ fn browser_voice_profile_denies_other_modes_mismatched_accounts_and_invalid_cred
         "invalid\nvalue".into(),
         "gAAAA-deformed".into(),
     ] {
-        assert!(selection(base, key).resolve(&cipher, "en").is_none());
+        assert!(selection(base, key).resolve(&cipher, "en", "Synthetic voice", "Welcome".into()).is_none());
     }
     assert!(
         selection("http://garden.example/v1", "synthetic".into())
-            .resolve(&cipher, "en")
+            .resolve(&cipher, "en", "Synthetic voice", "Welcome".into())
             .is_none()
     );
     assert!(
         selection(base, "synthetic".into())
-            .resolve(&cipher, "en")
+            .resolve(&cipher, "en", "Synthetic voice", "Welcome".into())
             .is_some()
     );
 }
@@ -89,6 +89,7 @@ async fn browser_voice_profile_opens_the_selected_voice_and_greets_the_caller() 
                 .unwrap()
                 .contains("Iris Garden")
         );
+        assert!(session["instructions"].as_str().unwrap().starts_with("Synthetic voice\n\nAgent:"));
         ws.send(Message::Text(
             json!({"type":"session.updated"}).to_string().into(),
         ))
@@ -98,11 +99,11 @@ async fn browser_voice_profile_opens_the_selected_voice_and_greets_the_caller() 
             serde_json::from_slice(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
         assert_eq!(
             greeting,
-            json!({"type":"response.create","response":{"instructions":"allo?"}})
+            json!({"type":"response.create","response":{"instructions":"Bonjour"}})
         );
     });
     let profile = selection(&base, cipher.encrypt("synthetic-token"))
-        .resolve(&cipher, "fr-FR")
+        .resolve(&cipher, "fr-FR", "Synthetic voice", "Bonjour".into())
         .unwrap();
     let session = profile.connect().await.unwrap();
     provider.await.unwrap();

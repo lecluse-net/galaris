@@ -9,6 +9,11 @@ les [menus et parcours](navigation.md).
 
 Pour retrouver un travail lancé depuis le Chat, ouvrez le travail depuis la discussion ou dans **Superviser → Activité → Travaux**. Comparez la demande initiale au résultat. Pour un envoi, consultez le reçu de livraison lorsqu’il est disponible. Pour un document, ouvrez le lien et vérifiez le contenu avec votre compte.
 
+Dans le texte enregistré d’une réponse de l’agent, les liens reconnus vers les ressources
+de cette installation utilisent leur URI native, comme `file://…` ou `galaris://work/…`.
+À l’affichage, le lecteur Markdown peut convertir ces références en liens de navigation
+vers cette installation. Les adresses externes et les droits d’accès restent inchangés.
+
 | Ce que vous voyez | Action |
 |---|---|
 | L’agent attend une précision | Utilisez **Répondre** sur la [question du travail](#reply-to-work). |
@@ -364,9 +369,9 @@ Lorsqu’un travail de Process pose une question en cours d’activité, les deu
 espacées davantage, après environ un jour puis trois jours. Les relances portent la référence
 de la question initiale et cessent dès que la réponse est enregistrée.
 
-Le travail conserve les précisions déjà données. Après votre réponse, le service de décision
-ne peut plus redemander le même cadrage général. Un modèle texte peut poser une question
-différente si une ambiguïté essentielle subsiste. Le travail attend alors votre réponse.
+Le travail conserve vos réponses. Le Chat affiche directement la question rédigée par
+le modèle. Si une information essentielle manque encore, le modèle peut poser une
+question différente. Le serveur ne fournit aucune question par défaut.
 Une ancienne réponse ne résout pas la nouvelle question. Une question impossible à transmettre
 ou expirée sans réponse termine le travail en erreur, sans travail ni réessai automatique.
 Un réessai explicite repasse par le routage. Pour le cadrage d’un

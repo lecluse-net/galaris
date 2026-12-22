@@ -11,7 +11,7 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 39 declared frontend modules;
-- 710 backend dependency edges;
+- 711 backend dependency edges;
 - 239 frontend dependency edges;
 - 449 edges between `app`/`bridge` domains;
 - 114 directly bidirectional domain pairs;
@@ -27,7 +27,7 @@ tests remain authoritative for behavior.
 | Module | Layer | Conditional | Exists | Rust files |
 |---|---|---:|---:|---|
 | `core.dbadmin` | core | no | yes | `backup.rs`, `contraction.rs`, `contraction_tests.rs`, `dataset.rs`, `dataset_schedule.rs`, `diagnostics.rs`, `directory.rs`, `internal_secrets.rs`, `maintenance.rs`, `mod.rs`, `model.rs`, `model_objects_tests.rs`, `models.rs`, `module_actions.rs`, `reference.rs`, `replication.rs`, `roles.rs`, `row_security_tests.rs`, `schema_projection.rs`, `table.rs`, `triggers.rs`, `volume.rs` |
-| `core.params` | core | no | yes | `administration.rs`, `crypto.rs`, `definitions.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `routes.rs`, `store.rs`, `web_push.rs` |
+| `core.params` | core | no | yes | `administration.rs`, `crypto.rs`, `definitions.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `prompt.rs`, `routes.rs`, `store.rs`, `web_push.rs` |
 | `core.user` | core | no | yes | `accounts.rs`, `avatars.rs`, `bearer.rs`, `directory.rs`, `invitations.rs`, `lifecycle.rs`, `login.rs`, `mfa.rs`, `mod.rs`, `models.rs`, `password.rs`, `privileges.rs`, `session_reads.rs`, `sessions.rs`, `smtp.rs`, `tokens.rs` |
 | `core.authorize` | core | no | yes | `access_observer_tests.rs`, `accessors.rs`, `account_assignments.rs`, `audience.rs`, `catalogue.rs`, `catalogue_admin.rs`, `default_lists.rs`, `migration.rs`, `mod.rs`, `models.rs`, `privileges.rs` |
 | `core.team` | core | no | yes | `administration.rs`, `catalogue.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `tests.rs`, `user_memberships.rs` |
@@ -36,7 +36,7 @@ tests remain authoritative for behavior.
 | `app.services` | app | no | yes | `administration.rs`, `agent_admin_request.rs`, `agent_capabilities.rs`, `agent_connections.rs`, `assistant_installation.rs`, `authorization_read.rs`, `authorization_read_router.rs`, `authorization_views.rs`, `builtin_calendar.rs`, `builtin_console.rs`, `builtin_documentation.rs`, `calendar.rs`, `catalog_icon.rs`, `catalog_validation.rs`, `configuration_fields.rs`, `context_revocation.rs`, `conversation_policy_migration.rs`, `deferred.rs`, `definition_update.rs`, `delegated_connections.rs`, `delegated_definition.rs`, `discovery.rs`, `external_mcp.rs`, `global_policy.rs`, `inventory_router.rs`, `legacy_service_administration.rs`, `legacy_service_families.rs`, `legacy_service_migration.rs`, `legacy_service_names.rs`, `legacy_work_policies.rs`, `management_read.rs`, `mandatory.rs`, `mod.rs`, `models.rs`, `naming_migration.rs`, `native_capabilities.rs`, `parameter_schema.rs`, `persisted_tool_call.rs`, `privileges.rs`, `protocol_catalogue.rs`, `rest.rs`, `runtime_authorizations.rs`, `runtime_grants.rs`, `runtime_permissions.rs`, `service_catalogue.rs`, `service_change.rs`, `service_detail.rs`, `service_reads.rs`, `setup_status.rs`, `team_directory.rs` |
 | `app.plugin` | app | no | yes | `archive.rs`, `catalogue.rs`, `maintenance.rs`, `manifest.rs`, `mod.rs`, `models.rs`, `operations.rs`, `presets.rs`, `privileges.rs`, `provider.rs`, `provider_tests.rs`, `registry.rs`, `router.rs`, `samples.rs` |
 | `app.documentation` | app | no | yes | `catalogue.rs`, `corpus.rs`, `indexing.rs`, `mod.rs`, `models.rs`, `readiness.rs`, `search.rs`, `snapshots.rs`, `tests.rs` |
-| `app.agent` | app | no | yes | `archive.rs`, `avatar.rs`, `creation.rs`, `dbadmin.rs`, `defaults.rs`, `dialogue.rs`, `directory.rs`, `edit.rs`, `entities.rs`, `management_read.rs`, `manager_transfer.rs`, `memory_source.rs`, `mod.rs`, `models.rs`, `openai.rs`, `preparation.rs`, `privileges.rs`, `setup_status.rs`, `share_directory.rs`, `team_membership.rs` |
+| `app.agent` | app | no | yes | `archive.rs`, `avatar.rs`, `creation.rs`, `dbadmin.rs`, `defaults.rs`, `dialogue.rs`, `directory.rs`, `edit.rs`, `entities.rs`, `management_read.rs`, `manager_transfer.rs`, `memory_source.rs`, `mod.rs`, `models.rs`, `openai.rs`, `preparation.rs`, `privileges.rs`, `prompts.rs`, `setup_status.rs`, `share_directory.rs`, `team_membership.rs` |
 | `app.share` | app | no | yes | `cache.rs`, `mod.rs`, `models.rs`, `policy.rs` |
 | `app.harness` | app | no | yes | `checkpoint.rs`, `contracts.rs`, `decision.rs`, `events.rs`, `inference.rs`, `mod.rs`, `native_skills.rs`, `structured_output.rs` |
 | `app.harnesses` | app | no | yes | `administration.rs`, `catalogue.rs`, `changes.rs`, `configuration.rs`, `dbadmin.rs`, `endpoints.rs`, `external.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `router.rs` |
@@ -151,7 +151,7 @@ tests remain authoritative for behavior.
 
 | Source | Target | Files |
 |---|---|---|
-| `app.agent` | `app.connection` | `back/app/agent/creation.rs`, `back/app/agent/directory/management/references.rs` |
+| `app.agent` | `app.connection` | `back/app/agent/creation.rs`, `back/app/agent/directory/management/references.rs`, `back/app/agent/prompts.rs` |
 | `app.agent` | `app.console` | `back/app/agent/creation.rs` |
 | `app.agent` | `app.dispatch` | `back/app/agent/edit.rs`, `back/app/agent/execution/observe.rs` |
 | `app.agent` | `app.document` | `back/app/agent/directory/management/portrait.rs`, `back/app/agent/directory/management/references.rs`, `back/app/agent/edit.rs` |
@@ -171,7 +171,7 @@ tests remain authoritative for behavior.
 | `app.agent` | `core.dbadmin` | `back/app/agent/dbadmin.rs`, `back/app/agent/models.rs` |
 | `app.agent` | `core.events` | `back/app/agent/archive.rs`, `back/app/agent/avatar/generation.rs`, `back/app/agent/preparation/catalogue.rs` |
 | `app.agent` | `core.http` | `back/app/agent/creation/editorial.rs`, `back/app/agent/management_read.rs`, `back/app/agent/manager_transfer.rs` |
-| `app.agent` | `core.params` | `back/app/agent/defaults.rs`, `back/app/agent/directory/management.rs`, `back/app/agent/directory/management/references.rs`, `back/app/agent/openai.rs` |
+| `app.agent` | `core.params` | `back/app/agent/defaults.rs`, `back/app/agent/directory/management.rs`, `back/app/agent/directory/management/references.rs`, `back/app/agent/openai.rs`, `back/app/agent/prompts.rs` |
 | `app.agent` | `core.storage` | `back/app/agent/directory/management/portrait.rs` |
 | `app.agent` | `core.store` | `back/app/agent/preparation/titles.rs` |
 | `app.agent` | `core.team` | `back/app/agent/creation/preferences.rs`, `back/app/agent/team_membership.rs` |
@@ -255,7 +255,7 @@ tests remain authoritative for behavior.
 | `app.console` | `core.dbadmin` | `back/app/console/models.rs` |
 | `app.console` | `core.http` | `back/app/console/bound/editor.rs`, `back/app/console/bound/editor/endpoint.rs`, `back/app/console/native.rs`, `back/app/console/router.rs` |
 | `app.console` | `core.params` | `back/app/console/bound.rs`, `back/app/console/bound/command.rs`, `back/app/console/files.rs`, `back/app/console/native.rs`, `back/app/console/transport.rs` |
-| `app.contact` | `app.agent` | `back/app/contact/mcp.rs`, `back/app/contact/router.rs` |
+| `app.contact` | `app.agent` | `back/app/contact/acquisition.rs`, `back/app/contact/mcp.rs`, `back/app/contact/router.rs` |
 | `app.contact` | `app.connection` | `back/app/contact/books.rs`, `back/app/contact/carddav.rs` |
 | `app.contact` | `app.conversation` | `back/app/contact/acquisition/source.rs` |
 | `app.contact` | `app.harness` | `back/app/contact/acquisition.rs` |
@@ -303,7 +303,7 @@ tests remain authoritative for behavior.
 | `app.conversation` | `core.websocket` | `back/app/conversation/activity.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/deep_text_admission/pending_text.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/external_deep.rs` |
 | `app.dataset` | `app.document` | `back/app/dataset/router.rs`, `back/app/dataset/router/postgres.rs` |
 | `app.dataset` | `app.share` | `back/app/dataset/router.rs` |
-| `app.document` | `app.agent` | `back/app/document/create.rs`, `back/app/document/data_lifecycle/sharing_changes.rs`, `back/app/document/library_facets.rs`, `back/app/document/owner_options.rs`, `back/app/document/ownership.rs`, `back/app/document/ownership/batch.rs`, `back/app/document/references.rs`, `back/app/document/sharing_level.rs`, `back/app/document/source.rs` |
+| `app.document` | `app.agent` | `back/app/document/create.rs`, `back/app/document/data_lifecycle/sharing_changes.rs`, `back/app/document/library_facets.rs`, `back/app/document/owner_options.rs`, `back/app/document/ownership.rs`, `back/app/document/ownership/batch.rs`, `back/app/document/references.rs`, `back/app/document/sharing_level.rs`, `back/app/document/source.rs`, `back/app/document/summary.rs` |
 | `app.document` | `app.browser` | `back/app/document/export_pdf.rs` |
 | `app.document` | `app.connection` | `back/app/document/file_search.rs` |
 | `app.document` | `app.conversation` | `back/app/document/chat.rs` |
@@ -328,7 +328,7 @@ tests remain authoritative for behavior.
 | `app.document` | `core.websocket` | `back/app/document/file_change.rs`, `back/app/document/goal_tracking.rs`, `back/app/document/mod.rs`, `back/app/document/realtime.rs`, `back/app/document/topic_assignment.rs` |
 | `app.documentation` | `core.dbadmin` | `back/app/documentation/models.rs` |
 | `app.documentation` | `core.params` | `back/app/documentation/indexing.rs` |
-| `app.dream` | `app.agent` | `back/app/dream/live/scheduler.rs`, `back/app/dream/manual.rs` |
+| `app.dream` | `app.agent` | `back/app/dream/live.rs`, `back/app/dream/live/scheduler.rs`, `back/app/dream/manual.rs` |
 | `app.dream` | `app.browser` | `back/app/dream/thumbnail/render.rs` |
 | `app.dream` | `app.contact` | `back/app/dream/scheduler/publisher/attachments.rs` |
 | `app.dream` | `app.conversation` | `back/app/dream/live/scheduler.rs` |
@@ -379,7 +379,7 @@ tests remain authoritative for behavior.
 | `app.file_share` | `core.storage` | `back/app/file_share/analysis.rs`, `back/app/file_share/browser.rs`, `back/app/file_share/catalogue_resources/preview/providers.rs`, `back/app/file_share/catalogue_resources/preview/render.rs`, `back/app/file_share/chat_image.rs`, `back/app/file_share/console_browser/chat.rs`, `back/app/file_share/downloads.rs`, `back/app/file_share/downloads/thumbnail.rs`, `back/app/file_share/file_access.rs`, `back/app/file_share/managed.rs`, `back/app/file_share/pdf.rs`, `back/app/file_share/personal.rs` |
 | `app.file_share` | `core.user` | `back/app/file_share/chat_image.rs`, `back/app/file_share/console_browser/mail.rs`, `back/app/file_share/media.rs`, `back/app/file_share/mod.rs` |
 | `app.file_share` | `core.websocket` | `back/app/file_share/indexing/runs.rs`, `back/app/file_share/indexing/start.rs`, `back/app/file_share/observations.rs` |
-| `app.goal` | `app.agent` | `back/app/goal/commands.rs`, `back/app/goal/mcp.rs`, `back/app/goal/mcp/question/external.rs`, `back/app/goal/retrospective.rs` |
+| `app.goal` | `app.agent` | `back/app/goal/commands.rs`, `back/app/goal/judgement.rs`, `back/app/goal/manual_run/context.rs`, `back/app/goal/mcp.rs`, `back/app/goal/mcp/question/external.rs`, `back/app/goal/retrospective.rs` |
 | `app.goal` | `app.contact` | `back/app/goal/referrers.rs` |
 | `app.goal` | `app.document` | `back/app/goal/commands.rs`, `back/app/goal/mcp.rs`, `back/app/goal/retrospective.rs` |
 | `app.goal` | `app.harness` | `back/app/goal/calendar.rs` |
@@ -426,7 +426,7 @@ tests remain authoritative for behavior.
 | `app.incident` | `core.dbadmin` | `back/app/incident/models.rs` |
 | `app.incident` | `core.http` | `back/app/incident/router.rs` |
 | `app.incident` | `core.params` | `back/app/incident/retention.rs` |
-| `app.lab` | `app.agent` | `back/app/lab/datasets/from_work/work_analysis/configuration.rs`, `back/app/lab/datasets/runs/start/configuration.rs`, `back/app/lab/from_message.rs`, `back/app/lab/mcp/topic_range.rs`, `back/app/lab/process_campaign.rs`, `back/app/lab/process_campaign/generate.rs`, `back/app/lab/process_campaign/start.rs`, `back/app/lab/process_campaign/worker.rs`, `back/app/lab/sources.rs` |
+| `app.lab` | `app.agent` | `back/app/lab/datasets/create.rs`, `back/app/lab/datasets/from_work/work_analysis/configuration.rs`, `back/app/lab/datasets/runs/start/configuration.rs`, `back/app/lab/from_message.rs`, `back/app/lab/mcp/topic_range.rs`, `back/app/lab/process_campaign.rs`, `back/app/lab/process_campaign/generate.rs`, `back/app/lab/process_campaign/start.rs`, `back/app/lab/process_campaign/worker.rs`, `back/app/lab/sources.rs` |
 | `app.lab` | `app.connection` | `back/app/lab/from_message.rs`, `back/app/lab/mcp/topic_range.rs` |
 | `app.lab` | `app.conversation` | `back/app/lab/mcp/source_import/executor.rs` |
 | `app.lab` | `app.dispatch` | `back/app/lab/datasets/case_edit.rs`, `back/app/lab/datasets/preview/dispatcher.rs`, `back/app/lab/mcp/source_import/dispatch.rs` |
@@ -451,7 +451,7 @@ tests remain authoritative for behavior.
 | `app.lab` | `core.params` | `back/app/lab/datasets/case_edit.rs`, `back/app/lab/datasets/from_work/work_analysis/configuration.rs`, `back/app/lab/datasets/preview.rs`, `back/app/lab/mcp/change.rs`, `back/app/lab/mcp/operation.rs` |
 | `app.lab` | `core.user` | `back/app/lab/process_campaign.rs`, `back/app/lab/process_campaign/start.rs`, `back/app/lab/process_campaign/worker.rs`, `back/app/lab/work/analysis.rs`, `back/app/lab/worker/interactive/access.rs` |
 | `app.lab` | `core.websocket` | `back/app/lab/datasets/runs/resume.rs`, `back/app/lab/mcp/operation.rs`, `back/app/lab/process_campaign/start.rs`, `back/app/lab/scheduler.rs` |
-| `app.llm` | `app.agent` | `back/app/llm/analysis_read.rs`, `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/responses.rs`, `back/app/llm/chat_proxy/responses/compact.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/chat_speech/message.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/process.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/tools/summary.rs` |
+| `app.llm` | `app.agent` | `back/app/llm/analysis_read.rs`, `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/responses.rs`, `back/app/llm/chat_proxy/responses/compact.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/chat_speech/message.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/process.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/tools/process.rs`, `back/app/llm/worker/tools/summary.rs` |
 | `app.llm` | `app.chat` | `back/app/llm/worker/tools/screenshot.rs` |
 | `app.llm` | `app.contact` | `back/app/llm/worker/tools/summary.rs` |
 | `app.llm` | `app.conversation` | `back/app/llm/embedded_anthropic/gateway.rs`, `back/app/llm/store/journal/codex_retry.rs`, `back/app/llm/store/journal/profile_fallback.rs`, `back/app/llm/store/profile_controls.rs` |
@@ -733,7 +733,7 @@ tests remain authoritative for behavior.
 | `app.voice` | `core.health` | `back/app/voice/ownership.rs` |
 | `app.voice` | `core.http` | `back/app/voice/history/export.rs`, `back/app/voice/listeners.rs` |
 | `app.voice` | `core.websocket` | `back/app/voice/deletion.rs`, `back/app/voice/hangup.rs`, `back/app/voice/listeners/outgoing.rs` |
-| `app.work` | `app.agent` | `back/app/work/legacy_recovery.rs`, `back/app/work/native_control.rs`, `back/app/work/native_create.rs`, `back/app/work/native_edit.rs`, `back/app/work/native_text/catalog.rs`, `back/app/work/native_text/delegation.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/openai.rs`, `back/app/work/scheduled_admission.rs` |
+| `app.work` | `app.agent` | `back/app/work/legacy_recovery.rs`, `back/app/work/native_control.rs`, `back/app/work/native_create.rs`, `back/app/work/native_edit.rs`, `back/app/work/native_plan/activate.rs`, `back/app/work/native_plan/context.rs`, `back/app/work/native_plan/reserve.rs`, `back/app/work/native_plan/synthesis.rs`, `back/app/work/native_plan/workflow/recovery.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/catalog.rs`, `back/app/work/native_text/delegation.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/openai.rs`, `back/app/work/scheduled_admission.rs`, `back/app/work/skill_admission.rs` |
 | `app.work` | `app.connection` | `back/app/work/native_text/delegation.rs`, `back/app/work/progress/conversation.rs`, `back/app/work/project.rs` |
 | `app.work` | `app.contact` | `back/app/work/inference.rs`, `back/app/work/inference/tool_effects.rs`, `back/app/work/legacy_dispatch.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/runtime/clarification.rs` |
 | `app.work` | `app.conversation` | `back/app/work/inference.rs`, `back/app/work/native_read.rs` |
@@ -758,7 +758,7 @@ tests remain authoritative for behavior.
 | `app.work` | `core.editorial` | `back/app/work/native_create.rs`, `back/app/work/native_create/editorial.rs`, `back/app/work/native_read/activity.rs`, `back/app/work/native_text.rs`, `back/app/work/progress/read/diagnostics.rs`, `back/app/work/resources.rs`, `back/app/work/scheduled_admission.rs` |
 | `app.work` | `core.health` | `back/app/work/native_text/runtime.rs` |
 | `app.work` | `core.http` | `back/app/work/project.rs` |
-| `app.work` | `core.params` | `back/app/work/execution/approval.rs`, `back/app/work/execution/checkpoint.rs`, `back/app/work/inference/tool_effects.rs`, `back/app/work/native_budget.rs`, `back/app/work/native_create.rs`, `back/app/work/native_plan/activate.rs`, `back/app/work/native_plan/advance.rs`, `back/app/work/native_plan/reserve.rs`, `back/app/work/native_plan/synthesis.rs`, `back/app/work/native_plan/workflow.rs`, `back/app/work/native_plan/workflow/closing.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/catalog.rs`, `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/delegation.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/runtime.rs`, `back/app/work/progress/external.rs`, `back/app/work/scheduled_admission.rs` |
+| `app.work` | `core.params` | `back/app/work/execution/approval.rs`, `back/app/work/execution/checkpoint.rs`, `back/app/work/inference/tool_effects.rs`, `back/app/work/native_budget.rs`, `back/app/work/native_create.rs`, `back/app/work/native_plan/activate.rs`, `back/app/work/native_plan/advance.rs`, `back/app/work/native_plan/context.rs`, `back/app/work/native_plan/reserve.rs`, `back/app/work/native_plan/synthesis.rs`, `back/app/work/native_plan/workflow.rs`, `back/app/work/native_plan/workflow/closing.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/catalog.rs`, `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/delegation.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/runtime.rs`, `back/app/work/progress/external.rs`, `back/app/work/scheduled_admission.rs` |
 | `app.work` | `core.user` | `back/app/work/native_control.rs`, `back/app/work/native_create.rs`, `back/app/work/native_read.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/retry.rs` |
 | `app.work` | `core.websocket` | `back/app/work/collaboration.rs`, `back/app/work/control.rs`, `back/app/work/execution.rs`, `back/app/work/execution/approval.rs`, `back/app/work/native_control.rs`, `back/app/work/native_create.rs`, `back/app/work/native_create/process_wait.rs`, `back/app/work/native_edit.rs`, `back/app/work/native_plan/advance.rs`, `back/app/work/native_retention.rs`, `back/app/work/native_router.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/delegation.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/external/children.rs`, `back/app/work/native_text/external/waiting.rs`, `back/app/work/native_text/initial.rs`, `back/app/work/native_text/retry.rs`, `back/app/work/native_text/retry/approval.rs`, `back/app/work/native_text/runtime.rs`, `back/app/work/native_text/runtime/active.rs`, `back/app/work/native_text/runtime/clarification.rs`, `back/app/work/native_text/runtime/clarification/planner.rs`, `back/app/work/native_text/runtime/pause.rs`, `back/app/work/progress.rs`, `back/app/work/progress/amendment.rs`, `back/app/work/scheduled_admission.rs`, `back/app/work/scheduled_admission/referrer.rs`, `back/app/work/service_deleted.rs` |
 | `bridge.affine` | `core.params` | `back/bridge/affine.rs` |
@@ -1030,9 +1030,9 @@ tests remain authoritative for behavior.
 | `app/project` | `core/websocket` | `front/app/project/useProjectReader.ts` |
 | `app/services` | `app/agent` | `front/app/services/components/ServiceMcpDiagnosticDialog.vue` |
 | `app/services` | `core/api` | `front/app/services/components/ServiceGlobalParameters.vue`, `front/app/services/components/ServiceImportDialog.vue`, `front/app/services/components/ServiceMcpDiagnosticDialog.vue`, `front/app/services/components/ServicesList.vue`, `front/app/services/services/serviceApi.ts`, `front/app/services/stores/serviceStore.ts` |
-| `app/services` | `core/authorize` | `front/app/services/components/MatrixServiceSetup.vue`, `front/app/services/components/ServiceCatalog.vue`, `front/app/services/components/ServiceGlobalParameters.vue`, `front/app/services/components/ServicesList.vue`, `front/app/services/components/TelegramServiceSetup.vue`, `front/app/services/components/ToolInventory.vue`, `front/app/services/navigation.ts` |
+| `app/services` | `core/authorize` | `front/app/services/components/MatrixServiceSetup.vue`, `front/app/services/components/PromptServiceSelect.vue`, `front/app/services/components/ServiceCatalog.vue`, `front/app/services/components/ServiceGlobalParameters.vue`, `front/app/services/components/ServicesList.vue`, `front/app/services/components/TelegramServiceSetup.vue`, `front/app/services/components/ToolInventory.vue`, `front/app/services/navigation.ts` |
 | `app/services` | `core/navigation` | `front/app/services/components/ServiceIcon.vue`, `front/app/services/components/ServiceIdentityIcon.vue`, `front/app/services/navigation.ts` |
-| `app/services` | `core/util` | `front/app/services/components/ServiceCard.vue`, `front/app/services/components/ServiceConversationTools.vue`, `front/app/services/components/ServiceGlobalParameters.vue`, `front/app/services/components/ServiceImportDialog.vue`, `front/app/services/components/ServiceMcpDiagnosticDialog.vue`, `front/app/services/components/ServicesList.vue`, `front/app/services/components/ToolInventory.vue`, `front/app/services/components/ToolInventoryTable.vue`, `front/app/services/index.ts`, `front/app/services/stores/serviceStore.ts` |
+| `app/services` | `core/util` | `front/app/services/components/ServiceCard.vue`, `front/app/services/components/ServiceConversationTools.vue`, `front/app/services/components/ServiceGlobalParameters.vue`, `front/app/services/components/ServiceImportDialog.vue`, `front/app/services/components/ServiceMcpDiagnosticDialog.vue`, `front/app/services/components/ServicesList.vue`, `front/app/services/components/ToolInventory.vue`, `front/app/services/components/ToolInventoryTable.vue`, `front/app/services/index.ts`, `front/app/services/settings.ts`, `front/app/services/stores/serviceStore.ts` |
 | `app/share` | `core/util` | `front/app/share/components/OwnerAvatar.vue`, `front/app/share/components/OwnerSelect.vue`, `front/app/share/components/ResourceSharingPanel.vue`, `front/app/share/components/SharingPanel.vue`, `front/app/share/components/SharingRecipients.vue`, `front/app/share/ownerCache.ts`, `front/app/share/ownerGroups.ts`, `front/app/share/panel.ts` |
 | `app/skill` | `app/agent` | `front/app/skill/components/PersonalSkillManager.vue`, `front/app/skill/components/SkillAuthorizationManager.vue`, `front/app/skill/components/SkillOwnershipDialog.vue`, `front/app/skill/stores/skillStore.ts` |
 | `app/skill` | `core/api` | `front/app/skill/components/PersonalSkillManager.vue`, `front/app/skill/components/SkillOwnershipDialog.vue`, `front/app/skill/pages/index.vue`, `front/app/skill/services/skillService.ts`, `front/app/skill/stores/skillStore.ts` |

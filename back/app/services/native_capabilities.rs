@@ -313,7 +313,7 @@ impl WorkControl {
             },
             Self::Resume => &Tool {
                 name: "work_resume",
-                description: "Continue the work item identified by its exact galaris://work/<uuid> URI. The server releases the caller's manual pause during Work execution. In Chat it can also retry a failed or retryable blocked Work from its recovery context. Other states are left alone. The action in the receipt is resumed, retried, or unchanged. Use this when the user requests continuing the same Work. Before retrying after a failure, assess its cause, partial results, and prior effects. For a different approach or objective, use work_run with CREATE_NEW.",
+                description: "Continue the work item identified by its exact galaris://work/<uuid> URI. The server releases the caller's manual pause during Work execution. In Chat it can also retry a failed or retryable blocked Work from its recovery context. Other states are left alone. The action in the receipt is resumed, retried, or unchanged.",
                 default: State::Enabled,
                 conversation: true,
             },

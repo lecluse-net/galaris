@@ -58,7 +58,7 @@ impl ValidationRetry {
                 })
             });
         let feedback = format!(
-            "Your previous response failed the application's validation (automated feedback):\n<validation_errors>\n{}\n</validation_errors>\nReturn a corrected structured result.",
+            "<validation_errors>\n{}\n</validation_errors>",
             violation.feedback()
         );
         Self {

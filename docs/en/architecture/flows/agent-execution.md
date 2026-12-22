@@ -199,14 +199,13 @@ reconciliation path. See
 [0260](../../../../_bmad-output/decisions/0260-peer-wait-at-tool-boundary.md) and
 [0335](../../../../_bmad-output/decisions/0335-unified-rust-agent-inference.md).
 
-For a work item, the Dispatcher selects `direct`, `tracked` or `clarify` in its existing routing
-inference. Simple actions stay direct. Long or complex work prepares its method and retains
+The closed-choice classifier selects `direct` or `tracked`. Only a text dispatcher with a
+Chat recipient can also choose `clarify` and write questions. Simple actions stay direct. Long or complex work prepares its method and retains
 milestones through `work_update`, including when one executor owns a coherent deliverable.
 Independent outputs remain coordinated by the Planner; steps pass their organization to leaves.
 
-Ambiguous intent triggers a durable question and suspension. The answer restarts routing with
-the clarification. The fixed-choice classifier then removes the generic question. A text
-dispatcher can ask a distinct follow-up. The server filters duplicates and answered questions.
+A question suspends the work item. The answer restarts routing with the new information.
+The server filters duplicate and answered questions without supplying any fallback text.
 A clarification request with no new question fails without starting execution. Answers never
 grant permissions.
 
@@ -709,9 +708,8 @@ automatically; they remain flagged as blockers until completion.
    inventory and effect journals, then resumes the failed item.
    See [0140](../../../../_bmad-output/decisions/0140-progressive-plan-collections.md).
    This policy comes from the Markdown Param `ai.planner-system-prompt`, also copied into the
-   Planner datasets in the Lab. The server separately adds the effective limits and the
-   clarification-cycle and work-unit contracts, taking precedence over conflicting decomposition
-   guidance; these safeguards are not experimental text.
+   Planner datasets in the Lab. This prompt includes decomposition and clarification guidance.
+   The server supplies the effective limits and clarification availability.
    Each text mechanism reads its shared level from the agent's single effective profile:
    `ultra-low` for Dream, `low` for the dispatcher and rapid conversation, `standard` for the
    executor, and Goal tracking, and `high` for the high executor, planner, and Lab.
@@ -1179,15 +1177,17 @@ ambiguous consent. When the message redirects the work, it may reject the now-ob
 and call `work_run` with `AMEND_CURRENT` or `AMEND_QUEUED`. `app.work` remains the
 sole owner of durable interruption and resumption.
 
-The three executor system prompts—Work, text conversation, and voice—are built as ordered JSON
-trees `galaris.system-prompt/v1`, then converted to Markdown by a single renderer at the model
-boundary. Each tree ends with a `raw_markdown` node fed by the Param corresponding to the
-executor. This suffix is never selected by an LLM: `ai.executor-system-prompt` covers Internal
-and Hermes, the conversation Param covers text rounds, and the voice Param covers both the
-pipeline and native realtime. The common rule separating immediate dialogue from background
-action comes separately from `ai.conversation-action-policy`; it is injected into the
-conversation and voice prompts and frozen in the corresponding Lab runs.
-This policy classifies each requested result into four paths: direct response, small governed
+In **Preferences → Instructions**, each custom prompt replaces its own default.
+The shared `ai.galaris-operating-prompt` combines with `ai.executor-system-prompt`,
+`ai.conversation-executor-system-prompt` or `ai.voice-executor-system-prompt`.
+The `ai.conversation-action-policy` prompt guides conversational actions, including what
+to do after an unchanged `work_resume` receipt. The receipt describes the outcome of resumption.
+
+Routing, step execution, recovery and synthesis use conditional blocks in a single Work
+prompt. The server
+supplies context data, available choices and the output schema. It enforces permissions,
+revisions and limits independently of the configured text.
+By default, the conversation policy classifies each requested result into four paths: direct response, small governed
 conversational effect, assigned Process, or background Work. Bounded Memory operations, state
 consultation, and explicitly exposed interaction resolution remain foreground operations; an
 external effect corresponding to a Process retains absolute priority over a work item. The Process

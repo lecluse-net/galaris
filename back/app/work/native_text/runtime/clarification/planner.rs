@@ -11,9 +11,9 @@ pub(in crate::app::work) async fn ask(
     output: &Value,
     cost: f64,
 ) -> Result<(), InferenceError> {
-    let (room,anchor,agent,requester,role,language):(Uuid,Uuid,i32,i32,Value,String)=sqlx::query_as(
+    let (room,anchor,agent,requester,role,language,label):(Uuid,Uuid,i32,i32,Value,String,String)=sqlx::query_as(
         "SELECT r.room_id,w.messenger_message_id,w.agent_id,w.requester_user_id,
-            a.data->'native_chat_work_role_id',w.data->>'language'
+            a.data->'native_chat_work_role_id',w.data->>'language',w.label
          FROM public.work w JOIN public.work_attempts a ON w.id=a.work_id
          JOIN public.conversation_work_links l ON l.work_id=w.id AND a.data->'native_chat_work_link'=to_jsonb(l.id)
          JOIN public.conversation_rounds r ON r.id=l.round_id
@@ -37,13 +37,7 @@ pub(in crate::app::work) async fn ask(
     {
         return Err(InferenceError::Forbidden);
     }
-    let questions = cleaned(output, &language, &[]).ok_or(InferenceError::Forbidden)?;
-    let body = questions
-        .iter()
-        .enumerate()
-        .map(|(i, q)| format!("{}. {q}", i + 1))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let questions = cleaned(output, &[]).ok_or(InferenceError::Forbidden)?;
     let id = clarification::ask(
         tx,
         Question {
@@ -55,7 +49,8 @@ pub(in crate::app::work) async fn ask(
             requester,
             number: 1,
             language: &language,
-            body: &body,
+            title: &label,
+            questions: &questions,
         },
     )
     .await?;

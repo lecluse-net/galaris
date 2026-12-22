@@ -19,7 +19,7 @@ use crate::app::{
 };
 
 const INITIAL_LEASE_SECONDS: i32 = 45;
-pub(super) const NATIVE_INSTRUCTIONS: &str = "\n\nUse only the read-only directory tools explicitly offered for this turn. If none are available, answer from the conversation alone. Never change resources, enqueue work, or claim to have done so.";
+pub(super) const READ_ONLY_CONTEXT: &str = "\nTool access: read-only directory.";
 const CONTEXT_SOFT_MAX_CHARS: usize = 16_000;
 const CONTEXT_SOFT_OVERFLOW_CHARS: usize = 2_000;
 const CONTEXT_MESSAGE_OVERHEAD_CHARS: usize = 80;
@@ -104,14 +104,9 @@ pub(crate) async fn prepare(
     };
     let (model, mut system_prompt) =
         model_context(db, target.agent_id, language, TextTier::Conversation).await?;
-    system_prompt.push_str("\n\nUse only tools explicitly offered for this turn. If none are available, answer from the conversation alone. Use work_list or work_get before acting on an existing Work. Only change a Work at the user's request. Never claim an action without a successful tool receipt.");
+    let policy = crate::app::agent::prompts::render(db, target.agent_id, "chat", &["ai.conversation-action-policy"]).await?;
     system_prompt.push_str(&format!(
-        "\nPrivate Chat turn received at {}. For a real deadline, offer specific preparation and an early reminder with time to act. \
-         Check calendar_list for the personal agenda and timezone and calendar_events for existing commitments when available. \
-         Resolve relative dates locally. If timing or consent is unclear, ask one focused question with a proposed time. \
-         When authorized, use work_run if offered (omit agent_id) for calendar writes. Give the exact deadline, advance notice, \
-         agreed follow-up and private recipient. On changes or completion, identify the existing reminder before updating it. \
-         Work submission alone never confirms scheduling or delivery.",
+        "\n\n{policy}\n\nPrivate Chat turn received at {}.",
         chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     ));
     let (request_limit, tool_call_limit) = embedded_limit::limits(db, true).await?;
@@ -188,10 +183,11 @@ pub(super) async fn model_context_for_room(
         .and_then(|effort| normalized_effort(&effort).map(str::to_owned));
     let name = format!("{} {}", profile.first_name, profile.last_name);
     let room = if group { "group chat visible to all participants" } else { "direct Chat" };
+    let instructions = crate::app::agent::prompts::render(db, agent_id, "chat", &[
+        "ai.galaris-operating-prompt", "ai.conversation-executor-system-prompt",
+    ]).await?;
     let system_prompt = format!(
-        "You are {}, the agent in this {room}. Reply in the conversation language ({language}) unless asked otherwise. \
-         Continue the conversation naturally.\n\
-         Position: {}\nPersonality: {}\nJob description: {}",
+        "{instructions}\n\nAgent: {}\nRoom: {room}\nLanguage: {language}\nPosition: {}\nPersonality: {}\nJob description: {}",
         name.trim(),
         profile.job_title.as_deref().unwrap_or_default(),
         profile.personality.as_deref().unwrap_or_default(),

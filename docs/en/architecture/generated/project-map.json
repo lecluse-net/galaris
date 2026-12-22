@@ -4,7 +4,8 @@
       {
         "files": [
           "back/app/agent/creation.rs",
-          "back/app/agent/directory/management/references.rs"
+          "back/app/agent/directory/management/references.rs",
+          "back/app/agent/prompts.rs"
         ],
         "source": "app.agent",
         "target": "app.connection"
@@ -172,7 +173,8 @@
           "back/app/agent/defaults.rs",
           "back/app/agent/directory/management.rs",
           "back/app/agent/directory/management/references.rs",
-          "back/app/agent/openai.rs"
+          "back/app/agent/openai.rs",
+          "back/app/agent/prompts.rs"
         ],
         "source": "app.agent",
         "target": "core.params"
@@ -870,6 +872,7 @@
       },
       {
         "files": [
+          "back/app/contact/acquisition.rs",
           "back/app/contact/mcp.rs",
           "back/app/contact/router.rs"
         ],
@@ -1319,7 +1322,8 @@
           "back/app/document/ownership/batch.rs",
           "back/app/document/references.rs",
           "back/app/document/sharing_level.rs",
-          "back/app/document/source.rs"
+          "back/app/document/source.rs",
+          "back/app/document/summary.rs"
         ],
         "source": "app.document",
         "target": "app.agent"
@@ -1574,6 +1578,7 @@
       },
       {
         "files": [
+          "back/app/dream/live.rs",
           "back/app/dream/live/scheduler.rs",
           "back/app/dream/manual.rs"
         ],
@@ -2017,6 +2022,8 @@
       {
         "files": [
           "back/app/goal/commands.rs",
+          "back/app/goal/judgement.rs",
+          "back/app/goal/manual_run/context.rs",
           "back/app/goal/mcp.rs",
           "back/app/goal/mcp/question/external.rs",
           "back/app/goal/retrospective.rs"
@@ -2411,6 +2418,7 @@
       },
       {
         "files": [
+          "back/app/lab/datasets/create.rs",
           "back/app/lab/datasets/from_work/work_analysis/configuration.rs",
           "back/app/lab/datasets/runs/start/configuration.rs",
           "back/app/lab/from_message.rs",
@@ -2681,6 +2689,7 @@
           "back/app/llm/provider_pricing.rs",
           "back/app/llm/store/journal/decision.rs",
           "back/app/llm/worker.rs",
+          "back/app/llm/worker/tools/process.rs",
           "back/app/llm/worker/tools/summary.rs"
         ],
         "source": "app.llm",
@@ -5362,11 +5371,18 @@
           "back/app/work/native_control.rs",
           "back/app/work/native_create.rs",
           "back/app/work/native_edit.rs",
+          "back/app/work/native_plan/activate.rs",
+          "back/app/work/native_plan/context.rs",
+          "back/app/work/native_plan/reserve.rs",
+          "back/app/work/native_plan/synthesis.rs",
+          "back/app/work/native_plan/workflow/recovery.rs",
+          "back/app/work/native_text.rs",
           "back/app/work/native_text/catalog.rs",
           "back/app/work/native_text/delegation.rs",
           "back/app/work/native_text/external.rs",
           "back/app/work/native_text/openai.rs",
-          "back/app/work/scheduled_admission.rs"
+          "back/app/work/scheduled_admission.rs",
+          "back/app/work/skill_admission.rs"
         ],
         "source": "app.work",
         "target": "app.agent"
@@ -5640,6 +5656,7 @@
           "back/app/work/native_create.rs",
           "back/app/work/native_plan/activate.rs",
           "back/app/work/native_plan/advance.rs",
+          "back/app/work/native_plan/context.rs",
           "back/app/work/native_plan/reserve.rs",
           "back/app/work/native_plan/synthesis.rs",
           "back/app/work/native_plan/workflow.rs",
@@ -12074,6 +12091,7 @@
           "mod.rs",
           "models.rs",
           "privileges.rs",
+          "prompt.rs",
           "routes.rs",
           "store.rs",
           "web_push.rs"
@@ -12302,6 +12320,7 @@
           "openai.rs",
           "preparation.rs",
           "privileges.rs",
+          "prompts.rs",
           "setup_status.rs",
           "share_directory.rs",
           "team_membership.rs"
@@ -23858,6 +23877,7 @@
       {
         "files": [
           "front/app/services/components/MatrixServiceSetup.vue",
+          "front/app/services/components/PromptServiceSelect.vue",
           "front/app/services/components/ServiceCatalog.vue",
           "front/app/services/components/ServiceGlobalParameters.vue",
           "front/app/services/components/ServicesList.vue",
@@ -23888,6 +23908,7 @@
           "front/app/services/components/ToolInventory.vue",
           "front/app/services/components/ToolInventoryTable.vue",
           "front/app/services/index.ts",
+          "front/app/services/settings.ts",
           "front/app/services/stores/serviceStore.ts"
         ],
         "source": "app/services",

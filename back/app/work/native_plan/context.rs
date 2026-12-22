@@ -6,21 +6,6 @@ use crate::app::dispatch::plan::{ArtifactPolicy, DeliveryPolicy, Plan, PlanBrief
 use super::workflow::closing::Report;
 use super::{PlanPublishError, advance::TerminalLeaf};
 
-const STEP_CONTRACT: &str = concat!(
-    "<execution_contract>\n",
-    "You are executing one step of a larger plan. The mission above is your compass, not a license to broaden your step. ",
-    "Use <plan> and <current_step> to identify your exact position in the overall plan. ",
-    "Do only your current step: do not redo work already done by previous steps, and do not do the work of other steps of the plan. ",
-    "Conversation history and recalled memory are background evidence only: never continue, quote, or answer an older request unless <current_step> explicitly requires it. ",
-    "Never message the requester or post a final text answer in the requesting conversation — delivery of the final text result is automatic after the plan completes, and anything you send would reach the user twice. ",
-    "Send a text message only if your step objective explicitly targets a third-party recipient. ",
-    "Obey the server-owned artifact_policy and delivery_policy in <current_step>: intermediate artifacts must remain at their exact canonical provider URI and a forbidden delivery must never be attempted; a required delivery must finish with the declared delivery tool and its durable receipt. ",
-    "Build on the previous step results when provided. ",
-    "Try a safe alternative within this step when a recoverable error occurs. Respect denials and check earlier receipts to avoid duplicate effects. ",
-    "If the step remains impossible or inconsistent with the mission, reply with a single line starting with \"BLOCKED:\" followed by the reason and any decision needed.\n",
-    "</execution_contract>",
-);
-
 const MAX_STEP_RESULT_CHARS: usize = 4_000;
 const MAX_RESULTS_CHARS: usize = 12_000;
 
@@ -38,6 +23,7 @@ pub(super) fn leaf_context(
     closing: &[Report],
     language: &str,
     default_language: &str,
+    instructions: &str,
 ) -> Result<LeafContext, PlanPublishError> {
     if plan["cursor"] != cursor || previous.len() + closing.len() != cursor {
         return Err(PlanPublishError::Unsupported);
@@ -119,11 +105,8 @@ pub(super) fn leaf_context(
     } else {
         render_results(previous, closing, language, default_language)
     };
-    let closing_rule = if closing.is_empty() {
-        ""
-    } else {
-        "A previous step failed. Report only observed results within this closing step. Never retry a failed or skipped step, assume its output, or claim overall success."
-    };
+    let contract = format!("<execution_contract>\n{instructions}\n</execution_contract>");
+    let closing_rule = if closing.is_empty() { "" } else { "Previous step failed." };
     let previous_section = if results.is_empty() {
         String::new()
     } else {
@@ -134,7 +117,7 @@ pub(super) fn leaf_context(
         position.as_str(),
         groups.as_str(),
         previous_section.as_str(),
-        STEP_CONTRACT,
+        contract.as_str(),
         closing_rule,
         current.as_str(),
     ]
@@ -183,8 +166,14 @@ fn group_context(plan: &Value, cursor: usize) -> Result<String, PlanPublishError
 }
 
 #[cfg(test)]
+fn step_instructions() -> String {
+    let source = crate::core::params::prompt_default(crate::app::agent::prompts::WORK).unwrap();
+    crate::core::params::prompt::render(source, "step", &[]).unwrap().into_owned()
+}
+
+#[cfg(test)]
 fn first_leaf_context(plan: &Value) -> Result<LeafContext, PlanPublishError> {
-    leaf_context(plan, 0, &[], &[], "en", "en")
+    leaf_context(plan, 0, &[], &[], "en", "en", &step_instructions())
 }
 
 fn render_mission(brief: &PlanBrief) -> String {
@@ -397,7 +386,7 @@ mod tests {
             "Unused model result",
         )];
         let context =
-            leaf_context(&plan, 1, &previous, &[], "fr", "en").expect("published second leaf");
+            leaf_context(&plan, 1, &previous, &[], "fr", "en", &step_instructions()).expect("published second leaf");
         assert_eq!(
             context.results,
             "### Answer (galaris://work/00000000-0000-4000-8000-000000000101; SUCCESS)\nRésumé vérifié 🧪\n第二行",
@@ -412,7 +401,7 @@ mod tests {
         )));
         assert!(!context.plan_context.contains("Unused model result"));
         assert_step(&context, 2, "Review", "<p>Verify.</p>");
-        assert!(leaf_context(&plan, 1, &[], &[], "fr", "en").is_err());
+        assert!(leaf_context(&plan, 1, &[], &[], "fr", "en", &step_instructions()).is_err());
     }
 
     #[test]

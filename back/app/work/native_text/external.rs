@@ -134,10 +134,10 @@ pub(super) async fn launch(
     let profile = crate::app::agent::lock_work_profile(tx, context.agent, true)
         .await?
         .ok_or(LaunchError::Unsupported)?;
-    let system = catalog::system_prompt(&profile);
+    let system = catalog::system_prompt(tx, context.agent, &profile).await?;
     let language = super::runtime::language_code(decision.language);
     let system =
-        format!("{system}\nRespond in the work language ({language}) unless asked otherwise.");
+        format!("{system}\nWork language: {language}");
     check_capacity(tx, work, context.agent, context.owner, Some(1)).await?;
     let actor = context.actor;
     let reservation = Reservation {

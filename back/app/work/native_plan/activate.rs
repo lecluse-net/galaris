@@ -183,6 +183,7 @@ pub(super) async fn reserve_verified_in(
         closing,
         language,
         &default_language,
+        &crate::app::agent::prompts::render(tx, source.agent_id, "step", &[crate::app::agent::prompts::WORK]).await?,
     )?;
     super::collection::append_context(
         &mut context.plan_context,

@@ -902,6 +902,45 @@ Meeting report and YouTube video summary prompts, including their advanced setti
 under **Preferences → Instructions** (`/params/instructions`). The former `/params/audio`
 link redirects there; existing values and Audio permissions are preserved.
 
+**Insert an IF in an agent prompt**
+
+In **Preferences → Instructions**, open the prompt you want to edit. Select an instruction
+or place the cursor where you want to add one. Under **Insert IF**, choose a condition.
+
+- **Execution stage** lists the stages for the current prompt by name and code.
+- **Active service connection** lets you search for a service by name or code.
+  The list depends on your permissions. You can also enter the exact service code.
+  Galaris checks the agent’s active connections at runtime.
+
+The editor wraps your selection or inserts an empty block for you to fill in. Save
+the customization. Nest blocks to combine conditions. For example, this instruction
+applies only in Chat when the agent has an active connection to the service with
+the code `calendar`.
+
+```text
+{{#if stage:chat}}
+{{#if service:calendar}}
+Check existing events before proposing a time.
+{{/if}}
+{{/if}}
+```
+
+Put each tag on a separate line. Text outside blocks applies to every stage in the prompt.
+A condition grants no additional permissions. Customizing a field replaces its full contents.
+Keep the blocks that should remain active.
+
+| Prompt | Available stages (`stage`) |
+| --- | --- |
+| Work executor | `work`, `dispatcher`, `step`, `synthesis`, `service-skill`, `mail-review`, `calendar`, `plan-recovery`, `document-analysis`, `process-activity`, `goal-cycle`, `goal-review`, `document-summary` |
+| Text conversation executor | `chat`, `process-inputs`, `conversation-memory`, `contact-owner`, `contact-match`, `memory-deduplication` |
+| Voice executor | `voice`, `voice-greeting` |
+| Galaris operating knowledge | `work`, `chat`, `voice` |
+| Conversation action policy | `chat`, `voice` |
+| Planning | `planner` |
+| Work objective | `work-objective` |
+| Goal tracking | `goal-tracking` |
+| Topic resolution and continuity | `topic` |
+
 In **Preferences → Messaging** and a Service’s **Messaging** tab, network notices help prepare
 [bridge tests from a local instance](../bridges/telegram-whatsapp.md).
 Telegram, Matrix and Nextcloud Talk do not require a public Galaris URL for messages.

@@ -15,7 +15,7 @@ pub(super) enum Scenario {
     Execute,
     TruncatedDecision { revoke: bool },
     ExecuteQuota,
-    ClarifiedQuota,
+    HighQuota,
     Directive,
     DirectiveQuota,
     Alternate,
@@ -86,9 +86,9 @@ async fn postgres_chat_http_plain_work_run_codex_work_quota_keeps_receipt_and_ti
 
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
-async fn postgres_chat_http_plain_work_run_codex_resumes_after_clarification_and_quota() {
+async fn postgres_chat_http_plain_work_run_codex_high_quota_without_stock_questions() {
     let _slot = crate::bridge::openai::codex::FIXTURE_LOCK.lock().await;
-    serve_journey(Journey::Codex(Scenario::ClarifiedQuota)).await
+    serve_journey(Journey::Codex(Scenario::HighQuota)).await
 }
 
 #[tokio::test]
@@ -118,7 +118,7 @@ impl Scenario {
     }
 
     pub(super) fn work_quota(self) -> bool {
-        matches!(self, Self::ExecuteQuota | Self::ClarifiedQuota)
+        matches!(self, Self::ExecuteQuota | Self::HighQuota)
     }
 
     pub(super) fn executes(self) -> bool {
@@ -190,7 +190,7 @@ pub(super) async fn configure(
         Scenario::Directive => "-directive",
         Scenario::DirectiveQuota => "-prepare-limit",
         Scenario::Alternate => "-alternate",
-        Scenario::ExecuteQuota | Scenario::ClarifiedQuota => "-work-limit",
+        Scenario::ExecuteQuota | Scenario::HighQuota => "-work-limit",
         Scenario::NoExecutor => "-missing",
         Scenario::Exhausted => "-quota",
         Scenario::AfterTool => "-after",
@@ -272,7 +272,7 @@ pub(super) async fn configure(
         .await
         .unwrap();
     } else if scenario.executes() {
-        let high = scenario == Scenario::ClarifiedQuota;
+        let high = scenario == Scenario::HighQuota;
         sqlx::query(
             "UPDATE llm_profiles SET text_standard_llm_id=$1,
                      text_high_llm_id=CASE WHEN $2 THEN $1 ELSE text_high_llm_id END
@@ -423,33 +423,21 @@ pub(super) async fn decide(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     assert!(!body.to_string().contains("is_subscription"));
-    let first = {
-        let mut calls = fixture.calls.lock().unwrap();
-        let first = !calls.contains(&Phase::Dispatch);
-        calls.push(Phase::Dispatch);
-        first
-    };
+    fixture.calls.lock().unwrap().push(Phase::Dispatch);
     if fixture.truncated_decision {
         fixture.started.add_permits(1);
         fixture.release.acquire().await.unwrap().forget();
     }
-    if fixture.clarify_first && !first {
-        assert!(body.to_string().contains(clarification::FIRST_ANSWER));
-    }
+    assert!(body["questions"]["organization"]["criteria"].get("clarify").is_none(),
+        "a closed choice cannot produce a question");
     let mut answers = json!({});
     for (field, question) in body["questions"].as_object().unwrap() {
         let choice = match field.as_str() {
-            "dispatch" if fixture.clarify_first => "EXEC:high",
+            "dispatch" if fixture.high_quota => "EXEC:high",
             "dispatch" => "EXEC:standard",
-            "effort" if fixture.clarify_first => "high",
+            "effort" if fixture.high_quota => "high",
             "effort" => "standard",
             "language" => "en",
-            // The classifier prefers clarification even after receiving the answer.
-            "organization"
-                if fixture.clarify_first && question["criteria"].get("clarify").is_some() =>
-            {
-                "clarify"
-            }
             "organization" => "direct",
             _ => panic!("unexpected decision {field}"),
         };
@@ -476,7 +464,7 @@ pub(super) async fn reply(
         .contains("Carry out the authorized objective");
     let fallback = body["input"]
         .to_string()
-        .contains("Select exactly one criterion for each question.");
+        .contains("Decision questions (JSON):");
     let prepare = !work && !fallback && names.contains(&"final_result");
     if fallback {
         assert!(fixture.truncated_decision);
@@ -534,7 +522,7 @@ pub(super) async fn reply(
                 .iter()
                 .any(|item| item["type"] == "function_call_output"))
     {
-        if work && fixture.clarify_first {
+        if work && fixture.high_quota {
             fixture.started.add_permits(1);
             fixture.release.acquire().await.unwrap().forget();
         }
@@ -759,8 +747,7 @@ pub(super) async fn verify(
             return;
         }
         assert_eq!(result.status, "SUCCESS", "{:?}", result.execution);
-        let dispatches = if fixture.clarify_first { 2 } else { 1 };
-        assert_eq!(result.attempt_count, dispatches + 1);
+        assert_eq!(result.attempt_count, 2);
         assert_eq!(result.notified_attempt, result.attempt_count);
         assert_eq!(result.execution.unwrap()["result"], super::ANSWER);
         let counts: (i64, i64, i64, i64) = sqlx::query_as(
@@ -821,7 +808,7 @@ pub(super) async fn verify(
             .unwrap();
             assert_eq!(recovered, 1);
         } else {
-            assert_eq!(decisions, i64::from(dispatches));
+            assert_eq!(decisions, 1);
         }
         if scenario == Scenario::DirectiveQuota {
             let preparation: (i64, i64) = sqlx::query_as(
@@ -836,7 +823,7 @@ pub(super) async fn verify(
         } else {
             vec![Phase::Submit, Phase::Confirm]
         };
-        if fixture.clarify_first || fixture.truncated_decision {
+        if fixture.truncated_decision {
             expected.push(Phase::Dispatch);
         }
         expected.extend([Phase::Dispatch, Phase::Directory, Phase::Execute]);

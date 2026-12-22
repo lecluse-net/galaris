@@ -258,6 +258,7 @@ async fn start_locked(
         .transpose()
         .map_err(|_| PlanPublishError::Unsupported)?;
     let (system_prompt, prompt) = synthesis_prompts(
+        &crate::app::agent::prompts::render(tx, parent.agent_id, "synthesis", &[crate::app::agent::prompts::WORK]).await?,
         &parent.language,
         parent.objective.as_deref(),
         &parent.label,

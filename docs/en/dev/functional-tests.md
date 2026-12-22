@@ -36,12 +36,10 @@ and outcome.
 End-to-end scenarios use the same profile for Chat and execution. They check
 the SystemOne decision, the Work's `team_list` call and the final notification.
 A 429 after the tool call passes its result to the same tier on the fallback
-profile. Another case asks for clarification before execution. Receiving the
-same reply twice must trigger a single new routing decision with the answer.
-The classifier asks for clarification whenever that choice is available.
-Once the requester answers, it must choose an organization and continue in
-`EXEC:high`. Both decisions, their prompts and answers must appear in Work
-history. The test checks the `team_list` page after the profile switch.
+profile. The `postgres_chat_http_plain_work_run_codex_high_quota_without_stock_questions`
+scenario verifies that the closed-choice classifier cannot request clarification even
+in Chat. It checks the `EXEC:high` decision in Work history and the `team_list` page
+after the profile switch.
 
 The `postgres_work_scheduled_goal_admission` and
 `postgres_work_goal_decision_dispatch` scenarios check that neither the
@@ -64,7 +62,8 @@ structured preparation for `@exec` with and without a quota rejection.
 
 The `postgres_chat_http_plain_work_uses_the_durable_dispatcher` filter checks
 that a text model can ask a distinct follow-up while avoiding answered questions
-and duplicates within a single message.
+and duplicates within a single message. It checks the question delivered in Chat
+and the history of all three routing decisions.
 It replies to the first reminder, then sends a saved draft without an explicit target
 after the second reminder. It checks that the same Work resumes, retries have no duplicate
 effect, stale references are rejected, and an ambiguous draft is preserved when two

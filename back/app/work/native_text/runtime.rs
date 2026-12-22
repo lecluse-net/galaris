@@ -877,8 +877,8 @@ async fn settle_dispatch(
             Err(cause) => {
                 savepoint.rollback().await.map_err(storage)?;
                 error = Some(match cause {
-                    InferenceError::InvalidRequest(clarification::REPEATED_QUESTION) =>
-                        clarification::REPEATED_QUESTION,
+                    InferenceError::InvalidRequest(clarification::NO_NEW_QUESTION) =>
+                        clarification::NO_NEW_QUESTION,
                     _ => "The clarification could not be delivered.",
                 }.into());
             }
@@ -1328,12 +1328,12 @@ async fn handoff_dispatch(
     };
     let claim = &next.claim;
     if effort == Effort::Standard && dispatch.decision_questions.is_some() {
-        let previous_suffix = format!("\nRespond in the work language ({}) unless asked otherwise.", language_code(dispatch.language));
+        let previous_suffix = format!("\nWork language: {}", language_code(dispatch.language));
         let system = request.system_prompt.strip_suffix(&previous_suffix).ok_or(InferenceError::Forbidden)?;
-        request.system_prompt = format!("{system}\nRespond in the work language ({language}) unless asked otherwise.");
+        request.system_prompt = format!("{system}\nWork language: {language}");
     }
     if projected["decision"]["organization"]=="tracked" {
-        request.system_prompt.push_str(super::TRACKED_GUIDANCE);
+        request.system_prompt.push_str(super::TRACKED_CONTEXT);
     }
     if let Some(user) = work.requester_user_id
         && projected.get("related").is_some()

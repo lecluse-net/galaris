@@ -72,7 +72,7 @@
     "test": "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_executes_with_the_same_profile",
     "additional_tests": [
       "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_work_quota_keeps_receipt_and_tier",
-      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_resumes_after_clarification_and_quota",
+      "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_work_run_codex_high_quota_without_stock_questions",
       "app::conversation::work_command::tests::http::plain::postgres_chat_http_plain_work_uses_the_durable_dispatcher",
       "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_codex_explicit_work_prepares_and_executes",
       "app::conversation::work_command::tests::http::plain::codex::postgres_chat_http_plain_codex_explicit_quota_uses_the_preparation_profile",
@@ -82,7 +82,7 @@
       "app::llm::inference_router::tests::token_parameter_aliases_have_one_meaning_and_keep_the_public_request",
       "app::work::native_router::tests::management_reads::postgres_work_management_reads_legacy_attempts_with_current_agent_scope"
     ],
-    "rust_scope": "Loopback providers exercise the same authorized profile through work_run and @exec, SystemOne, a duplicated clarification reply, a tool result, recovery from quota errors in either profile order, and separate charges and valuations. The HTTP projections must retain settled tools in live and historical Chat activity, expose authorized receipts only while access remains, and include both dispatch calls in Work history. Reusing an answered question cannot start a second wait. A plain draft can answer the latest unique follow-up after a reminder. Stale and ambiguous answers preserve the current question and draft, and an unrelated exchange leaves the Work paused. Historical fallback diagnostics expose the profile outcome without identifying a billing mode."
+    "rust_scope": "Loopback providers exercise the same authorized profile through work_run and @exec, SystemOne, a duplicated clarification reply, a tool result, recovery from quota errors in either profile order, and separate charges and valuations. The HTTP projections must retain settled tools in live and historical Chat activity, expose authorized receipts only while access remains, and retain dispatch history. Closed choices cannot request a clarification they cannot write. Reusing an answered question cannot start a second wait. A plain draft can answer the latest unique follow-up after a reminder. Stale and ambiguous answers preserve the current question and draft, and an unrelated exchange leaves the Work paused. Historical fallback diagnostics expose the profile outcome without identifying a billing mode."
   },
   {
     "id": "2026-12-22-work-dispatch",

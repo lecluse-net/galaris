@@ -3,6 +3,7 @@ pub mod crypto;
 mod definitions;
 pub mod models;
 pub mod privileges;
+pub(crate) mod prompt;
 mod routes;
 mod store;
 pub(crate) use administration::{lock as lock_for_update, save as save_locked};
@@ -34,6 +35,23 @@ pub(crate) fn access_policies() -> impl Iterator<Item = (&'static str, [&'static
     definitions::catalogue()
         .iter()
         .filter_map(|parameter| Some((parameter.name.as_str(), parameter.privileges()?)))
+}
+
+/// Resolve editable instructions in one transaction snapshot, in composition order.
+pub(crate) async fn prompts_in(db: &mut PgConnection, names: &[&str]) -> Result<String, sqlx::Error> {
+    let mut stored = lock_stored_values(db, names).await?;
+    let mut parts = Vec::new();
+    for &name in names {
+        let parameter = definitions::find_parameter(name)
+            .filter(|p| !p.secret && p.prompt_default().is_some())
+            .ok_or_else(|| sqlx::Error::Protocol(format!("Unknown prompt parameter {name}")))?;
+        let value = parameter.normalize(stored.remove(name).flatten(), is_dev())
+            .map_err(|error| sqlx::Error::Protocol(error.to_owned()))?;
+        if let Some(text) = parameter.display_value(value).filter(|text| !text.trim().is_empty()) {
+            parts.push(text);
+        }
+    }
+    Ok(parts.join("\n\n"))
 }
 
 fn is_dev() -> bool {

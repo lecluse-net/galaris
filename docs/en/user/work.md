@@ -8,6 +8,11 @@ milestones, plans, questions and recovery. To create your first request, follow 
 
 To find work started in Chat, open the work item from the conversation or under **Monitor → Activity → Work**. Compare the original request with the result. For a delivery, inspect its receipt when available. For a document, open the link and check its content using your account.
 
+The stored text of an agent's response uses native URIs such as `file://…` or
+`galaris://work/…` for recognized resources on this installation. The Markdown reader
+can turn these references into navigation links for this installation when displaying
+the response. External addresses and access permissions stay unchanged.
+
 | What you see | What to do |
 |---|---|
 | The agent needs more information | Use **Reply** on the [Work’s question](#reply-to-work). |
@@ -330,9 +335,9 @@ When a Process Work asks a question during an activity, the reminders are spaced
 after about one day and three days. Reminders carry the original question reference and stop
 once the answer is recorded.
 
-The Work retains your earlier answers. After you reply, the decision service can no longer
-ask the same general scope question. If essential information is still missing, a text
-model can ask a distinct follow-up. The Work then waits for your reply. An old reply cannot resolve the new
+The Work retains your answers. Chat shows the question written by the model.
+If essential information is still missing, the model can ask a distinct follow-up.
+The server never supplies a default question. An old reply cannot resolve the new
 question. A question that cannot be delivered or expires unanswered ends the work item in error
 without work or automatic retry. An explicit retry goes through routing again. When clarifying an already
 selected plan, the Planner may ask one series of questions and resume at expiry with

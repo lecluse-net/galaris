@@ -130,11 +130,7 @@ pub(super) async fn consolidate(
     if !context.is_empty() {
         context.push_str("\n\n");
     }
-    context.push_str(match data["language"].as_str(){
-        Some("fr")=>"Synthétisez les résultats ci-dessous et répondez au demandeur. Ne relancez aucune demande déjà résolue. Signalez uniquement les problèmes pertinents.",
-        Some("zh")=>"请汇总以下委派或请求的工作结果并回复。仅报告相关问题，不要重复提交或委派已解决的请求。",
-        _=>"Synthesize the following contributions and answer the requester. Report only relevant issues. Do not repeat or delegate requests already resolved.",
-    });
+    context.push_str("Delegated contributions:");
     let mut consumed = Vec::new();
     for child in children.iter().filter(|c| c.data["fanned_in"] != true) {
         child.append(&mut context);

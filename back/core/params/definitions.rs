@@ -111,6 +111,9 @@ impl Parameter {
     pub fn prompt_default(&self) -> Option<&str> {
         let prompt = self.prompt.as_ref()?;
         Some(match self.name.as_str() {
+            "ai.voice-executor-system-prompt" => include_str!("voice-executor.md").trim_end(),
+            "ai.executor-system-prompt" => include_str!("executor.md").trim_end(),
+            "ai.conversation-executor-system-prompt" => include_str!("conversation-executor.md").trim_end(),
             "ai.work-objective-system-prompt" => {
                 include_str!("../../app/conversation/work_command/work-objective-default.md")
                     .trim_end_matches('\n')

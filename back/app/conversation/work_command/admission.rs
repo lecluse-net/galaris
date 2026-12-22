@@ -142,12 +142,7 @@ pub(crate) async fn admit(
     )
     .await?;
     const PROMPT: &str = "ai.work-objective-system-prompt";
-    let system_prompt = crate::core::params::lock_stored_values(db, &[PROMPT])
-        .await?
-        .remove(PROMPT)
-        .flatten()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| include_str!("work-objective-default.md").trim_end().to_owned());
+    let system_prompt = crate::app::agent::prompts::render(db, target.agent_id, "work-objective", &[PROMPT]).await?;
     let history = native_input::history(db, target, command.message_id).await?;
     let chronology = history
         .into_iter()
@@ -286,12 +281,7 @@ fn prompt(source: &str, demand: &str, chronology: &str) -> String {
         json!({"label_hint":demand.chars().take(120).collect::<String>(),"objective_hint":demand});
     let mut prompt = format!(
         "# Work creation input\n\n\
-         The server will quote the source request unchanged in the Work objective. \
-         Your objective field supplies complementary execution context, not a replacement. \
-         The executor has no conversation history: preserve applicable earlier requirements \
-         and corrections, resolve references, and identify this Work's assigned scope. \
-         Do not weaken a requirement or silently substitute a different deliverable. \
-         This Work accepts only a text result. Supply text context in paragraphs and an empty write_targets list.\n\n\
+         Result type: text. write_targets: []\n\n\
          ## Source request preserved by the server\n\n{}\n\n\
          ## Work submission hint\n\n{hint:#}",
         source.trim(),

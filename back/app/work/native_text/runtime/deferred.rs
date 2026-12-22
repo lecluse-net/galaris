@@ -79,7 +79,7 @@ pub(super) async fn reserve(
             Language::Zh => "zh",
         };
         let expected_prompt = format!(
-            "{}\nRespond in the work language ({language}) unless asked otherwise.",
+            "{}\nWork language: {language}",
             target.system_prompt
         );
         // Older reservations bound an internal dispatcher to the SDK at

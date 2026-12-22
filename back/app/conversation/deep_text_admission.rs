@@ -295,7 +295,7 @@ pub(crate) async fn admit_for_requester_role(
     let (request_limit, tool_limit) =
         embedded_limit::limits(db, image_uri.is_none() && checkout.is_none()).await?;
     if driver != DeepDriver::ClaudeEmbedded {
-        system_prompt.push_str(text_admission::NATIVE_INSTRUCTIONS);
+        system_prompt.push_str(text_admission::READ_ONLY_CONTEXT);
     }
     let claim = DeepClaim {
         session_id,

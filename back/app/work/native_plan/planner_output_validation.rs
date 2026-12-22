@@ -45,7 +45,7 @@ fn validate_output(candidate: &Value, limits: PlanLimits) -> Result<(), Inferenc
     }
     if !clarification && too_deep {
         return Err(InferenceError::InvalidOutput(
-            "Plan exceeds maximum depth; do not flatten work into a leaf.",
+            "Plan exceeds maximum depth.",
         ));
     }
     if !clarification && leaf_count > limits.max_leaves {

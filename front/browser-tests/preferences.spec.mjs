@@ -110,6 +110,37 @@ test('personal chat display preferences require an enabled accessible chat and r
   await expect(select).toHaveCount(0)
 })
 
+test('prompt conditions wrap a selection and insert an empty block at the caret', async ({ page }) => {
+  const param = {
+    name: 'ai.executor-system-prompt', value: 'Before\nSelected\nAfter', configured: true, secret: false,
+    prompt: { default_value: '{{#if stage:dispatcher}}\nSynthetic\n{{/if}}', customized: true, default_changed: false },
+  }
+  await jsonRoute(page, '**/api/params', { params: [param] })
+  await jsonRoute(page, '**/api/services', [{ id: 91, code: 'synthetic_desk', label: 'Synthetic desk', can_edit: true }])
+  await mount(page, 'core/params/components/PreferencesSectionPage.vue', {
+    props: { section: 'instructions' }, route: '/params/instructions', privileges: ['INSTRUCTION_CONFIG_EDIT', 'SERVICE_ACCESS'],
+  })
+  const block = page.getByRole('region', { name: 'Work executor', exact: true })
+  await block.getByRole('button', { name: 'Expand "Work executor"', exact: true }).click()
+  const editor = block.locator('textarea:visible')
+  await editor.focus()
+  await editor.evaluate(input => input.setSelectionRange(7, 15))
+  await block.getByRole('combobox', { name: 'Execution stage' }).click()
+  await page.getByRole('option', { name: /dispatcher/ }).click()
+  const wrapped = 'Before\n{{#if stage:dispatcher}}\nSelected\n{{/if}}\nAfter'
+  await expect(editor).toHaveValue(wrapped)
+  await editor.press('Control+End')
+  const service = block.getByRole('combobox', { name: 'Active service connection' })
+  await service.click()
+  await service.fill('desk')
+  await expect(page.getByRole('option', { name: /Synthetic desk · synthetic_desk/ })).toBeVisible()
+  await service.press('ArrowDown')
+  await service.press('Enter')
+  await expect(editor).toBeFocused()
+  await page.keyboard.type('New instruction')
+  await expect(editor).toHaveValue(wrapped + '\n{{#if service:synthetic_desk}}\nNew instruction\n{{/if}}')
+})
+
 for (const [name, label, privileges] of [
   ['ai.executor-system-prompt', 'Work executor', ['INSTRUCTION_CONFIG_EDIT']],
   ['ai.goal-tracking-system-prompt', 'Goal tracking prompt', ['GOAL_CONFIG_EDIT']],

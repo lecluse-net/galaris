@@ -5,7 +5,7 @@ pub(super) const DEMAND: &str = "Summarize the selected synthetic exhibit.";
 pub(super) const FIRST_ANSWER: &str = "Restrict the scope to the northern wing.";
 pub(super) const FINAL_ANSWER: &str = "Use the synthetic pottery exhibit.";
 
-pub(super) async fn pending(pool: &PgPool, input: Uuid) -> (Uuid, i32, f64) {
+async fn pending(pool: &PgPool, input: Uuid) -> (Uuid, i32, f64) {
     tokio::time::timeout(Duration::from_secs(22), async {
         loop {
             let question = sqlx::query_as(
@@ -29,7 +29,7 @@ pub(super) async fn pending(pool: &PgPool, input: Uuid) -> (Uuid, i32, f64) {
     .expect("a durable question before execution")
 }
 
-pub(super) async fn reply_twice(
+async fn reply_twice(
     client: &reqwest::Client,
     endpoint: &str,
     sender: &str,
@@ -115,6 +115,9 @@ pub(super) async fn exercise(
         ).bind(input).fetch_one(pool).await.unwrap();
         let expected = ["Which wing should I cover?", "Which exhibit should I summarize?"];
         assert_eq!(questions, json!([expected[number]]), "only new questions may be asked");
+        let message: String = sqlx::query_scalar("SELECT text FROM messenger_messages WHERE id=$1")
+            .bind(prompt).fetch_one(pool).await.unwrap();
+        assert_eq!(message, expected[number], "deliver only the model's new question");
         assert!(close_cost(amount, 0.013 * (number + 2) as f64));
         assert_eq!(fixture.calls.lock().unwrap().len(), before + number + 2);
         let reminder =
@@ -175,6 +178,42 @@ pub(super) async fn exercise(
     assert_eq!(result.dispatch["allowed_routes"], json!(["EXEC"]));
     assert_eq!(result.attempt_count, 4);
     assert_eq!(result.notified_attempt, 4);
+    // Only the agent owner can inspect calls for this Work.
+    let manager: i32 = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
+        .bind(source.agent)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let role: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
+        .bind(format!("work-manager-{}", source.room.simple()))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
+        .bind(manager)
+        .bind(role)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code IN ('WORK_EDIT','LLM_CALL_ACCESS')")
+    .bind(role).execute(pool).await.unwrap();
+    let owner = token(manager, role, "manager", source.room, key);
+    let base = endpoint.split_once("/api/chat/").unwrap().0;
+    let calls = client.get(format!("{base}/api/llm-calls?work_id={}", result.work))
+        .bearer_auth(&owner).send().await.unwrap().error_for_status().unwrap()
+        .json::<Vec<Value>>().await.unwrap();
+    let dispatches: Vec<_> = calls.iter().filter(|c| c["purpose"] == "agent.dispatch").collect();
+    assert_eq!(dispatches.len(), 3);
+    for (index, call) in dispatches.iter().enumerate() {
+        assert_eq!(call["work_id"], json!(result.work));
+        assert_eq!(call["status"], "completed");
+        let prompt = call["prompt"].as_str().unwrap();
+        assert_eq!(prompt.contains(FIRST_ANSWER), index >= 1);
+        assert_eq!(prompt.contains(FINAL_ANSWER), index == 2);
+        if index > 0 {
+            assert_ne!(dispatches[index - 1]["work_attempt_id"], call["work_attempt_id"]);
+        }
+    }
     let scope: Value =
         sqlx::query_scalar("SELECT data->'execution_scope' FROM public.work WHERE id=$1")
             .bind(result.work)
@@ -240,24 +279,6 @@ pub(super) async fn exercise(
     // anchor must never resume the other Work or start a new conversation.
     for (cancel, (expired, anchor, work, revision)) in [true, false].into_iter().zip(waiting) {
         if cancel {
-            let manager: i32 = sqlx::query_scalar("SELECT user_id FROM agents WHERE id=$1")
-                .bind(source.agent)
-                .fetch_one(pool)
-                .await
-                .unwrap();
-            let role: i32 = sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
-                .bind(format!("cancel-{}", source.room.simple()))
-                .fetch_one(pool)
-                .await
-                .unwrap();
-            sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
-                .bind(manager)
-                .bind(role)
-                .execute(pool)
-                .await
-                .unwrap();
-            sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code='WORK_EDIT'")
-            .bind(role).execute(pool).await.unwrap();
             let base = endpoint.split_once("/chat/").unwrap().0;
             let stop = || {
                 client
@@ -269,7 +290,7 @@ pub(super) async fn exercise(
                 StatusCode::FORBIDDEN
             );
             let stopped = stop()
-                .bearer_auth(token(manager, role, "manager", source.room, key))
+                .bearer_auth(&owner)
                 .send()
                 .await
                 .unwrap();

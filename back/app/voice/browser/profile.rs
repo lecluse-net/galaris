@@ -39,27 +39,14 @@ fn native_voice(id: i32, selection: &str) -> Option<String> {
 }
 
 impl Selection {
-    fn resolve(self, encryption: &Encryption, language: &str) -> Option<Profile> {
+    fn resolve(self, encryption: &Encryption, language: &str, guidance: &str, greeting: String) -> Option<Profile> {
         let voice = native_voice(self.id, &self.voice)?;
         let key = params::reveal_managed_secret(encryption, &self.api_key).ok()?;
         if key.starts_with("gAAAA") && key.as_ref() == self.api_key.as_str() {
             return None;
         }
-        let (language, greeting) = match language
-            .split(['-', '_'])
-            .next()?
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "fr" => ("French", "allo?"),
-            "zh" => ("Chinese", "喂？"),
-            _ => ("English", "Hello?"),
-        };
         let instructions = format!(
-            "You are {} in a two-way live audio call. Speak in {language}. \
-             Answer the caller's latest turn briefly and naturally. The opening greeting is handled separately. \
-             You have no tools, file access or external actions. Never claim to have performed one. \
-             Read your profile as editorial HTML when present.\nPosition: {}\nPersonality: {}\nJob description: {}",
+            "{guidance}\n\nAgent: {}\nLanguage: {language}\nPosition: {}\nPersonality: {}\nJob description: {}",
             self.name, self.job_title, self.personality, self.job_description
         );
         let profile = Profile {
@@ -108,9 +95,15 @@ async fn resolve(
     )
     .bind(agent)
     .bind(language.is_some())
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
-    Ok(row.and_then(|selection| selection.resolve(encryption, language.unwrap_or("en"))))
+    let Some(selection) = row else { return Ok(None) };
+    let instructions = crate::app::agent::prompts::render(db, agent, "voice", &[
+        "ai.galaris-operating-prompt", "ai.voice-executor-system-prompt",
+        "ai.conversation-action-policy",
+    ]).await?;
+    let greeting = crate::app::agent::prompts::render(db, agent, "voice-greeting", &[crate::app::agent::prompts::VOICE]).await?;
+    Ok(selection.resolve(encryption, language.unwrap_or("en"), &instructions, greeting))
 }
 
 pub(crate) async fn available(

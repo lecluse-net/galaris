@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::app::dispatch::{DispatchChoice, DispatchDecision, Effort, Language, Organization, Route};
+use crate::app::dispatch::{DispatchChoice, DispatchDecision, Language, Organization};
 use crate::app::harness::{
     contracts::InferenceError,
     decision::{DecisionQuestions, DecisionResult},
@@ -12,33 +12,20 @@ use crate::app::harness::{
 
 pub(super) fn questions(
     choices: &[DispatchChoice],
-    can_clarify: bool,
 ) -> Result<DecisionQuestions, InferenceError> {
     let mut routes = BTreeMap::new();
     for choice in choices {
         let name = choice.work_code().ok_or(InferenceError::Forbidden)?;
-        routes.insert(name, match choice.route {
-            Route::Plan => "Several independent substantial outputs need separate execution, verification, or recovery. A shared goal or ordered checklist alone does not make them one output.",
-            Route::Exec if choice.effort == Effort::High => "One coherent demanding output whose diagnosis, synthesis, or decisions are tightly coupled.",
-            Route::Exec => "A bounded direct operation or small known batch that requires no independent coordination.",
-            Route::End => return Err(InferenceError::Forbidden),
-        });
+        routes.insert(name, name);
     }
-    let mut questions: DecisionQuestions = serde_json::from_value(json!({
-        "dispatch":{"instructions":"Select the permitted Work route and effort.","criteria":routes},
-        "language":{"instructions":"Choose the language matching the Work request.",
+    // A closed choice cannot supply a question for the requester.
+    serde_json::from_value(json!({
+        "dispatch":{"instructions":"Work route and effort","criteria":routes},
+        "language":{"instructions":"Request language",
                     "criteria":{"en":"English","fr":"French","zh":"Chinese"}},
-        "organization":{"instructions":"Choose execution bookkeeping independently of route and effort. Tracked does not replace a plan for independent outputs.",
-                        "criteria":{"direct":"Bounded work with straightforward checks.",
-                                    "tracked":"A mission needing durable milestones and recovery.",
-                                    "clarify":"Missing intent leaves materially different possible scopes."}}
-    })).map_err(|_| InferenceError::Storage)?;
-    // Only a linked Chat can deliver the stock question, once per Work.
-    if !can_clarify {
-        let organization = questions.get_mut("organization").ok_or(InferenceError::Storage)?;
-        organization.criteria.remove("clarify");
-    }
-    Ok(questions)
+        "organization":{"instructions":"Work organization",
+                        "criteria":{"direct":"direct","tracked":"tracked"}}
+    })).map_err(|_| InferenceError::Storage)
 }
 
 pub(super) fn decode(
@@ -62,7 +49,6 @@ pub(super) fn decode(
     let organization = match result.answers.get("organization")?.choice.as_str() {
         "direct" => Organization::Direct,
         "tracked" => Organization::Tracked,
-        "clarify" => Organization::Clarify,
         _ => return None,
     };
     Some(DispatchDecision {

@@ -426,6 +426,27 @@ const wrapperStyle = computed(() => {
     }
 })
 
+// Wrap the selection with two standalone lines and keep the text editable.
+function wrapSelection(open: string, close: string) {
+    const input = textareaRef.value
+    if (!input || props.readonly) return
+    const { value, selectionStart: start, selectionEnd: end } = input
+    const selected = value.slice(start, end)
+    const prefix = (start && value[start - 1] !== '\n' ? '\n' : '') + open + '\n'
+    const suffix = (selected.endsWith('\n') ? '' : '\n') + close
+        + (end < value.length && value[end] !== '\n' ? '\n' : '')
+    input.setRangeText(prefix + selected + suffix, start, end)
+    localValue.value = input.value
+    onInput()
+    void nextTick(() => {
+        input.focus()
+        input.setSelectionRange(start + prefix.length, end + prefix.length)
+        syncScroll()
+    })
+}
+
+defineExpose({ wrapSelection })
+
 // Input handling.
 const onInput = () => {
     emit('update:modelValue', localValue.value)

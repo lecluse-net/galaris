@@ -32,9 +32,6 @@ pub(crate) mod work_notifications;
 pub(crate) mod process_notifications;
 pub(crate) mod text_admission;
 
-pub(crate) const TEXT_ONLY_INSTRUCTIONS: &str =
-    "\n\nYou cannot invoke tools, change resources, enqueue work, or claim to have done so.";
-
 pub(crate) const MODULE: Module = Module {
     models: models::MODELS,
     privileges: privileges::DEFINITIONS,

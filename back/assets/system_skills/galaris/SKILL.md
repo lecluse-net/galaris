@@ -1107,13 +1107,6 @@ The conversation controller exposes the conversation commands below according to
 connections and the agent's permissions. In work items, `work_run` delegates work to another agent,
 `work_cancel` cancels delegated work, and `process_start` launches an assigned workflow.
 
-Do not systematically reuse a failed Work for a renewed request. Inspect its error, partial
-results and prior effects. Retry the same Work when the user explicitly requests it, or when
-evidence shows a transient failure has cleared or its cause was corrected and the original
-objective remains appropriate. Otherwise prefer `CREATE_NEW`, carrying the failure and useful
-corrections into the new objective. Reassess the approach and verify prior effects before
-repeating them. A failure notification alone does not request another attempt.
-
 - `work_run(objective=..., label=..., mode=...)` with no `agent_id` submits a self-contained
   background Work to the current conversation agent and returns immediately. The default disposition is
   `CREATE_NEW`. Amendments use `AMEND_CURRENT` or `AMEND_QUEUED` and require `target_work_id` and
@@ -1127,10 +1120,8 @@ repeating them. A failure notification alone does not request another attempt.
 - `work_pause(work_id: str) -> dict` pauses an unfinished Work tree.
 - `work_resume(work_id: str) -> dict` continues an existing work item. The server releases a user pause
   or retries a failed or retryable blocked Work with its original objective and recovery context.
-  Read the receipt's `action`, `operational_state` and `reason`. Report a released pause
-  (`resumed`) or a queued retry (`retried`) accurately. Confirm completion with `work_get`.
-  For `unchanged`, explain the reason. Respect automatic waits and never create a second
-  Work to bypass an unresolved action.
+  The receipt includes `action` (`resumed`, `retried` or `unchanged`), `operational_state`
+  and `reason`. Automatic waits are preserved.
 - `work_cancel(work_id: str) -> dict` cancels an unfinished Work through its normal
   transition.
 - `chat_choice_resolve(reference: str, option_id: str) -> dict` resolves one pending

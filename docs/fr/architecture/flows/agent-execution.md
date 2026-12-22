@@ -212,16 +212,15 @@ incertain conserve sa procédure de réconciliation. Voir
 [0260](../../../../_bmad-output/decisions/0260-peer-wait-at-tool-boundary.md) et
 [0335](../../../../_bmad-output/decisions/0335-unified-rust-agent-inference.md).
 
-Pour un travail, le Dispatcher choisit `direct`, `tracked` ou `clarify` dans son inférence
-de routage existante. Une action simple reste directe. Une mission longue ou complexe
+Le classifieur à choix fermés choisit entre `direct` et `tracked`. Seul un Dispatcher
+texte avec un destinataire Chat peut aussi choisir `clarify` et rédiger les questions.
+Une action simple reste directe. Une mission longue ou complexe
 prépare sa méthode et conserve ses jalons via `work_update`, même lorsqu'un seul
 exécutant garde la responsabilité du livrable. Les résultats indépendants restent coordonnés
 par le Planner ; les étapes transmettent leur organisation à leurs feuilles.
 
-Une intention ambiguë entraîne une question durable et une suspension. La réponse relance
-le choix avec les précisions reçues. Le classifieur à choix fermés retire alors la question
-générique. Le Dispatcher texte peut poser une question distincte. Le serveur filtre les
-doublons et les questions déjà traitées. Une demande sans nouvelle question échoue sans
+Une question suspend le travail. La réponse relance le routage avec les précisions reçues.
+Le serveur filtre les doublons et les questions déjà traitées sans ajouter de texte de secours. Une demande sans nouvelle question échoue sans
 déclencher l’exécution. Une réponse de clarification ne modifie aucun droit.
 
 Dans le Chat privé, Messenger identifie la question sous le verrou de la salle,
@@ -749,9 +748,8 @@ leur fin.
    les succès, l'inventaire et les journaux d'effets, puis reprend l'élément en échec.
    Voir [0140](../../../../_bmad-output/decisions/0140-progressive-plan-collections.md).
    Cette politique vient du Param Markdown `ai.planner-system-prompt`, également copié dans les
-   datasets Planner du Lab. Le serveur ajoute séparément les limites effectives et le contrat du
-   cycle de clarification et le contrat d'unité de travail, prioritaire sur une consigne de
-   découpage contradictoire ; ces garde-fous ne sont pas du texte expérimental.
+   datasets Planner du Lab. Ce prompt inclut les règles de découpage et de clarification.
+   Le serveur fournit les limites effectives et la disponibilité de la clarification.
    Chaque mécanisme texte lit son niveau partagé dans l’unique profil effectif de l’agent :
    `ultra-low` pour Dream, `low` pour le dispatcher et la conversation rapide, `standard` pour
    l’exécuteur et le suivi des Goals, `high` pour l’exécuteur high, le planner et le Lab.
@@ -1238,15 +1236,18 @@ que déduire un consentement ambigu. Lorsque le message réoriente le travail, i
 l'approbation devenue obsolète puis appeler `work_run` avec `AMEND_CURRENT` ou
 `AMEND_QUEUED`. `app.work` reste seul propriétaire de l'interruption et de la reprise durable.
 
-Les prompts système des trois exécuteurs — travail, conversation textuelle et voix — sont construits
-comme des arbres JSON ordonnés `galaris.system-prompt/v1`, puis convertis en Markdown par un
-renderer unique à la frontière du modèle. Chaque arbre se termine par un nœud `raw_markdown`
-alimenté par le Param correspondant à l’exécuteur. Ce suffixe n’est jamais sélectionné par LLM :
-`ai.executor-system-prompt` couvre Internal et Hermès, le Param conversation couvre les rounds
-textuels et le Param voix couvre le pipeline comme le realtime natif. La règle commune qui sépare
-dialogue immédiat et action de fond vient séparément de `ai.conversation-action-policy`; elle est
-injectée dans les prompts conversation et voix et figée dans les runs correspondants du Lab.
-Cette politique classe chaque résultat demandé dans quatre voies : réponse directe, petit effet
+Dans **Préférences → Instructions**, chaque prompt personnalisé remplace le
+texte par défaut de sa fonction. Le guide partagé `ai.galaris-operating-prompt` se combine avec
+`ai.executor-system-prompt`, `ai.conversation-executor-system-prompt` ou
+`ai.voice-executor-system-prompt`. La politique `ai.conversation-action-policy` guide les
+actions conversationnelles. Elle définit notamment la conduite à tenir après un reçu
+`work_resume` sans changement. Le reçu décrit le résultat de la reprise.
+
+Le routage, les étapes, la reprise et la synthèse utilisent les blocs conditionnels du
+même prompt de travail. Le serveur
+fournit les données de contexte, les choix disponibles et le schéma de sortie. Il vérifie
+les droits, les révisions et les limites indépendamment du texte configuré.
+Par défaut, la politique conversationnelle classe chaque résultat demandé dans quatre voies : réponse directe, petit effet
 conversationnel gouverné, Process affecté ou travail d'arrière-plan. Les opérations Memory bornées,
 la consultation d'état et la résolution d'une interaction explicitement exposées restent au
 premier plan ; un effet externe correspondant à un Process conserve une priorité absolue sur une

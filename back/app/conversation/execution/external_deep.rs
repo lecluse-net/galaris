@@ -16,7 +16,7 @@ use crate::{
     app::{
         agent::{dialogue::lock_human_dialogue_for_role, execution::managed},
         conversation::{
-            TEXT_ONLY_INSTRUCTIONS, deep_text_admission as deep,
+            deep_text_admission as deep,
             text_admission::{self, TextRejection, Turn},
         },
         harness::{
@@ -65,7 +65,7 @@ async fn instructions(tx: &mut Tx<'_>, agent: i32) -> Result<String, TextRejecti
     let profile = crate::app::agent::lock_external_instructions(tx, agent)
         .await?
         .ok_or(TextRejection::Unsupported)?;
-    Ok(format!("{}{TEXT_ONLY_INSTRUCTIONS}", profile.trim()))
+    Ok(format!("{}\n\nTool access: none.", profile.trim()))
 }
 
 fn digest(system: &str, history: &[PromptMessage], text: &str) -> String {

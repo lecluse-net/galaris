@@ -944,7 +944,15 @@ feed the next; the parent performs the final synthesis. It builds the complete t
 and evaluates decomposition based on substantial, verifiable components of the work. A single
 file or deliverable is therefore not treated as a single leaf when it requires multiple coherent
 construction, refinement, or validation passes; the affected leaves then modify the same durable
-resource sequentially. The Markdown decomposition instruction is the Param
+resource sequentially.
+
+Instructions come from Params. `app::agent::prompts::render` evaluates conditions before
+adding request data. The Work prompt covers `work`, `dispatcher`, `step`, `plan-recovery`
+and `synthesis` among other stages. Service codes come from the agent’s active connections.
+Rendering skips the connection lookup when no service condition is present.
+See the [syntax in preferences](../user/navigation.md).
+
+The Markdown decomposition instruction is the Param
 `ai.planner-system-prompt`. Size limits and clarification-cycle state are added by the server.
 A Lab Planner dataset copies the runtime instruction at creation, can edit it independently,
 then freezes it into every run so comparisons are reproducible.

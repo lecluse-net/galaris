@@ -365,7 +365,7 @@ async fn exercise_bound_decision(pool: sqlx::PgPool) {
         alternate_request["prompt"]
             .as_str()
             .unwrap()
-            .contains("Select exactly one criterion")
+            .contains("Decision questions (JSON):")
     );
     result.success = true;
     result.structured_output = Some(json!({"source":"text"}));

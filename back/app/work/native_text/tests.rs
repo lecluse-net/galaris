@@ -5,9 +5,6 @@ use crate::core::{database, settings::Settings};
 fn native_text_preserves_plain_editorial_paragraphs_and_rejects_embeds() {
     let formatted = "<p>Compare <strong>A &amp; B</strong></p><ul><li>Cost</li><li>Time</li></ul>";
     let objective = crate::app::work::native_create::editorial_html(formatted).unwrap();
-    assert!(!crate::app::work::native_plan::reserve::has_text_result_contract(
-        "<p>Write a <strong>document</strong></p>"
-    ));
     assert_eq!(
         plain_objective(&objective, "text/html").as_deref(),
         Some("Compare A & B\n• Cost\n• Time")

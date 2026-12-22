@@ -1799,8 +1799,8 @@
       "route": "/params/instructions",
       "href": null,
       "description": {
-        "fr": "Les instructions des exécuteurs complètent leurs prompts de travail, texte et voix. La politique conversationnelle et le prompt de suivi des objectifs remplacent leurs règles par défaut respectives.",
-        "en": "Executor instructions supplement their Work, text and voice prompts. The conversation policy and Goal tracking prompt replace their respective default rules."
+        "fr": "Les prompts définissent les consignes des agents. Chaque personnalisation remplace le texte par défaut du champ.",
+        "en": "Agent prompts define the instructions. Each customization replaces the default text of its field."
       },
       "privilege_groups": [
         [

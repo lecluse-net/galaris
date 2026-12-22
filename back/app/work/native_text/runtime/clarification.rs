@@ -24,7 +24,7 @@ fn question_key(question: &str) -> String {
         .to_lowercase()
 }
 
-fn cleaned(decision: &Value, language: &str, history: &[Value]) -> Option<Vec<String>> {
+fn cleaned(decision: &Value, history: &[Value]) -> Option<Vec<String>> {
     let values = decision["clarification_questions"].as_array()?;
     if values.len() > 3 {
         return None;
@@ -52,36 +52,23 @@ fn cleaned(decision: &Value, language: &str, history: &[Value]) -> Option<Vec<St
             questions.push(q.to_owned());
         }
     }
-    // Never substitute another stock prompt if the dispatcher sent only
-    // previously answered questions, even if the request language changed.
-    if seen.is_empty() {
-        questions.push(
-            match language {
-                "fr" => "Quel résultat attendez-vous et quel périmètre faut-il couvrir ?",
-                "zh" => "您希望得到什么结果？需要涵盖哪些范围？",
-                _ => "What result do you expect, and what scope should the work cover?",
-            }
-            .to_owned(),
-        );
-    }
     Some(questions)
 }
 
 #[test]
-fn answered_scope_cannot_be_requested_again_as_a_default_or_duplicate() {
+fn clarification_only_uses_new_questions_from_the_model() {
     let history = [json!({"questions":["Which gallery?"],"answer":"North."})];
-    for values in [
-        json!([]),
-        json!([" "]),
-        json!(["Which  gallery ?", "WHICH GALLERY?"]),
-    ] {
+    for values in [json!([]), json!([" "]), json!(["?", "？"])] {
         let decision = json!({"clarification_questions":values});
-        assert!(cleaned(&decision, "fr", &history).unwrap().is_empty());
-        assert_eq!(cleaned(&decision, "fr", &[]).unwrap().len(), 1);
+        assert!(cleaned(&decision, &[]).unwrap().is_empty());
+        assert!(cleaned(&decision, &history).unwrap().is_empty());
     }
+    let decision = json!({"clarification_questions":["Which  gallery ?", "WHICH GALLERY?"]});
+    assert!(cleaned(&decision, &history).unwrap().is_empty());
+    assert_eq!(cleaned(&decision, &[]).unwrap(), ["Which  gallery ?"]);
 }
 
-pub(super) const REPEATED_QUESTION: &str = "The dispatcher requested clarification again without asking a new question.";
+pub(super) const NO_NEW_QUESTION: &str = "The dispatcher requested clarification without asking a new question.";
 
 pub(super) async fn park(
     db: &mut Tx<'_>,
@@ -95,8 +82,8 @@ pub(super) async fn park(
     let language = projection["decision"]["language"]
         .as_str()
         .ok_or(InferenceError::Forbidden)?;
-    let (room,anchor,number,history):(Uuid,Uuid,i32,Option<Value>)=sqlx::query_as(
-        "SELECT r.room_id,w.messenger_message_id,w.attempt_count,w.data->'clarifications' FROM public.work w
+    let (room,anchor,number,history,label):(Uuid,Uuid,i32,Option<Value>,String)=sqlx::query_as(
+        "SELECT r.room_id,w.messenger_message_id,w.attempt_count,w.data->'clarifications',w.label FROM public.work w
          JOIN public.conversation_work_links l ON l.work_id=w.id AND l.id=$2
          JOIN public.conversation_rounds r ON r.id=l.round_id
          WHERE w.id=$1 AND w.status='CREATE' AND w.lease_token=$3 AND w.lease_expires_at>clock_timestamp()
@@ -109,10 +96,10 @@ pub(super) async fn park(
         .map(Vec::as_slice)
         .unwrap_or_default();
     let questions =
-        cleaned(&projection["decision"], language, history).ok_or(InferenceError::Forbidden)?;
+        cleaned(&projection["decision"], history).ok_or(InferenceError::Forbidden)?;
     if questions.is_empty() {
         // A request for clarification is never an execution grant.
-        return Err(InferenceError::InvalidRequest(REPEATED_QUESTION));
+        return Err(InferenceError::InvalidRequest(NO_NEW_QUESTION));
     }
     if !valid_chat_work_source_in(db, work.work_id, work.attempt_id)
         .await
@@ -132,12 +119,6 @@ pub(super) async fn park(
     if target.agent_id != work.agent_id {
         return Err(InferenceError::Forbidden);
     }
-    let body = questions
-        .iter()
-        .enumerate()
-        .map(|(i, q)| format!("{}. {q}", i + 1))
-        .collect::<Vec<_>>()
-        .join("\n");
     let interaction = clarification::ask(
         db,
         Question {
@@ -149,7 +130,8 @@ pub(super) async fn park(
             requester,
             number,
             language,
-            body: &body,
+            title: &label,
+            questions: &questions,
         },
     )
     .await?;
@@ -311,7 +293,6 @@ pub(crate) async fn answer(
         run,
         executor,
         DispatchStart {
-            clarification_answered: true,
             profile: target_model.profile,
             executor_driver: target_model.executor_driver,
             contact_infos,

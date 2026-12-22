@@ -265,7 +265,7 @@ async fn evaluate(
         request.history.push(PromptMessage {
             role: PromptRole::OutputRetryFeedback,
             content: format!(
-                "Return a corrected structured result. {}",
+                "<validation_errors>\n{}\n</validation_errors>",
                 feedback.chars().take(2000).collect::<String>()
             ),
         });

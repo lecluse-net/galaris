@@ -40,8 +40,8 @@ const EXECUTORS: [(&str, &str); 3] = [
 
 const ACTION_POLICY: &str = "ai.conversation-action-policy";
 
-fn suffix(stored: &BTreeMap<String, Option<String>>, key: &str) -> String {
-    [OPERATING, key]
+fn suffix(stored: &BTreeMap<String, Option<String>>, key: &str) -> Result<String, ApiError> {
+    let source = [OPERATING, key]
         .into_iter()
         .filter_map(|name| {
             stored.get(name).and_then(Option::as_deref)
@@ -50,7 +50,14 @@ fn suffix(stored: &BTreeMap<String, Option<String>>, key: &str) -> String {
                 .filter(|text| !text.is_empty())
         })
         .collect::<Vec<_>>()
-        .join("\n\n")
+        .join("\n\n");
+    // A Lab template has no selected agent or active accounts.
+    let stage = match key {
+        crate::app::agent::prompts::WORK => "work",
+        crate::app::agent::prompts::CHAT => "chat",
+        _ => "voice",
+    };
+    Ok(params::prompt::render(&source, stage, &[]).map_err(|_| invalid())?.trim().to_owned())
 }
 
 /// Resolve only the needed live text, in one snapshot. A frozen suffix
@@ -76,7 +83,10 @@ pub(super) async fn executor_settings(
     } else {
         params::stored_values_in(db, &keys).await?
     };
-    let instructions = saved.map(|s| s.trim().to_owned()).unwrap_or_else(|| suffix(&stored, key));
+    let instructions = match saved {
+        Some(text) => text.trim().to_owned(),
+        None => suffix(&stored, key)?,
+    };
     let policy = if needs_policy {
         stored.get(ACTION_POLICY).and_then(Option::as_deref)
             .map(str::trim)
@@ -106,8 +116,8 @@ pub(super) async fn executor_prompts(
     let names = [OPERATING, EXECUTORS[0].1, EXECUTORS[1].1, EXECUTORS[2].1];
     let stored = params::stored_values_in(&state.pool, &names).await?;
     let defaults = EXECUTORS.into_iter()
-        .map(|(executor, key)| (executor, suffix(&stored, key)))
-        .collect::<BTreeMap<_, _>>();
+        .map(|(executor, key)| Ok((executor, suffix(&stored, key)?)))
+        .collect::<Result<BTreeMap<_, _>, ApiError>>()?;
     Ok(Json(json!({"defaults":defaults})))
 }
 

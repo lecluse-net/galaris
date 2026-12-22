@@ -448,7 +448,12 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
     .execute(&mut *defaults)
     .await
     .unwrap();
-    let (inherited, _) = crate::app::conversation::text_admission::model_context(
+    sqlx::query("INSERT INTO params(name,value) VALUES
+        ('ai.galaris-operating-prompt','Shared synthetic policy'),
+        ('ai.conversation-executor-system-prompt','Custom conversation policy')
+        ON CONFLICT(name) DO UPDATE SET value=excluded.value")
+        .execute(&mut *defaults).await.unwrap();
+    let (inherited, system) = crate::app::conversation::text_admission::model_context(
         &mut defaults,
         room.agent_id,
         "fr",
@@ -457,6 +462,8 @@ async fn postgres_agent_text_round_and_deep_reply_cannot_replay_or_survive_lease
     .await
     .unwrap();
     assert_eq!(inherited.id, room.model_id);
+    assert_eq!(system.split_once("\n\nAgent:").unwrap().0,
+        "Shared synthetic policy\n\nCustom conversation policy");
     defaults.rollback().await.unwrap();
     let round = room.round(&pool).await;
     let recovered_incident = incident_before_success(

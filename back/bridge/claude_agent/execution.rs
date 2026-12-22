@@ -20,7 +20,6 @@ use crate::{
             inference::InferenceFacade,
         },
         conversation::{
-            TEXT_ONLY_INSTRUCTIONS,
             deep_tools::DeepTeamDirectory,
             image_input::{authorize_claude_image, input_budget},
             inference::{DeepClaim, DeepDriver, has_bound_checkout},
@@ -48,7 +47,6 @@ const GATEWAY: &str = "http://127.0.0.1:8000/api/llm/anthropic";
 const WIRE_MODEL: &str = "claude-sonnet-4-6";
 const CLAUDE_BINARY: &str = "/usr/local/bin/claude";
 const WORKSPACE_ROOT: &str = "/run/galaris-claude/workspaces";
-const RESUME_PROMPT: &str = "Continue the conversation using Galaris's tool authorization result.";
 
 /// Observe the packaged runtime's local prerequisites without spawning it.
 pub(crate) fn runtime_unavailability(encryption_configured: bool) -> Option<&'static str> {
@@ -361,16 +359,11 @@ impl ClaudeExecution {
         if let Some(console) = console {
             // Use the live admission clock only on the physical request.
             // Deferred dispatch revalidates the frozen profile verbatim.
-            if console.definitions().any(|tool| tool.name == "calendar_list") {
-                request.system_prompt.push_str(&format!(
-                    "\n\nExecution started at {}. For a deadline, check the personal calendar and its local timezone. \
-                     Check existing reminders and actions before writing. Verify each authorized time in the receipt. \
-                     Keep scheduling, delivery and human acknowledgement distinct.",
-                    admitted_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                ));
-            }
+            request.system_prompt.push_str(&format!(
+                "\n\nExecution started at {}.",
+                admitted_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ));
             config.mounted_tools = Some(super::tools::MountedTools::Work(Box::new(console)));
-            request.system_prompt.push_str("\n\nUse Galaris tools only for the requested Work. Wait for authorization when requested. Use run IDs returned in this Work only.");
         }
         match session {
             Some(Session::Retained {
@@ -398,7 +391,7 @@ impl ClaudeExecution {
                 receipt,
             }) => {
                 config = config.resume_tool_session(continuation, receipt);
-                request.prompt = RESUME_PROMPT.into();
+                request.prompt = "Tool authorization result received.".into();
                 request.history.clear();
             }
             None => {}
@@ -432,20 +425,7 @@ impl ClaudeExecution {
                             .agents
                             .map(|binding| make(binding, DirectoryRead::Agents)),
                     );
-                    if bindings.list.is_some() {
-                        request
-                            .system_prompt
-                            .push_str("\n\nYou may use team_list to discover shared teams.");
-                    }
-                    if bindings.members.is_some() {
-                        request.system_prompt.push_str("\n\nYou may use team_members with a team_id to read the team's current roster.");
-                    }
-                    if bindings.agents.is_some() {
-                        request.system_prompt.push_str("\n\nYou may use agent_list to find colleagues in the shared agent directory.");
-                    }
-                    request
-                        .system_prompt
-                        .push_str("\n\nDo not claim to change any data or enqueue work.");
+                    request.system_prompt.push_str("\n\nTool access: read-only directory.");
                 }
                 DirectoryGrant::Proposal { scope, read, list } => {
                     config = config.mount_team_directory_proposals(DirectoryProposal::new_for(
@@ -457,18 +437,9 @@ impl ClaudeExecution {
                         list.map(|binding| make(binding, DirectoryRead::List)),
                         approval.ok_or(InferenceError::Forbidden)?,
                     ));
-                    if list.is_some() {
-                        request
-                            .system_prompt
-                            .push_str("\n\nYou may use team_list to discover shared teams.");
-                    }
-                    request.system_prompt.push_str(match read {
-                        DirectoryRead::List => "\n\nYou may request human authorization to read the shared team directory with team_list.",
-                        DirectoryRead::Members => "\n\nYou may request human authorization to read a team's current roster with team_members and a known team_id.",
-                        DirectoryRead::Agents => "\n\nYou may request human authorization to read the agent directory with agent_list.",
-                    });
+                    request.system_prompt.push_str("\n\nDirectory access: human approval required.");
                 }
-                DirectoryGrant::None => request.system_prompt.push_str(TEXT_ONLY_INSTRUCTIONS),
+                DirectoryGrant::None => request.system_prompt.push_str("\n\nTool access: none."),
             }
         }
         // The signed origin already carries the effort checked by the claim.

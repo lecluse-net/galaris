@@ -112,21 +112,27 @@ async fn prepare(pool: &PgPool, job: &Job, provider: &impl Provider) -> Result<(
         }
         Some(_) => return Ok(()),
         None => {
+            let instructions = crate::app::agent::prompts::render(
+                &mut *pool.acquire().await?, job.agent_id, "contact-owner", &[crate::app::agent::prompts::CHAT],
+            ).await?;
             provider
-                .owner(job, decision::OWNER_INSTRUCTIONS, job.prompt())
+                .owner(job, &instructions, job.prompt())
                 .await?
         }
     };
     owner.validate(&job.context, &info)?;
     queue::checkpoint(pool, job, json!({"stage":"owner","owner":owner}), cost).await?;
-    let proposal = {
+    let (proposal, instructions) = {
         let mut db = pool.acquire().await?;
-        Proposal::load(&mut db, job, &info, &owner).await?
+        let instructions = crate::app::agent::prompts::render(
+            &mut db, job.agent_id, "contact-match", &[crate::app::agent::prompts::CHAT],
+        ).await?;
+        (Proposal::load(&mut db, job, &info, &owner).await?, instructions)
     };
     let (choice, trace, cost) = provider
         .decision(
             job,
-            decision::DECISION_INSTRUCTIONS,
+            &instructions,
             &proposal.prompt,
             &proposal.choices,
         )

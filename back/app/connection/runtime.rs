@@ -19,6 +19,22 @@ pub(crate) use protocols::{
     personal_file_account, selected_console, values_for_external_accounts,
 };
 
+/// Presentation context only. Tool admission still resolves the account and checks grants.
+pub(crate) async fn active_service_codes(
+    db: &mut PgConnection,
+    agent: i32,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT s.code FROM public.connections c
+         JOIN public.services s ON s.id=c.service_id
+         JOIN public.agents a ON a.id=c.agent_id AND a.deleted_at IS NULL
+         WHERE c.agent_id=$1 AND c.active",
+    )
+    .bind(agent)
+    .fetch_all(db)
+    .await
+}
+
 /// Used only inside a live account lookup. The enclosing query supplies the
 /// account (c), Service (s), owner checks and locks for its protocol.
 pub(super) const VALUE_COLUMNS: &str = "s.connection_schema AS schema, s.global_params AS globals,

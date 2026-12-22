@@ -212,7 +212,7 @@ pub(crate) struct Realtime {
     pub base: String,
     pub credential: String,
     pub instructions: String,
-    pub greeting: &'static str,
+    pub greeting: String,
 }
 
 impl Realtime {
@@ -232,7 +232,7 @@ impl Realtime {
 
     pub(crate) async fn connect(self) -> Result<Session, Error> {
         let mut session = Session::open(&self.base, &self.credential, self.settings()).await?;
-        if let Err(error) = session.request_response(Some(self.greeting)).await {
+        if !self.greeting.is_empty() && let Err(error) = session.request_response(Some(&self.greeting)).await {
             let _ = session.close().await;
             return Err(error);
         }

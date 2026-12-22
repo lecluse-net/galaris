@@ -981,6 +981,45 @@ Les prompts de comptes rendus de réunions et de synthèses de vidéos YouTube, 
 réglages avancés, se trouvent dans **Préférences → Instructions** (`/params/instructions`).
 L’ancien lien `/params/audio` redirige vers cette page ; les valeurs et les droits Audio sont conservés.
 
+**Insérer un IF dans un prompt d’agent**
+
+Dans **Préférences → Instructions**, ouvrez le prompt à modifier. Sélectionnez une consigne
+ou placez le curseur à l’endroit voulu. Sous **Insérer un IF**, choisissez une condition.
+
+- **Étape d’exécution** propose les étapes du prompt ouvert, avec leur nom et leur code.
+- **Connexion active au service** permet de rechercher un service par nom ou par code.
+  La liste dépend de vos droits. Vous pouvez aussi saisir le code exact du service.
+  C’est à l’exécution que Galaris vérifie si l’agent dispose d’une connexion active.
+
+L’éditeur entoure la sélection ou insère un bloc vide à compléter. Enregistrez la
+personnalisation. Pour combiner deux conditions, imbriquez les blocs. Par exemple,
+cette consigne s’applique uniquement dans le chat si l’agent a une connexion active
+au service dont le code est `calendar`.
+
+```text
+{{#if stage:chat}}
+{{#if service:calendar}}
+Consulte les événements existants avant de proposer un horaire.
+{{/if}}
+{{/if}}
+```
+
+Placez chaque balise sur une ligne séparée. Le texte hors bloc s’applique à toutes les
+étapes du prompt. Une condition ne donne aucun droit supplémentaire. Une personnalisation
+remplace tout le champ. Conservez les blocs qui doivent rester actifs.
+
+| Prompt | Étapes disponibles (`stage`) |
+| --- | --- |
+| Exécuteur de travaux | `work`, `dispatcher`, `step`, `synthesis`, `service-skill`, `mail-review`, `calendar`, `plan-recovery`, `document-analysis`, `process-activity`, `goal-cycle`, `goal-review`, `document-summary` |
+| Exécuteur de conversations textuelles | `chat`, `process-inputs`, `conversation-memory`, `contact-owner`, `contact-match`, `memory-deduplication` |
+| Exécuteur vocal | `voice`, `voice-greeting` |
+| Connaissance opérationnelle de Galaris | `work`, `chat`, `voice` |
+| Politique des actions conversationnelles | `chat`, `voice` |
+| Planification | `planner` |
+| Objectif du travail | `work-objective` |
+| Suivi des objectifs | `goal-tracking` |
+| Résolution et continuité des sujets | `topic` |
+
 Dans **Préférences → Messagerie** et l’onglet **Messagerie** d’un Service, les indications réseau
 permettent de préparer les [tests des passerelles depuis une instance locale](../bridges/telegram-whatsapp.md).
 Telegram, Matrix et Nextcloud Talk n’exigent pas d’URL publique Galaris pour les messages.

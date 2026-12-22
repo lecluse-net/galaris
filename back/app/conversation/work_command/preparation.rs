@@ -503,7 +503,7 @@ pub(super) fn validate_candidate(candidate: &Value) -> Result<(), InferenceError
 fn validated_context(candidate: &Value) -> Result<Generated, InferenceError> {
     let mut output = Generated::deserialize(candidate).map_err(|_| {
         InferenceError::InvalidOutput(
-            "Return a Work label, a textual context, and no write targets.",
+            "Invalid Work label, context, or write targets.",
         )
     })?;
     if output.label.trim().is_empty()
@@ -512,12 +512,12 @@ fn validated_context(candidate: &Value) -> Result<Generated, InferenceError> {
         || !output.write_targets.is_empty()
     {
         return Err(InferenceError::InvalidOutput(
-            "Return a short Work label and plain-text or paragraph HTML without resource references or write targets.",
+            "Invalid Work label or nonempty write targets.",
         ));
     }
     output.objective = crate::app::work::chat_admission::normalize_context_html(&output.objective)
         .ok_or(InferenceError::InvalidOutput(
-            "Return a textual Work objective without resource references.",
+            "Invalid textual Work objective or resource reference.",
         ))?;
     Ok(output)
 }

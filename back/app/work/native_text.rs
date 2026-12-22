@@ -582,7 +582,7 @@ pub(super) async fn launch_draft_in(
         language_name,
     );
     if service_skill {
-        skill_admission::configure(&mut request, language_name);
+        skill_admission::configure(tx, draft.agent_id, &mut request, language_name).await?;
     }
     if let Some(choices) = choices {
         let inference_id = reserve_dispatch_in(
@@ -591,7 +591,6 @@ pub(super) async fn launch_draft_in(
             run,
             request,
             DispatchStart {
-                clarification_answered: false,
                 profile: target.profile,
                 executor_driver: target.executor_driver,
                 contact_infos,
@@ -646,7 +645,6 @@ pub(super) enum ScheduledSource {
 }
 
 struct DispatchStart<'a> {
-    clarification_answered: bool,
     profile: i32,
     executor_driver: WorkDriver,
     contact_infos: Vec<Value>,
@@ -743,22 +741,17 @@ async fn reserve_dispatch_in(
         Language::Fr => "fr",
         Language::Zh => "zh",
     };
-    // Match the delivery path in settle_dispatch. A closed-choice model
-    // cannot ask a new question after the requester answered its stock one.
-    let clarification = if start.chat_link.is_none() {
-        Clarification::Unavailable
-    } else if start.clarification_answered && model.decision.is_some() {
-        Clarification::Answered
-    } else {
-        Clarification::Available
-    };
-    let can_clarify = matches!(clarification, Clarification::Available);
+    let can_clarify = start.chat_link.is_some() && model.decision.is_none();
     let mut decision_questions = model
         .decision
         .as_ref()
-        .map(|_| decision::questions(start.choices.choices(), can_clarify))
+        .map(|_| decision::questions(start.choices.choices()))
         .transpose()?;
-    let mut system_prompt = dispatch_prompt(&start.choices, language, clarification);
+    let instructions = crate::app::agent::prompts::render(tx, claim.agent_id, "dispatcher", &[crate::app::agent::prompts::WORK]).await?;
+    let choices = json!(start.choices.choices());
+    let mut system_prompt = format!(
+        "{instructions}\n\nAvailable routes and efforts: {choices}\nLanguage: {language}\nallow_clarification: {can_clarify}"
+    );
     hints.describe(&mut system_prompt, decision_questions.is_some());
     if let Some(questions) = &mut decision_questions {
         hints.questions(questions);
@@ -959,32 +952,6 @@ async fn launch_explicit_plan_in(
     Ok(evidence.inference_id)
 }
 
-enum Clarification {
-    Unavailable,
-    Available,
-    Answered,
-}
-
-fn dispatch_prompt(choices: &DispatchChoices, language: &str, clarification: Clarification) -> String {
-    let organization = match clarification {
-        Clarification::Unavailable => "This Work has no Chat recipient. Choose direct or tracked \
-            within the stated scope and permissions. Leave questions empty.",
-        Clarification::Answered => "The requester answered the scope question. Use their answer \
-            to choose direct or tracked. The answer does not grant additional permissions.",
-        Clarification::Available => "Choose clarify only when missing intent prevents choosing \
-            scope or depth. Ask at most three specific questions and never repeat an answered question.",
-    };
-    let choices = json!(choices.choices());
-    format!(
-        "Classify the Work objective. Choose only an available route and effort: {choices}. \
-         Choose EXEC standard for bounded direct work with straightforward checks, EXEC high for \
-         one cognitively complex outcome, or PLAN high for independently executable outcomes \
-         requiring durable coordination. Choose organization independently: direct for bounded work, \
-         tracked when durable milestones are needed. {organization} \
-         The user's work language is {language}. Return the registered Work dispatch decision."
-    )
-}
-
 fn text_turn(
     target: &catalog::Target,
     work_id: Uuid,
@@ -1016,7 +983,7 @@ fn text_turn(
         origin: run.claim.origin(),
         prompt: objective,
         system_prompt: format!(
-            "{}\nRespond in the work language ({language}) unless asked otherwise.",
+            "{}\nWork language: {language}",
             target.system_prompt
         ),
         history: Vec::new(),
@@ -1037,7 +1004,7 @@ fn text_turn(
     (run, request)
 }
 
-const TRACKED_GUIDANCE: &str = "\nTrack progress with work_update. Reuse milestone keys and verify the receipt. Mark unavailable optional work as skipped and unfinished required work as blocked with the observed reason. Verify prior effects before repeating them.";
+const TRACKED_CONTEXT: &str = "\nOrganization: tracked";
 
 pub(super) struct PlannedLeaf<'a> {
     pub number: i32,
@@ -1093,7 +1060,7 @@ pub(super) async fn reserve_planned_leaf_in(
         leaf.language,
     );
     if leaf.tracked {
-        request.system_prompt.push_str(TRACKED_GUIDANCE);
+        request.system_prompt.push_str(TRACKED_CONTEXT);
     }
     let context = leaf.metadata["plan_context"]
         .as_str()

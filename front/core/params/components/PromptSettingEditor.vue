@@ -50,7 +50,23 @@
 
         <q-card-section class="q-pt-none">
             <SettingDraftConflict v-if="conflicted && canEdit" :saving="saving" @discard="discard" @save="save(true)" />
+            <div v-if="stages.length && canEdit" class="q-mb-sm">
+                <div class="row items-center q-col-gutter-sm">
+                    <div class="col-12 col-sm-auto text-weight-medium">{{ t('promptEditor.insertIf') }}</div>
+                    <div class="col-12 col-sm">
+                        <q-select outlined dense :model-value="null" :label="t('promptEditor.stage')"
+                            :options="stages" emit-value :disable="saving"
+                            @update:model-value="insertCondition('stage', $event)" />
+                    </div>
+                    <div v-if="promptServiceSelect" class="col-12 col-sm">
+                        <component :is="promptServiceSelect" :disable="saving"
+                            @select="insertCondition('service', $event)" />
+                    </div>
+                </div>
+                <div class="text-caption text-grey-7 q-mt-xs">{{ t('promptEditor.insertHint') }}</div>
+            </div>
             <CodeEditor
+                ref="editor"
                 v-model="draft"
                 language="markdown"
                 :label="t('promptEditor.content')"
@@ -130,6 +146,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import { usePrivilegeStore } from '@/core/authorize'
+import { promptServiceSelect } from '../bridgeSettings'
 import { parameterEditPrivilege } from '../access'
 import { CodeEditor } from '@/core/util'
 import type { PromptAction } from '../services/paramsService'
@@ -160,6 +177,31 @@ const saving = computed(() => savingAction.value !== null)
 const { value: draft, dirty, conflicted, discard, beginSave } = useSettingDraft(
     () => currentValue.value, () => field.name, () => canEdit.value,
 )
+const editor = ref<InstanceType<typeof CodeEditor>>()
+
+// The executor defaults enumerate their stages even when a custom draft omits some.
+const sharedStages: Record<string, string[]> = {
+    'ai.galaris-operating-prompt': ['work', 'chat', 'voice'],
+    'ai.conversation-action-policy': ['chat', 'voice'],
+    'ai.goal-tracking-system-prompt': ['goal-tracking'],
+    'ai.planner-system-prompt': ['planner'],
+    'ai.work-objective-system-prompt': ['work-objective'],
+    'ai.topic-resolution-system-prompt': ['topic'],
+    'ai.topic-continuity-system-prompt': ['topic'],
+}
+const stages = computed(() => {
+    const tags = metadata.value?.default_value?.matchAll(/^\s*\{\{#if stage:([\w-]+)\}\}\s*$/gm)
+    const codes = sharedStages[field.name] ?? Array.from(tags ?? [], match => match[1]!)
+    return [...new Set(codes)].map(value => ({
+        value, label: `${t('promptEditor.stages.' + value)} · ${value}`,
+    }))
+})
+
+function insertCondition(kind: 'stage' | 'service', code: string) {
+    if (!canEdit.value || saving.value || !code) return
+    editor.value?.wrapSelection(`{{#if ${kind}:${code}}}`, '{{/if}}')
+}
+
 const status = computed(() => {
     if (metadata.value?.default_changed) {
         return { color: 'warning', textColor: 'dark', icon: 'upgrade', label: t('promptEditor.statusUpdate') }

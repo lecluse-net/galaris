@@ -36,6 +36,7 @@ mod models;
 pub(crate) mod openai;
 pub(crate) mod preparation;
 mod privileges;
+pub(crate) mod prompts;
 pub(crate) mod setup_status;
 pub(crate) mod share_directory;
 pub(crate) mod team_membership;

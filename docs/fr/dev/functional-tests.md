@@ -38,13 +38,10 @@ Les scénarios de bout en bout utilisent le même profil pour le Chat et
 l’exécution. Ils vérifient la décision SystemOne, l’appel de `team_list`
 dans le Travail et la notification finale. Un refus 429 après cet appel
 transmet son résultat au modèle du même niveau sur le profil de secours.
-Une variante demande une précision avant l’exécution. La même réponse reçue
-deux fois doit relancer le routage une seule fois avec la précision donnée.
-Le classifieur préfère toujours demander une précision si cette option est
-disponible. Après la réponse, il doit choisir une organisation et poursuivre
-en `EXEC:high`. Les deux appels de décision doivent se retrouver dans le
-Travail, avec leurs entrées et sorties. Le test vérifie aussi la page renvoyée
-par `team_list` après changement de profil.
+Le scénario `postgres_chat_http_plain_work_run_codex_high_quota_without_stock_questions`
+vérifie que le classifieur à choix fermés ne propose jamais de demander une précision,
+même dans un Chat. Il vérifie la décision `EXEC:high` dans l’historique du travail
+et la page renvoyée par `team_list` après changement de profil.
 
 Les parcours `postgres_work_scheduled_goal_admission` et
 `postgres_work_goal_decision_dispatch` vérifient que le routage d’un Travail
@@ -68,6 +65,7 @@ la préparation structurée de `@exec`, avec et sans épuisement des jetons.
 Le filtre `postgres_chat_http_plain_work_uses_the_durable_dispatcher` vérifie
 qu’un modèle texte peut demander une nouvelle précision sans répéter une
 question déjà traitée ou la poser deux fois dans le même message.
+Il vérifie le texte reçu dans le Chat et l’historique des trois décisions de routage.
 Il envoie une réponse à la première relance, puis un brouillon sans cible explicite
 après la deuxième relance. Il vérifie la reprise du même travail, le rejeu sans doublon,
 le refus des anciennes références et la conservation du brouillon quand deux travaux
