@@ -838,8 +838,8 @@ function confirmWorkDelete(work: Work): void {
   showConfirmationDialog({
     title: t('work.deleteConfirm'),
     message: `${t('work.deleteMessage', { label: work.label })}\n${t('work.deleteReversible')}`,
-    cancel: true,
-    flatActions: true,
+    cancel: { outline: false },
+    ok: { label: t('common.delete'), color: 'negative' },
   }).onOk(() => {
     void deleteWork(work)
   })
