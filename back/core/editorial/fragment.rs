@@ -18,6 +18,7 @@ pub(crate) fn escape_text(text: &str) -> String {
 mod links;
 mod normalize;
 
+pub(crate) use links::valid_resource_uri;
 pub(crate) use normalize::normalize_fragment;
 
 use attributes::{DOCUMENT_TAGS, TAGS, attributes};

@@ -13,10 +13,12 @@ use super::decision::{DecisionQuestions, DecisionResult, validate_questions};
 use super::structured_output::{ResolvedOutput, StructuredMode};
 
 mod retry;
+mod sanitization;
 
 use retry::CompletionFailure;
 pub(super) use retry::OutputViolation;
 pub(crate) use retry::{PhysicalAgentEvent, PhysicalAgentStream, ValidationRetry};
+use sanitization::ResponseSanitizer;
 
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_DEADLINE_SECONDS: f64 = 31_536_000.0;
@@ -153,6 +155,7 @@ impl InferenceFacade {
             let started = Instant::now();
             let deadline = started + timeout;
             let mut messages = HashMap::new();
+            let mut sanitizer = ResponseSanitizer::default();
             let outcome = loop {
                 let event = tokio::select! {
                     biased;
@@ -163,17 +166,17 @@ impl InferenceFacade {
                     // Parsed output is public only after the terminal check.
                     // In particular, keep rejected candidates and reasoning
                     // out of the committed message or call-event stream.
-                    Ok(Some(Ok(DriverEvent::Message(message)))) if validator.is_some()
+                    Ok(Some(Ok(DriverEvent::Message(mut message)))) if validator.is_some()
                         && accepts_proposals && message.tool_arguments.is_some() => {
                         // Keep client proposals private until the worker checks
                         // each call against the offered functions and schemas.
-                        if let Err(error) = accumulate(&mut result, &mut messages, &message) {
+                        if let Err(error) = accumulate(&mut result, &mut messages, &mut message, None) {
                             break Err(error.into());
                         }
                     }
                     Ok(Some(Ok(DriverEvent::Message(_)))) if validator.is_some() => {}
-                    Ok(Some(Ok(DriverEvent::Message(message)))) => {
-                        match accumulate(&mut result, &mut messages, &message) {
+                    Ok(Some(Ok(DriverEvent::Message(mut message)))) => {
+                        match accumulate(&mut result, &mut messages, &mut message, Some(&mut sanitizer)) {
                             Ok(true) => yield PhysicalAgentEvent::Message { message },
                             Ok(false) => {}
                             Err(error) => break Err(error.into()),
@@ -222,6 +225,13 @@ impl InferenceFacade {
             };
             // Drop the owned adapter before publication, including on failure or cancellation.
             drop(driver_events);
+            // Some drivers close the turn without sending a final block snapshot.
+            for message in sanitizer.finish(&mut result.messages) {
+                yield PhysicalAgentEvent::Message { message };
+            }
+            if validator.is_none() {
+                ResponseSanitizer::answer(&mut result.result);
+            }
             let retry = match outcome {
                 Ok(()) => None,
                 Err(failure) => {
@@ -395,14 +405,11 @@ fn strip_json_fence(text: &str) -> &str {
 fn accumulate(
     result: &mut AIResult,
     positions: &mut HashMap<String, usize>,
-    message: &AIMessage,
+    message: &mut AIMessage,
+    sanitizer: Option<&mut ResponseSanitizer>,
 ) -> Result<bool, InferenceError> {
-    let previous = message
-        .stream_id
-        .as_ref()
-        .and_then(|id| positions.get(id))
-        .map(|&position| &mut result.messages[position]);
-    if let Some(previous) = previous {
+    if let Some(&position) = message.stream_id.as_ref().and_then(|id| positions.get(id)) {
+        let previous = &mut result.messages[position];
         if previous.message_type != message.message_type
             || previous.tool_name != message.tool_name
             || previous.tool_call_external_id != message.tool_call_external_id
@@ -412,6 +419,7 @@ fn accumulate(
                 "The driver reused a completed stream or changed its identity.",
             ));
         }
+        let publish = sanitizer.is_none_or(|s| s.push(position, Some(previous), message));
         match message.stream_mode {
             StreamMode::Delta => previous.content.push_str(&message.content),
             StreamMode::Snapshot => previous.content.clone_from(&message.content),
@@ -426,11 +434,12 @@ fn accumulate(
             previous.tool_result.clone_from(&message.tool_result);
         }
         previous.success = message.success;
-        return Ok(true);
+        return Ok(publish);
     }
     if !message.visible() {
         return Ok(false);
     }
+    let publish = sanitizer.is_none_or(|s| s.push(result.messages.len(), None, message));
     if let Some(id) = &message.stream_id {
         positions.insert(id.clone(), result.messages.len());
     }
@@ -444,7 +453,7 @@ fn accumulate(
     let mut snapshot = message.clone();
     snapshot.stream_mode = StreamMode::Snapshot;
     result.messages.push(snapshot);
-    Ok(true)
+    Ok(publish)
 }
 
 fn apply_completion(
@@ -615,7 +624,10 @@ mod tests {
     #[tokio::test]
     async fn all_origins_fold_the_same_stream_and_keep_the_final_answer() {
         let id = Uuid::new_v4();
+        let host = std::env::var("APP_HOST").unwrap_or_else(|_| "http://localhost:8484".into());
+        let link = format!("{}/files?uri=file%3A%2F%2F{id}", host.trim_end_matches('/'));
         for origin in [
+            InferenceOrigin::Standalone,
             InferenceOrigin::Work {
                 work_id: id,
                 attempt_id: id,
@@ -627,13 +639,16 @@ mod tests {
             },
         ] {
             let driver = ScriptedDriver(Mutex::new(Some(vec![
-                Ok(DriverEvent::Message(AIMessage::text("Texte ".into(), "1"))),
                 Ok(DriverEvent::Message(AIMessage::text(
-                    "provisoire".into(),
+                    format!("Draft [file]({}", &link[..3]),
+                    "1",
+                ))),
+                Ok(DriverEvent::Message(AIMessage::text(
+                    format!("{})", &link[3..]),
                     "1",
                 ))),
                 Ok(DriverEvent::Completed(Completion {
-                    text: "Réponse finale".into(),
+                    text: format!("Final answer: {link}"),
                     usage: Usage {
                         input_tokens: 11,
                         output_tokens: 4,
@@ -647,17 +662,87 @@ mod tests {
                 .collect::<Vec<_>>()
                 .await;
             let [
-                AgentEvent::Message { .. },
-                AgentEvent::Message { .. },
+                AgentEvent::Message { message: first },
+                AgentEvent::Message { message: second },
                 AgentEvent::Result { result },
             ] = events.as_slice()
             else {
                 panic!("expected two fragments and one result")
             };
-            assert_eq!(result.messages[0].content, "Texte provisoire");
-            assert_eq!(result.result, "Réponse finale");
+            assert_eq!(first.content, "Draft [file](");
+            assert_eq!(second.content, format!("file://{id})"));
+            assert_eq!(
+                result.messages[0].content,
+                format!("Draft [file](file://{id})")
+            );
+            assert_eq!(result.result, format!("Final answer: file://{id}"));
             assert_eq!(result.usage.requests, 1);
         }
+    }
+
+    #[tokio::test]
+    async fn text_streams_keep_independent_tails_and_replace_them_on_snapshot() {
+        let host = std::env::var("APP_HOST").unwrap_or_else(|_| "http://localhost:8484".into());
+        let host = host.trim_end_matches('/');
+        let id = Uuid::new_v4();
+        let file = format!("{host}/files?uri=file%3A%2F%2F{id}");
+        let work = format!("{host}/work?work_id={id}");
+        let mut snapshot = AIMessage::text(format!("Revised: {work}"), "b");
+        snapshot.stream_mode = StreamMode::Snapshot;
+        snapshot.stream_complete = Some(true);
+        let mut tool = AIMessage::thinking(file.clone(), "tool");
+        tool.tool_name = Some("lookup".into());
+        tool.tool_arguments = Some(serde_json::Map::from_iter([("input".into(), json!(file))]));
+        let driver = ScriptedDriver(Mutex::new(Some(vec![
+            Ok(DriverEvent::Message(AIMessage::text(file.clone(), "a"))),
+            Ok(DriverEvent::Message(AIMessage::text(
+                format!("Draft: {file}"),
+                "b",
+            ))),
+            Ok(DriverEvent::Message(tool)),
+            Ok(DriverEvent::Message(snapshot)),
+            Ok(terminal_candidate()),
+        ])));
+        let events = InferenceFacade::physical_tool_stream(
+            &driver,
+            request(InferenceOrigin::Work {
+                work_id: id,
+                attempt_id: Uuid::new_v4(),
+            }),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+        let Some((PhysicalAgentEvent::Result { result, .. }, live)) = events.split_last() else {
+            panic!("expected a terminal result");
+        };
+        assert!(result.success);
+        let mut text = HashMap::<&str, String>::new();
+        for event in live {
+            let PhysicalAgentEvent::Message { message } = event else {
+                panic!("unexpected early result");
+            };
+            if message.tool_name.is_none() {
+                assert!(!message.content.contains(host));
+                let block = text
+                    .entry(message.stream_id.as_deref().unwrap())
+                    .or_default();
+                if message.stream_mode == StreamMode::Snapshot {
+                    block.clear();
+                }
+                block.push_str(&message.content);
+            }
+        }
+        assert_eq!(text["a"], format!("file://{id}"));
+        assert_eq!(text["b"], format!("Revised: galaris://work/{id}"));
+        assert_eq!(result.messages[0].content, text["a"]);
+        assert_eq!(result.messages[1].content, text["b"]);
+        assert_eq!(result.messages[1].stream_complete, Some(true));
+        assert_eq!(result.messages[2].content, file);
+        assert_eq!(
+            result.messages[2].tool_arguments.as_ref().unwrap()["input"],
+            file
+        );
     }
 
     #[tokio::test]
@@ -678,10 +763,22 @@ mod tests {
                 ..Completion::default()
             },
         ))])));
-        let result = InferenceFacade::run(&driver, request).await;
+        let result = InferenceFacade::run(&driver, request.clone()).await;
         assert!(!result.success);
         assert!(result.structured_output.is_none());
         assert_eq!(result.usage.requests, 1);
+
+        let data = json!({"summary":"http://localhost:8484/files?uri=file%3A%2F%2F9df04528-15c7-41c5-9415-657437ba65f4"});
+        let driver = ScriptedDriver(Mutex::new(Some(vec![Ok(DriverEvent::Completed(
+            Completion {
+                text: data.to_string(),
+                ..Completion::default()
+            },
+        ))])));
+        let result = InferenceFacade::run(&driver, request).await;
+        assert!(result.success);
+        assert_eq!(result.result, data.to_string());
+        assert_eq!(result.structured_output, Some(data));
     }
 
     #[tokio::test]

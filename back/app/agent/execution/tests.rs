@@ -274,6 +274,10 @@ async fn verify_reconnect(
 ) {
     let remaining = replay_events(ctx, id, &received["cursor"]).await;
     let all = replay_events(ctx, id, start_cursor).await;
+    assert!(
+        all.iter()
+            .all(|frame| !frame.to_string().contains("localhost:8484"))
+    );
     let index = all
         .iter()
         .position(|event| event["cursor"] == received["cursor"])
@@ -606,7 +610,14 @@ async fn postgres_direct_control_and_reconnect_preserve_one_billable_generation(
     let provider = ScriptedRig::start(
         "fixture-direct",
         vec![
-            direct(PROMPT, Reply::Text(&["The sample ", "contains three items."])),
+            direct(
+                PROMPT,
+                Reply::Text(&[
+                    "The sample contains three items. http://local",
+                    "host:8484/files?uri=file%3A%2F%2F",
+                    "b2a689ad-fcd5-46bb-93c3-fc378bb22138",
+                ]),
+            ),
             direct(TRUNCATED, Reply::Failed(&["First item"])),
             direct(PROMPT, Reply::Text(&[ANSWER])),
         ],
@@ -745,7 +756,9 @@ async fn postgres_direct_control_and_reconnect_preserve_one_billable_generation(
     assert_eq!(finished["status"]["state"], "completed");
     let result = &finished["latest"]["result"];
     assert_eq!(result["outcome"], "completed");
-    assert_eq!(result["parts"][0]["text"], ANSWER);
+    let expected = format!("{ANSWER} file://b2a689ad-fcd5-46bb-93c3-fc378bb22138");
+    assert_eq!(result["parts"][0]["text"], expected);
+    assert_eq!(finished["blocks"][0]["text"], expected);
     assert_eq!(result["model_id"], model_id);
     assert!(result.get("dispatch").is_none());
     assert_eq!(result["effects"], json!([]));

@@ -2226,6 +2226,13 @@
       },
       {
         "files": [
+          "back/app/harness/inference/sanitization/resource_urls.rs"
+        ],
+        "source": "app.harness",
+        "target": "core.editorial"
+      },
+      {
+        "files": [
           "back/app/harness/checkpoint.rs"
         ],
         "source": "app.harness",

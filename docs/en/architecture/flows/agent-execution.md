@@ -380,6 +380,14 @@ Admission is committed before the worker starts; its leases, events and results 
 neither Work attempts nor tool checkpoints. `LLMCall` remains the cost authority for physical
 calls. The Lab Memory extraction pilot uses the same journal while preserving business retries.
 
+For text responses from Claude Agent, Rig and standalone LLM calls,
+`InferenceFacade` applies the rules in `back/app/harness/inference/sanitization.rs`
+before publishing each block and processes the final answer independently. The first
+rule replaces recognized resource links on the `APP_HOST` origin with native URIs.
+It decodes the value of `/files?uri=…` once. Each block holds an unfinished link
+until the next fragment or the end of the stream. A snapshot supersedes that pending
+text too. Prompts, tool data and structured outputs remain unchanged.
+
 Call supervision is asynchronous and limited to four updates per second, with no snapshot
 queue. The latest change is flushed even if the provider pauses.
 `llm_call.progress` carries changed metadata and output deltas without retransmitting

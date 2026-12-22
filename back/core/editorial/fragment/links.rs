@@ -14,6 +14,8 @@ const PROTOCOLS: &[&str] = &[
     "ftp",
     "ftps",
     "git",
+    "http",
+    "https",
     "imap",
     "ipfs",
     "ipns",
@@ -21,6 +23,7 @@ const PROTOCOLS: &[&str] = &[
     "ldap",
     "ldaps",
     "magnet",
+    "mailto",
     "nfs",
     "nntp",
     "pop",
@@ -111,26 +114,25 @@ pub(super) fn valid_link(value: &str) -> bool {
                     .unwrap_or_default()
                     .is_empty()
         }
-        _ => {
-            if scheme != lower
-                || PROTOCOLS.contains(&scheme)
-                || RESERVED.contains(&scheme)
-                || !valid_scheme(scheme)
-            {
-                return false;
-            }
-            let Some(locator) = locator.strip_prefix("//") else {
-                return false;
-            };
-            if locator.is_empty() {
-                return true;
-            }
-            match scheme {
-                "file" | "memory" => canonical_uuid(locator).is_some(),
-                "document" | "data" => document_locator(scheme, locator),
-                _ => canonical_locator(locator),
-            }
-        }
+        _ => valid_resource_uri(value),
+    }
+}
+
+/// Check a native reference without resolving its provider or granting access.
+pub(crate) fn valid_resource_uri(value: &str) -> bool {
+    let Some((scheme, locator)) = value.split_once("://") else {
+        return false;
+    };
+    if PROTOCOLS.contains(&scheme) || RESERVED.contains(&scheme) || !valid_scheme(scheme) {
+        return false;
+    }
+    if locator.is_empty() {
+        return true;
+    }
+    match scheme {
+        "file" | "memory" => canonical_uuid(locator).is_some(),
+        "document" | "data" => document_locator(scheme, locator),
+        _ => canonical_locator(locator),
     }
 }
 
@@ -155,7 +157,7 @@ fn valid_web_host(host: &str) -> bool {
 fn valid_scheme(scheme: &str) -> bool {
     let mut bytes = scheme.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_lowercase())
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+.-".contains(&b))
 }
 
 fn document_locator(scheme: &str, locator: &str) -> bool {

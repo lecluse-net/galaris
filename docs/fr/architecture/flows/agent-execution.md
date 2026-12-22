@@ -405,6 +405,14 @@ de validation figés. L’admission est committée avant le départ du worker ; 
 `LLMCall` reste la source des coûts des appels physiques. Le pilote d’extraction Memory du Lab
 utilise le même journal tout en gardant ses retries métier.
 
+Pour les réponses texte de Claude Agent, de Rig et des appels LLM simples,
+`InferenceFacade` applique les règles de `back/app/harness/inference/sanitization.rs`
+avant de publier chaque bloc et traite séparément la réponse finale. La première règle
+remplace les liens de ressources reconnus sur l’origine `APP_HOST` par leur URI native.
+Elle décode une seule fois la valeur de `/files?uri=…`. Chaque bloc conserve la fin
+incomplète d’un lien jusqu’au fragment suivant ou à la clôture. Un instantané remplace
+aussi cette partie en attente. Les prompts, outils et sorties structurées restent intacts.
+
 La supervision des appels est asynchrone et bornée à quatre mises à jour par seconde, sans
 file de snapshots. Le dernier changement est diffusé même si le fournisseur fait une pause.
 `llm_call.progress` transporte les changements et deltas de sortie,

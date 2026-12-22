@@ -400,6 +400,7 @@ tests restent l’autorité sur le comportement.
 | `app.goal` | `core.user` | `back/app/goal/commands.rs`, `back/app/goal/manual_run.rs`, `back/app/goal/mcp.rs`, `back/app/goal/referrers.rs`, `back/app/goal/router.rs` |
 | `app.goal` | `core.websocket` | `back/app/goal/calendar.rs`, `back/app/goal/commands.rs`, `back/app/goal/forced_work.rs`, `back/app/goal/manual_run.rs`, `back/app/goal/mcp.rs`, `back/app/goal/mcp/question/external.rs`, `back/app/goal/mcp/question/wait.rs`, `back/app/goal/mcp/review.rs`, `back/app/goal/process.rs`, `back/app/goal/router.rs`, `back/app/goal/windows.rs` |
 | `app.harness` | `bridge.claude_agent` | `back/app/harness/mod.rs` |
+| `app.harness` | `core.editorial` | `back/app/harness/inference/sanitization/resource_urls.rs` |
 | `app.harness` | `core.params` | `back/app/harness/checkpoint.rs` |
 | `app.harnesses` | `app.agent` | `back/app/harnesses/router.rs` |
 | `app.harnesses` | `app.llm` | `back/app/harnesses/endpoints.rs`, `back/app/harnesses/external.rs` |
