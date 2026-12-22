@@ -17,7 +17,9 @@ pub(crate) use catalogue_resources::{
 #[cfg(target_os = "linux")]
 pub(crate) use downloads::thumbnail::resource_thumbnail;
 #[cfg(target_os = "linux")]
-pub(crate) use downloads::{managed_metadata, open as open_managed_file, verified_manifests};
+pub(crate) use downloads::{
+    managed_metadata, open as open_managed_file, present as present_managed_file, verified_manifests,
+};
 mod discovery;
 pub(crate) use discovery::bridge_protocols;
 mod media_release;

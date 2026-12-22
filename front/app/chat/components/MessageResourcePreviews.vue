@@ -7,7 +7,7 @@
         <q-item-section><ProjectResourceCard  :task-id="item.id" :project="item.project" /></q-item-section>
       </q-item>
     </q-list>
-    <div v-if="loading" class="resource-preview-loading" aria-live="polite">
+    <div v-if="loading && !previews.length" class="resource-preview-loading" aria-live="polite">
       <q-skeleton type="rect" height="86px" animation="fade" />
     </div>
     <div v-else-if="previews.length" class="resource-preview-list resource-preview-grid">
@@ -50,7 +50,7 @@
           <DocumentIcon :document-id="documentId(preview)!" :title="preview.title" />
         </template>
         <template v-if="!preview.deleted && resourceKind(preview) === 'audio'" #player>
-          <AudioResourcePlayer :source="audioSource(preview)" />
+          <AudioResourcePlayer :source="audioSource(preview)" :data-audio-uri="preview.uri" />
         </template>
         <template v-if="!preview.deleted" #actions>
           <q-btn v-if="preview.kind === 'code'" flat round dense icon="code" :aria-label="t('code.title')"
@@ -294,7 +294,7 @@
 <script setup lang="ts">
 import { WorkingDocumentIcon as DocumentIcon, WorkingDocumentThumbnail } from '@/core/util'
 import { RichText, richTextExcerpt } from '@/core/util'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { onReadSessionChanged } from '@/core/util/facade'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
@@ -331,6 +331,7 @@ const props = withDefaults(defineProps<{
   messageId: string
   resourceUris?: string[]
   messageText?: string
+  requestedFile?: { uri: string } | null
   conversationAgentId?: number | null
   viewerAgentId?: number | null
   canReadDocuments?: boolean
@@ -357,7 +358,8 @@ const container = ref<HTMLElement | null>(null)
 let visible = false
 let needsRefresh = true
 let sessionAvailable = true
-let pendingImages = 0
+const pendingImages = new Set<string>()
+let pendingFile: string | null = null
 let observer: IntersectionObserver | undefined
 let controller: AbortController | undefined
 const previews = ref<MessageResourcePreview[]>([])
@@ -525,8 +527,8 @@ async function load(resetDialog = true): Promise<void> {
   const currentGeneration = ++generation
   const selectedUri = resetDialog ? null : selected.value?.uri ?? null
   if (resetDialog) {
+    pendingFile = null
     detailTarget.value = null
-    loading.value = true
     previews.value = []
     previewTasks.value = []
     selected.value = null
@@ -537,8 +539,9 @@ async function load(resetDialog = true): Promise<void> {
   }
   clearImages()
   needsRefresh = true
-  pendingImages = 0
-  if (!visible || !sessionAvailable) { loading.value = false; return }
+  pendingImages.clear()
+  if ((!visible && !pendingFile) || !sessionAvailable) { loading.value = false; return }
+  loading.value = true
   const request = new AbortController()
   controller = request
   try {
@@ -567,15 +570,23 @@ async function load(resetDialog = true): Promise<void> {
     for (const item of loaded.filter(
       candidate => resourceKind(candidate) !== 'model3d' && (candidate.image_available || isInlineImagePreview(candidate)),
     )) {
-      pendingImages++
+      pendingImages.add(item.uri)
       void loadPreviewImage(item, currentGeneration, request.signal).finally(() => {
-        if (currentGeneration === generation) pendingImages--
+        if (currentGeneration !== generation) return
+        pendingImages.delete(item.uri)
+        if (isInlineImagePreview(item) && dialogOpen.value && selected.value?.uri === item.uri) {
+          resourceLoading.value = false
+          resourceLoadError.value = !imageUrls[item.uri]
+        }
       })
     }
   } catch {
     // A message remains readable even when none of its linked resources can be previewed.
   } finally {
-    if (currentGeneration === generation) loading.value = false
+    if (currentGeneration === generation) {
+      loading.value = false
+      if (pendingFile) openRequestedFile(pendingFile)
+    }
   }
 }
 
@@ -640,6 +651,29 @@ function handlePreviewClick(event: MouseEvent, preview: MessageResourcePreview):
   openPreview(preview)
 }
 
+function openRequestedFile(uri: string): void {
+  pendingFile = null
+  const file = !needsRefresh && previews.value.find(item => item.uri === uri && !item.deleted)
+  if (!file) {
+    $q.notify({ type: 'negative', message: t('chat.resourcePreview.fileLoadError') })
+    return
+  }
+  if (resourceKind(file) === 'audio') {
+    // Audio has an inline player instead of a separate dialog.
+    void nextTick(() => container.value?.querySelector<HTMLAudioElement>(`[data-audio-uri="${CSS.escape(uri)}"] audio`)?.focus())
+    return
+  }
+  openPreview(file)
+}
+
+watch(() => props.requestedFile, request => {
+  pendingFile = null
+  if (!request || !sessionAvailable) return
+  if (!needsRefresh) return openRequestedFile(request.uri)
+  pendingFile = request.uri
+  if (!loading.value) void load(false)
+})
+
 function openPreview(preview: MessageResourcePreview): void {
   if (preview.deleted) return
   const target = richLinkTarget(preview.uri, preview.title, props.viewerAgentId)
@@ -678,8 +712,14 @@ function openPreview(preview: MessageResourcePreview): void {
   }
   documentDialogOpen.value = false
   dialogOpen.value = true
-  if (resourceKind(preview) && resourceKind(preview) !== 'model3d'
-    && (!isInlineImagePreview(preview) || !imageUrls[preview.uri])) void ensureResourceBlob()
+  const kind = resourceKind(preview)
+  if (!kind || kind === 'model3d') return
+  // The card already fetches the full image. Its object URL also serves the dialog.
+  if (kind === 'image' && (imageUrls[preview.uri] || pendingImages.has(preview.uri))) {
+    resourceLoading.value = !imageUrls[preview.uri]
+    return
+  }
+  void ensureResourceBlob()
 }
 
 function canOpenStandalone(preview: MessageResourcePreview): boolean {
@@ -868,9 +908,10 @@ onMounted(() => {
   observer = new IntersectionObserver(entries => {
     visible = entries.some(entry => entry.isIntersecting)
     if (visible) showTasks.value = true
-    if (visible && needsRefresh) void load(false)
-    else if (!visible) {
-      needsRefresh ||= loading.value || pendingImages > 0
+    if (visible && needsRefresh && !loading.value) void load(false)
+    else if (!visible && !pendingFile && !dialogOpen.value) {
+      needsRefresh ||= loading.value || pendingImages.size > 0
+      pendingImages.clear()
       generation++
       controller?.abort()
       loading.value = false

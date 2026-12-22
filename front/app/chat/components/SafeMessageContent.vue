@@ -27,7 +27,7 @@
           </q-btn>
         </div>
         <div :class="{ 'markdown-rendered': block.copyable }">
-          <Markdown :content="block.text" @vue:mounted="enlargeRenderedEmojis" @vue:updated="enlargeRenderedEmojis" />
+          <Markdown :content="block.text" :preview-file="previewFile" @vue:mounted="enlargeRenderedEmojis" @vue:updated="enlargeRenderedEmojis" />
         </div>
       </div>
       <HtmlPreview v-else-if="block.kind === 'html'" :content="block.text" />
@@ -90,6 +90,7 @@ const props = withDefaults(defineProps<{
   content: string
   markdownSource?: boolean
   streaming?: boolean
+  previewFile?: (uri: string) => void
 }>(), {
   markdownSource: false,
   streaming: false,

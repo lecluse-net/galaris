@@ -20,7 +20,7 @@ async function setup(page, surface, { name = 'NOTES.MD', mime = 'application/oct
   const open = surface === 'message'
     ? page.getByRole('button', { name, exact: true }).or(page.getByRole('link', { name, exact: true }))
     : page.locator('.resource-preview-main')
-  return { open, dialog: page.getByRole('dialog'), props }
+  return { open, dialog: page.getByRole('dialog'), props, uri: file.uri }
 }
 
 function silentAudio() {
@@ -228,12 +228,15 @@ for (const surface of ['document', 'resource']) {
   test(`${surface} audio plays in its card without a fullscreen viewer`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 })
     const wav = silentAudio()
-    await setup(page, surface, { name: 'recording.wav', mime: 'audio/wav', respond: route => route.fulfill({ contentType: 'audio/wav', body: wav }) })
+    const { uri } = await setup(page, surface, { name: 'recording.wav', mime: 'audio/wav', respond: route => route.fulfill({ contentType: 'audio/wav', body: wav }) })
     const audio = page.locator('audio')
     await expect(audio).toBeVisible()
     await expect(audio).toHaveAttribute('controls', '')
     await expect.poll(() => audio.evaluate(element => element.readyState)).toBeGreaterThanOrEqual(2)
-    await audio.focus()
+    if (surface === 'resource') {
+      await page.evaluate(uri => window.testApp.setProps({ requestedFile: { uri } }), uri)
+      await expect(audio).toBeFocused()
+    } else await audio.focus()
     await audio.press('Space')
     await expect.poll(() => audio.evaluate(element => element.currentTime)).toBeGreaterThan(0)
     await audio.evaluate(element => element.pause())

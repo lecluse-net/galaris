@@ -100,7 +100,7 @@ pub(crate) async fn store_image(db: &mut sqlx::PgConnection, root: &Path, image:
     store_file(db, root, image, &bytes, "synthetic.png", "image/png").await;
 }
 
-async fn store_file(
+pub(crate) async fn store_file(
     db: &mut sqlx::PgConnection,
     root: &Path,
     image: Uuid,

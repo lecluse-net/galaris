@@ -572,15 +572,19 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
 
     private_files::fallback(&pool, client, &draft_url, &browser, &probe, &ctx).await;
 
-    // Managed images remain subject to the live file grant, and mentioning a
-    // URI in the text never turns it into an attachment.
-    use crate::app::messenger::native_input;
+    // A human mentioning a URI in prose never turns it into an attachment.
+    use crate::app::messenger::{native_input, native_resources::image_fixture::store_file};
     let managed = Uuid::new_v4();
     let reference = format!("file://{managed}");
+    let note = Uuid::new_v4();
+    let note_uri = format!("file://{note}");
     let mut tx = pool.begin().await.unwrap();
     store_image(&mut tx, &root, managed).await;
-    sqlx::query("INSERT INTO file_owners(id,file_id,agent_id) VALUES(gen_random_uuid(),$1,$2)")
-        .bind(managed).bind(agent).execute(&mut *tx).await.unwrap();
+    store_file(&mut tx, &root, note, b"Sample note", "note.txt", "text/plain").await;
+    for id in [managed, note] {
+        sqlx::query("INSERT INTO file_owners(id,file_id,agent_id) VALUES(gen_random_uuid(),$1,$2)")
+            .bind(id).bind(agent).execute(&mut *tx).await.unwrap();
+    }
     let target = native_input::lock_target(&mut tx, room, owner).await.unwrap().unwrap();
     let mut messages = Vec::new();
     for references in [vec![], vec![reference.clone()]] {
@@ -594,9 +598,42 @@ async fn postgres_chat_published_image_transmits_only_after_a_current_authorized
     tx.commit().await.unwrap();
     check_preview(client, &url, messages[0], &reference, &bearer, false).await;
     check_preview(client, &url, messages[1], &reference, &bearer, true).await;
+    // The agent may publish the same file in prose, including a bold Markdown link.
+    let reply: Uuid = sqlx::query_scalar(
+        "UPDATE messenger_messages SET text=$2 WHERE id IN
+         (SELECT message_id FROM conversation_round_messages WHERE round_id=$1 AND role='output')
+         RETURNING id",
+    )
+    .bind(current_round)
+    .bind(format!("**[View]({reference})**"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    check_preview(client, &url, reply, &reference, &bearer, true).await;
+    check_preview(client, &url, reply, &reference, &restricted, false).await;
+    let list = format!("{url}/{reply}/previews");
+    let read_note = || client.get(format!("{list}/content"))
+        .bearer_auth(&bearer).query(&[("uri", &note_uri)]).send();
+    assert_eq!(read_note().await.unwrap().status(), StatusCode::NOT_FOUND);
+    sqlx::query("UPDATE messenger_messages SET text=$2 WHERE id=$1")
+        .bind(reply)
+        .bind(format!("[Read]({note_uri})"))
+        .execute(&pool).await.unwrap();
+    let entries: Vec<Value> = client.get(&list).bearer_auth(&bearer)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(entries[0]["uri"], note_uri);
+    assert_eq!(entries[0]["media_type"], "text/plain");
+    let content = read_note().await.unwrap().error_for_status().unwrap();
+    assert_eq!(content.text().await.unwrap(), "Sample note");
+    sqlx::query("UPDATE messenger_messages SET text=$2 WHERE id=$1")
+        .bind(reply)
+        .bind(format!("![Chart]({reference})\n\n**[Open chart]({reference})**"))
+        .execute(&pool).await.unwrap();
+    check_preview(client, &url, reply, &reference, &bearer, true).await;
     sqlx::query("DELETE FROM role_privileges WHERE role_id=$1 AND privilege_id=(SELECT id FROM privileges WHERE code='FILE_ACCESS')")
         .bind(selected).execute(&pool).await.unwrap();
     check_preview(client, &url, messages[1], &reference, &bearer, false).await;
+    check_preview(client, &url, reply, &reference, &bearer, false).await;
     cancellation.cancel();
     second_worker.await.unwrap();
     server.abort();

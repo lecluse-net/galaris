@@ -86,7 +86,7 @@ async fn serve(
     present(file, headers, preview).await
 }
 
-pub(super) async fn present(
+pub(crate) async fn present(
     file: ManagedDownload,
     headers: &HeaderMap,
     preview: bool,

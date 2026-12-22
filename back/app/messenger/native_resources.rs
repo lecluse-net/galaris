@@ -268,10 +268,10 @@ mod tests;
 #[cfg(test)]
 pub(crate) mod image_fixture;
 
-/// Explicit references on a personal Chat message. A mixed upload stores the
-/// selected references separately from the local files used by the runtime.
+/// The room agent can publish files in visible text. Human messages must
+/// explicitly attach them, even if the same URI appears in the text.
 #[cfg(target_os = "linux")]
-pub(crate) async fn personal_attachments(
+pub(crate) async fn preview_file_references(
     db: &mut Transaction<'_, Postgres>,
     room: Uuid,
     message: Uuid,
@@ -282,15 +282,26 @@ pub(crate) async fn personal_attachments(
     let Some(target) = lock_target(db, room, agent, requester, role, true).await? else {
         return Ok(Vec::new());
     };
-    let resources = sqlx::query_scalar::<_, Option<serde_json::Value>>(&format!(
-        "SELECT CASE WHEN message.metadata ? 'rust_chat_file'
+    let row = sqlx::query_as::<_, (bool, String, Option<serde_json::Value>)>(&format!(
+        "SELECT message.direction='outbound', message.text,
+                CASE WHEN message.metadata ? 'rust_chat_file'
                      THEN message.metadata->'chat_references' ELSE message.metadata->'resource_uris' END
          FROM public.messenger_messages message WHERE {VISIBLE_MESSAGES}
-           AND message.id=$4 AND message.direction='inbound' AND message.requester_user_id=$5
-           AND message.sender_messenger_user_id=$6 FOR SHARE OF message"
+           AND message.id=$4 AND (
+             (message.direction='inbound' AND message.requester_user_id=$5
+              AND message.sender_messenger_user_id=$6)
+             OR (message.direction='outbound' AND message.status IN ('accepted','sent')
+                 AND message.sender_messenger_user_id=$7)
+           ) FOR SHARE OF message"
     )).bind(room).bind(target.connection_id).bind(target.service_id).bind(message)
-        .bind(requester).bind(target.sender_id).fetch_optional(&mut **db).await.map_err(storage)?;
-    Ok(resources.flatten().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default())
+        .bind(requester).bind(target.sender_id).bind(target.agent_identity)
+        .fetch_optional(&mut **db).await.map_err(storage)?;
+    let Some((outbound, text, attached)) = row else {
+        return Ok(Vec::new());
+    };
+    Ok(super::native_history::repository::preview_references(
+        outbound, if outbound { &text } else { "" }, attached,
+    ))
 }
 
 /// Only the exact image explicitly attached to a live, visible inbound message

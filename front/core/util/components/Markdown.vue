@@ -1,5 +1,5 @@
 <template>
-    <div v-bind="$attrs" class="markdown-content" v-html="renderedMarkdown" @click="onMarkdownClick" />
+    <div v-bind="$attrs" class="markdown-content" v-html="renderedMarkdown" @click="onMarkdownClick" @keydown.enter="onFileLink" />
     <ResourceDetailDialog v-if="detail" :target="detail" @close="detail = null" />
 </template>
 
@@ -20,6 +20,7 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{
     content: string | undefined | null
     compactFrontmatter?: boolean
+    previewFile?: (uri: string) => void
 }>()
 const router = useRouter()
 const detail = shallowRef<ResourceDetailTarget | null>(null)
@@ -62,6 +63,14 @@ const highlightJson = (content: string): string => {
 
 const renderer = new Renderer()
 const defaultCodeRenderer = renderer.code.bind(renderer)
+const defaultImageRenderer = renderer.image.bind(renderer)
+
+function isPreviewFile(uri: string): boolean {
+    return !!props.previewFile && uri.startsWith('file://') && uri.length > 7 && canonicalResourceLink(uri)
+}
+
+// The message's authorized preview displays these images below the text.
+renderer.image = token => isPreviewFile(token.href) ? '' : defaultImageRenderer(token)
 
 renderer.code = (token: Tokens.Code): string => {
     const language = token.lang?.trim().split(/\s+/)[0]?.toLowerCase()
@@ -93,6 +102,15 @@ const renderMarkdown = (content: string): string => {
     const parsed = new DOMParser().parseFromString(html, 'text/html')
     for (const link of parsed.body.querySelectorAll('a[href]')) {
         const uri = link.getAttribute('href') ?? ''
+        if (isPreviewFile(uri)) {
+            link.removeAttribute('href')
+            link.removeAttribute('target')
+            link.setAttribute('role', 'link')
+            link.setAttribute('tabindex', '0')
+            link.setAttribute('data-preview-file', uri)
+            link.classList.add('cursor-pointer', 'text-primary')
+            continue
+        }
         const canonical = canonicalRichLink(uri)
         if (canonical && !link.hasAttribute('data-document-resource-id') && richLinkTarget(canonical)) {
             link.setAttribute('data-rich-reference', canonical)
@@ -234,8 +252,19 @@ const renderedMarkdown = computed(() => {
     return prefix + renderMarkdown(indentedMarkdown)
 })
 
+function onFileLink(event: MouseEvent | KeyboardEvent): void {
+    if (!props.previewFile || !(event.target instanceof Element)) return
+    const uri = event.target.closest<HTMLAnchorElement>('a[data-preview-file]')?.dataset.previewFile
+    if (!uri || !isPreviewFile(uri)) return
+    event.preventDefault()
+    event.stopPropagation()
+    props.previewFile(uri)
+}
+
 function onMarkdownClick(event: MouseEvent): void {
     if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return
+    onFileLink(event)
+    if (event.defaultPrevented) return
     const reference = event.target.closest<HTMLAnchorElement>('a[data-rich-reference]')
     if (reference) {
         const target = richLinkTarget(reference.dataset.richReference ?? '', reference.textContent ?? '')

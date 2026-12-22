@@ -77,23 +77,35 @@ pub(crate) async fn message_references(
          WHERE {} AND message.id=$2 FOR SHARE OF message", super::CHAT_VISIBLE_MESSAGES
     )).bind(room).bind(message).fetch_optional(&mut **db).await?;
     Ok(row.map(|(outbound, text, attached, image)| {
-        let text = visible_message_text(&text);
-        let mut seen = HashSet::new();
-        let uris = attached
-            .as_ref()
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.as_str().map(str::to_owned))
-            .chain(text_references(&text, outbound))
-            .filter(|uri| seen.insert(uri.clone()))
-            .collect();
-        (uris, image)
+        (preview_references(outbound, &text, attached), image)
     }))
+}
+
+pub(in crate::app::messenger) fn preview_references(
+    outbound: bool,
+    text: &str,
+    attached: Option<serde_json::Value>,
+) -> Vec<String> {
+    let text = visible_message_text(text);
+    let mut seen = HashSet::new();
+    attached
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.as_str().map(str::to_owned))
+        .chain(text_references(&text, outbound))
+        .filter(|uri| seen.insert(uri.clone()))
+        .collect()
 }
 
 fn reference(raw: &str) -> Option<String> {
     let mut raw = raw.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    // Markdown emphasis may wrap the whole link, e.g. **[open](file://…)**.
+    let unwrapped = raw.trim_end_matches(['*', '_', '~']);
+    if raw.starts_with("file://") && unwrapped.ends_with(')') {
+        raw = unwrapped;
+    }
     for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
         if raw.ends_with(close) {
             let extra = raw

@@ -157,7 +157,9 @@
               :readonly="!allowReply || viewerAgentId !== null"
             />
             <div v-else-if="entry.pendingTranscription && entry.text" class="message-text">{{ entry.text }}</div>
-            <SafeMessageContent v-else-if="entry.text" class="message-text" :content="entry.text" :streaming="Boolean(entry.liveRound?.active)" />
+            <SafeMessageContent v-else-if="entry.text" class="message-text" :content="entry.text"
+              :streaming="Boolean(entry.liveRound?.active)"
+              :preview-file="entry.message && entry.text.includes('file://') ? uri => requestFilePreview(entry.message!.id, uri) : undefined" />
             <template v-if="entry.message?.mcp_presentations?.length">
               <McpResultCard v-for="presentation in entry.message.mcp_presentations" :key="presentation.id"
                 :room-id="roomId" :message-id="entry.message.id" :presentation="presentation"
@@ -169,6 +171,7 @@
               :room-id="roomId"
               :message-id="entry.message.id"
               :conversation-agent-id="agentId"
+              :requested-file="fileRequest?.messageId === entry.message.id ? fileRequest : null"
               :resource-uris="entry.message.resource_uris"
               :message-text="entry.message.text"
               :viewer-agent-id="viewerAgentId"
@@ -630,6 +633,11 @@ async function reassignMessageTopic(
   })
   return result.updated_messages
 }
+const fileRequest = ref<{ messageId: string; uri: string } | null>(null)
+function requestFilePreview(messageId: string, uri: string): void {
+  fileRequest.value = { messageId, uri }
+}
+
 function hasPreviewableReference(text: string): boolean {
   return /[a-z][a-z0-9+.-]*:\/\//i.test(text)
 }

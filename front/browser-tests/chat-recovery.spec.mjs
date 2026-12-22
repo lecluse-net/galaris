@@ -39,6 +39,52 @@ async function conversation(page, privileges = ['CHAT_SEND'], commandsHandler = 
   return { rooms, messages }
 }
 
+for (const width of [1440, 390]) test(`an agent file link opens its single Chat preview at ${width}px`, async ({ page, context }) => {
+  await page.setViewportSize({ width, height: 900 })
+  const uri = 'file://00000000-0000-4000-8000-000000000001'
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP8/x8AAwMCAHwG0LwAAAAASUVORK5CYII=', 'base64')
+  let release
+  const ready = new Promise(resolve => { release = resolve })
+  const reads = { metadata: 0, content: 0 }
+  await page.route('**/api/chat/rooms/room-a/messages/chart/previews', async route => {
+    reads.metadata++
+    if (width < 1024) await ready
+    await route.fulfill({ json: [
+      { uri, kind: 'file', title: 'Graph.png', media_type: 'image/png', content_format: 'none',
+        image_available: false, download_available: true, open_mode: 'inline', metadata: {} },
+    ] })
+  })
+  await page.route('**/api/chat/rooms/room-a/messages/chart/previews/content?*', route => {
+    reads.content++
+    expect(new URL(route.request().url()).searchParams.get('uri')).toBe(uri)
+    return route.fulfill({ contentType: 'image/png', body: png })
+  })
+  await conversation(page, ['CHAT_SEND', 'FILE_ACCESS'], null, null, {
+    reply: { id: 'chart', external_id: 'chart', room_id: 'room-a', direction: 'outbound',
+      text: `![Chart](${uri})\n\n**[View graph](${uri})**`, resource_uris: [], files: [],
+      sender: null, status: 'sent', is_mine: false, created_at: '2026-10-01T12:00:00Z' },
+  })
+  const image = page.getByRole('img', { name: 'Graph.png', exact: true })
+  if (width >= 1024) await expect(image).toHaveJSProperty('naturalWidth', 1)
+  await expect(page.getByRole('img', { name: 'Chart', exact: true })).toHaveCount(0)
+  const link = page.getByRole('link', { name: 'View graph' })
+  const location = page.url()
+  const pages = context.pages().length
+  try {
+    if (width < 1024) await link.click()
+    else await link.press('Enter')
+  } finally { release() }
+  await expect(page.getByRole('dialog').getByRole('img')).toHaveJSProperty('naturalWidth', 1)
+  expect(context.pages()).toHaveLength(pages)
+  expect(page.url()).toBe(location)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(image).toHaveJSProperty('naturalWidth', 1)
+  await link.click()
+  await expect(page.getByRole('dialog').getByRole('img')).toHaveJSProperty('naturalWidth', 1)
+  expect(reads).toEqual({ metadata: 1, content: 1 })
+})
+
 for (const privileges of [['CHAT_SEND'], ['CHAT_SEND', 'CHAT_MANAGE']]) {
 test(`a direct link opens once without waiting for the list or fetching home catalogues (${privileges.join(', ')})`, async ({ page }) => {
   const reads = []

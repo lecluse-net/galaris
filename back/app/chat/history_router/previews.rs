@@ -42,14 +42,19 @@ fn missing() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "Resource not found.")
 }
 
-async fn authorized_image(
+enum PreviewSource {
+    Image(file_share::ChatImage),
+    File(Uuid, file_share::ManagedDownload),
+}
+
+async fn authorized_preview(
     state: &AppState,
     actor: &Actor,
     headers: &HeaderMap,
     (room, message): (Uuid, Uuid),
     viewer: Option<i32>,
     requested: Option<&str>,
-) -> Result<Option<(Tx, String, file_share::ChatImage)>, ApiError> {
+) -> Result<Option<(Tx, String, PreviewSource)>, ApiError> {
     let mut db = state.pool.begin().await?;
     access::require(&mut db, actor, headers, ACCESS, forbidden).await?;
     if viewer.is_some_and(|id| id < 1)
@@ -57,7 +62,7 @@ async fn authorized_image(
     {
         return Err(invalid_filters(headers));
     }
-    // A personal image receipt belongs to the human author's selected role.
+    // Personal Chat files require the human viewer's current role.
     if viewer.is_some() {
         return Err(forbidden(headers));
     }
@@ -69,7 +74,7 @@ async fn authorized_image(
         && let Some(id) = file_share::managed::file_id(uri)
     {
         let Some(role) = actor.role_id else { return Ok(None) };
-        let references = native_resources::personal_attachments(
+        let references = native_resources::preview_file_references(
             &mut db, room, message, target.agent_id, actor.user.id, role,
         ).await.map_err(|_| ApiError::internal())?;
         if !references.iter().any(|reference| reference == uri) {
@@ -77,8 +82,8 @@ async fn authorized_image(
         }
         let root = configured_file_root().ok_or_else(missing)?;
         let file = file_share::open_managed_file(&mut db, &root, target.agent_id, id).await?;
-        return Ok(managed_image(id, file.name, file.media_type, file.size)
-            .map(|item| (db, uri.to_owned(), item)));
+        return Ok((1..=LIMIT as u64).contains(&file.size)
+            .then(|| (db, uri.to_owned(), PreviewSource::File(id, file))));
     }
     let Some(image) = native_resources::published_image(&mut db, &target, message)
         .await?
@@ -102,16 +107,7 @@ async fn authorized_image(
     .map_err(|_| ApiError::internal())?;
     Ok(resolved
         .filter(|item| item.id == image.binding.file_id)
-        .map(|item| (db, image.uri, item)))
-}
-
-fn managed_image(id: Uuid, name: String, media_type: String, size: u64) -> Option<file_share::ChatImage> {
-    if !matches!(media_type.as_str(), "image/png" | "image/jpeg") || !(1..=LIMIT as u64).contains(&size) {
-        return None;
-    }
-    Some(file_share::ChatImage {
-        id, name, media_type, size, subtitle: String::new(), metadata: json!({"is_collection":false}),
-    })
+        .map(|item| (db, image.uri, PreviewSource::Image(item))))
 }
 
 fn reference_preview(uri: &str, kind: &str, title: &str, metadata: Value) -> Value {
@@ -175,7 +171,7 @@ async fn list(
     {
         let mut db = state.pool.begin().await?;
         access::require(&mut db, &actor, &headers, ACCESS, forbidden).await?;
-        let references = native_resources::personal_attachments(
+        let references = native_resources::preview_file_references(
             &mut db, room, message, agent, actor.user.id, role,
         ).await.map_err(|_| ApiError::internal())?;
         let ids: Vec<_> = deferred.iter().filter(|(_, uri)| references.contains(uri))
@@ -186,8 +182,10 @@ async fn list(
     for (index, uri) in deferred.into_iter().rev() {
         let item = if let Some(id) = file_share::managed::file_id(uri) {
             metadata.remove(&id)
-                .and_then(|(name, media, size)| managed_image(id, name, media, size))
-                .map(|item| image_preview(uri, item))
+                .filter(|(_, _, size)| (1..=LIMIT as u64).contains(size))
+                .map(|(name, media, size)| {
+                    file_preview(uri, &name, "", &media, size, json!({"is_collection":false}))
+                })
         } else {
             image::web_preview(uri).await
         };
@@ -199,11 +197,13 @@ async fn list(
     // snapshot before rechecking membership, message and immutable binding.
     if native_image
         && viewer.is_none()
-        && let Some((db, uri, item)) =
-            authorized_image(&state, &actor, &headers, (room, message), None, None).await?
+        && let Some((db, uri, PreviewSource::Image(item))) =
+            authorized_preview(&state, &actor, &headers, (room, message), None, None).await?
     {
         db.commit().await?;
-        previews.insert(0, image_preview(&uri, item));
+        previews.insert(0, file_preview(
+            &uri, &item.name, &item.subtitle, &item.media_type, item.size, item.metadata,
+        ));
     }
     Ok(Json(previews))
 }
@@ -213,12 +213,12 @@ struct Viewer {
     agent_id: Option<i32>,
 }
 
-fn image_preview(uri: &str, item: file_share::ChatImage) -> Value {
+fn file_preview(uri: &str, name: &str, subtitle: &str, media: &str, size: u64, metadata: Value) -> Value {
     json!({
-        "uri":uri,"deleted":false,"kind":"file","title":item.name,"subtitle":item.subtitle,
-        "description":"","media_type":item.media_type,"content":null,"content_format":"none",
-        "truncated":false,"image_available":false,"download_available":item.size <= LIMIT as u64,
-        "open_mode":"inline","external_url":null,"embed_url":null,"metadata":item.metadata,
+        "uri":uri,"deleted":false,"kind":"file","title":name,"subtitle":subtitle,
+        "description":"","media_type":media,"content":null,"content_format":"none",
+        "truncated":false,"image_available":false,"download_available":size <= LIMIT as u64,
+        "open_mode":"inline","external_url":null,"embed_url":null,"metadata":metadata,
     })
 }
 
@@ -229,7 +229,7 @@ async fn content(
     Path(ids): Path<(Uuid, Uuid)>,
     Query(query): Query<ContentQuery>,
 ) -> Result<Response, ApiError> {
-    let (mut db, _, item) = authorized_image(
+    let (mut db, _, source) = authorized_preview(
         &state,
         &actor,
         &headers,
@@ -239,8 +239,16 @@ async fn content(
     )
     .await?
     .ok_or_else(missing)?;
+    let id = match source {
+        PreviewSource::Image(item) => item.id,
+        PreviewSource::File(id, file) if matches!(file.media_type.as_str(), "image/png" | "image/jpeg") => id,
+        PreviewSource::File(_, file) => {
+            db.commit().await?;
+            return file_share::present_managed_file(file, &headers, true).await;
+        }
+    };
     let root = configured_file_root().ok_or_else(missing)?;
-    let image = read_immutable_image(&mut db, &root, item.id, LIMIT)
+    let image = read_immutable_image(&mut db, &root, id, LIMIT)
         .await
         .map_err(|_| missing())?;
     db.commit().await?;
