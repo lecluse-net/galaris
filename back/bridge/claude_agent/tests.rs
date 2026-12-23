@@ -3,6 +3,7 @@ use std::{fs, os::unix::fs::PermissionsExt};
 use futures_util::StreamExt;
 
 use super::*;
+use super::execution::WIRE_MODEL;
 use crate::app::harness::contracts::{
     AIMessage, MessageType, ModelParameters, PromptMessage, PromptRole,
 };
@@ -10,11 +11,27 @@ use crate::app::harness::contracts::{
 pub(crate) mod model;
 use model::{MockModel, Reply};
 
+#[test]
+fn session_thinking_arrives_before_block_stop_without_replay() {
+    let mut trace = ClaudeTrace::new(Uuid::new_v4(), tools::Allowed::Work(Default::default()), true);
+    for text in ["First ", "step"] {
+        let frame = serde_json::json!({"event":{"type":"content_block_delta","index":0,
+            "delta":{"type":"thinking_delta","thinking":text}}});
+        let delta = trace.partial(&frame).unwrap().unwrap();
+        assert_eq!(delta.content, text);
+        assert_eq!(delta.stream_complete, Some(false));
+    }
+    let stop = serde_json::json!({"event":{"type":"content_block_stop","index":0}});
+    let end = trace.partial(&stop).unwrap().unwrap();
+    assert_eq!(end.stream_complete, Some(true));
+    assert!(end.content.is_empty());
+    assert_eq!(trace.finish().count(), 0);
+}
+
 mod image;
 mod interrupt;
 
 const SCOPED_CREDENTIAL: &str = "galaris-deep-v1.synthetic-runtime-credential";
-const WIRE_MODEL: &str = "claude-sonnet-4-6";
 
 fn scratch() -> Workspace {
     let base =
@@ -329,6 +346,7 @@ async fn official_cli_streams_a_turn_through_a_loopback_provider() {
     assert_eq!(result.usage.output_tokens, 4);
     let requests = model.verify();
     let body = &requests[0];
+    assert_eq!(body["model"], "claude-opus-5-6");
     assert_eq!(body["stream"], true);
     assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
     assert!(

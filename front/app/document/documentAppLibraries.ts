@@ -1,17 +1,15 @@
 import type { AnyNode, ImportDeclaration, ImportExpression, Program, parse } from 'acorn'
 import type { DocumentApp } from './documentApps'
+import { threeAddons } from '@/threeAddons'
 
 const threeReference = /\bTHREE\b/
 const executableScriptType = /^(?:|module|(?:application|text)\/(?:x-)?(?:java|ecma)script|text\/(?:javascript1\.[0-5]|jscript|livescript))$/i
 const javascriptUrl = /^\s*javascript:/i
 const hasImports = /\bimport\b/
 
-type ThreeModule = 'three' | 'OrbitControls' | 'GLTFLoader'
+type ThreeModule = 'three' | (typeof threeAddons)[keyof typeof threeAddons]
 type ResolveModule = (specifier: string) => ThreeModule | undefined
-const addons = new Map<string, ThreeModule>([
-  ['controls/OrbitControls.js', 'OrbitControls'],
-  ['loaders/GLTFLoader.js', 'GLTFLoader'],
-])
+const addons = new Map<string, ThreeModule>(Object.entries(threeAddons))
 const cdnPackagePaths = new Map([
   ['cdn.jsdelivr.net', /^\/npm\/three(?:@[^/]+)?(?=\/|$)/],
   ['unpkg.com', /^\/three(?:@[^/]+)?(?=\/|$)/],
@@ -119,12 +117,19 @@ function localizeImports(source: string, sourceType: 'script' | 'module', resolv
   return bindings.join('\n') + '\n' + body.join('')
 }
 
-export async function prepareDocumentAppLibraries(app: DocumentApp): Promise<{ app: DocumentApp; threeSource: string }> {
+export async function prepareDocumentAppLibraries(app: DocumentApp, options: { inlinePreview?: boolean } = {}): Promise<{ app: DocumentApp; threeSource: string }> {
   const html = document.createElement('template')
   html.innerHTML = app.html ?? ''
   const resolve = resolveModules(html.content)
   let needed = Boolean(html.content.querySelector('[data-galaris-library="three"]')) || threeReference.test(app.javascript ?? '')
   let changed = false
+  if (options.inlinePreview) {
+    // The isolated viewer owns its title, encoding and viewport.
+    for (const tag of html.content.querySelectorAll('title, meta[charset]:not([http-equiv]), meta[name="viewport" i]:not([http-equiv])')) {
+      tag.remove()
+      changed = true
+    }
+  }
   for (const script of html.content.querySelectorAll('script')) {
     const type = script.getAttribute('type')?.trim() ?? ''
     if (!executableScriptType.test(type)) continue
@@ -151,6 +156,20 @@ export async function prepareDocumentAppLibraries(app: DocumentApp): Promise<{ a
   }
   const javascript = hasImports.test(app.javascript ?? '')
     ? localizeImports(app.javascript ?? '', 'script', resolve, (await import('acorn')).parse) : app.javascript
+  // The rewritten imports already point to local bindings. Only discard maps
+  // entirely covered by the local runtime, leaving other URLs for review.
+  if (options.inlinePreview && changed) {
+    for (const script of html.content.querySelectorAll('script[type="importmap" i]:not([src])')) {
+      try {
+        const map = JSON.parse(script.textContent ?? '')
+        if (Object.keys(map).length !== 1 || !map.imports || typeof map.imports !== 'object') continue
+        if (Object.entries(map.imports).every(([key, url]) => typeof url === 'string'
+          && (threeModule(url) || (key.endsWith('/') && url.endsWith('/') && threeModule(url + 'controls/OrbitControls.js'))))) {
+          script.remove()
+        }
+      } catch { /* Leave malformed maps untouched. */ }
+    }
+  }
   needed ||= javascript !== app.javascript || [...html.content.querySelectorAll('*')].some(element =>
     [...element.attributes].some(({ name, value }) =>
       threeReference.test(value) && (name.startsWith('on') || javascriptUrl.test(value.replace(/[\t\r\n]/g, ''))),

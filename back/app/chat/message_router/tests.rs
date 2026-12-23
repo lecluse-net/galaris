@@ -513,13 +513,14 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     }
     let standard_model = seed_deep_model(&pool, agent_id, &upstream_url, &encryption).await;
     let enable = json!({"client_message_id":Uuid::new_v4(),"text":"@DeEp", "text_format":"composer", "expected_deep":false});
-    // The internal assignment uses Rig for ordinary replies and embedded
-    // Claude for Deep. A generic Chat provider cannot admit this toggle.
+    // A translated provider is admissible only while the connection is active.
+    sqlx::query("UPDATE llm_providers p SET is_active=false FROM llms m WHERE m.id=$1 AND p.id=m.llm_provider_id")
+        .bind(standard_model).execute(&pool).await.unwrap();
     assert_eq!(
         send(&client, &endpoint, Some(&owner_token), &enable).await.0,
         StatusCode::CONFLICT
     );
-    sqlx::query("UPDATE llm_providers p SET catalog_code='anthropic-api' FROM llms m WHERE m.id=$1 AND p.id=m.llm_provider_id")
+    sqlx::query("UPDATE llm_providers p SET is_active=true, catalog_code='anthropic-api' FROM llms m WHERE m.id=$1 AND p.id=m.llm_provider_id")
         .bind(standard_model).execute(&pool).await.unwrap();
     let enabled = send(&client, &endpoint, Some(&owner_token), &enable).await;
     assert_eq!(enabled.0, StatusCode::CREATED, "{:?}", enabled.1);

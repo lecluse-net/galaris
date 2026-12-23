@@ -46,26 +46,32 @@ mod wire;
 
 pub(crate) use gateway::routes;
 
-/// Created only after verifying the signed Work lease and personal model scope.
+/// Created only after verifying the signed execution lease and personal model scope.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct GatewayWork {
+pub(crate) struct GatewaySource {
     requester: i32,
-    work: Uuid,
-    attempt: Uuid,
+    scope: Scope,
+    work_attempt: Option<Uuid>,
+    model: i32,
     inference_attempt: Uuid,
     agent: i32,
     run: Uuid,
 }
 
-impl GatewayWork {
+impl GatewaySource {
     pub(super) fn requester(&self) -> i32 { self.requester }
 
     pub(super) fn matches(&self, call: &super::store::CallAdmission<'_>, attempt: Option<Uuid>) -> bool {
-        attempt == Some(self.inference_attempt) && call.work_id == Some(self.work)
-            && call.work_attempt_id == Some(self.attempt) && call.agent_id == Some(self.agent)
-            && call.run_id == self.run && call.purpose == "agent.exec"
-            && call.conversation_round_id.is_none() && call.deep_session_id.is_none()
-            && call.deep_submission_id.is_none()
+        attempt == Some(self.inference_attempt)
+            && call.agent_id == Some(self.agent) && call.llm_id == self.model
+            && call.run_id == self.run && call.conversation_round_id.is_none()
+            && call.work_attempt_id == self.work_attempt
+            && match self.scope {
+                Scope::Work(work) => call.work_id == Some(work) && call.purpose == "agent.exec"
+                    && call.deep_session_id.is_none() && call.deep_submission_id.is_none(),
+                Scope::Deep(session) => call.work_id.is_none() && call.purpose == "conversation.deep"
+                    && call.deep_session_id == Some(session) && call.deep_submission_id == Some(self.run),
+            }
     }
 }
 use image::ImageStamp;

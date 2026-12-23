@@ -12,20 +12,30 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   const messages = []
   const postedBodies = []
   const streamReads = []
+  let delayedStream
+  const drawing = '\n\n<svg width="64" height="32"><title>Sample drawing</title><desc>'
+    + 'description '.repeat(400) + '</desc>\n\n<circle cx="16" cy="16" r="15"/></svg>'
   const fragments = [
     { sequence: 1, kind: 'text', payload: { content: 'Synthetic ' } },
     { sequence: 2, kind: 'activity', payload: {
-      activity_ref: 'agent:review', tool_name: 'Review', activity_state: 'running', content: 'Inspect sample checkout',
+      type: 'thinking', activity_ref: 'thought-1', activity_state: 'running', content: 'Checking',
     } },
     { sequence: 3, kind: 'activity', payload: {
+      type: 'thinking', activity_ref: 'thought-1', activity_state: 'completed', content: ' the sample.',
+    } },
+    { sequence: 4, kind: 'activity', payload: {
+      activity_ref: 'agent:review', tool_name: 'Review', activity_state: 'running', content: 'Inspect sample checkout',
+    } },
+    { sequence: 5, kind: 'activity', payload: {
       activity_ref: 'command:test', parent_activity_ref: 'agent:review', tool_name: 'make tests', activity_state: 'completed',
       content: 'Synthetic tests passed',
     } },
-    { sequence: 4, kind: 'text', payload: { content: 'response.' } },
+    { sequence: 6, kind: 'text', payload: { content: 'response.' + drawing } },
   ]
   let enabled = false
   let staleMode = null
   let submission = null
+  let interrupted = null
   let includeSubmission = true
   for (const [url, value] of [
     ['**/api/chat/status', { enabled: true, chat_enabled: true, max_attachment_bytes: 1000000 }],
@@ -46,12 +56,18 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   let roomReads = 0
   await page.route('**/api/chat/rooms/room-deep/deep', route => {
     roomReads++
-    return route.fulfill({ json: { enabled: staleMode ?? enabled, submissions: includeSubmission && submission ? [submission] : [] } })
+    return route.fulfill({ json: { enabled: staleMode ?? enabled, submissions: includeSubmission ? [interrupted, submission].filter(Boolean) : [] } })
   })
-  await page.route('**/api/chat/rooms/room-deep/deep/*/events?*', route => {
+  await page.route('**/api/chat/rooms/room-deep/deep/*/events?*', async route => {
     const after = Number(new URL(route.request().url()).searchParams.get('after'))
     streamReads.push(after)
-    return route.fulfill({ json: fragments.filter(event => event.sequence > after && event.sequence <= submission.sequence) })
+    const batch = fragments.filter(event => event.sequence > after && event.sequence <= submission.sequence)
+    if (route.request().headers().accept === 'application/x-ndjson') {
+      if (delayedStream) await delayedStream
+      return route.fulfill({ contentType: 'application/x-ndjson', body: batch.map(item => JSON.stringify([item]) + '\n').join('') })
+    }
+    // Simulate a multi-page replay even with a small synthetic response.
+    return route.fulfill({ json: batch.slice(0, 2) })
   })
   await page.route('**/api/chat/rooms/room-deep/messages?*', route =>
     route.fulfill({ json: { items: messages, total: messages.length, page: 1 } }))
@@ -71,7 +87,8 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     if (text === '@deep') enabled = !enabled
     else if (enabled || explicitDeep) {
       if (explicitDeep) enabled = true
-      submission = { id: 'submission-one', session_id: 'session-one', message_id: message.id,
+      if (submission?.state === 'running') interrupted = { ...submission, state: 'interrupted', stop_requested: true }
+      submission = { id: submission ? message.id : 'submission-one', session_id: 'session-one', message_id: message.id,
         response_message_id: null, state: 'running', sequence: 0, stop_requested: false,
         has_activity: false, approvals: [], can_steer: desktopChat }
     }
@@ -195,6 +212,8 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     await page.getByRole('button', { name: 'Start voice dictation' }).click()
     await page.getByRole('button', { name: 'Stop voice dictation' }).click()
     await expect(composer).toHaveValue(transcript)
+    // A provisional transcript can arrive before the last audio segment settles.
+    await expect(page.getByRole('button', { name: 'Post', exact: true })).toBeEnabled()
     literal = transcript
     if (editorPanel) {
       enabled = false
@@ -215,7 +234,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   }
   await send()
   await expect(header.getByText('Deep', { exact: true })).toBeVisible()
-  expect(postedBodies.at(-1).text).toBe(literal)
+  await expect.poll(() => postedBodies.at(-1)?.text).toBe(literal)
   expect(postedBodies.at(-1).expected_deep).toBe(!editorPanel)
   expect(postedBodies.at(-1).text_format).toBe(editorPanel ? 'composer' : 'composer_with_topic')
   expect(postedBodies.at(-1).work_requested ?? false).toBe(false)
@@ -224,6 +243,8 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   await expect(reply.getByRole('button', { name: 'Stop this execution' })).toBeVisible()
   await expect(reply.getByText('Deep', { exact: true })).toBeVisible()
   await expect(details).toHaveCount(0)
+  const reflection = reply.getByRole('region', { name: 'Thinking' })
+  await expect(reflection).toHaveCount(0)
   submission.sequence = 1
   // Recover a missed stream notification while an execution is running.
   if (desktopChat) await page.clock.runFor(5500)
@@ -238,31 +259,58 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     await page.getByText('@steer', { exact: true }).click()
     await expect(composer).toHaveValue('@steer Change the synthetic direction')
     await composer.fill('')
+    await composer.press('Escape')
   }
+  await expect(reflection).toHaveCount(0)
   await reply.screenshot({ path: testInfo.outputPath(`deep-stream-${width}.png`), animations: 'disabled' })
 
-  submission.sequence = fragments.length
+  submission.sequence = 2
   submission.has_activity = true
   await socket('chat.deep', { room_id: room.id })
+  await expect(details).toHaveCount(0)
+  await expect(reflection).toBeVisible()
+  if (desktopChat) {
+    await reflection.scrollIntoViewIfNeeded()
+    const box = await reflection.boundingBox()
+    await reflection.hover({ position: { x: box.width - 4, y: box.height - 4 } })
+    await page.mouse.down()
+    const handle = await reflection.boundingBox()
+    await page.mouse.move(handle.x + handle.width - 4, handle.y + handle.height + 46, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(async () => (await reflection.boundingBox()).height).toBeGreaterThan(box.height)
+  }
+  await expect(reply.getByText('Checking', { exact: true })).toBeVisible()
+  submission.sequence = fragments.length
+  await socket('chat.deep', { room_id: room.id })
+  await expect(reply.getByText('Checking the sample.', { exact: true })).toBeVisible()
   await expect(reply.getByText('Synthetic response.', { exact: true })).toBeVisible()
-  await expect(details).toHaveAttribute('aria-expanded', 'false')
-  await details.click()
+  await expect(reply.getByRole('img', { name: 'Sample drawing' })).toHaveJSProperty('naturalWidth', 64)
+  await reply.screenshot({ path: testInfo.outputPath(`deep-thinking-${width}.png`), animations: 'disabled' })
   await reply.getByText('Review', { exact: true }).last().click()
-  await reply.getByText('make tests', { exact: true }).click()
+  await reply.getByRole('button', { name: /Expand "make tests"/ }).click()
   await expect(reply.getByText('Synthetic tests passed', { exact: true })).toBeVisible()
 
+  const beforeReplay = streamReads.length
+  let resume
+  delayedStream = new Promise(resolve => { resume = resolve })
   await open()
   await expect(header.getByText('Deep', { exact: true })).toBeVisible()
   await expect(page.getByText('Synthetic response.', { exact: true })).toHaveCount(1)
+  await expect(reply.getByText('Checking the sample.', { exact: true })).toBeVisible()
+  await expect(reply.getByRole('img', { name: 'Sample drawing' })).toBeVisible()
+  await expect.poll(() => streamReads.slice(beforeReplay)).toEqual(expect.arrayContaining([0, 2, 4, 6]))
+  resume()
+  delayedStream = undefined
   expect(streamReads.filter(after => after === 0).length).toBeGreaterThanOrEqual(2)
 
   // A Messenger response may be visible before the updated submission status.
   messages.push({ id: 'final-deep', external_id: 'final-deep', room_id: room.id,
-    direction: 'outbound', text: 'Synthetic response.', created_at: new Date().toISOString(),
+    direction: 'outbound', text: 'Synthetic response.' + drawing, created_at: new Date().toISOString(),
     sender: { display_name: 'Alice', agent_id: 7, is_ai: true }, deep_submission_id: submission.id,
     files: [], is_mine: false, status: 'accepted' })
   await socket('chat.personal_message', { room_id: room.id, is_new: true })
   await expect(reply).toHaveAttribute('data-message-id', 'final-deep')
+  await expect(reply.getByRole('img', { name: 'Sample drawing' })).toBeVisible()
   await expect(page.getByText('Synthetic response.', { exact: true })).toHaveCount(1)
   submission.state = 'completed'
   submission.response_message_id = 'final-deep'
@@ -272,12 +320,23 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
 
   const readsBeforeReopen = streamReads.length
   await open()
-  await expect(details).toHaveAttribute('aria-expanded', 'false')
-  expect(streamReads).toHaveLength(readsBeforeReopen)
-  await details.click()
+  await expect(details).toHaveCount(0)
+  await expect.poll(() => streamReads.length).toBeGreaterThan(readsBeforeReopen)
+  await expect(reply.getByText('Checking the sample.', { exact: true })).toBeVisible()
   await reply.getByText('Review', { exact: true }).last().click()
-  await reply.getByText('make tests', { exact: true }).click()
+  await reply.getByRole('button', { name: /Expand "make tests"/ }).click()
   await expect(reply.getByText('Synthetic tests passed', { exact: true })).toBeVisible()
+
+  const previous = submission
+  interrupted = previous
+  submission = { ...previous, id: 'next-turn', state: 'running', sequence: 0, has_activity: false, response_message_id: null }
+  await socket('chat.deep', { room_id: room.id })
+  await expect(page.getByText('Checking the sample.', { exact: true })).toHaveCount(0)
+  await expect(reflection).toHaveCount(0)
+  await expect(page.getByText('Synthetic response.', { exact: true })).toHaveCount(1)
+  interrupted = null
+  submission = previous
+  await socket('chat.deep', { room_id: room.id })
 
   await composer.fill('@deep')
   await send()
@@ -285,12 +344,51 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   await expect(reply.getByText('Deep', { exact: true })).toBeVisible()
 
   includeSubmission = false
+  const saved = messages.find(message => message.id === 'final-deep')
+  saved.text += '\n\n```html\n<div>' + 'Preview row<br>'.repeat(18)
+    + '<details><summary>More rows</summary>' + 'Additional row<br>'.repeat(60) + '</details></div>\n```'
   await open()
   const historicalReply = page.locator('[data-message-id="final-deep"]')
   await expect(historicalReply.getByText('Synthetic response.', { exact: true })).toBeVisible()
   await expect(historicalReply.getByText('Deep', { exact: true })).toBeVisible()
+  const preview = historicalReply.frameLocator('iframe').locator('body')
+  await expect(preview).toContainText('Preview row')
+  const overflow = () => preview.evaluate(() => document.documentElement.scrollHeight - innerHeight)
+  await expect.poll(overflow).toBe(0)
+  const more = preview.getByText('More rows')
+  await more.click()
+  await expect.poll(overflow).toBeGreaterThan(0)
+  await expect.poll(() => historicalReply.locator('iframe').evaluate(element =>
+    Math.abs(element.clientHeight - element.closest('.message-scroll').clientHeight))).toBeLessThanOrEqual(1)
+  await more.click()
+  await expect.poll(overflow).toBe(0)
   await expect(deepIndicator).toHaveCount(0)
   await historicalReply.screenshot({ path: testInfo.outputPath(`deep-history-${width}.png`), animations: 'disabled' })
+  if (width < 1024) {
+    includeSubmission = true
+    await composer.fill('@deep Start a slow request')
+    await send()
+    const stop = page.getByRole('button', { name: 'Stop this execution' })
+    await expect(stop).toBeVisible()
+    await composer.fill('Use the updated request instead')
+    await send()
+    await expect(page.getByRole('region', { name: 'Message history' }).getByText('Execution interrupted', { exact: true })).toBeVisible()
+    await expect(page.locator('.execution-trace--error')).toHaveCount(0)
+    await expect(stop).toHaveCount(1)
+    // Completion can arrive without a personal_message notification.
+    submission.state = 'completed'
+    submission.response_message_id = 'final-replacement'
+    messages.push({ ...messages.find(item => item.id === 'final-deep'), id: 'final-replacement',
+      external_id: 'final-replacement', text: 'Updated direct answer.', created_at: new Date().toISOString(),
+      deep_submission_id: submission.id })
+    await socket('chat.deep', { room_id: room.id })
+    const final = page.locator('[data-message-id="final-replacement"]')
+    await expect(final.getByText('Updated direct answer.', { exact: true })).toBeVisible()
+    await expect(final.getByText('Deep', { exact: true })).toBeVisible()
+    await page.screenshot({ path: testInfo.outputPath('deep-replacement.png'), animations: 'disabled' })
+    await socket('chat.personal_message', { room_id: room.id, is_new: true })
+    await expect(page.getByText('Updated direct answer.', { exact: true })).toHaveCount(1)
+  }
 })
 }
 
@@ -343,4 +441,7 @@ test('Deep failures explain the cause without offering empty Details', async ({ 
   await expect(details).toHaveCount(0)
   await open()
   await expect(reason).toBeVisible()
+  await page.evaluate(submission => window.testApp.setProps({ deepSubmissions: [submission] }),
+    { ...failure, state: 'interrupted', failure: null, stop_requested: false })
+  await expect(page.locator('.execution-trace--error').getByText('Exécution interrompue')).toBeVisible()
 })

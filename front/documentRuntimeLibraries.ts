@@ -1,5 +1,6 @@
 import { build } from 'esbuild'
 import type { Plugin } from 'vite'
+import { threeAddons } from './threeAddons'
 
 /** Bundle pinned, local libraries into the opaque runtime; documents need no CDN. */
 export function documentRuntimeLibraries(): Plugin {
@@ -12,16 +13,17 @@ export function documentRuntimeLibraries(): Plugin {
       if (source !== id) return
       bundled ??= build({
         stdin: {
-          contents: `export * from 'three';
-            export { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-            export { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';`,
+          contents: ["export * from 'three';", ...Object.keys(threeAddons).map(path =>
+            `export * from 'three/addons/${path}';`,
+          )].join('\n'),
           resolveDir: process.cwd(), loader: 'js',
         },
         bundle: true, write: false, format: 'iife', globalName: 'THREE', minify: true,
         footer: { js: `Object.defineProperty(globalThis, '__galarisDocumentThree', { value: Object.freeze({
           three: THREE,
-          OrbitControls: Object.freeze({ OrbitControls: THREE.OrbitControls }),
-          GLTFLoader: Object.freeze({ GLTFLoader: THREE.GLTFLoader }),
+          ${Object.values(threeAddons).map(name =>
+            `${name}: Object.freeze({ ${name}: THREE.${name}${name === 'FontLoader' ? ', Font: THREE.Font' : ''} })`,
+          ).join(',\n')}
         }) });` },
       }).then(result => result.outputFiles[0]!.text)
       return 'export default ' + JSON.stringify(await bundled)

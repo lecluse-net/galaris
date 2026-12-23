@@ -312,7 +312,7 @@ impl InferenceDriver for ClaudeDriver {
             send_frame(&mut input, &prompt).await?;
 
             let allowed_tools = directory.map_or(DirectoryReads::NONE.into(), tools::MountedTools::allowed);
-            let mut trace = ClaudeTrace::new(request.run_id, allowed_tools.clone());
+            let mut trace = ClaudeTrace::new(request.run_id, allowed_tools.clone(), config.session.is_some());
             let transcript = config.session.as_ref().map(|session| (workspace.0.as_path(), session.id));
             let mut interrupt = steering::Interrupt::new(config.steering.clone());
             loop {

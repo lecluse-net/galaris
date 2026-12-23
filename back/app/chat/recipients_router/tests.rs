@@ -739,10 +739,10 @@ async fn assert_commands(
         .execute(pool)
         .await
         .unwrap();
-    // A standard Chat model alone cannot start an embedded Deep session.
+    // The embedded gateway translates a standard Chat model to Messages.
     assert_eq!(
         get(client, endpoint, owner).await,
-        (StatusCode::OK, json!({"commands": []}))
+        (StatusCode::OK, json!({"commands": ["deep"]}))
     );
     crate::app::llm::embedded_anthropic::fixture::configure(
         pool,
@@ -784,7 +784,7 @@ async fn assert_commands(
     // neither a decision model nor a low-tier dispatcher is configured.
     assert_eq!(
         get(client, endpoint, owner).await,
-        (StatusCode::OK, json!({"commands": ["work", "deep"]}))
+        (StatusCode::OK, json!({"commands": ["work", "exec", "plan", "standard", "high", "effort", "deep"]}))
     );
     sqlx::query("UPDATE llm_profiles SET text_low_llm_id=$2 WHERE id=$1")
         .bind(profile)
@@ -794,7 +794,7 @@ async fn assert_commands(
         .unwrap();
     assert_eq!(
         get(client, endpoint, owner).await,
-        (StatusCode::OK, json!({"commands": ["work", "deep"]}))
+        (StatusCode::OK, json!({"commands": ["work", "exec", "plan", "standard", "high", "effort", "deep"]}))
     );
     sqlx::query("INSERT INTO deep_room_modes(room_id,enabled) VALUES($1,true)")
         .bind(room)
@@ -815,7 +815,7 @@ async fn assert_commands(
         .unwrap();
     assert_eq!(
         get_during_write(pool, disable, get(client, endpoint, owner)).await,
-        (StatusCode::OK, json!({"commands": ["work", "deep"]}))
+        (StatusCode::OK, json!({"commands": ["work", "exec", "plan", "standard", "high", "effort", "deep"]}))
     );
 
     sqlx::query("UPDATE agents SET agent_driver='hermes' WHERE id=$1")

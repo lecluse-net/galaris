@@ -102,7 +102,7 @@ impl Failure {
 
 #[derive(Serialize)]
 pub(crate) struct DeepEvent {
-    sequence: i32,
+    pub(crate) sequence: i32,
     kind: String,
     payload: Value,
 }
@@ -137,9 +137,15 @@ pub(crate) async fn room(
                     AND s.target#>'{metadata,rust_native_text}' = 'true'::jsonb AND s.closed_at IS NULL,
                     false) AS native_claude,
                 EXISTS (SELECT FROM public.deep_events e
-                        WHERE e.submission_id = d.id AND e.kind = 'activity') AS has_activity,
+                        WHERE e.submission_id = d.id AND e.kind = 'activity'
+                          AND (e.payload->>'type' IS DISTINCT FROM 'thinking' OR
+                            (s.requester_user_id=$3 AND d.id = (
+                               SELECT x.id FROM deep_submissions x JOIN deep_sessions z ON z.id=x.session_id
+                               WHERE z.room_id=$1 AND x.state IN ('running','completed')
+                               ORDER BY (x.state='running') DESC,x.created_at DESC,x.id DESC LIMIT 1
+                            )))) AS has_activity,
                 (SELECT e.payload FROM public.deep_events e WHERE e.submission_id=d.id
-                   AND e.sequence=d.last_sequence AND e.kind='text'
+                   AND e.sequence=d.last_sequence
                    AND e.payload ? 'preview_stream' AND NOT e.payload ? 'count') AS preview,
                 (SELECT e.payload FROM public.deep_events e
                  WHERE d.state = 'failed' AND e.submission_id = d.id AND e.kind = 'failure'
@@ -150,6 +156,7 @@ pub(crate) async fn room(
     )
     .bind(room_id)
     .bind(HISTORY_LIMIT)
+    .bind(requester)
     .fetch_all(&mut **db)
     .await
     .map_err(storage)?;
@@ -216,25 +223,46 @@ pub(crate) async fn room(
     })
 }
 
+pub(crate) async fn live_updates(
+    db: &mut Transaction<'_, Postgres>,
+    room: Uuid,
+    submission: Uuid,
+) -> Result<Option<tokio::sync::watch::Receiver<u64>>, sqlx::Error> {
+    let payload: Option<Value> = sqlx::query_scalar(
+        "SELECT e.payload FROM public.deep_submissions d
+         JOIN public.deep_sessions s ON s.id=d.session_id
+         JOIN public.deep_events e ON e.submission_id=d.id AND e.sequence=d.last_sequence
+         WHERE d.id=$1 AND s.room_id=$2 AND d.state='running' AND NOT d.stop_requested
+           AND e.payload ? 'preview_stream' AND NOT e.payload ? 'count'",
+    ).bind(submission).bind(room).fetch_optional(&mut **db).await?;
+    payload.map(|value| deep_stream::updates(submission, &value)).transpose()
+}
+
 pub(crate) async fn events(
     db: &mut Transaction<'_, Postgres>,
     room_id: Uuid,
     submission_id: Uuid,
     after: i64,
     limit: i64,
+    viewer: Option<(i32, &Encryption)>,
 ) -> Result<Option<Vec<DeepEvent>>, sqlx::Error> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM public.deep_submissions d
+    let requester: Option<(i32, bool)> = sqlx::query_as(
+        "SELECT s.requester_user_id, COALESCE(d.id = (
+            SELECT x.id FROM deep_submissions x JOIN deep_sessions z ON z.id=x.session_id
+            WHERE z.room_id=$2 AND x.state IN ('running','completed')
+            ORDER BY (x.state='running') DESC,x.created_at DESC,x.id DESC LIMIT 1
+         ),false) FROM public.deep_submissions d
          JOIN public.deep_sessions s ON s.id = d.session_id
-         WHERE d.id = $1 AND s.room_id = $2)",
+         WHERE d.id = $1 AND s.room_id = $2",
     )
     .bind(submission_id)
     .bind(room_id)
-    .fetch_one(&mut **db)
+    .fetch_optional(&mut **db)
     .await?;
-    if !exists {
+    let Some((requester, current)) = requester else {
         return Ok(None);
-    }
+    };
+    let key = viewer.filter(|(user, _)| current && *user == requester).map(|(_, key)| key);
     let rows = sqlx::query_as::<_, (i32, String, Value, Option<String>)>(
         "SELECT e.sequence, e.kind, e.payload,
            CASE WHEN e.kind='text' AND e.payload ? 'reply_hash' AND d.state='completed' THEN
@@ -245,7 +273,7 @@ pub(crate) async fn events(
          FROM public.deep_events e JOIN public.deep_submissions d ON d.id = e.submission_id
          JOIN public.deep_sessions s ON s.id = d.session_id
          WHERE d.id = $1 AND s.room_id = $2
-           AND (e.sequence > $3::bigint OR (e.sequence=d.last_sequence AND e.kind='text'
+           AND (e.sequence > $3::bigint OR (e.sequence=d.last_sequence
                 AND e.payload ? 'preview_stream' AND NOT e.payload ? 'count'))
          ORDER BY e.sequence LIMIT $4",
     )
@@ -260,7 +288,7 @@ pub(crate) async fn events(
         if events.len() >= limit as usize {
             break;
         }
-        if kind == "text" && payload.get("preview_stream").is_some() {
+        if payload.get("preview_stream").is_some() {
             let count = deep_stream::span_length(submission_id, &payload).await?;
             let first = if payload.get("count").is_some() {
                 i64::from(sequence) - i64::from(count) + 1
@@ -274,13 +302,35 @@ pub(crate) async fn events(
             let end = offset
                 .saturating_add(limit - events.len() as i64)
                 .min(i64::from(count));
+            if kind == "activity" && key.is_none() {
+                if offset < end {
+                    events.push(DeepEvent {
+                        sequence: (first + i64::from(count) - 1) as i32,
+                        kind,
+                        payload: json!({"type":"omitted"}),
+                    });
+                }
+                continue;
+            }
             let page =
                 deep_stream::page(submission_id, &payload, offset as u64, end as u64).await?;
             for (index, content) in page.into_iter().enumerate() {
+                let part = if kind == "activity" {
+                    key.and_then(|k| k.decrypt(&content).ok())
+                        .and_then(|plain| serde_json::from_str::<(Uuid, Uuid, String, bool)>(&plain).ok())
+                        .filter(|(id, block, _, _)| *id == submission_id && payload["activity_ref"] == json!(block))
+                        .map(|(_, block, text, done)| json!({
+                            "type":"thinking", "activity_ref":block, "content":text,
+                            "activity_state":if done { "completed" } else { "running" }
+                        }))
+                        .unwrap_or_else(|| json!({"type":"omitted"}))
+                } else {
+                    json!({"content":content})
+                };
                 events.push(DeepEvent {
                     sequence: (first + offset + index as i64) as i32,
-                    kind: "text".into(),
-                    payload: json!({"content":content}),
+                    kind: kind.clone(),
+                    payload: part,
                 });
             }
             continue;

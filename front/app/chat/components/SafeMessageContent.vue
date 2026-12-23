@@ -30,8 +30,9 @@
           <Markdown :content="block.text" :preview-file="previewFile" @vue:mounted="enlargeRenderedEmojis" @vue:updated="enlargeRenderedEmojis" />
         </div>
       </div>
+      <img v-else-if="block.kind === 'svg'" class="message-svg" :src="block.src" :alt="block.alt">
       <HtmlPreview v-else-if="block.kind === 'html'" :content="block.text" :filename="block.filename"
-        :streaming="streaming" :thumbnail="block.thumbnail" />
+        :streaming="streaming" :thumbnail="block.thumbnail" :render-graphic="renderGraphic" />
       <CodeEditor
         v-else
         class="source-code"
@@ -51,7 +52,8 @@
 import { computed, onBeforeUnmount, shallowRef, watch, type VNode } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { CodeEditor, HtmlPreview, Markdown } from '@/core/util'
+import { CodeEditor, HtmlPreview, Markdown, svgImage } from '@/core/util'
+import { renderGraphic } from '@/graphicPreview'
 import { enlargeMessageEmojis } from '../messageEmojis'
 import { chatService } from '../services/chatService'
 
@@ -82,13 +84,14 @@ interface CodeBlock {
 }
 
 interface HtmlBlock {
+  embedded?: boolean
   thumbnail?: (signal: AbortSignal) => Promise<Blob>
   filename?: string
   kind: 'html'
   text: string
 }
 
-type ContentBlock = MarkdownBlock | HtmlBlock | CodeBlock
+type ContentBlock = MarkdownBlock | HtmlBlock | CodeBlock | { kind: 'svg'; src: string; alt: string }
 
 const props = withDefaults(defineProps<{
   roomId?: string
@@ -151,7 +154,7 @@ function rawJsonBlock(content: string): CodeBlock | null {
 
 function rawHtmlBlock(content: string): HtmlBlock | null {
   const trimmed = content.trim()
-  if (!/^<!doctype\s+html\b|^<(?:html|body|main|section|article|div|form|table|figure|img|h[1-6])\b/i.test(trimmed)) return null
+  if (!/^<!doctype\s+html\b|^<(?:html|body|main|section|article|div|form|table|figure|img|script|h[1-6])\b/i.test(trimmed)) return null
   return { kind: 'html', text: trimmed }
 }
 
@@ -162,6 +165,22 @@ function contentBlocks(content: string): ContentBlock[] {
   const html = rawHtmlBlock(content)
   if (html) return [html]
 
+  // An unfenced interactive fragment can follow an introductory paragraph.
+  // Keep even unfinished script bodies out of Markdown during streaming.
+  const start = content.search(/^[ \t]*<(?:div|script|style|html|!doctype html)\b/im)
+  if (start > 0 && !/^[ \t]*(?:`{3,}|~{3,})/m.test(content.slice(0, start))) {
+    const fragment = content.slice(start)
+    if (/<script\b/i.test(fragment)) {
+      const end = fragment.search(/(?<=<\/script>)[ \t]*\r?\n\s*\n(?=[^\s<])/i)
+      const split = end >= 0 && !/<script\b/i.test(fragment.slice(end)) ? end : fragment.length
+      return [
+        ...contentBlocks(content.slice(0, start)),
+        { kind: 'html', text: fragment.slice(0, split), embedded: true },
+        ...contentBlocks(fragment.slice(split)),
+      ]
+    }
+  }
+
   const result: ContentBlock[] = []
   const markdownLines: string[] = []
   const codeLines: string[] = []
@@ -169,9 +188,20 @@ function contentBlocks(content: string): ContentBlock[] {
   let fenceLength = 0
   let fenceLanguage = ''
 
-  const flushMarkdown = (): void => {
-    const text = markdownLines.join('\n')
+  const appendMarkdown = (text: string): void => {
     if (text.trim()) result.push({ kind: 'markdown', text, copyable: false })
+  }
+  const flushMarkdown = (): void => {
+    // Keep standalone drawings intact before Markdown interprets indentation and blank lines.
+    const text = markdownLines.join('\n')
+    let offset = 0
+    for (const match of text.matchAll(/^[ \t]*<svg(?=[\s>])[\s\S]*?<\/svg\s*>/gim)) {
+      appendMarkdown(text.slice(offset, match.index))
+      const image = svgImage(document, match[0])
+      result.push(image ? { kind: 'svg', src: image.src, alt: image.alt } : codeBlock(match[0], 'xml'))
+      offset = match.index + match[0].length
+    }
+    appendMarkdown(text.slice(offset))
     markdownLines.length = 0
   }
   const flushCode = (): void => {
@@ -243,7 +273,7 @@ const blocks = computed<ContentBlock[]>(() => {
   if (roomId && messageId && !props.streaming) {
     let ordinal = 0
     for (const block of result) {
-      if (block.kind !== 'html') continue
+      if (block.kind !== 'html' || block.embedded) continue
       const index = ordinal++
       block.thumbnail = signal => chatService.htmlThumbnail(roomId, messageId, index, viewerAgentId ?? null, signal)
     }
@@ -307,6 +337,7 @@ async function copyMarkdown(content: string): Promise<void> {
   vertical-align: -.17em;
 }
 
+.message-svg,
 .safe-message-content :deep(.markdown-content img) {
   display: block;
   width: auto;

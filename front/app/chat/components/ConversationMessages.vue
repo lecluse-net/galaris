@@ -9,7 +9,7 @@
         :pending-transcriptions="store.pendingVoiceTranscriptions" :loading="store.loadingSelectedRoom"
         :viewer-agent-id="store.viewerAgentId" :show-agent-avatars="!room.source"
         :deep-submissions="deep.room.value?.submissions" :deep-events="deep.events.value"
-        @deep-stop="stopDeep" @deep-inspect="deep.openActivity" @controlled="refresh"
+        @deep-stop="stopDeep" @controlled="refresh"
         @reply="emit('reply', $event)" @open-document="emit('openDocument', $event)"
         @history-navigation="beginNavigation" @block-rendered="followBottom"
         @layout-changed="followBottom" @message-visible="markVisibleMessageRead" />
@@ -127,7 +127,7 @@ defineExpose({ beginNavigation, scrollToBottom,
 
 <style scoped>
 .message-scroll-zone { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; }
-.message-scroll { width: 100%; height: 100%; min-width: 0; min-height: 0; }
+.message-scroll { container-type: size; width: 100%; height: 100%; min-width: 0; min-height: 0; }
 .message-scroll :deep(.q-scrollarea__container) { overflow-x: hidden; overflow-anchor: none; }
 .message-scroll :deep(.q-scrollarea__content) { width: 100%; min-width: 0 !important; max-width: 100%; }
 .message-scroll :deep(.q-scrollarea__bar--h),

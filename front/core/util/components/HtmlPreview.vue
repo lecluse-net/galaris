@@ -1,10 +1,10 @@
 <template>
-  <div v-if="containsScript" ref="preview" class="resource-preview-grid q-mt-sm" @click.stop>
+  <div v-if="mode !== 'static' && !graphic" ref="preview" class="resource-preview-grid q-mt-sm" @click.stop>
     <ResourcePreviewBlock
       :title="filename" :subtitle="t('htmlPreview.title')" :image="image" icon="html"
       :open-label="t('common.open') + ' ' + filename" :disabled="streaming" @open="openTab"
     >
-      <template v-if="streaming || (thumbnail && !image && !failed)" #preview>
+      <template v-if="streaming || preparing || (thumbnail && !image && !failed)" #preview>
         <q-spinner color="primary" size="24px" />
       </template>
       <template v-if="!streaming" #actions>
@@ -54,15 +54,16 @@
         </q-btn>
       </div>
     </div>
-    <iframe
+    <iframe ref="frame"
       class="html-frame"
-      sandbox=""
+      :style="{ height: frameHeight + 'px' }"
+      sandbox="allow-scripts"
       referrerpolicy="no-referrer"
       loading="lazy"
       :title="t('htmlPreview.frameTitle')"
-      :srcdoc="previewDocument"
+      :srcdoc="graphic || previewDocument"
     />
-    <div v-if="containsForm" class="form-notice">
+    <div v-if="!graphic && containsForm" class="form-notice">
       <q-icon name="shield" size="14px" />
       {{ t('htmlPreview.formNotice') }}
     </div>
@@ -70,29 +71,56 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { sanitizePreviewHtml } from '../sanitizeHtml'
+import { htmlPreviewMode } from '../htmlPreviewMode'
 import { queuePreview } from '../previewQueue'
 import ResourcePreviewBlock from './ResourcePreviewBlock.vue'
 import { isolatedBrowserResourceUrl, saveBlobAsResource } from '../resourceViewer'
 
-const props = withDefaults(defineProps<{ content: string; filename?: string; streaming?: boolean; thumbnail?: (signal: AbortSignal) => Promise<Blob> }>(), { filename: 'index.html', streaming: false })
+const props = withDefaults(defineProps<{
+  content: string
+  filename?: string
+  streaming?: boolean
+  thumbnail?: (signal: AbortSignal) => Promise<Blob>
+  renderGraphic?: (html: string, dark: boolean) => Promise<string>
+}>(), { filename: 'index.html', streaming: false })
 const $q = useQuasar()
 const { t } = useI18n()
 
-const containsScript = computed(() => /<script\b/i.test(props.content))
+const mode = computed(() => htmlPreviewMode(props.content))
+const graphic = ref('')
+const preparing = ref(false)
+watch([mode, () => props.content, () => props.streaming, () => $q.dark.isActive], async ([kind, source, streaming, dark], _, cleanup) => {
+  graphic.value = ''
+  preparing.value = false
+  if (streaming || !props.renderGraphic || kind === 'static') return
+  // A CDN reference may become a local dependency in the isolated viewer.
+  if (kind !== 'graphic' && !/\bthree\b/i.test(source)) return
+  let cancelled = false
+  cleanup(() => { cancelled = true })
+  preparing.value = true
+  try {
+    const frame = await props.renderGraphic(source, dark)
+    if (!cancelled) graphic.value = frame
+  } catch {
+    // Keep the original downloadable attachment if the local renderer is unavailable.
+  } finally {
+    if (!cancelled) preparing.value = false
+  }
+}, { immediate: true })
 const containsForm = computed(() => /<(?:form|input|select|textarea|button)\b/i.test(props.content))
 const preview = ref<HTMLElement>()
 const image = ref('')
 const failed = ref(false)
 const attempt = ref(0)
 
-watch([preview, () => props.thumbnail, () => props.streaming, attempt], ([target, load, streaming], _, cleanup) => {
+watch([preview, () => props.thumbnail, () => props.streaming, preparing, attempt], ([target, load, streaming, loading], _, cleanup) => {
   image.value = ''
   failed.value = false
-  if (!target || !load || streaming) return
+  if (!target || !load || streaming || loading) return
   const controller = new AbortController()
   const { signal } = controller
   const observer = new IntersectionObserver(entries => {
@@ -135,13 +163,32 @@ async function openTab(): Promise<void> {
   }
 }
 
+const frame = useTemplateRef<HTMLIFrameElement>('frame')
+const frameHeight = ref(360)
+watch(frame, (element, _, cleanup) => {
+  if (!element) return
+  function resize(event: MessageEvent) {
+    if (!element?.contentWindow || event.source !== element.contentWindow || event.data?.type !== 'galaris-app-height') return
+    const height = event.data.height
+    if (Number.isFinite(height) && height > 0) frameHeight.value = Math.ceil(height)
+  }
+  window.addEventListener('message', resize)
+  cleanup(() => window.removeEventListener('message', resize))
+})
+
+// Static previews only allow this measurement script. Interactive documents
+// already report their body height through the same message.
+const measureHeight = `new ResizeObserver(() => parent.postMessage({
+  type: 'galaris-app-height', height: document.body.scrollHeight
+}, '*')).observe(document.body)`
 const previewDocument = computed(() => {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
   const foreground = $q.dark.isActive ? '#e6e9ef' : '#20242c'
   const background = $q.dark.isActive ? '#202329' : '#ffffff'
   const surface = $q.dark.isActive ? '#2b3037' : '#f5f7fa'
   const border = $q.dark.isActive ? '#4a515c' : '#d8dde6'
   const content = sanitizePreviewHtml(props.content)
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:${$q.dark.isActive ? 'dark' : 'light'}}*{box-sizing:border-box}body{margin:0;padding:14px;color:${foreground};background:${background};font:14px/1.5 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}img{display:block;max-width:100%;height:auto;margin:8px auto;border-radius:6px}table{width:100%;border-collapse:collapse}th,td{padding:6px 8px;border:1px solid ${border};text-align:left}pre,code{font-family:ui-monospace,monospace}pre{padding:9px;overflow:auto;background:${surface};border-radius:6px}blockquote{margin:8px 0;padding-left:10px;border-left:3px solid ${border}}form{display:grid;gap:10px;padding:10px;background:${surface};border:1px solid ${border};border-radius:7px}label{display:grid;gap:4px;font-weight:600}input,select,textarea,button{max-width:100%;padding:7px 9px;color:${foreground};background:${background};border:1px solid ${border};border-radius:5px;font:inherit}button{width:max-content;cursor:default}a{color:#3f8fe5}</style></head><body>${content}</body></html>`
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; img-src https: data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:${$q.dark.isActive ? 'dark' : 'light'}}*{box-sizing:border-box}body{margin:0;padding:14px;color:${foreground};background:${background};font:14px/1.5 system-ui,-apple-system,sans-serif;overflow-wrap:anywhere}img{display:block;max-width:100%;height:auto;margin:8px auto;border-radius:6px}table{width:100%;border-collapse:collapse}th,td{padding:6px 8px;border:1px solid ${border};text-align:left}pre,code{font-family:ui-monospace,monospace}pre{padding:9px;overflow:auto;background:${surface};border-radius:6px}blockquote{margin:8px 0;padding-left:10px;border-left:3px solid ${border}}form{display:grid;gap:10px;padding:10px;background:${surface};border:1px solid ${border};border-radius:7px}label{display:grid;gap:4px;font-weight:600}input,select,textarea,button{max-width:100%;padding:7px 9px;color:${foreground};background:${background};border:1px solid ${border};border-radius:5px;font:inherit}button{width:max-content;cursor:default}a{color:#3f8fe5}</style></head><body>${content}<script nonce="${nonce}">${measureHeight}<\/script></body></html>`
 })
 
 async function copySource(): Promise<void> {
@@ -161,7 +208,7 @@ async function copySource(): Promise<void> {
 .html-label { font-size: .68rem; font-weight: 650; letter-spacing: .035em; text-transform: uppercase; }
 .html-actions { margin-inline-start: auto; display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 6px; }
 .html-actions :deep(.q-btn) { min-height: 28px; padding: 3px 7px; }
-.html-frame { display: block; width: 100%; height: min(360px, 55vh); border: 0; background: #fff; }
+.html-frame { display: block; width: 100%; max-height: 100cqh; border: 0; background: #fff; }
 .form-notice { display: flex; align-items: center; gap: 5px; padding: 5px 9px; color: #7a8493; background: #f7f8fa; border-top: 1px solid rgba(53, 69, 94, .09); font-size: .62rem; }
 :global(body.body--dark) .html-preview { background: #202329; border-color: rgba(255, 255, 255, .12); }
 :global(body.body--dark) .html-toolbar { color: #abb6c6; background: #2d323a; border-bottom-color: rgba(255, 255, 255, .09); }

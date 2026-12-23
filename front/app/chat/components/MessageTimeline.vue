@@ -119,7 +119,7 @@
               :room-id="roomId" :viewer-agent-id="viewerAgentId"
               :submission="entry.deep" :events="deepEvents[entry.deep.id] ?? []"
               :show-response="!entry.message" :controllable="allowReply && viewerAgentId === null"
-              @stop="emit('deepStop', entry.deep.id)" @inspect="emit('deepInspect', entry.deep.id)"
+              @stop="emit('deepStop', entry.deep.id)"
             />
             <ChatExecutionDetails
               v-else-if="entry.message?.deep_submission_id"
@@ -410,7 +410,6 @@ const emit = defineEmits<{
   messageVisible: [messageId: string]
   controlled: []
   historyNavigation: []
-  deepInspect: [submissionId: string]
   deepStop: [submissionId: string]
 }>()
 const { t, locale } = useI18n()

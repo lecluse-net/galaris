@@ -171,6 +171,11 @@ async fn postgres_chat_deep_controls_replay_and_stop_with_current_room_authority
     );
 
     let replay = format!("{endpoint}/{failed}/events");
+    let streamed = client.get(format!("{replay}?after=1"))
+        .header("Accept", "application/x-ndjson")
+        .bearer_auth(&reader).send().await.unwrap();
+    assert_eq!(streamed.headers()["content-type"], "application/x-ndjson");
+    let streamed = streamed.text().await.unwrap();
     let page = client
         .get(format!("{replay}?after=1&limit=1"))
         .bearer_auth(&reader)
@@ -184,6 +189,7 @@ async fn postgres_chat_deep_controls_replay_and_stop_with_current_room_authority
         page,
         json!([{"sequence":2,"kind":"failure","payload":{"code":"http","http_status":422}}])
     );
+    assert_eq!(serde_json::from_str::<Value>(&streamed).unwrap(), page);
     assert_eq!(
         client
             .get(format!("{replay}?limit=501"))

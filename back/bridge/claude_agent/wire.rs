@@ -142,18 +142,20 @@ pub(super) struct ClaudeTrace {
     message_number: u64,
     thinking: BTreeMap<(u64, u64), String>,
     thinking_bytes: usize,
+    stream_thinking: bool,
     stop_reason: Option<String>,
     allowed_tools: Allowed,
     tool_blocks: BTreeSet<u64>,
 }
 
 impl ClaudeTrace {
-    pub(super) fn new(run_id: Uuid, allowed_tools: Allowed) -> Self {
+    pub(super) fn new(run_id: Uuid, allowed_tools: Allowed, stream_thinking: bool) -> Self {
         Self {
             run_id,
             message_number: 0,
             thinking: BTreeMap::new(),
             thinking_bytes: 0,
+            stream_thinking,
             stop_reason: None,
             allowed_tools,
             tool_blocks: BTreeSet::new(),
@@ -200,7 +202,7 @@ impl ClaudeTrace {
             self.tool_blocks.remove(&index);
             return Ok(self.thinking.remove(&key).and_then(|block| {
                 self.thinking_bytes -= block.len();
-                thinking(self.run_id, key, block)
+                thinking(self.run_id, key, block, self.stream_thinking)
             }));
         }
         let delta = &event["delta"];
@@ -218,6 +220,11 @@ impl ClaudeTrace {
                     }
                     self.thinking_bytes += value.len();
                     self.thinking.entry(key).or_default().push_str(value);
+                    if self.stream_thinking {
+                        let mut message = AIMessage::thinking(value.into(), stream_id(self.run_id, key));
+                        message.stream_complete = Some(false);
+                        return Ok(Some(message));
+                    }
                 }
                 Ok(None)
             }
@@ -231,9 +238,10 @@ impl ClaudeTrace {
 
     pub(super) fn finish(self) -> impl Iterator<Item = AIMessage> {
         let run_id = self.run_id;
+        let streamed = self.stream_thinking;
         self.thinking
             .into_iter()
-            .filter_map(move |(key, block)| thinking(run_id, key, block))
+            .filter_map(move |(key, block)| thinking(run_id, key, block, streamed))
     }
 
     pub(super) fn terminal(&self, frame: &Value) -> Result<Completion, InferenceError> {
@@ -326,9 +334,10 @@ fn stream_id(run_id: Uuid, (message_number, index): (u64, u64)) -> String {
     format!("claude:{run_id}:{message_number}:{index}")
 }
 
-fn thinking(run_id: Uuid, key: (u64, u64), block: String) -> Option<AIMessage> {
-    let text = block.trim();
-    if text.is_empty() {
+fn thinking(run_id: Uuid, key: (u64, u64), block: String, streamed: bool) -> Option<AIMessage> {
+    // Close an already streamed block without replaying its contents.
+    let text = if streamed { "" } else { block.trim() };
+    if !streamed && text.is_empty() {
         return None;
     }
     let mut message = AIMessage::thinking(text.to_owned(), stream_id(run_id, key));

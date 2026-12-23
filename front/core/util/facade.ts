@@ -1,5 +1,6 @@
 // Bootstrap consumers share the public primitives without importing the component catalogue.
 import { defineAsyncView } from './asyncView'
+export { htmlPreviewMode } from './htmlPreviewMode'
 
 export const DocumentLink = /* @__PURE__ */ defineAsyncView(() => import('./components/DocumentLink.vue'))
 export const DocumentCard = /* @__PURE__ */ defineAsyncView(() => import('./components/DocumentCard.vue'))

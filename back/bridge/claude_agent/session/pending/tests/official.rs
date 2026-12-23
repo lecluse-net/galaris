@@ -18,7 +18,6 @@ use crate::app::{
 
 use super::*;
 
-const MODEL: &str = "claude-sonnet-4-6";
 const ORIGINAL: &str = "Recherche cette équipe.";
 const FOLLOW_UP: &str = "Continue à partir du résultat d’autorisation.";
 const RESPONSE: &str = "Reprise synthétique achevée.";
@@ -127,7 +126,7 @@ async fn run_resume(root: &Path, binary: &Path, url: &Url, continuation: ToolCon
             binary.into(),
             root.into(),
             url.clone(),
-            MODEL.into(),
+            crate::bridge::claude_agent::execution::WIRE_MODEL.into(),
             ClaudeGrant::new(
                 submission,
                 request.llm_id,

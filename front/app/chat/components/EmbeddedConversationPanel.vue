@@ -88,7 +88,7 @@ const store = reactive(useChatState(() => objectUri))
 const deep = useDeepConversation(() => {
   const room = store.selectedRoom
   return visible && room?.source === null && room.kind === 'direct' && store.viewerAgentId === null ? room.id : null
-})
+}, store)
 const { room: deepRoom } = deep
 const messages = useTemplateRef('messages')
 const composer = useTemplateRef<InstanceType<typeof Composer>>('composer')

@@ -92,7 +92,7 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
             .publish(&pool, &encryption, &deep, &claim.authority)
             .await;
         let mut db = pool.begin().await.unwrap();
-        let page = deep_control::events(&mut db, room.id, submission, i64::from(parts - 1), 3)
+        let page = deep_control::events(&mut db, room.id, submission, i64::from(parts - 1), 3, None)
             .await
             .unwrap()
             .unwrap();
@@ -105,6 +105,38 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
         assert_eq!(page[2]["payload"], json!({"content":"last"}));
         assert!(!page.to_string().contains("private"));
         db.commit().await.unwrap();
+        if parts == 10_000 {
+            let (mut preview, publisher) = deep_stream::channel();
+            for text in ["Synthetic ", "progress"] {
+                let mut delta = AIMessage::thinking(text.into(), "private-stream");
+                delta.stream_complete = Some(false);
+                preview.observe(&delta);
+            }
+            drop(preview);
+            publisher.publish(&pool, &encryption, &deep, &claim.authority).await;
+            let mut db = pool.begin().await.unwrap();
+            let stored: Value = sqlx::query_scalar(
+                "SELECT payload FROM deep_events WHERE submission_id=$1 ORDER BY sequence DESC LIMIT 1",
+            ).bind(submission).fetch_one(&mut *db).await.unwrap();
+            assert!(stored["preview_stream"].is_string());
+            assert!(stored.get("sealed").is_none());
+            assert!(!stored.to_string().contains("Synthetic"));
+            for user in [room.requester, room.requester + 1] {
+                let page = deep_control::events(
+                    &mut db, room.id, submission, i64::from(parts + 2), 1, Some((user, &encryption)),
+                ).await.unwrap().unwrap();
+                let payload = &json!(page)[0]["payload"];
+                assert!(payload.get("sealed").is_none());
+                if user == room.requester {
+                    assert_eq!(payload["type"], "thinking");
+                    assert_eq!(payload["content"], "Synthetic progress");
+                } else {
+                    assert_eq!(payload["type"], "omitted");
+                    assert!(payload.get("content").is_none());
+                }
+            }
+            db.commit().await.unwrap();
+        }
         let result = InferenceFacade::run(&TextFixture, request).await;
         store.finish(&claim.lease, &result, false).await.unwrap();
         if parts == 10 {
@@ -130,7 +162,7 @@ async fn postgres_agent_deep_preview_keeps_one_anchor_for_ten_or_ten_thousand_de
                     .await
                     .unwrap();
             assert_eq!(json!(room_state)["submissions"][0]["state"], "completed");
-            let missing = deep_control::events(&mut db, room.id, submission, i64::from(parts + 1), 1)
+            let missing = deep_control::events(&mut db, room.id, submission, i64::from(parts + 1), 1, None)
                 .await;
             assert!(missing.is_err());
             db.rollback().await.unwrap();
@@ -277,7 +309,7 @@ pub(super) async fn events(
     limit: i64,
 ) -> Vec<(i32, Value)> {
     let mut db = pool.begin().await.unwrap();
-    let events = deep_control::events(&mut db, room, submission, after, limit)
+    let events = deep_control::events(&mut db, room, submission, after, limit, None)
         .await
         .unwrap()
         .unwrap();

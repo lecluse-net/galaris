@@ -59,7 +59,28 @@ export const chatService = {
     return (await api.get<DeepRoom>(`${base}/rooms/${roomId}/deep`, { signal })).data
   },
   async deepEvents(roomId: string, submissionId: string, after: number, signal: AbortSignal): Promise<DeepEvent[]> {
-    return (await api.get<DeepEvent[]>(`${base}/rooms/${roomId}/deep/${submissionId}/events`, { params: { after }, signal })).data
+    return (await api.get<DeepEvent[]>(`${base}/rooms/${roomId}/deep/${submissionId}/events`, { params: { after, limit: 500 }, signal })).data
+  },
+  async followDeepEvents(roomId: string, submissionId: string, after: number, signal: AbortSignal,
+    receive: (events: DeepEvent[]) => void): Promise<void> {
+    const response = await api.get<ReadableStream<BufferSource>>(`${base}/rooms/${roomId}/deep/${submissionId}/events`, {
+      adapter: 'fetch', responseType: 'stream', params: { after }, headers: { Accept: 'application/x-ndjson' }, signal,
+    })
+    const reader = response.data.pipeThrough(new TextDecoderStream()).getReader()
+    let remaining = ''
+    try {
+      while (!signal.aborted) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const lines = (remaining + value).split('\n')
+        remaining = lines.pop() ?? ''
+        for (const line of lines) if (line.trim()) receive(JSON.parse(line))
+      }
+      // Older servers return one JSON page without a terminating newline.
+      if (!signal.aborted && remaining.trim()) receive(JSON.parse(remaining))
+    } finally {
+      await reader.cancel()
+    }
   },
   async stopDeep(roomId: string, submissionId: string): Promise<void> {
     await api.post(`${base}/rooms/${roomId}/deep/${submissionId}/stop`)

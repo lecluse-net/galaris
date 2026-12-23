@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::app::harness::contracts::{
     AIMessage, Completion, DriverEvent, DriverStream, InferenceDriver, InferenceError,
-    InferenceRequest, MessageType, Output, PromptRole, StreamMode, Usage, UsageQuality,
+    InferenceOrigin, InferenceRequest, MessageType, Output, PromptRole, StreamMode, Usage, UsageQuality,
 };
 use crate::app::harness::inference::InferenceFacade;
 use crate::bridge::openai::codex::{CodexSession, is_pinned_endpoint};
@@ -655,6 +655,11 @@ impl RigDriver {
             ));
         }
         let mut controls = request.parameters.additional;
+        if codex && matches!(request.origin, InferenceOrigin::Deep { .. })
+            && controls.get("reasoning_effort").and_then(Value::as_str) != Some("none")
+        {
+            controls.entry("reasoning_summary".to_owned()).or_insert_with(|| Value::from("auto"));
+        }
         match (controls.remove("response_format"), request.output) {
             (Some(format), Output::Json { name, schema })
                 if format == serde_json::json!({"type":"json_object"})
@@ -1233,6 +1238,7 @@ impl RigDriver {
                         expects_json: false,
                         output_tool: None,
                         native_responses: true,
+                        stream_summary: false,
                     },
                 ),
                 Err(error) => Box::pin(stream::iter([Err(error)])),
@@ -1280,6 +1286,8 @@ impl RigDriver {
             .and_then(|evidence| evidence.call_id)
             .unwrap_or(run_id);
         let protocol = self.protocol;
+        let stream_summary = matches!(protocol, RigProtocol::Codex { .. })
+            && matches!(request.origin, InferenceOrigin::Deep { .. });
         let expects_json = matches!(request.output, Output::Json { .. });
         let tools = evidence.as_ref().and_then(|value| value.tools.get());
         let relaxed = needs_relaxed_tool(&request.output)
@@ -1325,12 +1333,14 @@ impl RigDriver {
                 output_tool,
                 expects_json,
                 native_responses: false,
+                stream_summary,
             },
         )
     }
 }
 
 struct RigReplyProjection {
+    stream_summary: bool,
     stream_scope: Uuid,
     protocol: RigProtocol,
     evidence: Option<Arc<PhysicalEvidence>>,
@@ -1341,6 +1351,7 @@ struct RigReplyProjection {
 
 fn project_rig_reply(reply: CompletionStream, projection: RigReplyProjection) -> DriverStream {
     let RigReplyProjection {
+        stream_summary,
         stream_scope,
         protocol,
         evidence,
@@ -1370,6 +1381,9 @@ fn project_rig_reply(reply: CompletionStream, projection: RigReplyProjection) ->
                         );
                         let stream_id = || format!("{stream_scope}:{}", event.part().index());
                         let message = match event {
+                            StreamEvent::Reasoning { ref text, .. } if stream_summary && !text.is_empty() => {
+                                AIMessage::thinking(text.clone(), stream_id())
+                            }
                             StreamEvent::Text { ref text, .. } if !text.is_empty() => {
                                 AIMessage::text(text.clone(), stream_id())
                             }

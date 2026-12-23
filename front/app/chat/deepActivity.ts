@@ -1,7 +1,19 @@
-import type { DeepEvent } from './types'
+import type { DeepEvent, DeepSubmission } from './types'
+
+export function currentDeepTrace(submissions: readonly DeepSubmission[]) {
+  const newestFirst = [...submissions].reverse()
+  return newestFirst.find(item => item.state === 'running')
+    ?? newestFirst.find(item => item.state === 'completed')
+}
+
+// A newer input and a manual stop both request a normal interruption.
+export function isDeepFailure(submission: DeepSubmission): boolean {
+  return submission.state === 'failed' || (submission.state === 'interrupted' && !submission.stop_requested)
+}
 
 export interface DeepActivityBlock {
   id: string
+  thinking: boolean
   parent: string | null
   name: string
   state: string
@@ -19,6 +31,8 @@ export function projectDeepActivity(events: readonly DeepEvent[]) {
   const text: string[] = []
   let pendingText = ''
   let fenced = false
+  let drawing = false
+  let script = false
   let trailingLine = ''
   for (const event of events) {
     const payload = event.payload
@@ -29,7 +43,11 @@ export function projectDeepActivity(events: readonly DeepEvent[]) {
       for (const line of lines) {
         if (/^\s*```/.test(line)) fenced = !fenced
         pendingText += line + '\n'
-        if (!fenced && !line && pendingText.length >= 4000) {
+        if (!fenced && /^\s*<svg(?:\s|>|$)/i.test(line)) drawing = true
+        if (drawing && /<\/svg\s*>/i.test(line)) drawing = false
+        if (!fenced && /<script\b/i.test(line)) script = true
+        if (script && /<\/script\s*>/i.test(line)) script = false
+        if (!fenced && !drawing && !script && !line && pendingText.length >= 4000) {
           text.push(pendingText)
           pendingText = ''
         }
@@ -37,6 +55,8 @@ export function projectDeepActivity(events: readonly DeepEvent[]) {
       continue
     }
     if (event.kind !== 'activity') continue
+    if (payload.type === 'omitted') continue
+    const thinking = payload.type === 'thinking'
     const activityId = stringValue(payload.activity_ref) || stringValue(payload.tool_call_external_id)
       || stringValue(payload.stream_id) || String(event.sequence)
     const parent = stringValue(payload.parent_activity_ref) || null
@@ -49,9 +69,10 @@ export function projectDeepActivity(events: readonly DeepEvent[]) {
     const state = stringValue(payload.activity_state) || (payload.success === false ? 'failed' : 'completed')
     const output = payload.tool_result
     const body = content || (output ? JSON.stringify(output, null, 2) : '')
-    const append = payload.activity_state === 'running' && Boolean(current?.output) && Boolean(content)
+    const append = (thinking || payload.activity_state === 'running') && Boolean(current?.output) && Boolean(content)
     blocks.set(activityId, {
       id: activityId,
+      thinking,
       parent: parent === activityId ? null : (parent ?? current?.parent ?? null),
       name,
       state,

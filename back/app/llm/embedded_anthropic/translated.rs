@@ -3,7 +3,7 @@
 use super::EmbeddedAuthority;
 use crate::app::{
     harness::{
-        contracts::{InferenceError, InferenceRequest, MessageType, StreamMode},
+        contracts::{InferenceError, InferenceOrigin, InferenceRequest, MessageType, StreamMode},
         inference::{InferenceFacade, PhysicalAgentEvent},
     },
     llm::{chat_proxy::{self, anthropic, client_tools}, model_admission::AdmittedModel, rig::ToolTurn},
@@ -36,7 +36,7 @@ pub(super) fn translate(mut body: Map<String, Value>) -> Result<(Value, anthropi
         }
     }
     anthropic::translate(body)
-        .map_err(|_| InferenceError::InvalidRequest("Unsupported Claude Work content"))
+        .map_err(|_| InferenceError::InvalidRequest("Unsupported Claude Agent content"))
 }
 
 pub(super) struct Turn {
@@ -70,6 +70,7 @@ pub(super) async fn stream(
     if let Some(tools) = &turn.tools {
         transport = transport.with_tools(tools.clone());
     }
+    let show_thinking = matches!(turn.request.origin, InferenceOrigin::Deep { .. });
     let mut events = InferenceFacade::physical_tool_stream(&transport, turn.request, cancellation);
     // A provider rejection is eligible only before any output reaches Claude.
     let first = events.next().await;
@@ -86,12 +87,44 @@ pub(super) async fn stream(
             "role":"assistant","model":model_name,"content":[],"stop_reason":null,"stop_sequence":null,
             "usage":{"input_tokens":0,"output_tokens":0}}}));
         let mut emitted = String::new();
+        let mut index = 0usize;
+        let mut thinking = String::new();
         let mut snapshots = std::collections::HashMap::<Option<String>,String>::new();
         let result = loop {
             match events.next().await.ok_or(INVALID)? {
                 PhysicalAgentEvent::Message { message } => {
+                    // Some drivers send summary deltas followed by a cumulative
+                    // snapshot. Others only send the completed block.
+                    if show_thinking && emitted.is_empty() && message.success
+                        && message.message_type == MessageType::Tool
+                        && message.tool_name.as_deref() == Some("thinking")
+                        && message.tool_arguments.is_none() && message.tool_result.is_none()
+                        && message.tool_call_external_id.is_none() && !message.content.is_empty()
+                    {
+                        if thinking.is_empty() {
+                            yield frame("content_block_start",json!({"index":index,"content_block":{"type":"thinking","thinking":""}}));
+                        }
+                        let delta = if message.stream_mode == StreamMode::Snapshot {
+                            message.content.strip_prefix(&thinking).unwrap_or_default()
+                        } else { &message.content };
+                        if !delta.is_empty() {
+                            yield frame("content_block_delta",json!({"index":index,"delta":{"type":"thinking_delta","thinking":delta}}));
+                            thinking.push_str(delta);
+                        }
+                        if message.stream_complete == Some(true) {
+                            yield frame("content_block_stop",json!({"index":index}));
+                            index += 1;
+                            thinking.clear();
+                        }
+                        continue;
+                    }
                     if message.message_type != MessageType::Text || message.tool_name.is_some() {
                         continue;
+                    }
+                    if !thinking.is_empty() {
+                        yield frame("content_block_stop",json!({"index":index}));
+                        index += 1;
+                        thinking.clear();
                     }
                     let prior = snapshots.entry(message.stream_id).or_default();
                     let delta = if message.stream_mode == StreamMode::Snapshot {
@@ -99,17 +132,21 @@ pub(super) async fn stream(
                     } else { &message.content };
                     if delta.is_empty() { continue; }
                     if emitted.is_empty() {
-                        yield frame("content_block_start",json!({"index":0,"content_block":{"type":"text","text":""}}));
+                        yield frame("content_block_start",json!({"index":index,"content_block":{"type":"text","text":""}}));
                     }
                     prior.push_str(delta);
                     emitted.push_str(delta);
-                    yield frame("content_block_delta", json!({"index":0,"delta":{"type":"text_delta","text":delta}}));
+                    yield frame("content_block_delta", json!({"index":index,"delta":{"type":"text_delta","text":delta}}));
                 }
                 PhysicalAgentEvent::Result { result, .. } => break result,
             }
         };
         if !result.success {
             Err(InferenceError::Provider("The Work model did not complete its response."))?;
+        }
+        if !thinking.is_empty() {
+            yield frame("content_block_stop",json!({"index":index}));
+            index += 1;
         }
         if let Some(tools) = &turn.tools {
             client_tools::validate(tools, &result)?;
@@ -119,16 +156,16 @@ pub(super) async fn stream(
             let tail = result.result.strip_prefix(&emitted).ok_or(INVALID)?;
             if !tail.is_empty() {
                 if emitted.is_empty() {
-                    yield frame("content_block_start",json!({"index":0,"content_block":{"type":"text","text":""}}));
+                    yield frame("content_block_start",json!({"index":index,"content_block":{"type":"text","text":""}}));
                 }
                 emitted.push_str(tail);
-                yield frame("content_block_delta", json!({"index":0,"delta":{"type":"text_delta","text":tail}}));
+                yield frame("content_block_delta", json!({"index":index,"delta":{"type":"text_delta","text":tail}}));
             }
         }
-        if !emitted.is_empty() { yield frame("content_block_stop",json!({"index":0})); }
+        if !emitted.is_empty() { yield frame("content_block_stop",json!({"index":index})); }
         if proposal {
             let message = result.messages.iter().find(|m| m.tool_arguments.is_some()).ok_or(INVALID)?;
-            let index = usize::from(!emitted.is_empty());
+            let index = index + usize::from(!emitted.is_empty());
             let name = message.tool_name.as_ref().ok_or(INVALID)?;
             let call_id = message.tool_call_external_id.as_ref().ok_or(INVALID)?;
             yield frame("content_block_start",json!({"index":index,"content_block":{

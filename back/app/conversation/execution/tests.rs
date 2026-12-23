@@ -1072,6 +1072,7 @@ async fn anthropic_model(
     let number = calls.fetch_add(1, Ordering::SeqCst);
     if number == 1 {
         let messages = request["messages"].as_array().unwrap();
+        assert!(!request["messages"].to_string().contains("Synthetic progress"));
         assert!(messages.iter().any(|message| {
             message["role"] == "user"
                 && message["content"]
@@ -1095,9 +1096,12 @@ async fn anthropic_model(
         json!({"type":"message_start","message":{"type":"message","id":format!("msg_deep_fixture_{number}"),"role":"assistant",
             "model":"fixture-model","content":[],"stop_reason":null,"stop_sequence":null,
             "usage":{"input_tokens":11,"output_tokens":0}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Réponse Deep Claude"}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Synthetic progress"}}),
         json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Réponse Deep Claude"}}),
+        json!({"type":"content_block_stop","index":1}),
         json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}),
         json!({"type":"message_stop"}),
     ];
@@ -1246,6 +1250,21 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
         delivered,
         (anchor.to_string(), "Réponse Deep Claude".into())
     );
+    let mut db = pool.begin().await.unwrap();
+    let details = super::super::deep_control::events(
+        &mut db, room.id, deep.submission_id, 0, 100, Some((room.requester, &encryption)),
+    ).await.unwrap().unwrap();
+    assert!(json!(details).to_string().contains("Synthetic progress"));
+    db.commit().await.unwrap();
+    let stored: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM llm_calls c WHERE deep_submission_id=$1
+            AND to_jsonb(c)::text LIKE '%Synthetic progress%')
+         OR EXISTS(SELECT FROM deep_events e WHERE submission_id=$1
+            AND payload::text LIKE '%Synthetic progress%')
+         OR EXISTS(SELECT FROM llm_inference_attempts a WHERE inference_id=$2
+            AND to_jsonb(a)::text LIKE '%Synthetic progress%')",
+    ).bind(deep.submission_id).bind(deep.lease_token).fetch_one(&pool).await.unwrap();
+    assert!(!stored, "Deep thinking must stay out of SQL");
     assert_eq!(sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM messenger_messages WHERE messenger_room_id=$1 AND direction='outbound'
          AND metadata->>'deep_submission'=$2",
@@ -1272,6 +1291,7 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
             .await
             .unwrap();
     let saved = saved.expect("first Claude reply must promote its encrypted session");
+    assert!(!encryption.decrypt(&saved).unwrap().contains("Synthetic progress"));
     let first_tape = claude_history::History::read(
         &encryption,
         &saved,

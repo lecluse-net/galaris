@@ -16,7 +16,7 @@ use crate::{
         harness::contracts::{
             InferenceError, InferenceRequest, ModelParameters, Output, PromptMessage, PromptRole,
         },
-        llm::{embedded_limit, profile_selection, rig::RigProtocol, store::InferenceStore},
+        llm::{embedded_limit, profile_selection, store::InferenceStore},
         messenger::native_input::{Anchor, ConversationImage, Target},
         services::team_directory::{self, DirectoryRead},
     },
@@ -439,16 +439,15 @@ async fn check_model(
     driver: DeepDriver,
     requester: i32,
 ) -> Result<(), TextRejection> {
-    let provider = profile_selection::lock_deep_provider(db, model.id, requester)
-        .await?
-        .ok_or(TextRejection::ModelUnavailable)?;
-    let protocol = RigProtocol::for_provider(&provider.0, provider.1.as_deref())
-        .map_err(|_| TextRejection::ModelUnavailable)?;
-    // Claude Agent requires native Anthropic Messages and does not use a
-    // generic OpenAI-compatible provider through its scoped loopback gateway.
-    if driver == DeepDriver::ClaudeEmbedded && (protocol != RigProtocol::Anthropic || !provider.2) {
-        return Err(TextRejection::ModelUnavailable);
+    if driver != DeepDriver::ClaudeEmbedded {
+        return Err(TextRejection::Unsupported);
     }
+    let selected = crate::app::llm::model_admission::work::load_embedded_model(db, model.id, requester)
+        .await?
+        .filter(|selected| selected.code == model.code)
+        .ok_or(TextRejection::ModelUnavailable)?;
+    // configured_driver has already required encryption for this driver.
+    selected.check_supported(true).map_err(|_| TextRejection::ModelUnavailable)?;
     Ok(())
 }
 

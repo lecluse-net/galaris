@@ -44,7 +44,7 @@ use super::{
 };
 
 const GATEWAY: &str = "http://127.0.0.1:8000/api/llm/anthropic";
-const WIRE_MODEL: &str = "claude-sonnet-4-6";
+pub(super) const WIRE_MODEL: &str = "claude-opus-5-6";
 const CLAUDE_BINARY: &str = "/usr/local/bin/claude";
 const WORKSPACE_ROOT: &str = "/run/galaris-claude/workspaces";
 

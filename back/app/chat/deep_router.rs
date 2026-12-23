@@ -2,6 +2,8 @@
 
 use axum::{
     Json, Router,
+    body::Body,
+    response::{IntoResponse, Response},
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     routing::{get, post},
@@ -86,15 +88,58 @@ async fn events(
     Path((room_id, submission_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
     query: Result<Query<EventQuery>, QueryRejection>,
-) -> Result<Json<Vec<DeepEvent>>, ApiError> {
+) -> Result<Response, ApiError> {
     let (mut db, _) = authorize_room(&state, &actor, &headers, room_id, ACCESS).await?;
     let Query(query) = query.map_err(|_| invalid_query())?;
-    let (after, limit) = query.validate()?;
-    let events = deep_control::events(&mut db, room_id, submission_id, after, limit)
+    let (mut after, limit) = query.validate()?;
+    let follow = headers.get("accept").is_some_and(|v| v == "application/x-ndjson");
+    let mut updates = if follow {
+        deep_control::live_updates(&mut db, room_id, submission_id).await?
+    } else {
+        None
+    };
+    let viewer = state.encryption.as_deref().map(|key| (actor.user.id, key));
+    let events = deep_control::events(&mut db, room_id, submission_id, after, limit, viewer)
         .await?
         .ok_or_else(not_found)?;
     db.commit().await?;
-    Ok(Json(events))
+    if !follow {
+        return Ok(([("cache-control", "private, no-store")], Json(events)).into_response());
+    }
+    // Subscribe before reading each page. Never hold the room lock or a
+    // database connection while the browser or the model is idle.
+    let body = async_stream::stream! {
+        let mut page: Vec<DeepEvent> = events;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let full = page.len() == limit as usize;
+            if let Some(last) = page.last() {
+                after = i64::from(last.sequence);
+                let Ok(mut line) = serde_json::to_vec(&page) else { break };
+                line.push(b'\n');
+                yield Ok::<_, std::convert::Infallible>(line);
+            }
+            if tokio::time::Instant::now() >= deadline { break; }
+            if !full {
+                let Some(rx) = updates.as_mut() else { break };
+                if !matches!(tokio::time::timeout_at(deadline, rx.changed()).await, Ok(Ok(()))) {
+                    break;
+                }
+            }
+            let Ok((mut db, _)) = authorize_room(&state, &actor, &headers, room_id, ACCESS).await else { break };
+            let Ok(next) = deep_control::live_updates(&mut db, room_id, submission_id).await else { break };
+            updates = next;
+            let viewer = state.encryption.as_deref().map(|key| (actor.user.id, key));
+            let Ok(Some(next)) = deep_control::events(&mut db, room_id, submission_id, after, limit, viewer).await else { break };
+            if db.commit().await.is_err() { break; }
+            page = next;
+        }
+    };
+    Ok(([
+        ("content-type", "application/x-ndjson"),
+        ("cache-control", "private, no-store"),
+        ("x-accel-buffering", "no"),
+    ], Body::from_stream(body)).into_response())
 }
 
 async fn stop(

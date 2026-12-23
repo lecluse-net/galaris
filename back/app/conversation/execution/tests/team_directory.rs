@@ -58,11 +58,10 @@ async fn directory_provider(
             message_shapes(messages)
         );
         if call == 2 {
-            assert!(
-                messages.last().unwrap()["content"]
-                    .to_string()
-                    .contains("Rappelle le résultat.")
-            );
+            let current = messages.iter().rfind(|m| m["role"] != "system").unwrap();
+            assert_eq!(current["role"], "user");
+            let content = current["content"].to_string();
+            assert!(content.contains("Rappelle le résultat."));
         }
         assert!(
             messages.iter().any(|message| {

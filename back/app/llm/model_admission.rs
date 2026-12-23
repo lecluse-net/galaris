@@ -140,7 +140,7 @@ enum CodexOrigin {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum WorkSource {
-    Gateway(super::embedded_anthropic::GatewayWork),
+    Gateway(super::embedded_anthropic::GatewaySource),
     Preparation(ObjectiveSource),
     Execution(WorkModelSource),
 }
@@ -345,10 +345,10 @@ pub(super) async fn gateway_codex(
            AND a.lease_expires_at>clock_timestamp() AND i.authority->'manual_driver'='true'
            AND i.requester_user_id=$2 AND i.request->'origin'=$3 AND i.request->'run_id'=to_jsonb($4::uuid)
            AND i.request->'llm_id'=to_jsonb($5::int) AND i.request->'agent_id'=to_jsonb($6::int)
-           AND i.request->>'purpose'='agent.exec' FOR SHARE OF i,a",
+           AND i.request->>'purpose'=$7 FOR SHARE OF i,a",
     )
     .bind(attempt).bind(requester).bind(serde_json::json!(scope.origin))
-    .bind(scope.run_id).bind(scope.model_id).bind(scope.agent_id)
+    .bind(scope.run_id).bind(scope.model_id).bind(scope.agent_id).bind(scope.purpose)
     .fetch_optional(db).await.map_err(storage_error)?.ok_or(InferenceError::Forbidden)?;
     Ok(true)
 }
@@ -546,7 +546,7 @@ pub(super) async fn admit_model_for_count(
     pool: &PgPool,
     encryption: Option<&Encryption>,
     authority: &super::embedded_anthropic::EmbeddedAuthority,
-    gateway: Option<super::embedded_anthropic::GatewayWork>,
+    gateway: Option<super::embedded_anthropic::GatewaySource>,
 ) -> Result<AdmittedModel, InferenceError> {
     let source = gateway.map(WorkSource::Gateway);
     let access = match &source {
@@ -561,8 +561,7 @@ pub(super) async fn admit_model_for_count(
         ModelOperation::CountTokens,
     )
     .await?;
-    // Only Work supports local estimates for translated Messages requests.
-    if !model.native_messages() && !matches!(authority.origin, InferenceOrigin::Work { .. }) {
+    if !model.native_messages() && !matches!(authority.origin, InferenceOrigin::Work { .. } | InferenceOrigin::Deep { .. }) {
         return Err(InferenceError::Unavailable(
             "The admitted model does not use native Anthropic transport",
         ));

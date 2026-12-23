@@ -241,6 +241,13 @@ async fn command_list(
                 .map_err(command_error)?
         {
             commands.push("work");
+            if matches!(
+                crate::app::agent::lock_driver(&mut db, target.agent_id).await?.as_deref(),
+                Some("internal" | "claude_embedded")
+            ) {
+                commands.extend(["exec", "plan"]);
+            }
+            commands.extend(["standard", "high", "effort"]);
         }
         if deep_text_admission::command_available(
             &mut db,

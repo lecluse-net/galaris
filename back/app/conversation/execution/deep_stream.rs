@@ -1,4 +1,4 @@
-//! Publish a bounded public preview of a native Claude Deep turn.
+//! Publish bounded Deep previews. Thinking text is sealed for requester-only replay.
 
 use std::{sync::Arc, time::Duration};
 
@@ -36,6 +36,7 @@ const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
 enum PublicEvent {
     Text(String),
+    Thinking { block: Uuid, delta: String, complete: bool },
     Activity { read: DirectoryRead, success: bool },
 }
 
@@ -43,6 +44,7 @@ impl PublicEvent {
     fn payload(&self) -> (&'static str, Value) {
         match self {
             Self::Text(content) => ("text", json!({"content": content})),
+            Self::Thinking { .. } => ("activity", json!({"type":"thinking"})),
             Self::Activity { read, success } => (
                 "activity",
                 json!({"type":"tool", "tool_name":read.name(), "success":success,
@@ -70,6 +72,22 @@ pub(super) fn channel() -> (Preview, Publisher) {
 impl Preview {
     pub(super) fn observe(&mut self, message: &AIMessage) {
         match (message.message_type, message.stream_mode) {
+            (MessageType::Tool, StreamMode::Delta)
+                if message.success
+                    && message.tool_name.as_deref() == Some("thinking")
+                    && message.tool_arguments.is_none()
+                    && message.tool_result.is_none()
+                    && message.tool_call_external_id.is_none()
+                    && message.stream_complete.is_some() =>
+            {
+                if let Some(id) = message.stream_id.as_deref() {
+                    self.push(PublicEvent::Thinking {
+                        block: Uuid::new_v5(&Uuid::NAMESPACE_OID, id.as_bytes()),
+                        delta: message.content.clone(),
+                        complete: message.stream_complete == Some(true),
+                    });
+                }
+            }
             (MessageType::Text, StreamMode::Delta)
                 if message.success
                     && message.tool_name.is_none()
@@ -115,6 +133,7 @@ impl Preview {
     fn push(&mut self, event: PublicEvent) -> bool {
         let weight = match &event {
             PublicEvent::Text(text) => text.len(),
+            PublicEvent::Thinking { delta, .. } => delta.len().max(1),
             PublicEvent::Activity { .. } => 1,
         };
         if let Some(sender) = self.0.as_ref()
@@ -182,9 +201,11 @@ impl Publisher {
 #[derive(Default)]
 struct Output {
     active: Option<(Uuid, stream::Writer)>,
+    thinking_block: Option<Uuid>,
     deltas: usize,
     bytes: usize,
     segments: usize,
+    thinking_bytes: usize,
 }
 
 // A public text span has its own namespace. A reference cannot read the
@@ -200,7 +221,12 @@ impl Output {
         deep: &DeepClaim,
         parts: &[&str],
         deadline: std::time::Instant,
+        thinking: Option<Uuid>,
     ) -> Result<(), InferenceError> {
+        if self.thinking_block != thinking {
+            self.active = None;
+            self.thinking_block = thinking;
+        }
         self.deltas += parts.len();
         self.bytes += parts.iter().map(|text| text.len()).sum::<usize>();
         if self.deltas > MAX_DELTAS || self.bytes > MAX_TEXT_BYTES {
@@ -229,15 +255,15 @@ impl Output {
         if first {
             // The first synced batch publishes one SQL anchor. A rollback
             // leaves only an unreachable nonce. Later batches need no DML.
-            deep_event(
-                db,
-                submission,
-                "text",
-                json!({
-                    "preview_run":run, "preview_stream":nonce,
-                }),
-            )
-            .await?;
+            let mut reference = json!({"preview_run":run, "preview_stream":nonce});
+            let kind = if let Some(block) = thinking {
+                reference["type"] = json!("thinking");
+                reference["activity_ref"] = json!(block);
+                "activity"
+            } else {
+                "text"
+            };
+            deep_event(db, submission, kind, reference).await?;
         }
         Ok(())
     }
@@ -251,6 +277,14 @@ fn identity(submission: Uuid, payload: &Value) -> Result<(Uuid, Uuid), sqlx::Err
     let run = serde_json::from_value(payload["preview_run"].clone()).map_err(|_| invalid())?;
     let nonce = serde_json::from_value(payload["preview_stream"].clone()).map_err(|_| invalid())?;
     Ok((run, preview_id(submission, nonce)))
+}
+
+pub(in crate::app::conversation) fn updates(
+    submission: Uuid,
+    payload: &Value,
+) -> Result<tokio::sync::watch::Receiver<u64>, sqlx::Error> {
+    let (run, span) = identity(submission, payload)?;
+    Ok(stream::subscribe(run, span))
 }
 
 pub(in crate::app::conversation) async fn span_length(
@@ -316,7 +350,7 @@ pub(in crate::app::conversation) async fn seal(
     let Some((id, first, payload)) = sqlx::query_as::<_, (Uuid, i32, Value)>(
         "SELECT e.id,e.sequence,e.payload FROM public.deep_submissions d
          JOIN public.deep_events e ON e.submission_id=d.id AND e.sequence=d.last_sequence
-         WHERE d.id=$1 AND e.kind='text' AND e.payload ? 'preview_stream'
+           WHERE d.id=$1 AND e.payload ? 'preview_stream'
            AND NOT e.payload ? 'count' FOR UPDATE OF d",
     )
     .bind(submission)
@@ -392,9 +426,44 @@ async fn write(
         matches!(
             (&a.event, &b.event),
             (PublicEvent::Text(_), PublicEvent::Text(_))
+        ) || matches!(
+            (&a.event, &b.event),
+            (PublicEvent::Thinking { block: x, .. }, PublicEvent::Thinking { block: y, .. }) if x == y
         )
     }) {
         let event = &group[0].event;
+        if let PublicEvent::Thinking { block, .. } = event {
+            if !plain_text || output.thinking_bytes >= MAX_TEXT_BYTES {
+                continue;
+            }
+            let mut content = String::new();
+            let mut complete = false;
+            for item in group {
+                if let PublicEvent::Thinking { delta, complete: done, .. } = &item.event {
+                    content.push_str(delta);
+                    complete = *done;
+                }
+            }
+            output.thinking_bytes += content.len().max(1);
+            // Only a span reference enters SQL. Keep encrypted frames below TEXT_LIMIT,
+            // even for multibyte text and JSON escapes.
+            let mut rest = content.as_str();
+            let mut frames = Vec::new();
+            loop {
+                let end = rest.char_indices().nth(400).map_or(rest.len(), |(n, _)| n);
+                let last = end == rest.len();
+                frames.push(encryption.encrypt(&json!([
+                    deep.submission_id, block, &rest[..end], complete && last
+                ]).to_string()));
+                if last { break; }
+                rest = &rest[end..];
+            }
+            for chunk in frames.chunks(64) {
+                let parts: Vec<_> = chunk.iter().map(String::as_str).collect();
+                output.append(&mut db, deep, &parts, deadline, Some(*block)).await?;
+            }
+            continue;
+        }
         if matches!(event, PublicEvent::Text(_)) {
             if !plain_text {
                 continue;
@@ -407,7 +476,7 @@ async fn write(
                         _ => None,
                     })
                     .collect();
-                output.append(&mut db, deep, &parts, deadline).await?;
+                output.append(&mut db, deep, &parts, deadline, None).await?;
                 continue;
             }
         }

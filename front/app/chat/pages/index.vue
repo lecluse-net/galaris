@@ -258,6 +258,7 @@ const ConversationMessages = defineAsyncView(loadMessagesView)
 const AgentWorkItemsPanel = defineAsyncView(() => import('../components/AgentWorkItemsPanel.vue'))
 const RoomPreferencesDialog = defineAsyncView(() => import('../components/RoomPreferencesDialog.vue'))
 import { useDeepConversation } from '../useDeepConversation'
+import { isDeepFailure } from '../deepActivity'
 const RoomCreateDialog = defineAsyncView(() => import('../components/RoomCreateDialog.vue'))
 import ChatWelcome from '../components/ChatWelcome.vue'
 import ChatParticipantFilter from '../components/ChatParticipantFilter.vue'
@@ -283,7 +284,7 @@ const roomFiltersVisible = ref(false)
 const deep = useDeepConversation(() => {
   const room = store.selectedRoom
   return room && room.source === null && room.kind === 'direct' && store.viewerAgentId === null ? room.id : null
-})
+}, store)
 const { room: deepRoom, error: deepError } = deep
 const composerCommands = computed(() => deepRoom.value?.enabled
   && deepRoom.value.submissions.some(submission => submission.can_steer)
@@ -294,7 +295,7 @@ const deepInputLabels = computed(() => Object.fromEntries(store.messages.map(ite
 const deepActivityItems = computed(() => [...(deepRoom.value?.submissions ?? [])].reverse().filter(item => {
   if (deepFilter.value === 'running') return ['running', 'queued', 'steering'].includes(item.state)
   if (deepFilter.value === 'approvals') return item.approvals.length > 0
-  return deepFilter.value !== 'errors' || item.state === 'failed' || item.state === 'interrupted'
+  return deepFilter.value !== 'errors' || isDeepFailure(item)
 }))
 
 const deepDestination = shallowRef<{ messageId: string; submissionId: string } | null>(null)

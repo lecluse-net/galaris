@@ -8,7 +8,7 @@ use crate::core::params;
 mod locked;
 pub(crate) use super::discovery::{evaluation_models, evaluation_models_in, profile_options, speech_options};
 pub(crate) use locked::{
-    TextModel, lock_capability, lock_current_profile_id, lock_deep_provider,
+    TextModel, lock_capability, lock_current_profile_id,
     lock_low_model_available, lock_model_binding, lock_profiles, lock_text_model, lock_tier,
     lock_model_accepts_image, model_accepts_image, lock_external_executor,
 };

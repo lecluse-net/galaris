@@ -155,6 +155,24 @@ Chaque référence reste stable. « Travaillons sur 2.4 » désigne la synchroni
 
 - [x] **8.32** Afficher la réflexion Deep automatiquement dans une seule zone de 300 px de hauteur initiale, avec défilement et redimensionnement vertical. Aucune flèche ni action d’ouverture. Conserver la position de lecture si l’utilisateur remonte pendant la diffusion.
 
+- [x] **8.33** Conserver les dessins SVG fournis directement dans le texte et les afficher comme images isolées dans le chat, pendant la diffusion et à la relecture. Si le dessin ne peut pas être affiché sans risque, conserver son code visible. Pour un fichier distinct, utiliser toujours `file_share`.
+
+- [x] **8.34** Afficher automatiquement le bloc « Réflexion » uniquement à réception d’un résumé non vide. Ne réserver aucun espace et ne montrer aucun message d’attente avant son arrivée.
+
+- [x] **8.35** Au rechargement, relire les fragments déjà disponibles pour l’échange Deep en cours, puis reprendre la diffusion sans doublon. Le texte et le résumé disponibles doivent rester lisibles même si le flux direct tarde à répondre.
+
+- [x] **8.36** Isoler les fragments HTML interactifs fournis après une introduction. Garder les scripts hors du texte affiché, y compris pendant la diffusion et lors de la relecture.
+
+- [x] **8.37** Afficher directement le HTML statique filtré et les scènes graphiques autonomes prises en charge dans une vue isolée. Conserver les autres contenus HTML en pièce jointe téléchargeable, sans exécuter leur code dans le chat.
+
+- [x] **8.38** Accepter les attributs personnalisés `data-*` dans les scènes HTML isolées, y compris les attributs sans valeur comme `data-scene` et `data-status`. Conserver les restrictions sur les accès réseau.
+
+- [x] **8.39** Résoudre les dépendances CDN déjà disponibles localement uniquement dans la copie affichée par Galaris. Préserver le HTML original pour l’ouverture externe et le téléchargement. Ne transmettre aucune consigne à Claude Agent pour cette adaptation.
+
+- [x] **8.40** Adapter la hauteur de chaque aperçu HTML à son contenu. Afficher une barre de défilement verticale interne uniquement lorsque le contenu dépasse la hauteur visible de la conversation.
+
+- [x] **8.41** Intégrer localement les extensions Three.js de géométrie arrondie, de texte, d’éclairage et de post-traitement. Utiliser la même liste pour les imports et le moteur de rendu, sans instruction supplémentaire à Claude Agent.
+
 ## 9. Skills et instructions spécialisées
 
 - [ ] **9.1** Fonctionnement natif des Skills Claude Code.

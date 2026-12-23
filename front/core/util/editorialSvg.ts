@@ -2,7 +2,7 @@ import DOMPurify from 'dompurify'
 
 const svgNamespace = 'http://www.w3.org/2000/svg'
 export const svgCode = 'pre > code.language-galaris-svg'
-const svgTags = new Set('svg g path rect circle ellipse line polyline polygon text tspan defs linearGradient radialGradient stop clipPath mask use symbol title desc style'.split(' '))
+const svgTags = new Set('svg g path rect circle ellipse line polyline polygon text tspan defs linearGradient radialGradient stop clipPath pattern mask use symbol title desc style'.split(' '))
 const urlReference = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)/gi
 
 /** Only local definitions are available to a standalone figure. */

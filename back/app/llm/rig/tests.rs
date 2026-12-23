@@ -526,6 +526,41 @@ async fn codex_uses_its_native_responses_contract_for_the_configured_variant() {
 }
 
 #[tokio::test]
+async fn codex_deep_requests_and_streams_visible_summary_before_the_answer() {
+    let summary = json!({"type":"reasoning","id":"rs_fixture","summary":[{"type":"summary_text","text":"Checking context"}]});
+    let answer = json!({"type":"message","id":"msg_fixture","role":"assistant","status":"completed",
+        "content":[{"type":"output_text","text":"Ready","annotations":[]}]});
+    let mut provider = sse_provider(event_stream(vec![
+        json!({"type":"response.output_item.added","output_index":0,"item":{"id":"rs_fixture","type":"reasoning","summary":[]}}),
+        json!({"type":"response.reasoning_summary_text.delta","item_id":"rs_fixture","output_index":0,"summary_index":0,"delta":"Checking "}),
+        json!({"type":"response.reasoning_summary_text.delta","item_id":"rs_fixture","output_index":0,"summary_index":0,"delta":"context"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":summary}),
+        json!({"type":"response.output_item.done","output_index":1,"item":answer}),
+        json!({"type":"response.completed","response":{"id":"resp_fixture","object":"response",
+            "model":"gpt-5.3-codex","status":"completed","output":[summary,answer],
+            "usage":{"input_tokens":11,"output_tokens":4,"total_tokens":15}}}),
+    ])).await;
+    let base = provider.base_url.strip_suffix("/v1").unwrap();
+    let driver = RigDriver::codex_at_endpoint(
+        &format!("{base}/backend-api/codex/"), "gpt-5.3-codex".into(), "synthetic".into(), None,
+    ).unwrap();
+    let mut input = request();
+    input.origin = InferenceOrigin::Deep { session_id: Uuid::new_v4(), submission_id: input.run_id };
+    let events = driver.physical_call().stream(input).collect::<Vec<_>>().await;
+    let sent = provider.requests.try_recv().unwrap();
+    assert_eq!(sent.body["reasoning"]["summary"], "auto");
+    let mut parts = Vec::new();
+    for event in events {
+        match event.unwrap() {
+            DriverEvent::Message(m) if m.tool_name.as_deref() == Some("thinking") && m.stream_mode == StreamMode::Delta => parts.push(m.content),
+            DriverEvent::Completed(result) => assert_eq!(result.text, "Ready"),
+            _ => {}
+        }
+    }
+    assert_eq!(parts, ["Checking ", "context"]);
+}
+
+#[tokio::test]
 async fn codex_retry_evidence_requires_a_real_http_401_before_output() {
     let error =
         json!({"type": "error", "error": {"code": 401, "message": "Synthetic credential error"}});

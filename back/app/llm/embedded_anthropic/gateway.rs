@@ -138,9 +138,6 @@ async fn messages(
     remove_denied_tools(&mut body, &mut tools, &removed);
     let mut fallback = None;
     while !model.native_messages() {
-        if !matches!(origin.scope, super::Scope::Work(_)) {
-            return Err(InferenceError::Forbidden.into());
-        }
         let input = translated::prepare(&body, &model, &authority)?;
         let (id, mut pending) = admit_generation(state.clone(), origin.clone(), authority.clone(), &model,
             body.clone(), tools.clone(), fallback.as_ref()).await?;
@@ -155,10 +152,12 @@ async fn messages(
                 return Err(error.into());
             }
             Ok(Err(reason)) => {
-                let error = InferenceError::Provider("The Work provider rejected the request.");
+                let error = InferenceError::Provider("The model provider rejected the request.");
                 pending.failed(error).await?;
                 drop(pending);
-                if fallback.is_some() { return Err(error.into()); }
+                if fallback.is_some() || !matches!(origin.scope, super::Scope::Work(_)) {
+                    return Err(error.into());
+                }
                 let backup = sqlx::query_scalar::<_, Option<sqlx::types::Json<crate::app::llm::profile_selection::FallbackModel>>>(
                     "SELECT i.request->'gateway_fallback' FROM llm_inference_attempts a
                      JOIN llm_inferences i ON i.id=a.inference_id WHERE a.id=$1 AND a.status='running'")
@@ -610,15 +609,19 @@ async fn resolve_model(
             entry["input_schema"] = tool.schema.clone();
         }
     }
-    let gateway = if let super::Scope::Work(work) = origin.scope
-        && let Some(inference_attempt) = origin.claims.inference_attempt
+    let gateway = if let Some(inference_attempt) = origin.claims.inference_attempt
         && let Some(requester) = authority.requester_user_id
         && crate::app::llm::model_admission::gateway_codex(
             &mut transaction, inference_attempt, requester, &authority,
         ).await?
     {
-        crate::app::work::execution::check_model_lineage(&mut transaction, work, requester).await?;
-        Some(super::GatewayWork { requester, work, attempt: origin.claims.attempt_id,
+        let work_attempt = if let super::Scope::Work(work) = origin.scope {
+            crate::app::work::execution::check_model_lineage(&mut transaction, work, requester).await?;
+            Some(origin.claims.attempt_id)
+        } else {
+            None
+        };
+        Some(super::GatewaySource { requester, scope: origin.scope, work_attempt, model: authority.model_id,
             agent: authority.agent_id, run: authority.run_id, inference_attempt })
     } else { None };
     transaction.commit().await.map_err(StoreError::from)?;

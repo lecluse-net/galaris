@@ -256,6 +256,132 @@ test('Deep history retries a failed capture and keeps static HTML in its frame',
   await page.screenshot({ path: testInfo.outputPath('html-history.png') })
 })
 
+test('Deep renders local Three.js graphics only after completion and keeps external HTML attached', async ({ page }, testInfo) => {
+  const source = '<div data-scene style="background:#def"><button type="button">Rotate</button><span data-status></span></div>\n'
+    + '<script>const T = globalThis.THREE; const scene = new T.Scene(); const statusEl = document.querySelector("[data-status]");'
+    + 'const renderer = new T.WebGLRenderer(); renderer.setSize(240,420); document.querySelector("[data-scene]").append(renderer.domElement);'
+    + 'const camera = new T.PerspectiveCamera(45,240/420,0.1,10); camera.position.z = 4;'
+    + 'scene.add(new T.Mesh(new T.BoxGeometry(), new T.MeshNormalMaterial())); scene.rotation.x = 0.4;'
+    + 'renderer.render(scene,camera); statusEl.textContent = scene.type;'
+    + 'function rotate() {scene.rotation.y++; renderer.render(scene,camera); statusEl.textContent = "Rotated"}'
+    + 'document.querySelector("button").addEventListener("click", rotate)</script>'
+  const content = 'Interactive illustration\n\n' + source
+  await mount(page, 'app/chat/components/SafeMessageContent.vue', { props: { content, streaming: true } })
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await page.evaluate(() => window.testApp.setProps({ streaming: false }))
+  const viewer = page.frameLocator('iframe').frameLocator('iframe')
+  await expect(viewer.getByText('Scene', { exact: true })).toBeVisible()
+  await expect(viewer.locator('canvas')).toBeVisible()
+  await expect.poll(() => viewer.locator('body').evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBe(0)
+  await viewer.getByRole('button', { name: 'Rotate' }).click()
+  await expect(viewer.getByText('Rotated')).toBeVisible()
+  expect(await viewer.locator('body').evaluate(() => window.origin)).toBe('null')
+  await page.locator('.safe-message-content').screenshot({ path: testInfo.outputPath('chat-graphic.png') })
+  const cdn = 'https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.min.js'
+  const requests = []
+  await page.route('https://cdn.jsdelivr.net/**', route => {
+    requests.push(route.request().url())
+    return route.abort()
+  })
+  const original = '<script src="' + cdn + '"></script>\n' + source
+  await page.evaluate(content => window.testApp.setProps({ content }), original)
+  await expect(viewer.getByText('Scene', { exact: true })).toBeVisible()
+  await expect(viewer.locator('script[src]')).toHaveCount(0)
+  const pending = page.waitForEvent('download')
+  await page.getByRole('button', { name: /Download index.html/ }).click()
+  const download = await pending
+  const chunks = []
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk)
+  expect(Buffer.concat(chunks).toString('utf8')).toBe(original)
+  await page.evaluate(content => window.testApp.setProps({ content }), original.replace('three@', 'other@'))
+  await expect(page.locator('iframe')).toHaveCount(0)
+  const moduleUrl = cdn.replace('three.min.js', 'three.module.js')
+  const mapped = '<script type="importmap">' + JSON.stringify({ imports: { three: moduleUrl } }) + '</script>'
+    + source.replace('<script>const T = globalThis.THREE;', '<script type="module">import * as T from "three";')
+  await page.evaluate(content => window.testApp.setProps({ content }), mapped)
+  await expect(viewer.getByText('Scene', { exact: true })).toBeVisible()
+  await expect(viewer.locator('script[type="importmap"]')).toHaveCount(0)
+  expect(requests).toEqual([])
+  const remote = source.replace('const T', 'fetch("https://example.invalid/data"); const T')
+  await page.evaluate(content => window.testApp.setProps({ content }), remote)
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Download index.html/ })).toBeVisible()
+})
+
+test('Deep renders a complete Three.js document with local geometry, font, lighting and bloom', async ({ page }, testInfo) => {
+  const requests = []
+  await page.route('https://cdn.jsdelivr.net/**', route => {
+    requests.push(route.request().url())
+    return route.abort()
+  })
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width"><title>Local graphics</title>
+    <script type="importmap">{"imports":{
+      "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }}</script></head><body><header><h1>Local graphics</h1></header><footer><p id="status">Loading</p></footer>
+    <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+    import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+    import { FontLoader } from 'three/addons/loaders/FontLoader.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+    import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+    import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+    import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+    const renderer = new THREE.WebGLRenderer();
+    renderer.setSize(300,200);
+    document.body.append(renderer.domElement);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45,1.5,0.1,10);
+    camera.position.set(1,1,3);
+    new OrbitControls(camera,renderer.domElement).update();
+    const room = new RoomEnvironment();
+    scene.environment = new THREE.PMREMGenerator(renderer).fromScene(room,0,0.1,100,{size:32}).texture;
+    const box = new RoundedBoxGeometry(1,1,1,3,0.18);
+    scene.add(new THREE.Mesh(box,new THREE.MeshStandardMaterial({color:0x168ac9})));
+    const font = new FontLoader().parse({resolution:1000,boundingBox:{yMin:0,yMax:1000},underlineThickness:10,
+      glyphs:{I:{ha:300,o:'m 0 0 l 0 900 l 200 900 l 200 0 l 0 0'}}});
+    const label = new TextGeometry('I',{font,size:0.6,depth:0.05,bevelEnabled:false});
+    const marker = new THREE.Mesh(label,new THREE.MeshBasicMaterial({color:0xffdd66}));
+    marker.position.set(-1,-0.3,0);
+    scene.add(marker);
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene,camera));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(300,200),0.7,0.4,0.6));
+    composer.addPass(new OutputPass());
+    composer.render();
+    document.getElementById('status').textContent = 'Rendered locally';
+    </script></body></html>`
+  const content = ['Here is `local.html`.', '', '```html', html, '```'].join('\n')
+  await mount(page, 'app/chat/components/SafeMessageContent.vue', { props: { content } })
+  const viewer = page.frameLocator('iframe').frameLocator('iframe')
+  await expect(viewer.getByText('Rendered locally')).toBeVisible()
+  await expect(viewer.locator('canvas')).toBeVisible()
+  await viewer.locator('canvas').screenshot({ path: testInfo.outputPath('local-addons.png') })
+  expect(requests).toEqual([])
+  await page.evaluate(content => window.testApp.setProps({ content }), content.replace('<head>', '<head><meta http-equiv="refresh" content="1">'))
+  await expect(page.locator('iframe')).toHaveCount(0)
+})
+
+test('Deep keeps long interactive fragments out of the reply during replay', async ({ page }) => {
+  const prefix = 'Here is the animation.\n\n'
+  const source = '<div><button>Start</button></div>\n<script>\n' + '/* frame */'.repeat(450)
+    + '\n\nwindow.internalAnimation = true\n</script>\n\nAfter the animation.'
+  const submission = { state: 'running', approvals: [], stop_requested: false }
+  const events = [{ kind: 'text', sequence: 1, payload: { content: prefix + source } }]
+  await mount(page, 'app/chat/components/DeepExecutionTrace.vue', { props: { submission, events, showResponse: true } })
+  await expect(page.getByText('Here is the animation.')).toBeVisible()
+  await expect(page.getByText('After the animation.')).toBeVisible()
+  await expect(page.locator('.deep-response')).not.toContainText('internalAnimation')
+  await expect(page.locator('.deep-response button:has-text("Start")')).toHaveCount(0)
+  await page.evaluate(submission => window.testApp.setProps({ submission }), { ...submission, state: 'completed' })
+  await expect(page.getByRole('button', { name: /Download index.html/ })).toBeVisible()
+  expect(await page.evaluate(() => window.internalAnimation)).toBeUndefined()
+})
+
 test('Deep downloads the original HTML and displays its captured image without running scripts in chat', async ({ page, context }, testInfo) => {
   const html = '<!doctype html>\n<html><body><p>Étoile</p>\n'
     + '<script>document.body.textContent = "Executed"</script></body></html>'
@@ -340,6 +466,29 @@ test('chat text preserves Unicode, links and code during updates without fragmen
   expect(plainAllocations).toBeLessThan(100)
   expect(mixedAllocations).toBeLessThan(100)
   expect(textNodes).toBeLessThan(100)
+})
+
+test('chat displays standalone SVG drawings during streaming and replay without executing markup', async ({ page }, testInfo) => {
+  const start = '**Illustration**\n\n<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160">\n'
+    + '<title>Blue dots</title><defs><pattern id="dots" patternUnits="userSpaceOnUse" width="20" height="20">'
+    + '<circle cx="10" cy="10" r="6" fill="royalblue"/></pattern></defs>\n\n'
+  const content = start + '<rect width="320" height="160" fill="url(#dots)"/></svg>\n\n**Done**'
+  await mount(page, 'app/chat/components/SafeMessageContent.vue', { props: { content: start, streaming: true } })
+  const root = page.locator('.safe-message-content')
+  const drawing = root.getByRole('img', { name: 'Blue dots' })
+  await expect(drawing).toHaveCount(0)
+  await page.evaluate(content => window.testApp.setProps({ content }), content)
+  await expect(drawing).toHaveJSProperty('naturalWidth', 320)
+  await page.evaluate(() => window.testApp.setProps({ streaming: false }))
+  await expect(root.locator('strong')).toHaveText(['Illustration', 'Done'])
+  await expect(drawing).toBeVisible()
+  await root.screenshot({ path: testInfo.outputPath('chat-svg.png') })
+  await page.evaluate(() => window.testApp.setProps({
+    content: '<svg onload="window.unsafeDrawing=true"><circle r="7"/></svg>\n<svg><use href="https://example.invalid/a.svg#shape"/></svg>',
+  }))
+  await expect(root.locator('img, svg')).toHaveCount(0)
+  await expect(root).toContainText('unsafeDrawing')
+  expect(await page.evaluate(() => window.unsafeDrawing)).toBeUndefined()
 })
 
 test('conversation plans preserve HTML structure alongside Markdown and filter active content', async ({ page }, testInfo) => {

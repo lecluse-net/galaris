@@ -20,6 +20,7 @@ struct Submission {
 }
 
 mod external;
+mod subscription;
 
 async fn test_pool() -> PgPool {
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
@@ -307,12 +308,12 @@ async fn replace_unanswered(pool: PgPool) {
     {
         let output = prompts.lock().unwrap();
         assert_eq!(output.len(), 2);
-        assert_eq!(
-            embedded_anthropic::fixture::prompt(
-                &output[1]["messages"].as_array().unwrap().last().unwrap()["content"]
-            ),
-            latest
-        );
+        // Claude Code may append environment blocks after the user's text.
+        let messages = output[1]["messages"].as_array().unwrap();
+        let content = &messages.iter().rev().find(|m| m["role"] == "user").unwrap()["content"];
+        assert!(content == latest || content.as_array().is_some_and(|blocks| {
+            blocks.iter().any(|block| block["type"] == "text" && block["text"] == latest)
+        }), "{content}");
         assert!(!output[1].to_string().contains("demande à remplacer"));
     }
 

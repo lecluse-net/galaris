@@ -152,6 +152,7 @@ fn project_with_proposal(
     let mut seen = BTreeSet::new();
     let mut pending = None;
     let mut previous = None;
+    let mut retained_parent: Option<Uuid> = None;
     let mut message_ids = BTreeSet::new();
     for line in raw.lines() {
         let mut row: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
@@ -160,10 +161,7 @@ fn project_with_proposal(
                 saw_user = true;
                 "user"
             }
-            Some("assistant") => {
-                saw_assistant = true;
-                "assistant"
-            }
+            Some("assistant") => "assistant",
             Some("summary" | "compact_boundary") => return Err(INVALID),
             _ => continue,
         };
@@ -175,14 +173,6 @@ fn project_with_proposal(
         {
             return Err(INVALID);
         }
-        observe_content(
-            &message["content"],
-            role,
-            &mut pending,
-            &mut seen,
-            &mut tools,
-            proposal,
-        )?;
         let message_id = row["uuid"]
             .as_str()
             .and_then(|id| Uuid::parse_str(id).ok())
@@ -199,11 +189,32 @@ fn project_with_proposal(
         {
             return Err(INVALID);
         }
+        previous = Some(message_id);
+        // Validate the original graph, but never resume from a thinking block.
+        // The SDK can emit these as separate rows or beside the actual reply.
+        if role == "assistant" && pending.is_none()
+            && let Some(parts) = row["message"]["content"].as_array_mut()
+            && !parts.is_empty()
+        {
+            parts.retain(|part| !matches!(part["type"].as_str(), Some("thinking" | "redacted_thinking")));
+            if parts.is_empty() {
+                continue;
+            }
+        }
+        observe_content(
+            &row["message"]["content"],
+            role,
+            &mut pending,
+            &mut seen,
+            &mut tools,
+            proposal,
+        )?;
+        saw_assistant |= role == "assistant";
         // The SDK may parent a message to an interleaved progress record. The
         // saved linear dialogue contains only message nodes, so link those
         // nodes directly rather than leaving references to discarded records.
-        row["parentUuid"] = serde_json::json!(previous);
-        previous = Some(message_id);
+        row["parentUuid"] = serde_json::json!(retained_parent);
+        retained_parent = Some(message_id);
         // Keep only fields consumed by the pinned SDK's message graph.
         row.as_object_mut().ok_or(INVALID)?.retain(|key, _| {
             matches!(
@@ -312,6 +323,17 @@ mod tests {
         let trace = format!("{user}\n{assistant}\n");
         assert!(project(&trace, id).is_ok());
         assert_eq!(project(&trace, Uuid::new_v4()).unwrap_err(), INVALID);
+        let thought = json!({"type":"assistant","uuid":Uuid::new_v4(),"sessionId":id,
+            "parentUuid":user["uuid"],"message":{"role":"assistant","content":[
+                {"type":"thinking","thinking":"private thought","signature":"private signature"}]}});
+        let mut reply = assistant.clone();
+        reply["parentUuid"] = thought["uuid"].clone();
+        reply["message"]["content"].as_array_mut().unwrap().push(
+            json!({"type":"redacted_thinking","data":"private block"}),
+        );
+        let saved = project(&format!("{user}\n{thought}\n{reply}\n"), id).unwrap();
+        assert_eq!(saved.transcript, project(&trace, id).unwrap().transcript);
+        assert!(!saved.transcript.contains("private"));
         for kind in ["tool_use", "thinking", "image"] {
             let mut opaque = assistant.clone();
             opaque["message"]["content"][0]["type"] = json!(kind);

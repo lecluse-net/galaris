@@ -119,6 +119,40 @@ impl Model {
     }
 }
 
+const AVAILABLE_TEXT_MODEL: &str = "
+           AND m.deleted_at IS NULL
+           AND m.resource_type = 'model' AND m.input_text AND m.output_text
+           AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
+           AND p.deleted_at IS NULL AND p.is_active AND (p.user_id IS NULL OR p.user_id = $2)
+           AND CASE WHEN p.provider_type='openai_codex' OR p.catalog_code='openai-codex' THEN
+                p.user_id=$2 AND p.subscription_acknowledged AND p.catalog_code='openai-codex'
+                AND p.provider_type='openai_codex' AND rtrim(p.base_url,'/')=$3
+                AND NULLIF(p.oauth_credentials, '') IS NOT NULL
+              ELSE NULLIF(p.oauth_credentials, '') IS NULL END";
+
+/// A queued Deep turn retains its original model even if the profile changes.
+pub(crate) async fn load_embedded_model(
+    db: &mut PgConnection,
+    id: i32,
+    requester: i32,
+) -> Result<Option<Model>, sqlx::Error> {
+    static MODEL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!(
+        "SELECT m.id, m.code, m.llm_name AS name, NULL::text AS reasoning_effort,
+                false AS executor_high, p.provider_type, p.catalog_code, p.base_url,
+                NULLIF(p.api_key, '') IS NOT NULL AS has_key,
+                COALESCE(left(p.api_key, 5) = 'gAAAA', false) AS encrypted_key
+         FROM public.llms m {TEXT_PROVIDER_JOIN}
+         WHERE m.id=$1 {AVAILABLE_TEXT_MODEL}
+         FOR SHARE OF m, template, p"
+    ));
+    sqlx::query_as(&MODEL)
+        .bind(id)
+        .bind(requester)
+        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .fetch_optional(db)
+        .await
+}
+
 /// A denied high provider never causes a fallback to standard.
 pub(crate) async fn load_model(
     db: &mut PgConnection,
@@ -150,15 +184,7 @@ pub(crate) async fn load_model(
             ELSE profile.text_standard_llm_id END
          {TEXT_PROVIDER_JOIN}
          WHERE profile.id = $1 AND ($4::text <> 'dispatch' OR profile.decision_llm_id IS NULL)
-           AND m.deleted_at IS NULL
-           AND m.resource_type = 'model' AND m.input_text AND m.output_text
-           AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
-           AND p.deleted_at IS NULL AND p.is_active AND (p.user_id IS NULL OR p.user_id = $2)
-           AND CASE WHEN p.provider_type='openai_codex' OR p.catalog_code='openai-codex' THEN
-                p.user_id=$2 AND p.subscription_acknowledged AND p.catalog_code='openai-codex'
-                AND p.provider_type='openai_codex' AND rtrim(p.base_url,'/')=$3
-                AND NULLIF(p.oauth_credentials, '') IS NOT NULL
-              ELSE NULLIF(p.oauth_credentials, '') IS NULL END
+           {AVAILABLE_TEXT_MODEL}
          FOR SHARE OF profile, m, template, p"
     )
     });
