@@ -116,6 +116,7 @@
             <VoiceTranscriptionStatus v-if="entry.pendingTranscription" />
             <DeepExecutionTrace
               v-if="entry.deep"
+              :room-id="roomId" :viewer-agent-id="viewerAgentId"
               :submission="entry.deep" :events="deepEvents[entry.deep.id] ?? []"
               :show-response="!entry.message" :controllable="allowReply && viewerAgentId === null"
               :can-fork="canForkDeep" :forking="forkingDeep === entry.deep.id"
@@ -158,6 +159,8 @@
             />
             <div v-else-if="entry.pendingTranscription && entry.text" class="message-text">{{ entry.text }}</div>
             <SafeMessageContent v-else-if="entry.text" class="message-text" :content="entry.text"
+              :room-id="roomId" :viewer-agent-id="viewerAgentId"
+              :message-id="entry.message?.sender?.is_ai || entry.message?.deep_submission_id ? entry.message?.id : undefined"
               :streaming="Boolean(entry.liveRound?.active)"
               :preview-file="entry.message && entry.text.includes('file://') ? uri => requestFilePreview(entry.message!.id, uri) : undefined" />
             <template v-if="entry.message?.mcp_presentations?.length">

@@ -37,6 +37,8 @@
     <SafeMessageContent
       v-for="(block, index) in renderedBlocks" :key="textBlocks.length - renderedBlocks.length + index"
       :content="block" :streaming="submission.state === 'running' && index === renderedBlocks.length - 1"
+      :room-id="roomId" :viewer-agent-id="viewerAgentId"
+      :message-id="submission.state === 'completed' && textBlocks.length === 1 ? submission.response_message_id : null"
     />
   </div>
   <p v-if="failureText" class="deep-response deep-failure" role="status">{{ failureText }}</p>
@@ -52,6 +54,8 @@ import { projectDeepActivity } from '../deepActivity'
 import type { DeepEvent, DeepSubmission } from '../types'
 
 const props = defineProps<{
+  roomId?: string
+  viewerAgentId?: number | null
   submission: DeepSubmission
   events: DeepEvent[]
   showResponse: boolean

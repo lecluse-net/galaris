@@ -25,12 +25,17 @@ pub(super) fn routes() -> Router<AppState> {
             get(image::read),
         )
         .route(
+            "/api/chat/rooms/{room_id}/messages/{message_id}/previews/html/{index}",
+            get(html::read),
+        )
+        .route(
             "/api/chat/rooms/{room_id}/messages/{message_id}/previews/content",
             get(content),
         )
 }
 
 mod image;
+mod html;
 
 #[derive(Deserialize)]
 struct ContentQuery {

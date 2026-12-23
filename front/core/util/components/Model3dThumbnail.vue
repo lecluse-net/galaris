@@ -68,7 +68,7 @@ onBeforeUnmount(() => { observer?.disconnect(); clear() })
 
 <style scoped>
 .model3d-thumbnail { position: relative; display: flex; width: 100%; height: 100%; min-height: 86px; align-items: center; justify-content: center; overflow: hidden; color: #356493; background: #e9eef5; }
-.model3d-thumbnail img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.model3d-thumbnail img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .model3d-thumbnail__badge { position: absolute; right: 6px; bottom: 6px; padding: 2px 5px; border-radius: 4px; color: #fff; background: #244564; font-size: 10px; }
 .model3d-thumbnail__fallback { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px; font-size: 11px; }
 </style>

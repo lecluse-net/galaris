@@ -148,6 +148,13 @@ export const chatService = {
     return structuredClone(items)
   },
   async messageDirectoryRepository(roomId: string, messageId: string, uri: string): Promise<CodeWorkspace> { return (await api.post<CodeWorkspace>(`${base}/rooms/${roomId}/messages/${messageId}/previews/repository`, undefined, { params: { uri } })).data },
+  async htmlThumbnail(roomId: string, messageId: string, index: number, agentId: number | null, signal: AbortSignal): Promise<Blob> {
+    const response = await api.get<Blob>(`${base}/rooms/${roomId}/messages/${messageId}/previews/html/${index}`, {
+      params: { agent_id: agentId }, responseType: 'blob', signal, timeout: 60_000,
+    })
+    if (response.data.type !== 'image/webp') throw new Error('Invalid HTML thumbnail')
+    return response.data
+  },
   async messagePreviewImageBlob(roomId: string, messageId: string, uri: string, agentId: number | null = null, signal?: AbortSignal, source: 'image' | 'content' = 'image', refreshMetadata = false): Promise<Blob> {
     return previewImages.read(JSON.stringify([roomId, messageId, agentId, uri, source]), async sharedSignal => {
       const blob = (await api.get<Blob>(`${base}/rooms/${roomId}/messages/${messageId}/previews/${source}`, { params: { uri, agent_id: agentId }, responseType: 'blob', signal: sharedSignal })).data

@@ -124,4 +124,5 @@ onBeforeUnmount(() => {
 .document-thumbnail { display: inline-flex; width: 88px; height: 62px; flex: 0 0 auto; align-items: center; justify-content: center; overflow: hidden; color: var(--solaire-gray-accent); }
 .document-thumbnail img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .document-thumbnail.document-thumbnail--fill { position: absolute; inset: 0; width: 100%; height: 100%; }
+.document-thumbnail--fill img { object-fit: cover; }
 </style>

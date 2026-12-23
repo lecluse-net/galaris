@@ -363,3 +363,55 @@ async fn postgres_chat_image_preview_checks_publication_and_live_read_access() {
     server.abort();
     let _ = server.await;
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and the isolated browser executor"]
+async fn postgres_chat_html_thumbnail_renders_script_and_rechecks_visibility() {
+    let pool = test_pool().await;
+    let member = Fixture::new(&pool).await;
+    let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id=$1")
+        .bind(member.viewer).fetch_one(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let message = member.append(&mut tx, member.sender, false).await;
+    sqlx::query("UPDATE messenger_messages SET text=$2 WHERE id=$1")
+        .bind(message)
+        .bind("Example\n```html\n<body><script>document.body.style.background='lime'</script></body>\n```")
+        .execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let master = std::env::var("ENCRYPTION_MASTER_KEY")
+        .unwrap_or_else(|_| "synthetic legacy master passphrase 01".into());
+    let encryption = Arc::new(Encryption::from_master_key(Some(&master), false).unwrap());
+    let key = params::auth_key(&pool, &encryption).await.unwrap();
+    let bearer = token(member.viewer, &email, member.role, &key);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!(
+        "http://{}/api/chat/rooms/{}/messages",
+        listener.local_addr().unwrap(),
+        member.room
+    );
+    let app = super::super::routes().with_state(AppState {
+        pool: pool.clone(),
+        encryption: Some(encryption),
+        shutdown: CancellationToken::new(),
+        secure_cookies: false,
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = crate::app::llm::provider_resources::client().unwrap();
+    let read = |index| client.get(format!("{base}/{message}/previews/html/{index}")).bearer_auth(&bearer);
+    assert_eq!(read(1).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    let response = read(0).send().await.unwrap().error_for_status().unwrap();
+    assert_eq!(response.headers()["content-type"], "image/webp");
+    let bytes = response.bytes().await.unwrap();
+    let image = ::image::load_from_memory(&bytes).unwrap().to_rgb8();
+    let [red, green, blue] = image.get_pixel(image.width()/2, image.height()/2).0;
+    assert!(green > 220 && red < 30 && blue < 30);
+    assert_eq!(read(0).send().await.unwrap().bytes().await.unwrap(), bytes);
+    sqlx::query("UPDATE messenger_messages SET metadata=jsonb_build_object('conversation_output_pending',true) WHERE id=$1")
+        .bind(message).execute(&pool).await.unwrap();
+    assert_eq!(read(0).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+    sqlx::query("DELETE FROM messenger_room_users WHERE room_id=$1")
+        .bind(member.room).execute(&pool).await.unwrap();
+    assert_eq!(read(0).send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    server.abort();
+    let _ = server.await;
+}

@@ -1,6 +1,8 @@
 <template>
-  <img v-if="url" :src="url" alt="" width="17" height="17" loading="lazy" @error="url = ''" />
-  <q-icon v-else :name="icon" size="17px" color="primary" />
+  <span v-if="url" class="pending-thumbnail">
+    <img :src="url" alt="" loading="lazy" @error="url = ''" />
+  </span>
+  <q-icon v-else class="pending-icon" :name="icon" size="17px" color="primary" />
 </template>
 <script setup lang="ts">
 import { computed, ref, watchEffect } from 'vue'
@@ -50,5 +52,7 @@ async function thumbnail(signal: AbortSignal): Promise<Blob | undefined> {
 }
 </script>
 <style scoped>
-img { object-fit: contain; flex: none; }
+.pending-icon { margin-inline-start: 5px; }
+.pending-thumbnail { position: relative; flex: 0 0 22px; align-self: stretch; overflow: hidden; border-radius: 3px 0 0 3px; }
+img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 </style>

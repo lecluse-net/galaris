@@ -189,6 +189,7 @@ fi
 
 agent_database_tests() {
     local browser_test=app::work::native_router::tests::explicit_exec::browser::postgres_work_http_browser_session_is_private_and_released
+    local html_test=app::chat::history_router::previews::tests::postgres_chat_html_thumbnail_renders_script_and_rechecks_visibility
     local options=()
     if [[ -z "$scope" || "$scope" == --agentic || "$scope" == --quick || "$scope" == --filter ]]; then
         compose+=(-f back/tests/compose/media.yaml)
@@ -200,7 +201,7 @@ agent_database_tests() {
         options+=(-v "$PWD/back/tests/events-producers.sh:/events-producers.sh:ro")
     fi
     if [[ -z "$scope" || "$scope" == --work || "$scope" == --agentic || "$coverage_filter" == --main ||
-          ( "$scope" == --filter && "$browser_test" == *"$filter"* ) ]]; then
+          ( "$scope" == --filter && ( "$browser_test" == *"$filter"* || "$html_test" == *"$filter"* ) ) ]]; then
         start_browser_executor
         options+=(--use-aliases)
     fi

@@ -363,6 +363,21 @@ let pendingFile: string | null = null
 let observer: IntersectionObserver | undefined
 let controller: AbortController | undefined
 const previews = ref<MessageResourcePreview[]>([])
+const cdnHosts = [
+  'jsdelivr.net', 'unpkg.com', 'cdnjs.cloudflare.com', 'esm.sh', 'skypack.dev',
+  'ajax.googleapis.com', 'fonts.googleapis.com', 'fonts.gstatic.com', 'cloudfront.net',
+  'bootstrapcdn.com', 'code.jquery.com', 'fastly.net', 'b-cdn.net', 'azureedge.net',
+]
+function isCdnPreview(item: MessageResourcePreview): boolean {
+  if (!/^https?:\/\//i.test(item.uri)) return false
+  try {
+    const host = new URL(item.uri).hostname.replace(/\.$/, '')
+    return /(^|[.-])cdn\d*([.-]|$)/.test(host)
+      || cdnHosts.some(domain => host === domain || host.endsWith(`.${domain}`))
+  } catch {
+    return false
+  }
+}
 const showTasks = ref(false)
 const previewTasks = ref<string[]>([])
 // The message preview cache can outlive a project grant. Use only its URI,
@@ -553,7 +568,7 @@ async function load(resetDialog = true): Promise<void> {
     ), request.signal)
     if (currentGeneration !== generation) return
     previewTasks.value = result.map(item => item.uri).filter(uri => projectReference(uri))
-    const loaded = result.filter(item => !projectReference(item.uri))
+    const loaded = result.filter(item => !projectReference(item.uri) && !isCdnPreview(item))
     needsRefresh = false
     previews.value = loaded
     if (selectedUri) {

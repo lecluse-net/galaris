@@ -459,7 +459,7 @@ async fn load_messages(
 /// Retrieve the exact text visible in history and its projected speaker.
 /// Hold the journal row through admission so a concurrent edit or removal
 /// cannot replace the message between selection and the provider reservation.
-pub(crate) async fn message_for_speech(
+pub(crate) async fn visible_message_with_agent(
     db: &mut Tx<'_>,
     membership: &Membership,
     id: Uuid,

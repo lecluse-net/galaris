@@ -229,7 +229,7 @@ filtered_tests() {
     selected=$(rust_tests --list "$filter") || return "$?"
     if [[ "${RUST_TEST_COVERAGE:-0}" == 1 ]]; then
         case "$selected" in
-            *::official_ssh_*|*::work_console_with_ssh*|*::claude_checkout_with_ssh*|*"$console_test"*|*"$account_test"*|*::postgres_work_http_browser_session_is_private_and_released*)
+            *::official_ssh_*|*::work_console_with_ssh*|*::claude_checkout_with_ssh*|*"$console_test"*|*"$account_test"*|*::postgres_work_http_browser_session_is_private_and_released*|*::postgres_chat_html_thumbnail_renders_script_and_rechecks_visibility*)
                 echo "This filter includes SSH, first signup or browser tests. Use their dedicated suites outside the coverage image." >&2
                 return 1
                 ;;

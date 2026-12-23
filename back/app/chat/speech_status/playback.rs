@@ -34,7 +34,7 @@ pub(super) async fn synthesize(
     }
 
     let member = membership(&mut db, &actor, room, params.agent_id).await?;
-    let (text, author) = native_history::message_for_speech(&mut db, &member, message)
+    let (text, author) = native_history::visible_message_with_agent(&mut db, &member, message)
         .await?
         .ok_or_else(missing)?;
     let author = author.ok_or_else(|| {

@@ -207,6 +207,108 @@ test('streaming chat reuses date formatters across existing messages', async ({ 
   expect(streamedFormatters).toBeLessThan(10)
 })
 
+test('Chat hides CDN cards while keeping shared web pages', async ({ page }) => {
+  const links = ['cdn.jsdelivr.net', 'unpkg.com', 'cdn2.example.invalid', 'docs.example.invalid']
+  await jsonRoute(page, '**/api/chat/rooms/room/messages/message/previews', links.map(host => ({
+    uri: `https://${host}/`, kind: 'web', title: host, metadata: {}, open_mode: 'external',
+    external_url: `https://${host}/`, image_available: false,
+  })))
+  await mount(page, 'app/chat/components/MessageResourcePreviews.vue', {
+    props: { roomId: 'room', messageId: 'message' },
+  })
+  await expect(page.getByText('docs.example.invalid', { exact: true })).toBeVisible()
+  await expect(page.locator('.resource-preview-main')).toHaveCount(1)
+})
+
+test('Deep history retries a failed capture and keeps static HTML in its frame', async ({ page }, testInfo) => {
+  const text = ['```html', '<h1>Static</h1>', '```', '', '```html', '<script>document.body.remove()</script>', '```'].join('\n')
+  const messages = [{
+    id: 'answer', external_id: 'answer', text, files: [], deep_submission_id: 'submission',
+    sender: { display_name: 'Test', is_ai: true, agent_id: 7 }, created_at: '2026-01-01T12:00:00Z', is_mine: false,
+  }]
+  const bytes = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 320
+    canvas.height = 200
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#e2eff7'
+    ctx.fillRect(0, 0, 320, 200)
+    ctx.fillStyle = '#227693'
+    ctx.fillRect(120, 60, 80, 80)
+    return canvas.toDataURL('image/webp').split(',')[1]
+  })
+  let requests = 0
+  await jsonRoute(page, '**/api/chat/rooms/room/speech/status*', { available_agent_ids: [] })
+  await page.route('**/api/chat/rooms/room/messages/answer/previews/html/1', route => {
+    if (++requests === 1) return route.fulfill({ status: 503 })
+    return route.fulfill({ contentType: 'image/webp', body: Buffer.from(bytes, 'base64') })
+  })
+  await mount(page, 'app/chat/components/MessageTimeline.vue', { locale: 'fr', props: {
+    roomId: 'room', messages, activity: [], liveRound: null, agentId: 7, agentName: 'Test', showAgentAvatars: false,
+  } })
+  await expect(page.frameLocator('iframe').getByText('Static')).toBeVisible()
+  await page.getByRole('article').filter({ hasText: 'index.html' }).hover()
+  await page.getByRole('button', { name: 'Réessayer' }).click()
+  const image = page.getByRole('img', { name: 'index.html' })
+  await expect(image).toBeVisible()
+  await expect.poll(() => image.evaluate(node => node.naturalWidth)).toBe(320)
+  expect(requests).toBe(2)
+  await page.screenshot({ path: testInfo.outputPath('html-history.png') })
+})
+
+test('Deep downloads the original HTML and displays its captured image without running scripts in chat', async ({ page, context }, testInfo) => {
+  const html = '<!doctype html>\n<html><body><p>Étoile</p>\n'
+    + '<script>document.body.textContent = "Executed"</script></body></html>'
+  const content = ['Here is `demo.html`.', '', '```html', html, '```'].join('\n')
+  const submission = { state: 'running', approvals: [], stop_requested: false }
+  let requests = 0
+  await page.route('**/api/chat/rooms/room/messages/answer/previews/html/0', route => {
+    requests++
+    return route.fulfill({ contentType: 'image/webp', body: Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64') })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mount(page, 'app/chat/components/DeepExecutionTrace.vue', { locale: 'fr', props: {
+    roomId: 'room', submission, showResponse: true, controllable: true,
+    events: [{ kind: 'text', sequence: 1, payload: { content } }],
+  } })
+  const open = page.getByRole('button', { name: 'Ouvrir dans un nouvel onglet' })
+  await expect(page.locator('iframe')).toHaveCount(0)
+  const save = page.getByRole('button', { name: 'Télécharger demo.html' })
+  await expect(open).toHaveCount(0)
+  await expect(save).toHaveCount(0)
+  expect(requests).toBe(0)
+  await page.evaluate(submission => window.testApp.setProps({ submission }), { ...submission, state: 'completed', response_message_id: 'answer' })
+  await expect(save).toBeVisible()
+  await expect(open).toBeEnabled()
+  const image = page.getByRole('img', { name: 'demo.html' })
+  await expect(image).toBeVisible()
+  await expect.poll(() => image.evaluate(node => node.naturalWidth)).toBeGreaterThan(0)
+  expect(requests).toBe(1)
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('deep-html-mobile.png') })
+  const opened = context.waitForEvent('page')
+  await page.getByRole('article').filter({ hasText: 'demo.html' }).hover()
+  await open.click()
+  const tab = await opened
+  const viewer = tab.frameLocator('iframe').frameLocator('iframe')
+  await expect(viewer.getByText('Executed')).toBeVisible()
+  expect(await tab.evaluate(() => window.opener === null)).toBe(true)
+  expect(await viewer.locator('body').evaluate(() => window.origin)).toBe('null')
+  await tab.close()
+  await expect(page.locator('iframe')).toHaveCount(0)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.screenshot({ path: testInfo.outputPath('deep-html-desktop.png') })
+  await save.focus()
+  const pending = page.waitForEvent('download')
+  await save.press('Enter')
+  const download = await pending
+  expect(download.suggestedFilename()).toBe('demo.html')
+  const chunks = []
+  for await (const chunk of await download.createReadStream()) chunks.push(chunk)
+  expect(Buffer.concat(chunks).toString('utf8')).toBe(html)
+  await expect(page.locator('iframe')).toHaveCount(0)
+})
+
 test('chat text preserves Unicode, links and code during updates without fragmenting prose into character nodes', async ({ page }, testInfo) => {
   await mount(page, 'app/chat/components/SafeMessageContent.vue', { props: { content: 'Ready' } })
   await expect(page.getByText('Ready', { exact: true })).toBeVisible()

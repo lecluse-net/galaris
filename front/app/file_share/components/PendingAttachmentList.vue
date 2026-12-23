@@ -115,7 +115,7 @@ function remove(item: PendingItem) {
   max-width: calc(100% - 4px);
   min-height: 26px;
   margin: 0 0 4px 4px;
-  padding-inline: 5px 2px;
+  padding-inline-end: 2px;
   align-items: center;
   gap: 3px;
   line-height: 1.4;

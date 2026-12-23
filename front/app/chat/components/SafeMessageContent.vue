@@ -30,7 +30,8 @@
           <Markdown :content="block.text" :preview-file="previewFile" @vue:mounted="enlargeRenderedEmojis" @vue:updated="enlargeRenderedEmojis" />
         </div>
       </div>
-      <HtmlPreview v-else-if="block.kind === 'html'" :content="block.text" />
+      <HtmlPreview v-else-if="block.kind === 'html'" :content="block.text" :filename="block.filename"
+        :streaming="streaming" :thumbnail="block.thumbnail" />
       <CodeEditor
         v-else
         class="source-code"
@@ -52,6 +53,7 @@ import { copyToClipboard, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { CodeEditor, HtmlPreview, Markdown } from '@/core/util'
 import { enlargeMessageEmojis } from '../messageEmojis'
+import { chatService } from '../services/chatService'
 
 type CodeLanguage =
   | 'json'
@@ -80,6 +82,8 @@ interface CodeBlock {
 }
 
 interface HtmlBlock {
+  thumbnail?: (signal: AbortSignal) => Promise<Blob>
+  filename?: string
   kind: 'html'
   text: string
 }
@@ -87,6 +91,9 @@ interface HtmlBlock {
 type ContentBlock = MarkdownBlock | HtmlBlock | CodeBlock
 
 const props = withDefaults(defineProps<{
+  roomId?: string
+  messageId?: string | null
+  viewerAgentId?: number | null
   content: string
   markdownSource?: boolean
   streaming?: boolean
@@ -173,7 +180,11 @@ function contentBlocks(content: string): ContentBlock[] {
     if (['markdown', 'md'].includes(normalizedLanguage)) {
       result.push({ kind: 'markdown', text, copyable: true })
     } else if (['html', 'htm'].includes(normalizedLanguage)) {
-      result.push({ kind: 'html', text })
+      const previous = result[result.length - 1]
+      const filename = previous?.kind === 'markdown'
+        ? previous.text.match(/`([\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,100}\.html?)`/iu)?.[1]
+        : undefined
+      result.push({ kind: 'html', text, filename })
     } else {
       result.push(codeBlock(text, fenceLanguage))
     }
@@ -226,7 +237,19 @@ watch([() => props.content, () => props.streaming], () => {
   else if (renderTimer === undefined) renderTimer = setTimeout(flushContent, 50)
 }, { flush: 'sync' })
 onBeforeUnmount(() => { if (renderTimer !== undefined) clearTimeout(renderTimer) })
-const blocks = computed<ContentBlock[]>(() => contentBlocks(displayedContent.value))
+const blocks = computed<ContentBlock[]>(() => {
+  const result = contentBlocks(displayedContent.value)
+  const { roomId, messageId, viewerAgentId } = props
+  if (roomId && messageId && !props.streaming) {
+    let ordinal = 0
+    for (const block of result) {
+      if (block.kind !== 'html') continue
+      const index = ordinal++
+      block.thumbnail = signal => chatService.htmlThumbnail(roomId, messageId, index, viewerAgentId ?? null, signal)
+    }
+  }
+  return result
+})
 
 function enlargeRenderedEmojis(vnode: VNode): void {
   if (vnode.el instanceof HTMLElement) enlargeMessageEmojis(vnode.el)

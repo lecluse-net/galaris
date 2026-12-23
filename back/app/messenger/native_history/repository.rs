@@ -41,11 +41,23 @@ fn in_preview(text: &str, requested: &str) -> bool {
 }
 
 fn text_references(text: &str, outbound: bool) -> impl Iterator<Item = String> + '_ {
+    use pulldown_cmark::{Event, Parser, Tag};
     static REFERENCE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>"'`]+"#).unwrap());
+    // Imported scripts and styles are dependencies, not shared web pages.
+    let mut code = Parser::new(text).into_offset_iter().filter_map(|(event, range)| {
+        matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock)).then_some(range)
+    }).peekable();
     let mut seen = HashSet::new();
     REFERENCE
         .find_iter(text)
+        .filter(move |m| {
+            if !m.as_str().get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://")) {
+                return true;
+            }
+            while code.next_if(|range| range.end <= m.start()).is_some() {}
+            !code.peek().is_some_and(|range| range.contains(&m.start()))
+        })
         .filter_map(|m| reference(m.as_str()))
         .filter(move |uri| {
             outbound
@@ -161,6 +173,17 @@ fn reference(raw: &str) -> Option<String> {
     }
     let trailing = if locator.ends_with('/') { "/" } else { "" };
     Some(format!("{scheme}://{path}{trailing}"))
+}
+
+#[test]
+fn repository_preview_skips_web_dependencies_but_keeps_shared_links() {
+    let url = "https://cdn.example.invalid/library.js";
+    let html = format!(r#"<html><script src="{url}"></script></html>"#);
+    for text in [html.clone(), format!("```html\n{html}\n```"), format!("~~~html\n{html}\n~~~")] {
+        assert!(preview_references(true, &text, None).is_empty());
+        assert_eq!(preview_references(true, &format!("{text}\n\n[Link]({url})"), None), [url]);
+        assert_eq!(preview_references(false, &text, Some(serde_json::json!([url]))), [url]);
+    }
 }
 
 #[test]
