@@ -491,6 +491,23 @@ async fn postgres_embedded_claude_loopback_checks_authority_and_settles_physical
     let discovered: Value = serde_json::from_str(&models.text().await.unwrap()).unwrap();
     assert_eq!(discovered["first_id"], WIRE_MODEL);
 
+    // Isolate the spend check while the full generation allowance is still available.
+    sqlx::query("INSERT INTO llm_user_budgets (user_id, monthly_limit) VALUES ($1, 0)")
+        .bind(requester)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send("messages", &body).send().await.unwrap().status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(generation_requests.load(Ordering::SeqCst), 0);
+    sqlx::query("DELETE FROM llm_user_budgets WHERE user_id=$1")
+        .bind(requester)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // A previous owner may retain the final permit after a server crash.
     // Releasing it must wake this request, without reusing a rotated credential.
     let mut reply = None;

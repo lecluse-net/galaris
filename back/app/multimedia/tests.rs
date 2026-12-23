@@ -1976,3 +1976,4 @@ async fn historical_generation(
 mod connected_delivery;
 #[cfg(target_os = "linux")]
 mod journal_delivery;
+mod transcript;

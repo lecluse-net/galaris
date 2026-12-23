@@ -18,6 +18,8 @@ use tokio::sync::mpsc;
 
 use super::PhysicalEvidence;
 mod functions;
+#[cfg(test)]
+mod tests;
 use functions::Function;
 
 const MAX_FRAME: usize = 2 * 1024 * 1024;

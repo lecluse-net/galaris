@@ -619,18 +619,15 @@ async fn resolve_model(
             agent: authority.agent_id, run: authority.run_id, inference_attempt })
     } else { None };
     transaction.commit().await.map_err(StoreError::from)?;
-    let model = if let Some(source) = gateway {
+    let model = if count_only {
+        crate::app::llm::model_admission::admit_model_for_count(
+            &state.pool, Some(encryption), &authority, gateway,
+        )
+        .await?
+    } else if let Some(source) = gateway {
         use crate::app::llm::model_admission::{admit_work_model, WorkSource};
         admit_work_model(&state.pool, Some(encryption), authority.model_id,
             &WorkSource::Gateway(source), None).await?
-    } else if count_only && !matches!(origin.scope, super::Scope::Work(_)) {
-        crate::app::llm::model_admission::admit_model_for_count(
-            &state.pool,
-            Some(encryption),
-            authority.model_id,
-            authority.requester_user_id,
-        )
-        .await?
     } else {
         admit_model(
             &state.pool,

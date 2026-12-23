@@ -24,6 +24,9 @@ pub(crate) use crate::app::llm::store::cancel_voice_calls_in;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+#[cfg(test)]
+mod tests;
+
 /// One detached task owns both the commit and the only send. Dropping the
 /// HTTP or tool future must not abandon an already charged physical call.
 pub(crate) async fn after_commit<T, F>(

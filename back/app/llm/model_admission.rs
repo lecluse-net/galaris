@@ -13,7 +13,7 @@ use crate::{
         conversation::inference::NativeRoundSource,
         conversation::work_command::worker::ObjectiveSource,
         work::execution::WorkModelSource,
-        harness::contracts::{InferenceError, InferenceRequest, Usage, UsageQuality},
+        harness::contracts::{InferenceError, InferenceOrigin, InferenceRequest, Usage, UsageQuality},
     },
     bridge::openai::codex::{self, CodexCredentialBinding, CodexSession},
     core::params::crypto::Encryption,
@@ -542,20 +542,32 @@ async fn resolve_native_codex(
 
 /// Anthropic token counting is free of generation spend and retains the same
 /// model, requester, and provider access checks.
-pub(crate) async fn admit_model_for_count(
+pub(super) async fn admit_model_for_count(
     pool: &PgPool,
     encryption: Option<&Encryption>,
-    llm_id: i32,
-    requester_user_id: Option<i32>,
+    authority: &super::embedded_anthropic::EmbeddedAuthority,
+    gateway: Option<super::embedded_anthropic::GatewayWork>,
 ) -> Result<AdmittedModel, InferenceError> {
-    resolve_model(
+    let source = gateway.map(WorkSource::Gateway);
+    let access = match &source {
+        Some(source) => ModelAccess::Work(source),
+        None => ModelAccess::Scoped(authority.requester_user_id),
+    };
+    let model = resolve_model(
         pool,
         encryption,
-        llm_id,
-        ModelAccess::Scoped(requester_user_id),
+        authority.model_id,
+        access,
         ModelOperation::CountTokens,
     )
-    .await
+    .await?;
+    // Only Work supports local estimates for translated Messages requests.
+    if !model.native_messages() && !matches!(authority.origin, InferenceOrigin::Work { .. }) {
+        return Err(InferenceError::Unavailable(
+            "The admitted model does not use native Anthropic transport",
+        ));
+    }
+    Ok(model)
 }
 
 #[derive(Clone, Copy)]
@@ -751,11 +763,6 @@ async fn resolve_model_for_wire(
     } else {
         model.build_for_wire(encryption, managed_session, wire)?
     };
-    if matches!(operation, ModelOperation::CountTokens) && admitted.anthropic.is_none() {
-        return Err(InferenceError::Unavailable(
-            "The admitted model does not use native Anthropic transport",
-        ));
-    }
     Ok(admitted)
 }
 
