@@ -470,6 +470,7 @@ pub(super) async fn direct(
         room,
         &body,
         crate::app::chat::desktop_screen::identity(&actor, &headers),
+        None,
         incoming,
     )
     .await?;

@@ -317,6 +317,25 @@ test('an unavailable command catalog does not hide the conversation or reject op
   assert.deepEqual(store.commands, [])
 })
 
+test('incoming Chat calls require acceptance, expire and clear across tabs', async t => {
+  const listeners = new Map()
+  const store = await setup(t, {}, true, listeners)
+  const ring = () => listeners.get('chat.call')({ data: {
+    room_id: 'room', status: 'ringing', call_id: 'invitation', expires_at: Date.now() + 45000,
+  } })
+  ring()
+  assert.equal(store.invitation.roomId, 'room')
+  assert.equal(store.activeCall, null)
+  store.dismissInvitation()
+  assert.equal(store.invitation, null)
+  ring()
+  t.mock.timers.tick(45000)
+  assert.equal(store.invitation, null)
+  ring()
+  listeners.get('chat.call')({ data: { room_id: 'room', status: 'active', call_id: 'voice-new' } })
+  assert.equal(store.invitation, null)
+})
+
 test('call controls wait for the current call while messages are already readable', async t => {
   let release
   const room = { id: 'room', writable: false, kind: 'direct', source: null }

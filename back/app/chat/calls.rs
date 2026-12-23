@@ -153,7 +153,7 @@ async fn status(
     let available = rt.network.available()
         && channel_enabled(&mut tx).await?
         && browser::channel(&mut tx, room).await?.is_some()
-        && browser::profile::available(&mut tx, agent, state.encryption.as_deref()).await?;
+        && browser::profile::browser_available(&mut tx, agent, actor.user.id, state.encryption.as_deref()).await?;
     tx.commit().await?;
     let servers = rt.network.servers(actor.user.id);
     Ok((
@@ -198,7 +198,7 @@ async fn start(
         return Err(missing());
     }
     if !rt.network.available()
-        || !browser::profile::available(&mut tx, agent, state.encryption.as_deref()).await?
+        || !browser::profile::browser_available(&mut tx, agent, actor.user.id, state.encryption.as_deref()).await?
     {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -257,15 +257,19 @@ async fn start(
             if ready.send(Ok(id)).is_err() {
                 false
             } else {
+                let pipeline = session.pipeline(&offer.language);
                 let stream = async {
                     if !peer.connected().await {
                         return true;
                     }
-                    let Ok(provider) = browser::profile::open(&state, agent, &offer.language).await
+                    if pipeline.uses_synthesis() {
+                        return audio::pipeline::run(audio, pipeline).await.is_err();
+                    }
+                    let Ok(provider) = browser::profile::open(true, &state, agent, &offer.language).await
                     else {
                         return true;
                     };
-                    audio::run(audio, provider).await.is_err()
+                    audio::run(audio, provider, Some(pipeline)).await.is_err()
                 };
                 tokio::select! {
                     biased;

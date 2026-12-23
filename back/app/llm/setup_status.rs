@@ -2,10 +2,10 @@
 //! separately. The voice probe checks credentials only in the calling scope.
 
 use sqlx::PgConnection;
+pub(crate) use super::model_admission::personal_audio::pipeline_ready;
 
 use super::provider_catalog::{by_code, by_endpoint};
 use super::provider_signed;
-use crate::core::params::{self, crypto::Encryption};
 
 /// Realtime-only voices do not provide speech playback.
 pub(crate) async fn speech_agents(
@@ -30,83 +30,6 @@ pub(crate) async fn speech_agents(
     .bind(authors)
     .fetch_all(db)
     .await
-}
-
-pub(crate) async fn realtime_ready(
-    db: &mut PgConnection,
-    model: i32,
-) -> Result<bool, sqlx::Error> {
-    // Only the OpenAI API bridge registers full duplex native audio.
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM public.llms m JOIN public.llm_providers p
-            ON p.id=m.llm_provider_id AND p.is_active AND p.deleted_at IS NULL
-         WHERE m.id=$1 AND m.deleted_at IS NULL AND m.service_capabilities ? 'realtime_conversation'
-           AND coalesce(nullif(p.catalog_code,''),p.provider_type)='openai-api')",
-    )
-    .bind(model)
-    .fetch_one(db)
-    .await
-}
-
-pub(crate) async fn transcription_ready(
-    db: &mut PgConnection,
-    profile: Option<i32>,
-    encryption: Option<&Encryption>,
-) -> Result<bool, sqlx::Error> {
-    let profile = match profile {
-        Some(id) => Some(id),
-        None => super::profile_selection::current_profile_id(db).await?,
-    };
-    let provider = sqlx::query_as::<_, Transcription>(
-        "SELECT p.catalog_code,p.provider_type,p.base_url,p.api_key
-         FROM public.llm_profiles profile
-         JOIN public.llms m ON m.id=profile.transcription_llm_id AND m.deleted_at IS NULL
-         JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.is_active AND p.deleted_at IS NULL
-         WHERE profile.id=$1",
-    )
-    .bind(profile)
-    .fetch_optional(db)
-    .await?;
-    Ok(provider.is_some_and(|p| p.available(encryption)))
-}
-
-#[derive(sqlx::FromRow)]
-struct Transcription {
-    catalog_code: Option<String>,
-    provider_type: String,
-    base_url: String,
-    api_key: Option<String>,
-}
-
-impl Transcription {
-    fn available(&self, encryption: Option<&Encryption>) -> bool {
-        let endpoint = self.base_url.trim().trim_end_matches('/');
-        if endpoint.is_empty() {
-            return false;
-        }
-        let code = self.catalog_code.as_deref().filter(|v| !v.is_empty());
-        let profile = code.and_then(by_code).or_else(|| by_endpoint(endpoint));
-        if let Some(profile) = profile {
-            if !profile.capabilities.contains(&"transcription") {
-                return false;
-            }
-            if profile.auth_type == "api_key"
-                && !self.api_key.as_deref().is_some_and(|key| {
-                    encryption.is_some_and(|cipher| {
-                        params::reveal_managed_secret(cipher, key)
-                            .is_ok_and(|plain| !plain.trim().is_empty())
-                    })
-                })
-            {
-                return false;
-            }
-        }
-        self.provider_type == "openai_compatible"
-            || matches!(
-                code.unwrap_or(&self.provider_type),
-                "elevenlabs" | "huggingface" | "openrouter"
-            )
-    }
 }
 
 pub(crate) async fn has_configured_chat_model(db: &mut PgConnection) -> Result<bool, sqlx::Error> {

@@ -62,6 +62,18 @@ impl Drop for Playback {
 }
 
 impl Audio {
+    /// Keep unheard frames in order while checking a possible interruption.
+    pub(crate) fn pause(&self, remaining: &mut std::collections::VecDeque<i16>) {
+        let mut frames = self.queue.frames.lock().unwrap();
+        let mut queued = std::collections::VecDeque::new();
+        while let Ok(frame) = frames.try_recv() {
+            queued.extend(frame);
+        }
+        self.queue.empty.notify_one();
+        queued.append(remaining);
+        *remaining = queued;
+    }
+
     pub(crate) fn clear(&mut self) -> usize {
         let mut frames = self.queue.frames.lock().unwrap();
         let mut count = 0;

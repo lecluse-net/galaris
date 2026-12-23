@@ -213,6 +213,7 @@ pub(crate) struct Realtime {
     pub credential: String,
     pub instructions: String,
     pub greeting: String,
+    pub input_transcription: Option<String>,
 }
 
 impl Realtime {
@@ -223,6 +224,7 @@ impl Realtime {
             instructions: &self.instructions,
             tools: &[],
             output_audio: true,
+            input_transcription: self.input_transcription.as_deref(),
         }
     }
 

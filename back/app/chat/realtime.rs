@@ -119,6 +119,11 @@ fn event_access<'a>(
             return Ok(None);
         };
         match action {
+            "call" | "voice_transcription" if personal => {
+                if !authorize::check_any(pool, actor, &["CHAT_CALL"]).await? { return Ok(None); }
+                if data["status"] == "ringing" && data["user_id"] != actor.user.id { return Ok(None); }
+                Ok(Some(data.clone()))
+            }
             "message" | "personal_message" => {
                 let Some(message) = data
                     .get("message_id")

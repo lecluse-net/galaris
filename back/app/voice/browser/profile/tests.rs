@@ -13,6 +13,7 @@ fn selection(base: &str, key: String) -> Selection {
     Selection {
         id: 21,
         voice: "realtime:21:voice%3Aecho%2Bspring".into(),
+        input_transcription: Some("synthetic-stt".into()),
         llm_name: "garden/audio".into(),
         base_url: base.into(),
         api_key: key,
@@ -89,6 +90,7 @@ async fn browser_voice_profile_opens_the_selected_voice_and_greets_the_caller() 
                 .unwrap()
                 .contains("Iris Garden")
         );
+        assert_eq!(session["audio"]["input"]["transcription"]["model"], "synthetic-stt");
         assert!(session["instructions"].as_str().unwrap().starts_with("Synthetic voice\n\nAgent:"));
         ws.send(Message::Text(
             json!({"type":"session.updated"}).to_string().into(),

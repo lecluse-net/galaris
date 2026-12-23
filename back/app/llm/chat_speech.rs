@@ -54,9 +54,15 @@ pub(crate) async fn synthesize(
             other => map_store_error(StoreError::Admission(other), &headers),
         })?;
     let trace = json!({"input_characters": input_characters});
-    let (_, audio) = run(state.clone(), &headers, Origin::Direct(actor), tx, model, trace, |driver| {
-        driver.run_localized(text, language)
-    })
+    let (_, audio) = run(
+        state.clone(),
+        &headers,
+        Origin::Direct(actor),
+        tx,
+        model,
+        trace,
+        |driver| driver.run_localized(text, language),
+    )
     .await?;
     Ok(audio.bytes)
 }

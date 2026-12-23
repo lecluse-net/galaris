@@ -64,7 +64,7 @@ impl ComposerFormat {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageCreate {
     client_message_id: Uuid,
@@ -329,6 +329,7 @@ async fn create(
         room_id,
         &body,
         super::desktop_screen::identity(&actor, &headers),
+        None,
         #[cfg(target_os = "linux")]
         Vec::new(),
     )
@@ -385,12 +386,26 @@ async fn check_references(
     Ok(Some((target.agent_id, replay)))
 }
 
+use crate::app::voice::browser::Pipeline;
+
+/// Speech is a composer input. The same transaction owns admission, permissions,
+/// pending questions, topic, memory, tools, and publication for both media.
+pub(super) async fn submit_voice(ctx: &Pipeline, id: Uuid, text: String) -> Result<Uuid, StatusCode> {
+    let body = MessageCreate {
+        client_message_id: id, text, language: ctx.language.clone(), ..Default::default()
+    };
+    Box::pin(submit(&ctx.state, &ctx.actor, ctx.room, &body, None, Some(ctx),
+        #[cfg(target_os = "linux")] Vec::new(),
+    )).await.map(|receipt| receipt.id).map_err(|error| error.into_response().status())
+}
+
 async fn submit(
     state: &AppState,
     actor: &Actor,
     room_id: Uuid,
     body: &MessageCreate,
     desktop: Option<Uuid>,
+    voice: Option<&Pipeline>,
     #[cfg(target_os = "linux")] incoming: Vec<draft::Incoming>,
 ) -> Result<Receipt, Rejection> {
     #[cfg(target_os = "linux")]
@@ -423,6 +438,10 @@ async fn submit(
     }
     if !journal::target_enabled(&mut db, &target).await? {
         return Err(Rejection::Unavailable);
+    }
+    if let Some(ctx) = voice {
+        ctx.authorize_in(&mut db).await.map_err(|_| Rejection::Denied)?;
+        if ctx.agent != target.agent_id { return Err(Rejection::Denied); }
     }
     let reply = match body.reply_to_message_id {
         Some(id) => Some(journal::resolve_reply(&mut db, &target, id).await?.ok_or(
@@ -643,6 +662,10 @@ async fn submit(
             .await
             .map_err(Rejection::Inference)?
             .ok_or(Rejection::IdConflict)?;
+    if let Some(ctx) = voice {
+        journal::mark_voice_input(&mut db, message_id, ctx.session).await?;
+        ctx.notify_input(&mut db, &body.client_message_id.to_string(), "completed", Some(message_id)).await?;
+    }
     journal::publish_post(
         &mut db,
         &target,
@@ -736,6 +759,9 @@ async fn submit(
             .await?;
         }
         (Mode::Standard, pending) => {
+            if let Some(ctx) = voice {
+                text_admission::pause_spoken_turn(&mut db, &store, &target, ctx.session).await?;
+            }
             let plan = text_admission::prepare(&mut db, &store, &target, language).await?;
             text_admission::admit(
                 &mut db,

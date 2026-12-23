@@ -225,6 +225,8 @@ function handlePeerState(connection: RTCPeerConnection): void {
   }
 }
 
+defineExpose({ start })
+
 async function start(): Promise<void> {
   if (startAttempt) return
   const attempt: StartAttempt = {

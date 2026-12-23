@@ -84,7 +84,7 @@ pub(super) async fn synthesize(
 }
 
 /// Mirror voice.engine.prepare_spoken_text before sending text to the provider.
-fn spoken_text(text: &str) -> String {
+pub(in crate::app::chat) fn spoken_text(text: &str) -> String {
     static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)```.*?```").unwrap());
     static INLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`]*)`").unwrap());
     static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").unwrap());

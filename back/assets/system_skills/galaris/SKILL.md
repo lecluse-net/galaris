@@ -2236,8 +2236,9 @@ Example — summarize a public YouTube video:
 
 ## Voice calls
 
-- `voice_call_start(room_id: str, service_code: str | None = None) -> str` starts a Nextcloud Talk call and
-  returns its call ID. The call remains active until one side hangs up or it is explicitly stopped.
+- When asked to call the current Chat participant, use `voice_call_start(room_id="current", service_code="chat")`.
+  An invitation still needs to be answered. Only report a connected call after confirmation.
+- For Nextcloud Talk or unencrypted Matrix use the exact external room ID and service code.
 - `voice_call_stop(call_id: str = "", room_id: str = "") -> str` stops a call started by you,
   addressed either by call ID or room.
 - `voice_call_list() -> str` lists your active voice calls.

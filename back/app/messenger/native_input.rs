@@ -555,7 +555,7 @@ impl JournalEntry {
 
 #[derive(Serialize)]
 pub(crate) struct Receipt {
-    id: Uuid,
+    pub(crate) id: Uuid,
     external_id: String,
     room_id: Uuid,
     direction: &'static str,
@@ -623,6 +623,45 @@ pub(super) async fn chat_contact(
         ChatIdentity::Unlinked => Ok(None),
         ChatIdentity::Conflict => Err(InferenceError::Forbidden),
     }
+}
+
+pub(crate) async fn mark_voice_input(db: &mut Tx<'_>, message: Uuid, session: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE public.messenger_messages SET metadata=metadata || jsonb_build_object('voice_session_id',$2::uuid) WHERE id=$1")
+        .bind(message).bind(session).execute(&mut **db).await?;
+    Ok(())
+}
+
+/// The connection greeting is the only spoken message outside a Chat turn.
+pub(crate) async fn record_greeting(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    user: i32,
+    agent: i32,
+    remote: &str,
+    text: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let target = text_target_for_snapshot(db, room, user).await?
+        .filter(|t| t.agent_id == agent).ok_or(sqlx::Error::RowNotFound)?;
+
+    let contact = chat_contact(db, agent, user).await.map_err(|_| sqlx::Error::RowNotFound)?;
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO public.messenger_messages (
+           id, connection_id, service_id, platform, remote_message_id, direction, messenger_room_id,
+           messenger_user_id, sender_messenger_user_id, requester_user_id, room_id, user_id,
+           text, status, topic_id, contact_memory_item_id, created_at, created_by)
+         VALUES (gen_random_uuid(), $1, $2, 'internal', $3, $4, $5, $6, $7, $8, $9, $10,
+                 $11, $12, $13, $14, clock_timestamp(), $8)
+         ON CONFLICT (connection_id, remote_message_id, direction) DO NOTHING RETURNING id"
+    ).bind(target.connection_id).bind(target.service_id).bind(remote).bind("outbound")
+     .bind(room).bind(target.sender_id).bind(target.agent_identity).bind(user).bind(target.locator)
+     .bind(target.sender_external).bind(text).bind("delivered").bind(target.topic_id).bind(contact)
+     .fetch_optional(&mut **db).await?;
+    if let Some(message) = id {
+        sqlx::query("UPDATE public.messenger_rooms SET updated_at=clock_timestamp() WHERE id=$1")
+            .bind(room).execute(&mut **db).await?;
+        super::notify_chat_message(db, room, &message.to_string(), true).await?;
+    }
+    Ok(id)
 }
 
 pub(crate) async fn insert(

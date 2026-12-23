@@ -83,6 +83,13 @@ async fn reject_unsupported_media_and_drop_only_unplayed_audio() {
         audio.outgoing.try_send(vec![sample; 480]).unwrap();
     }
     assert_eq!(playback.try_recv().unwrap()[0], 1);
+    let mut remaining = std::collections::VecDeque::from([4; 480]);
+    audio.pause(&mut remaining);
+    assert!(playback.try_recv().is_err());
+    assert_eq!(remaining.into_iter().collect::<Vec<_>>(), [vec![2;480], vec![3;480], vec![4;480]].concat());
+    for sample in 5..=6 {
+        audio.outgoing.try_send(vec![sample; 480]).unwrap();
+    }
     assert_eq!(audio.clear(), 2);
     audio.drained().await;
     assert!(playback.try_recv().is_err());

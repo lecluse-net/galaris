@@ -106,16 +106,7 @@ async fn admit_profile_transcription(
         Selection::TranscriptionProfile(profile.ok_or(UNCONFIGURED)?),
     )
     .await?;
-    let key = selected.credential(requester, encryption)?;
-    let model = &selected.model;
-    let driver = TranscriptionDriver::new(
-        &model.base_url,
-        &model.provider_type,
-        model.catalog_code.as_deref(),
-        &model.model_name,
-        key,
-    )
-    .map_err(AdmissionError::Inference)?;
+    let driver = selected.transcription(requester, encryption)?;
     selected
         .admit(tx, requester, AudioKind::Transcription, driver, pending)
         .await
@@ -153,18 +144,7 @@ async fn admit_voice(
     encryption: Option<&Encryption>,
     pending: &mut Option<PendingAudio>,
 ) -> Result<AdmittedAudio<SpeechDriver>, AdmissionError> {
-    let key = selected.credential(requester, encryption)?;
-    let model = &selected.model;
-    let driver = SpeechDriver::new(
-        &model.base_url,
-        &model.provider_type,
-        model.catalog_code.as_deref(),
-        &model.model_name,
-        &selected.resource_type,
-        &selected.configuration,
-        key,
-    )
-    .map_err(AdmissionError::Inference)?;
+    let driver = selected.speech(requester, encryption)?;
     selected
         .admit(tx, requester, AudioKind::Speech, driver, pending)
         .await
@@ -181,6 +161,22 @@ async fn select(
     requester: i32,
     selection: Selection,
 ) -> Result<Selected, AdmissionError> {
+    load(tx, requester, selection, true)
+        .await?
+        .ok_or(UNCONFIGURED)
+}
+
+async fn load(
+    db: &mut sqlx::PgConnection,
+    requester: i32,
+    selection: Selection,
+    lock: bool,
+) -> Result<Option<Selected>, sqlx::Error> {
+    let locks = if lock {
+        "FOR NO KEY UPDATE OF p, m FOR SHARE OF source"
+    } else {
+        ""
+    };
     // All interpolated SQL is selected by the operation, never supplied by a caller.
     let (selector, source, constraint, cap) = match selection {
         Selection::TranscriptionProfile(profile) => (
@@ -215,11 +211,47 @@ async fn select(
          FROM {source} JOIN public.llm_providers p ON p.id=m.llm_provider_id
          WHERE {constraint} AND m.deleted_at IS NULL AND p.deleted_at IS NULL AND p.is_active
            AND m.service_capabilities ? $2 AND (p.user_id IS NULL OR p.user_id=$3)
-         FOR NO KEY UPDATE OF p, m FOR SHARE OF source",
-    )).bind(selector).bind(cap).bind(requester).fetch_optional(&mut **tx).await?.ok_or(UNCONFIGURED)
+         {locks}",
+    )).bind(selector).bind(cap).bind(requester).fetch_optional(db).await
 }
 
 impl Selected {
+    fn speech(
+        &self,
+        requester: i32,
+        encryption: Option<&Encryption>,
+    ) -> Result<SpeechDriver, AdmissionError> {
+        let key = self.credential(requester, encryption)?;
+        let model = &self.model;
+        SpeechDriver::new(
+            &model.base_url,
+            &model.provider_type,
+            model.catalog_code.as_deref(),
+            &model.model_name,
+            &self.resource_type,
+            &self.configuration,
+            key,
+        )
+        .map_err(AdmissionError::Inference)
+    }
+
+    fn transcription(
+        &self,
+        requester: i32,
+        encryption: Option<&Encryption>,
+    ) -> Result<TranscriptionDriver, AdmissionError> {
+        let key = self.credential(requester, encryption)?;
+        let model = &self.model;
+        TranscriptionDriver::new(
+            &model.base_url,
+            &model.provider_type,
+            model.catalog_code.as_deref(),
+            &model.model_name,
+            key,
+        )
+        .map_err(AdmissionError::Inference)
+    }
+
     fn credential(
         &self,
         requester: i32,
@@ -272,4 +304,54 @@ impl Selected {
             pricing: model.pricing,
         })
     }
+}
+
+pub(crate) async fn pipeline_ready(
+    db: &mut sqlx::PgConnection,
+    requester: i32,
+    agent: i32,
+    profile: Option<i32>,
+    encryption: Option<&Encryption>,
+) -> Result<bool, sqlx::Error> {
+    let profile = match profile {
+        Some(id) => id,
+        None => match crate::app::llm::profile_selection::current_profile_id(db).await? {
+            Some(id) => id,
+            None => return Ok(false),
+        },
+    };
+    let Some(voice) = load(db, requester, Selection::AgentVoice(agent), false).await? else {
+        return Ok(false);
+    };
+    if voice.speech(requester, encryption).is_err() {
+        return Ok(false);
+    }
+    let Some(stt) = load(
+        db,
+        requester,
+        Selection::TranscriptionProfile(profile),
+        false,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    if stt.transcription(requester, encryption).is_err() {
+        return Ok(false);
+    }
+    let Some(text) = crate::app::llm::profile_selection::lock_text_model(db, profile, false).await? else {
+        return Ok(false);
+    };
+    let reply = match super::configured_model_in(db, text.id, Some(requester)).await {
+        Ok(model) => model,
+        Err(InferenceError::Storage) => return Err(sqlx::Error::Protocol("Voice model lookup failed".into())),
+        Err(_) => return Ok(false),
+    };
+    let access = ModelAccess::AuthenticatedDirect { user_id: requester, refresh_oauth: false };
+    Ok(match reply.credential_access(access) {
+        Ok(Some(_)) => encryption.is_some(),
+        Ok(None) => reply.signed_code().is_none() && reply.text_protocol().is_ok()
+            && provider_credential(reply.api_key.as_deref(), encryption).is_ok(),
+        Err(_) => false,
+    })
 }

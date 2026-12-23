@@ -42,6 +42,13 @@ export function useChatState(objectUri: () => string | null = () => null) {
   const messages = ref<MessengerMessage[]>([])
   const activity = ref<ConversationActivity[]>([])
   const commands = ref<ChatCommandCode[]>([])
+  const invitation = ref<{ roomId: string; id: string; expires: number } | null>(null)
+  let invitationTimer: ReturnType<typeof setTimeout> | undefined
+  function dismissInvitation(): void {
+    clearTimeout(invitationTimer)
+    invitationTimer = undefined
+    invitation.value = null
+  }
   const activeCall = ref<ActiveCall | null>(null)
   const stoppingCallId = ref<string | null>(null)
   const endedCallId = ref<string | null>(null)
@@ -766,6 +773,15 @@ export function useChatState(objectUri: () => string | null = () => null) {
   }
   function onCall(event: RealtimeCallEvent): void {
     const roomId = event.data?.room_id
+    if (event.data?.status === 'ringing') {
+      const { call_id: id, expires_at: expires } = event.data
+      if (!roomId || !id || !expires || expires <= Date.now() || viewerAgentId.value !== null || activeCall.value) return
+      dismissInvitation()
+      invitation.value = { roomId, id, expires }
+      invitationTimer = setTimeout(dismissInvitation, Math.min(45000, expires - Date.now()))
+      return
+    }
+    if (roomId === invitation.value?.roomId && event.data?.status === 'active') dismissInvitation()
     if (roomId === selectedRoom.value?.id) {
       const update = reconcileRealtimeCall(
         activeCall.value,
@@ -984,6 +1000,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     stopSession = onReadSessionChanged(onAuthChanged)
   }
   function disconnect(): void {
+    dismissInvitation()
     controlsEpoch += 1
     pendingControls = null
     clearRuntimeProjection()
@@ -1132,7 +1149,7 @@ export function useChatState(objectUri: () => string | null = () => null) {
     } finally { if (attempt === initialization) loading.value = false }
   }
 
-  return { prepareHome, roomsPending, roomsFailed, status, enabled, viewerAgentId, rooms, roomsTotal, hasMoreRooms, loadingMoreRooms, includeExternalRooms, includeArchivedRooms, selectedRoom, loadingSelectedRoom, messages, messagesTotal, latestDisplayedMessageId, hasOlderMessages, loadingOlderMessages, loadingRecentMessages, activity, activityTotal, activityPage, activityPageSize, commands, activeCall, stoppingCallId, endedCallId, callAvailable, liveRound, pendingVoiceTranscriptions, incomingMessageNotification, loading, sending, initialize, loadRooms, loadMoreRooms, selectRoom, setDisplayedRoom, markSelectedRoomRead, updateRoomPreferences, setRoomArchived, updateRoomTopic, prepareCallStart, markCallStopping, refreshSelected, loadRecentMessages, loadOlderMessages, setActivityPage, setViewerAgent, send, applyMessageTopicChange, disconnect, releaseSelectedRoom, purge }
+  return { invitation, dismissInvitation, prepareHome, roomsPending, roomsFailed, status, enabled, viewerAgentId, rooms, roomsTotal, hasMoreRooms, loadingMoreRooms, includeExternalRooms, includeArchivedRooms, selectedRoom, loadingSelectedRoom, messages, messagesTotal, latestDisplayedMessageId, hasOlderMessages, loadingOlderMessages, loadingRecentMessages, activity, activityTotal, activityPage, activityPageSize, commands, activeCall, stoppingCallId, endedCallId, callAvailable, liveRound, pendingVoiceTranscriptions, incomingMessageNotification, loading, sending, initialize, loadRooms, loadMoreRooms, selectRoom, setDisplayedRoom, markSelectedRoomRead, updateRoomPreferences, setRoomArchived, updateRoomTopic, prepareCallStart, markCallStopping, refreshSelected, loadRecentMessages, loadOlderMessages, setActivityPage, setViewerAgent, send, applyMessageTopicChange, disconnect, releaseSelectedRoom, purge }
 }
 
 export const useChatStore = defineStore('chat', () => useChatState())

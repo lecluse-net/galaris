@@ -2,11 +2,16 @@
 //! late deltas. Only the local speaker clock can say how much audio was played.
 use super::transport::Audio;
 use crate::{
-    app::voice::realtime::{Error, Event, Outcome, SAMPLE_RATE},
+    app::voice::{
+        browser::Pipeline,
+        realtime::{Error, Event, Outcome, SAMPLE_RATE, TextChannel},
+    },
     bridge::openai::realtime::{Receiver, Sender, Session},
 };
 use std::collections::VecDeque;
 use tokio::sync::mpsc;
+
+pub(super) mod pipeline;
 
 #[cfg(test)]
 mod tests;
@@ -115,6 +120,7 @@ async fn write(
     writer: &mut Sender,
     mut input: mpsc::Receiver<Vec<i16>>,
     mut truncate: mpsc::Receiver<(String, u32)>,
+    mut speech: mpsc::Receiver<String>,
 ) -> Result<(), Error> {
     let mut pcm = [0u8; FRAME * 2];
     loop {
@@ -124,6 +130,7 @@ async fn write(
                 let Some((id,ms))=next else{return Ok(());};
                 writer.truncate(&id,ms).await?;
             }
+            Some(text)=speech.recv()=>writer.read_aloud(text).await?,
             next=input.recv()=>{
                 let Some(frame)=next else{return Ok(());};
                 if frame.len()!=FRAME{return Err(Error::Protocol);}
@@ -136,11 +143,58 @@ async fn write(
     }
 }
 
+enum Transcript {
+    Input(String, String),
+    Greeting(String),
+    Interrupted,
+}
+
+// Keep the microphone and speaker independent of admission and worker latency.
+async fn converse(
+    ctx: Option<Pipeline>,
+    mut rx: mpsc::Receiver<Transcript>,
+    speech: mpsc::Sender<String>,
+) -> Result<(), Error> {
+    let Some(ctx) = ctx else {
+        while rx.recv().await.is_some() {}
+        return Ok(());
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = None;
+    loop {
+        tokio::select! {
+            biased;
+            next = rx.recv() => match next {
+                None => return Ok(()),
+                Some(Transcript::Interrupted) => pending = None,
+                Some(Transcript::Greeting(text)) => ctx.greet(&text).await.map_err(|_|Error::Configuration)?,
+                Some(Transcript::Input(item, text)) => {
+                    if seen.len() >= 4096 { return Err(Error::Protocol); }
+                    if text.trim().is_empty() || !seen.insert(item) { continue; }
+                    let input = pipeline::submit(&ctx, uuid::Uuid::new_v4(), text).await?;
+                    pending = Some(Box::pin(pipeline::response(&ctx, input)));
+                }
+            },
+            result = async { pending.as_mut().unwrap().await }, if pending.is_some() => {
+                pending = None;
+                let text = result?;
+                if !text.is_empty() {
+                    ctx.authorize().await.map_err(|_|Error::Configuration)?.commit().await.map_err(|_|Error::Unavailable)?;
+                    speech.send(text).await.map_err(|_|Error::Closed)?;
+                }
+            }
+        }
+    }
+}
+
 async fn play(
     audio: &mut Audio,
     reader: &mut Receiver,
     truncate: mpsc::Sender<(String, u32)>,
+    messages: mpsc::Sender<Transcript>,
 ) -> Result<(), Error> {
+    let mut greeting = true;
+    let mut transcript = String::new();
     let mut queue = Playback::default();
     let speaker = audio.outgoing.clone();
     loop {
@@ -159,9 +213,26 @@ async fn play(
             event=reader.receive()=>match event?{
                 Event::Audio{item,pcm,..}=>queue.append(item,&pcm)?,
                 Event::SpeechStarted | Event::Finished{outcome:Outcome::Interrupted,..}=>{
+                    greeting = false;
+                    messages.try_send(Transcript::Interrupted).map_err(|_|Error::Unavailable)?;
+                    transcript.clear();
                     queue.interrupt(audio.clear(),&truncate)?;
                 }
-                Event::Finished{outcome:Outcome::Completed,..}=>queue.finish(),
+                Event::InputTranscript{item,text}=>{
+                    messages.try_send(Transcript::Input(item,text)).map_err(|_|Error::Unavailable)?;
+                }
+                Event::Text{channel:TextChannel::AudioTranscript,text,..} if greeting=>{
+                    if transcript.len() + text.len() > 65536 { return Err(Error::Protocol); }
+                    transcript.push_str(&text);
+                }
+                Event::Finished{outcome:Outcome::Completed,..}=>{
+                    greeting = false;
+                    queue.finish();
+                    if !transcript.is_empty() {
+                        messages.try_send(Transcript::Greeting(std::mem::take(&mut transcript)))
+                            .map_err(|_|Error::Unavailable)?;
+                    }
+                }
                 Event::Finished{outcome:Outcome::Failed,..}|Event::Error=>return Err(Error::Unavailable),
                 Event::ToolCall{..}=>return Err(Error::Protocol),
                 Event::Ready|Event::ResponseStarted{..}|Event::OutputItem{..}|Event::InputCommitted{..}|Event::Text{..}=>{}
@@ -170,15 +241,22 @@ async fn play(
     }
 }
 
-pub(super) async fn run(mut audio: Audio, mut session: Session) -> Result<(), Error> {
+pub(super) async fn run(
+    mut audio: Audio,
+    mut session: Session,
+    ctx: Option<Pipeline>,
+) -> Result<(), Error> {
+    let (speech, replies) = mpsc::channel(1);
+    let (messages, rx) = mpsc::channel(MAX_ITEMS);
     let (reader, writer) = session.duplex();
     let (truncate, commands) = mpsc::channel(MAX_ITEMS);
     let input = std::mem::replace(&mut audio.incoming, mpsc::channel(1).1);
     // Dropping either future stops the other half. No detached task can keep
     // sending microphone frames after the call or its authorization ends.
     let result = tokio::select! {
-        result=write(writer,input,commands)=>result,
-        result=play(&mut audio,reader,truncate)=>result,
+        result=write(writer,input,commands,replies)=>result,
+        result=play(&mut audio,reader,truncate,messages)=>result,
+        result=converse(ctx,rx,speech)=>result,
     };
     audio.clear();
     let _ = session.close().await;

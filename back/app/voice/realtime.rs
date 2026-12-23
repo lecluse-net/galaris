@@ -16,6 +16,7 @@ pub(crate) struct Settings<'a> {
     pub instructions: &'a str,
     pub tools: &'a [Tool],
     pub output_audio: bool,
+    pub input_transcription: Option<&'a str>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub(crate) enum Outcome {
 pub(crate) enum Event {
     Ready,
     SpeechStarted,
+    InputTranscript { item: String, text: String },
     InputCommitted {
         item: String,
     },

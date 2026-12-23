@@ -28,7 +28,7 @@ use crate::{
     },
 };
 
-mod playback;
+pub(super) mod playback;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()

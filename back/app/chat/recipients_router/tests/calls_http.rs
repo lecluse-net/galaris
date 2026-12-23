@@ -42,8 +42,8 @@ pub(super) async fn exercise(
     .await
     .unwrap();
     let model: i32 = sqlx::query_scalar(
-        r#"INSERT INTO public.llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities)
-           VALUES($1,$2,'test','Synthetic audio','speech','["speech","transcription","realtime_conversation"]')
+        r#"INSERT INTO public.llms(llm_provider_id,code,llm_name,label,primary_capability,service_capabilities,input_text,output_text)
+           VALUES($1,$2,'test','Synthetic audio','speech','["chat","speech","transcription","realtime_conversation"]',true,true)
            RETURNING id"#,
     )
     .bind(provider)
@@ -53,8 +53,8 @@ pub(super) async fn exercise(
     .unwrap();
     sqlx::query(
         "WITH profile AS (
-             INSERT INTO public.llm_profiles(code,label,created_at,updated_at,transcription_llm_id)
-             VALUES($1,'Synthetic calls',now(),now(),$2) RETURNING id
+             INSERT INTO public.llm_profiles(code,label,created_at,updated_at,transcription_llm_id,text_low_llm_id)
+             VALUES($1,'Synthetic calls',now(),now(),$2,$2) RETURNING id
          )
          UPDATE public.agents SET profile_id=profile.id, voice='tts:'||$2::integer::text
          FROM profile WHERE agents.id=$3",
@@ -78,7 +78,7 @@ pub(super) async fn exercise(
         .execute(pool)
         .await
         .unwrap();
-    assert_eq!(get(client, url, bearer).await.1["available"], false);
+    assert_eq!(get(client, url, bearer).await.1["available"], true);
     sqlx::query("UPDATE public.llm_providers SET provider_type='openai-api' WHERE id=$1")
         .bind(provider)
         .execute(pool)

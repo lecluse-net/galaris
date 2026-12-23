@@ -3,7 +3,7 @@ import { document as documentFixture, call } from './data.mjs'
 
 async function conversation(page, privileges = ['CHAT_SEND'], commandsHandler = null, activityHandler = null, options = {}) {
   const rooms = ['a', 'b'].map(code => ({ id: `room-${code}`, label: `Conversation ${code}`,
-    agent_id: 7, agent_name: 'Alice', agent_active: false, source: null, writable: true,
+    agent_id: 7, agent_name: 'Alice', agent_active: Boolean(options.call), kind: 'direct', source: null, writable: true,
     members: [], muted: false, archived: false, unread_count: 0, conversation_type: 'text' }))
   const messages = Object.fromEntries(rooms.map(room => [room.id, {
     id: `message-${room.id}`, external_id: `external-${room.id}`, room_id: room.id,
@@ -38,6 +38,35 @@ async function conversation(page, privileges = ['CHAT_SEND'], commandsHandler = 
   else if (options.route !== '/chat' && options.waitForConversation !== false) await expect(page.locator('.conversation-pane')).toContainText('Content room-a')
   return { rooms, messages }
 }
+
+for (const width of [390, 1440]) test(`incoming voice invitation waits for an answer at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 840 })
+  await jsonRoute(page, '**/api/chat/rooms/room-a/calls/status', { available: true, ice_servers: [] })
+  await page.route('**/api/chat/rooms/room-a/calls/active', route => route.fulfill({ contentType: 'application/json', body: 'null' }))
+  await conversation(page, ['CHAT_ACCESS', 'CHAT_CALL', 'CHAT_SEND'], null, null, { call: true })
+  await expect(page.getByRole('button', { name: 'Call', exact: true })).toBeVisible()
+  await page.evaluate(() => {
+    window.micRequests = 0
+    navigator.mediaDevices.getUserMedia = () => {
+      window.micRequests++
+      return new Promise(() => {})
+    }
+  })
+  const ring = id => page.evaluate(id => window.testApp.emitSocket('chat.call', {
+    data: { room_id: 'room-a', call_id: id, status: 'ringing', expires_at: Date.now() + 45000 },
+  }), id)
+  await ring('first')
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('Alice is calling')
+  await expect(dialog.getByRole('button', { name: 'Answer' })).toBeVisible()
+  await page.screenshot({ animations: 'disabled', path: `/artifacts/voice-invite-${width}.png` })
+  await dialog.getByRole('button', { name: 'Decline' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await page.evaluate(() => window.micRequests)).toBe(0)
+  await ring('next')
+  await dialog.getByRole('button', { name: 'Answer' }).click()
+  await expect.poll(() => page.evaluate(() => window.micRequests)).toBe(1)
+})
 
 for (const width of [1440, 390]) test(`an agent file link opens its single Chat preview at ${width}px`, async ({ page, context }) => {
   await page.setViewportSize({ width, height: 900 })

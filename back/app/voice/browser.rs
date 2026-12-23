@@ -35,7 +35,9 @@ pub(crate) struct Session {
     pub agent: i32,
     pub(crate) connection: i32,
     pub(crate) external: String,
-    actor: Actor,
+    actor: std::sync::Arc<Actor>,
+    voice: String,
+    profile: Option<i32>,
     owner: Ownership,
     state: AppState,
     finalized: bool,
@@ -72,7 +74,7 @@ async fn authorize_room(
         .await?
         .ok_or_else(missing)?;
     let (connection, external) = channel(db, room).await?.ok_or_else(missing)?;
-    if !profile::available(db, agent, state.encryption.as_deref()).await? {
+    if !profile::browser_available(db, agent, actor.user.id, state.encryption.as_deref()).await? {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "Agent voice calling is not configured.",
@@ -100,6 +102,38 @@ async fn notify(
     .await
 }
 
+/// The tool can only ring the requester in its authorized native room.
+pub(crate) async fn can_ring(
+    db: &mut Transaction<'_, Postgres>, room: Uuid, user: i32, agent: i32, connection: i32,
+) -> Result<bool, sqlx::Error> {
+    Ok(channel(db, room).await?.is_some_and(|(id,_)| id == connection)
+        && direct_room_agent(db, room, user).await? == Some(agent)
+        && crate::app::agent::voice_profile(&mut **db, agent).await?.0.is_some())
+}
+
+/// Commit the invitation with the tool receipt. The browser only creates
+/// a voice session and obtains microphone access after explicit acceptance.
+pub(crate) async fn ring(
+    db: &mut Transaction<'_, Postgres>, room: Uuid, user: i32, agent: i32, connection: i32,
+    operation: Uuid, encryption: Option<&crate::core::params::crypto::Encryption>,
+) -> Result<bool, crate::app::harness::contracts::InferenceError> {
+    use crate::app::harness::contracts::InferenceError::{Forbidden,Storage};
+    if !can_ring(db, room, user, agent, connection).await.map_err(|_|Storage)?
+        || !authorize::lock_any(db, user, None, CALL).await.map_err(|_|Storage)?
+        || !profile::browser_available(db, agent, user, encryption).await.map_err(|_|Storage)? {
+        return Err(Forbidden);
+    }
+    if sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM voice_sessions
+        WHERE messenger_room_id=$1 AND status='ACTIVE' AND deleted_at IS NULL)")
+        .bind(room).fetch_one(&mut **db).await.map_err(|_|Storage)? {
+        return Ok(false);
+    }
+    websocket::notify(db, "chat.call", Some(&format!("ChatRoom:{room}")),
+        json!({"room_id":room,"call_id":operation,"status":"ringing","user_id":user,
+               "expires_at":chrono::Utc::now().timestamp_millis()+45000})).await.map_err(|_|Storage)?;
+    Ok(true)
+}
+
 pub(crate) async fn start(
     state: &AppState,
     actor: Actor,
@@ -114,6 +148,8 @@ pub(crate) async fn start(
     let mut db = state.pool.begin().await?;
     let (agent, connection, external) =
         authorize_room(&mut db, &actor, headers, room, true, state).await?;
+    let (voice, profile) = crate::app::agent::voice_profile(&mut *db, agent).await?;
+    let voice = voice.ok_or_else(missing)?;
     let user = actor.user.id;
     let active:Vec<(Uuid,bool)>=sqlx::query_as(
         "SELECT id,coalesce(created_by=$2 AND requester_user_id=$2,false) FROM public.voice_sessions
@@ -148,14 +184,106 @@ pub(crate) async fn start(
         external,
         call_id: format!("voice-{id}"),
         started_at,
-        actor,
+        actor: std::sync::Arc::new(actor),
+        voice,
+        profile,
         owner,
         state: state.clone(),
         finalized: false,
     })
 }
 
+pub(crate) struct Pipeline {
+    pub state: AppState,
+    pub actor: std::sync::Arc<Actor>,
+    pub agent: i32,
+    pub language: String,
+    pub room: Uuid,
+    pub session: Uuid,
+    voice: String,
+    profile: Option<i32>,
+}
+
+impl Pipeline {
+    pub fn uses_synthesis(&self) -> bool {
+        self.voice.trim().starts_with("tts:")
+    }
+
+    pub async fn notify_input(&self, db: &mut PgConnection, id: &str, status: &str, message: Option<Uuid>) -> Result<(), sqlx::Error> {
+        websocket::notify(db, "chat.voice_transcription", Some(&format!("ChatRoom:{}", self.room)),
+            json!({"room_id":self.room,"transcription_id":id,"started_at":chrono::Utc::now(),
+                   "status":status,"message_id":message})).await
+    }
+
+    pub async fn input_status(&self, id: &str, status: &str) -> Result<(), ApiError> {
+        let mut tx = self.authorize().await?;
+        self.notify_input(&mut tx, id, status, None).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn greet(&self, text: &str) -> Result<(), ApiError> {
+        let mut tx = self.authorize().await?;
+        native_input::record_greeting(&mut tx, self.room, self.actor.user.id, self.agent,
+            &format!("voice:{}:greeting", self.session), text.trim()).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn authorize(&self) -> Result<Transaction<'static, Postgres>, ApiError> {
+        let mut tx = self.state.pool.begin().await?;
+        self.authorize_in(&mut tx).await?;
+        Ok(tx)
+    }
+
+    pub async fn authorize_in(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), ApiError> {
+        let (agent, _, _) = authorize_room(
+            tx,
+            &self.actor,
+            &HeaderMap::new(),
+            self.room,
+            false,
+            &self.state,
+        )
+        .await?;
+        let active = sqlx::query_scalar::<_, bool>(
+            "SELECT status='ACTIVE' FROM voice_sessions WHERE id=$1 AND messenger_room_id=$2
+             AND requester_user_id=$3 AND deleted_at IS NULL FOR SHARE",
+        )
+        .bind(self.session)
+        .bind(self.room)
+        .bind(self.actor.user.id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        crate::app::agent::lock_active_profile(tx, agent)
+            .await?
+            .ok_or_else(missing)?;
+        let (voice, profile) = crate::app::agent::voice_profile(&mut **tx, agent).await?;
+        if active != Some(true)
+            || agent != self.agent
+            || voice.as_ref() != Some(&self.voice)
+            || profile != self.profile
+        {
+            return Err(missing());
+        }
+        Ok(())
+    }
+}
+
 impl Session {
+    pub(crate) fn pipeline(&self, language: &str) -> Pipeline {
+        Pipeline {
+            state: self.state.clone(),
+            actor: self.actor.clone(),
+            agent: self.agent,
+            room: self.room,
+            session: self.id,
+            language: language.to_owned(),
+            voice: self.voice.clone(),
+            profile: self.profile,
+        }
+    }
+
     /// Keep ownership through transport cleanup. A slow or unreachable
     /// authorization store has the same effect as a revoked role.
     pub(crate) async fn revoked(&mut self, pool: &PgPool) {
@@ -203,7 +331,11 @@ impl Session {
             notify(&mut tx, self.room, self.id, "ended").await?;
         }
         use crate::core::events::Fact;
-        let fact = if failed { Fact::VoiceFailed } else { Fact::VoiceEnded };
+        let fact = if failed {
+            Fact::VoiceFailed
+        } else {
+            Fact::VoiceEnded
+        };
         fact.commit_if(tx, active == Some(true)).await?;
         self.finalized = true;
         Ok(())

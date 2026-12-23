@@ -149,7 +149,7 @@ pub(crate) const ANALYSIS_GET: Tool = Tool {
     default: State::Enabled,
     conversation: false,
 };
-pub(crate) const VOICE_START: Tool = read("voice_call_start", "Start one outgoing voice call to an existing direct Nextcloud Talk room or unencrypted direct Matrix room. Pass the exact provider room_id and service_code. Use account_email to distinguish accounts.");
+pub(crate) const VOICE_START: Tool = read("voice_call_start", "When the Chat participant asks you to call them, ring the current Galaris Chat with service_code='chat' and room_id='current'. Wait for acceptance. For direct Nextcloud Talk or unencrypted Matrix calls use the exact provider room_id and service_code. Use account_email to distinguish external accounts.");
 pub(crate) const VOICE_STOP: Tool = read("voice_call_stop", "End the current audio call when the caller asks to hang up. Chat always targets the current room. For Work use the exact call_id from voice_call_list or the provider room_id.");
 pub(crate) const VOICE_LIST: Tool = read("voice_call_list", "List active voice calls for this AI agent.");
 
@@ -2171,7 +2171,7 @@ pub(crate) struct ConversationApproval {
     pub required: bool,
 }
 impl ConversationApproval {
-    async fn check(&mut self, db: &mut Transaction<'_, Postgres>, service: i32,
+    pub(crate) async fn check(&mut self, db: &mut Transaction<'_, Postgres>, service: i32,
         connection: i32, tool: &Tool) -> Result<(), InferenceError> {
         match policy(db, service, connection, tool.capability()).await?.effective_state {
             State::Enabled => Ok(()),

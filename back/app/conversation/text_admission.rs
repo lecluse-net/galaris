@@ -59,6 +59,59 @@ struct NewRound {
     paused: Option<PausedSource>,
 }
 
+/// Interrupt only a response to this caller in this live session. Normal
+/// admission will append to the paused source, preserving effect checkpoints.
+pub(crate) async fn pause_spoken_turn(
+    db: &mut Tx<'_>, store: &InferenceStore, target: &Target, session: Uuid,
+) -> Result<(), TextRejection> {
+    let previous = sqlx::query_as::<_, (Uuid, i32)>(
+        "SELECT r.id,r.attempt_count FROM conversation_rounds r
+         WHERE r.room_id=$1 AND r.requester_user_id=$2 AND r.status IN ('CLAIMED','RUNNING')
+           AND r.control_action IS NULL AND EXISTS (
+             SELECT FROM conversation_round_messages l JOIN messenger_messages m ON m.id=l.message_id
+             WHERE l.round_id=r.id AND l.role='input' AND m.metadata->>'voice_session_id'=$3)
+         FOR UPDATE"
+    ).bind(target.room_id).bind(target.requester).bind(session.to_string()).fetch_optional(&mut **db).await?;
+    if let Some((id, attempt)) = previous {
+        round_control::request(db, store, target.room_id, id, target.requester, attempt,
+            round_control::Action::Pause).await.map_err(TextRejection::Inference)?;
+    }
+    Ok(())
+}
+
+/// Follow the exact accepted input, never the room's most recent message.
+/// None means the worker is still running. A terminal turn may have no speech.
+pub(crate) async fn spoken_output(
+    pool: &sqlx::PgPool, room: Uuid, input: Uuid, user: i32,
+) -> Result<Option<String>, sqlx::Error> {
+    let row = sqlx::query_as::<_, (bool, Option<String>)>(
+        "SELECT r.status IN ('FROZEN','CLAIMED','RUNNING','WAITING_APPROVAL'),
+           (SELECT string_agg(m.text, E'\\n' ORDER BY o.response_sequence,o.sequence)
+              FROM conversation_round_messages o JOIN messenger_messages m ON m.id=o.message_id
+             WHERE o.round_id=r.id AND o.role='output' AND m.messenger_room_id=$1
+               AND m.direction='outbound' AND m.deleted_at IS NULL
+               AND m.metadata->'conversation_output_pending' IS DISTINCT FROM 'true'::jsonb)
+         FROM conversation_round_messages i JOIN conversation_rounds r ON r.id=i.round_id
+         WHERE i.message_id=$2 AND i.role='input' AND r.room_id=$1 AND r.requester_user_id=$3
+         ORDER BY r.created_at DESC LIMIT 1"
+    ).bind(room).bind(input).bind(user).fetch_optional(pool).await?;
+    let row = match row {
+        Some(row) => Some(row),
+        None => sqlx::query_as::<_, (bool, Option<String>)>(
+            "SELECT d.state IN ('queued','running','steering','waiting_approval'),m.text
+             FROM deep_submissions d JOIN deep_sessions s ON s.id=d.session_id
+             LEFT JOIN messenger_messages m ON m.id=d.response_message_id AND m.deleted_at IS NULL
+                AND m.messenger_room_id=$1 AND m.direction='outbound'
+             WHERE d.message_id=$2 AND s.room_id=$1 AND s.requester_user_id=$3"
+        ).bind(room).bind(input).bind(user).fetch_optional(pool).await?,
+    };
+    Ok(match row {
+        Some((true, _)) => None,
+        Some((false, text)) => Some(text.unwrap_or_default()),
+        None => Some(String::new()),
+    })
+}
+
 /// The Messenger room lock is held from the mode decision until the inference
 /// has been reserved. Existing rounds retain their own scheduler and lease.
 pub(crate) async fn prepare(

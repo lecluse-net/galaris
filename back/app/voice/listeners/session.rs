@@ -119,7 +119,7 @@ impl Call {
             ) {
                 return true;
             }
-            let Ok(provider) = profile::open(&self.state, self.agent, &self.language).await else {
+            let Ok(provider) = profile::open(false, &self.state, self.agent, &self.language).await else {
                 return true;
             };
             incoming::run(audio, provider).await.is_err()

@@ -41,5 +41,5 @@ pub(crate) async fn run(
     audio: Audio,
     session: crate::bridge::openai::realtime::Session,
 ) -> Result<(), crate::app::voice::realtime::Error> {
-    super::audio::run(audio, session).await
+    super::audio::run(audio, session, None).await
 }

@@ -50,7 +50,9 @@ async fn model_turn(State(fixture): State<Arc<Provider>>, Json(request): Json<Va
     } else {
         "team_list"
     };
-    let arguments = if let Some(code) = dial {
+    let arguments = if dial == Some("chat") {
+        json!({"room_id":"current","service_code":"chat"}).to_string()
+    } else if let Some(code) = dial {
         json!({"room_id":"test","service_code":code,"account_email":"local"}).to_string()
     } else if let Some(other) = stale {
         json!({"call_id":format!("voice-{other}"),"room_id":"other-room"}).to_string()
@@ -243,6 +245,7 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
         VoiceList,
         VoiceStop,
         VoiceStart,
+        VoiceInvite,
     }
     use Scenario::*;
     let mut deep_model = None;
@@ -270,6 +273,7 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
         VoiceList,
         VoiceStop,
         VoiceStart,
+        VoiceInvite,
     ] {
         let screen = matches!(scenario, Screenshot | Decline);
         let deep = matches!(scenario, DeepRead | DeepRevoked);
@@ -294,8 +298,8 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
         let repository = matches!(scenario, Repository | RepositoryRevoked);
         let display = repository || matches!(scenario, Display | DisplayRevoked);
         let contact = matches!(scenario, ContactList | ContactRevoked);
-        let voice = matches!(scenario, VoiceList | VoiceStop | VoiceStart);
-        let tool = if scenario == VoiceStart {
+        let voice = matches!(scenario, VoiceList | VoiceStop | VoiceStart | VoiceInvite);
+        let tool = if matches!(scenario, VoiceStart | VoiceInvite) {
             "voice_call_start"
         } else if scenario == VoiceStop {
             "voice_call_stop"
@@ -434,13 +438,17 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
         let bearer = token(user, &email, role, &signing);
         let desktop_token;
         let mut restore = None;
-        let body = if scenario == VoiceStart {
+        let body = if matches!(scenario, VoiceStart | VoiceInvite) {
             let (_, _, source) = crate::app::voice::browser::tests::fixture(&pool).await;
             sqlx::query("UPDATE agents SET voice=(SELECT a.voice FROM agents a JOIN connections c ON c.agent_id=a.id JOIN messenger_rooms r ON r.connection_id=c.id WHERE r.id=$1) WHERE id=$2")
                 .bind(source).bind(agent).execute(&pool).await.unwrap();
+            if scenario == VoiceInvite {
+                json!({"client_message_id":Uuid::new_v4(),"text":"Dial through chat","expected_deep":false})
+            } else {
             let (code, _, _, previous) = crate::app::voice::listeners::outgoing::tests::seed(&pool, agent, &key).await;
             restore = Some(previous);
             json!({"client_message_id":Uuid::new_v4(),"text":format!("Dial through {code}"),"expected_deep":false})
+            }
         } else if scenario == VoiceStop {
             json!({"client_message_id":Uuid::new_v4(),"text":format!("Hang up despite stale ID {other_id}"),"expected_deep":false})
         } else if scenario == VoiceList {
@@ -600,6 +608,12 @@ async fn exercise_directory(pool: sqlx::PgPool, approval_only: bool) {
                 output["content"].as_str().unwrap()
             };
             assert!(!feedback.is_empty());
+            if scenario == VoiceInvite {
+                assert!(feedback.to_lowercase().contains("invitation"), "{feedback}");
+                let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM voice_sessions WHERE messenger_room_id=$1)")
+                    .bind(room).fetch_one(&pool).await.unwrap();
+                assert!(!active, "a ring cannot accept microphone access");
+            }
             if scenario == VoiceStart {
                 let session: Uuid = sqlx::query_scalar("SELECT id FROM voice_sessions WHERE created_by=$1 AND status='DIALING'")
                     .bind(user).fetch_one(&pool).await.unwrap();

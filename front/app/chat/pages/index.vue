@@ -6,6 +6,20 @@
   >
     <q-banner v-if="store.status && !store.enabled" class="bg-warning text-dark q-ma-md" rounded>{{ t('chat.disabled') }}</q-banner>
     <q-inner-loading :showing="store.loading && !store.enabled" />
+    <q-dialog :model-value="Boolean(store.invitation && canCall && store.viewerAgentId === null)" @update:model-value="store.dismissInvitation">
+      <q-card>
+        <q-card-section class="galaris-dialog-body row items-center no-wrap q-gutter-sm" role="alert">
+          <q-icon name="ring_volume" color="positive" size="md" />
+          <span class="text-h6">{{ t('chat.incomingCall', { name: callerName }) }}</span>
+        </q-card-section>
+        <q-card-actions align="right" class="galaris-dialog-actions">
+          <q-btn color="negative" icon="call_end" :label="t('chat.declineCall')" @click="store.dismissInvitation" />
+          <q-btn v-if="store.invitation?.roomId === store.selectedRoom?.id" color="positive" icon="call"
+            :label="t('chat.answerCall')" :disable="!voicePanel" @click="answerInvitation" />
+          <q-btn v-else color="primary" icon="forum" :label="t('chat.openCallingRoom')" @click="openCallingRoom" />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
     <q-banner v-if="startupFailed && !store.enabled" role="alert">
       {{ t('chat.error') }}
       <q-btn color="primary" :label="t('chat.home.retry')" @click="startChat" />
@@ -75,7 +89,7 @@
                   </q-item>
                 </q-list>
               </q-menu>
-            </q-btn><q-btn v-if="canCustomizeSelectedRoom" flat round icon="settings" :aria-label="t('chat.roomPreferences.open')" @click="preferencesDialog=true" /><VoiceCallPanel v-if="store.viewerAgentId === null && store.selectedRoom.agent_active && canCall && store.callAvailable" :room-id="store.selectedRoom.id" :language="locale" :active-call-id="store.activeCall?.call_id" :stopping-call-id="store.stoppingCallId" :ended-call-id="store.endedCallId" :mobile="$q.screen.lt.md" @error="reportError" @starting="store.prepareCallStart" @stopping="store.markCallStopping" @ended="refreshAfterCallEnded" /></q-toolbar>
+            </q-btn><q-btn v-if="canCustomizeSelectedRoom" flat round icon="settings" :aria-label="t('chat.roomPreferences.open')" @click="preferencesDialog=true" /><VoiceCallPanel ref="voicePanel" v-if="store.viewerAgentId === null && store.selectedRoom.agent_active && canCall && store.callAvailable" :room-id="store.selectedRoom.id" :language="locale" :active-call-id="store.activeCall?.call_id" :stopping-call-id="store.stoppingCallId" :ended-call-id="store.endedCallId" :mobile="$q.screen.lt.md" @error="reportError" @starting="store.prepareCallStart" @stopping="store.markCallStopping" @ended="refreshAfterCallEnded" /></q-toolbar>
           <!-- Keep the composer and its anchored menus in place until the thread mounts. -->
           <q-space v-if="!messageTimeline?.scrollToBottom" />
           <ConversationMessages ref="messageTimeline" :store="store" :deep="deep" :visible="conversationSurfaceVisible"
@@ -798,6 +812,22 @@ function roomUpdated(room: MessengerRoom): void {
   homeRooms.value = homeRooms.value.map(value => value.id === room.id ? room : value).filter(value => store.includeArchivedRooms || !value.archived)
   homeRoomsRevision.value++
   void report(() => store.loadRooms())
+}
+const voicePanel = ref<InstanceType<typeof VoiceCallPanel> | null>(null)
+const callerName = computed(() => {
+  const roomId = store.invitation?.roomId
+  return (store.selectedRoom?.id === roomId ? store.selectedRoom : store.rooms.find(item => item.id === roomId))?.agent_name || 'Galaris'
+})
+function answerInvitation(): void {
+  const invitation = store.invitation
+  store.dismissInvitation()
+  if (invitation && invitation.roomId === store.selectedRoom?.id && invitation.expires > Date.now() && !store.activeCall) {
+    void voicePanel.value?.start()
+  }
+}
+function openCallingRoom(): void {
+  const room = store.invitation?.roomId
+  if (room) void report(async () => { await router.push({ path: route.path, query: { ...route.query, room } }) })
 }
 async function selectRoom(room: MessengerRoom): Promise<void> {
   if (requestedRoomId(route.query.room) === room.id) {

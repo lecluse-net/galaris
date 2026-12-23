@@ -41,12 +41,12 @@ async fn realtime_duplex_interrupts_a_full_speaker_without_replaying_old_deltas(
             socket
         };
         let open=Session::open(&base,"fixture",Settings{
-            model:"synthetic",voice:None,instructions:"Synthetic call",tools:&[],output_audio:true
+            model:"synthetic",voice:None,instructions:"Synthetic call",tools:&[],output_audio:true,input_transcription:None
         });
         let (mut socket,session)=tokio::join!(provider,open);
         let (audio,mic,mut speaker)=pair(1);
         let occupancy=audio.outgoing.clone();
-        let playback=tokio::spawn(run(audio,session.unwrap()));
+        let playback=tokio::spawn(run(audio,session.unwrap(),None));
         emit(&mut socket,json!({"type":"response.created","response":{"id":"a"}})).await;
         delta(&mut socket,"a","first",-7,13).await;
         delta(&mut socket,"a","first",-7,FRAME*3).await;

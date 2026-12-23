@@ -947,7 +947,12 @@ impl Tool {
                 let stop = matches!(self, Self::VoiceStop);
                 let start = matches!(self, Self::VoiceStart);
                 let tool = if start { &caps::VOICE_START } else if stop { &caps::VOICE_STOP } else { &caps::VOICE_LIST };
-                let (service,connection) = caps::room_account(tx,agent,Some(tool)).await?;
+                let (service,connection) = caps::room_account(tx,agent,None).await?;
+                if start && matches!(context, Context::Conversation { .. }) {
+                    approval.check(tx,service,connection,tool).await?;
+                } else {
+                    caps::require_enabled(tx,service,connection,tool).await?;
+                }
                 if start {
                     let pinned = match access.work().ok().and_then(|a| a.messenger_connection_id) {
                         Some(id) => {
@@ -959,7 +964,10 @@ impl Tool {
                         }
                         _ => None,
                     };
-                    if !crate::app::voice::listeners::outgoing::available(tx,agent,pinned).await? {return Err(InferenceError::Forbidden)}
+                    let browser = matches!(context, Context::Conversation { .. })
+                        && crate::app::voice::browser::can_ring(tx, access.room()?, requester, agent, connection)
+                            .await.map_err(|_|InferenceError::Storage)?;
+                    if !browser && !crate::app::voice::listeners::outgoing::available(tx,agent,pinned).await? {return Err(InferenceError::Forbidden)}
                     (service,connection,tool.description,serde_json::json!({
                         "type":"object","additionalProperties":false,"required":["room_id"],"properties":{
                             "room_id":{"type":"string","minLength":1},"service_code":{"type":["string","null"]},"account_email":{"type":["string","null"]}
@@ -2825,10 +2833,26 @@ async fn dispatch_admitted(
             if !record_access {return Err(InferenceError::Forbidden)}
             let Ok(request)=serde_json::from_value(Value::Object(call.arguments.clone())) else {return Ok(invalid())};
             let french=context.french(tx).await?;
-            match Box::pin(crate::app::voice::listeners::outgoing::reserve(tx,binding.agent,requester,pinned,call.operation_id,request,encryption.ok_or(InferenceError::Forbidden)?,french)).await {
+            if call.arguments.get("service_code").and_then(Value::as_str)==Some("chat") {
+                let Context::Conversation{claim,..}=context else {return Ok(invalid())};
+                let room=authorize_round(tx,claim).await?.room_id;
+                let destination=call.arguments.get("room_id").and_then(Value::as_str).unwrap_or_default();
+                if (destination!="current" && destination!=room.to_string())
+                    || call.arguments.get("account_email").is_some_and(|v|!v.is_null()) {return Ok(invalid())}
+                let sent=crate::app::voice::browser::ring(tx,room,requester,binding.agent,
+                    binding.connection.ok_or(InferenceError::Forbidden)?,call.operation_id,encryption).await?;
+                Outcome::Completed(Value::String(match (sent,french) {
+                    (true,true)=>"Invitation envoyée au Chat. En attente du décrochage.",
+                    (true,false)=>"Chat call invitation sent. Waiting for the participant to answer.",
+                    (false,true)=>"Un appel est déjà en cours.",
+                    (false,false)=>"A call is already active.",
+                }.into()))
+            } else {
+              match Box::pin(crate::app::voice::listeners::outgoing::reserve(tx,binding.agent,requester,pinned,call.operation_id,request,encryption.ok_or(InferenceError::Forbidden)?,french)).await {
                 Ok(answer)=>Outcome::Completed(Value::String(answer)),
                 Err(InferenceError::InvalidRequest(_))=>invalid(),
                 Err(e)=>return Err(e),
+              }
             }
         }
         Permit::VoiceStop(requester,pinned) => {
