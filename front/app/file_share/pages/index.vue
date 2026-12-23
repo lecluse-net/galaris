@@ -5,10 +5,8 @@
 <template>
   <q-page class="files-page q-py-md q-pl-md" :class="{ 'viewport-page--desktop': !$q.screen.lt.md }" :style-fn="pageStyle">
     <PageHeader icon="folder_open" :title="t('nav.files')" :description="t('nav.files_desc')">
-      <template v-if="canBrowse" #actions>
+      <template v-if="canBrowse && (agentId !== null || account)" #actions>
         <div class="row items-center q-gutter-sm q-pr-md">
-          <q-btn v-if="selected" icon="switch_account" color="primary" :label="t('connection.personal.switch')" @click="choose()" />
-          <q-btn v-else-if="canView" icon="link" color="primary" :label="t('services.tabConnections')" to="/services?tab=connections" />
           <AgentSelect v-if="agentId !== null" v-model="agentId" class="file-agent col" :options="agentOptions"
             :load-agents="false" outlined dense :label="t('agent.selectPlaceholder')" :loading="loading" />
           <span v-if="browser && browser.loadedCount > 0" class="file-loaded text-caption">{{ t('files.loaded', { count: browser.loadedCount }) }}</span>
@@ -74,7 +72,7 @@ const agentId = computed<number | null>({
     ? agents.value.find(agent => String(agent.id) === route.query.agent_id)?.id ?? null : null,
   set: value => { if (value !== agentId.value) choose('agent', value ?? undefined) },
 })
-const { fileAccounts, canView, canBrowse, failed, loading: loadingAccounts, reload } = useWorkspaceAccounts({ files: showAccounts })
+const { fileAccounts, canBrowse, failed, loading: loadingAccounts, reload } = useWorkspaceAccounts({ files: showAccounts })
 watch(() => route.query.connection_id, (id, previous) => {
   if (previous != null && id == null && route.query.agent_id == null) void reload()
 })
