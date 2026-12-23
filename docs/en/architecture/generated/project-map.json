@@ -388,6 +388,7 @@
       {
         "files": [
           "back/app/chat/history_router/panels.rs",
+          "back/app/chat/recipients_router.rs",
           "back/app/chat/recipients_router/presentation.rs",
           "back/app/chat/room_list_router.rs"
         ],
@@ -503,6 +504,7 @@
         "files": [
           "back/app/chat/calls/audio.rs",
           "back/app/chat/calls/incoming.rs",
+          "back/app/chat/message_router.rs",
           "back/app/chat/recipients_router/calls.rs"
         ],
         "source": "app.chat",
@@ -576,8 +578,7 @@
           "back/app/chat/desktop_screen/consent.rs",
           "back/app/chat/message_router.rs",
           "back/app/chat/push_service.rs",
-          "back/app/chat/push_wire.rs",
-          "back/app/chat/recipients_router/calls.rs"
+          "back/app/chat/push_wire.rs"
         ],
         "source": "app.chat",
         "target": "core.params"
@@ -601,6 +602,7 @@
           "back/app/chat/history_router/messages.rs",
           "back/app/chat/history_router/panels.rs",
           "back/app/chat/history_router/previews.rs",
+          "back/app/chat/history_router/previews/html.rs",
           "back/app/chat/history_router/previews/image.rs",
           "back/app/chat/history_router/topics.rs"
         ],
@@ -1241,7 +1243,6 @@
           "back/app/conversation/approval_wait.rs",
           "back/app/conversation/deep_checkout.rs",
           "back/app/conversation/deep_control.rs",
-          "back/app/conversation/deep_control/fork.rs",
           "back/app/conversation/deep_text_admission.rs",
           "back/app/conversation/deep_tools.rs",
           "back/app/conversation/execution.rs",
@@ -2703,6 +2704,13 @@
       },
       {
         "files": [
+          "back/app/llm/worker/tools/probe.rs"
+        ],
+        "source": "app.llm",
+        "target": "app.browser"
+      },
+      {
+        "files": [
           "back/app/llm/worker/tools/screenshot.rs"
         ],
         "source": "app.llm",
@@ -3206,7 +3214,6 @@
           "back/app/llm/model_admission/specialist/avatar.rs",
           "back/app/llm/model_admission/specialist/transcript.rs",
           "back/app/llm/profile_selection.rs",
-          "back/app/llm/setup_status.rs",
           "back/app/llm/trace_retention.rs"
         ],
         "source": "app.llm",
@@ -3375,6 +3382,7 @@
         "files": [
           "back/app/mcp/native.rs",
           "back/app/mcp/native/probe.rs",
+          "back/app/mcp/native/receipts.rs",
           "back/app/mcp/tools.rs"
         ],
         "source": "app.mcp",
@@ -3510,6 +3518,7 @@
           "back/app/mcp/native/control.rs",
           "back/app/mcp/native/delegation.rs",
           "back/app/mcp/native/plan.rs",
+          "back/app/mcp/native/receipts.rs",
           "back/app/mcp/native/recipient.rs",
           "back/app/mcp/native/submission.rs",
           "back/app/mcp/tools.rs"
@@ -5265,6 +5274,7 @@
       },
       {
         "files": [
+          "back/app/voice/browser.rs",
           "back/app/voice/browser/profile.rs"
         ],
         "source": "app.voice",
@@ -5279,6 +5289,7 @@
       },
       {
         "files": [
+          "back/app/voice/browser.rs",
           "back/app/voice/history/export.rs"
         ],
         "source": "app.voice",
@@ -5286,6 +5297,7 @@
       },
       {
         "files": [
+          "back/app/voice/browser/profile.rs",
           "back/app/voice/history.rs",
           "back/app/voice/history/read.rs",
           "back/app/voice/ownership.rs"
@@ -5361,6 +5373,13 @@
         ],
         "source": "app.voice",
         "target": "core.http"
+      },
+      {
+        "files": [
+          "back/app/voice/browser.rs"
+        ],
+        "source": "app.voice",
+        "target": "core.params"
       },
       {
         "files": [
@@ -6954,7 +6973,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 449,
+      "domain_edges": 450,
       "fan_in": [
         {
           "count": 39,
@@ -7402,6 +7421,18 @@
         },
         {
           "count": 6,
+          "module": "app.browser",
+          "modules": [
+            "app.document",
+            "app.dream",
+            "app.file_share",
+            "app.llm",
+            "app.mcp",
+            "app.services"
+          ]
+        },
+        {
+          "count": 6,
           "module": "app.console",
           "modules": [
             "app.agent",
@@ -7422,17 +7453,6 @@
             "app.multimedia",
             "app.services",
             "app.work"
-          ]
-        },
-        {
-          "count": 5,
-          "module": "app.browser",
-          "modules": [
-            "app.document",
-            "app.dream",
-            "app.file_share",
-            "app.mcp",
-            "app.services"
           ]
         },
         {
@@ -7840,10 +7860,11 @@
       ],
       "fan_out": [
         {
-          "count": 45,
+          "count": 46,
           "module": "app.llm",
           "modules": [
             "app.agent",
+            "app.browser",
             "app.chat",
             "app.contact",
             "app.conversation",
@@ -12902,7 +12923,6 @@
           "mod.rs",
           "models.rs",
           "native_events.rs",
-          "native_fork.rs",
           "native_history.rs",
           "native_input.rs",
           "native_preferences.rs",
@@ -15417,7 +15437,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/deep",
         "file": "back/app/chat/deep_router.rs",
         "handler": "room",
-        "line": 37,
+        "line": 35,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15425,7 +15445,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/deep/{submission_id}/events",
         "file": "back/app/chat/deep_router.rs",
         "handler": "events",
-        "line": 38,
+        "line": 36,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15433,15 +15453,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/deep/{submission_id}/stop",
         "file": "back/app/chat/deep_router.rs",
         "handler": "stop",
-        "line": 42,
-        "method": "POST",
-        "module": "app.chat"
-      },
-      {
-        "declared_path": "/api/chat/rooms/{room_id}/deep/{submission_id}/fork",
-        "file": "back/app/chat/deep_router.rs",
-        "handler": "fork",
-        "line": 46,
+        "line": 40,
         "method": "POST",
         "module": "app.chat"
       },
@@ -15486,10 +15498,18 @@
         "module": "app.chat"
       },
       {
+        "declared_path": "/api/chat/rooms/{room_id}/messages/{message_id}/previews/html/{index}",
+        "file": "back/app/chat/history_router/previews.rs",
+        "handler": "html::read",
+        "line": 27,
+        "method": "GET",
+        "module": "app.chat"
+      },
+      {
         "declared_path": "/api/chat/rooms/{room_id}/messages/{message_id}/previews/content",
         "file": "back/app/chat/history_router/previews.rs",
         "handler": "content",
-        "line": 27,
+        "line": 31,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15513,7 +15533,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/work",
         "file": "back/app/chat/history_router.rs",
         "handler": "panels::work",
-        "line": 40,
+        "line": 39,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15521,7 +15541,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/processes",
         "file": "back/app/chat/history_router.rs",
         "handler": "panels::processes",
-        "line": 41,
+        "line": 40,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15529,7 +15549,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/documents",
         "file": "back/app/chat/history_router.rs",
         "handler": "panels::documents",
-        "line": 42,
+        "line": 41,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15537,7 +15557,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/documents",
         "file": "back/app/chat/history_router.rs",
         "handler": "panels::create_document",
-        "line": 42,
+        "line": 41,
         "method": "POST",
         "module": "app.chat"
       },
@@ -15545,7 +15565,7 @@
         "declared_path": "/api/chat/rooms/{room_id}",
         "file": "back/app/chat/history_router.rs",
         "handler": "read_room",
-        "line": 54,
+        "line": 53,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15553,7 +15573,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/messages",
         "file": "back/app/chat/history_router.rs",
         "handler": "messages::read",
-        "line": 55,
+        "line": 54,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15785,7 +15805,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/calls/status",
         "file": "back/app/chat/recipients_router/calls.rs",
         "handler": "status",
-        "line": 20,
+        "line": 16,
         "method": "GET",
         "module": "app.chat"
       },

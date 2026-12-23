@@ -661,7 +661,12 @@ Une action déjà engagée peut prendre un court délai pour s’arrêter. Les f
 s’affichent dans la bulle de l’agent, y compris pendant une pause du harnais. Le badge **Deep** reste affiché juste après **Détails**
 sur les réponses Deep, même après la désactivation du mode. La barre affiche les
 actions récentes.
-Déroulez la barre pour voir les autres actions et les autorisations disponibles.
+Sous **Détails**, la zone **Réflexion** apparaît automatiquement. Elle mesure
+300 px de haut au départ. Faites défiler son contenu ou faites glisser son coin
+inférieur droit pour ajuster sa hauteur. Seul l’auteur de la demande voit le
+résumé transmis par le modèle, jusqu’au prochain tour Deep.
+Les actions et les autorisations disponibles apparaissent sous cette zone.
+La réponse s’affiche séparément et reste dans l’historique du chat.
 En cas d’échec, le motif disponible apparaît sous cette barre. Le Chat reprend
 l’affichage après reconnexion. Consultez [les conversations Deep dans le catalogue](../reference/functional-catalogue.md#deep-conversations)
 pour suivre les outils et retrouver les appels LLM.
@@ -674,7 +679,6 @@ Voir le [guide Claude Agent](../components/claude-agent.md).
 
 - Quand vous liez un checkout Console à la conversation, Claude lit le `CLAUDE.md` à sa racine à chaque nouveau tour Deep.
 - Pendant un tour, envoyez `@steer` suivi de la nouvelle consigne. Claude attend le résultat de l’action engagée, interrompt le tour si possible, puis traite votre consigne dans la même session. Les approbations en cours suivent leur circuit habituel.
-- Sur une réponse terminée, choisissez **Créer une branche depuis cette réponse**. Une nouvelle conversation Deep reprend l’historique jusqu’à ce point. Elle réutilise le checkout si vous et l’agent avez toujours le droit de le modifier.
 
 Avant de sélectionner une conversation, l’accueil de **Discussion** affiche d’abord les
 **Conversations**, avec la même liste que la rubrique **Conversations** de la fenêtre de chat,

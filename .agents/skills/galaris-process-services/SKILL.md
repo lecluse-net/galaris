@@ -66,6 +66,40 @@ besoin de suivi durable ne changent pas leur nature : leur domaine possède cet 
 
 ## Ajouter ou modifier un outil MCP
 
+### Fiabilité de tous les outils Galaris
+
+Appliquer ces règles outil par outil, aux outils existants et futurs, quel que soit le
+modèle ou le harnais. Vérifier le contrat réellement présenté au LLM et le comportement
+du serveur sur le même appel.
+
+1. **Réduire les paramètres obligatoires.** Demander uniquement ce qui manque pour agir
+   correctement et sans ambiguïté. Déduire du contexte autorisé ce que Galaris connaît
+   déjà. Omettre les champs inutiles, rendre les autres facultatifs quand leur absence
+   est sûre et documenter les valeurs par défaut. Conserver les protections nécessaires
+   à l’action, notamment la cible, la révision et l’autorisation quand elles sont requises.
+2. **Normaliser les appels.** Donner les mêmes noms, types et conventions aux notions
+   communes. Accepter les approximations non ambiguës du LLM, par exemple un entier
+   décimal fourni comme texte pour une quantité. Normaliser avant validation métier
+   et lier l’approbation à l’appel normalisé. Ne jamais deviner un compte, un destinataire
+   ou une ressource, ni ignorer un argument qui changerait l’effet demandé.
+3. **Unifier les fichiers.** Faire passer toute référence de fichier en entrée ou en
+   sortie par `app.file_share`, y compris les pièces jointes et les outils spécialisés.
+   Réutiliser l’[URI canonique](references/resource-uris.md) telle quelle, sous les droits
+   de l’agent et du demandeur. Ne pas reconstruire son chemin ni exiger une copie locale.
+4. **Rendre les erreurs exploitables.** Renvoyer au LLM une erreur explicite avec
+   le champ ou la ressource en cause, la contrainte attendue et la correction possible
+   ou l’outil de découverte à appeler. Distinguer une liste vide, un refus, une
+   indisponibilité et un résultat incertain. Ne divulguer aucun secret ni détail
+   sur une ressource non autorisée.
+5. **Guider la nouvelle tentative.** Indiquer si l’action a eu lieu et si un autre
+   appel est sûr. Après un rejet avant exécution, permettre de corriger les arguments.
+   Après une écriture confirmée, restituer son reçu. Si son effet est incertain,
+   vérifier son état avant toute relance susceptible de le dupliquer.
+6. **Qualifier chaque outil.** Tester l’appel minimal, les omissions facultatives,
+   une approximation acceptable, une ambiguïté refusée et la correction à partir du
+   message reçu. Vérifier aussi les droits, le retour effectivement lu par le modèle
+   et, pour une écriture, la cohérence entre effet persistant, reçu et résultat final.
+
 ### Agendas et objectifs
 
 `app.calendar` possède les agendas, événements iCalendar historisés, projections locales,
@@ -88,6 +122,8 @@ dont le reçu a été perdu est réconciliée avant modification ou relance ; un
 ne vaut pas traitement réussi. `pending` ne vaut jamais confirmation d'une écriture externe.
 L’agenda porte les engagements datés et rappels ponctuels. Goal conserve le suivi d’un résultat
 durable et ses cycles : ne pas créer un rappel qui duplique un cycle Goal déjà planifié.
+
+### Vérifications de mise en œuvre
 
 1. Définir un nom stable, une description actionnable et un schéma d’entrée borné.
 2. Valider les paramètres avant l’accès réseau, disque ou base.

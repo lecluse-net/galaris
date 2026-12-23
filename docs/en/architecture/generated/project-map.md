@@ -11,9 +11,9 @@ tests remain authoritative for behavior.
 
 - 76 declared backend modules;
 - 39 declared frontend modules;
-- 711 backend dependency edges;
+- 713 backend dependency edges;
 - 239 frontend dependency edges;
-- 449 edges between `app`/`bridge` domains;
+- 450 edges between `app`/`bridge` domains;
 - 114 directly bidirectional domain pairs;
 - 1 strongly connected components;
 - 0 directly bidirectional frontend pairs;
@@ -55,7 +55,7 @@ tests remain authoritative for behavior.
 | `app.project` | app | no | yes | `access_events.rs`, `attachments.rs`, `dbadmin.rs`, `journal.rs`, `mcp.rs`, `mod.rs`, `models.rs`, `privileges.rs`, `projects.rs`, `read.rs`, `relations.rs`, `resources.rs`, `router.rs`, `tests.rs`, `write.rs` |
 | `app.dashboard` | app | no | yes | `calendar.rs`, `mod.rs`, `privileges.rs`, `router.rs`, `service.rs` |
 | `app.lab` | app | no | yes | `catalogue.rs`, `datasets.rs`, `from_execution.rs`, `from_message.rs`, `from_source.rs`, `mcp.rs`, `mod.rs`, `models.rs`, `operations.rs`, `privileges.rs`, `process_campaign.rs`, `repeatability.rs`, `routes.rs`, `scheduler.rs`, `sources.rs`, `statistics.rs`, `work.rs`, `worker.rs` |
-| `app.messenger` | app | no | yes | `archived_accounts.rs`, `catalogue.rs`, `choices.rs`, `clarification.rs`, `contact_rebuild.rs`, `decisions.rs`, `diagnostics.rs`, `directory.rs`, `download.rs`, `external_delivery.rs`, `external_ingress.rs`, `file_browser.rs`, `inbound_work.rs`, `interaction_answer.rs`, `listeners.rs`, `mod.rs`, `models.rs`, `native_events.rs`, `native_fork.rs`, `native_history.rs`, `native_input.rs`, `native_preferences.rs`, `native_read_marker.rs`, `native_recipients.rs`, `native_reply.rs`, `native_resources.rs`, `native_room.rs`, `native_room_list.rs`, `privileges.rs`, `process_choices.rs`, `remote.rs`, `requests.rs`, `router.rs`, `service_deleted.rs`, `setup_status.rs`, `topics.rs`, `unread.rs` |
+| `app.messenger` | app | no | yes | `archived_accounts.rs`, `catalogue.rs`, `choices.rs`, `clarification.rs`, `contact_rebuild.rs`, `decisions.rs`, `diagnostics.rs`, `directory.rs`, `download.rs`, `external_delivery.rs`, `external_ingress.rs`, `file_browser.rs`, `inbound_work.rs`, `interaction_answer.rs`, `listeners.rs`, `mod.rs`, `models.rs`, `native_events.rs`, `native_history.rs`, `native_input.rs`, `native_preferences.rs`, `native_read_marker.rs`, `native_recipients.rs`, `native_reply.rs`, `native_resources.rs`, `native_room.rs`, `native_room_list.rs`, `privileges.rs`, `process_choices.rs`, `remote.rs`, `requests.rs`, `router.rs`, `service_deleted.rs`, `setup_status.rs`, `topics.rs`, `unread.rs` |
 | `app.chat` | app | no | yes | `access.rs`, `active_agents.rs`, `activity_router.rs`, `calls.rs`, `context.rs`, `conversation_migration.rs`, `deep_router.rs`, `desktop_screen.rs`, `history_router.rs`, `inbox_router.rs`, `interaction_router.rs`, `message_router.rs`, `mod.rs`, `models.rs`, `preference_router.rs`, `preferences.rs`, `privileges.rs`, `push_delivery.rs`, `push_router.rs`, `push_service.rs`, `push_wire.rs`, `push_worker.rs`, `read_marker_router.rs`, `realtime.rs`, `recipients_router.rs`, `room_list_router.rs`, `room_router.rs`, `room_work.rs`, `speech_status.rs`, `storage_reconciliation.rs` |
 | `app.conversation` | app | no | yes | `activity.rs`, `approval_wait.rs`, `deep_checkout.rs`, `deep_control.rs`, `deep_text_admission.rs`, `deep_tools.rs`, `execution.rs`, `external_text_admission.rs`, `image_input.rs`, `inference.rs`, `inspection.rs`, `mod.rs`, `models.rs`, `monitoring.rs`, `privileges.rs`, `process_notifications.rs`, `resources.rs`, `round_control.rs`, `rounds.rs`, `routing.rs`, `text_admission.rs`, `work_command.rs`, `work_notifications.rs` |
 | `app.browser` | app | no | yes | `mod.rs`, `network.rs`, `privileges.rs`, `render.rs`, `session.rs`, `tests.rs` |
@@ -198,7 +198,7 @@ tests remain authoritative for behavior.
 | `app.calendar` | `core.params` | `back/app/calendar/execution_read.rs` |
 | `app.calendar` | `core.store` | `back/app/calendar/router.rs` |
 | `app.calendar` | `core.websocket` | `back/app/calendar/dispatch.rs`, `back/app/calendar/sync.rs` |
-| `app.chat` | `app.agent` | `back/app/chat/history_router/panels.rs`, `back/app/chat/recipients_router/presentation.rs`, `back/app/chat/room_list_router.rs` |
+| `app.chat` | `app.agent` | `back/app/chat/history_router/panels.rs`, `back/app/chat/recipients_router.rs`, `back/app/chat/recipients_router/presentation.rs`, `back/app/chat/room_list_router.rs` |
 | `app.chat` | `app.code` | `back/app/chat/realtime.rs` |
 | `app.chat` | `app.conversation` | `back/app/chat/active_agents.rs`, `back/app/chat/activity_router.rs`, `back/app/chat/history_router/panels.rs` |
 | `app.chat` | `app.dispatch` | `back/app/chat/message_router.rs` |
@@ -211,7 +211,7 @@ tests remain authoritative for behavior.
 | `app.chat` | `app.services` | `back/app/chat/desktop_screen.rs`, `back/app/chat/desktop_screen/consent.rs`, `back/app/chat/realtime.rs` |
 | `app.chat` | `app.signals` | `back/app/chat/desktop_screen/session.rs`, `back/app/chat/push_worker.rs` |
 | `app.chat` | `app.topic` | `back/app/chat/message_router.rs` |
-| `app.chat` | `app.voice` | `back/app/chat/calls/audio.rs`, `back/app/chat/calls/incoming.rs`, `back/app/chat/recipients_router/calls.rs` |
+| `app.chat` | `app.voice` | `back/app/chat/calls/audio.rs`, `back/app/chat/calls/incoming.rs`, `back/app/chat/message_router.rs`, `back/app/chat/recipients_router/calls.rs` |
 | `app.chat` | `app.work` | `back/app/chat/message_router.rs` |
 | `app.chat` | `bridge.mail` | `back/app/chat/interaction_router/answer.rs` |
 | `app.chat` | `bridge.openai` | `back/app/chat/calls/audio.rs`, `back/app/chat/calls/incoming.rs` |
@@ -220,9 +220,9 @@ tests remain authoritative for behavior.
 | `app.chat` | `core.events` | `back/app/chat/deep_router.rs`, `back/app/chat/message_router/draft.rs`, `back/app/chat/room_router.rs` |
 | `app.chat` | `core.http` | `back/app/chat/desktop_screen.rs`, `back/app/chat/mod.rs`, `back/app/chat/room_list_router.rs`, `back/app/chat/room_work.rs` |
 | `app.chat` | `core.outbound_https` | `back/app/chat/history_router/previews/image.rs` |
-| `app.chat` | `core.params` | `back/app/chat/desktop_screen/consent.rs`, `back/app/chat/message_router.rs`, `back/app/chat/push_service.rs`, `back/app/chat/push_wire.rs`, `back/app/chat/recipients_router/calls.rs` |
+| `app.chat` | `core.params` | `back/app/chat/desktop_screen/consent.rs`, `back/app/chat/message_router.rs`, `back/app/chat/push_service.rs`, `back/app/chat/push_wire.rs` |
 | `app.chat` | `core.storage` | `back/app/chat/desktop_screen/consent.rs`, `back/app/chat/history_router/files.rs`, `back/app/chat/history_router/previews.rs`, `back/app/chat/message_router.rs`, `back/app/chat/message_router/draft/files.rs`, `back/app/chat/message_router/draft/promote.rs`, `back/app/chat/storage_reconciliation.rs` |
-| `app.chat` | `core.user` | `back/app/chat/history_router.rs`, `back/app/chat/history_router/messages.rs`, `back/app/chat/history_router/panels.rs`, `back/app/chat/history_router/previews.rs`, `back/app/chat/history_router/previews/image.rs`, `back/app/chat/history_router/topics.rs` |
+| `app.chat` | `core.user` | `back/app/chat/history_router.rs`, `back/app/chat/history_router/messages.rs`, `back/app/chat/history_router/panels.rs`, `back/app/chat/history_router/previews.rs`, `back/app/chat/history_router/previews/html.rs`, `back/app/chat/history_router/previews/image.rs`, `back/app/chat/history_router/topics.rs` |
 | `app.chat` | `core.websocket` | `back/app/chat/desktop_screen.rs`, `back/app/chat/push_delivery.rs` |
 | `app.code` | `app.console` | `back/app/code/checkout.rs`, `back/app/code/editor.rs`, `back/app/code/editor/gateway.rs`, `back/app/code/repositories/store.rs` |
 | `app.code` | `app.conversation` | `back/app/code/presentation.rs` |
@@ -295,7 +295,7 @@ tests remain authoritative for behavior.
 | `app.conversation` | `core.dbadmin` | `back/app/conversation/models.rs` |
 | `app.conversation` | `core.health` | `back/app/conversation/execution/claude_queue.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/execution/external_text/delivery.rs` |
 | `app.conversation` | `core.http` | `back/app/conversation/execution/external_text.rs`, `back/app/conversation/execution/external_text/delivery.rs` |
-| `app.conversation` | `core.params` | `back/app/conversation/activity.rs`, `back/app/conversation/approval_wait.rs`, `back/app/conversation/deep_checkout.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/deep_control/fork.rs`, `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/deep_tools.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/image_input.rs`, `back/app/conversation/inference.rs`, `back/app/conversation/routing.rs`, `back/app/conversation/work_command.rs`, `back/app/conversation/work_command/admission.rs`, `back/app/conversation/work_command/worker.rs` |
+| `app.conversation` | `core.params` | `back/app/conversation/activity.rs`, `back/app/conversation/approval_wait.rs`, `back/app/conversation/deep_checkout.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/deep_tools.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/image_input.rs`, `back/app/conversation/inference.rs`, `back/app/conversation/routing.rs`, `back/app/conversation/work_command.rs`, `back/app/conversation/work_command/admission.rs`, `back/app/conversation/work_command/worker.rs` |
 | `app.conversation` | `core.settings` | `back/app/conversation/resources.rs` |
 | `app.conversation` | `core.storage` | `back/app/conversation/deep_text_admission.rs` |
 | `app.conversation` | `core.team` | `back/app/conversation/deep_tools.rs` |
@@ -453,6 +453,7 @@ tests remain authoritative for behavior.
 | `app.lab` | `core.user` | `back/app/lab/process_campaign.rs`, `back/app/lab/process_campaign/start.rs`, `back/app/lab/process_campaign/worker.rs`, `back/app/lab/work/analysis.rs`, `back/app/lab/worker/interactive/access.rs` |
 | `app.lab` | `core.websocket` | `back/app/lab/datasets/runs/resume.rs`, `back/app/lab/mcp/operation.rs`, `back/app/lab/process_campaign/start.rs`, `back/app/lab/scheduler.rs` |
 | `app.llm` | `app.agent` | `back/app/llm/analysis_read.rs`, `back/app/llm/analysis_read/analyze.rs`, `back/app/llm/chat_proxy.rs`, `back/app/llm/chat_proxy/responses.rs`, `back/app/llm/chat_proxy/responses/compact.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/chat_speech/message.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_router.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/inference_router.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/process.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/store/journal/decision.rs`, `back/app/llm/worker.rs`, `back/app/llm/worker/tools/process.rs`, `back/app/llm/worker/tools/summary.rs` |
+| `app.llm` | `app.browser` | `back/app/llm/worker/tools/probe.rs` |
 | `app.llm` | `app.chat` | `back/app/llm/worker/tools/screenshot.rs` |
 | `app.llm` | `app.contact` | `back/app/llm/worker/tools/summary.rs` |
 | `app.llm` | `app.conversation` | `back/app/llm/embedded_anthropic/gateway.rs`, `back/app/llm/store/journal/codex_retry.rs`, `back/app/llm/store/journal/profile_fallback.rs`, `back/app/llm/store/profile_controls.rs` |
@@ -502,7 +503,7 @@ tests remain authoritative for behavior.
 | `app.llm` | `core.events` | `back/app/llm/profile_admin/changes.rs`, `back/app/llm/provider_admin.rs` |
 | `app.llm` | `core.health` | `back/app/llm/contact.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/worker.rs` |
 | `app.llm` | `core.http` | `back/app/llm/call_router.rs`, `back/app/llm/chat_proxy/anthropic.rs`, `back/app/llm/chat_proxy/stream.rs`, `back/app/llm/configured_models.rs`, `back/app/llm/discovery.rs`, `back/app/llm/document_summary.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/personal_preferences.rs`, `back/app/llm/profile_admin.rs`, `back/app/llm/profile_admin/changes.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_pricing.rs`, `back/app/llm/provider_resources.rs`, `back/app/llm/provider_router.rs`, `back/app/llm/provider_router/quota.rs`, `back/app/llm/provider_specialized.rs`, `back/app/llm/store.rs`, `back/app/llm/worker/tools/media.rs` |
-| `app.llm` | `core.params` | `back/app/llm/call_read/tools.rs`, `back/app/llm/call_reconciliation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/embedded_anthropic.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause/ask.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/model_admission.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/embedding.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/model_admission/specialist/transcript.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/setup_status.rs`, `back/app/llm/trace_retention.rs` |
+| `app.llm` | `core.params` | `back/app/llm/call_read/tools.rs`, `back/app/llm/call_reconciliation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/configured_embeddings.rs`, `back/app/llm/contact.rs`, `back/app/llm/decision_execution.rs`, `back/app/llm/embedded_anthropic.rs`, `back/app/llm/embedded_anthropic/fixture.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause.rs`, `back/app/llm/embedded_anthropic/postgres_tests/deep_pause/ask.rs`, `back/app/llm/embedded_limit.rs`, `back/app/llm/embedding_router.rs`, `back/app/llm/model_admission.rs`, `back/app/llm/model_admission/decision.rs`, `back/app/llm/model_admission/embedding.rs`, `back/app/llm/model_admission/personal_audio.rs`, `back/app/llm/model_admission/specialist.rs`, `back/app/llm/model_admission/specialist/avatar.rs`, `back/app/llm/model_admission/specialist/transcript.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/trace_retention.rs` |
 | `app.llm` | `core.storage` | `back/app/llm/analysis_read.rs`, `back/app/llm/analysis_read/analyze/preparation.rs`, `back/app/llm/chat_proxy/image.rs`, `back/app/llm/embedded_anthropic/image.rs`, `back/app/llm/store/files/disk.rs` |
 | `app.llm` | `core.store` | `back/app/llm/configured_models.rs`, `back/app/llm/profile_admin/catalogue.rs`, `back/app/llm/profile_admin/changes.rs`, `back/app/llm/profile_selection.rs`, `back/app/llm/provider_admin.rs`, `back/app/llm/provider_admin/personal.rs`, `back/app/llm/provider_router.rs` |
 | `app.llm` | `core.team` | `back/app/llm/budget_router.rs`, `back/app/llm/budget_router/credit.rs` |
@@ -519,7 +520,7 @@ tests remain authoritative for behavior.
 | `app.mcp` | `app.dispatch` | `back/app/mcp/native/plan.rs` |
 | `app.mcp` | `app.document` | `back/app/mcp/file_directory.rs`, `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/native/display.rs`, `back/app/mcp/tools.rs` |
 | `app.mcp` | `app.documentation` | `back/app/mcp/native/sources.rs`, `back/app/mcp/transport.rs` |
-| `app.mcp` | `app.file_share` | `back/app/mcp/native.rs`, `back/app/mcp/native/probe.rs`, `back/app/mcp/tools.rs` |
+| `app.mcp` | `app.file_share` | `back/app/mcp/native.rs`, `back/app/mcp/native/probe.rs`, `back/app/mcp/native/receipts.rs`, `back/app/mcp/tools.rs` |
 | `app.mcp` | `app.goal` | `back/app/mcp/native.rs` |
 | `app.mcp` | `app.harness` | `back/app/mcp/transport.rs` |
 | `app.mcp` | `app.lab` | `back/app/mcp/native.rs`, `back/app/mcp/tools.rs` |
@@ -533,7 +534,7 @@ tests remain authoritative for behavior.
 | `app.mcp` | `app.skill` | `back/app/mcp/native.rs`, `back/app/mcp/native/service_skill.rs`, `back/app/mcp/native/skills.rs` |
 | `app.mcp` | `app.topic` | `back/app/mcp/native.rs`, `back/app/mcp/tools.rs` |
 | `app.mcp` | `app.voice` | `back/app/mcp/native.rs` |
-| `app.mcp` | `app.work` | `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/native/console.rs`, `back/app/mcp/native/console/work.rs`, `back/app/mcp/native/control.rs`, `back/app/mcp/native/delegation.rs`, `back/app/mcp/native/plan.rs`, `back/app/mcp/native/recipient.rs`, `back/app/mcp/native/submission.rs`, `back/app/mcp/tools.rs` |
+| `app.mcp` | `app.work` | `back/app/mcp/native.rs`, `back/app/mcp/native/approval.rs`, `back/app/mcp/native/console.rs`, `back/app/mcp/native/console/work.rs`, `back/app/mcp/native/control.rs`, `back/app/mcp/native/delegation.rs`, `back/app/mcp/native/plan.rs`, `back/app/mcp/native/receipts.rs`, `back/app/mcp/native/recipient.rs`, `back/app/mcp/native/submission.rs`, `back/app/mcp/tools.rs` |
 | `app.mcp` | `bridge.mail` | `back/app/mcp/native.rs`, `back/app/mcp/native/mail.rs`, `back/app/mcp/tools/mail.rs` |
 | `app.mcp` | `core.authorize` | `back/app/mcp/native.rs`, `back/app/mcp/native/delivery.rs`, `back/app/mcp/native/recipient.rs` |
 | `app.mcp` | `core.dbadmin` | `back/app/mcp/models.rs` |
@@ -720,10 +721,10 @@ tests remain authoritative for behavior.
 | `app.topic` | `core.dbadmin` | `back/app/topic/models.rs` |
 | `app.topic` | `core.editorial` | `back/app/topic/edit.rs` |
 | `app.topic` | `core.events` | `back/app/topic/router.rs` |
-| `app.voice` | `app.agent` | `back/app/voice/browser/profile.rs` |
+| `app.voice` | `app.agent` | `back/app/voice/browser.rs`, `back/app/voice/browser/profile.rs` |
 | `app.voice` | `app.chat` | `back/app/voice/listeners/talk.rs` |
-| `app.voice` | `app.harness` | `back/app/voice/history/export.rs` |
-| `app.voice` | `app.llm` | `back/app/voice/history.rs`, `back/app/voice/history/read.rs`, `back/app/voice/ownership.rs` |
+| `app.voice` | `app.harness` | `back/app/voice/browser.rs`, `back/app/voice/history/export.rs` |
+| `app.voice` | `app.llm` | `back/app/voice/browser/profile.rs`, `back/app/voice/history.rs`, `back/app/voice/history/read.rs`, `back/app/voice/ownership.rs` |
 | `app.voice` | `app.messenger` | `back/app/voice/listeners/talk/ocs.rs`, `back/app/voice/listeners/talk/ocs/transport.rs` |
 | `app.voice` | `app.signals` | `back/app/voice/deletion.rs`, `back/app/voice/listeners.rs` |
 | `app.voice` | `app.topic` | `back/app/voice/history/topic_assignment.rs` |
@@ -733,6 +734,7 @@ tests remain authoritative for behavior.
 | `app.voice` | `core.events` | `back/app/voice/browser.rs`, `back/app/voice/listeners/session.rs` |
 | `app.voice` | `core.health` | `back/app/voice/ownership.rs` |
 | `app.voice` | `core.http` | `back/app/voice/history/export.rs`, `back/app/voice/listeners.rs` |
+| `app.voice` | `core.params` | `back/app/voice/browser.rs` |
 | `app.voice` | `core.websocket` | `back/app/voice/deletion.rs`, `back/app/voice/hangup.rs`, `back/app/voice/listeners/outgoing.rs` |
 | `app.work` | `app.agent` | `back/app/work/legacy_recovery.rs`, `back/app/work/native_control.rs`, `back/app/work/native_create.rs`, `back/app/work/native_edit.rs`, `back/app/work/native_plan/activate.rs`, `back/app/work/native_plan/context.rs`, `back/app/work/native_plan/reserve.rs`, `back/app/work/native_plan/synthesis.rs`, `back/app/work/native_plan/workflow/recovery.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/catalog.rs`, `back/app/work/native_text/delegation.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/openai.rs`, `back/app/work/scheduled_admission.rs`, `back/app/work/skill_admission.rs` |
 | `app.work` | `app.connection` | `back/app/work/native_text/delegation.rs`, `back/app/work/progress/conversation.rs`, `back/app/work/project.rs` |
@@ -1116,7 +1118,7 @@ tests remain authoritative for behavior.
 
 | Module | Count | Dependencies |
 |---|---:|---|
-| `app.llm` | 45 | `app.agent`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.mcp`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.realtime`, `app.services`, `app.signals`, `app.skill`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.cerebras`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mail`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.systemone`, `bridge.together`, `bridge.xai` |
+| `app.llm` | 46 | `app.agent`, `app.browser`, `app.chat`, `app.contact`, `app.conversation`, `app.dream`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.mcp`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.realtime`, `app.services`, `app.signals`, `app.skill`, `app.work`, `bridge.anthropic`, `bridge.azure_speech`, `bridge.cerebras`, `bridge.cohere`, `bridge.deepseek`, `bridge.elevenlabs`, `bridge.fireworks`, `bridge.google`, `bridge.groq`, `bridge.huggingface`, `bridge.mail`, `bridge.mammouth`, `bridge.mistral`, `bridge.models_dev`, `bridge.nvidia`, `bridge.ollama`, `bridge.openai`, `bridge.openrouter`, `bridge.perplexity`, `bridge.sunoapi`, `bridge.systemone`, `bridge.together`, `bridge.xai` |
 | `app.services` | 29 | `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.connection`, `app.console`, `app.conversation`, `app.dispatch`, `app.document`, `app.file_share`, `app.goal`, `app.harness`, `app.harnesses`, `app.image`, `app.incident`, `app.lab`, `app.llm`, `app.mcp`, `app.memory`, `app.messenger`, `app.multimedia`, `app.plugin`, `app.process`, `app.signals`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
 | `app.mcp` | 27 | `app.agent`, `app.browser`, `app.calendar`, `app.chat`, `app.code`, `app.connection`, `app.console`, `app.conversation`, `app.dispatch`, `app.document`, `app.documentation`, `app.file_share`, `app.goal`, `app.harness`, `app.lab`, `app.llm`, `app.memory`, `app.messenger`, `app.multimedia`, `app.process`, `app.services`, `app.signals`, `app.skill`, `app.topic`, `app.voice`, `app.work`, `bridge.mail` |
 | `app.file_share` | 26 | `app.agent`, `app.audio`, `app.browser`, `app.calendar`, `app.code`, `app.connection`, `app.console`, `app.document`, `app.documentation`, `app.dream`, `app.goal`, `app.harness`, `app.image`, `app.llm`, `app.memory`, `app.messenger`, `app.plugin`, `app.process`, `app.services`, `app.signals`, `app.topic`, `app.work`, `bridge.affine`, `bridge.mail`, `bridge.nextcloud`, `bridge.samba` |
@@ -1206,9 +1208,9 @@ tests remain authoritative for behavior.
 | `app.dispatch` | 8 | `app.agent`, `app.chat`, `app.conversation`, `app.lab`, `app.mcp`, `app.messenger`, `app.services`, `app.work` |
 | `bridge.mail` | 8 | `app.chat`, `app.connection`, `app.dream`, `app.file_share`, `app.llm`, `app.mcp`, `app.messenger`, `app.services` |
 | `app.skill` | 7 | `app.agent`, `app.goal`, `app.lab`, `app.llm`, `app.mcp`, `app.services`, `app.work` |
+| `app.browser` | 6 | `app.document`, `app.dream`, `app.file_share`, `app.llm`, `app.mcp`, `app.services` |
 | `app.console` | 6 | `app.agent`, `app.code`, `app.connection`, `app.file_share`, `app.mcp`, `app.services` |
 | `app.mcp` | 6 | `app.conversation`, `app.harnesses`, `app.llm`, `app.multimedia`, `app.services`, `app.work` |
-| `app.browser` | 5 | `app.document`, `app.dream`, `app.file_share`, `app.mcp`, `app.services` |
 | `app.calendar` | 5 | `app.connection`, `app.file_share`, `app.mcp`, `app.services`, `bridge.calendar` |
 | `app.harnesses` | 5 | `app.agent`, `app.conversation`, `app.llm`, `app.services`, `app.work` |
 | `app.multimedia` | 5 | `app.mcp`, `app.services`, `bridge.elevenlabs`, `bridge.openrouter`, `bridge.sunoapi` |
@@ -1512,24 +1514,24 @@ No cyclic component detected.
 | POST | `/api/chat/rooms/{room_id}/calls` | `app.chat` | `start` | `back/app/chat/calls.rs:116` |
 | POST | `/api/chat/rooms/{room_id}/calls/{call_id}/candidates` | `app.chat` | `candidates` | `back/app/chat/calls.rs:117` |
 | DELETE | `/api/chat/rooms/{room_id}/calls/{call_id}` | `app.chat` | `stop` | `back/app/chat/calls.rs:121` |
-| GET | `/api/chat/rooms/{room_id}/deep` | `app.chat` | `room` | `back/app/chat/deep_router.rs:37` |
-| GET | `/api/chat/rooms/{room_id}/deep/{submission_id}/events` | `app.chat` | `events` | `back/app/chat/deep_router.rs:38` |
-| POST | `/api/chat/rooms/{room_id}/deep/{submission_id}/stop` | `app.chat` | `stop` | `back/app/chat/deep_router.rs:42` |
-| POST | `/api/chat/rooms/{room_id}/deep/{submission_id}/fork` | `app.chat` | `fork` | `back/app/chat/deep_router.rs:46` |
+| GET | `/api/chat/rooms/{room_id}/deep` | `app.chat` | `room` | `back/app/chat/deep_router.rs:35` |
+| GET | `/api/chat/rooms/{room_id}/deep/{submission_id}/events` | `app.chat` | `events` | `back/app/chat/deep_router.rs:36` |
+| POST | `/api/chat/rooms/{room_id}/deep/{submission_id}/stop` | `app.chat` | `stop` | `back/app/chat/deep_router.rs:40` |
 | POST | `/api/chat/desktop-screen/poll` | `app.chat` | `poll` | `back/app/chat/desktop_screen.rs:45` |
 | DELETE | `/api/chat/desktop-screen` | `app.chat` | `disconnect` | `back/app/chat/desktop_screen.rs:46` |
 | POST | `/api/chat/desktop-screen/{identifier}/complete` | `app.chat` | `complete` | `back/app/chat/desktop_screen.rs:47` |
 | GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews` | `app.chat` | `list` | `back/app/chat/history_router/previews.rs:19` |
 | GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews/image` | `app.chat` | `image::read` | `back/app/chat/history_router/previews.rs:23` |
-| GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews/content` | `app.chat` | `content` | `back/app/chat/history_router/previews.rs:27` |
+| GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews/html/{index}` | `app.chat` | `html::read` | `back/app/chat/history_router/previews.rs:27` |
+| GET | `/api/chat/rooms/{room_id}/messages/{message_id}/previews/content` | `app.chat` | `content` | `back/app/chat/history_router/previews.rs:31` |
 | PATCH | `/api/chat/rooms/{room_id}/topic` | `app.chat` | `change_default` | `back/app/chat/history_router/topics.rs:11` |
 | PATCH | `/api/chat/rooms/{room_id}/messages/{message_id}/topic` | `app.chat` | `reassign` | `back/app/chat/history_router/topics.rs:12` |
-| GET | `/api/chat/rooms/{room_id}/work` | `app.chat` | `panels::work` | `back/app/chat/history_router.rs:40` |
-| GET | `/api/chat/rooms/{room_id}/processes` | `app.chat` | `panels::processes` | `back/app/chat/history_router.rs:41` |
-| GET | `/api/chat/rooms/{room_id}/documents` | `app.chat` | `panels::documents` | `back/app/chat/history_router.rs:42` |
-| POST | `/api/chat/rooms/{room_id}/documents` | `app.chat` | `panels::create_document` | `back/app/chat/history_router.rs:42` |
-| GET | `/api/chat/rooms/{room_id}` | `app.chat` | `read_room` | `back/app/chat/history_router.rs:54` |
-| GET | `/api/chat/rooms/{room_id}/messages` | `app.chat` | `messages::read` | `back/app/chat/history_router.rs:55` |
+| GET | `/api/chat/rooms/{room_id}/work` | `app.chat` | `panels::work` | `back/app/chat/history_router.rs:39` |
+| GET | `/api/chat/rooms/{room_id}/processes` | `app.chat` | `panels::processes` | `back/app/chat/history_router.rs:40` |
+| GET | `/api/chat/rooms/{room_id}/documents` | `app.chat` | `panels::documents` | `back/app/chat/history_router.rs:41` |
+| POST | `/api/chat/rooms/{room_id}/documents` | `app.chat` | `panels::create_document` | `back/app/chat/history_router.rs:41` |
+| GET | `/api/chat/rooms/{room_id}` | `app.chat` | `read_room` | `back/app/chat/history_router.rs:53` |
+| GET | `/api/chat/rooms/{room_id}/messages` | `app.chat` | `messages::read` | `back/app/chat/history_router.rs:54` |
 | GET | `/api/chat/inbox` | `app.chat` | `read` | `back/app/chat/inbox_router.rs:17` |
 | GET | `/api/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}` | `app.chat` | `mcp_apps::open` | `back/app/chat/interaction_router.rs:27` |
 | POST | `/api/chat/rooms/{room_id}/messages/{message_id}/mcp-apps/{presentation_id}` | `app.chat` | `mcp_apps::filter` | `back/app/chat/interaction_router.rs:27` |
@@ -1558,7 +1560,7 @@ No cyclic component detected.
 | POST | `/api/chat/push/subscriptions` | `app.chat` | `register` | `back/app/chat/push_router.rs:23` |
 | DELETE | `/api/chat/push/subscriptions` | `app.chat` | `disable` | `back/app/chat/push_router.rs:23` |
 | POST | `/api/chat/rooms/{room_id}/read` | `app.chat` | `mark_read` | `back/app/chat/read_marker_router.rs:22` |
-| GET | `/api/chat/rooms/{room_id}/calls/status` | `app.chat` | `status` | `back/app/chat/recipients_router/calls.rs:20` |
+| GET | `/api/chat/rooms/{room_id}/calls/status` | `app.chat` | `status` | `back/app/chat/recipients_router/calls.rs:16` |
 | GET | `/api/chat/recipients` | `app.chat` | `recipients` | `back/app/chat/recipients_router.rs:47` |
 | GET | `/api/chat/status` | `app.chat` | `status` | `back/app/chat/recipients_router.rs:48` |
 | GET | `/api/chat/viewer-agents` | `app.chat` | `presentation::viewers` | `back/app/chat/recipients_router.rs:49` |

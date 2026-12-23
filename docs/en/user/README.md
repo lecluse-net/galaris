@@ -567,8 +567,12 @@ time to stop.
 Received fragments appear in the agent’s
 bubble even while the harness pauses.
 Deep replies keep their **Deep** badge right after **Details** when the mode is
-turned off. The bar shows recent actions. Expand it to see earlier actions and
-any available approvals. If an execution fails, the available reason
+turned off. The **Thinking** area appears automatically under **Details**.
+It starts at 300 px high. Scroll inside it or drag its lower right corner to
+adjust its height. Only the requester can see the summary shared by the model,
+until the next Deep turn. Actions and available approvals appear below it.
+The answer appears separately and stays in chat history.
+If an execution fails, the available reason
 appears below the bar. Chat resumes displaying activity after reconnecting. See
 [Deep conversations in the catalogue](../reference/functional-catalogue.md#deep-conversations) for
 tool activity and links from LLM calls.
@@ -580,7 +584,6 @@ fact in Galaris Memory. See the [Claude Agent guide](../components/claude-agent.
 
 - When you link a Console checkout to the conversation, Claude reads its root `CLAUDE.md` on each new Deep turn.
 - During a turn, send `@steer` followed by the new instruction. Claude waits for any action already underway to settle, interrupts the turn when possible, and handles the instruction in the same session. Pending approvals follow their usual flow.
-- On a completed response, choose **Branch from this response**. A new Deep conversation picks up the history at that point. It reuses the checkout if you and the agent still have edit access.
 
 Before you select a conversation, the Chat home screen first shows **Conversations**,
 with the same list as the chat window's **Conversations** section, including older and empty
