@@ -65,6 +65,15 @@ pub(super) async fn serve(
         }
         3 => {
             assert_eq!(previous()["next_trigger_at"], format!("{year}-01-14T09:00:00Z"));
+            ("calendar_create_event", json!({
+                "calendar_id":state["feed"],"summary":"Minimal event",
+                "start":format!("{year}-01-21T09:00:00Z"),"end":format!("{year}-01-21T10:00:00Z")
+            }))
+        }
+        4 => {
+            let created = previous();
+            assert_eq!(created["calendar_id"], state["feed"]);
+            assert!(created["uid"].as_str().is_some_and(|id| !id.is_empty()));
             ("", json!({}))
         }
         _ => panic!("Unexpected additional call for one deadline"),
@@ -93,6 +102,12 @@ pub(super) async fn journey(
     .execute(pool)
     .await
     .unwrap();
+    // Another Work is reading the catalogue during first-time initialization.
+    let mut reader = pool.begin().await.unwrap();
+    let account: i32 = sqlx::query_scalar(
+        "SELECT id FROM connections WHERE agent_id=$1
+         AND service_id=(SELECT id FROM services WHERE code='calendar') FOR SHARE",
+    ).bind(agent).fetch_one(&mut *reader).await.unwrap();
     let year = chrono::Datelike::year(&Utc::now()) + 1;
     *slot.lock().unwrap() = json!({"step":0,"year":year}).to_string();
     let work = launch(
@@ -100,7 +115,13 @@ pub(super) async fn journey(
         &format!("My draft is due January 15 {year} at 10:00 Paris time. Remind me privately two days before and follow up the day before."),
     ).await;
     tokio::time::timeout(Duration::from_secs(40), async {
+        let mut reader = Some(reader);
         loop {
+            if reader.is_some() && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM calendar_feeds WHERE connection_id=$1 AND is_default AND deleted_at IS NULL)",
+            ).bind(account).fetch_one(pool).await.unwrap() {
+                reader.take().unwrap().rollback().await.unwrap();
+            }
             let full = response(
                 client.get(format!("{base}/{work}/full")).bearer_auth(token),
                 StatusCode::OK,
@@ -116,7 +137,10 @@ pub(super) async fn journey(
     .await
     .unwrap();
     let state: Value = serde_json::from_str(&slot.lock().unwrap()).unwrap();
-    assert_eq!(state["step"], 4);
+    assert_eq!(sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM calendar_feeds WHERE connection_id=$1 AND is_default AND deleted_at IS NULL",
+    ).bind(account).fetch_one(pool).await.unwrap(), 1);
+    assert_eq!(state["step"], 5);
     let rows: Vec<(String, bool)> = sqlx::query_as(
         "SELECT t.status, t.occurrence_at<e.start_at FROM calendar_triggers t
          JOIN calendar_events e ON e.id=t.event_id

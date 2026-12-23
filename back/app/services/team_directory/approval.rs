@@ -904,6 +904,48 @@ pub(crate) async fn reserve(
     proposal: &DirectoryApprovalProposal,
 ) -> Result<ApprovalRequest, InferenceError> {
     let snapshot = snapshot(db, encryption, proposal).await?;
+    reserve_snapshot(db, encryption, proposal, snapshot).await
+}
+
+/// Only a failed preflight can become a local rejection. Once reservation
+/// starts, all errors (including a conflicting existing decision) propagate.
+pub(crate) async fn reserve_work_service(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    proposal: &DirectoryApprovalProposal,
+) -> Result<Option<ApprovalRequest>, InferenceError> {
+    use sqlx::Acquire;
+    if !matches!(proposal.context, ApprovalContext::Work { .. })
+        || !(matches!(proposal.arguments, DirectoryApprovalInput::Service(_))
+            || matches!(proposal.read(), Action::Change(op) if op.account()))
+    {
+        return Err(InferenceError::Forbidden);
+    }
+    let mut probe = db.begin().await.map_err(storage)?;
+    let checked = match Box::pin(snapshot(&mut probe, encryption, proposal)).await {
+        Ok(checked) => checked,
+        Err(InferenceError::InvalidRequest(_) | InferenceError::Forbidden) => {
+            probe.rollback().await.map_err(storage)?;
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    // Some domains encode a missing or inaccessible target as an ineligible
+    // pre-image. Never turn a conflicting existing decision into a new denial.
+    if checked.missing_reference && locked_row(&mut probe, proposal, &checked, None).await?.is_none() {
+        probe.rollback().await.map_err(storage)?;
+        return Ok(None);
+    }
+    probe.commit().await.map_err(storage)?;
+    reserve_snapshot(db, encryption, proposal, checked).await.map(Some)
+}
+
+async fn reserve_snapshot(
+    db: &mut Tx<'_>,
+    encryption: &Encryption,
+    proposal: &DirectoryApprovalProposal,
+    snapshot: Snapshot,
+) -> Result<ApprovalRequest, InferenceError> {
     if let Some(row) = locked_row(db, proposal, &snapshot, None).await? {
         return row.request(encryption, proposal, &snapshot);
     }

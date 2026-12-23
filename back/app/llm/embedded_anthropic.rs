@@ -108,6 +108,8 @@ struct CredentialClaims {
     #[serde(skip_serializing_if = "Option::is_none")]
     work_tools: Option<WorkGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    restored_tools: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     executor_profile_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_id: Option<Uuid>,
@@ -194,7 +196,8 @@ impl EmbeddedOrigin {
         self
     }
 
-    pub(crate) fn with_work_tools(mut self, grant: WorkGrant) -> Self {
+    pub(crate) fn with_work_tools(mut self, grant: WorkGrant, restored: Option<usize>) -> Self {
+        self.claims.restored_tools = restored;
         self.claims.work_tools = Some(grant);
         self
     }
@@ -224,6 +227,7 @@ impl EmbeddedOrigin {
             scope: Scope::Work(claim.work_id),
             claims: CredentialClaims {
                 inference_attempt: None,
+                restored_tools: None,
                 work_tools: None,
                 agent_id: claim.agent_id,
                 attempt_id: claim.attempt_id,
@@ -256,6 +260,7 @@ impl EmbeddedOrigin {
             scope: Scope::Deep(claim.session_id),
             claims: CredentialClaims {
                 inference_attempt: None,
+                restored_tools: None,
                 work_tools: None,
                 agent_id: claim.agent_id,
                 attempt_id: claim.lease_token,
@@ -856,7 +861,7 @@ impl EmbeddedOrigin {
                 claim: self.work_claim(work),
                 lease_token: self.claims.work_lease_token.ok_or(InferenceError::Forbidden)?,
             };
-            Box::pin(grant.verify_history(transaction, &context, encryption, &wire::console_history(body)?)).await?;
+            Box::pin(grant.verify_history(transaction, &context, encryption, &wire::console_history(body)?, body)).await?;
             return Ok(authority);
         }
         let mixed = (self.claims.team_members_proposal.is_some()

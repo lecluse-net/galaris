@@ -596,6 +596,9 @@ async fn resolve_model(
         };
         // CLI declarations are untrusted, including on the token counting route.
         let definitions = Box::pin(grant.recheck(&mut transaction, &context, encryption)).await?;
+        if let Some(count) = origin.claims.restored_tools {
+            Box::pin(grant.restore_history(&mut transaction, &context, encryption, count, body, &definitions)).await?;
+        }
         for entry in body.get_mut("tools").and_then(Value::as_array_mut).into_iter().flatten() {
             let name = entry["name"].as_str().and_then(|s| s.strip_prefix("mcp__galaris__"))
                 .ok_or(InferenceError::Forbidden)?;

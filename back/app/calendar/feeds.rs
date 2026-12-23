@@ -155,8 +155,9 @@ pub(super) async fn delegated_connections(
         .fetch_all(db).await
 }
 
-/// Native calendars have no credentials to resolve. Lock only missing
-/// accounts and recheck them in the statement following lock acquisition.
+/// The caller already holds shared locks on the authorized connections.
+/// Concurrent native readers must not upgrade those locks. The unique
+/// live default per connection arbitrates creation in connection order.
 pub(super) async fn ensure_delegated(
     db: &mut PgConnection,
     ids: &[i32],
@@ -164,15 +165,6 @@ pub(super) async fn ensure_delegated(
     native: bool,
     key: &Encryption,
 ) -> Result<(), ApiError> {
-    let missing: Vec<i32> = sqlx::query_scalar(
-        "SELECT c.id FROM public.connections c
-         WHERE c.id=ANY($1) AND c.service_id=$2 AND c.active AND NOT EXISTS
-           (SELECT FROM public.calendar_feeds f WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
-         ORDER BY c.id FOR UPDATE OF c NOWAIT",
-    ).bind(ids).bind(service).fetch_all(&mut *db).await?;
-    if missing.is_empty() {
-        return Ok(());
-    }
     if native {
         sqlx::query(
             "INSERT INTO public.calendar_feeds
@@ -180,11 +172,18 @@ pub(super) async fn ensure_delegated(
              SELECT c.id,'Personal agenda','internal',true,true,true,false,true
              FROM public.connections c
              JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
-             WHERE c.id=ANY($1) AND c.active AND NOT EXISTS (
+             WHERE c.id=ANY($1) AND c.service_id=$2 AND c.active AND NOT EXISTS (
                  SELECT FROM public.calendar_feeds f WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
-             ORDER BY c.id",
-        ).bind(missing).execute(db).await?;
+             ORDER BY c.id
+             ON CONFLICT (connection_id) WHERE is_default AND deleted_at IS NULL DO NOTHING",
+        ).bind(ids).bind(service).execute(db).await?;
     } else {
+        let missing: Vec<i32> = sqlx::query_scalar(
+            "SELECT c.id FROM public.connections c
+             WHERE c.id=ANY($1) AND c.service_id=$2 AND c.active AND NOT EXISTS
+               (SELECT FROM public.calendar_feeds f WHERE f.connection_id=c.id AND f.deleted_at IS NULL)
+             ORDER BY c.id FOR UPDATE OF c NOWAIT",
+        ).bind(ids).bind(service).fetch_all(&mut *db).await?;
         for id in missing {
             let held = lock_account(db, id, 0, true).await?
                 .ok_or_else(|| super::router::missing("Calendar connection not found"))?;

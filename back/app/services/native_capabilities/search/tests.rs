@@ -48,7 +48,7 @@ async fn search_web_local_engine_preserves_queries_limits_coverage_and_redacts_e
     let endpoint = format!("http://{}/search", listener.local_addr().unwrap());
     let app = Router::new().route("/search", get(search));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let result = plan(endpoint.clone(), "a & été + ?").execute().await;
+    let result = plan(endpoint.clone(), "a & été + ?").outcome().await.unwrap();
     let text = result.as_str().unwrap();
     assert!(text.starts_with("Partial results: 1 unavailable engine(s), 2 unusable"));
     assert!(text.contains(
@@ -64,14 +64,17 @@ async fn search_web_local_engine_preserves_queries_limits_coverage_and_redacts_e
             "Search failed: the service did not provide a usable response.",
         ),
     ] {
-        assert_eq!(plan(endpoint.clone(), query).execute().await, expected);
+        let outcome = plan(endpoint.clone(), query).outcome().await;
+        assert_eq!(outcome.is_ok(), query == "empty");
+        assert_eq!(outcome.unwrap_or_else(|error| error), expected);
     }
     let mut degraded = plan(endpoint, "degraded");
     degraded.locale = "fr".into();
     assert!(
         degraded
-            .execute()
+            .outcome()
             .await
+            .unwrap_err()
             .as_str()
             .unwrap()
             .starts_with("Recherche dégradée")

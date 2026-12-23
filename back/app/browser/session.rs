@@ -13,6 +13,10 @@ use uuid::Uuid;
 
 mod owners;
 
+pub(crate) async fn executor_configured() -> bool {
+    super::render::browser_token().await.is_ok()
+}
+
 const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid browser arguments.");
 const BAD: InferenceError = InferenceError::Protocol("Invalid browser response.");
 const STORAGE: InferenceError = InferenceError::Storage;

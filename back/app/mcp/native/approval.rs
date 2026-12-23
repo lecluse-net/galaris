@@ -17,12 +17,15 @@ const DIRECTORY_REFUSED: &str =
     "Directory access declined or approval expired. Do not retry this request.";
 const FILE_REFUSED: &str =
     "File operation declined or approval expired. Do not retry this request.";
+const TARGET_REFUSED: &str = "Request rejected before execution. Check the required fields and use only a current reference from an authorized listing. Do not repeat this request or try to bypass access restrictions.";
 
 pub(super) fn invalid_message(binding: &Binding) -> &'static str {
     if console::command(&binding.name) {
         console::INVALID
     } else if binding.name == search::SEARCH_WEB.name {
         "Provide a nonempty search query."
+    } else if binding.name == "service_create" {
+        "Supply definition with a custom code, label, description and icon, or a valid candidate_reference."
     } else if binding.name.starts_with("browser_") {
         "Invalid browser arguments."
     } else if binding.name == caps::FILE_CREATE.name && binding.context_hash.is_some() {
@@ -37,6 +40,7 @@ pub(super) fn invalid_message(binding: &Binding) -> &'static str {
 /// Previously sealed approval refusals used a Data-only correction, even for text.
 pub(super) fn is_invalid_message(binding: &Binding, text: &str) -> bool {
     text == invalid_message(binding)
+        || (binding.name == "service_create" && text == "Invalid directory arguments.")
         || (binding.ask
             && binding.name == caps::FILE_CREATE.name
             && binding.context_hash.is_none()
@@ -71,6 +75,8 @@ fn refused(binding: &Binding) -> &'static str {
 pub(super) fn is_refused(binding: &Binding, text: &str) -> bool {
     let expected = refused(binding);
     text == expected
+        || (text == TARGET_REFUSED && binding.ask && (is_service_change(&binding.name)
+            || matches!(approval::Action::from_name(&binding.name), Some(approval::Action::Change(op)) if op.account())))
         || (text == DIRECTORY_REFUSED
             && matches!(expected, FILE_REFUSED | conversation_approval::REFUSED))
 }
@@ -476,6 +482,11 @@ pub(crate) fn work_proposal(
             !mail.matches(&input)||mail.operation().tool().name!=binding.name{return Err(InferenceError::Forbidden)}
         DirectoryApprovalInput::Mail(mail.clone())
     }else if let approval::Action::Service(op) = read {
+        if op == caps::ServiceChange::Add && !input["definition"]["code"].is_string()
+            && !input["candidate_reference"].is_string()
+        {
+            return Err(InferenceError::InvalidRequest("Missing service definition or candidate."));
+        }
         if matches!(op, caps::ServiceChange::Generation(_)) {
             return Err(InferenceError::Forbidden);
         }
@@ -674,7 +685,17 @@ pub(crate) async fn invoke_with_approval(
         }
         Err(error) => return Err(error),
     };
-    let request = approval::reserve(tx, encryption, &proposal).await?;
+    let request = if matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+        && (matches!(proposal.arguments, DirectoryApprovalInput::Service(_))
+            || matches!(proposal.read(), approval::Action::Change(op) if op.account()))
+    {
+        let Some(request) = Box::pin(approval::reserve_work_service(tx, encryption, &proposal)).await? else {
+            return Ok(Outcome::Rejected(Value::String(TARGET_REFUSED.into())));
+        };
+        request
+    } else {
+        approval::reserve(tx, encryption, &proposal).await?
+    };
     if console::command(&binding.name) {
         console::check(tx, context, binding, call).await?;
     } else {

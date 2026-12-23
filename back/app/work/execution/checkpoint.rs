@@ -188,7 +188,7 @@ pub(crate) async fn read(
 
 /// Authenticate the immutable checkpoint. Runtime reuse also requires
 /// reauthorizing each operation under its current execution lease.
-pub(super) async fn open_tools(
+pub(crate) async fn open_tools(
     tx: &mut Tx<'_>,
     work_id: Uuid,
     attempt_id: Uuid,

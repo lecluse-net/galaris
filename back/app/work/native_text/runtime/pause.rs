@@ -17,7 +17,6 @@ pub(super) async fn park(
         || work.chat_work
         || !work.matching_binding
         || run.dispatch.is_some()
-        || run.claim.driver != WorkDriver::Internal
     {
         return Ok(false);
     }

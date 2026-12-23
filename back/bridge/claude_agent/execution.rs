@@ -334,7 +334,7 @@ impl ClaudeExecution {
                     self.work_parent.clone().ok_or(InferenceError::Forbidden)?, request.clone(),
                 )).await?;
                 if let Some(tools) = &mounted {
-                    origin = origin.with_work_tools(tools.grant());
+                    origin = origin.with_work_tools(tools.grant(), tools.restored);
                 }
                 mounted
             }

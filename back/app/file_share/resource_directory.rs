@@ -288,6 +288,33 @@ impl Directory {
     }
 }
 
+/// Only for an authenticated observation and a fresh authorized listing.
+/// Progress changes the sort order, revision, timestamp and status. Retain
+/// the entire page boundary, identity, ownership and every other field.
+pub(crate) fn same_work_page(sealed: &Value, current: &Value) -> bool {
+    fn stable(raw: &Value) -> Option<Value> {
+        let mut page: Value = serde_json::from_str(raw.as_str()?).ok()?;
+        if page["uri"] != "galaris://work/" {
+            return None;
+        }
+        let entries = page["entries"].as_array_mut()?;
+        let mut seen = std::collections::HashSet::new();
+        for item in entries.iter_mut() {
+            let id = Uuid::parse_str(item["uri"].as_str()?.strip_prefix("galaris://work/")?).ok()?;
+            if !seen.insert(id) {
+                return None;
+            }
+            let fields = item.as_object_mut()?;
+            fields.remove("revision")?.as_i64()?;
+            fields.remove("modified_at")?.as_str()?;
+            fields.get_mut("metadata")?.as_object_mut()?.remove("status")?.as_str()?;
+        }
+        entries.sort_unstable_by(|a, b| a["uri"].as_str().cmp(&b["uri"].as_str()));
+        Some(page)
+    }
+    matches!((stable(sealed), stable(current)), (Some(old), Some(new)) if old == new)
+}
+
 pub(crate) async fn read(
     tx: &mut Tx<'_>,
     agent: i32,

@@ -78,8 +78,8 @@ impl Probe {
         pool: &PgPool,
         key: &Encryption,
         shutdown: &CancellationToken,
-    ) -> Result<Value, InferenceError> {
-        match self {
+    ) -> Result<Outcome, InferenceError> {
+        let value = match self {
             Self::Attachment(plan) => {
                 let state = crate::core::http::AppState {
                     pool: pool.clone(),
@@ -92,9 +92,13 @@ impl Probe {
             }
             Self::Console(probe) => Ok(probe.inspect().await),
             Self::Command(plan) => plan.execute(shutdown).await,
-            Self::Search(plan) => Ok(plan.execute().await),
+            Self::Search(plan) => return Ok(match plan.outcome().await {
+                Ok(value) => Outcome::Completed(value),
+                Err(message) => Outcome::Rejected(message),
+            }),
             Self::Observation(plan) => plan.observe().await,
             Self::Browser(plan) => plan.execute(pool).await,
-        }
+        }?;
+        Ok(Outcome::Completed(value))
     }
 }

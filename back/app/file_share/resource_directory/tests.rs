@@ -7,6 +7,32 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+#[test]
+fn sealed_work_page_keeps_owners_membership_and_cursor_when_progress_changes() {
+    let entry = |id| json!({"uri":format!("galaris://work/{}",Uuid::from_u128(id)),
+        "revision":1,"modified_at":"first","metadata":{"agent_id":1,"status":"RUNNING"}});
+    let original = json!({"uri":"galaris://work/","entries":[entry(1),entry(2)],"next_cursor":"2"});
+    let same = |page: &Value| super::same_work_page(&json!(original.to_string()), &json!(page.to_string()));
+    let mut advanced = original.clone();
+    advanced["entries"].as_array_mut().unwrap().reverse();
+    advanced["entries"][0]["revision"] = json!(2);
+    advanced["entries"][0]["modified_at"] = json!("later");
+    advanced["entries"][0]["metadata"]["status"] = json!("SUCCESS");
+    assert!(same(&advanced));
+    for (field, value) in [("agent_id", json!(2)), ("label", json!("changed"))] {
+        let mut changed = advanced.clone();
+        changed["entries"][0]["metadata"][field] = value;
+        assert!(!same(&changed));
+    }
+    for replacement in [entry(1), entry(3)] {
+        let mut changed = advanced.clone();
+        changed["entries"][0] = replacement;
+        assert!(!same(&changed));
+    }
+    advanced["next_cursor"] = json!("4");
+    assert!(!same(&advanced));
+}
+
 async fn agent(db: &mut PgConnection) -> Result<i32, sqlx::Error> {
     let code = format!("work-{}", Uuid::new_v4().simple());
     sqlx::query_scalar(

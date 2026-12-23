@@ -79,7 +79,7 @@ impl WorkTools {
                 return Err(DENIED);
             }
             tx.commit().await.map_err(|_| STORAGE)?;
-            return Ok((text(&receipt.content), receipt.rejected));
+            return Ok((text(receipt, &entries), receipt.rejected));
         }
         if browser::needs_observation(&binding) {
             let plan = Box::pin(browser::observation_plan(&mut tx, &context, &binding, &call)).await?;
@@ -144,7 +144,6 @@ impl WorkTools {
             return Err(DENIED);
         }
         journal::complete(&mut tx, &call, rejected).await?;
-        let reply = text(&content);
         receipts.push(ToolReceipt {
             call,
             binding,
@@ -155,6 +154,7 @@ impl WorkTools {
             memory_query: None,
             attachment: None,
         });
+        let reply = text(receipts.last().ok_or(DENIED)?, &entries);
         for receipt in &receipts {
             Box::pin(receipt.verify(&mut tx, &context, key)).await?;
         }

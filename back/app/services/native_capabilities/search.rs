@@ -145,16 +145,22 @@ impl Plan {
     }
 
     pub(crate) async fn execute(&self) -> Value {
-        Value::String(match self.fetch().await {
-            Ok(Some(text)) => text,
+        self.outcome().await.unwrap_or_else(|error| error)
+    }
+
+    // Keep an empty result distinct from transport or engine failure.
+    pub(crate) async fn outcome(&self) -> Result<Value, Value> {
+        Err(Value::String(match self.fetch().await {
+            Ok(Some(Ok(text))) => return Ok(Value::String(text)),
+            Ok(Some(Err(message))) => message,
             Ok(None) => self.message("search_failed").into(),
             Err(e) if e.is_timeout() => self.message("search_timeout").into(),
             Err(e) if e.is_connect() => self.message("search_unavailable").into(),
             Err(_) => self.message("search_failed").into(),
-        })
+        }))
     }
 
-    async fn fetch(&self) -> Result<Option<String>, reqwest::Error> {
+    async fn fetch(&self) -> Result<Option<Result<String, String>>, reqwest::Error> {
         let mut url = match url::Url::parse(&self.endpoint) {
             Ok(url) => url,
             Err(_) => return Ok(None),
@@ -173,10 +179,10 @@ impl Plan {
             .send()
             .await?;
         if !response.status().is_success() {
-            return Ok(Some(
+            return Ok(Some(Err(
                 self.message("search_http_failed")
                     .replace("${status}", response.status().as_str()),
-            ));
+            )));
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
@@ -190,7 +196,7 @@ impl Plan {
             .and_then(|value| self.format(&value)))
     }
 
-    fn format(&self, data: &Value) -> Option<String> {
+    fn format(&self, data: &Value) -> Option<Result<String, String>> {
         let failures = match data.get("unresponsive_engines") {
             Some(entries) => entries.as_array()?.len(),
             None => 0,
@@ -234,15 +240,15 @@ impl Plan {
                 .replace("${engines}", &failures.to_string())
                 .replace("${discarded}", &discarded.to_string());
             if count == 0 {
-                return Some(warning);
+                return Some(Err(warning));
             }
             lines.insert(0, format!("{warning}\n"));
         }
-        Some(if count == 0 {
+        Some(Ok(if count == 0 {
             self.message("no_search_results").to_owned()
         } else {
             lines.join("\n")
-        })
+        }))
     }
 }
 

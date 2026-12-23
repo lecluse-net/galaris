@@ -6,6 +6,8 @@ use super::*;
 mod calendar;
 mod console;
 mod documents;
+mod pause;
+mod writes;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Journey {
@@ -13,6 +15,8 @@ enum Journey {
     Calendar,
     Console,
     Documents,
+    Pause,
+    Writes,
 }
 
 const MODEL: &str = "fixture-native-claude-work";
@@ -50,6 +54,8 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let slot = Arc::new(std::sync::Mutex::new(String::new()));
     let directory = journey == Journey::Text && effort == "high";
     let upstream = match journey {
+        Journey::Writes => Router::new().route("/v1/messages", post(writes::serve)).with_state(slot.clone()),
+        Journey::Pause => Router::new().route("/v1/messages", post(pause::serve)).with_state((calls.clone(),slot.clone())),
         Journey::Calendar => Router::new().route("/v1/messages", post(calendar::serve)).with_state(slot.clone()),
         Journey::Console => Router::new().route("/v1/messages", post(console::serve)).with_state(slot.clone()),
         Journey::Documents => Router::new().route("/v1/messages", post(documents::serve)).with_state(slot.clone()),
@@ -137,6 +143,25 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
             .bind(agent).execute(&mut *tx).await.unwrap();
         assert_eq!(added.rows_affected(), 1);
     }
+    if journey == Journey::Pause {
+        sqlx::query("INSERT INTO public.role_privileges (role_id,privilege_id)
+            SELECT $1,id FROM public.privileges WHERE code IN ('MEMORY_ACCESS','MEMORY_EDIT','SKILL_ACCESS')")
+            .bind(role).execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO public.connections (service_id,agent_id,active)
+            SELECT id,$1,true FROM public.services WHERE code IN ('agent','memory','skills')")
+            .bind(agent).execute(&mut *tx).await.unwrap();
+        let skill: i32 = sqlx::query_scalar("INSERT INTO public.skills(code,label,owner_agent_id)
+            VALUES('pause-guide','Guide',$1) RETURNING id")
+            .bind(agent).fetch_one(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO public.agent_skills(agent_id,skill_id,active) VALUES($1,$2,true)")
+            .bind(agent).bind(skill).execute(&mut *tx).await.unwrap();
+        *slot.lock().unwrap() = skill.to_string();
+        let package = std::path::PathBuf::from(std::env::var_os("GALARIS_SKILLS_ROOT").unwrap())
+            .join(format!(".personal/{agent}/pause-guide"));
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("SKILL.md"),
+            "---\nname: pause-guide\ndescription: Synthetic instructions\n---\nPrivate amber marker\n").unwrap();
+    }
     tx.commit().await.unwrap();
 
     let shutdown = CancellationToken::new();
@@ -175,8 +200,24 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let client = transport.inner().unwrap();
     let base = "http://127.0.0.1:8000/api/work";
     if journey != Journey::Text {
-        let worker = tokio::spawn(native_text::serve(pool.clone(), Some(encryption.clone()), shutdown.clone()));
+        let stop = shutdown.child_token();
+        let mut worker = tokio::spawn(native_text::serve(pool.clone(), Some(encryption.clone()), stop.clone()));
         match journey {
+            Journey::Pause => {
+                let work = launch(client,base,agent,&bearer,PROMPT).await;
+                let url = format!("{base}/{work}");
+                for turn in [1, 3, 5] {
+                    Box::pin(pause::park(&pool,client,&url,&bearer,work,&calls,turn)).await;
+                    if turn == 5 {
+                        stop.cancel();
+                        worker.await.unwrap();
+                        worker = tokio::spawn(native_text::serve(pool.clone(), Some(encryption.clone()), shutdown.clone()));
+                    }
+                    response(client.post(format!("{url}/resume")).bearer_auth(&bearer),StatusCode::OK).await;
+                }
+                Box::pin(pause::finish(&pool,work,&calls)).await;
+            }
+            Journey::Writes => Box::pin(writes::journey(&pool,client,base,agent,&bearer,slot,owner,role)).await,
             Journey::Calendar => Box::pin(calendar::journey(&pool,client,base,agent,&bearer,slot)).await,
             Journey::Console => Box::pin(console::journey(&pool,client,base,agent,&bearer,&encryption,slot)).await,
             Journey::Documents => Box::pin(documents::journey(&pool,client,base,agent,&bearer,slot)).await,

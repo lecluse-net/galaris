@@ -44,6 +44,16 @@ fn failed() -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, "Browser rendering failed")
 }
 
+pub(super) async fn browser_token() -> Result<String, ApiError> {
+    let token = tokio::fs::read_to_string("/run/galaris-browser/token")
+        .await
+        .map_err(|_| failed())?;
+    if token.trim().len() < 16 {
+        return Err(failed());
+    }
+    Ok(token)
+}
+
 pub(crate) async fn render_browser(
     operation: &'static str,
     body: Value,
@@ -62,12 +72,7 @@ pub(crate) async fn render_browser(
     ) {
         return Err(failed());
     }
-    let token = tokio::fs::read_to_string("/run/galaris-browser/token")
-        .await
-        .map_err(|_| failed())?;
-    if token.trim().len() < 16 {
-        return Err(failed());
-    }
+    let token = browser_token().await?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

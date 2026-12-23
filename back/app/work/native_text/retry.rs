@@ -144,7 +144,9 @@ async fn lock(
                             AND t.data#>'{execution_scope,grants}'='[]'::jsonb))
                         AND NOT(p.data ?| ARRAY['agent_checkpoint','native_wait','native_text_only','native_children'])
                         AND jsonb_typeof(p.data#>'{native_tools,record}')='string'
-                        AND jsonb_typeof(p.data#>'{native_tools,recovery}')='string'
+                        AND (jsonb_typeof(p.data#>'{native_tools,recovery}')='string'
+                             OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'
+                                 AND p.data#>>'{native_text,claim,driver}'='claude_embedded'))
                         AND p.data#>'{native_tools,effects,0}' IS NOT NULL
                         AND t.requester_user_id=a.user_id)
                       OR ((p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'
@@ -158,14 +160,17 @@ async fn lock(
                             AND i.authority->'manual_driver'='true'::jsonb
                             AND t.requester_user_id=a.user_id AND t.project_task_id IS NULL
                             AND i.requester_user_id=t.requester_user_id
-                            AND NOT (p.data ?| ARRAY['agent_checkpoint','native_mutations','native_wait','native_text_only'])
-                            AND ((p.status='ERROR' AND p.data->'native_exec_forced'='true'::jsonb
+                            AND NOT (p.data ?| ARRAY['agent_checkpoint','native_wait','native_text_only'])
+                            AND ((p.status='CANCELLED' AND p.data ? 'native_pause_by'
+                                AND NOT (p.data ?| ARRAY['native_children','native_chat_work_link','native_synthesis_children'])
+                                AND (NOT p.data ? 'native_exec_forced' OR t.dispatch_result->>'driver_code'='claude_embedded'))
+                              OR (p.status='ERROR' AND NOT p.data ? 'native_mutations' AND p.data->'native_exec_forced'='true'::jsonb
                                AND t.dispatch_result->>'driver_code'='claude_embedded'
                                AND NOT (p.data ?| ARRAY['native_tools','native_children','native_chat_work_link'])
                                AND NOT EXISTS (SELECT FROM public.llm_calls c WHERE c.work_attempt_id=p.id
                                  AND (c.status='running' OR c.tool_calls<>'[]'::jsonb
                                       OR c.finish_reason IN ('tool_use','pause_turn'))))
-                              OR (p.status='WAITING_CHILDREN' AND p.attempt_number=2
+                              OR (p.status='WAITING_CHILDREN' AND NOT p.data ? 'native_mutations' AND p.attempt_number=2
                                 AND (NOT p.data ? 'native_exec_forced' OR t.dispatch_result->>'driver_code'='claude_embedded')
                                 AND EXISTS (SELECT FROM public.llm_calls c
                                    WHERE c.work_attempt_id=p.id AND c.work_id=t.id AND c.agent_id=t.agent_id

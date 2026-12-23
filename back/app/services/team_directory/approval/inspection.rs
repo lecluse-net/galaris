@@ -14,6 +14,12 @@ pub(crate) struct Grant {
 }
 
 impl Grant {
+    pub(crate) async fn verify_calls(
+        self, db: &mut Tx<'_>, args: Value, result: &Value,
+    ) -> Result<(), InferenceError> {
+        crate::app::llm::inspection::verify_list(db, self.owner, self.members, args, result).await
+    }
+
     pub(crate) fn scope_hash(&self) -> Result<[u8; 32], InferenceError> {
         use sha2::{Digest, Sha256};
         Ok(Sha256::digest(serde_json::to_vec(self).map_err(|_| InferenceError::Storage)?).into())

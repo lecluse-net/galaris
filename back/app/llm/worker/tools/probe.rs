@@ -24,7 +24,24 @@ pub(super) async fn prepare(
     let Context::Work { claim, lease_token } = &turn.context else {
         return Err(DENIED);
     };
-    let probe = Box::pin(Probe::admit(tx, &turn.context, &binding, &call, key)).await?;
+    let admitted = Box::pin(Probe::admit(tx, &turn.context, &binding, &call, key)).await;
+    if claim.driver == work::inference::WorkDriver::ClaudeEmbedded && native::browser::direct(&binding) {
+        // Only failures known before reservation are safe to report as
+        // rejected. A lost response after a click may hide a real effect.
+        let refusal = match &admitted {
+            Err(InferenceError::InvalidRequest(_)) => Some(
+                "Invalid browser arguments. Use the session_id from browser_open and an exact element ref from the latest page. For URLs use HTTP or HTTPS without credentials."
+            ),
+            Ok(Probe::Browser(_)) if !crate::app::browser::session::executor_configured().await => Some(
+                "The browser executor is not configured for this installation. No browser action ran. Do not retry until it is available."
+            ),
+            _ => None,
+        };
+        if let Some(message) = refusal {
+            return turn.reject_local(tx, key, chain, call, binding, message).await;
+        }
+    }
+    let probe = admitted?;
     if matches!(probe, Probe::Command(_)) {
         work::inference::tool_effects::reserve_external(tx, claim, *lease_token, &call, &binding)
             .await?;
@@ -97,6 +114,11 @@ impl Pending {
         if now.signature() != signature {
             return Err(DENIED);
         }
+        let (result, rejected) = match result {
+            Outcome::Completed(value) => (value, false),
+            Outcome::Rejected(message) if matches!(now, Probe::Search(_)) => (message, true),
+            _ => return Err(DENIED),
+        };
         if matches!(now, Probe::Observation(_)) {
             native::browser::bind_observation(&mut binding, &result)?;
             let batch = Batch {
@@ -140,7 +162,8 @@ impl Pending {
             result
         };
         let first = chain.reads.len();
-        chain.record(call, binding, Outcome::Completed(result), None)?;
+        let outcome = if rejected { Outcome::Rejected(result) } else { Outcome::Completed(result) };
+        chain.record(call, binding, outcome, None)?;
         chain.reads.last_mut().ok_or(STORAGE)?.attachment = attachment;
         turn.trace_tools(&mut tx, &chain.reads[first..]).await?;
         let next = turn.advance(&mut tx, chain, first, key).await?;

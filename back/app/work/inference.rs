@@ -772,8 +772,12 @@ pub(super) async fn authorize_step_in(
                          AND work.topic_id IS NULL AND work.contact_memory_item_id IS NULL
                          AND attempt.data->'native_restore_from'=to_jsonb(earlier.id)
                          AND attempt.data#>'{native_text,claim,run_id}'=earlier.data#>'{native_text,claim,run_id}'
-                         AND attempt.data#>'{native_tools,effects}'=earlier.data#>'{native_tools,effects}'
-                         AND jsonb_typeof(attempt.data#>'{native_tools,recovery}')='string')
+                         AND ((attempt.data#>'{native_tools,effects}'=earlier.data#>'{native_tools,effects}'
+                               AND jsonb_typeof(attempt.data#>'{native_tools,recovery}')='string')
+                           OR (earlier.status='CANCELLED' AND earlier.data ? 'native_pause_by'
+                               AND earlier.data#>>'{native_text,claim,driver}'='claude_embedded'
+                               AND (earlier.data#>'{native_text,claim}')-'attempt_id'=(attempt.data#>'{native_text,claim}')-'attempt_id'
+                               AND attempt.data#>'{native_tools,effects}' @> (earlier.data#>'{native_tools,effects}'))))
                     OR (earlier.status='WAITING_CHILDREN' AND earlier.attempt_number=2
                          AND NOT earlier.data ? 'native_mutations'
                          AND earlier.data ? 'native_tools' AND work.requester_user_id=agent.user_id
@@ -1301,6 +1305,14 @@ async fn valid_forced_dispatch_in(
                           AND p.data#>>'{native_text,claim,driver}'=$4
                           AND (p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id'
                           AND NOT (a.data ?| ARRAY['native_tools','native_wait','native_mutations','agent_checkpoint']))
+                          OR ($4='claude_embedded' AND p.status='CANCELLED' AND p.data ? 'native_pause_by'
+                          AND p.data#>>'{native_text,claim,driver}'=$4
+                          AND (p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id'
+                          AND NOT (p.data ?| ARRAY['native_wait','agent_checkpoint','native_children'])
+                          AND ((NOT (p.data ?| ARRAY['native_tools','native_mutations']) AND NOT a.data ? 'native_restore_from')
+                            OR (a.data->'native_restore_from'=to_jsonb(p.id)
+                              AND p.data#>'{native_tools,effects,0}' IS NOT NULL
+                              AND a.data#>'{native_tools,effects}' @> (p.data#>'{native_tools,effects}'))))
                           OR ($4='claude_embedded' AND p.status='ERROR'
                           AND p.data#>>'{native_text,claim,driver}'=$4
                           AND p.data#>'{native_text,claim,run_id}'=a.data#>'{native_text,claim,run_id}'

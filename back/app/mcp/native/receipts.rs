@@ -39,7 +39,7 @@ impl ToolReceipt {
             text if self.binding.ask && approval::is_refused(&self.binding, text) => {
                 Some("permission_denied")
             }
-            team_directory::TEAM_NOT_FOUND_MESSAGE => Some("not_found"),
+            team_directory::TEAM_NOT_FOUND_MESSAGE | READ_UNAVAILABLE => Some("not_found"),
             _ => None,
         }
     }
@@ -51,6 +51,24 @@ impl ToolReceipt {
         key: &Encryption,
     ) -> Result<(), InferenceError> {
         use crate::app::mcp::native;
+        // A refused lookup contains no resource data. Recheck the live
+        // account and scope, without requiring the target to stay absent.
+        if self.rejected && !self.binding.ask && self.approval.is_none()
+            && self.attachment.is_none() && self.memory_query.is_none() && self.catalogue_change.is_none()
+            && self.content == READ_UNAVAILABLE
+            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+        {
+            if self.call.policy != EffectPolicy::Read {
+                let (claim, _) = context.work()?;
+                crate::app::work::inference::tool_effects::verify(
+                    tx, claim, &self.call, &self.binding, &self.content,
+                ).await?;
+            }
+            return match admit(tx, context, &self.binding, &self.call).await?.1 {
+                Permit::Inspect(..) | Permit::Process(..) | Permit::DocumentRead(_) | Permit::Analysis(_) => Ok(()),
+                _ => Err(InferenceError::Forbidden),
+            };
+        }
         // A pre-dispatch rejection contains no tool output or grant. Its
         // sealed call still belongs to this run, even after a worker restart.
         if self.rejected_batch() {
@@ -89,6 +107,48 @@ impl ToolReceipt {
                 .then_some(())
                 .ok_or(InferenceError::Forbidden);
         }
+        if !self.rejected && !self.binding.ask && self.approval.is_none()
+            && self.call.policy == EffectPolicy::Read
+            && self.binding.name == "contact_list"
+            && !self.call.arguments.contains_key("service_code")
+            && !self.call.arguments.contains_key("address_book_connection_id")
+            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+        {
+            let current = Box::pin(dispatch(tx, context, &self.binding, &self.call, Some(key), false)).await?;
+            return match current {
+                Outcome::Completed(page) if page == self.content
+                    || contact_page_grew(&self.content, &page) => Ok(()),
+                _ => Err(InferenceError::Forbidden),
+            };
+        }
+        if !self.rejected && !self.binding.ask && self.approval.is_none()
+            && self.call.policy == EffectPolicy::Read
+            && self.binding.name == caps::FILE_LIST.name
+            && self.call.arguments.get("uri").and_then(Value::as_str) == Some("galaris://work/")
+            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+        {
+            let current = Box::pin(dispatch(tx, context, &self.binding, &self.call, Some(key), false)).await?;
+            return match current {
+                Outcome::Completed(page) if page == self.content
+                    || crate::app::file_share::resource_directory::same_work_page(&self.content, &page) => Ok(()),
+                _ => Err(InferenceError::Forbidden),
+            };
+        }
+        if !self.rejected && !self.binding.ask && self.approval.is_none()
+            && self.binding.name == caps::Inspection::Calls.tool().name
+            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+        {
+            let (_, Permit::Inspect(caps::Inspection::Calls, grant)) =
+                admit(tx, context, &self.binding, &self.call).await?
+            else { return Err(InferenceError::Forbidden) };
+            if self.call.policy != EffectPolicy::Read {
+                let (claim, _) = context.work()?;
+                crate::app::work::inference::tool_effects::verify(
+                    tx, claim, &self.call, &self.binding, &self.content,
+                ).await?;
+            }
+            return grant.verify_calls(tx, console::work::inspection_input(context, &self.call), &self.content).await;
+        }
         if let Some(request) = self.approval {
             native::verify_approved_receipt(
                 tx,
@@ -112,4 +172,39 @@ impl ToolReceipt {
             .await
         }
     }
+}
+
+// Searching before creation is required. The new contact may now match the
+// search. Reuse only a sealed local page after a fresh authorized query,
+// keeping every observed card in order, including its owner and identities.
+fn contact_page_grew(previous: &Value, current: &Value) -> bool {
+    let (Some(old), Some(new), Some(total), Some(now)) = (
+        previous["items"].as_array(), current["items"].as_array(),
+        previous["total"].as_u64(), current["total"].as_u64(),
+    ) else { return false };
+    if now <= total || previous["limit"] != current["limit"]
+        || previous["offset"] != current["offset"] || new.len() < old.len()
+    {
+        return false;
+    }
+    let mut visible = new.iter();
+    old.iter().all(|card| visible.any(|item| item == card))
+}
+
+#[test]
+fn contact_search_accepts_additions_but_fences_changed_or_hidden_cards() {
+    use serde_json::json;
+    let card = json!({"owner_agent_id":1,"memory_item_id":"first","display_name":"Example"});
+    let added = json!({"owner_agent_id":1,"memory_item_id":"second","display_name":"Another"});
+    let page = |items: Value, total: usize| json!({"items":items,"total":total,"offset":0,"limit":10,"has_more":false});
+    let before = page(json!([card]), 1);
+    let mut after = page(json!([added,card]), 2);
+    assert!(contact_page_grew(&page(json!([]), 0), &before));
+    assert!(contact_page_grew(&before, &after));
+    assert!(!contact_page_grew(&before, &page(json!([added]), 2)));
+    after["items"][1]["owner_agent_id"] = json!(2);
+    assert!(!contact_page_grew(&before, &after));
+    after["items"][1] = card;
+    after["items"][1]["display_name"] = json!("Edited");
+    assert!(!contact_page_grew(&before, &after));
 }

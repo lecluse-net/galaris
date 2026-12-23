@@ -417,6 +417,24 @@ impl Turn {
         Box::pin(self.execute_batch(store, tx, call_id, inference, encryption, chain, batch)).await
     }
 
+    // Seal a pre-dispatch refusal under the same operation and account as
+    // a local mutation, so replay can verify it without running the action.
+    async fn reject_local(
+        &self, tx: &mut Tx<'_>, key: &Encryption, mut chain: Chain,
+        call: EffectCall, binding: Binding, message: &'static str,
+    ) -> Result<Progress, InferenceError> {
+        let Context::Work { claim, lease_token } = &self.context else {
+            return Err(InferenceError::Forbidden);
+        };
+        let first = chain.reads.len();
+        let content = json!(message);
+        work::inference::tool_effects::reserve(tx, claim, *lease_token, &call, &binding).await?;
+        work::inference::tool_effects::finish(tx, claim, &call, &binding, &content).await?;
+        chain.record(call, binding, Outcome::Rejected(content), None)?;
+        self.trace_tools(tx, &chain.reads[first..]).await?;
+        Ok(Progress::Continue(self.advance(tx, chain, first, key).await?))
+    }
+
     async fn execute_batch(
         &self,
         store: &InferenceStore,
@@ -572,7 +590,17 @@ impl Turn {
             let key = encryption.ok_or(InferenceError::Forbidden)?;
             self.verify(tx, Some(key)).await?;
             let (call, binding) = batch.queued.pop_front().ok_or(InferenceError::Forbidden)?;
-            let id = native::delegate(tx, &self.context, &binding, &call, key, store).await?;
+            let id = match native::delegate(tx, &self.context, &binding, &call, key, store).await {
+                Err(InferenceError::InvalidRequest(_)) if call.tool_name == "work_run"
+                    && matches!(&self.context, Context::Work { claim, .. }
+                        if claim.driver == work::inference::WorkDriver::ClaudeEmbedded) => {
+                    // The launcher rolled back its savepoint. No child was started.
+                    return self.reject_local(tx, key, chain, call, binding,
+                        "No child Work was started. Check the target against agent_list and provide a non-empty objective. Do not repeat this request."
+                    ).await;
+                }
+                result => result?,
+            };
             chain.record(
                 call,
                 binding,

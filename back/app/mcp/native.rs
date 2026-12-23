@@ -1490,17 +1490,25 @@ impl Tool {
                 let (service, connection) = caps::work_progress_access(tx, agent, read).await?;
                 // The catalogue holds the Work lock and checks its lease again
                 // against PostgreSQL before returning any definition.
-                let (_, lease_token) = context.work()?;
+                let (claim, lease_token) = context.work()?;
                 let active = access.work()?;
                 if active.lease_token != *lease_token || active.lease_until <= chrono::Utc::now() {
                     return Err(InferenceError::Forbidden);
                 }
                 if read {
+                    let mut schema = serde_json::json!({"additionalProperties":false,
+                        "properties":{"work_id":{"type":"string"}},"type":"object"});
+                    let description = if claim.driver == WorkDriver::ClaudeEmbedded {
+                        "Read this Work's state, progress and diagnostics with {}. For another visible Work, pass its exact galaris://work/<uuid> URI as work_id. Tracked leaves may inspect only themselves."
+                    } else {
+                        schema["required"] = serde_json::json!(["work_id"]);
+                        caps::WORK_GET.description
+                    };
                     (
                         service,
                         connection,
-                        caps::WORK_GET.description,
-                        serde_json::json!({"additionalProperties":false,"properties":{"work_id":{"type":"string"}},"required":["work_id"],"type":"object"}),
+                        description,
+                        schema,
                         None,
                         Permit::WorkGet,
                     )
@@ -2061,6 +2069,16 @@ async fn invoke_admitted(
     Ok(outcome)
 }
 
+// Only an omitted target selects the authenticated Work. A malformed or
+// inaccessible explicit target must never silently select another resource.
+fn work_read_uri(claim: &WorkClaim, call: &EffectCall) -> Option<String> {
+    match call.arguments.len() {
+        0 if claim.driver == WorkDriver::ClaudeEmbedded => Some(format!("galaris://work/{}", claim.work_id)),
+        1 => call.arguments.get("work_id")?.as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
 /// Never redispatch a mutation to check a receipt. A directory page can be
 /// regenerated locally. Deny release if the current view no longer matches.
 pub(crate) async fn verify_receipt(
@@ -2183,18 +2201,14 @@ pub(crate) async fn verify_receipt_with_key(
         && result.as_str() != Some(INVALID_TOOL_ARGUMENTS)
     {
         let (_, permit) = admit(tx, context, binding, call).await?;
-        if !matches!(permit, Permit::WorkGet) || call.arguments.len() != 1 {
+        if !matches!(permit, Permit::WorkGet) {
             return Err(InferenceError::Forbidden);
         }
-        let uri = call
-            .arguments
-            .get("work_id")
-            .and_then(Value::as_str)
-            .ok_or(InferenceError::Forbidden)?;
         let (claim, lease_token) = context.work()?;
+        let uri = work_read_uri(claim, call).ok_or(InferenceError::Forbidden)?;
         // Work progress can legitimately advance between the read and
         // publication, including through work_update in this very turn.
-        return crate::app::work::progress::verify_read(tx, claim, *lease_token, uri, result).await;
+        return crate::app::work::progress::verify_read(tx, claim, *lease_token, &uri, result).await;
     }
     if call.policy == EffectPolicy::Read {
         #[cfg(target_os = "linux")]
@@ -2417,7 +2431,7 @@ pub(crate) async fn verify_receipt_with_key(
     }
     if let Permit::Inspect(op, grant) = permit {
         let current = grant
-            .read(tx, op, Value::Object(call.arguments.clone()))
+            .read(tx, op, console::work::inspection_input(context, call))
             .await?;
         return (result.as_str() == Some(current.as_str()))
             .then_some(())
@@ -2504,6 +2518,7 @@ pub(crate) async fn verify_receipt_with_key(
 
 const INVALID_TOOL_ARGUMENTS: &str = "Invalid tool arguments. Check the input schema.";
 const PROJECT_REJECTED: &str = "Project task unavailable or changed. Check current access and version.";
+const READ_UNAVAILABLE: &str = "Resource unavailable in this agent's scope. Use a current reference from an authorized listing. Do not retry this reference or infer that the resource exists.";
 
 async fn dispatch(
     tx: &mut Tx<'_>,
@@ -2516,6 +2531,19 @@ async fn dispatch(
     // Keep permission checks off the large dispatch frame. Receipt replay
     // can otherwise exhaust the local worker stack while binding a recipient.
     let admitted = admit(tx, context, binding, call).await?;
+    // Only these lookups have no external effect. Admission, lease and
+    // binding errors above must still stop the turn.
+    let lookup = matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+        && matches!(admitted.1, Permit::Inspect(..) | Permit::Process(..) | Permit::DocumentRead(_) | Permit::Analysis(_));
+    if lookup {
+        return match Box::pin(dispatch_admitted(
+            tx, context, binding, call, encryption, record_access, admitted,
+        )).await {
+            Err(InferenceError::Forbidden) => Ok(Outcome::Rejected(Value::String(READ_UNAVAILABLE.into()))),
+            Err(InferenceError::InvalidRequest(_)) => Ok(Outcome::Rejected(Value::String(INVALID_TOOL_ARGUMENTS.into()))),
+            result => result,
+        };
+    }
     Box::pin(dispatch_admitted(
         tx, context, binding, call, encryption, record_access, admitted,
     ))
@@ -2693,10 +2721,19 @@ async fn dispatch_admitted(
             }
         }
         Permit::Source(read, _) => {
+            // Resolve only the discovery root, after admission. Never infer
+            // a provider from a cursor or rewrite the signed call arguments.
+            let mut args = call.arguments.clone();
+            if read.name() == caps::FILE_LIST.name
+                && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+                && !args.contains_key("uri") && !args.contains_key("cursor")
+            {
+                args.insert("uri".into(), Value::String("galaris://".into()));
+            }
             read.call(
                 tx,
                 binding.agent,
-                call.arguments.clone(),
+                args,
                 &sources::packaged(binding.agent).ok_or(InferenceError::Forbidden)?,
             )
             .await?
@@ -3002,7 +3039,7 @@ async fn dispatch_admitted(
         }
         Permit::Inspect(op, grant) => Outcome::Completed(Value::String(
             grant
-                .read(tx, op, Value::Object(call.arguments.clone()))
+                .read(tx, op, console::work::inspection_input(context, call))
                 .await?,
         )),
         Permit::DocumentRead(permit) => match permit.read(tx, &call.arguments).await {
@@ -3057,13 +3094,8 @@ async fn dispatch_admitted(
         }
         Permit::WorkGet => {
             let (claim, lease_token) = context.work()?;
-            if let Some(uri) = call
-                .arguments
-                .get("work_id")
-                .and_then(Value::as_str)
-                .filter(|_| call.arguments.len() == 1)
-            {
-                match crate::app::work::progress::read(tx, claim, *lease_token, uri).await {
+            if let Some(uri) = work_read_uri(claim, call) {
+                match crate::app::work::progress::read(tx, claim, *lease_token, &uri).await {
                     Ok(value) => Outcome::Completed(value),
                     Err(InferenceError::InvalidRequest(_)) => invalid(),
                     Err(error) => return Err(error),
@@ -3072,6 +3104,8 @@ async fn dispatch_admitted(
                 invalid()
             }
         }
+        Permit::Delegate(_) if binding.name == caps::PEER_MESSAGE.name && !is_peer(call)
+            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded) => invalid(),
         Permit::ProcessInputs(_) | Permit::ProcessRespond(_) | Permit::Choice(_) | Permit::Screenshot
         | Permit::Delegate(_)
         | Permit::WorkRun(_)

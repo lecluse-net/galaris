@@ -47,7 +47,8 @@ const LIST: &str = concat!(
     SELECT c.id FROM supervisable_calls s JOIN public.llm_calls c USING(id)
     JOIN public.agents a ON c.agent_id=a.id AND a.deleted_at IS NULL
     WHERE ($3::integer[] IS NULL OR a.id=ANY($3)) AND c.status <> 'running'
-    AND c.started_at BETWEEN $4 AND $5 ORDER BY c.started_at DESC,c.id DESC LIMIT $6
+    AND c.started_at BETWEEN $4 AND $5 AND ($7::uuid[] IS NULL OR c.id=ANY($7))
+    ORDER BY c.started_at DESC,c.id DESC LIMIT $6
     FOR SHARE OF c,a"
 );
 const DETAIL:&str=concat!(include_str!("../call_visibility.sql"),",
@@ -86,6 +87,47 @@ struct Trace {
     process_run: Option<Value>,
 }
 
+async fn list_ids(
+    db: &mut PgConnection, owner: Option<i32>, members: Option<Vec<i32>>,
+    args: Value, observed: Option<Vec<Uuid>>,
+) -> Result<Vec<Uuid>, Error> {
+    let invalid = || Error::InvalidRequest("Invalid inspection arguments.");
+    let w: Window = serde_json::from_value(args).map_err(|_| invalid())?;
+    if w.date_debut > w.date_fin || !(1..=100).contains(&w.limit) {
+        return Err(invalid());
+    }
+    let ids = sqlx::query_scalar::<_, Uuid>(LIST)
+        .bind(owner)
+        .bind(PRIVATE_REQUEST_FIELD)
+        .bind(members)
+        .bind(w.date_debut)
+        .bind(w.date_fin)
+        .bind(w.limit)
+        .bind(observed)
+        .fetch_all(db)
+        .await
+        .map_err(|_| Error::Storage)?;
+    Ok(ids)
+}
+
+// New calls may have displaced the sealed page. Every observed ID must
+// still be visible in the original window and in the original order.
+pub(crate) async fn verify_list(
+    db: &mut PgConnection,
+    owner: Option<i32>,
+    members: Option<Vec<i32>>,
+    args: Value,
+    result: &Value,
+) -> Result<(), Error> {
+    let ids: Vec<Uuid> = serde_json::from_str(result.as_str().ok_or(Error::Forbidden)?)
+        .map_err(|_| Error::Forbidden)?;
+    if ids.len() > 100 || json!(ids).to_string() != *result {
+        return Err(Error::Forbidden);
+    }
+    let visible = list_ids(db, owner, members, args, Some(ids.clone())).await?;
+    (visible == ids).then_some(()).ok_or(Error::Forbidden)
+}
+
 pub(crate) async fn inspect(
     db: &mut PgConnection,
     owner: Option<i32>,
@@ -95,20 +137,7 @@ pub(crate) async fn inspect(
 ) -> Result<String, Error> {
     let invalid = || Error::InvalidRequest("Invalid inspection arguments.");
     if list {
-        let w: Window = serde_json::from_value(args).map_err(|_| invalid())?;
-        if w.date_debut > w.date_fin || !(1..=100).contains(&w.limit) {
-            return Err(invalid());
-        }
-        let ids = sqlx::query_scalar::<_, Uuid>(LIST)
-            .bind(owner)
-            .bind(PRIVATE_REQUEST_FIELD)
-            .bind(members)
-            .bind(w.date_debut)
-            .bind(w.date_fin)
-            .bind(w.limit)
-            .fetch_all(db)
-            .await
-            .map_err(|_| Error::Storage)?;
+        let ids = list_ids(db, owner, members, args, None).await?;
         return Ok(json!(ids).to_string());
     }
     let input: Selection = serde_json::from_value(args).map_err(|_| invalid())?;

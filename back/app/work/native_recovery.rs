@@ -220,6 +220,67 @@ pub(super) async fn hold_target(
     id: Uuid,
     lock: bool,
 ) -> Result<Option<Uuid>, sqlx::Error> {
+    // Claude generations are detached from the parent inference. Only pause
+    // while the gateway is waiting for the model, between committed effects.
+    // Never advertise Rig's single-call recovery for an SDK session.
+    let mut claude = String::from(
+        r#"SELECT a.id FROM public.work w
+        JOIN public.work_attempts a ON a.work_id=w.id AND a.lease_token=w.lease_token
+        JOIN public.llm_inferences i ON i.id=CASE WHEN pg_input_is_valid(a.data#>>'{native_text,inference_id}','uuid')
+          THEN (a.data#>>'{native_text,inference_id}')::uuid END
+        JOIN public.llm_inference_attempts ia ON ia.inference_id=i.id AND ia.number=i.generation
+        WHERE w.id=$1 AND w.status='EXEC' AND NOT w.paused AND NOT w.cancel_requested
+          AND w.deleted_at IS NULL AND w.lease_owner=$2 AND w.lease_expires_at>clock_timestamp()
+          AND w.parent_id IS NULL AND w.goal_id IS NULL AND w.source_work_id IS NULL
+          AND w.project_task_id IS NULL AND w.topic_id IS NULL AND w.contact_memory_item_id IS NULL
+          AND w.requester_user_id=(SELECT user_id FROM public.agents WHERE id=w.agent_id AND deleted_at IS NULL)
+          AND w.requester_agent_id IS NULL AND NOT w.ai AND NOT w.auto_approve AND w.plan IS NULL
+          AND w.messenger_connection_id IS NULL AND w.message_platform IS NULL
+          AND w.messenger_message_id IS NULL AND w.message_group_id IS NULL
+          AND (w.messages IS NULL OR w.messages='[]')
+          AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=w.id)
+          AND w.data->>'organization'='direct' AND w.data->'_agent_run_identity'=a.data->'agent_run'
+          AND a.phase='DISPATCH' AND a.worker_id=$2 AND a.attempt_number=w.attempt_count
+          AND a.status='CLAIMED' AND a.finished_at IS NULL
+          AND a.data#>>'{agent_run,driver_code}'='claude_embedded'
+          AND NOT a.data ?| ARRAY['native_pending_effect','native_wait','native_children',
+              'native_synthesis_children','native_chat_work_link','native_text_only','agent_checkpoint']
+          AND (a.data->'native_exec_forced'='true' OR
+              (w.data#>'{execution_scope,grants}'='[]' AND w.dispatch_result#>>'{decision,route}'='EXEC'
+               AND w.dispatch_result#>>'{decision,organization}'='direct'
+               AND w.dispatch_result#>>'{decision_inference,inference_id}' IS NOT NULL))
+          AND NOT EXISTS (SELECT FROM public.work child WHERE child.parent_id=w.id OR child.source_work_id=w.id)
+          AND (NOT a.data ? 'native_mutations' OR a.data ? 'native_tools')
+          AND (NOT a.data ? 'native_tools' OR (a.data#>'{native_tools,effects,0}' IS NOT NULL
+               AND jsonb_typeof(a.data#>'{native_tools,record}')='string'))
+          AND i.status='running' AND ia.status='running' AND ia.lease_expires_at>clock_timestamp()
+          AND i.authority->'manual_driver'='true' AND i.requester_user_id=w.requester_user_id
+          AND i.authority#>'{origin_claim,lease_token}'=to_jsonb(w.lease_token)
+          AND i.authority#>'{origin_claim,claim}'=a.data#>'{native_text,claim}'
+          AND EXISTS (SELECT FROM public.llm_calls c
+              JOIN public.llm_call_events e ON e.call_id=c.id AND e.sequence=1
+              WHERE c.work_id=w.id AND c.work_attempt_id=a.id AND c.agent_id=w.agent_id
+                AND c.agent_run_id::text=a.data#>>'{agent_run,request_run_id}'
+                AND c.purpose='agent.exec' AND c.status='running' AND c.deleted_at IS NULL
+                AND c.inference_attempt_id IS NULL AND c.tool_calls='[]'
+                AND e.payload#>'{producer,parent,attempt_id}'=to_jsonb(ia.id))
+          AND (SELECT count(*) FROM public.llm_calls c WHERE c.work_id=w.id
+              AND c.agent_id=w.agent_id AND c.purpose IN ('agent.exec','memory.conversation_summary')
+              AND c.agent_run_id::text=a.data#>>'{agent_run,request_run_id}')
+              < CASE WHEN jsonb_typeof(a.data#>'{agent_run,request_limit}')='number'
+                THEN (a.data#>>'{agent_run,request_limit}')::numeric ELSE 0 END"#,
+    );
+    if lock {
+        claude.push_str(" FOR UPDATE OF a");
+    }
+    if let Some(attempt) = sqlx::query_scalar(&claude)
+        .bind(id)
+        .bind(super::native_text::WORKER)
+        .fetch_optional(&mut *db)
+        .await?
+    {
+        return Ok(Some(attempt));
+    }
     let mut eligible=format!("{ACTIVE}
         AND w.parent_id IS NULL AND w.goal_id IS NULL AND w.source_work_id IS NULL
         AND w.requester_user_id IS NOT NULL AND w.requester_agent_id IS NULL

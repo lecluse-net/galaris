@@ -94,7 +94,11 @@ pub(crate) async fn lock_source(
               THEN a.data#>'{native_tools,effects}' ELSE '[]' END) e
              WHERE NOT COALESCE(e->>'tool_name' IN ('agent_list','agent_get','team_list','team_members')
                   AND e->>'policy'='read' AND e->>'rejected'='false' AND e->>'request_id' IS NULL,false))))))
-        AND w.data->>'organization'='direct' AND NOT w.ai AND NOT w.auto_approve
+        -- A recorded milestone can change direct to tracked during a fixed
+        -- Claude catalogue. Invocation always passes false and stays direct-only.
+        AND (w.data->>'organization'='direct' OR ($5 AND w.data->>'organization'='tracked'
+            AND a.data#>'{native_tools,effects}' @> '[{\"tool_name\":\"work_update\",\"rejected\":false}]'::jsonb))
+        AND NOT w.ai AND NOT w.auto_approve
         AND w.topic_id IS NULL AND w.contact_memory_item_id IS NULL AND w.agent_id=$4
         AND NOT EXISTS(SELECT FROM public.work c WHERE c.parent_id=w.id OR c.source_work_id=w.id)
         FOR SHARE OF a,w",
