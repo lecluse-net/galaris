@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::app::{
     harness::contracts::{AIMessage, MessageType, StreamMode},
     llm::store::{files, stream},
-    services::team_directory::DirectoryRead,
+    mcp::native::console::work::WorkTool,
 };
 
 use super::{
@@ -37,7 +37,7 @@ const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 enum PublicEvent {
     Text(String),
     Thinking { block: Uuid, delta: String, complete: bool },
-    Activity { read: DirectoryRead, reference: Uuid, outcome: Option<bool> },
+    Activity { read: WorkTool, reference: Uuid, outcome: Option<bool> },
 }
 
 impl PublicEvent {
@@ -120,7 +120,7 @@ impl Preview {
                 if let Some(read) = message
                     .tool_name
                     .as_deref()
-                    .and_then(DirectoryRead::from_name)
+                    .and_then(WorkTool::from_name)
                 {
                     let id = message.tool_call_external_id.as_deref().unwrap_or_default();
                     self.push(PublicEvent::Activity {

@@ -182,6 +182,7 @@ async fn provider(
 enum Scenario {
     EnabledThenDisabled,
     TeamDisappears,
+    MixedTeamDisappears,
 }
 
 #[tokio::test]
@@ -208,7 +209,17 @@ async fn exercise_directory(scenario: Scenario) {
     let upstream_url = format!("http://{}/v1", listener.local_addr().unwrap());
     let room = Room::create(&pool, &upstream_url).await;
     let directory = seed_connection(&pool, &room).await;
-    if matches!(scenario, Scenario::TeamDisappears) {
+    if matches!(scenario, Scenario::MixedTeamDisappears) {
+        sqlx::query("DELETE FROM agent_skills WHERE agent_id=$1 AND NOT active")
+            .bind(room.agent_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    if matches!(
+        scenario,
+        Scenario::TeamDisappears | Scenario::MixedTeamDisappears
+    ) {
         sqlx::query(
             "INSERT INTO public.connection_function_state (connection_id,function_name,enabled,state)
              VALUES ($1,'agent_list',false,'disabled')",
@@ -231,8 +242,11 @@ async fn exercise_directory(scenario: Scenario) {
     let probe = Arc::new(Probe {
         search,
         team_id,
-        delete_team_before_members: matches!(scenario, Scenario::TeamDisappears)
-            .then(|| pool.clone()),
+        delete_team_before_members: matches!(
+            scenario,
+            Scenario::TeamDisappears | Scenario::MixedTeamDisappears
+        )
+        .then(|| pool.clone()),
         requests: Mutex::new(Vec::new()),
         gateway: Mutex::new(Vec::new()),
     });
@@ -289,7 +303,16 @@ async fn exercise_directory(scenario: Scenario) {
             Scenario::EnabledThenDisabled => {
                 qualify(&pool, &room, &encryption, &probe, human, directory).await
             }
-            Scenario::TeamDisappears => missing::qualify(&pool, &room, &encryption, &probe).await,
+            Scenario::TeamDisappears | Scenario::MixedTeamDisappears => {
+                missing::qualify(
+                    &pool,
+                    &room,
+                    &encryption,
+                    &probe,
+                    matches!(scenario, Scenario::MixedTeamDisappears),
+                )
+                .await
+            }
         }
     })
     .catch_unwind()
@@ -330,6 +353,7 @@ pub(super) async fn seed_connection(pool: &PgPool, room: &Room) -> i32 {
     .fetch_one(pool)
     .await
     .unwrap();
+    directory_only(pool, connection).await;
     sqlx::query(
         "INSERT INTO public.connection_function_state (connection_id,function_name,enabled,state)
                  VALUES ($1,'team_list',true,'enabled'),($1,'team_members',true,'enabled')",

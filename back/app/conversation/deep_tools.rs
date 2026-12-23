@@ -32,6 +32,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
 
 pub(crate) mod accounting;
+pub(crate) mod native;
 #[cfg(test)]
 mod tests;
 
@@ -314,6 +315,37 @@ pub(super) async fn validate_terminal_checkpoint(
         return Err(InferenceError::Forbidden);
     }
     let journal = journal(Some(&checkpoint), encryption, claim)?;
+    if let Some(first) = journal.calls().next()
+        && let Ok(Recovery::ReuseReceipt { receipt, .. }) = journal.recovery(first)
+        && receipt.get("native").is_some()
+    {
+        let requester = authorize_deep(db, claim, Some(encryption))
+            .await?
+            .requester_user_id
+            .ok_or(InferenceError::Forbidden)?;
+        let context = crate::app::mcp::native::Context::Deep {
+            claim: claim.clone(),
+            requester,
+            key: Some(encryption.clone()),
+        };
+        let records = Box::pin(native::receipts(db, encryption, claim, &context)).await?;
+        let messages: Vec<_> = result
+            .messages
+            .iter()
+            .filter(|m| m.tool_call_external_id.is_some())
+            .collect();
+        if messages.len() != records.len()
+            || messages.iter().zip(&records).any(|(m, r)| {
+                m.tool_call_external_id.as_deref() != Some(r.call.tool_call_id.as_str())
+                    || m.tool_name.as_deref() != Some(r.call.tool_name.as_str())
+                    || m.success == r.rejected
+                    || m.stream_complete != Some(true)
+            })
+        {
+            return Err(InferenceError::Forbidden);
+        }
+        return Ok(true);
+    }
     let mut verified = BTreeSet::new();
     let mut bindings = BTreeMap::new();
     let mut lists = Vec::new();
@@ -855,6 +887,13 @@ fn snapshot(
     encryption: &Encryption,
     claim: &DeepClaim,
 ) -> Result<String, InferenceError> {
+    snapshot_with_pending(journal, encryption, claim, None)
+}
+
+fn snapshot_with_pending(
+    journal: &EffectJournal, encryption: &Encryption, claim: &DeepClaim,
+    pending: Option<&native::Pending>,
+) -> Result<String, InferenceError> {
     let native = serde_json::to_value(journal).map_err(|_| InferenceError::Storage)?;
     let effects: Vec<_> = native["effects"].as_array().ok_or(InferenceError::Storage)?.iter().map(|record| {
         // Python can see settled operations and refuses to replace this running
@@ -864,11 +903,14 @@ fn snapshot(
             "tool_name": record["tool_name"], "effect_policy": record["policy"], "status": record["status"],
         })
     }).collect();
-    let checkpoint = json!({
+    let mut checkpoint = json!({
         "driver_code": claim.driver.code(), "runtime_run_id": claim.submission_id, "status": "running",
         "data": {"format": "galaris.claude-effects/v1", "deep_session": claim.session_id,
             "effects": effects, "rust_effect_journal": native},
     });
+    if let Some(wait) = pending {
+        checkpoint["data"]["native_pending"] = json!(wait);
+    }
     let plaintext = serde_json::to_string(&checkpoint).map_err(|_| InferenceError::Storage)?;
     if plaintext.len() > MAX_SNAPSHOT_BYTES {
         return Err(InferenceError::BudgetExhausted);

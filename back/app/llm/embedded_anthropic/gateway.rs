@@ -586,13 +586,7 @@ async fn resolve_model(
     let mut transaction = state.pool.begin().await.map_err(StoreError::from)?;
     let authority = origin.authorize(&mut transaction, encryption).await?;
     if let Some(grant) = origin.claims.work_tools {
-        let super::Scope::Work(work) = origin.scope else {
-            return Err(InferenceError::Forbidden.into());
-        };
-        let context = super::Context::Work {
-            claim: origin.work_claim(work),
-            lease_token: origin.claims.work_lease_token.ok_or(InferenceError::Forbidden)?,
-        };
+        let context = origin.tool_context(authority.requester_user_id, encryption)?;
         // CLI declarations are untrusted, including on the token counting route.
         let definitions = Box::pin(grant.recheck(&mut transaction, &context, encryption)).await?;
         if let Some(count) = origin.claims.restored_tools {

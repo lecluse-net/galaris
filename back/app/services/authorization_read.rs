@@ -193,6 +193,7 @@ struct StoredApproval {
     service_id: i32,
     connection_id: i32,
     context_key: String,
+    live_deep: bool,
     capability_name: String,
     policy_source: String,
     status: String,
@@ -369,6 +370,7 @@ impl StoredApproval {
 
     fn single_use(&self) -> bool {
         self.context_key.starts_with("work:") || self.context_key.starts_with("principal:")
+            || self.live_deep
     }
 
     async fn single_proposal(
@@ -377,6 +379,21 @@ impl StoredApproval {
         encryption: &Encryption,
         for_update: bool,
     ) -> Result<Option<(DirectoryApprovalProposal, Option<ApprovalProof>)>, InferenceError> {
+        if let Some((session,submission)) = deep_context(&self.context_key) {
+            approval::lock_approval_owner(db,self.agent_id).await?;
+            let proposal = match Box::pin(crate::app::conversation::deep_tools::native::recover(
+                db, encryption, session, submission, self.id,
+            )).await {
+                Ok(value) => value,
+                Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            if proposal.agent_id != self.agent_id || proposal.scope != self.scope() || proposal.read() != self.read()? {
+                return Ok(None);
+            }
+            let current = approval::inspect(db,encryption,&proposal,self.id).await?;
+            return Ok(Some((proposal,current.proof)));
+        }
         if self.context_key.starts_with("principal:") {
             return match approval::principal::recover(
                 db,
@@ -545,7 +562,10 @@ fn deep_context(key: &str) -> Option<(Uuid, Uuid)> {
 // Select only fields needed by the public DTO and the current binding checks.
 // Private previews, encrypted arguments, receipts and fingerprints are not loaded.
 const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.approver_user_id,(request.dispatch_expected OR request.source='runtime' OR request.context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%'])) AS external,request.source='runtime' AS runtime_action,
-       coalesce(request.service_id,0) AS service_id,coalesce(request.connection_id,0) AS connection_id, request.context_key, request.capability_kind, request.capability_name, request.policy_source,
+       coalesce(request.service_id,0) AS service_id,coalesce(request.connection_id,0) AS connection_id, request.context_key,
+       EXISTS (SELECT FROM deep_submissions d WHERE d.state='running' AND NOT d.stop_requested
+          AND d.lease_until>clock_timestamp() AND request.context_key='deep:'||d.session_id||':submission:'||d.id) AS live_deep,
+       request.capability_kind, request.capability_name, request.policy_source,
        request.status, request.decision_source, (request.mode <> 'ask' OR request.runtime_permission_id IS NOT NULL) AS remembered,
        (request.status='invalidated' AND request.cancelled_at IS NOT NULL) AS cancelled,
        request.created_at, request.expires_at,
@@ -581,12 +601,12 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
            AND (request.mode='ask' OR (request.mode='enabled' AND request.status='approved'
                 AND request.decision_source='human' AND request.policy_source='connection')))
          OR (NOT request.dispatch_expected AND (service.code || ':' || request.capability_name)=ANY($1::text[])
-             AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%'))
+             AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%' OR request.context_key LIKE 'deep:%:submission:%'))
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name='mail_process' AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name IN ('mail_set_flags','mail_move','mail_trash','mail_send','mail_reply','mail_forward') AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
          OR (NOT request.dispatch_expected AND service.code='browser' AND request.capability_name IN ('search_web','browser_open','browser_navigate','browser_content','browser_screenshot','browser_click','browser_type','browser_press','browser_scroll','browser_back') AND request.context_key LIKE 'work:%')
          OR (NOT request.dispatch_expected AND service.code='console' AND request.capability_name IN ('console_exec','console_start','console_poll','console_write','console_stop') AND request.context_key LIKE 'work:%')
-         OR (NOT request.dispatch_expected AND service.code='file_sharing' AND request.capability_name='file_create' AND request.context_key LIKE 'work:%')
+         OR (NOT request.dispatch_expected AND service.code='file_sharing' AND request.capability_name='file_create' AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'deep:%:submission:%'))
          OR (NOT request.dispatch_expected AND service.code='agent' AND (request.capability_name IN ('team_list','team_members','agent_list') OR ((request.capability_name IN ('agent_harness_set','agent_harness_reset')) AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%')))))
       AND request.runtime='internal' AND (request.context_key LIKE 'deep:%:submission:%' OR
            (request.context_key LIKE ANY(ARRAY['conversation:%','native-work:%','native-deep:%']) AND request.status IN ('pending','approved')) OR

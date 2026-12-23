@@ -9,7 +9,19 @@ async fn postgres_agent_official_claude_deep_handles_a_team_deleted_before_membe
     exercise_directory(Scenario::TeamDisappears).await;
 }
 
-pub(super) async fn qualify(pool: &PgPool, room: &Room, encryption: &Encryption, probe: &Probe) {
+#[tokio::test]
+#[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
+async fn postgres_claude_deep_native_missing_team_with_skills() {
+    exercise_directory(Scenario::MixedTeamDisappears).await;
+}
+
+pub(super) async fn qualify(
+    pool: &PgPool,
+    room: &Room,
+    encryption: &Encryption,
+    probe: &Probe,
+    mixed: bool,
+) {
     let store = InferenceStore::new(pool.clone());
     let (deep, anchor) = room.deep(pool, DeepDriver::ClaudeEmbedded).await;
     let deep = enqueue(
@@ -50,6 +62,31 @@ pub(super) async fn qualify(pool: &PgPool, room: &Room, encryption: &Encryption,
         .unwrap();
     assert_eq!(members["tool_name"], "team_members");
     assert_eq!(members["status"], "completed");
+    if mixed {
+        let receipt = &members["receipt"]["native"];
+        assert_eq!(receipt["rejected"], true);
+        assert_eq!(receipt["content"], TEAM_NOT_FOUND);
+        let requests = probe.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["name"] == "mcp__galaris__skill_galaris_read_file")
+        );
+        let error = requests[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .find(|block| block["type"] == "tool_result" && block["tool_use_id"] == MEMBERS_CALL)
+            .unwrap();
+        assert_eq!(error["is_error"], true);
+        assert!(error["content"].to_string().contains(TEAM_NOT_FOUND));
+        return;
+    }
     let receipt = members["receipt"].as_object().unwrap();
     assert_eq!(receipt.len(), 2);
     assert!(receipt["binding"].is_object());

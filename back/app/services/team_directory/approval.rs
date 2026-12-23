@@ -400,11 +400,11 @@ impl DirectoryApprovalProposal {
             Action::Inspect(_)
                 | Action::SetHarness
                 | Action::ResetHarness
-                | Action::Service(_)
                 | Action::Change(_)
         ) && matches!(context, ApprovalContext::Deep(_)))
             || (matches!(self.read(),Action::MailProcess|Action::MailChange(_)) && matches!(context,ApprovalContext::Deep(_)))
-            || (matches!(self.read(), Action::CreateFile | Action::SearchWeb | Action::Browser(_) | Action::Console(_))
+            || (self.read()==Action::CreateFile && matches!(context,ApprovalContext::Principal { .. }))
+            || (matches!(self.read(), Action::SearchWeb | Action::Browser(_) | Action::Console(_))
                 && !matches!(context, ApprovalContext::Work { .. }))
             || self.agent_id <= 0
             || self.operation_id.is_nil()
@@ -473,7 +473,7 @@ impl Snapshot {
             Action::CreateFile if proposal.service_skill().is_some() => {
                 "Create the requested shared Service skill without replacing an existing package"
             }
-            Action::CreateFile => "Create a private document for this Work",
+            Action::CreateFile => "Create a private document for this agent",
             Action::ResetHarness => "Restore an embedded Harness for one managed agent",
         };
         let snapshot = json!({
@@ -898,6 +898,18 @@ pub(crate) async fn pending_work_action(
 
 /// Insert one pending request and schedule the canonical notification outbox.
 /// The caller commits it alongside the matching suspended checkpoint.
+/// Observe a live SDK wait without upgrading shared agent locks while a
+/// reviewer is deciding. This hint never authorizes execution.
+pub(crate) async fn deep_pending(
+    tx: &mut Tx<'_>, request: Uuid, session: Uuid, submission: Uuid,
+) -> Result<bool, InferenceError> {
+    sqlx::query_scalar("SELECT EXISTS (
+        SELECT FROM service_action_authorizations WHERE id=$1 AND context_key=$2
+        AND status='pending' AND (expires_at IS NULL OR expires_at>clock_timestamp()))")
+        .bind(request).bind(format!("deep:{session}:submission:{submission}"))
+        .fetch_one(&mut **tx).await.map_err(storage)
+}
+
 pub(crate) async fn reserve(
     db: &mut Tx<'_>,
     encryption: &Encryption,
@@ -915,7 +927,8 @@ pub(crate) async fn reserve_work_service(
     proposal: &DirectoryApprovalProposal,
 ) -> Result<Option<ApprovalRequest>, InferenceError> {
     use sqlx::Acquire;
-    if !matches!(proposal.context, ApprovalContext::Work { .. })
+    if !(matches!(proposal.context, ApprovalContext::Work { .. })
+        || matches!(proposal.context, ApprovalContext::Deep(_)) && matches!(proposal.arguments, DirectoryApprovalInput::Service(_)))
         || !(matches!(proposal.arguments, DirectoryApprovalInput::Service(_))
             || matches!(proposal.read(), Action::Change(op) if op.account()))
     {
@@ -1299,19 +1312,15 @@ async fn complete_locked(
         if let Some((path,args)) = proposal.service_skill() {
             service_skill::verify(db, proposal.agent_id, args, path, &Value::String(receipt.content.clone())).await?;
         } else if proposal.read() == Action::CreateFile {
-            let ApprovalContext::Work { work_id, .. } = proposal.context else {
-                return Err(InferenceError::Forbidden);
-            };
             let content: Value =
                 serde_json::from_str(&receipt.content).map_err(|_| InferenceError::Forbidden)?;
-            crate::app::document::work_files::data::verify(
-                db,
-                proposal.agent_id,
-                work_id,
-                proposal.operation_id,
-                content["uri"].as_str().ok_or(InferenceError::Forbidden)?,
-            )
-            .await?;
+            let uri=content["uri"].as_str().ok_or(InferenceError::Forbidden)?;
+            use crate::app::document::work_files::data;
+            match proposal.context {
+                ApprovalContext::Work {work_id,..} => data::verify(db,proposal.agent_id,work_id,proposal.operation_id,uri).await?,
+                ApprovalContext::Deep(deep) => data::verify_deep(db,proposal.agent_id,deep.submission_id,proposal.operation_id,uri).await?,
+                _ => return Err(InferenceError::Forbidden),
+            }
         }
         return receipt.outcome(proposal.read());
     }
@@ -1326,17 +1335,13 @@ async fn complete_locked(
     }else if let Some(content) = snapshot.inspection_content.as_ref() {
         DirectoryReadOutcome::Page(content.clone())
     } else if let DirectoryApprovalInput::CreateFile(args) = &proposal.arguments {
-        let ApprovalContext::Work { work_id, .. } = proposal.context else {
-            return Err(InferenceError::Forbidden);
+        let content = match proposal.context {
+            ApprovalContext::Work { work_id, .. } => crate::app::work::inference::tool_effects::create_file(
+                db,proposal.agent_id,work_id,proposal.operation_id,args.clone()).await?,
+            ApprovalContext::Deep(deep) => crate::app::document::work_files::data::create_deep(
+                db,proposal.agent_id,deep.submission_id,proposal.operation_id,args.clone()).await?,
+            _ => return Err(InferenceError::Forbidden),
         };
-        let content = crate::app::work::inference::tool_effects::create_file(
-            db,
-            proposal.agent_id,
-            work_id,
-            proposal.operation_id,
-            args.clone(),
-        )
-        .await?;
         DirectoryReadOutcome::Page(content)
     } else if let DirectoryApprovalInput::Service(change) = &proposal.arguments {
         let data = change

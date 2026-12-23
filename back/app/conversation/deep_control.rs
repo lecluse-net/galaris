@@ -182,7 +182,7 @@ pub(crate) async fn room(
     };
     let mut scoped = HashMap::<_, Vec<Uuid>>::new();
     for row in &rows {
-        if row.state == "waiting_approval" && row.native_claude && row.requester_id == requester {
+        if matches!(row.state.as_str(), "waiting_approval" | "running") && row.native_claude && row.requester_id == requester {
             scoped
                 .entry((row.agent_id, row.session_id))
                 .or_default()

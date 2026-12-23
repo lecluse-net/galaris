@@ -144,10 +144,130 @@ pub(super) async fn list_catalogue(
         {
             add_approvals(tx, context, &access, key, &mut list).await?;
         }
+        if approvals && let Context::Deep { requester, key: Some(_), .. } = context {
+            add_directory(tx,access.identity.0,access.identity.1,&mut list).await?;
+            add_file_creation(tx,access.identity.0,access.identity.1,&mut list).await?;
+            add_services(tx, access.identity.0, access.identity.1, Some(*requester), key, &mut list, true).await?;
+        }
         caps::Catalogue::finish(tx).await?;
         access.check_lease(tx).await?;
         Ok(list)
     }).await
+}
+
+async fn add_file_creation(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    run: Uuid,
+    list: &mut Vec<Definition>,
+) -> Result<(), InferenceError> {
+    if !list.iter().any(|d| d.name == caps::FILE_CREATE.name) {
+        match file_proposal(tx, agent, run).await {
+            Ok(item) => list.push(item),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+async fn add_directory(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    run: Uuid,
+    list: &mut Vec<Definition>,
+) -> Result<(), InferenceError> {
+    for read in DirectoryRead::WORK_APPROVAL_TOOLS {
+        if list.iter().any(|d| d.name == read.name()) {
+            continue;
+        }
+        let scope = match team_directory::lock_work_proposal_scope(tx, agent, read).await {
+            Ok(scope) => scope,
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        list.push(Definition {
+            name: read.name().into(),
+            description: read.description().into(),
+            schema: read.schema(),
+            policy: EffectPolicy::Read,
+            binding: Binding {
+                mail: None,
+                requester: None,
+                skill: None,
+                context_hash: None,
+                agent,
+                run,
+                service: Some(scope.service_id),
+                connection: Some(scope.connection_id),
+                name: read.name().into(),
+                contacts: None,
+                management: None,
+                documentation: None,
+                ask: true,
+            },
+        });
+    }
+    Ok(())
+}
+
+async fn add_services(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    run: Uuid,
+    requester: Option<i32>,
+    key: Option<&Encryption>,
+    list: &mut Vec<Definition>,
+    deep: bool,
+) -> Result<(), InferenceError> {
+    for op in super::work_changes() {
+        if deep && op == caps::ServiceChange::AudioMessage {
+            continue;
+        }
+        if list.iter().any(|d| d.name == op.tool().name) {
+            continue;
+        }
+        let grant = match crate::app::services::service_change::grant(tx, agent, op).await {
+            Ok(held) if requester == Some(held.manager) => held,
+            Ok(_) | Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        if op == caps::ServiceChange::GenerateImage {
+            let Some(key) = key else { continue };
+            match approval::dispatch::binding(tx, key, agent).await {
+                Ok(_) => (),
+                Err(InferenceError::Storage) => return Err(InferenceError::Storage),
+                Err(_) => continue,
+            }
+        }
+        let tool = op.tool();
+        list.push(Definition {
+            name: tool.name.into(),
+            description: tool.description.into(),
+            schema: crate::app::services::service_change::schema(op),
+            policy: if op == caps::ServiceChange::AnalysisCancel {
+                EffectPolicy::Idempotent
+            } else {
+                EffectPolicy::NonIdempotent
+            },
+            binding: Binding {
+                mail: None,
+                requester: None,
+                skill: None,
+                context_hash: Some(grant.hash),
+                agent,
+                run,
+                service: Some(grant.scope.service_id),
+                connection: Some(grant.scope.connection_id),
+                name: tool.name.into(),
+                contacts: None,
+                management: None,
+                documentation: None,
+                ask: true,
+            },
+        });
+    }
+    Ok(())
 }
 
 async fn add_approvals(
@@ -238,50 +358,7 @@ async fn add_approvals(
             }
         }
     }
-    for op in super::work_changes() {
-        if list.iter().any(|d| d.name == op.tool().name) {
-            continue;
-        }
-        let grant = match crate::app::services::service_change::grant(tx, agent, op).await {
-            Ok(held) if requester == Some(held.manager) => held,
-            Ok(_) | Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
-            Err(e) => return Err(e),
-        };
-        if op==caps::ServiceChange::GenerateImage{
-            let Some(key)=key else{continue};
-            match approval::dispatch::binding(tx,key,agent).await{
-                Ok(_)=>(),
-                Err(InferenceError::Storage)=>return Err(InferenceError::Storage),
-                Err(_)=>continue,
-            }
-        }
-        let tool = op.tool();
-        list.push(Definition {
-            name: tool.name.into(),
-            description: tool.description.into(),
-            schema: crate::app::services::service_change::schema(op),
-            policy: if op == caps::ServiceChange::AnalysisCancel {
-                EffectPolicy::Idempotent
-            } else {
-                EffectPolicy::NonIdempotent
-            },
-            binding: Binding {
-                mail:None,
-                requester: None,
-                skill: None,
-                context_hash: Some(grant.hash),
-                agent,
-                run,
-                service: Some(grant.scope.service_id),
-                connection: Some(grant.scope.connection_id),
-                name: tool.name.into(),
-                contacts: None,
-                management: None,
-                documentation: None,
-                ask: true,
-            },
-        });
-    }
+    add_services(tx, agent, run, requester, key, list, false).await?;
     for op in caps::Inspection::ALL {
         let grant = match approval::inspection::grant(tx, agent, op).await {
             Ok(held) if requester == Some(held.manager) => held,
@@ -311,44 +388,8 @@ async fn add_approvals(
             },
         });
     }
-    for read in DirectoryRead::WORK_APPROVAL_TOOLS {
-        if list.iter().any(|d| d.name == read.name()) {
-            continue;
-        }
-        let scope = match team_directory::lock_work_proposal_scope(tx, agent, read).await {
-            Ok(scope) => scope,
-            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => continue,
-            Err(error) => return Err(error),
-        };
-        list.push(Definition {
-            name: read.name().into(),
-            description: read.description().into(),
-            schema: read.schema(),
-            policy: EffectPolicy::Read,
-            binding: Binding {
-                mail:None,
-                requester: None,
-                skill: None,
-                context_hash: None,
-                agent,
-                run,
-                service: Some(scope.service_id),
-                connection: Some(scope.connection_id),
-                name: read.name().into(),
-                contacts: None,
-                management: None,
-                documentation: None,
-                ask: true,
-            },
-        });
-    }
-    if !list.iter().any(|d| d.name == caps::FILE_CREATE.name) {
-        match file_proposal(tx, agent, run).await {
-            Ok(item) => list.push(item),
-            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
-            Err(error) => return Err(error),
-        }
-    }
+    add_directory(tx, agent, run, list).await?;
+    add_file_creation(tx,agent,run,list).await?;
     for query in [
         caps::AgentReference::SetHarness,
         caps::AgentReference::ResetHarness,
@@ -520,28 +561,7 @@ pub(crate) fn work_proposal(
         )
     } else {
         let read = read.directory()?;
-        if !read.valid_arguments(&input)
-            || call
-                .arguments
-                .keys()
-                .any(|k| read.schema()["properties"].get(k).is_none())
-        {
-            return Err(InferenceError::InvalidRequest(
-                "Invalid directory arguments.",
-            ));
-        }
-        let invalid = |_| InferenceError::InvalidRequest("Invalid directory arguments.");
-        match read {
-            DirectoryRead::List => {
-                DirectoryApprovalInput::List(serde_json::from_value(input).map_err(invalid)?)
-            }
-            DirectoryRead::Members => {
-                DirectoryApprovalInput::Members(serde_json::from_value(input).map_err(invalid)?)
-            }
-            DirectoryRead::Agents => {
-                DirectoryApprovalInput::Agents(serde_json::from_value(input).map_err(invalid)?)
-            }
-        }
+        directory_input(read,call,input)?
     };
     Ok(DirectoryApprovalProposal {
         agent_id: claim.agent_id,
@@ -987,4 +1007,85 @@ pub(crate) async fn prepare_dispatch(
     approval::dispatch::start(tx, key, proposal, id)
         .await
         .map(Some)
+}
+
+/// Resolve a Service operation for a direct, owner-authorized Claude turn.
+/// Never accept an account, Work identity or policy override from the SDK.
+fn directory_input(
+    read: DirectoryRead,
+    call: &EffectCall,
+    input: Value,
+) -> Result<DirectoryApprovalInput, InferenceError> {
+    if !read.valid_arguments(&input)
+        || call
+            .arguments
+            .keys()
+            .any(|k| read.schema()["properties"].get(k).is_none())
+    {
+        return Err(InferenceError::InvalidRequest(
+            "Invalid directory arguments.",
+        ));
+    }
+    let invalid = |_| InferenceError::InvalidRequest("Invalid directory arguments.");
+    Ok(match read {
+        DirectoryRead::List => {
+            DirectoryApprovalInput::List(serde_json::from_value(input).map_err(invalid)?)
+        }
+        DirectoryRead::Members => {
+            DirectoryApprovalInput::Members(serde_json::from_value(input).map_err(invalid)?)
+        }
+        DirectoryRead::Agents => {
+            DirectoryApprovalInput::Agents(serde_json::from_value(input).map_err(invalid)?)
+        }
+    })
+}
+
+pub(crate) fn deep_service_proposal(
+    claim: &DeepClaim,
+    requester: i32,
+    room: Uuid,
+    binding: &Binding,
+    call: &EffectCall,
+) -> Result<DirectoryApprovalProposal, InferenceError> {
+    let denied = InferenceError::Forbidden;
+    if binding.agent != claim.agent_id
+        || binding.run != claim.submission_id
+        || call.turn_id != binding.run
+        || binding.name != call.tool_name
+        || !binding.ask
+    {
+        return Err(denied);
+    }
+    let arguments = if binding.name == caps::FILE_CREATE.name {
+        DirectoryApprovalInput::CreateFile(Value::Object(call.arguments.clone()))
+    } else if let Some(read) = DirectoryRead::from_name(&binding.name) {
+        directory_input(read, call, Value::Object(call.arguments.clone()))?
+    } else {
+        let op = super::work_changes()
+            .find(|op| op.tool().name == binding.name)
+            .ok_or(denied)?;
+        let change = crate::app::services::service_change::Request::new(
+            op,
+            Value::Object(call.arguments.clone()),
+            binding.context_hash.ok_or(denied)?,
+            call.operation_id,
+        )?;
+        DirectoryApprovalInput::Service(change)
+    };
+    Ok(DirectoryApprovalProposal {
+        agent_id: claim.agent_id,
+        operation_id: call.operation_id,
+        context: approval::DeepContext {
+            session_id: claim.session_id,
+            submission_id: claim.submission_id,
+            room_id: room,
+            requester_user_id: requester,
+        }
+        .into(),
+        scope: PolicyScope {
+            service_id: binding.service.ok_or(denied)?,
+            connection_id: binding.connection.ok_or(denied)?,
+        },
+        arguments,
+    })
 }

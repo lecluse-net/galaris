@@ -197,6 +197,7 @@ async fn exercise(
     .fetch_one(pool)
     .await
     .unwrap();
+    directory_only(pool, connection).await;
     sqlx::query(
         "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
          VALUES($1,'team_list',true,'enabled'),($1,'team_members',false,'disabled')",

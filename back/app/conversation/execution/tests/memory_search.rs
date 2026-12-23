@@ -177,6 +177,7 @@ async fn exercise(deep: bool) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(count.load(Ordering::SeqCst), 1);
     if let OriginClaim::Deep(submission) = claim {
         let context = crate::app::mcp::native::Context::Deep {
+            key: None,
             claim: submission,
             requester: user,
         };

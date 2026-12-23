@@ -40,8 +40,9 @@ impl PendingBatch {
                         }),
                     ) => &live == claim && user == *requester,
                     (
-                        Context::Deep { claim, requester },
+                        Context::Deep { claim, requester, .. },
                         Some(Context::Deep {
+                            key: None,
                             claim: live,
                             requester: user,
                         }),

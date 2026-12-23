@@ -84,3 +84,13 @@ pub(crate) async fn settle_deep_tools(
     .await?;
     Ok(())
 }
+
+pub(crate) async fn require_deep_tool(
+    db: &mut PgConnection, submission: Uuid, expected: Value,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT tool_calls @> $2::jsonb FROM public.llm_calls
+        WHERE deep_submission_id=$1 AND agent_run_id=$1 AND purpose='conversation.deep'
+        AND status='completed' AND finish_reason='tool_use' AND deleted_at IS NULL
+        ORDER BY started_at DESC,id DESC LIMIT 1 FOR NO KEY UPDATE")
+        .bind(submission).bind(expected).fetch_optional(db).await.map(|row| row.unwrap_or(false))
+}

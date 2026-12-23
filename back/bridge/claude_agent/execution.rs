@@ -128,6 +128,7 @@ enum Session {
 }
 
 enum DirectoryGrant {
+    Native(Box<crate::app::conversation::deep_tools::native::DeepTools>),
     None,
     Enabled(DirectoryBindings),
     Proposal {
@@ -345,7 +346,7 @@ impl ClaudeExecution {
             _ = cancellation.cancelled() => return Err(InferenceError::Cancelled),
             minted = self.mint(
                 &origin, match claim { ClaudeClaim::Deep(claim) => Some(claim), _ => None }, session.as_ref(),
-                image.as_ref().map(|(source, image)| (*source, image)),
+                image.as_ref().map(|(source, image)| (*source, image)), cancellation.clone(),
             ) => minted?,
         };
         let mut config = ClaudeConfig::new(
@@ -413,6 +414,9 @@ impl ClaudeExecution {
                 )
             };
             match directory {
+                DirectoryGrant::Native(tools) => {
+                    config.mounted_tools = Some(super::tools::MountedTools::Deep(tools));
+                }
                 DirectoryGrant::Enabled(bindings) => {
                     config = config.mount_directory_reads(
                         bindings
@@ -425,7 +429,6 @@ impl ClaudeExecution {
                             .agents
                             .map(|binding| make(binding, DirectoryRead::Agents)),
                     );
-                    request.system_prompt.push_str("\n\nTool access: read-only directory.");
                 }
                 DirectoryGrant::Proposal { scope, read, list } => {
                     config = config.mount_team_directory_proposals(DirectoryProposal::new_for(
@@ -437,9 +440,8 @@ impl ClaudeExecution {
                         list.map(|binding| make(binding, DirectoryRead::List)),
                         approval.ok_or(InferenceError::Forbidden)?,
                     ));
-                    request.system_prompt.push_str("\n\nDirectory access: human approval required.");
                 }
-                DirectoryGrant::None => request.system_prompt.push_str("\n\nTool access: none."),
+                DirectoryGrant::None => {}
             }
         }
         // The signed origin already carries the effort checked by the claim.
@@ -480,6 +482,7 @@ impl ClaudeExecution {
         deep: Option<&DeepClaim>,
         session: Option<&Session>,
         image: Option<(&ConversationImage, &ClaudeInputImage)>,
+        cancellation: CancellationToken,
     ) -> Result<(String, DateTime<Utc>, DirectoryGrant), InferenceError> {
         let mut transaction = self
             .pool
@@ -490,7 +493,9 @@ impl ClaudeExecution {
         // lease, live grants, and exact Code target through the origin guard.
         let checkout = if let Some(deep) = deep {
             has_bound_checkout(&mut transaction, deep).await?
-        } else { false };
+        } else {
+            false
+        };
         let (credential, directory) = if let Some((source, image)) = image {
             (
                 origin
@@ -504,6 +509,26 @@ impl ClaudeExecution {
                     .mint_team_directory_resume(&mut transaction, &self.encryption, continuation)
                     .await?,
                 DirectoryGrant::None,
+            )
+        } else if !checkout
+            && let Some(claim) = deep
+            && self.configured_directory
+            && self.inference_attempt.is_some()
+            && let Some(tools) = Box::pin(
+                crate::app::conversation::deep_tools::native::DeepTools::open(
+                    &mut transaction,
+                    &self.pool,
+                    &self.encryption,
+                    claim,
+                    cancellation,
+                ),
+            )
+            .await?
+        {
+            let scoped = origin.clone().with_work_tools(tools.grant, None);
+            (
+                scoped.mint(&mut transaction, &self.encryption).await?,
+                DirectoryGrant::Native(Box::new(tools)),
             )
         } else if deep.is_some() && !checkout {
             let proposal = if let Some(Session::Retained {

@@ -37,7 +37,7 @@ pub(crate) async fn propose(
             continue;
         };
         let name = message.tool_name.as_deref().ok_or(denied)?;
-        DirectoryRead::from_name(name).ok_or(denied)?;
+        crate::app::mcp::native::console::work::WorkTool::from_name(name).ok_or(denied)?;
         let arguments = message.tool_arguments.as_ref().ok_or(denied)?;
         let id = identity(key, submission, provider_id, name, arguments)?;
         tools.push(json!({"id":id, "type":"function", "name":name, "status":"pending"}));
@@ -85,4 +85,24 @@ pub(in crate::app::conversation) async fn reject_pending(
     store::settle_deep_tools(db, submission, json!({"status":"pending"}), "rejected")
         .await
         .map_err(|_| InferenceError::Storage)
+}
+
+pub(super) async fn require_pending(
+    tx: &mut Tx<'_>,
+    key: &Encryption,
+    call: &EffectCall,
+) -> Result<(), InferenceError> {
+    let id = identity(
+        key,
+        call.turn_id,
+        &call.tool_call_id,
+        &call.tool_name,
+        &call.arguments,
+    )?;
+    let expected = json!([{"id":id, "name":call.tool_name, "status":"pending"}]);
+    store::require_deep_tool(tx, call.turn_id, expected)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+        .then_some(())
+        .ok_or(InferenceError::Forbidden)
 }

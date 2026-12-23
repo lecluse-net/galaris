@@ -216,6 +216,28 @@ pub(crate) async fn create(
     create_as(tx, agent, Some(work), key(agent, work, operation), args).await
 }
 
+fn deep_key(agent: i32, submission: Uuid, operation: Uuid) -> String {
+    format!("deep-file-create:v1:{agent}:{submission}:{operation}")
+}
+
+pub(crate) async fn create_deep(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    submission: Uuid,
+    operation: Uuid,
+    args: Value,
+) -> Result<String, InferenceError> {
+    let (value, _) = create_as(
+        tx,
+        agent,
+        None,
+        deep_key(agent, submission, operation),
+        args,
+    )
+    .await?;
+    Ok(value.to_string())
+}
+
 pub(in crate::app::document) async fn create_as(
     tx: &mut Tx<'_>,
     agent: i32,
@@ -275,6 +297,25 @@ pub(crate) async fn verify(
     operation: Uuid,
     uri: &str,
 ) -> Result<(), InferenceError> {
+    verify_creation(tx, agent, key(agent, work, operation), uri).await
+}
+
+pub(crate) async fn verify_deep(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    submission: Uuid,
+    operation: Uuid,
+    uri: &str,
+) -> Result<(), InferenceError> {
+    verify_creation(tx, agent, deep_key(agent, submission, operation), uri).await
+}
+
+async fn verify_creation(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    creation_key: String,
+    uri: &str,
+) -> Result<(), InferenceError> {
     let (kind, path) = match uri.split_once("://") {
         Some(("data", path)) => ("data", path),
         Some(("document", path)) => ("text", path),
@@ -282,7 +323,7 @@ pub(crate) async fn verify(
     };
     let id = uuid(path)?;
     sqlx::query_scalar::<_,Uuid>("SELECT id FROM public.documents WHERE id=$1 AND owner_agent_id=$2 AND creation_key=$3 AND deleted_at IS NULL AND document_format=$4 FOR SHARE")
- .bind(id).bind(agent).bind(key(agent,work,operation)).bind(kind).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+ .bind(id).bind(agent).bind(creation_key).bind(kind).fetch_optional(&mut **tx).await.map_err(|_|InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
     Ok(())
 }
 

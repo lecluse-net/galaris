@@ -246,6 +246,11 @@ impl Allowed {
 
 impl MountedTools {
     fn definitions(&self) -> Vec<Value> {
+        if let Self::Deep(tools) = self {
+            return tools.entries.iter().map(|tool| json!({
+                "name":tool.name,"description":tool.description,"inputSchema":tool.schema,
+            })).collect();
+        }
         if let Self::Work(work) = self {
             return work.definitions().map(|tool| json!({
                 "name":tool.name,"description":tool.description,"inputSchema":tool.schema,
@@ -261,6 +266,7 @@ impl MountedTools {
 }
 
 pub(super) enum MountedTools {
+    Deep(Box<crate::app::conversation::deep_tools::native::DeepTools>),
     Work(Box<WorkTools>),
     Enabled {
         list: Option<DeepTeamDirectory>,
@@ -273,6 +279,7 @@ pub(super) enum MountedTools {
 impl MountedTools {
     pub(super) fn permits(&self, request: &InferenceRequest, retains_session: bool) -> bool {
         match self {
+            Self::Deep(tools) => tools.permits(request),
             Self::Work(work) => !retains_session && work.permits(request),
             Self::Enabled { .. } => matches!(request.origin, InferenceOrigin::Deep { .. }),
             Self::Propose(proposal) => {
@@ -286,6 +293,7 @@ impl MountedTools {
 
     pub(super) fn request_limit(&self) -> u32 {
         match self {
+            Self::Deep(tools) => tools.request_limit(),
             Self::Work(work) => work.request_limit(),
             Self::Enabled {
                 list,
@@ -302,6 +310,8 @@ impl MountedTools {
 
     pub(super) fn allowed(&self) -> Allowed {
         let (list, members, agents) = match self {
+            Self::Deep(tools) => return Allowed::Work(std::sync::Arc::new(tools.entries.iter()
+                .map(|d| format!("mcp__galaris__{}", d.name)).collect())),
             Self::Work(work) => return Allowed::Work(std::sync::Arc::new(work.definitions().map(|d| format!("mcp__galaris__{}", d.name)).collect())),
             Self::Enabled {
                 list,
@@ -423,7 +433,7 @@ impl ToolCallbacks {
         let id = request["tool_use_id"].as_str()?;
         let (name, _) = self.proposals.get(id)?;
         match directory {
-            MountedTools::Enabled { .. } => {}
+            MountedTools::Enabled { .. } | MountedTools::Deep(_) => {}
             MountedTools::Propose(proposal) if name == DirectoryRead::List.name()
                 && proposal.read != DirectoryRead::List && proposal.enabled_list.is_some() => {}
             _ => return None,
@@ -528,6 +538,33 @@ impl ToolCallbacks {
                         CallbackOutcome::Continue(None),
                     );
                 };
+                if let MountedTools::Deep(tools) = directory {
+                    let (content, rejected) =
+                        match Box::pin(tools.execute(&call_id, &read, args)).await {
+                            Ok(receipt) => receipt,
+                            Err(error) => {
+                                return (
+                                    mcp_reply(id, tool_result("Tool execution interrupted.", true)),
+                                    CallbackOutcome::Failed(error),
+                                );
+                            }
+                        };
+                    self.recorded += 1;
+                    let message = AIMessage {
+                        message_type: MessageType::Tool,
+                        tool_name: Some(read),
+                        tool_result: Some(Map::new()),
+                        tool_call_external_id: Some(call_id.clone()),
+                        stream_mode: StreamMode::Snapshot,
+                        stream_complete: Some(true),
+                        success: !rejected,
+                        ..AIMessage::text(String::new(), format!("tool:{call_id}"))
+                    };
+                    return (
+                        mcp_reply(id, tool_result(&content, rejected)),
+                        CallbackOutcome::Continue(Some(message)),
+                    );
+                }
                 if let MountedTools::Work(work) = directory {
                     let result = match WorkTool::from_name(&read) {
                         Some(tool) => Box::pin(work.execute(tool, call_id, args)).await,
@@ -546,7 +583,7 @@ impl ToolCallbacks {
                     return (mcp_reply(id, tool_result("Invalid directory call.", true)),CallbackOutcome::Failed(InferenceError::Forbidden));
                 };
                 let directory = match directory {
-                    MountedTools::Work(_) => unreachable!(),
+                    MountedTools::Work(_) | MountedTools::Deep(_) => unreachable!(),
                     MountedTools::Enabled {
                         list,
                         members,

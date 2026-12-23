@@ -208,6 +208,20 @@ impl EmbeddedOrigin {
         self
     }
 
+    fn tool_context(&self, requester: Option<i32>, key: &Encryption) -> Result<Context, InferenceError> {
+        Ok(match self.scope {
+            Scope::Work(work) => Context::Work {
+                claim: self.work_claim(work),
+                lease_token: self.claims.work_lease_token.ok_or(InferenceError::Forbidden)?,
+            },
+            Scope::Deep(session) => Context::Deep {
+                claim: self.deep_claim(session),
+                requester: requester.ok_or(InferenceError::Forbidden)?,
+                key: Some(key.clone()),
+            },
+        })
+    }
+
     fn work_claim(&self, work_id: Uuid) -> WorkClaim {
         let claims = &self.claims;
         WorkClaim {
@@ -679,10 +693,12 @@ impl EmbeddedOrigin {
                     || !grant.stamp.is_bounded()
             })
             || match claims.work_tools {
-                Some(grant) => !matches!(self.scope, Scope::Work(_))
-                    || self.directory_access() != DirectoryAccess::Work(grant)
+                Some(grant) => self.directory_access() != DirectoryAccess::Work(grant)
                     || claims.inference_attempt.is_none()
-                    || claims.work_lease_token.is_none()
+                    || match self.scope {
+                        Scope::Work(_) => claims.work_lease_token.is_none(),
+                        Scope::Deep(_) => claims.work_lease_token.is_some() || claims.restored_tools.is_some(),
+                    }
                     || grant.matches_names([]),
                 None => self.directory_access() != DirectoryAccess::None && !matches!(self.scope, Scope::Deep(_)),
             }
@@ -859,14 +875,10 @@ impl EmbeddedOrigin {
             return Err(InferenceError::Forbidden);
         }
         if let Some(grant) = self.claims.work_tools {
-            let Scope::Work(work) = self.scope else { return Err(InferenceError::Forbidden); };
             if !matches!(tools, Tools::Work { grant: observed, .. } if observed == grant) {
                 return Err(InferenceError::Forbidden);
             }
-            let context = Context::Work {
-                claim: self.work_claim(work),
-                lease_token: self.claims.work_lease_token.ok_or(InferenceError::Forbidden)?,
-            };
+            let context = self.tool_context(expected_requester, encryption)?;
             Box::pin(grant.verify_history(transaction, &context, encryption, &wire::console_history(body)?, body)).await?;
             return Ok(authority);
         }

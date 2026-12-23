@@ -90,3 +90,35 @@ fn deep_preview_saturation_never_creates_a_gap_in_the_retained_prefix() {
         QUEUE_BYTES / message.content.len()
     );
 }
+
+#[test]
+fn deep_preview_reports_service_and_skill_outcomes_without_payloads() {
+    let (mut preview, mut publisher) = channel();
+    for (name, success) in [("image_generate", false), ("skill_synthetic_guidance_read_file", true)] {
+        let event = AIMessage {
+            message_type: MessageType::Tool,
+            stream_mode: StreamMode::Snapshot,
+            tool_name: Some(name.into()),
+            tool_call_external_id: Some(format!("secret-{name}")),
+            tool_arguments: json!({"prompt":"secret input"}).as_object().cloned(),
+            tool_result: json!({"content":"secret output"}).as_object().cloned(),
+            success,
+            ..AIMessage::text("secret message".into(), "secret stream")
+        };
+        let mut reference = None;
+        for complete in [false, true] {
+            preview.observe(&AIMessage { stream_complete: Some(complete), ..event.clone() });
+            let (kind, body) = publisher.0.try_recv().unwrap().event.payload();
+            assert_eq!(kind, "activity");
+            assert_eq!(body["tool_name"], name);
+            assert!(!body.to_string().contains("secret"));
+            if complete {
+                assert_eq!(body["activity_ref"], reference.take().unwrap());
+                assert_eq!(body["success"], success);
+            } else {
+                assert!(body["success"].is_null());
+                reference = Some(body["activity_ref"].clone());
+            }
+        }
+    }
+}

@@ -72,7 +72,7 @@ mod sources;
 #[cfg(test)]
 pub(crate) use approval::catalogue_with_approval;
 pub(crate) use approval::{
-    catalogue_with_key, invalidate_work, invoke_with_approval, pending,
+    catalogue_with_key, deep_service_proposal, invalidate_work, invoke_with_approval, pending,
     prepare_dispatch, resume, verify_approved_receipt, work_proposal,
 };
 pub(crate) use skills::{sensitive_context, verify_sensitive_context};
@@ -86,7 +86,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 #[derive(Clone)]
 pub(crate) enum Context {
-    Deep { claim: DeepClaim, requester: i32 },
+    Deep { claim: DeepClaim, requester: i32, key: Option<Encryption> },
     Conversation { claim: RoundClaim, requester: i32 },
     Work { claim: WorkClaim, lease_token: Uuid },
 }
@@ -206,8 +206,8 @@ impl Context {
 
     async fn lock(&self, tx: &mut Tx<'_>) -> Result<Access, InferenceError> {
         match self {
-            Self::Deep { claim, requester } => {
-                let deep = deep_directory(tx, claim, *requester)
+            Self::Deep { claim, requester, key } => {
+                let deep = deep_directory(tx, claim, *requester, key.as_ref())
                     .await?
                     .ok_or(InferenceError::Forbidden)?;
                 Ok(Access {
@@ -300,6 +300,10 @@ pub(crate) struct Definition {
     pub schema: Value,
     pub policy: EffectPolicy,
     pub binding: Binding,
+}
+
+impl Binding {
+    pub(crate) fn requires_approval(&self) -> bool { self.ask }
 }
 
 impl Definition {
@@ -739,6 +743,7 @@ impl Tool {
             ) || self.conversation_project());
         // The narrow Chat catalogue is enforced again on receipt verification.
         if !matches!(context, Context::Work { .. })
+            && !(matches!(context, Context::Deep { key: Some(_), .. }) && matches!(self, Self::CreateFile))
             && !private_read
             && !contextual
             && !(matches!(context, Context::Conversation { .. })
@@ -1639,7 +1644,7 @@ impl Tool {
                     )
                     .into(),
                 ),
-                Context::Deep { claim, requester } if let Permit::DocumentRead(p) = &permit => {
+                Context::Deep { claim, requester, .. } if let Permit::DocumentRead(p) = &permit => {
                     Some(
                         Sha256::digest(
                             serde_json::to_vec(&("deep", claim, requester, p.signature()))
@@ -1648,14 +1653,14 @@ impl Tool {
                         .into(),
                     )
                 }
-                Context::Deep { claim, requester } if let Permit::Calendar(p) = &permit => Some(
+                Context::Deep { claim, requester, .. } if let Permit::Calendar(p) = &permit => Some(
                     Sha256::digest(
                         serde_json::to_vec(&("deep", claim, requester, p.signature()?))
                             .map_err(|_| InferenceError::Storage)?,
                     )
                     .into(),
                 ),
-                Context::Deep { claim, requester } => Some(
+                Context::Deep { claim, requester, .. } => Some(
                     Sha256::digest(
                         serde_json::to_vec(&("deep", claim, requester))
                             .map_err(|_| InferenceError::Storage)?,
@@ -1702,6 +1707,7 @@ impl Tool {
                 {
                     Some(*requester)
                 }
+                Permit::CreateFile if let Context::Deep { requester, .. } = context => Some(*requester),
                 Permit::CreateFile | Permit::Source(_, _) => access.work_requester()?,
                 _ => None,
             },
@@ -2032,8 +2038,10 @@ async fn invoke_admitted(
     if call.policy == EffectPolicy::Read {
         return Box::pin(dispatch(tx, context, binding, call, encryption, true)).await;
     }
-    // Chat seals the batch and its effects in the same transaction.
-    if matches!(context, Context::Conversation { .. }) {
+    // Chat and direct Deep file creation seal the effect in the same transaction.
+    if matches!(context, Context::Conversation { .. })
+        || matches!(context, Context::Deep { key: Some(_), .. }) && binding.name == caps::FILE_CREATE.name
+    {
         return Box::pin(dispatch(tx, context, binding, call, encryption, true)).await;
     }
     let mut savepoint = tx.begin().await.map_err(|_| InferenceError::Storage)?;
@@ -2307,6 +2315,13 @@ pub(crate) async fn verify_receipt_with_key(
         };
     }
     let (_, permit) = admit(tx, context, binding, call).await?;
+    if let Context::Deep { claim, key: Some(_), .. } = context && matches!(permit,Permit::CreateFile) {
+        if result == INVALID_TOOL_ARGUMENTS || result == approval::invalid_message(binding) {return Ok(());}
+        let response:Value=serde_json::from_str(result.as_str().ok_or(InferenceError::Forbidden)?)
+            .map_err(|_|InferenceError::Forbidden)?;
+        return crate::app::document::work_files::data::verify_deep(tx,binding.agent,claim.submission_id,
+            call.operation_id,response["uri"].as_str().ok_or(InferenceError::Forbidden)?).await;
+    }
     if matches!(context, Context::Conversation { .. }) {
         return match permit {
             Permit::Project(_) if result.as_str() == Some(PROJECT_REJECTED)
@@ -2580,6 +2595,14 @@ async fn dispatch_admitted(
         }
         // The worker must hold the directory guard through the outer commit.
         Permit::CreateServiceSkill(_) => return Err(InferenceError::Forbidden),
+        Permit::CreateFile if let Context::Deep { claim, key: Some(_), .. } = context => {
+            match crate::app::document::work_files::data::create_deep(tx,binding.agent,claim.submission_id,
+                call.operation_id,Value::Object(call.arguments.clone())).await {
+                Ok(value) => Outcome::Completed(Value::String(value)),
+                Err(InferenceError::InvalidRequest(_)) => Outcome::Rejected(Value::String(approval::invalid_message(binding).into())),
+                Err(error) => return Err(error),
+            }
+        }
         Permit::CreateFile => {
             let (claim, _) = context.work()?;
             if let Some(leaf) = context.lock(tx).await?.leaf()

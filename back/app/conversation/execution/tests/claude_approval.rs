@@ -537,6 +537,7 @@ async fn qualify(fixture: BrowserFixture<'_>, queue: &mut Queue) {
     .fetch_one(pool)
     .await
     .unwrap();
+    directory_only(pool, connection).await;
     sqlx::query(
         "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
          VALUES($1,$2,true,'ask')",

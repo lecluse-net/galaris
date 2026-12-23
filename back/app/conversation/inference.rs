@@ -236,11 +236,12 @@ pub(crate) async fn deep_directory(
     tx: &mut Transaction<'_, Postgres>,
     claim: &DeepClaim,
     requester: i32,
+    key: Option<&Encryption>,
 ) -> Result<Option<ConversationAuthority>, InferenceError> {
-    if claim.driver != DeepDriver::Internal {
+    if (claim.driver == DeepDriver::ClaudeEmbedded) != key.is_some() {
         return Ok(None);
     }
-    let scope = authorize_deep(tx, claim, None).await?;
+    let scope = authorize_deep(tx, claim, key).await?;
     if scope.requester_user_id != Some(requester) || scope.checkout.is_some()
         || !owns_directory_room(tx, scope.room_id, claim.agent_id, requester).await?
     {

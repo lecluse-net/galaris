@@ -7,6 +7,7 @@ use futures_util::FutureExt;
 use crate::app::services::team_directory::{self, WIRE_NAME};
 
 mod agents;
+mod native;
 mod members;
 
 const TOOL_USE: &str = "toolu_synthetic_directory";

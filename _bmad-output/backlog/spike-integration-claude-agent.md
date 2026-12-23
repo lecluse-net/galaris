@@ -184,6 +184,11 @@ Chaque référence reste stable. « Travaillons sur 2.4 » désigne la synchroni
 
 - [x] **8.48** Réutiliser la poignée des aperçus HTML sur la bordure inférieure de la réflexion Deep. Remplacer le coin natif et rétablir les 300 px au double-clic.
 
+- [x] **8.49** Exposer à Claude Agent en Deep les outils Galaris autorisés pour l’agent et le demandeur. Qualifier en priorité `image_generate` depuis la découverte MCP jusqu’au retour du fichier par `file_share`, avec contrôle des droits, approbation si requise et isolation entre agents.
+- [ ] **8.50** Utiliser en Deep le catalogue MCP des Work, les mêmes skills, les connexions et le contexte propres à l’agent. Ne créer aucun Work intermédiaire. Identifier les actions qui exigent encore un véritable Work et leur donner un contrat Deep avant de les proposer.
+  - Couverture actuelle des sessions texte directes sans dépôt lié — lectures privées autorisées, skills, annuaire, création de documents et actions de service, dont la génération d’images. La console SSH, la navigation web, les actions liées au cycle de vie d’un Work et les autres opérations qui dépendent encore de ses autorisations restent à qualifier et à adapter.
+- [x] **8.51** Couvrir les régressions avec Claude Code et un fournisseur simulé. Contrôler le schéma transmis, l’approbation, le refus sans effet externe, le retour au modèle, l’absence de double génération et l’isolation des skills, y compris après révocation.
+
 ## 9. Skills et instructions spécialisées
 
 - [ ] **9.1** Fonctionnement natif des Skills Claude Code.

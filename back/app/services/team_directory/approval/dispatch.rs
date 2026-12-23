@@ -368,6 +368,23 @@ impl Claim {
     }
 
     async fn recheck(&self, db: &mut Tx<'_>, key: &Encryption) -> Result<(), InferenceError> {
+        if let ApprovalContext::Deep(deep) = self.proposal.context {
+            let pending = Box::pin(crate::app::conversation::deep_tools::native::recover(
+                db,
+                key,
+                deep.session_id,
+                deep.submission_id,
+                self.id,
+            ))
+            .await?;
+            if pending.operation_id != self.proposal.operation_id
+                || pending.agent_id != self.proposal.agent_id
+                || pending.scope != self.proposal.scope
+                || pending.read() != self.proposal.read()
+            {
+                return Err(DENY);
+            }
+        }
         if let Some(old) = &self.effect {
             let current = live_tool(db, key, &self.proposal, self.id)
                 .await?

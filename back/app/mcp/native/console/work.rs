@@ -108,16 +108,24 @@ impl Grant {
         self.names == Self::names_digest(names)
     }
 
-    async fn resolve(
+    pub(crate) async fn resolve(
         tx: &mut Tx<'_>,
         context: &Context,
         key: &Encryption,
     ) -> Result<(Self, Vec<Definition>), InferenceError> {
-        let (claim, _) = context.work()?;
-        if claim.driver != WorkDriver::ClaudeEmbedded {
-            return Err(DENIED);
-        }
+        let deep = match context {
+            Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded => false,
+            Context::Deep { key: Some(_), .. } => true,
+            _ => return Err(DENIED),
+        };
         let mut entries = Box::pin(execution_catalogue(tx, context, Some(key))).await?;
+        if deep {
+            entries.retain(|d| d.name == caps::FILE_CREATE.name || if d.binding.ask {
+                is_service_change(&d.name) || DirectoryRead::from_name(&d.name).is_some()
+            } else {
+                d.policy == EffectPolicy::Read
+            });
+        }
         // Only the owning Goal or Process can admit a human question. Its
         // receipt must go through the worker's durable input handoff.
         entries.retain(|entry| match entry.name.as_str() {
@@ -267,7 +275,7 @@ impl Grant {
 
 // Render the same advice on dispatch, history checks and resume. Preserve
 // the sealed domain result, and never echo untrusted argument names or values.
-fn text(receipt: &ToolReceipt, entries: &[Definition]) -> String {
+pub(crate) fn text(receipt: &ToolReceipt, entries: &[Definition]) -> String {
     let content = &receipt.content;
     let call = &receipt.call;
     if receipt.rejected && content == PROJECT_REJECTED && call.tool_name == "project_create"
@@ -397,6 +405,9 @@ async fn verified(
     context: &Context,
     key: &Encryption,
 ) -> Result<Vec<ToolReceipt>, InferenceError> {
+    if let Context::Deep { claim, .. } = context {
+        return crate::app::conversation::deep_tools::native::receipts(tx, key, claim, context).await;
+    }
     let (claim, lease) = context.work()?;
     let proof = crate::app::work::inference::tool_effects::locked_tool_proof(tx, claim, *lease)
         .await?;

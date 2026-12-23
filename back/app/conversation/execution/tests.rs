@@ -1514,3 +1514,25 @@ async fn wait_deep_resolution(pool: &PgPool, submission: Uuid) -> (String, Optio
     .await
     .expect("Deep worker did not project a terminal state")
 }
+
+// Retain coverage for the directory-only SDK and durable approval protocol.
+// The mixed-catalogue tests exercise the default profile reads alongside Ask.
+async fn directory_only(pool: &PgPool, connection: i32) {
+    sqlx::query(
+        "INSERT INTO agent_skills(agent_id,skill_id,active)
+         SELECT c.agent_id,s.id,false FROM connections c CROSS JOIN skills s
+         WHERE c.id=$1 AND s.owner_agent_id IS NULL AND s.global_enabled",
+    )
+    .bind(connection)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO public.connection_function_state(connection_id,function_name,enabled,state)
+         VALUES($1,'agent_get',false,'disabled'),($1,'agent_team_list',false,'disabled')",
+    )
+    .bind(connection)
+    .execute(pool)
+    .await
+    .unwrap();
+}

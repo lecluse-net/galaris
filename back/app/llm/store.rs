@@ -25,7 +25,7 @@ pub(crate) mod tool_journal;
 pub(super) mod supervision;
 mod conversation_calls;
 pub(crate) use conversation_calls::{
-    conversation_calls, propose_deep_tools, retire_conversation_calls, settle_deep_tools,
+    conversation_calls, propose_deep_tools, require_deep_tool, retire_conversation_calls, settle_deep_tools,
 };
 mod result_wait;
 pub(crate) use result_wait::{Changes, result_wakeup};

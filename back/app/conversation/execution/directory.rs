@@ -82,7 +82,7 @@ pub(crate) async fn supervised_tools(
 fn binding(context: &Context) -> Result<(Value, i32), InferenceError> {
     match context {
         Context::Conversation { claim, requester } => Ok((json!(claim), *requester)),
-        Context::Deep { claim, requester } => Ok((json!(claim), *requester)),
+        Context::Deep { claim, requester, .. } => Ok((json!(claim), *requester)),
         Context::Work { .. } => Err(InferenceError::Forbidden),
     }
 }
@@ -251,6 +251,7 @@ pub(super) async fn verify(
             requester: user,
         },
         OriginClaim::Deep(claim) => Context::Deep {
+            key: None,
             claim: claim.clone(),
             requester: user,
         },

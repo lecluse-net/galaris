@@ -530,6 +530,7 @@ pub(crate) async fn authorize_bound_call(
         },
         OriginClaim::Deep(claim) => CallScope {
             directory: owner.map(|requester| crate::app::mcp::native::Context::Deep {
+                key: None,
                 claim: claim.clone(),
                 requester,
             }),
