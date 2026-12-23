@@ -20,6 +20,19 @@ cat > "$case_dir/bin/docker" <<'SH'
 set -euo pipefail
 printf '%s\n' "$*" >> "$UPDATE_TEST_LOG"
 printf '%s\n' "${APP_ENV-unset}" >> "$UPDATE_TEST_LOG.env"
+if [[ -n "${TEST_STALE_OWNER:-}" ]]; then
+    case " $* " in
+        *" ps -aq --no-trunc --filter id="*)
+            if [[ "$TEST_STALE_OWNER" == present ]]; then echo abcdefabcdef; fi
+            exit 0 ;;
+        *" ps -aq --no-trunc --filter volume="*) printf '%064d\n' 3; exit 0 ;;
+        *" printenv APP_ENV "*) echo dev; exit 0 ;;
+        *" exec 00000000"*"api/health/ready "*)
+            if [[ $(<artifacts/online/control/owner) == abcdefabcdef ]]; then
+                echo '{"status":"ready","rollout":"standby"}'; exit 0
+            fi ;;
+    esac
+fi
 source "$TEST_ONLINE_DOCKER"
 # Offline documentation commands must never run the application entrypoint.
 if [[ " $* " == *" run "* ]] && [[ "$*" == *project_context.py* || "$*" == *architecture_check.py* || "$*" == *"corpus "* ]]; then
@@ -560,6 +573,21 @@ UPDATE_TEST_STACK=stopped env -u MAKEOVERRIDES MAKEFLAGS= make --no-print-direct
 grep -q ' up -d --no-build --no-recreate ' "$UPDATE_TEST_LOG"
 if grep -q 'dbadmin synchronize' "$UPDATE_TEST_LOG"; then exit 1; fi
 echo 'PASS: failed migration preserves restore metadata, blocks plain start, and requires convergence on retry'
+
+(
+    cd "$case_dir"
+    export MAKEFLAGS= MAKEOVERRIDES= UPDATE_TEST_STACK=stopped
+    echo abcdefabcdef > artifacts/online/control/owner
+    if TEST_STALE_OWNER=present make --no-print-directory start APP_ENV=dev >output.log 2>&1; then
+        echo 'FAIL: start accepted a standby server with a competing owner' >&2
+        exit 1
+    fi
+    grep -q 'Ambiguous development worker ownership' output.log
+    [[ $(<artifacts/online/control/owner) == abcdefabcdef ]]
+    TEST_STALE_OWNER=missing make --no-print-directory start APP_ENV=dev >output.log 2>&1
+    [[ $(<artifacts/online/control/owner) == 000000000000 ]]
+)
+echo 'PASS: development startup recovers a missing worker owner and rejects a competing owner'
 
 # Preserve the first error, every later error and stderr, even beyond the old
 # 200-line tail. A secondary collection failure must retain the readiness exit.

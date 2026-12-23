@@ -96,5 +96,26 @@ if ! "${compose[@]}" up -d --no-build --no-recreate --pull never --wait --wait-t
     docker info >/dev/null || exit 1
     refuse_start 'Existing containers did not become ready'
 fi
+if [[ -d artifacts/online && "${APP_ENV-prod}" == dev ]]; then
+    source bin/online-update.sh
+    online_require
+    online_stack=("${compose[@]}")
+    gateway=$(online_container edge)
+    api=$(online_container back)
+    if [[ $(online_role "$api") == standby ]]; then
+        # A recreated development container can still answer HTTP while every
+        # worker waits for the former container ID. Never take over a live rollout.
+        owner=$(<"$control/owner")
+        [[ "$owner" =~ ^[0-9a-f]{12}$ && "$owner" != "${api:0:12}" &&
+           $(<"$control/drain") == none && ! -e "$pending" ]] ||
+            refuse_start 'Cannot establish exclusive worker ownership'
+        previous=$(docker ps -aq --no-trunc --filter "id=$owner")
+        mounted=$(docker ps -aq --no-trunc --filter "volume=$(pwd -P)/$control")
+        [[ -z "$previous" && "$mounted" == "$api" && $(docker exec "$api" printenv APP_ENV) == dev ]] ||
+            refuse_start 'Ambiguous development worker ownership'
+        online_finish_bootstrap
+    fi
+    online_proxy active || refuse_start 'The development API has no active worker through the frontend'
+fi
 "${compose[@]}" exec -T "$proxy" wget -q -O /dev/null http://127.0.0.1:8484/api/health/ready ||
     refuse_start 'The standalone API did not answer through the frontend'
