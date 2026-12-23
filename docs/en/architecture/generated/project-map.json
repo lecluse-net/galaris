@@ -1071,7 +1071,6 @@
       {
         "files": [
           "back/app/conversation/deep_text_admission.rs",
-          "back/app/conversation/work_command/admission.rs",
           "back/app/conversation/work_command/preparation.rs"
         ],
         "source": "app.conversation",
@@ -5486,7 +5485,6 @@
       },
       {
         "files": [
-          "back/app/work/native_create.rs",
           "back/app/work/native_text/chat_admission.rs",
           "back/app/work/native_text/external.rs"
         ],
@@ -18611,7 +18609,7 @@
         "declared_path": "/api/llm/anthropic/v1/messages",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 53,
+        "line": 54,
         "method": "POST",
         "module": "app.llm"
       },
@@ -18619,7 +18617,7 @@
         "declared_path": "/api/profile/anthropic/v1/messages",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 54,
+        "line": 55,
         "method": "POST",
         "module": "app.llm"
       },
@@ -18627,7 +18625,7 @@
         "declared_path": "/api/llm/anthropic/v1/models",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 59,
+        "line": 60,
         "method": "GET",
         "module": "app.llm"
       },
@@ -18635,7 +18633,7 @@
         "declared_path": "/api/llm/anthropic/v1/messages/count_tokens",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 60,
+        "line": 61,
         "method": "POST",
         "module": "app.llm"
       },
@@ -18643,7 +18641,7 @@
         "declared_path": "/api/profile/anthropic/v1/messages/count_tokens",
         "file": "back/app/llm/embedded_anthropic/gateway.rs",
         "handler": "dispatch",
-        "line": 64,
+        "line": 65,
         "method": "POST",
         "module": "app.llm"
       },

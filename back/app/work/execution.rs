@@ -325,6 +325,14 @@ async fn reserve_step(
     {
         return matches.then_some(inference_id).ok_or(InferenceError::Forbidden);
     }
+    if authority.manual_driver && active.requester_user_id.is_some()
+        && let Some(backup) = crate::app::llm::profile_selection::resolve_work_fallback_in(
+            transaction, claim.agent_id, claim.model_id, &request.purpose,
+            claim.executor_profile_effort.as_deref(),
+        ).await.map_err(|_| InferenceError::Storage)?
+    {
+        frozen["gateway_fallback"] = json!(backup);
+    }
     let dispatch = profile_dispatch(transaction, claim, step, &mut frozen).await?;
     // The creation notice may have been consumed before capacity became
     // available. Wake the owner only if this reservation actually commits.
@@ -459,6 +467,24 @@ async fn model_source_in(
     }
     let active = active_proof(tx, &proof, authority, None).await?;
     let requester = active.requester_user_id.ok_or(InferenceError::Forbidden)?;
+    check_model_lineage(tx, proof.claim.work_id, requester).await?;
+    Ok(WorkModelSource {
+        inference,
+        requester,
+        origin: authority.origin_claim.clone().ok_or(InferenceError::Forbidden)?,
+        work: proof.claim.work_id,
+        attempt: proof.claim.attempt_id,
+        run: proof.claim.run_id,
+        agent: proof.claim.agent_id,
+        purpose: request.purpose.clone(),
+    })
+}
+
+pub(crate) async fn check_model_lineage(
+    tx: &mut Transaction<'_, Postgres>,
+    work: Uuid,
+    requester: i32,
+) -> Result<(), InferenceError> {
     let authorized: bool = sqlx::query_scalar(
         "WITH RECURSIVE lineage(id,parent,source,requester,platform) AS (
             SELECT id,parent_id,source_work_id,requester_user_id,message_platform
@@ -471,7 +497,7 @@ async fn model_source_in(
                 OR l.platform <> 'internal'
                 OR EXISTS (SELECT FROM public.mail_inbound_receipts m WHERE m.work_id=l.id))",
     )
-    .bind(proof.claim.work_id)
+    .bind(work)
     .bind(requester)
     .fetch_one(&mut **tx)
     .await
@@ -479,19 +505,7 @@ async fn model_source_in(
     if !authorized {
         return Err(InferenceError::Forbidden);
     }
-    Ok(WorkModelSource {
-        inference,
-        requester,
-        origin: authority
-            .origin_claim
-            .clone()
-            .ok_or(InferenceError::Forbidden)?,
-        work: proof.claim.work_id,
-        attempt: proof.claim.attempt_id,
-        run: proof.claim.run_id,
-        agent: proof.claim.agent_id,
-        purpose: request.purpose.clone(),
-    })
+    Ok(())
 }
 
 /// Run inside the physical admission transaction, before recording the provider

@@ -121,11 +121,11 @@ pub(super) async fn create_in(
         .agent_id
         .filter(|id| *id > 0)
         .ok_or(LaunchError::NotFound)?;
-    let (user_language, driver) =
+    let (user_language, _) =
         crate::app::agent::lock_requester_driver(tx, agent_id, user_id, manage_all)
             .await?
             .ok_or(LaunchError::NotFound)?;
-    let policy = DriverPolicy::for_driver(Some(&driver)).map_err(|_| LaunchError::Unsupported)?;
+    let policy = DriverPolicy::for_driver(Some(WorkDriver::ClaudeEmbedded.code())).map_err(|_| LaunchError::Unsupported)?;
     let (route, effort) = human_work_controls(policy, &text, route, effort);
     let automatic = super::native_text::needs_dispatch(route, effort);
     let forced_plan = is_explicit_plan(route, effort);
@@ -135,67 +135,55 @@ pub(super) async fn create_in(
     }
     // Fail before insertion if this agent cannot execute the supported subset.
     // The regular launch validates the live configuration again.
-    if driver == crate::app::harnesses::external::DRIVER {
-        if forced_plan
-            || effort == Some("high")
-            || body.reasoning_effort_override.is_some()
-            || crate::app::harnesses::external::resolve(tx, agent_id, encryption)
-                .await?
-                .is_none()
-        {
+    let target = catalog::resolve_target(
+        tx,
+        agent_id,
+        user_id,
+        forced_exec.unwrap_or(Effort::Standard),
+        body.reasoning_effort_override
+            .as_deref()
+            .filter(|_| !forced_plan),
+        encryption,
+        super::native_text::launch_driver(route, effort),
+    )
+    .await?;
+    if automatic || forced_plan {
+        if target.driver != WorkDriver::Internal {
             return Err(LaunchError::Unsupported);
         }
-    } else {
-        let target = catalog::resolve_target(
-            tx,
-            agent_id,
-            user_id,
-            forced_exec.unwrap_or(Effort::Standard),
-            body.reasoning_effort_override
-                .as_deref()
-                .filter(|_| !forced_plan),
-            encryption,
-            super::native_text::launch_driver(route, effort),
-        )
-        .await?;
-        if automatic || forced_plan {
-            if target.driver != WorkDriver::Internal {
-                return Err(LaunchError::Unsupported);
-            }
-            match work_dispatch(
-                policy,
-                WorkConstraints {
-                    forced_route: route,
-                    forced_effort: effort,
-                    current_message: &text,
-                    ..WorkConstraints::default()
-                },
-            ) {
-                Ok(DispatchSelection::Infer(_)) if automatic => {
-                    if catalog::resolve_dispatch_profile(tx, target.profile, user_id, encryption)
-                        .await?
-                        .is_none()
-                        && effort == Some("high")
-                    {
-                        return Err(LaunchError::Unsupported);
-                    }
-                }
-                Ok(DispatchSelection::Deterministic { decision, .. })
-                    if forced_plan
-                        && decision.choice.route == Route::Plan
-                        && decision.choice.effort == Effort::High =>
+        match work_dispatch(
+            policy,
+            WorkConstraints {
+                forced_route: route,
+                forced_effort: effort,
+                current_message: &text,
+                ..WorkConstraints::default()
+            },
+        ) {
+            Ok(DispatchSelection::Infer(_)) if automatic => {
+                if catalog::resolve_dispatch_profile(tx, target.profile, user_id, encryption)
+                    .await?
+                    .is_none()
+                    && effort == Some("high")
                 {
-                    catalog::resolve_planner(
-                        tx,
-                        agent_id,
-                        user_id,
-                        body.reasoning_effort_override.as_deref(),
-                        encryption,
-                    )
-                    .await?;
+                    return Err(LaunchError::Unsupported);
                 }
-                _ => return Err(LaunchError::Unsupported),
             }
+            Ok(DispatchSelection::Deterministic { decision, .. })
+                if forced_plan
+                    && decision.choice.route == Route::Plan
+                    && decision.choice.effort == Effort::High =>
+            {
+                catalog::resolve_planner(
+                    tx,
+                    agent_id,
+                    user_id,
+                    body.reasoning_effort_override.as_deref(),
+                    encryption,
+                )
+                .await?;
+            }
+            _ => return Err(LaunchError::Unsupported),
         }
     }
     let language = supported_language(user_language.as_deref());

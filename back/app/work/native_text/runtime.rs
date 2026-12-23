@@ -41,7 +41,7 @@ use super::{
 mod active;
 mod deferred;
 #[cfg(test)]
-pub(in crate::app::work) mod historical;
+pub(crate) mod historical;
 pub(super) mod clarification;
 mod pause;
 
@@ -72,6 +72,7 @@ struct OwnedWork {
     deleted: bool,
     planned_leaf: bool,
     chat_work: bool,
+    api_source: bool,
     chat_link: Option<Uuid>,
     chat_role: Option<Value>,
     model_fallback_used: Option<bool>,
@@ -432,7 +433,11 @@ async fn reconcile(
         && !super::delegation::synthesis(&mut tx, work_id, work.attempt_id, work.chat_work)
             .await
             .map_err(storage)?;
-    let stopped = work.stopped(step) || parent_revoked || contribution_revoked;
+    // A revoked API grant also forbids publication of a completed SDK answer.
+    // Close its exact lease even when the inference already settled as interrupted.
+    let api_revoked = work.api_source
+        && !super::openai::valid_source(&mut tx, work_id, work.agent_id).await.map_err(storage)?;
+    let stopped = work.stopped(step) || parent_revoked || contribution_revoked || api_revoked;
     if let Some(request) = work.waiting_for_tool {
         let pending = !stopped && !work.expired
             && crate::app::mcp::native::pending(&mut tx,request).await?;
@@ -440,7 +445,7 @@ async fn reconcile(
     }
     if work.expired || stopped {
         let preserve_call_accounting =
-            run.dispatch.is_some() || work.planned_leaf || contribution_revoked
+            run.dispatch.is_some() || work.planned_leaf || contribution_revoked || api_revoked
                 || work.interrupted_tool_turn(&run);
         let mut terminal = if !stopped || preserve_call_accounting {
             recover_expired_result(&mut tx, store, &work, &run, !stopped).await?
@@ -554,6 +559,7 @@ async fn lock_owned(tx: &mut Tx<'_>, work_id: Uuid) -> Result<Option<OwnedWork>,
                 (t.parent_id IS NOT NULL
                  OR COALESCE(a.data ? 'native_plan_parent', false)) AS planned_leaf,
                 COALESCE(a.data ? 'native_chat_work_link',false) AS chat_work,
+                COALESCE(t.message_platform='openai' OR t.data ? 'native_openai',false) AS api_source,
                 CASE WHEN pg_input_is_valid(a.data->>'native_chat_work_link','uuid')
                      THEN (a.data->>'native_chat_work_link')::uuid END AS chat_link,
                 a.data->'native_chat_work_role_id' AS chat_role,

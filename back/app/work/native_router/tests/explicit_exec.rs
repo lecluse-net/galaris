@@ -543,7 +543,9 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     if journey == Journey::SignalRecovery {
         let create = || async {
             let item = response(submit(Some("standard"), None), StatusCode::CREATED).await;
-            serde_json::from_value::<Uuid>(item["id"].clone()).unwrap()
+            let id = serde_json::from_value::<Uuid>(item["id"].clone()).unwrap();
+            native_text::historical::forced(&pool, id).await;
+            id
         };
         recovery::pause_active(
             &pool, client, &base, &owner_token, &provider, create().await,
@@ -1175,13 +1177,14 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     );
 
     } else {
-    // A fresh high-tier agentic execution and its resumption both use the
-    // configured Rig model. Below we also reopen the older serialized turns.
+    // Pausing a pre-migration high-tier execution must preserve its Rig driver.
     let fresh = response(create(Some("high")), StatusCode::CREATED).await;
     assert!(provider.models.lock().unwrap().is_empty());
+    let high_work = serde_json::from_value(fresh["id"].clone()).unwrap();
+    native_text::historical::legacy_turn(&pool, high_work, Some(crate::app::dispatch::Effort::High)).await;
     recovery::pause_active(
         &pool, client, &base, &owner_token, &provider,
-        serde_json::from_value(fresh["id"].clone()).unwrap(), recovery::PausedTurn::Native,
+        high_work, recovery::PausedTurn::Native,
     ).await;
     assert_eq!(*provider.models.lock().unwrap(), [HIGH, HIGH]);
     let recovery_work = response(create(None), StatusCode::CREATED).await;
@@ -1219,6 +1222,8 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
             recovery::queue_dispatch(&pool, &encryption, id, &stop, &mut settle, &mut work_worker).await;
         } else if matches!(kind, recovery::PausedTurn::Project { .. }) {
             native_text::historical::forced(&pool, id).await;
+        } else {
+            native_text::historical::legacy_turn(&pool, id, None).await;
         }
         recovery::pause_active(
             &pool,

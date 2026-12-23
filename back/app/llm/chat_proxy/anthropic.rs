@@ -5,6 +5,7 @@ use crate::app::llm::profile_admin;
 use axum::{Json, response::IntoResponse};
 
 mod input;
+pub(in crate::app::llm) use input::translate;
 
 pub(crate) struct Protocol {
     pub model: String,

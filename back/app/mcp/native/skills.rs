@@ -5,6 +5,8 @@ use crate::app::skill::runtime;
 use caseless::Caseless;
 use serde_json::json;
 
+pub(super) const MISSING_SECTION: &str = "Section not found. Use an exact Markdown heading.";
+
 pub(super) async fn definitions(
     tx: &mut Tx<'_>,
     (agent, run): (i32, Uuid),
@@ -51,7 +53,7 @@ fn definition(agent: i32, run: Uuid, skill: runtime::Skill) -> Definition {
     static SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| json!({
         "type":"object","additionalProperties":false,"properties":{
             "path":{"type":"string","default":"","description":"Exact relative path in this package."},
-            "section":{"type":"string","default":"","description":"One exact Markdown heading, including its subsections. Defaults to SKILL.md if path is omitted."}
+            "section":{"type":"string","default":"","description":"Copy an exact Markdown heading to include its subsections. If unknown, omit section and read path SKILL.md first. Do not guess or combine headings."}
         }
     }));
     let name = format!("skill_{}_read_file", skill.name.replace('-', "_"));
@@ -134,7 +136,15 @@ pub(super) async fn dispatch(
         content
     } else {
         let Some(value) = markdown(&content, section) else {
-            return reject("Section not found. Use an exact Markdown heading.");
+            let mut hint = String::from(MISSING_SECTION);
+            for (_, title) in content.lines().filter_map(heading).filter(|(_, t)| !t.is_empty()) {
+                if hint.len() + title.len() + 3 > 2048 {
+                    break;
+                }
+                hint.push_str("\n- ");
+                hint.push_str(title);
+            }
+            return reject(&hint);
         };
         value
     };

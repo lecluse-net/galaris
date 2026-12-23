@@ -560,10 +560,17 @@ pub(crate) async fn authorize_work(
     transaction: &mut Transaction<'_, Postgres>,
     claim: &WorkClaim,
 ) -> Result<WorkAuthority, InferenceError> {
+    authorize_work_access(transaction, claim, true).await
+}
+
+pub(crate) async fn authorize_work_access(
+    transaction: &mut Transaction<'_, Postgres>,
+    claim: &WorkClaim,
+    tools: bool,
+) -> Result<WorkAuthority, InferenceError> {
     let active = authorize_work_step(transaction, claim, WorkStep::Execute).await?;
-    // This entry point authorizes tool effects and gateway credentials.
-    // A no-dispatcher text answer only has authority for its own model call.
-    if active.text_only {
+    // Text-only turns may authenticate their own model requests, never tools.
+    if tools && active.text_only {
         return Err(InferenceError::Forbidden);
     }
     // A gateway credential can outlive the SDK startup check. The Work and
@@ -629,8 +636,7 @@ pub(super) async fn authorize_step_in(
     let link = lock_linked_parent(transaction, claim.work_id).await?;
     let delegated = link.as_ref().is_some_and(|l| l.delegation.is_some());
     let parent = match &link {
-        Some(link) if step == WorkStep::Execute
-            && (claim.driver == WorkDriver::Internal || !delegated) => {
+        Some(link) if step == WorkStep::Execute => {
             if let Some(proof) = &link.delegation {
                 super::native_text::delegation::validate(
                     transaction,
@@ -724,6 +730,21 @@ pub(super) async fn authorize_step_in(
                   AND cycle.status='RUNNING' AND cycle.verdict IS NULL AND to_jsonb(cycle.id)=work.data->'goal_cycle_id'))
              OR ($4='execute' AND attempt.phase='DISPATCH' AND attempt.attempt_number=3
                  AND attempt.data ?& ARRAY['native_synthesis_children','native_chat_work_link'])
+             OR ($4='execute' AND attempt.phase='DISPATCH' AND attempt.attempt_number=3
+                 AND work.message_platform='internal' AND work.requester_user_id=agent.user_id
+                 AND work.project_task_id IS NULL AND work.goal_id IS NULL AND work.source_work_id IS NULL
+                 AND attempt.data#>'{agent_run,retry_dispatch}'=work.dispatch_result#>'{decision_inference,inference_id}'
+                 AND EXISTS (SELECT FROM public.work_attempts prior
+                   JOIN public.llm_inferences old_run ON prior.data#>'{native_text,inference_id}'=to_jsonb(old_run.id)
+                   WHERE prior.work_id=work.id AND prior.attempt_number=2 AND prior.worker_id=$5
+                     AND prior.phase='DISPATCH' AND prior.status='ERROR' AND prior.finished_at IS NOT NULL
+                     AND old_run.status='interrupted' AND NOT prior.data ? 'native_pending_effect'
+                     AND prior.data->'native_chat_work_link'=attempt.data->'native_chat_work_link'
+                     AND prior.data->'native_chat_work_role_id'=attempt.data->'native_chat_work_role_id'
+                     AND to_jsonb(prior.id)=attempt.data->'native_retry_of'
+                     AND to_jsonb(prior.id)=attempt.data->'native_restore_from'
+                     AND prior.data#>'{native_text,claim,run_id}'=attempt.data#>'{native_text,claim,run_id}'
+                     AND attempt.data#>'{native_tools,effects}' @> (prior.data#>'{native_tools,effects}')))
              OR (
                $4='execute' AND attempt.phase='DISPATCH' AND work.lease_owner=$5 AND attempt.worker_id=$5
                AND work.parent_id IS NULL AND work.source_work_id IS NULL AND work.goal_id IS NULL
@@ -832,7 +853,7 @@ pub(super) async fn authorize_step_in(
     .ok_or(InferenceError::Forbidden)?;
 
     if active.referrer_reply {
-        if claim.driver!=WorkDriver::Internal||active.identity["native_text_only"]!=true||active.identity.get("retry_dispatch").is_none(){return Err(InferenceError::Forbidden)}
+        if active.identity["native_text_only"]!=true||active.identity.get("retry_dispatch").is_none(){return Err(InferenceError::Forbidden)}
         Box::pin(crate::app::goal::mcp::question::Question::verify_resume(transaction,claim.work_id,claim.agent_id)).await?;
     }
     if active.process_activity{
@@ -1197,7 +1218,7 @@ async fn valid_chat_dispatch_in(
                  AND (($4='dispatch' AND to_jsonb(a.attempt_number)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
                     AND a.phase='CREATE' AND t.dispatch_result IS NULL
                     AND a.data#>'{native_text,inference_id}'=a.data#>'{agent_run,dispatch_inference_id}')
-                   OR (to_jsonb(a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume') OR ($4='execute' AND a.data ? 'native_synthesis_children') THEN 2 ELSE 1 END)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
+                   OR (to_jsonb(a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume') OR ($4='execute' AND a.data ?| ARRAY['native_synthesis_children','native_restore_from']) THEN 2 ELSE 1 END)=COALESCE(t.data->'native_dispatch_number','1'::jsonb)
                        AND a.data#>'{agent_run,effort}'=to_jsonb(t.effort)
                        AND (($4='execute' AND a.phase='DISPATCH' AND t.effort IN ('standard','high')
                              AND t.dispatch_result#>'{decision,route}'='"EXEC"'::jsonb
@@ -1211,7 +1232,7 @@ async fn valid_chat_dispatch_in(
                        AND t.dispatch_result#>'{decision,clarification_questions}'='[]'::jsonb
                        AND EXISTS (
                            SELECT FROM public.work_attempts dispatch
-                           WHERE dispatch.work_id=t.id AND dispatch.attempt_number=a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume') OR ($4='execute' AND a.data ? 'native_synthesis_children') THEN 2 ELSE 1 END AND dispatch.worker_id=$3
+                           WHERE dispatch.work_id=t.id AND dispatch.attempt_number=a.attempt_number-CASE WHEN ($4='planning' AND a.data ? 'native_planner_resume') OR ($4='execute' AND a.data ?| ARRAY['native_synthesis_children','native_restore_from']) THEN 2 ELSE 1 END AND dispatch.worker_id=$3
                              AND dispatch.phase='CREATE' AND dispatch.status='SUCCESS'
                              AND dispatch.finished_at IS NOT NULL AND NOT dispatch.retryable
                              AND dispatch.data->'native_chat_work_link'=a.data->'native_chat_work_link'
@@ -1275,7 +1296,12 @@ async fn valid_forced_dispatch_in(
                               AND p.data#>'{agent_run,request_run_id}'=a.data#>'{agent_run,request_run_id}')) AND p.finished_at IS NOT NULL AND p.phase='DISPATCH'
                         AND p.data->'native_exec_forced'='true'::jsonb
                         AND NOT p.data ? 'native_pending_effect'
-                        AND ($4='internal' OR ($4='claude_embedded' AND p.status='ERROR'
+                        AND ($4='internal' OR ($4='claude_embedded'
+                          AND p.status IN ('SUCCESS','WAITING_CHILDREN')
+                          AND p.data#>>'{native_text,claim,driver}'=$4
+                          AND (p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id'
+                          AND NOT (a.data ?| ARRAY['native_tools','native_wait','native_mutations','agent_checkpoint']))
+                          OR ($4='claude_embedded' AND p.status='ERROR'
                           AND p.data#>>'{native_text,claim,driver}'=$4
                           AND p.data#>'{native_text,claim,run_id}'=a.data#>'{native_text,claim,run_id}'
                           AND p.data#>'{native_text,claim,model_id}'=a.data#>'{native_text,claim,model_id}'
@@ -1293,7 +1319,7 @@ async fn valid_forced_dispatch_in(
                     AND t.forced_effort IN ('standard','high')
                     AND t.effort=t.forced_effort AND NOT (dispatch.data ? 'native_text_only')
                     AND NOT (a.data ? 'native_text_only' OR (a.data->'agent_run') ? 'native_text_only'))
-                 OR ($4='internal' AND (t.forced_route IS NULL OR t.forced_route='EXEC') AND t.forced_effort IS NULL
+                 OR ($4 IN ('internal','claude_embedded') AND (t.forced_route IS NULL OR t.forced_route='EXEC') AND t.forced_effort IS NULL
                     AND t.effort='standard'
                     AND t.data#>'{execution_scope,grants}'='[]'::jsonb
                     AND dispatch.data->'native_text_only'='true'::jsonb

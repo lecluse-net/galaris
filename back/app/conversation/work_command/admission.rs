@@ -47,26 +47,6 @@ pub(crate) async fn ready(
     target: &Target,
     encryption: Option<&Encryption>,
 ) -> Result<bool, TextRejection> {
-    if crate::app::harnesses::external::selected(db, target.agent_id).await? {
-        if crate::app::harnesses::external::resolve(db, target.agent_id, encryption)
-            .await?
-            .is_none_or(|endpoint| endpoint.target.principal.is_none())
-        {
-            return Ok(false);
-        }
-        return match text_admission::model_context(
-            db,
-            target.agent_id,
-            "en",
-            TextTier::StandardExecution,
-        )
-        .await
-        {
-            Ok(_) => Ok(true),
-            Err(TextRejection::Unsupported | TextRejection::ModelUnavailable) => Ok(false),
-            Err(error) => Err(error),
-        };
-    }
     match validate_auto_models_in(db, target.agent_id, target.requester, encryption).await {
         Ok(()) => Ok(true),
         Err(LaunchError::Storage(error)) => Err(TextRejection::Storage(error)),
@@ -94,25 +74,8 @@ pub(crate) async fn admit(
     {
         return Err(TextRejection::Busy);
     }
-    let driver = crate::app::agent::lock_driver(db, target.agent_id).await?;
     let route = crate::app::dispatch::requested_route(command.raw);
     let plan = route == Some("PLAN");
-    let external_target = match driver.as_deref() {
-        Some("internal" | "claude_embedded") => None,
-        Some(crate::app::harnesses::external::DRIVER)
-            if !plan
-                && command.effort != Some(Effort::High)
-                && command.reasoning_effort_override.is_none() =>
-        {
-            let endpoint =
-                crate::app::harnesses::external::resolve(db, target.agent_id, encryption)
-                    .await?
-                    .filter(|endpoint| endpoint.target.principal.is_some())
-                    .ok_or(TextRejection::Unsupported)?;
-            Some(endpoint.target)
-        }
-        _ => return Err(TextRejection::Unsupported),
-    };
     if plan || (route.is_none() && command.effort == Some(Effort::High)) {
         crate::app::work::chat_admission::validate_high_in(
             db,
@@ -128,8 +91,7 @@ pub(crate) async fn admit(
             LaunchError::Inference(InferenceError::Storage) => storage(),
             _ => TextRejection::Unsupported,
         })?;
-    } else if external_target.is_none()
-        && command.effort.is_none()
+    } else if command.effort.is_none()
         && !ready(db, target, encryption).await?
     {
         return Err(TextRejection::ModelUnavailable);
@@ -253,7 +215,7 @@ pub(crate) async fn admit(
             serde_json::to_value(WorkObjectiveSeal {
                 topic_id: target.topic_id,
                 contact,
-                external_target,
+                external_target: None,
                 kind: "work_objective".to_owned(),
                 round: claim,
                 input_id: command.message_id,

@@ -38,7 +38,7 @@ pub(crate) use content::{
     freeze_content, hydrate_trace, hydrate_traces, physical_results, read_content, trace_references,
 };
 pub(crate) use decision::{DecisionTrace, DecisionUnavailableReason};
-pub(crate) use gateway::check_gateway_attempt;
+pub(crate) use gateway::{GatewayFallback, check_gateway_attempt};
 pub(crate) use codex_retry::NativeCodexFollowup;
 pub(crate) use output_retry::{OutputRetryDecision, OutputRetryTicket};
 pub(crate) use profile_fallback::ProfileFallbackReason;
@@ -223,9 +223,22 @@ impl InferenceStore {
         admission: &CallAdmission<'_>,
         inference_attempt: Option<Uuid>,
     ) -> Result<DetachedCall, StoreError> {
+        self.start_gateway_call_in(transaction, authority, request, admission, inference_attempt, None).await
+    }
+
+    pub(crate) async fn start_gateway_call_in(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        authority: &InferenceAuthority,
+        request: &Value,
+        admission: &CallAdmission<'_>,
+        inference_attempt: Option<Uuid>,
+        fallback: Option<&GatewayFallback>,
+    ) -> Result<DetachedCall, StoreError> {
         validate_admission(admission)?;
         validate_authority(authority)?;
-        if admission.codex.is_some()
+        if admission.codex.is_some_and(|proof| !matches!(proof.work_source(),
+            Some(WorkSource::Gateway(source)) if source.matches(admission, inference_attempt)))
             || !request.is_object()
             || [
                 "run_file",
@@ -250,6 +263,7 @@ impl InferenceStore {
             authority.requester_user_id,
             admission,
             &request["origin"],
+            fallback,
         )
         .await?;
         let started_at = lock_physical_admission(
@@ -259,13 +273,16 @@ impl InferenceStore {
             admission.priority,
             authority.requester_user_id,
             admission.conversation_round_id,
-            None,
+            admission.codex,
         )
         .await
         .map_err(StoreError::Admission)?;
         // No file work for a queued request. Validate the attempt first and
         // keep the same lock order across admission and settlement.
-        let projection = gateway::project(parent, inference_attempt, request, admission).await?;
+        let mut projection = gateway::project(parent, inference_attempt, request, admission).await?;
+        if let (Some((_, header)), Some(retry)) = (&mut projection, fallback) {
+            header["profile_fallback_from_call"] = json!(retry.primary);
+        }
         let stored = projection.as_ref().map_or(request, |(_, header)| header);
         let id = insert_physical_call(
             transaction,
@@ -277,6 +294,13 @@ impl InferenceStore {
             true,
         )
         .await?;
+        if let Some(retry) = fallback {
+            sqlx::query("UPDATE llm_calls SET fallback_profile_id=$2,
+                fallback_from_llm_id=(SELECT llm_id FROM llm_calls WHERE id=$3),fallback_reason=$4 WHERE id=$1")
+                .bind(id).bind(retry.model.profile_id).bind(retry.primary)
+                .bind(retry.reason.audit_reason().ok_or(StoreError::LostLease)?)
+                .execute(&mut **transaction).await?;
+        }
         Ok(DetachedCall {
             id,
             gateway: projection.map(|(trace, _)| trace),
@@ -522,6 +546,7 @@ async fn admit_owned_call(
                     operation.request["origin"]["kind"] == "work"
                         && source.matches_journal(operation.id, &authority, admission)
                 }
+                Some(WorkSource::Gateway(_)) => false,
                 None => {
                     authority.authenticated_direct
                         && admission.conversation_round_id.is_none()

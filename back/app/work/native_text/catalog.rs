@@ -18,7 +18,6 @@ use crate::{
             model_admission::decision::{
                 DecisionProfileBinding, resolve_work_dispatch_decision_in,
             },
-            rig::RigProtocol,
         },
     },
     core::params::crypto::Encryption,
@@ -139,17 +138,9 @@ pub(in crate::app::work) async fn resolve_target(
     let profile = effective_profile_id(tx, agent.profile_id).await?;
     let model = load_model(tx, profile, requester, tier).await?;
     let protocol = model.check_supported(encryption.is_some())?;
-    // Only the Anthropic Messages transport can run through the embedded
-    // Claude SDK. Rig also executes agent turns with the authorized tools.
-    let executor_driver = if protocol == RigProtocol::Anthropic {
-        WorkDriver::ClaudeEmbedded
-    } else {
-        WorkDriver::Internal
-    };
-    let driver = match driver {
-        WorkDriver::Internal => WorkDriver::Internal,
-        WorkDriver::ClaudeEmbedded => executor_driver,
-    };
+    // The provider determines the physical transport, never the Work harness.
+    // Dispatch remains a structured inference. Existing turns keep their driver.
+    let executor_driver = WorkDriver::ClaudeEmbedded;
     let default_parallelism = match driver {
         WorkDriver::Internal => None,
         WorkDriver::ClaudeEmbedded if encryption.is_some() => Some(1_i64),

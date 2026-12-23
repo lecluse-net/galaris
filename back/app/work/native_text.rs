@@ -44,7 +44,7 @@ pub(crate) mod input;
 pub(super) mod retry;
 mod runtime;
 #[cfg(test)]
-pub(super) use runtime::historical;
+pub(crate) use runtime::historical;
 pub(crate) use runtime::clarification::answer as answer_clarification;
 pub(crate) use runtime::clarification::clarification_reminder_role;
 pub(super) use runtime::clarification::planner::ask as ask_plan_question;
@@ -361,7 +361,6 @@ pub(super) async fn launch_draft_in(
     if service_skill
         && (scheduled.is_some()
             || !draft.owned_native
-            || !matches!(draft.agent_driver.as_str(), "internal" | "claude_embedded")
             || skill_admission::authorized(tx, draft.agent_id, work_id)
                 .await?
                 .is_none())
@@ -407,7 +406,7 @@ pub(super) async fn launch_draft_in(
             draft.forced_route.as_deref(),
             draft.forced_effort.as_deref(),
         );
-        let policy = DriverPolicy::for_driver(Some(&draft.agent_driver))
+        let policy = DriverPolicy::for_driver(Some(WorkDriver::ClaudeEmbedded.code()))
             .map_err(|_| LaunchError::Unsupported)?;
         let effective =
             crate::app::dispatch::human_work_controls(policy, &objective, controls.0, controls.1);
@@ -446,48 +445,6 @@ pub(super) async fn launch_draft_in(
         data["text"].as_str().unwrap_or(&objective),
     )
     .await?};
-    if draft.agent_driver == external::DRIVER {
-        let agent_api = matches!(scheduled, Some(ScheduledSource::OpenAi(_)));
-        if (scheduled.is_some() && !agent_api)
-            || draft.forced_effort.as_deref() == Some("high")
-            || !draft.owned_native
-            || draft.reasoning_effort_override.is_some()
-            || !(automatic || forced_exec == Some(Effort::Standard))
-        {
-            return Err(LaunchError::Unsupported);
-        }
-        let objective = if agent_api {
-            openai::context(tx, work_id, objective).await?
-        } else {
-            objective
-        };
-        return external::launch(
-            tx,
-            &InferenceStore::new(pool.clone()),
-            work_id,
-            external::Context {
-                agent_api,
-                chat_link: None,
-                agent: draft.agent_id,
-                owner: draft.owner_id,
-                requester,
-                actor: actor_id,
-                role: role_id,
-            },
-            WorkConstraints {
-                forced_route: draft.forced_route.as_deref(),
-                forced_effort: draft.forced_effort.as_deref(),
-                current_message: &objective,
-                sender_is_ai: agent_api,
-                language,
-                ..WorkConstraints::default()
-            },
-            &contact_infos,
-            encryption,
-            None,
-        )
-        .await;
-    }
     let target = catalog::resolve_target(
         &mut tx,
         draft.agent_id,
@@ -682,15 +639,28 @@ async fn reserve_dispatch_in(
         if choice.route != Route::Exec || choice.effort != Effort::Standard {
             return Err(LaunchError::Unsupported);
         }
+        let mut executor_run = executor_run;
+        if start.executor_driver == WorkDriver::ClaudeEmbedded {
+            let target = catalog::resolve_target(
+                tx, executor_run.claim.agent_id, start.requester, Effort::Standard,
+                start.reasoning_override.as_deref(), start.encryption, start.executor_driver,
+            ).await?;
+            if target.model_id != executor_run.claim.model_id {
+                return Err(LaunchError::Conflict);
+            }
+            executor_run.claim.driver = target.driver;
+            executor.parameters.temperature = None;
+            executor.deadline_seconds = target.deadline_seconds;
+        }
         let policy =
-            DriverPolicy::for_driver(Some("internal")).map_err(|_| LaunchError::Unsupported)?;
+            DriverPolicy::for_driver(Some(start.executor_driver.code())).map_err(|_| LaunchError::Unsupported)?;
         let decision = DispatchDecision {
             choice,
             language: start.language,
             organization: Organization::Direct,
             clarification_questions: vec![],
         };
-        let mut trace = deterministic_dispatch(&decision, "internal", policy, &start.contact_infos);
+        let mut trace = deterministic_dispatch(&decision, start.executor_driver.code(), policy, &start.contact_infos);
         trace["decision"]["reasoning"] =
             json!("No dispatcher model is configured; using the simplest permitted choice.");
         trace["policy_notes"] = json!(["Dispatcher model not configured"]);
@@ -717,7 +687,7 @@ async fn reserve_dispatch_in(
             &trace,
         )
         .await?;
-        execution::submit_in(
+        execution::reserve_operation(
             store,
             tx,
             executor_run.inference_id,
@@ -1031,7 +1001,7 @@ pub(super) async fn reserve_planned_leaf_in(
     if crate::core::user::lock_active(tx, leaf.requester).await?.is_none() {
         return Err(LaunchError::Forbidden);
     }
-    let tools = leaf.metadata["plan_tools"].as_array().ok_or(LaunchError::Unsupported)?;
+    leaf.metadata["plan_tools"].as_array().ok_or(LaunchError::Unsupported)?;
     let target = catalog::resolve_target(
         tx,
         leaf.agent_id,
@@ -1039,7 +1009,7 @@ pub(super) async fn reserve_planned_leaf_in(
         leaf.effort,
         None,
         encryption,
-        WorkDriver::for_execution(leaf.tracked || !tools.is_empty()),
+        WorkDriver::ClaudeEmbedded,
     )
     .await?;
     check_capacity(

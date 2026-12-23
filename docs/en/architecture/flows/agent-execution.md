@@ -1418,17 +1418,17 @@ round and preserves its evidence. The next round uses its own input messages.
 
 ## Execution Matrix
 
-The matrix lists the driver selected for the current phase. When preparing
-a native Work, Galaris checks the executor model's protocol. The Claude
-Agent SDK requires Anthropic Messages. Rig executes the Work with its
-authorized tools for other supported protocols. The reservation and final
-notification retain the identity of the selected driver.
+Rig handles ordinary conversations and structured routing and planning decisions.
+Claude Agent executes new native Works regardless of the profile model. The SDK
+speaks Anthropic Messages to the local gateway. For other provider protocols,
+the gateway translates each request and response. Claude Agent controls tools
+and subsequent turns. Recorded attempts retain their original driver.
 
 | Driver | `standard` effort | `high` effort |
 |---|---|---|
 | `internal` | Direct Rig Core execution | Direct Rig Core execution |
 | `claude_embedded` | Embedded Claude Agent SDK | Embedded Claude Agent SDK |
-| `openai_messages` | Compatible external endpoint | Not available |
+| `openai_messages` | Previously reserved external executions | Not available |
 
 ## Error, Cancellation, and Resumption
 

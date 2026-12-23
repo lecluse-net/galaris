@@ -2275,6 +2275,10 @@ pub(crate) async fn verify_receipt_with_key(
         }
         return match Box::pin(dispatch(tx, context, binding, call, encryption, false)).await? {
             Outcome::Completed(value) | Outcome::Rejected(value) if value == *result => Ok(()),
+            // Older sealed skill receipts predate the list of available headings.
+            Outcome::Rejected(Value::String(hint)) if binding.skill.is_some()
+                && result == skills::MISSING_SECTION
+                && hint.starts_with(skills::MISSING_SECTION) => Ok(()),
             Outcome::Completed(value) if matches!(context, Context::Conversation { .. })
                 && project::observation_visible(&binding.name, result, &value) => Ok(()),
             _ => Err(InferenceError::Forbidden),

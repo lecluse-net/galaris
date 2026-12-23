@@ -278,7 +278,7 @@ tests remain authoritative for behavior.
 | `app.conversation` | `app.file_share` | `back/app/conversation/process_notifications/outputs.rs` |
 | `app.conversation` | `app.goal` | `back/app/conversation/external_text_admission.rs` |
 | `app.conversation` | `app.harness` | `back/app/conversation/activity.rs`, `back/app/conversation/activity/receipts.rs`, `back/app/conversation/deep_text_admission/canonical_history.rs`, `back/app/conversation/deep_tools.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/claude_history.rs`, `back/app/conversation/execution/claude_queue.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/inference/postgres_tests/pending.rs` |
-| `app.conversation` | `app.harnesses` | `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/work_command/admission.rs`, `back/app/conversation/work_command/preparation.rs` |
+| `app.conversation` | `app.harnesses` | `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/work_command/preparation.rs` |
 | `app.conversation` | `app.incident` | `back/app/conversation/execution/incident.rs` |
 | `app.conversation` | `app.llm` | `back/app/conversation/activity.rs`, `back/app/conversation/approval_wait.rs`, `back/app/conversation/deep_control.rs`, `back/app/conversation/deep_text_admission.rs`, `back/app/conversation/deep_text_admission/pending_text.rs`, `back/app/conversation/deep_text_admission/pending_text/redirect.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/claude.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/external_deep.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/round_control.rs`, `back/app/conversation/rounds.rs`, `back/app/conversation/work_command/admission.rs`, `back/app/conversation/work_command/worker.rs` |
 | `app.conversation` | `app.mcp` | `back/app/conversation/activity.rs`, `back/app/conversation/activity/persisted.rs`, `back/app/conversation/execution.rs`, `back/app/conversation/execution/directory.rs`, `back/app/conversation/execution/projection.rs`, `back/app/conversation/work_command/submit.rs` |
@@ -742,7 +742,7 @@ tests remain authoritative for behavior.
 | `app.work` | `app.document` | `back/app/work/inference/tool_effects.rs` |
 | `app.work` | `app.goal` | `back/app/work/inference.rs`, `back/app/work/native_control.rs`, `back/app/work/native_text.rs` |
 | `app.work` | `app.harness` | `back/app/work/execution.rs`, `back/app/work/execution/claude.rs`, `back/app/work/inference.rs`, `back/app/work/inference/tool_effects.rs`, `back/app/work/legacy_recovery.rs`, `back/app/work/native_budget.rs`, `back/app/work/native_control.rs`, `back/app/work/native_plan/planner_output_validation.rs`, `back/app/work/native_read/activity/checkpoints.rs`, `back/app/work/native_router.rs`, `back/app/work/native_text/context.rs`, `back/app/work/native_text/decision.rs`, `back/app/work/native_text/external.rs`, `back/app/work/progress.rs`, `back/app/work/scheduled_admission.rs` |
-| `app.work` | `app.harnesses` | `back/app/work/native_create.rs`, `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/external.rs` |
+| `app.work` | `app.harnesses` | `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/external.rs` |
 | `app.work` | `app.llm` | `back/app/work/execution.rs`, `back/app/work/execution/approval.rs`, `back/app/work/execution/checkpoint.rs`, `back/app/work/native_control.rs`, `back/app/work/native_cost.rs`, `back/app/work/native_router.rs`, `back/app/work/native_text.rs`, `back/app/work/native_text/catalog.rs`, `back/app/work/native_text/chat_admission.rs`, `back/app/work/native_text/external.rs`, `back/app/work/native_text/external/children.rs`, `back/app/work/native_text/input.rs`, `back/app/work/native_text/retry.rs`, `back/app/work/native_text/retry/dispatch.rs`, `back/app/work/native_text/runtime.rs`, `back/app/work/result_content.rs` |
 | `app.work` | `app.mcp` | `back/app/work/execution.rs`, `back/app/work/execution/approval.rs`, `back/app/work/execution/checkpoint.rs`, `back/app/work/native_control.rs`, `back/app/work/native_plan/collection.rs`, `back/app/work/native_plan/reserve.rs`, `back/app/work/native_text/retry.rs`, `back/app/work/native_text/retry/approval.rs`, `back/app/work/native_text/runtime.rs` |
 | `app.work` | `app.messenger` | `back/app/work/collaboration.rs`, `back/app/work/native_control.rs`, `back/app/work/native_text/runtime/clarification/planner.rs` |
@@ -1911,11 +1911,11 @@ No cyclic component detected.
 | POST | `/api/llm/openai/chat/completions` | `app.llm` | `complete` | `back/app/llm/chat_proxy.rs:61` |
 | POST | `/api/profile/openai/chat/completions` | `app.llm` | `complete` | `back/app/llm/chat_proxy.rs:65` |
 | POST | `/api/profile/decisions` | `app.llm` | `decide` | `back/app/llm/decision_router.rs:38` |
-| POST | `/api/llm/anthropic/v1/messages` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:53` |
-| POST | `/api/profile/anthropic/v1/messages` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:54` |
-| GET | `/api/llm/anthropic/v1/models` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:59` |
-| POST | `/api/llm/anthropic/v1/messages/count_tokens` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:60` |
-| POST | `/api/profile/anthropic/v1/messages/count_tokens` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:64` |
+| POST | `/api/llm/anthropic/v1/messages` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:54` |
+| POST | `/api/profile/anthropic/v1/messages` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:55` |
+| GET | `/api/llm/anthropic/v1/models` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:60` |
+| POST | `/api/llm/anthropic/v1/messages/count_tokens` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:61` |
+| POST | `/api/profile/anthropic/v1/messages/count_tokens` | `app.llm` | `dispatch` | `back/app/llm/embedded_anthropic/gateway.rs:65` |
 | POST | `/api/profile/openai/embeddings` | `app.llm` | `embeddings` | `back/app/llm/embedding_router.rs:40` |
 | GET | `/api/llm/openai/inferences/{id}` | `app.llm` | `read` | `back/app/llm/inference_router.rs:49` |
 | GET | `/api/llm/openai/inferences/{id}/events` | `app.llm` | `events` | `back/app/llm/inference_router.rs:50` |

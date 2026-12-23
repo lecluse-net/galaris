@@ -60,6 +60,7 @@ pub(crate) fn compact_request(value: &Value) -> Value {
         "agent_id",
         "origin",
         "native_tool_limit",
+        "gateway_fallback",
         "deadline_seconds",
         "reasoning_effort",
         "direct_agent_role",

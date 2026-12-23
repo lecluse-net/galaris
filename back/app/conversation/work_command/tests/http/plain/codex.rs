@@ -13,6 +13,7 @@ pub(super) enum Scenario {
     NoExecutor,
     Available,
     Execute,
+    Interrupted,
     TruncatedDecision { revoke: bool },
     ExecuteQuota,
     HighQuota,
@@ -123,7 +124,7 @@ impl Scenario {
 
     pub(super) fn executes(self) -> bool {
         self.directive()
-            || matches!(self, Self::Execute | Self::TruncatedDecision { .. })
+            || matches!(self, Self::Execute | Self::Interrupted | Self::TruncatedDecision { .. })
             || self.work_quota()
     }
 }
@@ -186,6 +187,7 @@ pub(super) async fn configure(
         Scenario::Greeting => "-greeting:fast",
         Scenario::Available => "",
         Scenario::Execute => "-execute:fast",
+        Scenario::Interrupted => "-interrupted:fast",
         Scenario::TruncatedDecision { .. } => "-truncated:fast",
         Scenario::Directive => "-directive",
         Scenario::DirectiveQuota => "-prepare-limit",
@@ -438,6 +440,7 @@ pub(super) async fn decide(
             "effort" if fixture.high_quota => "high",
             "effort" => "standard",
             "language" => "en",
+            "organization" if fixture.interrupt => "tracked",
             "organization" => "direct",
             _ => panic!("unexpected decision {field}"),
         };
@@ -536,6 +539,10 @@ pub(super) async fn reply(
     let output = input
         .iter()
         .find(|item| item["type"] == "function_call_output");
+    if work && fixture.interrupt && output.is_some() {
+        fixture.started.add_permits(1);
+        fixture.release.acquire().await.unwrap().forget();
+    }
     if model.ends_with("-stream-limit") && output.is_some() {
         let failure = json!({"type":"error","error":{"code":"usage_limit_reached","message":"Synthetic failure"}});
         return (
@@ -748,6 +755,10 @@ pub(super) async fn verify(
         }
         assert_eq!(result.status, "SUCCESS", "{:?}", result.execution);
         assert_eq!(result.attempt_count, 2);
+        let driver: String = sqlx::query_scalar(
+            "SELECT data#>>'{agent_run,driver_code}' FROM work_attempts WHERE work_id=$1 AND attempt_number=2",
+        ).bind(result.work).fetch_one(pool).await.unwrap();
+        assert_eq!(driver, "claude_embedded");
         assert_eq!(result.notified_attempt, result.attempt_count);
         assert_eq!(result.execution.unwrap()["result"], super::ANSWER);
         let counts: (i64, i64, i64, i64) = sqlx::query_as(
@@ -892,4 +903,59 @@ pub(super) async fn verify(
     .await
     .unwrap();
     assert_eq!(counts, (1, 2, 0), "Work {work}");
+}
+
+#[tokio::test]
+#[ignore = "requires the synchronized disposable Rust integration database"]
+async fn postgres_chat_http_plain_work_run_codex_retries_interrupted_tracked_work() {
+    let _slot = crate::bridge::openai::codex::FIXTURE_LOCK.lock().await;
+    serve_journey(Journey::Codex(Scenario::Interrupted)).await
+}
+
+pub(super) async fn retry_interrupted(
+    pool: &PgPool, source: &Source, client: &reqwest::Client, endpoint: &str,
+    sender: &str, fixture: &DispatcherFixture, work: Uuid,
+) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        fixture.started.acquire().await.unwrap().forget();
+        let expired = sqlx::query("UPDATE llm_inference_attempts SET lease_expires_at=clock_timestamp()
+            WHERE status='running' AND inference_id=(SELECT (data#>>'{native_text,inference_id}')::uuid
+                FROM work_attempts WHERE work_id=$1 AND attempt_number=2)")
+            .bind(work).execute(pool).await.unwrap();
+        assert_eq!(expired.rows_affected(), 1);
+        crate::app::llm::store::InferenceStore::new(pool.clone()).recover_expired().await.unwrap();
+        fixture.release.add_permits(2);
+        let revision = loop {
+            if let Some(rev) = sqlx::query_scalar::<_, i32>(
+                "SELECT revision FROM work WHERE id=$1 AND status='ERROR' AND data->>'organization'='tracked'")
+                .bind(work).fetch_optional(pool).await.unwrap() {
+                break rev;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
+            SELECT $1,id FROM privileges WHERE code IN ('WORK_ACCESS','WORK_EDIT') ON CONFLICT DO NOTHING")
+            .bind(source.role).execute(pool).await.unwrap();
+        let base = endpoint.split_once("/api/chat/").unwrap().0;
+        let retry = || client.post(format!("{base}/api/work/{work}/retry")).bearer_auth(sender)
+            .json(&json!({"expected_revision":revision}));
+        assert_eq!(retry().send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(retry().send().await.unwrap().status(), StatusCode::CONFLICT);
+        loop {
+            let (status, error, count): (String, Option<String>, i32) = sqlx::query_as(
+                "SELECT status::text,last_error,attempt_count FROM work WHERE id=$1")
+                .bind(work).fetch_one(pool).await.unwrap();
+            assert_ne!(status, "ERROR", "{error:?}");
+            if status == "SUCCESS" {
+                assert_eq!(count, 3);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let calls: (i64,i64) = sqlx::query_as("SELECT count(DISTINCT agent_run_id),
+            count(*) FILTER(WHERE tool_calls->0->>'name'='team_list')
+            FROM llm_calls WHERE work_id=$1 AND purpose='agent.exec'")
+            .bind(work).fetch_one(pool).await.unwrap();
+        assert_eq!(calls, (1,1));
+    }).await.expect("resume the interrupted turn with its directory receipt");
 }

@@ -38,7 +38,7 @@ impl ProfileFallbackReason {
         matches!(self, Self::Quota | Self::Http(402 | 429))
     }
 
-    fn audit_reason(self) -> Option<String> {
+    pub(crate) fn audit_reason(self) -> Option<String> {
         let reason = match self {
             Self::Transport => "provider transport failed",
             Self::Authentication => "provider authentication failed",

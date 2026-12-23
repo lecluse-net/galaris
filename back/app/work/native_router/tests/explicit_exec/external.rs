@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::llm::embedded_anthropic::fixture;
 mod gateway;
 
 #[tokio::test]
@@ -63,6 +64,13 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     let (cancelled_tx, mut cancelled_rx) = tokio::sync::mpsc::channel::<String>(1);
     let cancel_state = provider.clone();
     let app = Router::new()
+        .route("/v1/messages/count_tokens", post(fixture::count_tokens))
+        .route("/v1/messages", post(|State(p): State<Arc<Provider>>, Json(body): Json<Value>| async move {
+            assert!(body["messages"].to_string().contains("synthetic question"));
+            p.started.add_permits(1);
+            p.release.acquire().await.unwrap().forget();
+            fixture::answer(fixture::EXECUTOR, 1, ANSWER_BODY)
+        }))
         .route("/v1/galaris/capabilities",axum::routing::get(||async{Json(json!({"authorization_protocol":"galaris.runtime-authorization/v1","resumable_runs":true,"run_scoped_llm":true}))}))
         .route("/v1/galaris/runs",post(move |headers:HeaderMap,Json(body):Json<Value>|{
             let starts=starts.clone();
@@ -78,10 +86,6 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
             assert_eq!(body["messages"][0]["role"],"system");
             if !headers.contains_key("x-galaris-work-id"){
                assert!(body["messages"][1]["content"].as_str().unwrap().contains("synthetic question"));
-               if starts.models.lock().unwrap().is_empty(){
-                   let text=body["messages"][1]["content"].as_str().unwrap();
-                   assert!(text.starts_with("<galaris_message_context>\n{\"platform\":\"openai\"}\n</galaris_message_context>\n"));
-               }
                starts.models.lock().unwrap().push(body["model"].as_str().unwrap().to_string());
                return Json(json!({"runtime_run_id":hex::encode(Sha256::digest(headers["x-galaris-run-context"].as_bytes()))}))
             }
@@ -194,6 +198,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         actor: &operator,
         key: Some(&encryption),
     };
+    let gateway_server = fixture::gateway(&pool, &encryption, &shutdown).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/work", listener.local_addr().unwrap());
     let harnesses = format!("http://{}/api/harnesses", listener.local_addr().unwrap());
@@ -258,21 +263,17 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     .await;
     assert_eq!(selected["capabilities"], json!(["execute", "streaming"]));
     assert!(!format!("{created}{selected}").contains("synthetic-external-secret"));
-    // A public models endpoint alone does not grant Work execution.
-    let unbound=response(client.post(&base).bearer_auth(&auth)
-        .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .json(&json!({"label":"Missing runtime principal","objective":"<p>Answer a synthetic question.</p>","agent_id":agent})), StatusCode::CREATED).await;
-    let unbound = unbound["id"].as_str().unwrap();
-    assert_eq!(
-        client
-            .post(format!("{base}/{unbound}/run"))
-            .bearer_auth(&auth)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::FORBIDDEN
-    );
+    // Prior reservations require the original principal. New API Works use
+    // Claude even for an agent with a pre-existing endpoint assignment.
+    let historical = |forced| native_text::historical::external_turn(&pool, &encryption, agent, owner, role, forced);
+    assert!(matches!(historical(false).await, Err(crate::app::work::LaunchError::Forbidden)));
+    let local = seed_provider(&pool, owner, &url, &format!("Local model {agent}")).await;
+    let model = seed_model(&pool, local, &code, STANDARD).await;
+    fixture::configure(&pool, model, None, &url, &encryption).await;
+    sqlx::query("WITH profile AS (INSERT INTO llm_profiles(code,label,created_at,updated_at,text_standard_llm_id)
+        VALUES($1,'Local executor',now(),now(),$2) RETURNING id)
+        UPDATE agents SET profile_id=profile.id FROM profile WHERE agents.id=$3")
+        .bind(&code).bind(model).bind(agent).execute(&pool).await.unwrap();
     assert_eq!(provider.started.available_permits(), 0);
     let system_token = crate::app::mcp::system::ensure_system_token(&pool, agent, &encryption)
         .await
@@ -321,11 +322,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         }
     }).await.unwrap();
     for revoked in [false, true] {
-        let draft=response(client.post(&base).bearer_auth(&auth)
-            .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-            .body(json!({"label":"Synthetic external","objective":"<p>Answer a synthetic question.</p>",
-                "agent_id":agent,"forced_route":revoked.then_some("EXEC"),"forced_effort":revoked.then_some("standard")}).to_string()), StatusCode::CREATED).await;
-        let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+        let work = historical(revoked).await.unwrap();
         let launch = || client.post(format!("{base}/{work}/run")).bearer_auth(&auth);
         response(launch(), StatusCode::OK).await;
         tokio::time::timeout(Duration::from_secs(8), provider.started.acquire())
@@ -456,10 +453,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     .fetch_one(&pool)
     .await
     .unwrap();
-    let draft=response(client.post(&base).bearer_auth(&auth)
-        .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .json(&json!({"label":"Synthetic managed","objective":"<p>Answer a synthetic question.</p>","agent_id":agent})), StatusCode::CREATED).await;
-    let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+    let work = historical(false).await.unwrap();
     let launch = || client.post(format!("{base}/{work}/run")).bearer_auth(&auth);
     response(launch(), StatusCode::OK).await;
     let credential = tokio::time::timeout(Duration::from_secs(8), secret_rx.recv())
@@ -658,10 +652,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
         .bind(agent).execute(&pool).await.unwrap();
     // An immediate decision does not authorize dispatch by the original
     // observer. The server parks, re-admits and resumes the same actor.
-    let draft=response(client.post(&base).bearer_auth(&auth)
-        .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .json(&json!({"label":"Synthetic permission","objective":"<p>Answer a synthetic question.</p>","agent_id":agent})), StatusCode::CREATED).await;
-    let waiting: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+    let waiting = historical(false).await.unwrap();
     response(
         client
             .post(format!("{base}/{waiting}/run"))
@@ -966,10 +957,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     );
     // A drained actor can request a wait, but only a real child and
     // Work's durable consolidation can authorize the next synthesis.
-    let parent=response(client.post(&base).bearer_auth(&auth)
-        .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .json(&json!({"label":"Synthetic parent","objective":"<p>Answer a synthetic question.</p>","agent_id":agent})), StatusCode::CREATED).await;
-    let parent: Uuid = serde_json::from_value(parent["id"].clone()).unwrap();
+    let parent = historical(false).await.unwrap();
     response(
         client
             .post(format!("{base}/{parent}/run"))
@@ -1349,10 +1337,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     );
     // Forced termination after parking must retire the grant without a
     // live lease. No subsequent human response may resume the actor.
-    let draft=response(client.post(&base).bearer_auth(&auth)
-        .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .json(&json!({"label":"Park and stop","objective":"<p>Answer a synthetic question.</p>","agent_id":agent})), StatusCode::CREATED).await;
-    let paused: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+    let paused = historical(false).await.unwrap();
     response(
         client
             .post(format!("{base}/{paused}/run"))
@@ -1438,10 +1423,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     provider
         .invalid_arguments
         .store(true, std::sync::atomic::Ordering::Release);
-    let draft=response(client.post(&base).bearer_auth(&auth)
-        .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .json(&json!({"label":"Synthetic retry","objective":"<p>Answer a synthetic question.</p>","agent_id":agent})), StatusCode::CREATED).await;
-    let failed: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+    let failed = historical(false).await.unwrap();
     response(
         client
             .post(format!("{base}/{failed}/run"))
@@ -1592,10 +1574,7 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     // Stop while the remote actor is in flight. Its authority must be
     // revoked before the server requests cancellation on the original URL.
     provider.release.forget_permits(2);
-    let draft=response(client.post(&base).bearer_auth(&auth)
-        .header(CONTENT_TYPE,"application/json").header("X-Editorial-Profile-Version","1")
-        .json(&json!({"label":"Synthetic cancellation","objective":"<p>Answer a synthetic question.</p>","agent_id":agent})), StatusCode::CREATED).await;
-    let work: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
+    let work = historical(false).await.unwrap();
     response(
         client.post(format!("{base}/{work}/run")).bearer_auth(&auth),
         StatusCode::OK,
@@ -1690,7 +1669,8 @@ async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_an
     for worker in workers {
         worker.await.unwrap();
     }
-    assert_eq!(*provider.models.lock().unwrap(), ["synthetic-external"; 3]);
+    assert_eq!(*provider.models.lock().unwrap(), ["synthetic-external"; 2]);
+    gateway_server.abort();
     server.abort();
     upstream.abort();
 }

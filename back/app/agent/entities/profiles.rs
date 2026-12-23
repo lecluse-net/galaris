@@ -230,8 +230,8 @@ pub(crate) async fn lock_conversation_profile(
     lock_work_profile(db, id, true).await
 }
 
-/// A worker without an external endpoint must still have an embedded driver
-/// and no current or legacy endpoint assignment when admission takes the lock.
+/// New Works use the agent profile even when an older installation assigned
+/// an external endpoint. Existing external attempts keep their sealed target.
 pub(crate) async fn lock_work_profile(
     db: &mut PgConnection,
     id: i32,
@@ -241,8 +241,7 @@ pub(crate) async fn lock_work_profile(
         "SELECT profile_id,first_name,last_name,job_title,left(personality,4096) AS personality,
                 left(job_description,4096) AS job_description
          FROM public.agents a WHERE id=$1 AND deleted_at IS NULL
-           AND ($2 OR (agent_driver IN ('internal','claude_embedded') AND work_harness_id IS NULL
-             AND NOT EXISTS (SELECT FROM public.agent_harnesses h WHERE h.agent_id=a.id)))
+           AND ($2 OR agent_driver IN ('internal','claude_embedded','openai_messages'))
          FOR SHARE OF a",
     )
     .bind(id)

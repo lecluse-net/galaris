@@ -75,7 +75,7 @@ pub(crate) async fn resume(
     run.claim.request_limit = old.request_limit;
     request.run_id = old.run_id;
     stored.origin = run.claim.origin();
-    // Validate the original execution before giving the answer to Rig.
+    // Keep the original driver when admitting the answer.
     // A dispatched Goal freezes its deadline during dispatch. A forced
     // Process activity takes its deadline directly from the SDK policy.
     let mut expected = request.clone();
@@ -93,9 +93,12 @@ pub(crate) async fn resume(
         if initial.model_id != old.model_id {
             return Err(LaunchError::Forbidden);
         }
+        run.claim.driver = old.driver;
+        request.parameters.temperature = None;
         expected.parameters.temperature = None;
         if decision.is_none() {
             expected.deadline_seconds = initial.deadline_seconds;
+            request.deadline_seconds = initial.deadline_seconds;
         }
     }
     if json!(stored) != json!(expected) {
@@ -124,7 +127,7 @@ pub(crate) async fn resume(
         },
     )
     .await?;
-    execution::submit_in(
+    execution::reserve_operation(
         &InferenceStore::new(pool.clone()),
         tx,
         run.inference_id,

@@ -25,6 +25,12 @@ impl Trace {
     }
 }
 
+pub(crate) struct GatewayFallback {
+    pub primary: Uuid,
+    pub model: crate::app::llm::profile_selection::FallbackModel,
+    pub reason: super::ProfileFallbackReason,
+}
+
 /// Token estimates and billable generations obey the same signed scope.
 pub(crate) async fn check_gateway_attempt(
     db: &mut PgConnection,
@@ -32,8 +38,10 @@ pub(crate) async fn check_gateway_attempt(
     requester: Option<i32>,
     admission: &CallAdmission<'_>,
     origin: &Value,
+    fallback: Option<&GatewayFallback>,
 ) -> Result<Option<(Uuid, Value)>, StoreError> {
     let Some(attempt) = attempt else {
+        if fallback.is_some() { return Err(StoreError::LostLease); }
         return Ok(None);
     };
     // The pinned SDK can submit a new request after a permanent 400/422,
@@ -58,23 +66,42 @@ pub(crate) async fn check_gateway_attempt(
     .bind(attempt)
     .bind(requester)
     .bind(admission.run_id)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?
     .ok_or(StoreError::LostLease)?;
     if !active {
         return Err(StoreError::LostLease);
     }
     let Some(input) = input else {
+        if fallback.is_some() { return Err(StoreError::LostLease); }
         // Historical SQL executions retain their original physical journal.
         return Ok(None);
     };
     if input["run_id"] != json!(admission.run_id)
         || input["purpose"] != admission.purpose
-        || input["llm_id"] != admission.llm_id
         || input["agent_id"] != json!(admission.agent_id)
         || input["origin"] != *origin
         || !input["run_file"].is_string()
     {
+        return Err(StoreError::LostLease);
+    }
+    if let Some(retry) = fallback {
+        if admission.work_id.is_none() || admission.purpose != "agent.exec"
+            || admission.llm_id != retry.model.llm_id || input["gateway_fallback"] != json!(retry.model)
+            || input["llm_id"] == admission.llm_id
+            || !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM llm_calls c JOIN llm_call_events e ON e.call_id=c.id AND e.sequence=1
+                 JOIN llm_profiles p ON p.id=$6
+                 WHERE c.id=$1 AND c.status='failed' AND c.work_attempt_id=$2 AND c.agent_run_id=$3
+                   AND c.purpose='agent.exec' AND c.fallback_from_llm_id IS NULL
+                   AND e.payload#>>'{producer,parent,attempt_id}'=$4::uuid::text
+                   AND to_jsonb(c.llm_id)=$5 FOR SHARE OF p)")
+                .bind(retry.primary).bind(admission.work_attempt_id).bind(admission.run_id)
+                .bind(attempt).bind(&input["llm_id"]).bind(retry.model.profile_id).fetch_one(db).await?
+        {
+            return Err(StoreError::LostLease);
+        }
+    } else if input["llm_id"] != admission.llm_id {
         return Err(StoreError::LostLease);
     }
     Ok(Some((run, input)))

@@ -169,11 +169,17 @@ impl ToolTurn {
             }
             request = request.tool(ToolDefinition::new(name, description.clone(), parameters));
         }
-        if self.preserve_client_history
+        // The console probe acquires its own permit and invalidates a mixed turn.
+        if !self.preserve_client_history
+            && matches!(protocol, RigProtocol::Codex { .. })
+            && self.definitions.iter().any(|(name, _, _)| name == "console_status")
+        {
+            request = request.additional_params(serde_json::json!({"parallel_tool_calls":false}));
+        } else if self.preserve_client_history
             && let Some(enabled) = self.client_parallel
             && (matches!(
                 protocol,
-                RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses
+                RigProtocol::OpenAiChat | RigProtocol::OpenAiResponses | RigProtocol::Codex { .. }
             ) || matches!(protocol,RigProtocol::Compatible{dialect,..} if dialect==&CUSTOM))
         {
             request = request.additional_params(serde_json::json!({"parallel_tool_calls":enabled}));

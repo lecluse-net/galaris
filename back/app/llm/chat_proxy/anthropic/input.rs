@@ -42,7 +42,7 @@ fn tokens(value: &str) -> u64 {
         .div_ceil(4)
 }
 
-pub(super) fn translate(body: Map<String, Value>) -> Result<(Value, Protocol), ApiError> {
+pub(in crate::app::llm) fn translate(body: Map<String, Value>) -> Result<(Value, Protocol), ApiError> {
     let source = Value::Object(body);
     let model = source["model"].as_str().unwrap_or_default().to_owned();
     let mut messages = Vec::new();

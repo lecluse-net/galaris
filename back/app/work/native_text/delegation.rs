@@ -320,10 +320,7 @@ pub(crate) async fn run(
         }
         return Ok(id);
     }
-    let model = catalog::resolve_execution(tx, target, user, effort, None, Some(key)).await?;
-    if model.driver != WorkDriver::Internal {
-        return Err(LaunchError::Unsupported);
-    }
+    let model = catalog::resolve_target(tx, target, user, effort, None, Some(key), WorkDriver::ClaudeEmbedded).await?;
     let id = Uuid::new_v4();
     check_capacity(tx, id, target, owner, model.parallel_work_items).await?;
     let mut proof = json!({"operation":op,"digest":digest,"parent":parent,"child":id,"caller":agent,"target":target,
@@ -341,7 +338,7 @@ pub(crate) async fn run(
     let (run, request) = text_turn(&model, id, target, 0., text, &language);
     let lease = Uuid::new_v4();
     persist_execution(tx, &run, lease, user, ExecutionStart::Delegated(proof)).await?;
-    execution::submit_in(store, tx, run.inference_id, &request, &run.claim, lease).await?;
+    execution::reserve_operation(store, tx, run.inference_id, &request, &run.claim, lease).await?;
     crate::core::websocket::notify(tx, "task.update", None, json!({"id":id})).await?;
     Ok(id)
 }
@@ -486,8 +483,9 @@ pub(crate) async fn synthesis(
                    AND p.data#>'{native_text,claim}'=jsonb_set(d.data#>'{native_text,dispatch,executor_claim}',
                        '{driver}',to_jsonb('claude_embedded'::text))))
                 AND p.data#>'{native_text,inference_id}'=d.data#>'{native_text,dispatch,executor_id}'))))
-           AND a.data#>>'{native_text,claim,driver}'='internal'
-           AND ((p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id'
+           AND a.data#>>'{native_text,claim,driver}' IN ('internal','claude_embedded')
+           AND ((p.data#>>'{native_text,claim,driver}'='internal'
+                 AND (p.data#>'{native_text,claim}')-'attempt_id'=(a.data#>'{native_text,claim}')-'attempt_id')
              OR (p.data#>>'{native_text,claim,driver}'='claude_embedded'
                  AND (p.data#>'{native_text,claim}')-ARRAY['attempt_id','driver']
                      =(a.data#>'{native_text,claim}')-ARRAY['attempt_id','driver']

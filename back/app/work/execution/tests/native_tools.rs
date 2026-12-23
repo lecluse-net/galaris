@@ -1424,6 +1424,11 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         call.arguments.insert("path".into(),json!("../SKILL.md"));
         assert!(matches!(invoke(&mut tx,&context,binding,&call).await?,Outcome::Rejected(_)));
         call.arguments.clear();
+        call.arguments.insert("section".into(),json!("Étapes et Autre"));
+        let Outcome::Rejected(hint)=invoke(&mut tx,&context,binding,&call).await? else{panic!()};
+        let hint=hint.as_str().unwrap();
+        assert!(hint.contains("Étapes") && hint.contains("Autre") && !hint.contains("Instructions"));
+        verify_receipt(&mut tx,&context,binding,&call,&json!("Section not found. Use an exact Markdown heading.")).await?;
         call.arguments.insert("section".into(),json!("## ÉTAPES"));
         let Outcome::Completed(text)=invoke(&mut tx,&context,binding,&call).await? else{panic!()};
         assert_eq!(text,"## Étapes\nInstructions\n### Détail\nTest\n");

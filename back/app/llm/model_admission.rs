@@ -39,6 +39,7 @@ pub(crate) struct AdmittedModel {
     pub pricing: TokenPricing,
     pub codex: Option<CodexAdmission>,
     signed: Option<SignedChatAdmission>,
+    api_binding: Option<(String, String, [u8; 32])>,
     anthropic: Option<AnthropicTransport>,
 }
 
@@ -139,6 +140,7 @@ enum CodexOrigin {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum WorkSource {
+    Gateway(super::embedded_anthropic::GatewayWork),
     Preparation(ObjectiveSource),
     Execution(WorkModelSource),
 }
@@ -148,13 +150,14 @@ impl WorkSource {
         match self {
             Self::Preparation(source) => source.requester(),
             Self::Execution(source) => source.requester(),
+            Self::Gateway(source) => source.requester(),
         }
     }
 
     fn round_id(&self) -> Option<Uuid> {
         match self {
             Self::Preparation(source) => Some(source.round_id()),
-            Self::Execution(_) => None,
+            Self::Execution(_) | Self::Gateway(_) => None,
         }
     }
 }
@@ -179,11 +182,12 @@ struct AnthropicTransport {
 }
 
 impl AdmittedModel {
+    pub(super) fn native_messages(&self) -> bool { self.anthropic.is_some() }
     /// Waiting for capacity must never redirect an already prepared prompt
     /// or let it use a credential that was replaced in the meantime.
     /// Called only after physical admission has locked the provider and model
     /// and rechecked the requester and budget in the same transaction.
-    pub(super) async fn queued_anthropic_pricing(
+    pub(super) async fn queued_gateway_pricing(
         &self,
         db: &mut PgConnection,
         encryption: &Encryption,
@@ -191,6 +195,14 @@ impl AdmittedModel {
         requester: Option<i32>,
     ) -> Result<TokenPricing, InferenceError> {
         let row = configured_model_in(db, model_id, requester).await?;
+        if self.codex.is_some() || self.signed.is_some() {
+            // Physical admission already rechecked the credential binding.
+            if row.provider_id != self.provider_id || row.model_code != self.model_code
+                || row.model_name != self.model_name {
+                return Err(InferenceError::Forbidden);
+            }
+            return Ok(row.pricing);
+        }
         row.credential_access(ModelAccess::Scoped(requester))?;
         if row.signed_code().is_some() {
             return Err(InferenceError::Forbidden);
@@ -200,7 +212,7 @@ impl AdmittedModel {
             || self.provider_code != current.provider_code
             || self.model_code != current.model_code
             || self.model_name != current.model_name
-            || self.anthropic.is_none()
+            || self.api_binding != current.api_binding
             || self.anthropic != current.anthropic
         {
             return Err(InferenceError::Forbidden);
@@ -314,6 +326,31 @@ pub(crate) async fn admit_model(
         ModelOperation::Generate,
     )
     .await
+}
+
+/// A personal connection may refresh OAuth. Check its signed parent first,
+/// then recheck the attempt at physical admission after any wait or refresh.
+pub(super) async fn gateway_codex(
+    db: &mut PgConnection,
+    attempt: Uuid,
+    requester: i32,
+    scope: &super::embedded_anthropic::EmbeddedAuthority,
+) -> Result<bool, InferenceError> {
+    if !configured_model_in(db, scope.model_id, Some(requester)).await?.canonical_codex() {
+        return Ok(false);
+    }
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT i.id FROM llm_inference_attempts a JOIN llm_inferences i ON i.id=a.inference_id
+         WHERE a.id=$1 AND a.status='running' AND i.status='running' AND i.generation=a.number
+           AND a.lease_expires_at>clock_timestamp() AND i.authority->'manual_driver'='true'
+           AND i.requester_user_id=$2 AND i.request->'origin'=$3 AND i.request->'run_id'=to_jsonb($4::uuid)
+           AND i.request->'llm_id'=to_jsonb($5::int) AND i.request->'agent_id'=to_jsonb($6::int)
+           AND i.request->>'purpose'='agent.exec' FOR SHARE OF i,a",
+    )
+    .bind(attempt).bind(requester).bind(serde_json::json!(scope.origin))
+    .bind(scope.run_id).bind(scope.model_id).bind(scope.agent_id)
+    .fetch_optional(db).await.map_err(storage_error)?.ok_or(InferenceError::Forbidden)?;
+    Ok(true)
 }
 
 /// Validate a direct authenticated API request without refreshing OAuth.
@@ -782,6 +819,7 @@ impl ConfiguredModel {
             pricing: self.pricing,
             codex: None,
             signed: Some(proof),
+            api_binding: None,
             anthropic: None,
         })
     }
@@ -892,6 +930,9 @@ impl ConfiguredModel {
             let (driver, anthropic) = self.build_api_key_transport(encryption, wire)?;
             (driver, anthropic, None)
         };
+        let api_binding = codex.is_none().then(|| (
+            self.provider_type.clone(), self.base_url.clone(), signed_credential_revision(self.api_key.as_deref()),
+        ));
         let provider_code = self
             .catalog_code
             .or_else(|| (self.provider_type != "openai_compatible").then_some(self.provider_type));
@@ -905,6 +946,7 @@ impl ConfiguredModel {
             pricing: self.pricing,
             codex,
             signed: None,
+            api_binding,
             anthropic,
         })
     }

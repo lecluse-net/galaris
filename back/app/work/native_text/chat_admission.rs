@@ -633,6 +633,7 @@ async fn start_in(
         draft.source_text,
     )
     .await?;
+    // Only preparations sealed before the switch to Claude can carry a target.
     if let Some(target) = draft.external_target {
         if draft.route() == Some("PLAN")
             || draft.effort == Some(Effort::High)

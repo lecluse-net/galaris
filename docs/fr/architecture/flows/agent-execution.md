@@ -1492,18 +1492,18 @@ clôt le tour en conservant ses traces. Le tour suivant travaille sur ses propre
 
 ## Matrice d’exécution
 
-La matrice indique le moteur retenu pour la phase en cours. Lors de la
-préparation d’un Travail natif, Galaris vérifie le protocole du modèle
-d’exécution. Le SDK Claude Agent requiert le protocole Anthropic Messages.
-Pour les autres protocoles pris en charge, Rig exécute le Travail avec ses
-outils autorisés. La réservation et la notification finale conservent
-l’identité du moteur retenu.
+Rig assure les conversations ordinaires et les décisions structurées de routage et de planification.
+Claude Agent exécute les nouveaux Travaux natifs, quel que soit le modèle du profil.
+Le SDK dialogue en Anthropic Messages avec la passerelle locale. Si le fournisseur
+utilise un autre protocole, la passerelle traduit chaque appel et sa réponse.
+Claude Agent garde la main sur les outils et les tours suivants. Les tentatives
+déjà enregistrées conservent leur moteur.
 
 | Driver | Effort `standard` | Effort `high` |
 |---|---|---|
 | `internal` | exécution Rig Core directe | exécution Rig Core directe |
 | `claude_embedded` | SDK Claude Agent embarqué | SDK Claude Agent embarqué |
-| `openai_messages` | Endpoint externe compatible | Non disponible |
+| `openai_messages` | Anciennes réservations externes | Non disponible |
 
 ## Erreur, annulation et reprise
 

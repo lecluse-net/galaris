@@ -26,7 +26,7 @@ use crate::{
         messenger::native_input::ConversationImage,
         mcp::native::{Context, console::work::Grant as WorkGrant},
         services::team_directory::{self, DirectoryRead, DirectoryReads},
-        work::inference::{WorkClaim, WorkDriver, authorize_work},
+        work::inference::{WorkClaim, WorkDriver, authorize_work_access},
     },
     core::params::crypto::Encryption,
 };
@@ -40,10 +40,34 @@ const MAX_CREDENTIAL_BYTES: usize = 8192;
 #[cfg(test)]
 pub(crate) mod fixture;
 mod gateway;
+mod translated;
 mod image;
 mod wire;
 
 pub(crate) use gateway::routes;
+
+/// Created only after verifying the signed Work lease and personal model scope.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct GatewayWork {
+    requester: i32,
+    work: Uuid,
+    attempt: Uuid,
+    inference_attempt: Uuid,
+    agent: i32,
+    run: Uuid,
+}
+
+impl GatewayWork {
+    pub(super) fn requester(&self) -> i32 { self.requester }
+
+    pub(super) fn matches(&self, call: &super::store::CallAdmission<'_>, attempt: Option<Uuid>) -> bool {
+        attempt == Some(self.inference_attempt) && call.work_id == Some(self.work)
+            && call.work_attempt_id == Some(self.attempt) && call.agent_id == Some(self.agent)
+            && call.run_id == self.run && call.purpose == "agent.exec"
+            && call.conversation_round_id.is_none() && call.deep_session_id.is_none()
+            && call.deep_submission_id.is_none()
+    }
+}
 use image::ImageStamp;
 pub(crate) use image::{ClaudeInputImage, MAX_CLAUDE_IMAGE_BYTES};
 use wire::{DirectoryAccess, Tools};
@@ -135,7 +159,7 @@ pub(crate) struct DirectoryBindings {
     pub agents: Option<team_directory::Binding>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct EmbeddedAuthority {
     pub origin: InferenceOrigin,
     pub requester_user_id: Option<i32>,
@@ -727,7 +751,7 @@ impl EmbeddedOrigin {
             .scope
         {
             Scope::Work(work_id) => {
-                let authority = authorize_work(transaction, &self.work_claim(work_id)).await?;
+                let authority = authorize_work_access(transaction, &self.work_claim(work_id), claims.work_tools.is_some()).await?;
                 if claims
                     .work_lease_token
                     .is_some_and(|lease| lease != authority.lease_token)

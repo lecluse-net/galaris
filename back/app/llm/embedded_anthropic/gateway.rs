@@ -9,6 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
@@ -24,7 +25,7 @@ use crate::{
             },
             store::{
                 CallAccounting, CallAdmission, DetachedCall, InferenceAuthority, InferenceStore,
-                StoreError, check_gateway_attempt,
+                GatewayFallback, StoreError, check_gateway_attempt,
             },
         },
     },
@@ -35,7 +36,7 @@ use crate::{
 };
 
 use super::{
-    EmbeddedAuthority, EmbeddedOrigin,
+    EmbeddedAuthority, EmbeddedOrigin, translated,
     wire::{Receipt, count_body_for_grant, encode_frame, journal_request, provider_body_for_grant},
 };
 
@@ -124,7 +125,7 @@ async fn messages(
 
     // Load provider configuration without retaining a domain row lock or a
     // second checkout from the SQL pool. Recheck the origin for the physical call.
-    let (authority, model, removed) =
+    let (mut authority, mut model, removed) =
         resolve_model(&state, &origin, encryption, &mut body, false).await?;
 
     let (mut body, mut tools) = provider_body_for_grant(
@@ -135,6 +136,52 @@ async fn messages(
         origin.image_stamp(),
     )?;
     remove_denied_tools(&mut body, &mut tools, &removed);
+    let mut fallback = None;
+    while !model.native_messages() {
+        if !matches!(origin.scope, super::Scope::Work(_)) {
+            return Err(InferenceError::Forbidden.into());
+        }
+        let input = translated::prepare(&body, &model, &authority)?;
+        let (id, mut pending) = admit_generation(state.clone(), origin.clone(), authority.clone(), &model,
+            body.clone(), tools.clone(), fallback.as_ref()).await?;
+        let call = pending.call.as_ref().ok_or(InferenceError::Storage)?.id();
+        let cancel = pending.shutdown.child_token();
+        let upstream = match pending.await_transport(async {
+            Ok(translated::stream(input, &model, call, cancel).await)
+        }).await {
+            Ok(Ok(stream)) => stream,
+            Err(error) => {
+                pending.failed(error).await?;
+                return Err(error.into());
+            }
+            Ok(Err(reason)) => {
+                let error = InferenceError::Provider("The Work provider rejected the request.");
+                pending.failed(error).await?;
+                drop(pending);
+                if fallback.is_some() { return Err(error.into()); }
+                let backup = sqlx::query_scalar::<_, Option<sqlx::types::Json<crate::app::llm::profile_selection::FallbackModel>>>(
+                    "SELECT i.request->'gateway_fallback' FROM llm_inference_attempts a
+                     JOIN llm_inferences i ON i.id=a.inference_id WHERE a.id=$1 AND a.status='running'")
+                    .bind(origin.claims.inference_attempt).fetch_optional(&state.pool).await
+                    .map_err(StoreError::from)?.flatten().ok_or(error)?.0;
+                model = admit_model(&state.pool, Some(encryption), backup.llm_id, authority.requester_user_id).await?;
+                authority.model_id = backup.llm_id;
+                authority.model_code = model.model_code.clone();
+                authority.reasoning_effort = backup.reasoning_effort.clone();
+                body.insert("model".into(), json!(model.model_name));
+                body.remove("output_config");
+                if let Some(effort) = &backup.reasoning_effort {
+                    body.insert("output_config".into(), json!({"effort":effort}));
+                }
+                fallback = Some(GatewayFallback { primary: call, model: backup, reason });
+                continue;
+            }
+        };
+        let mut response = stream_reply(upstream, pending);
+        response.headers_mut().insert("x-galaris-llm-call-id",
+            HeaderValue::from_str(&id).map_err(|_| InferenceError::Storage)?);
+        return Ok(response);
+    }
     let wire = serde_json::to_vec(&body)
         .map_err(|_| InferenceError::InvalidRequest("Invalid Claude Messages request."))?;
     let request = model
@@ -144,8 +191,8 @@ async fn messages(
         .body(wire);
     let request = with_sdk_betas(request, &headers)?;
     let (call_id, mut pending) =
-        admit_generation(state, origin, authority, model, body, tools).await?;
-    let upstream = pending.await_transport(request.send()).await;
+        admit_generation(state, origin, authority, &model, body, tools, fallback.as_ref()).await?;
+    let upstream = pending.await_transport(async { request.send().await.map_err(transport_error) }).await;
     let upstream = match upstream {
         Ok(wire)
             if wire.status().is_success()
@@ -183,7 +230,10 @@ async fn messages(
             return Err(error.into());
         }
     };
-    let mut response = stream_reply(upstream, pending);
+    let chunks = futures_util::stream::try_unfold(upstream, |mut reply| async move {
+        Ok(reply.chunk().await.map_err(transport_error)?.map(|bytes| (bytes.to_vec(), reply)))
+    });
+    let mut response = stream_reply(Box::pin(chunks), pending);
     response.headers_mut().insert(
         "x-galaris-llm-call-id",
         HeaderValue::from_str(&call_id).map_err(|_| InferenceError::Storage)?,
@@ -195,9 +245,10 @@ async fn admit_generation(
     state: AppState,
     origin: EmbeddedOrigin,
     authority: EmbeddedAuthority,
-    model: AdmittedModel,
+    model: &AdmittedModel,
     body: Map<String, Value>,
     tools: super::Tools,
+    fallback: Option<&GatewayFallback>,
 ) -> Result<(String, PendingCall), GatewayError> {
     let encryption = state.encryption.as_deref().ok_or(InferenceError::Forbidden)?;
     let timeout = Duration::from_secs(
@@ -272,21 +323,24 @@ async fn admit_generation(
                 )
                 .await?
         };
-        embedded_limit::enforce(
-            &mut transaction,
-            live.run_id,
-            live.agent_id,
-            live.origin,
-            live.purpose,
-            live.request_limit,
-        )
-        .await
-        .map_err(|error| match error {
-            LimitError::InvalidClaim => InferenceError::Forbidden.into(),
-            LimitError::Storage => InferenceError::Storage.into(),
-            LimitError::Exhausted => GatewayError::RequestLimit,
-        })?;
-        let (call_scope, admission) = call_admission(&model, &live);
+        // A verified alternate completes the request already counted for the primary.
+        if fallback.is_none() {
+            embedded_limit::enforce(
+                &mut transaction,
+                live.run_id,
+                live.agent_id,
+                live.origin,
+                live.purpose,
+                live.request_limit,
+            )
+            .await
+            .map_err(|error| match error {
+                LimitError::InvalidClaim => InferenceError::Forbidden.into(),
+                LimitError::Storage => InferenceError::Storage.into(),
+                LimitError::Exhausted => GatewayError::RequestLimit,
+            })?;
+        }
+        let (call_scope, admission) = call_admission(model, &authority);
         if still_full {
             let _ = check_gateway_attempt(
                 &mut transaction,
@@ -294,6 +348,7 @@ async fn admit_generation(
                 live.requester_user_id,
                 &admission,
                 &journal["origin"],
+                fallback,
             )
             .await?;
             live.ensure_unexpired(&mut transaction).await?;
@@ -301,13 +356,15 @@ async fn admit_generation(
             ticket.defer(true);
             continue;
         }
+        model.lock_signed_registry(&mut transaction).await.map_err(StoreError::from)?;
         let call = match store
-            .start_detached_call_in(
+            .start_gateway_call_in(
                 &mut transaction,
                 &call_scope,
                 &journal,
                 &admission,
                 origin.claims.inference_attempt,
+                fallback,
             )
             .await
         {
@@ -321,8 +378,9 @@ async fn admit_generation(
             }
             Err(error) => return Err(error.into()),
         };
+        model.recheck_signed(&mut transaction).await?;
         let pricing = if waited {
-            model.queued_anthropic_pricing(
+            model.queued_gateway_pricing(
                 &mut transaction,
                 encryption,
                 authority.model_id,
@@ -392,14 +450,6 @@ async fn count_tokens(
         origin.image_stamp(),
     )?;
     remove_denied_tools(&mut body, &mut tools, &removed);
-    let wire = serde_json::to_vec(&body)
-        .map_err(|_| InferenceError::InvalidRequest("Invalid Claude token count request."))?;
-    let request = model
-        .anthropic_request(true)?
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json")
-        .body(wire);
-    let request = with_sdk_betas(request, &headers)?;
 
     // Counting does not generate a message or spend a logical model request.
     // Still revalidate the admitted attempt immediately before the wire call.
@@ -420,10 +470,20 @@ async fn count_tokens(
         live.requester_user_id,
         &admission,
         &json!(live.origin),
+        None,
     )
     .await?;
     transaction.commit().await.map_err(StoreError::from)?;
 
+    if !model.native_messages() {
+        let (_, api) = translated::translate(body)?;
+        return Ok(Json(json!({"input_tokens":api.estimated_tokens})));
+    }
+    let wire = serde_json::to_vec(&body)
+        .map_err(|_| InferenceError::InvalidRequest("Invalid Claude token count request."))?;
+    let request = with_sdk_betas(model.anthropic_request(true)?
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json").body(wire), &headers)?;
     let count = async move {
         let failed = || InferenceError::Provider("The Claude upstream token count is unavailable.");
         let mut reply = request.send().await.map_err(|_| failed())?;
@@ -547,8 +607,23 @@ async fn resolve_model(
             entry["input_schema"] = tool.schema.clone();
         }
     }
+    let gateway = if let super::Scope::Work(work) = origin.scope
+        && let Some(inference_attempt) = origin.claims.inference_attempt
+        && let Some(requester) = authority.requester_user_id
+        && crate::app::llm::model_admission::gateway_codex(
+            &mut transaction, inference_attempt, requester, &authority,
+        ).await?
+    {
+        crate::app::work::execution::check_model_lineage(&mut transaction, work, requester).await?;
+        Some(super::GatewayWork { requester, work, attempt: origin.claims.attempt_id,
+            agent: authority.agent_id, run: authority.run_id, inference_attempt })
+    } else { None };
     transaction.commit().await.map_err(StoreError::from)?;
-    let model = if count_only {
+    let model = if let Some(source) = gateway {
+        use crate::app::llm::model_admission::{admit_work_model, WorkSource};
+        admit_work_model(&state.pool, Some(encryption), authority.model_id,
+            &WorkSource::Gateway(source), None).await?
+    } else if count_only && !matches!(origin.scope, super::Scope::Work(_)) {
         crate::app::llm::model_admission::admit_model_for_count(
             &state.pool,
             Some(encryption),
@@ -616,12 +691,17 @@ fn call_admission<'a>(
             deep_submission_id,
             agent_id: Some(authority.agent_id),
             purpose: authority.purpose,
-            codex: None,
+            codex: model.codex.as_ref(),
         },
     )
 }
 
-fn stream_reply(mut upstream: reqwest::Response, mut pending: PendingCall) -> Response {
+fn transport_error(error: reqwest::Error) -> InferenceError {
+    if error.is_timeout() { InferenceError::Deadline }
+    else { InferenceError::Provider("The Claude upstream is unavailable.") }
+}
+
+fn stream_reply(mut upstream: BoxStream<'static, Result<Vec<u8>, InferenceError>>, mut pending: PendingCall) -> Response {
     let stream = async_stream::stream! {
         // The SDK may invoke a tool as soon as its block closes. Hold that
         // boundary and the ordered trailer until the call and its proposal
@@ -629,7 +709,7 @@ fn stream_reply(mut upstream: reqwest::Response, mut pending: PendingCall) -> Re
         // bounds the entire upstream reply, including this trailer.
         let mut trailer = String::new();
         let failure = 'events: loop {
-            let bytes = match pending.await_transport(upstream.chunk()).await {
+            let bytes = match pending.await_transport(async { upstream.next().await.transpose() }).await {
                 Ok(Some(bytes)) => bytes,
                 Ok(None) => break InferenceError::Protocol("The Claude upstream closed before its final event."),
                 Err(error) => break error,
@@ -703,7 +783,7 @@ struct PendingCall {
 impl PendingCall {
     async fn await_transport<T>(
         &mut self,
-        future: impl Future<Output = Result<T, reqwest::Error>>,
+        future: impl Future<Output = Result<T, InferenceError>>,
     ) -> Result<T, InferenceError> {
         tokio::pin!(future);
         loop {
@@ -719,13 +799,7 @@ impl PendingCall {
                     })?;
                     self.next_keepalive = Instant::now() + KEEPALIVE;
                 }
-                result = &mut future => {
-                    return result.map_err(|error| if error.is_timeout() {
-                        InferenceError::Deadline
-                    } else {
-                        InferenceError::Provider("The Claude upstream is unavailable.")
-                    });
-                }
+                result = &mut future => return result,
             }
         }
     }

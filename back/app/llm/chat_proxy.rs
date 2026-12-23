@@ -607,18 +607,7 @@ async fn submit(
     {
         return Err(invalid("Cannot attach an image to a function history"));
     }
-    let mut text_request = raw.clone();
-    if let Some(fields) = text_request.as_object_mut() {
-        fields.remove("tools");
-        fields.remove("tool_choice");
-        if let Some(messages) = fields.get_mut("messages").and_then(Value::as_array_mut)
-            && let Some(boundary) = client_tools::boundary(messages)
-        {
-            messages.truncate(boundary);
-        }
-    }
-    let input: ChatInput = serde_json::from_value(text_request)
-        .map_err(|_| invalid("Unsupported Chat Completions request; expected text messages"))?;
+    let input = text_input(raw.clone())?;
     let (selection, profile_selector) = match surface {
         ChatSurface::Concrete => {
             let selector = input.selector()?;
@@ -759,4 +748,36 @@ pub(super) fn gateway_status(error: InferenceError) -> StatusCode {
         InferenceError::Storage => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::BAD_GATEWAY,
     }
+}
+
+fn text_input(mut raw: Value) -> Result<ChatInput, ApiError> {
+    if let Some(fields) = raw.as_object_mut() {
+        fields.remove("tools");
+        fields.remove("tool_choice");
+        if let Some(messages) = fields.get_mut("messages").and_then(Value::as_array_mut)
+            && let Some(boundary) = client_tools::boundary(messages)
+        {
+            messages.truncate(boundary);
+        }
+    }
+    serde_json::from_value(raw)
+        .map_err(|_| invalid("Unsupported Chat Completions request; expected text messages"))
+}
+
+/// Only the SDK owns the tool loop. This is the text prefix of one provider request.
+pub(super) fn work_request(
+    raw: Value,
+    authority: &super::embedded_anthropic::EmbeddedAuthority,
+    driver: &super::rig::RigDriver,
+) -> Result<InferenceRequest, InferenceError> {
+    let invalid = |_| InferenceError::InvalidRequest("Invalid embedded model request");
+    let mut request = text_input(raw).map_err(invalid)?.into_inference(
+        authority.run_id, authority.model_id,
+        TierEffort::Profile(authority.reasoning_effort.as_deref()),
+        driver.raw_reasoning_policy(), None, &HeaderMap::new(),
+    ).map_err(invalid)?;
+    request.origin = authority.origin;
+    request.purpose = authority.purpose.into();
+    driver.validate_request(&request)?;
+    Ok(request)
 }

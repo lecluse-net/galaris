@@ -33,6 +33,7 @@ struct Candidate {
     previous_inference: Option<Uuid>,
     paused_claim: Option<Value>,
     chat: bool,
+    related: Option<Value>,
     compatible: bool,
 }
 
@@ -61,7 +62,7 @@ async fn lock(
                   previous.inference AS previous_inference,
                   previous.interrupted_tools IS TRUE AS interrupted_tools,
                   previous.claude IS TRUE AS claude,
-                  previous.chat IS TRUE AS chat,
+                  previous.chat IS TRUE AS chat,t.dispatch_result->'related' AS related,
                   COALESCE((t.lease_token IS NULL AND t.lease_expires_at IS NULL AND NOT t.cancel_requested
                     AND NOT t.ai AND NOT t.auto_approve AND t.goal_id IS NULL AND t.plan IS NULL
                     AND t.parent_id IS NULL AND t.source_work_id IS NULL AND t.requester_agent_id IS NULL
@@ -70,8 +71,11 @@ async fn lock(
                       AND t.message_platform IS NULL AND t.message_group_id IS NULL
                       AND previous.chat IS NOT TRUE AND NOT EXISTS (SELECT FROM public.conversation_work_links l WHERE l.work_id=t.id))
                      OR (previous.chat AND t.message_platform='internal' AND t.attempt_count=2
-                         AND previous.children IS NOT NULL AND previous.dispatched AND t.project_task_id IS NULL
-                         AND t.requester_user_id=a.user_id AND t.status='DISPATCH'))
+                         AND previous.dispatched AND t.project_task_id IS NULL AND t.requester_user_id=a.user_id
+                         AND ((previous.children IS NOT NULL AND t.status='DISPATCH')
+                           OR (previous.interrupted_tools AND previous.status='ERROR'
+                               AND (t.status='ERROR' OR (t.status='DISPATCH'
+                                 AND t.data#>'{native_retry,previous_attempt}'=to_jsonb(previous.id)))))))
                     AND (t.messages IS NULL OR t.messages='[]'::jsonb)
                     AND ((t.forced_route='EXEC' AND t.forced_effort IN ('standard','high'))
                          OR (t.forced_route IS NULL AND t.forced_effort IS NOT DISTINCT FROM 'standard')
@@ -111,7 +115,10 @@ async fn lock(
                     AND p.worker_id=$4 AND p.phase='DISPATCH' AND p.finished_at IS NOT NULL
                     AND (p.data->'native_exec_forced'='true'::jsonb OR (
                        NOT (p.data ?| ARRAY['native_exec_forced','native_text_only','native_wait'])
-                       AND t.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC","organization":"direct"}}'::jsonb
+                       AND t.dispatch_result @> '{"success":true,"driver_code":"internal","decision":{"route":"EXEC"}}'::jsonb
+                       AND (t.dispatch_result#>>'{decision,organization}'='direct' OR
+                            (p.data ? 'native_chat_work_link' AND i.status='interrupted' AND p.status='ERROR'
+                             AND t.dispatch_result#>>'{decision,organization}'='tracked' AND t.data->>'organization'='tracked'))
                        AND t.dispatch_result#>'{decision,effort}'=to_jsonb(t.effort)
                        AND t.dispatch_result#>'{decision,language}'=t.data->'language'
                        AND t.dispatch_result#>'{decision_inference,inference_id}' IS NOT NULL
@@ -135,7 +142,7 @@ async fn lock(
                              AND i.status IN ('completed','failed','stopped','interrupted')))
                         AND (p.data->'native_exec_forced'='true' OR (t.project_task_id IS NULL
                             AND t.data#>'{execution_scope,grants}'='[]'::jsonb))
-                        AND NOT(p.data ?| ARRAY['agent_checkpoint','native_wait','native_text_only','native_children','native_chat_work_link'])
+                        AND NOT(p.data ?| ARRAY['agent_checkpoint','native_wait','native_text_only','native_children'])
                         AND jsonb_typeof(p.data#>'{native_tools,record}')='string'
                         AND jsonb_typeof(p.data#>'{native_tools,recovery}')='string'
                         AND p.data#>'{native_tools,effects,0}' IS NOT NULL
@@ -218,7 +225,10 @@ impl Candidate {
         };
         let mut data = self.data.clone().unwrap_or_else(|| json!({}));
         let fields = data.as_object_mut().ok_or(LaunchError::Unsupported)?;
-        if fields.remove("organization") != Some(json!("direct")) {
+        let organization = fields.remove("organization");
+        if organization != Some(json!("direct"))
+            && !(self.chat && self.interrupted_tools && organization == Some(json!("tracked")))
+        {
             return Err(LaunchError::Unsupported);
         }
         fields.remove("native_retry");
@@ -527,6 +537,15 @@ async fn reserve(
     if data.get("native_service_skill").is_some() {
         skill_admission::configure(tx, work.agent_id, &mut request, data["language"].as_str().unwrap_or("en")).await?;
     }
+    if work.chat && work.interrupted_tools {
+        if work.data.as_ref().is_some_and(|d| d["organization"] == "tracked") {
+            request.system_prompt.push_str(TRACKED_CONTEXT);
+        }
+        if let Some(related) = &work.related {
+            context::append_live(tx, work.agent_id, requester, id, &request.prompt,
+                Some(related), &mut request.system_prompt).await?;
+        }
+    }
     if let Some(frozen) = work.paused_request {
         // A continuation retains its model and request budget. Only the
         // attempt identity and lease change when a fresh execution opens.
@@ -557,11 +576,6 @@ async fn reserve(
             return Err(LaunchError::Unsupported);
         }
     }
-    if work.claude && work.children.is_some() {
-        // Only the authorized child's evidence enters the new prompt. No
-        // SDK transcript, tool catalogue or checkpoint passes over to Rig.
-        run.claim.driver = WorkDriver::Internal;
-    }
     let lease = Uuid::new_v4();
     let number = work.count.checked_add(1).ok_or(LaunchError::Unsupported)?;
     let mut admission = tx.begin().await?;
@@ -581,7 +595,7 @@ async fn reserve(
         )
         .await?;
         if work.interrupted_tools {
-            if encryption.is_none() || work.owner!=requester || work.chat {
+            if encryption.is_none() || work.owner!=requester {
                 return Err(LaunchError::Forbidden)
             }
             // Only the worker can reopen and validate the sealed journal. Bind
@@ -592,6 +606,9 @@ async fn reserve(
                        'effects',p.data#>'{native_tools,effects}',
                        'record','restore:v1:'||encode(sha256(convert_to((p.data->'native_tools')::text,'UTF8')),'hex'),
                        'recovery','restore:v1:'||p.id::text))
+                    || CASE WHEN p.data ? 'native_chat_work_link' THEN jsonb_build_object(
+                       'native_chat_work_link',p.data->'native_chat_work_link',
+                       'native_chat_work_role_id',p.data->'native_chat_work_role_id') ELSE '{}'::jsonb END
                 FROM public.work_attempts p WHERE a.id=$1 AND a.lease_token=$2 AND a.work_id=p.work_id
                  AND p.id=$3 AND a.data->'native_retry_of'=to_jsonb(p.id) AND (p.status='ERROR' OR (p.status='CANCELLED' AND p.data ? 'native_pause_by'))
                  AND p.attempt_number=a.attempt_number-1 AND p.finished_at IS NOT NULL

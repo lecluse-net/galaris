@@ -231,7 +231,8 @@ async fn reserve(
             request,
             DispatchStart {
                 profile: target.profile,
-                executor_driver: target.executor_driver,
+                // Preserve the driver of this historical dispatch prefix.
+                executor_driver: target.driver,
                 contact_infos: contacts,
                 choices,
                 language,

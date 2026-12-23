@@ -485,9 +485,14 @@ async fn codex_uses_its_native_responses_contract_for_the_configured_variant() {
     let mut input = request();
     input.parameters.temperature = Some(0.7);
     input.parameters.top_p = Some(0.9);
-    let events = driver.stream(input).collect::<Vec<_>>().await;
+    let mut turn = ToolTurn::default();
+    for name in ["console_status", "work_get"] {
+        turn.definitions.push((name.into(), name.into(), json!({"type":"object","properties":{}})));
+    }
+    let events = driver.physical_call().with_tools(turn).stream(input).collect::<Vec<_>>().await;
     let sent = provider.requests.try_recv().unwrap();
     assert_eq!(sent.path, "/backend-api/codex/responses");
+    assert_eq!(sent.body["parallel_tool_calls"], false);
     assert_eq!(
         sent.headers["authorization"],
         "Bearer synthetic-oauth-access"

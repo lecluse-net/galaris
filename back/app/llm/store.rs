@@ -33,7 +33,7 @@ pub(crate) mod stream;
 pub(crate) use execution::{compact_request, hydrate_input, hydrate_result, record_control};
 pub(super) use execution::proxy_media;
 mod journal;
-pub(crate) use journal::{check_gateway_attempt, hydrate_trace, hydrate_traces, trace_references};
+pub(crate) use journal::{GatewayFallback, check_gateway_attempt, hydrate_trace, hydrate_traces, trace_references};
 mod projected_prompt;
 pub(crate) use journal::specialist;
 pub(crate) use journal::voice::cancel_voice_calls_in;

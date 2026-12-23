@@ -52,7 +52,7 @@ async fn receive(
     let headers = account_language(&state, actor.user.language.as_deref()).await?;
     let mut tx = state.pool.begin().await?;
     actor.lock_grant(&mut tx, &headers, PRIVILEGE).await?;
-    let (agent, driver, reply) = match request.select(&mut tx, &actor, janus).await? {
+    let (agent, _driver, reply) = match request.select(&mut tx, &actor, janus).await? {
         Selection::Control(response) => return Ok(response),
         Selection::Run(id, driver, reply) => (id, driver, reply),
     };
@@ -126,7 +126,7 @@ async fn receive(
     } else {
         ""
     };
-    let policy = DriverPolicy::for_driver(Some(&driver))
+    let policy = DriverPolicy::for_driver(Some("claude_embedded"))
         .map_err(|_| ApiError::new(StatusCode::CONFLICT, "Unavailable driver"))?;
     let (route, effort) = crate::app::dispatch::human_work_controls(policy, controls, None, None);
     sqlx::query("INSERT INTO public.work

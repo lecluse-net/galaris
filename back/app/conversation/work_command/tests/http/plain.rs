@@ -43,6 +43,7 @@ enum Phase {
 }
 
 struct DispatcherFixture {
+    interrupt: bool,
     held: bool,
     high_quota: bool,
     truncated_decision: bool,
@@ -150,6 +151,7 @@ async fn serve_journey(journey: Journey) {
 
 async fn exercise_journey(pool: PgPool, journey: Journey) {
     let fixture = Arc::new(DispatcherFixture {
+        interrupt: matches!(journey, Journey::Codex(codex::Scenario::Interrupted)),
         held: matches!(journey, Journey::Held),
         high_quota: matches!(journey, Journey::Codex(codex::Scenario::HighQuota)),
         truncated_decision: matches!(
@@ -245,11 +247,17 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
         axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .await.unwrap()
     });
-    let worker_handle = tokio::spawn(native_text::serve(
-        pool.clone(),
-        Some(encryption.clone()),
-        shutdown.clone(),
-    ));
+    let (release, historical) = tokio::sync::oneshot::channel::<Uuid>();
+    let release = fixture.interrupt.then_some(release);
+    let worker_handle = tokio::spawn({
+        let (pool, key, stop) = (pool.clone(), encryption.clone(), shutdown.clone());
+        async move {
+            if let Ok(work) = historical.await {
+                native_text::historical::install(&pool, work, Some(&key)).await;
+            }
+            native_text::serve(pool, Some(key), stop).await;
+        }
+    });
     let inference = tokio::spawn(worker::serve(
         pool.clone(),
         Some(encryption),
@@ -259,7 +267,7 @@ async fn exercise_journey(pool: PgPool, journey: Journey) {
     let transport = provider_transport().unwrap();
     let client = transport.inner().unwrap();
     if !matches!(journey, Journey::Direct) {
-        submit_work(pool, source, client, endpoint, sender, fixture, journey).await;
+        submit_work(pool, source, client, endpoint, sender, fixture, journey, release).await;
     } else {
         direct_work(
             pool, source, client, endpoint, sender, outsider, fixture, low, high, &key,
@@ -725,6 +733,7 @@ async fn submit_work(
     sender: String,
     fixture: Arc<DispatcherFixture>,
     journey: Journey,
+    historical: Option<tokio::sync::oneshot::Sender<Uuid>>,
 ) {
     let queued = matches!(
         journey,
@@ -808,6 +817,9 @@ async fn submit_work(
                 check_work_run_trace(client, &endpoint, &sender, input, true).await;
             }
             slot.rollback().await.unwrap();
+            if let Some(release) = historical {
+                release.send(id).unwrap();
+            }
             Some(id)
         } else {
             None
@@ -844,6 +856,9 @@ async fn submit_work(
             assert_eq!(live["messages"][0]["tool_name"], "team_list", "running Work step");
             assert!(live["messages"][0]["tool_arguments"].is_null());
             assert!(live["messages"][0]["tool_result"].is_null());
+        }
+        if fixture.interrupt {
+            return codex::retry_interrupted(&pool, &source, client, &endpoint, &sender, &fixture, work.unwrap()).await;
         }
         codex::verify(&pool, input, &fixture, source.requester, scenario).await;
         if fixture.high_quota {
