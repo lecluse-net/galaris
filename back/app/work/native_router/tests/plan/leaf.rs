@@ -45,11 +45,13 @@ pub(super) async fn serve(
             fixture::answer(fixture::EXECUTOR, step, &answer.to_string())
         } else {
             let id = context
-                .split_once("collection_work galaris://work/")
-                .unwrap()
-                .1
-                .get(..36)
-                .unwrap();
+                .split("collection_work")
+                .skip(1)
+                .find_map(|tail| {
+                    let uri = tail.trim_start_matches([':', ' ']).strip_prefix("galaris://work/")?;
+                    Uuid::parse_str(uri.get(..36)?).ok()
+                })
+                .expect("inventory request identifies the collection Work");
             let manifest = json!({"schema_version":"galaris.collection/v1","collection_work":format!("galaris://work/{id}"),
                 "complete":true,"item_count":3,"items":[
                     {"key":"item-b","label":"First","inputs":{"name":"A & B"}},
@@ -78,6 +80,14 @@ pub(super) async fn serve(
         }
     } else {
         assert!(receipt.is_none());
+        if context.contains("Reconcile synthetic reports.") {
+            // The common system instructions describe the inventory_uri field.
+            // The closing request must not receive the discovery receipt itself.
+            assert!(!request["messages"].to_string().contains("inventory_uri"));
+            assert!(!context.split("data://").skip(1).any(|tail| {
+                tail.get(..36).is_some_and(|id| Uuid::parse_str(id).is_ok())
+            }));
+        }
         let content = if fixture::prompt(last).contains("Use the original synthetic method.") {
             "BLOCKED: Synthetic method unavailable."
         } else if matches!(scenario, Scenario::Retry | Scenario::Closing)
@@ -97,12 +107,10 @@ pub(super) async fn serve(
                 assert!(context.contains("Synthetic input unavailable."));
                 assert!(context.contains("Synthetic leaf result"));
             }
-            assert!(!context.contains("inventory_uri"));
             "Synthetic early report"
         } else {
             if context.contains("Reconcile synthetic reports.") {
                 assert!(context.matches("Synthetic leaf result").count() >= 3);
-                assert!(!context.contains("inventory_uri"));
             }
             "Synthetic leaf result"
         };

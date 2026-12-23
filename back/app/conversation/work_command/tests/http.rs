@@ -649,7 +649,7 @@ async fn explicit_model(
             assert!(
                 feedback["content"]
                     .to_string()
-                    .contains("resource references")
+                    .contains("resource reference")
             );
         } else {
             provider.started.add_permits(1);

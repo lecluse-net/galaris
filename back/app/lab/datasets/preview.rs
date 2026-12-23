@@ -503,12 +503,10 @@ fn preview_resolves_the_reference_prompts_without_inference() {
         .unwrap();
         assert_eq!(result["candidate_prompt"], expected, "{key}");
         if key == "planner" {
-            assert!(
-                result["system_prompt"]
-                    .as_str()
-                    .unwrap()
-                    .contains("12 leaf steps")
-            );
+            let system = result["system_prompt"].as_str().unwrap();
+            for setting in ["max_depth: 3", "max_leaves: 12", "allow_clarification: true"] {
+                assert!(system.lines().any(|line| line == setting), "{setting}");
+            }
         }
     }
     assert!(

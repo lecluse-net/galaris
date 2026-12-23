@@ -72,7 +72,9 @@ fn lab_candidate_uses_the_captured_prompt_and_preserves_paid_attempts_on_error()
     };
     let (system, candidate) = prompts(&run).unwrap();
     assert!(system.starts_with("Frozen"));
-    assert!(system.contains("7 leaf steps"));
+    for setting in ["max_depth: 2", "max_leaves: 7", "allow_clarification: false"] {
+        assert!(system.lines().any(|line| line == setting), "{setting}");
+    }
     let request: Value = serde_json::from_str(&candidate).unwrap();
     assert_eq!(request["objective"], "Frozen request");
     let mut result = CaseEvaluation {

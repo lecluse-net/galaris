@@ -240,6 +240,34 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
         .send().await?.error_for_status()?;
     assert_eq!(beyond.headers()["x-total-count"], "1");
     assert_eq!(beyond.json::<Value>().await?, json!([]));
+    // Filtering must reach accounts outside the largest first page.
+    let prefix = format!("directory-{}-", Uuid::new_v4());
+    let inserted = sqlx::query_scalar::<_, i32>(
+        "INSERT INTO users(email,hashed_password,is_active)
+         SELECT $1::text || lpad(n::text,4,'0') || '@example.invalid','unused',n<>500
+         FROM generate_series(0,500) n RETURNING id",
+    )
+    .bind(&prefix)
+    .fetch_all(&pool)
+    .await?;
+    for (suffix, total, expected) in [
+        ("&skip=500&limit=500", "501", true),
+        ("0500", "1", true),
+        ("&is_active=false", "1", true),
+        ("&is_active=true&skip=500", "500", false),
+    ] {
+        let response = users(&format!("?sort_by=email&search={prefix}{suffix}"))
+            .send().await?.error_for_status()?;
+        assert_eq!(response.headers()["x-total-count"], total);
+        let rows = response.json::<Vec<Value>>().await?;
+        assert_eq!(rows.len(), usize::from(expected));
+        if expected {
+            assert_eq!(rows[0]["email"], format!("{prefix}0500@example.invalid"));
+            assert_eq!(rows[0]["is_active"], false);
+        }
+    }
+    sqlx::query("DELETE FROM users WHERE id=ANY($1)")
+        .bind(&inserted).execute(&pool).await?;
     assert_eq!(
         users(&format!("/{id}"))
             .send()

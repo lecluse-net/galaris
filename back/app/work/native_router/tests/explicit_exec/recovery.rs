@@ -452,7 +452,7 @@ pub(super) async fn exercise(
         trace["system_prompt"]
             .as_str()
             .unwrap()
-            .contains("interrupted the previous generation")
+            .contains("previous generation interrupted by the user")
     );
     assert_eq!(
         command(owner, run, id, 0).send().await.unwrap().status(),

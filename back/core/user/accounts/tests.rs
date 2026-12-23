@@ -183,6 +183,11 @@ async fn account_lifecycle_observer_sees_only_committed_changes() {
     )
     .await;
     let managed_id = created["id"].as_i64().unwrap() as i32;
+    request(
+        client.post(format!("{base}/login-json"))
+            .json(&json!({"email":MANAGED,"password":PASSWORD})),
+        StatusCode::UNAUTHORIZED,
+    ).await;
     let update = || {
         client
             .put(format!("{base}/users/{managed_id}"))
@@ -241,6 +246,22 @@ async fn account_lifecycle_observer_sees_only_committed_changes() {
             (invited_id, json!([true, "zh", false, true, true, false])),
         ]
     );
+    check_profile_preferences(&client, &base, browser, managed_id).await;
+    check_rejected_passwords(&client, &base, browser, managed_id).await;
+    let help = format!("{base}/me/help-dismissals");
+    request(
+        client.put(format!("{help}/documents")).bearer_auth(browser),
+        StatusCode::NO_CONTENT,
+    ).await;
+    for (email, expected) in [(MANAGED, json!([])), (ADMIN, json!(["documents"]))] {
+        let fresh = request(
+            client.post(format!("{base}/login-json"))
+                .json(&json!({"email":email,"password":PASSWORD})),
+            StatusCode::OK,
+        ).await;
+        let read = client.get(&help).bearer_auth(fresh["access_token"].as_str().unwrap());
+        assert_eq!(request(read, StatusCode::OK).await, expected);
+    }
     server.abort();
     sqlx::raw_sql("DROP TABLE user_lifecycle_test_projection, user_lifecycle_test_observations")
         .execute(&pool)
@@ -251,4 +272,70 @@ async fn account_lifecycle_observer_sees_only_committed_changes() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+async fn check_rejected_passwords(
+    client: &reqwest::Client,
+    base: &str,
+    browser: &str,
+    managed_id: i32,
+) {
+    for (password, kind) in [
+        ("Short!42".to_owned(), "string_too_short"),
+        ("Password12345".to_owned(), "value_error"),
+        ("Synthetic!42".repeat(7), "string_too_long"),
+    ] {
+        for route in ["me".to_owned(), format!("users/{managed_id}")] {
+            let body = request(
+                client.put(format!("{base}/{route}"))
+                    .bearer_auth(browser)
+                    .json(&json!({"password":password})),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ).await;
+            let error = &body["detail"][0];
+            assert_eq!(error["loc"], json!(["body","password"]));
+            assert_eq!(error["type"], kind);
+            assert!(error.get("input").is_none());
+            assert!(!body.to_string().contains(&password));
+        }
+    }
+}
+
+async fn check_profile_preferences(
+    client: &reqwest::Client,
+    base: &str,
+    browser: &str,
+    managed_id: i32,
+) {
+    let profile = format!("{base}/me");
+    let read = |url: &str| request(client.get(url).bearer_auth(browser), StatusCode::OK);
+    let save = |changes: Value, status| {
+        request(client.put(&profile).bearer_auth(browser).json(&changes), status)
+    };
+    let other = format!("{base}/users/{managed_id}");
+    let untouched = read(&other).await;
+    let mut expected = read(&profile).await;
+    assert_eq!(expected["document_open_mode"], "split");
+    assert_eq!(expected["document_library_mode"], "folders");
+    for (field, value) in [
+        ("language", "zh"),
+        ("document_open_mode", "dialog"),
+        ("document_library_mode", "topics"),
+        ("document_library_mode", "agents"),
+        ("document_open_mode", "split"),
+        ("document_library_mode", "folders"),
+    ] {
+        expected[field] = json!(value);
+        assert_eq!(save(json!({(field): value}), StatusCode::OK).await, expected);
+        assert_eq!(read(&profile).await, expected);
+        assert_eq!(read(&other).await, untouched);
+    }
+    for changes in [
+        json!({"language":"unknown"}),
+        json!({"language":"en","document_open_mode":"window"}),
+        json!({"document_open_mode":"dialog","document_library_mode":"unknown"}),
+    ] {
+        save(changes, StatusCode::UNPROCESSABLE_ENTITY).await;
+        assert_eq!(read(&profile).await, expected);
+    }
 }

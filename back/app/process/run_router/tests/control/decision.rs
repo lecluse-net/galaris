@@ -5,19 +5,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 async fn verify_legacy_prompt(pool: &PgPool, store: &InferenceStore, id: Uuid) {
     use crate::app::{llm::process::Decision, process::authorize_decision};
+    use sha2::{Digest, Sha256};
 
     // Reproduce the original attempt representation in a rollback-only
     // transaction. Both representations must reject a changed prompt.
     let request = store.read(id).await.unwrap().request;
     let prompt = request["prompt"].as_str().unwrap();
     let mut tx = pool.begin().await.unwrap();
-    let owner: Value = sqlx::query_scalar(
+    let mut owner: Value = sqlx::query_scalar(
         "SELECT authority->'origin_claim' FROM llm_inferences WHERE id=$1",
     )
     .bind(id)
     .fetch_one(&mut *tx)
     .await
     .unwrap();
+    // The authority binds the system prompt separately from the decision.
+    let digest = owner.as_object_mut().unwrap().remove("prompt_digest").unwrap();
+    let system = request["system_prompt"].as_str().unwrap();
+    assert_eq!(digest, hex::encode(Sha256::digest(system.as_bytes())));
     let decision: Decision = serde_json::from_value(owner).unwrap();
     for (legacy, text, valid) in [
         (false, "changed", false),

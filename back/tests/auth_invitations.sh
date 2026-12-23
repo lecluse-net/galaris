@@ -140,9 +140,9 @@
     # Without a recipient or inviter preference, the stored instance language wins.
     auth_db -v admin="$admin_id" >/dev/null <<'SQL'
 UPDATE public.users SET language=NULL WHERE id=:admin;
-INSERT INTO public.params(name,value) VALUES ('DEFAULT_LANGUAGE','zh')
-ON CONFLICT(name) DO UPDATE SET value=excluded.value;
 SQL
+    # Publish the change through the same API that refreshes cached settings.
+    test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d '{"value":"zh"}' "$auth_origin/params/DEFAULT_LANGUAGE")" = 200
     test "$(auth_status "${admin[@]}" "${browser[@]}" "${json[@]}" -d '{"email":"instance-locale@example.com","invite":true}' "$users")" = 201
     [[ "$(smtp_logs)" == *'INVITATION_LANGUAGE instance-locale@example.com zh'* ]]
     test "$(auth_status -X PUT "${admin[@]}" "${json[@]}" -d '{"language":"en"}' "$auth_origin/auth/me")" = 200

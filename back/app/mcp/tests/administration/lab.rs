@@ -48,11 +48,10 @@ pub(super) async fn exercise(
     assert_eq!(resolved["origins"]["max_depth"], "dataset");
     assert_eq!(resolved["native_input"]["objective"], "List options");
     let prompt = resolved["system_prompt"].as_str().unwrap();
-    assert!(
-        prompt.starts_with("Synthetic planner")
-            && prompt.contains("7 leaf steps")
-            && prompt.contains("Do not request clarification")
-    );
+    assert!(prompt.starts_with("Synthetic planner"));
+    for setting in ["max_depth: 2", "max_leaves: 7", "allow_clarification: false"] {
+        assert!(prompt.lines().any(|line| line == setting), "{setting}");
+    }
     sqlx::query("DELETE FROM lab_evaluation_datasets WHERE id=$1")
         .bind(objective)
         .execute(pool)
