@@ -1,5 +1,11 @@
 <template>
-  <q-expansion-item dense dense-toggle :label="block.name || t('chat.deep.detail')"
+  <div v-if="!block.output && !block.details && !blocks[block.id]?.length" class="row items-center q-px-sm q-py-xs q-gutter-x-sm text-caption">
+    <q-spinner v-if="block.state === 'running'" size="14px" />
+    <q-icon v-else :name="block.state === 'completed' ? 'check' : 'error_outline'" />
+    <strong>{{ block.name || t('chat.deep.detail') }}</strong>
+    <span>{{ t(`chat.deep.${block.state}`) }}</span>
+  </div>
+  <q-expansion-item v-else dense dense-toggle :label="block.name || t('chat.deep.detail')"
     :caption="t(`chat.deep.${block.state}`)"
   >
     <pre v-if="block.output" class="deep-output">{{ block.output }}</pre>

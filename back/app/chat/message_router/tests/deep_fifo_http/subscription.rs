@@ -39,7 +39,7 @@ async fn postgres_chat_deep_uses_only_the_requesters_subscription() {
     let url = format!("http://{}", upstream.local_addr().unwrap());
     let app = Router::new().route("/backend-api/codex/responses", post(reply));
     let provider = tokio::spawn(async move { axum::serve(upstream, app).await.unwrap() });
-    let Chat { agent, encryption, shutdown, bearer, messages, server, .. } = setup(pool.clone(), &url).await;
+    let Chat { agent, encryption, shutdown, bearer, messages, server, deep, .. } = setup(pool.clone(), &url).await;
     let owner: i32 = sqlx::query_scalar("UPDATE agents SET agent_driver='claude_embedded' WHERE id=$1 RETURNING user_id")
         .bind(agent).fetch_one(&pool).await.unwrap();
     let model = seed_deep_model(&pool, agent, &url, &encryption).await;
@@ -49,7 +49,8 @@ async fn postgres_chat_deep_uses_only_the_requesters_subscription() {
     sqlx::query("WITH template AS (
         INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,is_active)
         VALUES($1,'openai-codex','openai_codex',$2,false) RETURNING id)
-        UPDATE llms SET llm_provider_id=template.id,llm_name=$1 FROM template WHERE llms.id=$3")
+        UPDATE llms SET llm_provider_id=template.id,llm_name=$1,is_subscription=true,
+            cost_per_input_token=1,cost_per_output_token=2 FROM template WHERE llms.id=$3")
         .bind(&name).bind(endpoint).bind(model).execute(&pool).await.unwrap();
     let (other, _) = new_user(&pool, &format!("other-{agent}")).await;
     let credential = encryption.encrypt(&json!({"access_token":"synthetic-deep-access",
@@ -74,6 +75,15 @@ async fn postgres_chat_deep_uses_only_the_requesters_subscription() {
     let answer: Option<String> = sqlx::query_scalar("SELECT text FROM messenger_messages WHERE id=$1")
         .bind(result.response_message_id).fetch_optional(&pool).await.unwrap();
     assert_eq!(answer.as_deref(), Some("Lighthouse acknowledged."), "{}", result.state);
+    let page = client.get(&deep).bearer_auth(&bearer).send().await.unwrap().json::<Value>().await.unwrap();
+    let usage = &page["submissions"][0]["usage"];
+    assert_eq!(usage["calls"], 1);
+    assert_eq!(usage["tokens"], 19);
+    assert_eq!(usage["subscription"], true);
+    assert!((usage["inference_cost"].as_f64().unwrap() - 0.000025).abs() < 1e-10);
+    assert_eq!(usage["estimated"], true);
+    assert_eq!(usage["cost"].as_f64(), Some(0.0));
+    assert!(usage["seconds"].as_f64().unwrap() >= 0.0);
     shutdown.cancel();
     server.abort();
     provider.abort();

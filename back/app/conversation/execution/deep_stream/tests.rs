@@ -17,7 +17,7 @@ fn deep_preview_exposes_only_text_deltas_and_fixed_tool_activity() {
         tool_name: Some("private tool".into()),
         ..AIMessage::text("private body".into(), "provider-text")
     });
-    preview.observe(&AIMessage {
+    let receipt = AIMessage {
         message_type: MessageType::Tool,
         stream_mode: StreamMode::Snapshot,
         stream_complete: Some(true),
@@ -26,11 +26,19 @@ fn deep_preview_exposes_only_text_deltas_and_fixed_tool_activity() {
         tool_arguments: json!({"search":"private filter"}).as_object().cloned(),
         tool_result: json!({"members":["private name"]}).as_object().cloned(),
         ..AIMessage::text("private tool body".into(), "provider-tool")
+    };
+    preview.observe(&AIMessage {
+        stream_complete: Some(false),
+        ..receipt.clone()
     });
+    preview.observe(&receipt);
     drop(preview);
     let observed: Vec<_> = std::iter::from_fn(|| publisher.0.try_recv().ok())
         .map(|queued| queued.event.payload())
         .collect();
+    let reference = &observed[2].1["activity_ref"];
+    assert!(reference.is_string());
+    assert!(!format!("{observed:?}").contains("private"));
     assert_eq!(
         observed,
         [
@@ -38,7 +46,12 @@ fn deep_preview_exposes_only_text_deltas_and_fixed_tool_activity() {
             ("text", json!({"content":"é"})),
             (
                 "activity",
-                json!({"type":"tool","tool_name":"team_members","success":true,
+                json!({"type":"tool","tool_name":"team_members","success":null,
+                            "activity_ref":reference,"activity_state":"running"})
+            ),
+            (
+                "activity",
+                json!({"type":"tool","tool_name":"team_members","success":true,"activity_ref":reference,
                             "activity_state":"completed"})
             ),
         ]

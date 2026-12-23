@@ -302,6 +302,20 @@ async fn qualify_directory_history(
     assert_eq!(result["usage"]["requests"], 2);
     assert_eq!(result["usage"]["tool_calls"], 1);
     assert_eq!(result["tools_used"], json!(["team_list"]));
+    let activity: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload FROM deep_events WHERE submission_id=$1 AND kind='activity'
+         AND payload->>'type'='tool' ORDER BY sequence",
+    )
+    .bind(deep.submission_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(activity.len(), 2, "{activity:?}");
+    assert_eq!(activity[0]["activity_state"], "running");
+    assert_eq!(activity[1]["activity_state"], "completed");
+    assert!(activity[0]["activity_ref"].is_string());
+    assert_eq!(activity[0]["activity_ref"], activity[1]["activity_ref"]);
+    assert!(!format!("{activity:?}").contains(TOOL_USE));
     let (checkpoint, admission): (String, Value) = sqlx::query_as(
         "SELECT encrypted_checkpoint, inference_admission FROM public.deep_submissions WHERE id=$1",
     )

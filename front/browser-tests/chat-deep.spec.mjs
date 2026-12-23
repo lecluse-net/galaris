@@ -31,6 +31,12 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
       content: 'Synthetic tests passed',
     } },
     { sequence: 6, kind: 'text', payload: { content: 'response.' + drawing } },
+    { sequence: 7, kind: 'activity', payload: {
+      type: 'tool', activity_ref: 'read-1', tool_name: 'team_list', activity_state: 'running',
+    } },
+    { sequence: 8, kind: 'activity', payload: {
+      type: 'tool', activity_ref: 'read-1', tool_name: 'team_list', activity_state: 'completed', success: true,
+    } },
   ]
   let enabled = false
   let staleMode = null
@@ -266,22 +272,39 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
 
   submission.sequence = 2
   submission.has_activity = true
+  submission.usage = { calls: 2, seconds: 75.4, tokens: 321, input_tokens: 300, output_tokens: 21,
+    estimated: true, inference_cost: 0.123456, subscription: true, cost: 0 }
   await socket('chat.deep', { room_id: room.id })
-  await expect(details).toHaveCount(0)
+  await expect(details).toHaveAttribute('aria-expanded', 'false')
+  await expect(details).toContainText('75.4 s')
+  await expect(details).toContainText('0.1235')
+  await expect(reply.getByText('321 tokens')).not.toBeVisible()
+  await details.click()
   await expect(reflection).toBeVisible()
+  await expect(reply.getByText(/321 tokens|Estimated|Billed|2 calls|Subscription/)).toHaveCount(0)
   if (desktopChat) {
-    await reflection.scrollIntoViewIfNeeded()
+    const handle = reply.getByRole('separator', { name: /Resize thinking area/ })
+    await handle.scrollIntoViewIfNeeded()
     const box = await reflection.boundingBox()
-    await reflection.hover({ position: { x: box.width - 4, y: box.height - 4 } })
+    await handle.hover()
+    const grip = await handle.boundingBox()
     await page.mouse.down()
-    const handle = await reflection.boundingBox()
-    await page.mouse.move(handle.x + handle.width - 4, handle.y + handle.height + 46, { steps: 5 })
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 + 46, { steps: 5 })
     await page.mouse.up()
     await expect.poll(async () => (await reflection.boundingBox()).height).toBeGreaterThan(box.height)
+    await handle.press('ArrowDown')
+    await expect.poll(async () => (await reflection.boundingBox()).height).toBeGreaterThan(box.height + 50)
+    await handle.dblclick()
+    await expect.poll(async () => (await reflection.boundingBox()).height).toBe(box.height)
   }
   await expect(reply.getByText('Checking', { exact: true })).toBeVisible()
+  submission.sequence = 7
+  await socket('chat.deep', { room_id: room.id })
+  const tool = reply.locator('strong').filter({ hasText: 'team_list' }).locator('..')
+  await expect(tool).toContainText('Running')
   submission.sequence = fragments.length
   await socket('chat.deep', { room_id: room.id })
+  await expect(tool).toContainText('Completed')
   await expect(reply.getByText('Checking the sample.', { exact: true })).toBeVisible()
   await expect(reply.getByText('Synthetic response.', { exact: true })).toBeVisible()
   await expect(reply.getByRole('img', { name: 'Sample drawing' })).toHaveJSProperty('naturalWidth', 64)
@@ -296,6 +319,8 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   await open()
   await expect(header.getByText('Deep', { exact: true })).toBeVisible()
   await expect(page.getByText('Synthetic response.', { exact: true })).toHaveCount(1)
+  await details.click()
+  await expect(tool).toContainText('Completed')
   await expect(reply.getByText('Checking the sample.', { exact: true })).toBeVisible()
   await expect(reply.getByRole('img', { name: 'Sample drawing' })).toBeVisible()
   await expect.poll(() => streamReads.slice(beforeReplay)).toEqual(expect.arrayContaining([0, 2, 4, 6]))
@@ -310,6 +335,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     files: [], is_mine: false, status: 'accepted' })
   await socket('chat.personal_message', { room_id: room.id, is_new: true })
   await expect(reply).toHaveAttribute('data-message-id', 'final-deep')
+  await expect(details).toContainText('0.1235')
   await expect(reply.getByRole('img', { name: 'Sample drawing' })).toBeVisible()
   await expect(page.getByText('Synthetic response.', { exact: true })).toHaveCount(1)
   submission.state = 'completed'
@@ -320,7 +346,9 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
 
   const readsBeforeReopen = streamReads.length
   await open()
-  await expect(details).toHaveCount(0)
+  await expect(details).toHaveAttribute('aria-expanded', 'false')
+  await reply.screenshot({ path: testInfo.outputPath(`deep-compact-${width}.png`), animations: 'disabled' })
+  await details.click()
   await expect.poll(() => streamReads.length).toBeGreaterThan(readsBeforeReopen)
   await expect(reply.getByText('Checking the sample.', { exact: true })).toBeVisible()
   await reply.getByText('Review', { exact: true }).last().click()

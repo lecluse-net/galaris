@@ -1,6 +1,7 @@
 // Reusable utility components.
 export { default as LibraryIcon } from './components/LibraryIcon.vue'
 export const LibraryIconPicker = /* @__PURE__ */ defineAsyncView(() => import('./components/LibraryIconPicker.vue'))
+export { default as HeightResizeHandle } from './components/HeightResizeHandle.vue'
 export { default as LibrarySplitterHandle } from './components/LibrarySplitterHandle.vue'
 export { default as TreePageHeader } from './components/TreePageHeader.vue'
 export { default as TreePageGroups } from './components/TreePageGroups.vue'

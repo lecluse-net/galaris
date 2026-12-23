@@ -434,6 +434,7 @@ fn accumulate(
             previous.tool_result.clone_from(&message.tool_result);
         }
         previous.success = message.success;
+        record_tool_receipt(result, message);
         return Ok(publish);
     }
     if !message.visible() {
@@ -443,6 +444,14 @@ fn accumulate(
     if let Some(id) = &message.stream_id {
         positions.insert(id.clone(), result.messages.len());
     }
+    record_tool_receipt(result, message);
+    let mut snapshot = message.clone();
+    snapshot.stream_mode = StreamMode::Snapshot;
+    result.messages.push(snapshot);
+    Ok(publish)
+}
+
+fn record_tool_receipt(result: &mut AIResult, message: &AIMessage) {
     if let Some(name) = &message.tool_name
         && name != "thinking"
         && message.tool_result.is_some()
@@ -450,10 +459,6 @@ fn accumulate(
     {
         result.tools_used.push(name.clone());
     }
-    let mut snapshot = message.clone();
-    snapshot.stream_mode = StreamMode::Snapshot;
-    result.messages.push(snapshot);
-    Ok(publish)
 }
 
 fn apply_completion(

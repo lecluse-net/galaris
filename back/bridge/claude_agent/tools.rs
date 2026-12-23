@@ -384,10 +384,17 @@ impl ToolCallbacks {
         }
         let request = &frame["request"];
         let (body, outcome) = match request["subtype"].as_str() {
-            Some("hook_callback") if request["callback_id"] == HOOK => (
-                self.pre_tool(request, prompt_sent, directory.allowed()),
-                CallbackOutcome::Continue(None),
-            ),
+            Some("hook_callback") if request["callback_id"] == HOOK => {
+                let decision = self.pre_tool(request, prompt_sent, directory.allowed());
+                // A Deep read and its receipt share one stream. Do not announce
+                // denied hooks, approval proposals or Work calls as running.
+                let start = if decision == json!({}) {
+                    self.read_started(request, directory)
+                } else {
+                    None
+                };
+                (decision, CallbackOutcome::Continue(start))
+            }
             Some("mcp_message") if request["server_name"] == "galaris" => {
                 let (message, event) = self
                     .mcp(&request["message"], directory, prompt_sent, transcript)
@@ -410,6 +417,26 @@ impl ToolCallbacks {
             send_frame(writer, &reply).await?;
         }
         Ok(outcome)
+    }
+
+    fn read_started(&self, request: &Value, directory: &MountedTools) -> Option<AIMessage> {
+        let id = request["tool_use_id"].as_str()?;
+        let (name, _) = self.proposals.get(id)?;
+        match directory {
+            MountedTools::Enabled { .. } => {}
+            MountedTools::Propose(proposal) if name == DirectoryRead::List.name()
+                && proposal.read != DirectoryRead::List && proposal.enabled_list.is_some() => {}
+            _ => return None,
+        }
+        Some(AIMessage {
+            message_type: MessageType::Tool,
+            tool_name: Some(name.clone()),
+            tool_arguments: Some(Map::new()),
+            tool_call_external_id: Some(id.to_owned()),
+            stream_mode: StreamMode::Snapshot,
+            stream_complete: Some(false),
+            ..AIMessage::text(String::new(), format!("tool:{id}"))
+        })
     }
 
     fn pre_tool(&mut self, request: &Value, prompt_sent: bool, allowed: impl Into<Allowed>) -> Value {

@@ -256,6 +256,19 @@ test('Deep history retries a failed capture and keeps static HTML in its frame',
   await page.screenshot({ path: testInfo.outputPath('html-history.png') })
 })
 
+test('Deep keeps JavaScript snippets folded and available without running them', async ({ page }) => {
+  const content = 'Sample\n\n```javascript\ndocument.title = "unexpected execution"\n```'
+  await mount(page, 'app/chat/components/SafeMessageContent.vue', { props: { content, foldJavascript: true, streaming: true } })
+  const summary = page.locator('summary').filter({ hasText: 'JavaScript' })
+  const source = page.locator('.source-code').getByText(/unexpected execution/).last()
+  await expect(summary).toBeVisible()
+  await expect(source).not.toBeVisible()
+  await page.evaluate(() => window.testApp.setProps({ streaming: false }))
+  await summary.click()
+  await expect(source).toBeVisible()
+  await expect(page).not.toHaveTitle('unexpected execution')
+})
+
 test('Deep renders local Three.js graphics only after completion and keeps external HTML attached', async ({ page }, testInfo) => {
   const source = '<div data-scene style="background:#def"><button type="button">Rotate</button><span data-status></span></div>\n'
     + '<script>const T = globalThis.THREE; const scene = new T.Scene(); const statusEl = document.querySelector("[data-status]");'
@@ -274,6 +287,22 @@ test('Deep renders local Three.js graphics only after completion and keeps exter
   await expect(viewer.locator('canvas')).toBeVisible()
   await expect.poll(() => viewer.locator('body').evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBe(0)
   await viewer.getByRole('button', { name: 'Rotate' }).click()
+  await expect(viewer.getByText('Rotated')).toBeVisible()
+  const handle = page.getByRole('separator', { name: /Resize HTML preview/ })
+  const height = () => page.locator('.html-frame').evaluate(frame => frame.offsetHeight)
+  const initial = await height()
+  await handle.scrollIntoViewIfNeeded()
+  await handle.hover()
+  const grip = await handle.boundingBox()
+  await page.mouse.down()
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 + 60, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(height).toBeGreaterThan(initial + 50)
+  const resized = await height()
+  await handle.press('ArrowUp')
+  await expect.poll(height).toBeLessThan(resized)
+  await handle.dblclick()
+  await expect.poll(height).toBe(initial)
   await expect(viewer.getByText('Rotated')).toBeVisible()
   expect(await viewer.locator('body').evaluate(() => window.origin)).toBe('null')
   await page.locator('.safe-message-content').screenshot({ path: testInfo.outputPath('chat-graphic.png') })

@@ -47,6 +47,17 @@ export interface DeepFailureInfo {
   http_status: number | null
 }
 export interface DeepSubmission {
+  usage?: {
+    calls: number
+    seconds: number
+    input_tokens: number
+    output_tokens: number
+    tokens: number
+    inference_cost: number | null
+    estimated: boolean
+    subscription: boolean
+    cost: number | null
+  }
   id: string
   session_id: string
   message_id: string

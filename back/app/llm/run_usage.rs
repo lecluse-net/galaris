@@ -15,6 +15,72 @@ use axum::{
 use serde_json::Value;
 use uuid::Uuid;
 
+/// Only aggregate physical calls owned by this requester and this page of Deep turns.
+pub(crate) async fn deep_usage(
+    db: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    requester: i32,
+    submissions: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, Value>, sqlx::Error> {
+    use super::cost;
+    use std::collections::HashMap;
+
+    #[derive(sqlx::FromRow)]
+    struct Usage {
+        submission: Uuid,
+        seconds: f64,
+        tokens: i32,
+        input_tokens: i32,
+        output_tokens: i32,
+        #[sqlx(flatten)]
+        receipt: cost::CostRow,
+    }
+
+    #[derive(Default)]
+    struct Turn {
+        seconds: f64,
+        tokens: i64,
+        input: i64,
+        output: i64,
+        calls: Vec<cost::Call>,
+    }
+
+    let rows = sqlx::query_as::<_, Usage>(
+        "SELECT deep_submission_id AS submission, id AS call_id, purpose, status, cost,
+            inference_cost, cost_estimated, is_subscription, usage->'_galaris_cost' AS evidence,
+            CASE WHEN completed_at IS NULL AND status = 'running'
+                THEN greatest(0, extract(epoch FROM now() - started_at))::float8 ELSE duration END AS seconds,
+            input_tokens, output_tokens, total_tokens AS tokens
+         FROM public.llm_calls
+         WHERE deep_submission_id = ANY($1) AND requester_user_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(submissions)
+    .bind(requester)
+    .fetch_all(&mut **db)
+    .await?;
+    let mut turns = HashMap::<Uuid, Turn>::new();
+    for row in rows {
+        let turn = turns.entry(row.submission).or_default();
+        turn.seconds += row.seconds;
+        turn.tokens += i64::from(row.tokens);
+        turn.input += i64::from(row.input_tokens);
+        turn.output += i64::from(row.output_tokens);
+        if let Some(call) = cost::call(row.receipt) {
+            turn.calls.push(call);
+        }
+    }
+    Ok(turns.into_iter().map(|(id, turn)| {
+        let summary = cost::summary(&turn.calls.iter().collect::<Vec<_>>());
+        // The per-call receipts and provider identifiers stay in the LLM domain.
+        (id, serde_json::json!({
+            "calls": turn.calls.len(), "seconds": turn.seconds,
+            "input_tokens": turn.input, "output_tokens": turn.output, "tokens": turn.tokens,
+            "estimated": turn.calls.iter().any(|call| call.inference_quality == "estimated"),
+            "subscription": turn.calls.iter().any(|call| call.source == "subscription"),
+            "inference_cost": summary["inference_cost"], "cost": summary["total_cost"],
+        }))
+    }).collect())
+}
+
 pub(crate) fn routes() -> Router<AppState> {
     Router::new().route("/api/llm/openai/runs/{id}/usage", get(usage))
 }

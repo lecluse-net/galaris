@@ -147,6 +147,7 @@
             />
             <div v-else-if="entry.pendingTranscription && entry.text" class="message-text">{{ entry.text }}</div>
             <SafeMessageContent v-else-if="entry.text" class="message-text" :content="entry.text"
+              :fold-javascript="Boolean(entry.message?.deep_submission_id && entry.message.direction === 'outbound')"
               :room-id="roomId" :viewer-agent-id="viewerAgentId"
               :message-id="entry.message?.sender?.is_ai || entry.message?.deep_submission_id ? entry.message?.id : undefined"
               :streaming="Boolean(entry.liveRound?.active)"

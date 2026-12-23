@@ -173,6 +173,17 @@ Chaque référence reste stable. « Travaillons sur 2.4 » désigne la synchroni
 
 - [x] **8.41** Intégrer localement les extensions Three.js de géométrie arrondie, de texte, d’éclairage et de post-traitement. Utiliser la même liste pour les imports et le moteur de rendu, sans instruction supplémentaire à Claude Agent.
 
+- [x] **8.42** Présenter les appels d’outils Deep dès leur admission, puis actualiser leur état dans la même ligne. Ne pas exposer les arguments, identifiants fournisseur ou résultats privés.
+
+- [x] **8.43** Afficher la durée cumulée et le coût d’inférence disponibles pour le demandeur. Ne donner aucune couleur de fond spécifique à la réflexion.
+- [x] **8.44** Agrandir les aperçus graphiques HTML et régler leur hauteur avec la poignée de Documents centrée sur la seule bordure inférieure, sans bande grise. Conserver la hauteur automatique pour les contenus courts et la rétablir au double-clic.
+- [x] **8.45** Aligner la poignée horizontale sur celle du séparateur du chat, avec les mêmes dimensions de 42 × 20 px, bordure et ombre. Supprimer le contour bleu et garder un repère discret au clavier.
+- [x] **8.46** Replier les détails Deep par défaut. Afficher seulement la durée, le coût d’inférence et le chevron à droite, comme dans le chat. Supprimer la ligne de métriques, même à l’ouverture. Réserver les détails aux outils et au résumé disponible.
+
+- [x] **8.47** Replier le JavaScript isolé des réponses Deep pendant le flux et dans l’historique. Préserver la source consultable et copiable sans exécuter un fragment de code.
+
+- [x] **8.48** Réutiliser la poignée des aperçus HTML sur la bordure inférieure de la réflexion Deep. Remplacer le coin natif et rétablir les 300 px au double-clic.
+
 ## 9. Skills et instructions spécialisées
 
 - [ ] **9.1** Fonctionnement natif des Skills Claude Code.

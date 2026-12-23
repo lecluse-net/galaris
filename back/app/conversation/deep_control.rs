@@ -32,6 +32,8 @@ struct Submission {
     #[serde(flatten)]
     row: SubmissionRow,
     approvals: Vec<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<Value>,
     failure: Option<Failure>,
     can_steer: bool,
 }
@@ -201,6 +203,12 @@ pub(crate) async fn room(
             .await?,
         );
     }
+    let owned: Vec<_> = rows.iter().filter(|row| row.requester_id == requester).map(|row| row.id).collect();
+    let mut usage = if owned.is_empty() {
+        HashMap::new()
+    } else {
+        crate::app::llm::run_usage::deep_usage(db, requester, &owned).await.map_err(storage)?
+    };
     let submissions = rows
         .into_iter()
         .map(|mut row| {
@@ -212,6 +220,7 @@ pub(crate) async fn room(
             Submission {
                 can_steer: steerable == Some(row.id),
                 approvals: pending.remove(&row.id).unwrap_or_default(),
+                usage: usage.remove(&row.id),
                 row,
                 failure,
             }

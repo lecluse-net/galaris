@@ -367,7 +367,6 @@ onBeforeUnmount(() => {
   --chat-surface-sent: var(--solaire-blue-light); --chat-surface-selected: var(--solaire-blue-light);
   --chat-text: currentColor; --chat-text-secondary: currentColor;
   --chat-border: color-mix(in srgb, currentColor 20%, transparent); --chat-border-strong: var(--chat-border); --chat-received-border: var(--chat-border);
-  --chat-thinking-bg: var(--solaire-yellow-light); --chat-thinking-text: currentColor;
   display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; overflow: hidden;
   background: var(--chat-page-bg);
 }
@@ -375,7 +374,6 @@ onBeforeUnmount(() => {
   --chat-surface: var(--solaire-gray-dark);
   --chat-surface-raised: var(--solaire-gray-dark); --chat-surface-soft: var(--solaire-gray-dark);
   --chat-surface-sent: var(--solaire-blue-dark); --chat-surface-selected: var(--solaire-blue-dark);
-  --chat-thinking-bg: var(--solaire-yellow-dark);
 }
 .document-conversation-header, .document-conversation-filter { background: var(--chat-surface); }
 .document-conversation :deep(.message-scroll-zone) { min-height: 150px; }

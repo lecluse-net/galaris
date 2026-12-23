@@ -37,7 +37,7 @@ const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 enum PublicEvent {
     Text(String),
     Thinking { block: Uuid, delta: String, complete: bool },
-    Activity { read: DirectoryRead, success: bool },
+    Activity { read: DirectoryRead, reference: Uuid, outcome: Option<bool> },
 }
 
 impl PublicEvent {
@@ -45,10 +45,12 @@ impl PublicEvent {
         match self {
             Self::Text(content) => ("text", json!({"content": content})),
             Self::Thinking { .. } => ("activity", json!({"type":"thinking"})),
-            Self::Activity { read, success } => (
+            Self::Activity { read, reference, outcome } => (
                 "activity",
-                json!({"type":"tool", "tool_name":read.name(), "success":success,
-                       "activity_state": if *success { "completed" } else { "failed" }}),
+                json!({"type":"tool", "tool_name":read.name(), "activity_ref":reference,
+                       "success":outcome, "activity_state":match outcome {
+                           None => "running", Some(true) => "completed", Some(false) => "failed"
+                       }}),
             ),
         }
     }
@@ -58,13 +60,13 @@ struct Queued {
     event: PublicEvent,
     _permit: OwnedSemaphorePermit,
 }
-pub(super) struct Preview(Option<mpsc::Sender<Queued>>, Arc<Semaphore>);
+pub(super) struct Preview(Option<mpsc::Sender<Queued>>, Arc<Semaphore>, Uuid);
 pub(super) struct Publisher(mpsc::Receiver<Queued>);
 
 pub(super) fn channel() -> (Preview, Publisher) {
     let (sender, receiver) = mpsc::channel(QUEUE_LIMIT);
     (
-        Preview(Some(sender), Arc::new(Semaphore::new(QUEUE_BYTES))),
+        Preview(Some(sender), Arc::new(Semaphore::new(QUEUE_BYTES)), Uuid::new_v4()),
         Publisher(receiver),
     )
 }
@@ -109,7 +111,7 @@ impl Preview {
                 }
             }
             (MessageType::Tool, StreamMode::Snapshot)
-                if message.stream_complete == Some(true)
+                if message.stream_complete.is_some()
                     && message
                         .tool_call_external_id
                         .as_deref()
@@ -120,9 +122,11 @@ impl Preview {
                     .as_deref()
                     .and_then(DirectoryRead::from_name)
                 {
+                    let id = message.tool_call_external_id.as_deref().unwrap_or_default();
                     self.push(PublicEvent::Activity {
                         read,
-                        success: message.success,
+                        reference: Uuid::new_v5(&self.2, id.as_bytes()),
+                        outcome: message.stream_complete.filter(|done| *done).map(|_| message.success),
                     });
                 }
             }
@@ -167,7 +171,9 @@ impl Publisher {
         while let Some(first) = self.0.recv().await {
             batch.push(first);
             let deadline = Instant::now() + BATCH_INTERVAL;
-            while batch.len() < BATCH_SIZE {
+            while batch.len() < BATCH_SIZE
+                && !batch.last().is_some_and(|item| matches!(item.event, PublicEvent::Activity { .. }))
+            {
                 match timeout_at(deadline, self.0.recv()).await {
                     Ok(Some(event)) => batch.push(event),
                     Ok(None) | Err(_) => break,

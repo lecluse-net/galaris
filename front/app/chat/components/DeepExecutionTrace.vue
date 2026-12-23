@@ -1,8 +1,9 @@
 <template>
   <ChatExecutionDetails
-    :label="t('chat.executionDetail')" :icon="summaryIcon" :tools="tools" :recent-tools="activity.tools"
+    :key="submission.id" :label="t('chat.executionDetail')" :icon="summaryIcon" :tools="[]"
     :badge-label="t('chat.deep.mode')"
-    :running="active" :error="failed" :expandable="false"
+    :running="active" :error="failed" :expandable="!!reflection || toolBlocks.length > 0"
+    :execution-time="usage?.seconds" :cost="usage?.inference_cost ?? usage?.cost ?? undefined"
   >
     <template #status>
       <span v-if="showStatus" class="text-caption" role="status">
@@ -18,7 +19,11 @@
       </q-btn>
     </template>
     <template #notice>
-      <div v-if="reflection"
+      <q-btn v-for="approval in submission.approvals" :key="approval" outline dense no-caps color="primary"
+        icon="policy" :label="t('chat.deep.approval')" :to="{ path: '/permissions', query: { request: approval } }" />
+    </template>
+    <template #default>
+      <div v-if="reflection" :style="{ height: thoughtHeight + 'px' }"
         ref="thought" class="deep-thinking" role="region" tabindex="0" :aria-label="t('chat.interactionThinking')">
         <div class="deep-thinking-title text-caption text-weight-medium">
           <q-icon name="psychology" size="18px" />
@@ -26,8 +31,8 @@
         </div>
         <div class="deep-thinking-text">{{ reflection }}</div>
       </div>
-      <q-btn v-for="approval in submission.approvals" :key="approval" outline dense no-caps color="primary"
-        icon="policy" :label="t('chat.deep.approval')" :to="{ path: '/permissions', query: { request: approval } }" />
+      <HeightResizeHandle v-if="reflection" class="thinking-resizer" :label="t('chat.resizeThinking')"
+        :height="thoughtHeight" :limits="[84, 2400]" @resize="thoughtHeight = $event" @reset="thoughtHeight = 300" />
       <DeepActivityItem v-for="block in toolBlocks" :key="block.id" :block="block" :blocks="activity.children" />
     </template>
   </ChatExecutionDetails>
@@ -38,7 +43,7 @@
     />
     <SafeMessageContent
       v-for="(block, index) in renderedBlocks" :key="textBlocks.length - renderedBlocks.length + index"
-      :content="block" :streaming="submission.state === 'running' && index === renderedBlocks.length - 1"
+      :content="block" fold-javascript :streaming="submission.state === 'running' && index === renderedBlocks.length - 1"
       :room-id="roomId" :viewer-agent-id="viewerAgentId"
       :message-id="submission.state === 'completed' && textBlocks.length === 1 ? submission.response_message_id : null"
     />
@@ -49,6 +54,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { HeightResizeHandle } from '@/core/util'
 import ChatExecutionDetails from './ChatExecutionDetails.vue'
 import SafeMessageContent from './SafeMessageContent.vue'
 import DeepActivityItem from './DeepActivityItem.vue'
@@ -65,6 +71,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ stop: [] }>()
 const { t } = useI18n()
+const usage = computed(() => props.submission.usage)
 const stateKey = computed(() => props.submission.state === 'running' && props.submission.stop_requested
   ? 'chat.deep.stopping'
   : `chat.deep.${props.submission.state}`)
@@ -89,10 +96,11 @@ const thinking = computed(() => {
   return props.submission.state === 'running' && last?.payload.type === 'thinking' && last.payload.activity_state === 'running'
 })
 const toolBlocks = computed(() => activity.value.roots.filter(block => !block.thinking))
-const tools = computed(() => [...new Set(toolBlocks.value.map(block => block.name).filter(Boolean))])
 const reflection = computed(() => activity.value.roots.filter(block => block.thinking)
   .map(block => block.output).filter(output => output.trim()).join('\n\n'))
 const thought = useTemplateRef<HTMLElement>('thought')
+const thoughtHeight = ref(300)
+watch(() => props.submission.id, () => { thoughtHeight.value = 300 })
 watch(reflection, async () => {
   const element = thought.value
   if (!active.value || (element && element.scrollHeight - element.scrollTop - element.clientHeight > 24)) return
@@ -108,20 +116,18 @@ const hiddenBlocks = computed(() => textBlocks.value.length > visibleBlocks.valu
 <style scoped>
 .deep-thinking {
   box-sizing: border-box;
-  height: 300px;
-  min-height: 84px;
-  resize: vertical;
   overflow: auto;
   scrollbar-gutter: stable;
   padding: 0 12px 12px;
-  background: var(--chat-thinking-bg);
+  background: inherit;
 }
+.thinking-resizer { border-top: 1px solid var(--chat-border, rgba(53, 69, 94, .16)); margin-bottom: 14px; }
 .deep-thinking-title {
   position: sticky;
   top: 0;
   padding: 8px 0;
-  color: var(--chat-thinking-text);
-  background: var(--chat-thinking-bg);
+  color: var(--chat-text-secondary);
+  background: inherit;
 }
 .deep-thinking-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .deep-failure { margin: 0; color: var(--q-negative); }

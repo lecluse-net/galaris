@@ -33,17 +33,18 @@
       <img v-else-if="block.kind === 'svg'" class="message-svg" :src="block.src" :alt="block.alt">
       <HtmlPreview v-else-if="block.kind === 'html'" :content="block.text" :filename="block.filename"
         :streaming="streaming" :thumbnail="block.thumbnail" :render-graphic="renderGraphic" />
-      <CodeEditor
-        v-else
-        class="source-code"
-        :model-value="block.text"
-        :language="block.language"
-        :label="block.label"
-        readonly
-        :show-error="false"
-        :visible-lines="12"
-        @click.stop
-      />
+      <component v-else :is="foldJavascript && block.language === 'javascript' ? 'details' : 'div'"
+        class="source-code" @click.stop>
+        <summary v-if="foldJavascript && block.language === 'javascript'">JavaScript</summary>
+        <CodeEditor
+          :model-value="block.text"
+          :language="block.language"
+          :label="block.label"
+          readonly
+          :show-error="false"
+          :visible-lines="12"
+        />
+      </component>
     </template>
   </div>
 </template>
@@ -99,6 +100,7 @@ const props = withDefaults(defineProps<{
   viewerAgentId?: number | null
   content: string
   markdownSource?: boolean
+  foldJavascript?: boolean
   streaming?: boolean
   previewFile?: (uri: string) => void
 }>(), {
@@ -307,6 +309,8 @@ async function copyMarkdown(content: string): Promise<void> {
   overflow-wrap: anywhere;
 }
 
+.safe-message-content:has(> .html-preview) { display: flow-root; }
+
 .markdown-block,
 .markdown-rendered,
 .safe-message-content :deep(.markdown-content) {
@@ -350,6 +354,7 @@ async function copyMarkdown(content: string): Promise<void> {
 .source-code {
   margin: 8px 0;
 }
+.source-code > summary { cursor: pointer; font-size: .8rem; }
 
 .markdown-block--identified {
   margin: 8px 0;

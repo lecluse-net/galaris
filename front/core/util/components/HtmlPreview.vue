@@ -56,7 +56,7 @@
     </div>
     <iframe ref="frame"
       class="html-frame"
-      :style="{ height: frameHeight + 'px' }"
+      :style="{ height: frameHeight + 'px', maxHeight: manualHeight === null ? '100cqh' : 'none' }"
       sandbox="allow-scripts"
       referrerpolicy="no-referrer"
       loading="lazy"
@@ -67,6 +67,8 @@
       <q-icon name="shield" size="14px" />
       {{ t('htmlPreview.formNotice') }}
     </div>
+    <HeightResizeHandle :height="visibleHeight" :limits="limits" :label="t('htmlPreview.resize')"
+      @resize="manualHeight = $event" @reset="manualHeight = null" />
   </section>
 </template>
 
@@ -78,6 +80,7 @@ import { sanitizePreviewHtml } from '../sanitizeHtml'
 import { htmlPreviewMode } from '../htmlPreviewMode'
 import { queuePreview } from '../previewQueue'
 import ResourcePreviewBlock from './ResourcePreviewBlock.vue'
+import HeightResizeHandle from './HeightResizeHandle.vue'
 import { isolatedBrowserResourceUrl, saveBlobAsResource } from '../resourceViewer'
 
 const props = withDefaults(defineProps<{
@@ -164,13 +167,24 @@ async function openTab(): Promise<void> {
 }
 
 const frame = useTemplateRef<HTMLIFrameElement>('frame')
-const frameHeight = ref(360)
+const limits = [40, 2400] as const
+const measuredHeight = ref(480)
+const visibleHeight = ref(480)
+const manualHeight = ref<number | null>(null)
+const frameHeight = computed(() => manualHeight.value ?? Math.max(graphic.value ? 480 : limits[0], measuredHeight.value))
+watch(() => props.content, () => {
+  manualHeight.value = null
+  measuredHeight.value = 480
+})
 watch(frame, (element, _, cleanup) => {
   if (!element) return
+  const observer = new ResizeObserver(() => { visibleHeight.value = element.offsetHeight })
+  observer.observe(element)
+  cleanup(() => observer.disconnect())
   function resize(event: MessageEvent) {
     if (!element?.contentWindow || event.source !== element.contentWindow || event.data?.type !== 'galaris-app-height') return
     const height = event.data.height
-    if (Number.isFinite(height) && height > 0) frameHeight.value = Math.ceil(height)
+    if (Number.isFinite(height) && height > 0) measuredHeight.value = Math.ceil(height)
   }
   window.addEventListener('message', resize)
   cleanup(() => window.removeEventListener('message', resize))
@@ -202,13 +216,15 @@ async function copySource(): Promise<void> {
 </script>
 
 <style scoped>
-.html-preview { margin: 8px 0; overflow: hidden; background: #fff; border: 1px solid rgba(53, 69, 94, .16); border-radius: 8px; }
+.html-preview { margin: 8px 0 16px; background: #fff; border: 1px solid rgba(53, 69, 94, .16); border-radius: 8px; }
+.html-toolbar { border-radius: 7px 7px 0 0; }
+.html-frame:has(+ .height-resizer), .form-notice { border-radius: 0 0 7px 7px; }
 .html-toolbar { display: flex; flex-wrap: wrap; min-height: 32px; align-items: center; justify-content: flex-start; gap: 6px; padding: 6px 9px; color: #657184; background: #f0f3f7; border-bottom: 1px solid rgba(53, 69, 94, .1); }
 .html-label { display: inline-flex; align-items: center; gap: 5px; }
 .html-label { font-size: .68rem; font-weight: 650; letter-spacing: .035em; text-transform: uppercase; }
 .html-actions { margin-inline-start: auto; display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 6px; }
 .html-actions :deep(.q-btn) { min-height: 28px; padding: 3px 7px; }
-.html-frame { display: block; width: 100%; max-height: 100cqh; border: 0; background: #fff; }
+.html-frame { display: block; width: 100%; border: 0; background: #fff; }
 .form-notice { display: flex; align-items: center; gap: 5px; padding: 5px 9px; color: #7a8493; background: #f7f8fa; border-top: 1px solid rgba(53, 69, 94, .09); font-size: .62rem; }
 :global(body.body--dark) .html-preview { background: #202329; border-color: rgba(255, 255, 255, .12); }
 :global(body.body--dark) .html-toolbar { color: #abb6c6; background: #2d323a; border-bottom-color: rgba(255, 255, 255, .09); }

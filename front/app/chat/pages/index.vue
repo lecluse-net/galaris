@@ -959,8 +959,6 @@ function onObservedEvent(event: { data?: { room_id?: string; document_id?: strin
   --chat-work-text-subtle: #667085;
   --chat-shadow: rgba(35, 46, 66, .12);
   --chat-danger-soft: rgba(193, 0, 21, .05);
-  --chat-thinking-bg: #fff2ce;
-  --chat-thinking-text: #8c6417;
   overflow: hidden;
   color: var(--chat-text);
   background: var(--chat-page-bg);
@@ -984,8 +982,6 @@ function onObservedEvent(event: { data?: { room_id?: string; document_id?: strin
   --chat-work-text-subtle: #b4bfce;
   --chat-shadow: rgba(0, 0, 0, .38);
   --chat-danger-soft: rgba(255, 82, 82, .08);
-  --chat-thinking-bg: #40371f;
-  --chat-thinking-text: #f0cf84;
   color-scheme: dark;
 }
 
