@@ -546,7 +546,6 @@ impl JournalEntry {
                 .and_then(|v| serde_json::from_value(v).ok())
                 .unwrap_or_default(),
             deep_submission_id: None,
-            deep_can_fork: false,
             interaction: None,
             interaction_answer: None,
         }
@@ -563,7 +562,6 @@ pub(crate) struct Receipt {
     resource_uris: Vec<String>,
     mcp_presentations: [(); 0],
     deep_submission_id: Option<Uuid>,
-    deep_can_fork: bool,
     topic_id: Option<Uuid>,
     topic_overridden: bool,
     sender: Sender,

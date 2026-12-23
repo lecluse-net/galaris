@@ -8,8 +8,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   const room = { id: 'room-deep', label: 'Synthetic Deep conversation', kind: 'direct',
     agent_id: 7, agent_name: 'Alice', agent_active: false, source: null, writable: true,
     members: [], muted: false, archived: false, unread_count: 0, conversation_type: 'text' }
-  const branch = { ...room, id: 'room-branch', label: 'Synthetic Deep branch' }
-  const exerciseBranching = !editorPanel && width >= 1024
+  const desktopChat = !editorPanel && width >= 1024
   const messages = []
   const postedBodies = []
   const streamReads = []
@@ -37,9 +36,6 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     ['**/api/chat/rooms/room-*/read', {}],
     ['**/api/chat/rooms/room-*/commands', { commands: ['work', 'deep'] }],
     ['**/api/chat/rooms/room-*/speech/status*', { available_agent_ids: [] }],
-    ['**/api/chat/rooms/room-branch', branch],
-    ['**/api/chat/rooms/room-branch/deep', { enabled: true, submissions: [] }],
-    ['**/api/chat/rooms/room-branch/messages?*', { items: [], total: 0, page: 1 }],
     ['**/api/chat/rooms/room-deep/messages/*/previews*', []],
     ['**/api/chat/emojis/frequent', { items: [] }],
   ]) await jsonRoute(page, url, value)
@@ -51,10 +47,6 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   await page.route('**/api/chat/rooms/room-deep/deep', route => {
     roomReads++
     return route.fulfill({ json: { enabled: staleMode ?? enabled, submissions: includeSubmission && submission ? [submission] : [] } })
-  })
-  await page.route('**/api/chat/rooms/room-deep/deep/submission-one/fork', route => {
-    expect(route.request().method()).toBe('POST')
-    return route.fulfill({ status: 201, json: branch })
   })
   await page.route('**/api/chat/rooms/room-deep/deep/*/events?*', route => {
     const after = Number(new URL(route.request().url()).searchParams.get('after'))
@@ -81,7 +73,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
       if (explicitDeep) enabled = true
       submission = { id: 'submission-one', session_id: 'session-one', message_id: message.id,
         response_message_id: null, state: 'running', sequence: 0, stop_requested: false,
-        has_activity: false, approvals: [], can_steer: exerciseBranching }
+        has_activity: false, approvals: [], can_steer: desktopChat }
     }
     return route.fulfill({ status: 201, json: message })
   })
@@ -97,8 +89,8 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     }
     await mount(page, 'app/chat/pages/index.vue', {
       route: '/chat?room=room-deep', browserHistory: true,
-      privileges: ['CHAT_SEND', 'TOPIC_ACCESS', ...(exerciseBranching ? ['CHAT_MANAGE'] : [])],
-      shell: true, dark: width < 1024, connected: exerciseBranching,
+      privileges: ['CHAT_SEND', 'TOPIC_ACCESS', ...(desktopChat ? ['CHAT_MANAGE'] : [])],
+      shell: true, dark: width < 1024, connected: desktopChat,
     })
     if (width < 1024) {
       const backdrop = page.locator('.q-drawer__backdrop')
@@ -108,13 +100,13 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     }
   }
   const socket = (name, data) => page.evaluate(({ name, data }) => window.testApp.emitSocket(name, { data }), { name, data })
-  if (exerciseBranching) {
+  if (desktopChat) {
     await page.clock.install()
     await jsonRoute(page, '**/api/auth/me', { id: 1, email: 'test@example.invalid', display_name: 'Test User', language: 'en' })
     enabled = true
   }
   await open()
-  if (exerciseBranching) {
+  if (desktopChat) {
     const indicator = page.locator('.conversation-toolbar').getByText('Deep', { exact: true })
     await expect(indicator).toBeVisible()
     await page.clock.runFor(500)
@@ -152,7 +144,7 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
     return route.fulfill({ json: { text: transcript } })
   })
   const send = () => width >= 1024 ? composer.press('Enter') : page.getByRole('button', { name: 'Post', exact: true }).click()
-  if (exerciseBranching) {
+  if (desktopChat) {
     await page.getByRole('button', { name: 'Show @ commands' }).click()
     await page.getByText('@work', { exact: true }).click()
     await expect(composer).toHaveValue(/^@work\s*$/)
@@ -234,13 +226,13 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   await expect(details).toHaveCount(0)
   submission.sequence = 1
   // Recover a missed stream notification while an execution is running.
-  if (exerciseBranching) await page.clock.runFor(5500)
+  if (desktopChat) await page.clock.runFor(5500)
   else await socket('chat.deep', { room_id: room.id })
   await expect(reply.getByText('Synthetic', { exact: true })).toBeVisible()
   await expect(reply.getByRole('img', { name: 'Alice' })).toHaveJSProperty('naturalWidth', 32)
   await expect(reply.getByRole('button', { name: 'Stop this execution' })).toBeVisible()
   await expect(details).toHaveCount(0)
-  if (exerciseBranching) {
+  if (desktopChat) {
     await composer.fill('Change the synthetic direction')
     await page.getByRole('button', { name: 'Show @ commands' }).click()
     await page.getByText('@steer', { exact: true }).click()
@@ -268,14 +260,13 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   messages.push({ id: 'final-deep', external_id: 'final-deep', room_id: room.id,
     direction: 'outbound', text: 'Synthetic response.', created_at: new Date().toISOString(),
     sender: { display_name: 'Alice', agent_id: 7, is_ai: true }, deep_submission_id: submission.id,
-    deep_can_fork: exerciseBranching, files: [], is_mine: false, status: 'accepted' })
+    files: [], is_mine: false, status: 'accepted' })
   await socket('chat.personal_message', { room_id: room.id, is_new: true })
   await expect(reply).toHaveAttribute('data-message-id', 'final-deep')
   await expect(page.getByText('Synthetic response.', { exact: true })).toHaveCount(1)
   submission.state = 'completed'
   submission.response_message_id = 'final-deep'
   submission.can_steer = false
-  submission.can_fork = exerciseBranching
   await socket('chat.deep', { room_id: room.id })
   await expect(reply.getByRole('button', { name: 'Stop this execution' })).toHaveCount(0)
 
@@ -300,11 +291,6 @@ test(`Deep follows and restores the direct stream in ${editorPanel ? 'the editor
   await expect(historicalReply.getByText('Deep', { exact: true })).toBeVisible()
   await expect(deepIndicator).toHaveCount(0)
   await historicalReply.screenshot({ path: testInfo.outputPath(`deep-history-${width}.png`), animations: 'disabled' })
-  if (exerciseBranching) {
-    await historicalReply.getByRole('button', { name: 'Branch from this response' }).click()
-    await expect(page).toHaveURL(/[?&]room=room-branch(?:&|$)/)
-    await expect(header.getByText(branch.label)).toBeVisible()
-  }
 })
 }
 

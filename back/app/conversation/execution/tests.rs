@@ -1070,7 +1070,7 @@ async fn anthropic_model(
     );
     assert!(request["tools"].as_array().is_none_or(Vec::is_empty));
     let number = calls.fetch_add(1, Ordering::SeqCst);
-    if matches!(number, 1 | 2) {
+    if number == 1 {
         let messages = request["messages"].as_array().unwrap();
         assert!(messages.iter().any(|message| {
             message["role"] == "user"
@@ -1084,27 +1084,12 @@ async fn anthropic_model(
                     .to_string()
                     .contains("Réponse Deep Claude")
         }));
-        assert!(
-            messages.last().unwrap()["content"]
-                .to_string()
-                .contains(if number == 1 {
-                    "Résume la réponse."
-                } else {
-                    "Question de la branche."
-                })
-        );
-        assert!(
-            !messages.last().unwrap()["content"]
-                .to_string()
-                .contains("Réponds au message.")
-        );
-        if number == 2 {
-            assert!(
-                !request["messages"]
-                    .to_string()
-                    .contains("Résume la réponse.")
-            );
-        }
+        // Claude Code can append system environment messages after the user turn.
+        let current = messages.iter().rfind(|m| m["role"] != "system").unwrap();
+        assert_eq!(current["role"], "user");
+        let content = current["content"].to_string();
+        assert!(content.contains("Résume la réponse."));
+        assert!(!content.contains("Réponds au message."));
     }
     let frames = [
         json!({"type":"message_start","message":{"type":"message","id":format!("msg_deep_fixture_{number}"),"role":"assistant",
@@ -1360,121 +1345,6 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
         .execute(&pool)
         .await
         .unwrap();
-    let mut transaction = pool.begin().await.unwrap();
-    let target =
-        crate::app::messenger::native_input::lock_target(&mut transaction, room.id, room.requester)
-            .await
-            .unwrap()
-            .unwrap();
-    let branch_room = super::super::deep_control::fork_text(
-        &mut transaction,
-        &target,
-        deep.submission_id,
-        None,
-        Some(&encryption),
-    )
-    .await
-    .unwrap();
-    transaction.commit().await.unwrap();
-    let (branch_id, branch_history): (Uuid, Option<String>) =
-        sqlx::query_as("SELECT id,native_history FROM deep_sessions WHERE room_id=$1")
-            .bind(branch_room)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let branch_history = branch_history.expect("the branch must retain its own SDK session");
-    let branch_tape = claude_history::History::read(
-        &encryption,
-        &branch_history,
-        branch_id,
-        room.agent_id,
-        room.requester,
-    )
-    .unwrap()
-    .tape
-    .id;
-    assert_ne!(branch_tape, first_tape);
-    let copied: Vec<(bool, bool, bool)> = sqlx::query_as(
-        "SELECT encrypted_native_history=$2, encrypted_checkpoint IS NULL, inference_admission IS NULL
-         FROM deep_submissions WHERE session_id=$1",
-    ).bind(branch_id).bind(&branch_history).fetch_all(&pool).await.unwrap();
-    assert_eq!(copied, [(true, true, true)]);
-    let branch = Room {
-        id: branch_room,
-        model_code: room.model_code.clone(),
-        ..room
-    };
-    let (followup, _) = branch
-        .deep_in_session(&pool, DeepDriver::ClaudeEmbedded, branch_id)
-        .await;
-    let mut request = branch.request(
-        followup.origin(),
-        followup.submission_id,
-        "conversation.deep",
-    );
-    request.prompt = "Question de la branche.".into();
-    queue_deep_fixture(&pool, &store, &encryption, followup.clone(), &request).await;
-    assert_eq!(
-        wait_deep_resolution(&pool, followup.submission_id).await,
-        ("completed".into(), None),
-        "{:?}",
-        store.read(followup.lease_token).await.unwrap().attempts,
-    );
-    let continued: String =
-        sqlx::query_scalar("SELECT native_history FROM deep_sessions WHERE id=$1")
-            .bind(branch_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        claude_history::History::read(
-            &encryption,
-            &continued,
-            branch_id,
-            room.agent_id,
-            room.requester,
-        )
-        .unwrap()
-        .tape
-        .id,
-        branch_tape
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
-
-    let mut transaction = pool.begin().await.unwrap();
-    let target =
-        crate::app::messenger::native_input::lock_target(&mut transaction, room.id, room.requester)
-            .await
-            .unwrap()
-            .unwrap();
-    sqlx::query(
-        "UPDATE messenger_messages m SET text='Réponse corrigée dans le journal'
-         FROM deep_submissions d WHERE d.id=$1 AND m.id=d.response_message_id",
-    )
-    .bind(deep.submission_id)
-    .execute(&mut *transaction)
-    .await
-    .unwrap();
-    let corrected = super::super::deep_control::fork_text(
-        &mut transaction,
-        &target,
-        deep.submission_id,
-        None,
-        Some(&encryption),
-    )
-    .await
-    .unwrap();
-    assert!(
-        sqlx::query_scalar::<_, bool>(
-            "SELECT native_history IS NULL FROM deep_sessions WHERE room_id=$1",
-        )
-        .bind(corrected)
-        .fetch_one(&mut *transaction)
-        .await
-        .unwrap()
-    );
-    transaction.rollback().await.unwrap();
-
     cancellation.cancel();
     for worker in workers {
         worker.await.unwrap();
@@ -1509,7 +1379,7 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
     );
     stop.cancel();
     worker.await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(
         store.read(withdrawn.lease_token).await.unwrap().status,
         InferenceState::Interrupted
@@ -1579,7 +1449,7 @@ async fn postgres_agent_official_claude_deep_delivers_one_scoped_reply() {
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     server.abort();
     gateway.abort();
 }

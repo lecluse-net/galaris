@@ -163,6 +163,12 @@ async fn postgres_chat_deep_controls_replay_and_stop_with_current_room_authority
     assert_eq!(rows[1]["id"], json!(running));
     assert_eq!(rows[1]["stop_requested"], false);
     assert_eq!(rows[2]["id"], json!(queued));
+    assert!(rows.iter().all(|row| row.get("can_fork").is_none()));
+    assert_eq!(
+        client.post(format!("{endpoint}/{failed}/fork"))
+            .bearer_auth(&writer).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
 
     let replay = format!("{endpoint}/{failed}/events");
     let page = client

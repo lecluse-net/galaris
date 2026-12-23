@@ -217,7 +217,6 @@ pub(super) struct Message {
     resource_uris: Vec<String>,
     mcp_presentations: Vec<presentations::Presentation>,
     deep_submission_id: Option<Uuid>,
-    deep_can_fork: bool,
     topic_id: Option<Uuid>,
     topic_overridden: bool,
     sender: Option<Member>,
@@ -276,7 +275,6 @@ impl StoredMessage {
                 .map(presentations::project)
                 .unwrap_or_default(),
             deep_submission_id: self.deep_submission.and_then(|id| id.parse().ok()),
-            deep_can_fork: false,
             topic_id: if self.topic_overridden {
                 self.topic_id
             } else {
@@ -516,23 +514,6 @@ pub(crate) struct MessagePage {
     provider_history: bool,
     history_has_more: bool,
     history_next_cursor: Option<String>,
-}
-
-impl MessagePage {
-    pub(crate) fn deep_submission_ids(&self) -> Vec<Uuid> {
-        self.items
-            .iter()
-            .filter_map(|message| message.deep_submission_id)
-            .collect()
-    }
-
-    pub(crate) fn mark_forkable(&mut self, forkable: &std::collections::HashSet<Uuid>) {
-        for message in &mut self.items {
-            message.deep_can_fork = message
-                .deep_submission_id
-                .is_some_and(|id| forkable.contains(&id));
-        }
-    }
 }
 
 impl Membership {

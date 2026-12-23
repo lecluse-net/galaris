@@ -9,20 +9,12 @@
         {{ t(submission.approvals.length ? 'chat.deep.approval' : stateKey) }}
       </span>
     </template>
-    <template v-if="canStop || (canFork && submission.can_fork)" #controls>
+    <template v-if="canStop" #controls>
       <q-btn
-        v-if="canStop"
         flat round dense size="sm" icon="stop" :aria-label="t('chat.deep.stop')"
         @click="emit('stop')"
       >
         <q-tooltip>{{ t('chat.deep.stop') }}</q-tooltip>
-      </q-btn>
-      <q-btn
-        v-if="canFork && submission.can_fork"
-        flat round dense size="sm" icon="call_split" :aria-label="t('chat.deep.fork')"
-        :loading="forking" @click="emit('fork')"
-      >
-        <q-tooltip>{{ t('chat.deep.fork') }}</q-tooltip>
       </q-btn>
     </template>
     <q-btn v-for="approval in submission.approvals" :key="approval" outline dense no-caps color="primary"
@@ -60,10 +52,8 @@ const props = defineProps<{
   events: DeepEvent[]
   showResponse: boolean
   controllable: boolean
-  canFork?: boolean
-  forking?: boolean
 }>()
-const emit = defineEmits<{ inspect: []; stop: []; fork: [] }>()
+const emit = defineEmits<{ inspect: []; stop: [] }>()
 const { t } = useI18n()
 const stateKey = computed(() => props.submission.state === 'running' && props.submission.stop_requested
   ? 'chat.deep.stopping'

@@ -26,7 +26,6 @@ pub(crate) mod process_choices;
 pub(crate) mod choices;
 pub(crate) mod interaction_answer;
 pub(crate) mod native_events;
-pub(crate) mod native_fork;
 pub(crate) mod native_history;
 pub(crate) use native_history::lock_managed_message;
 pub(crate) mod native_input;

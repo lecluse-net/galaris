@@ -54,43 +54,17 @@ impl Display<'_> {
     }
 
     pub(super) async fn request(&self, tx: &mut Tx<'_>) -> Result<i32, sqlx::Error> {
-        self.insert(tx, true).await
-    }
-
-    /// A fork must link a fresh room. A conflicting existing link is an error.
-    pub(super) async fn fork(
-        tx: &mut Tx<'_>,
-        workspace: Uuid,
-        room: Uuid,
-    ) -> Result<(), sqlx::Error> {
-        Self {
-            workspace,
-            room,
-            work: None,
-            file: None,
-            view: "changes",
-        }
-        .insert(tx, false)
-        .await?;
-        Ok(())
-    }
-
-    async fn insert(&self, tx: &mut Tx<'_>, reopen: bool) -> Result<i32, sqlx::Error> {
-        let conflict = if reopen {
-            "ON CONFLICT(workspace_id,room_id) DO UPDATE
-             SET requested_at=clock_timestamp(), work_id=excluded.work_id"
-        } else {
-            ""
-        };
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(
             "WITH linked AS (
                 INSERT INTO public.code_conversation_links(id,workspace_id,room_id,work_id)
-                VALUES(gen_random_uuid(),$1,$2,$3) {conflict}
+                VALUES(gen_random_uuid(),$1,$2,$3)
+                ON CONFLICT(workspace_id,room_id) DO UPDATE
+                SET requested_at=clock_timestamp(), work_id=excluded.work_id
                 RETURNING workspace_id,room_id,work_id
              )
              INSERT INTO public.code_display_requests(workspace_id,room_id,work_id,file,view)
              SELECT workspace_id,room_id,work_id,$4,$5 FROM linked RETURNING id"
-        ))
+        )
         .bind(self.workspace)
         .bind(self.room)
         .bind(self.work)

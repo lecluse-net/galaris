@@ -217,7 +217,6 @@ async fn postgres_chat_participants_respect_identity_and_management_scope()
         .await?;
     assert_eq!(history["items"][0]["id"], json!(prompt));
     assert_eq!(history["items"][0]["is_mine"], true);
-    assert_eq!(history["items"][0]["deep_can_fork"], false);
     let own: Value = lookup(&format!("{local}/messages"))
         .await?
         .error_for_status()?

@@ -19,9 +19,6 @@ use super::{
     execution::deep_stream,
 };
 
-mod fork;
-pub(crate) use fork::{ForkError, fork_text, forkable_replies};
-
 const HISTORY_LIMIT: i64 = 50;
 
 #[derive(Serialize)]
@@ -36,7 +33,6 @@ struct Submission {
     row: SubmissionRow,
     approvals: Vec<Uuid>,
     failure: Option<Failure>,
-    can_fork: bool,
     can_steer: bool,
 }
 
@@ -170,14 +166,6 @@ pub(crate) async fn room(
                 .ok_or(InferenceError::Storage)?;
         }
     }
-    let candidates: Vec<Uuid> = rows
-        .iter()
-        .filter(|row| row.state == "completed" && row.response_message_id.is_some())
-        .map(|row| row.id)
-        .collect();
-    let forkable = forkable_replies(db, room_id, requester, &candidates)
-        .await
-        .map_err(storage)?;
     let steerable = if enabled && allow_steer {
         steerable_submission(db, room_id, requester).await?
     } else {
@@ -215,7 +203,6 @@ pub(crate) async fn room(
                 row.state = "running".into();
             }
             Submission {
-                can_fork: forkable.contains(&row.id),
                 can_steer: steerable == Some(row.id),
                 approvals: pending.remove(&row.id).unwrap_or_default(),
                 row,

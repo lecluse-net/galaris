@@ -96,7 +96,6 @@ facts! {
     CalendarSyncStarted => ("calendar.sync.started", "calendar"),
     CalendarSyncSucceeded => ("calendar.sync.succeeded", "calendar"),
     CalendarUpdated => ("calendar.updated", "calendar"),
-    ChatDeepForked => ("chat.deep.forked", "chat"),
     ChatDeepStopRequested => ("chat.deep.stop_requested", "chat"),
     ChatDraftCleared => ("chat.draft.cleared", "chat"),
     ChatDraftFileAdded => ("chat.draft.file_added", "chat"),

@@ -279,17 +279,6 @@ async fn postgres_agent_official_claude_deep_steers_before_an_ordinary_followup(
         assert!(third.contains(NEXT_INPUT) && third.contains(REPLACEMENT));
         assert!(!third.contains(ORIGINAL), "the interrupted input is scoped to its replacement");
 
-        let fork = client.post(format!("{base}/deep/{redirect}/fork")).bearer_auth(&token).send().await.unwrap();
-        let status = fork.status();
-        let fork: Value = fork.json().await.unwrap();
-        assert_eq!(status, StatusCode::CREATED, "{fork}");
-        let fork_id: Uuid = serde_json::from_value(fork["id"].clone()).unwrap();
-        let history: Value = client.get(format!("{web}/api/chat/rooms/{fork_id}/messages"))
-            .bearer_auth(&token).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-        let journal = history["items"].to_string();
-        assert!(journal.contains(ORIGINAL) && journal.contains(REDIRECT) && journal.contains(REPLACEMENT));
-        assert!(!journal.contains(NEXT_INPUT) && !journal.contains(FOLLOWUP));
-
         sqlx::query("UPDATE messenger_messages SET deleted_at=clock_timestamp()
                      WHERE id=(SELECT message_id FROM deep_submissions WHERE id=$1)")
             .bind(original).execute(&pool).await.unwrap();

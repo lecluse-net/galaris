@@ -61,7 +61,7 @@ pub(super) async fn read(
                             _ => {}
                         }
                     }
-                    let mut result = native_history::list(
+                    let result = native_history::list(
                         db,
                         &membership,
                         actor,
@@ -71,22 +71,6 @@ pub(super) async fn read(
                         has_cursor,
                     )
                     .await?;
-                    if agent.is_none() {
-                        let candidates = result.deep_submission_ids();
-                        if !candidates.is_empty()
-                            && lock_human_dialogue_for_role(
-                                db,
-                                membership.agent_id,
-                                actor.user.id,
-                                actor.role_id,
-                            )
-                            .await?
-                        {
-                            let forkable =
-                                forkable_replies(db, room, actor.user.id, &candidates).await?;
-                            result.mark_forkable(&forkable);
-                        }
-                    }
                     Ok(Read::Complete(result))
                 })
             },

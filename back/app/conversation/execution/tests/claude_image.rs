@@ -305,32 +305,6 @@ async fn exercise_image(with_checkout: bool, revoke_checkout: bool) {
     if with_checkout {
         assert!(wire.lock().unwrap()[1]["system"].to_string().contains(FIRST_NOTE));
     }
-    let fork = client
-        .post(format!("{base}/deep/{queued}/fork"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(fork.status(), reqwest::StatusCode::NOT_FOUND);
-    let status: Value = client
-        .get(format!("{base}/deep"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let queued_status = status["submissions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["id"] == json!(queued))
-        .unwrap();
-    assert_eq!(queued_status["can_fork"], false);
-
     gate.armed.store(true, Ordering::Release);
     let pending: Value = send("")
         .await

@@ -137,8 +137,7 @@ async fn claude_checkout_with_ssh_receives_only_the_admitted_checkout() {
     );
     assert!(requests.lock().unwrap().is_empty());
 
-    // Only a published answer is a valid fork point. A later input
-    // supersedes any turn which still has no answer at the gateway.
+    // Wait for publication so the next input does not supersede this turn.
     gate.release.notify_one();
     assert_eq!(
         wait_deep_resolution(&pool, first_sub).await,
@@ -270,64 +269,6 @@ async fn claude_checkout_with_ssh_receives_only_the_admitted_checkout() {
         JOIN public.deep_sessions s ON s.id=d.session_id WHERE s.room_id=$1 AND d.state='completed'")
         .bind(room.id).fetch_one(&pool).await.unwrap();
     assert_eq!(completed, 3);
-
-    let fork = |submission| {
-        client
-            .post(format!(
-                "{web}/api/chat/rooms/{}/deep/{submission}/fork",
-                room.id
-            ))
-            .bearer_auth(&token)
-            .send()
-    };
-    assert_eq!(
-        fork(second_sub).await.unwrap().status(),
-        StatusCode::FORBIDDEN
-    );
-    let branch = fork(first_sub).await.unwrap();
-    assert_eq!(branch.status(), StatusCode::CREATED);
-    let branch: Value = branch.json().await.unwrap();
-    let branch_room: Uuid = serde_json::from_value(branch["id"].clone()).unwrap();
-    assert_ne!(branch_room, room.id);
-    let (branch_session, linked_workspace, scope, copies): (Uuid, Uuid, Uuid, i64) = sqlx::query_as(
-        "SELECT s.id,l.workspace_id,s.workspace_id,count(d.id)
-         FROM public.deep_sessions s JOIN public.code_conversation_links l ON l.room_id=s.room_id
-         JOIN public.deep_submissions d ON d.session_id=s.id
-         WHERE s.room_id=$1 AND s.workspace_bound AND s.closed_at IS NULL AND l.work_id IS NULL
-         GROUP BY s.id,l.workspace_id",
-    )
-    .bind(branch_room)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_ne!(branch_session, first_session);
-    assert_eq!((linked_workspace, scope, copies), (one, one, 1));
-    let (_, continued_session, continued) = admitted(
-        &pool,
-        client
-            .post(format!("{web}/api/chat/rooms/{branch_room}/messages"))
-            .bearer_auth(&token)
-            .json(&json!({"client_message_id":Uuid::new_v4(),"text":"@deep Continue the fork.","text_format":"composer"}))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(continued_session, branch_session);
-    assert_eq!(
-        wait_deep_resolution(&pool, continued).await,
-        ("completed".into(), None)
-    );
-    let wire = requests.lock().unwrap().clone();
-    assert_eq!(wire.len(), 4);
-    assert!(wire[3]["system"].to_string().contains(FIRST_NOTE));
-    assert!(!wire[3]["system"].to_string().contains(SECOND_NOTE));
-    let branch_history = wire[3]["messages"].to_string();
-    assert!(branch_history.contains("Question for the first checkout"));
-    assert!(branch_history.contains("Continue the fork"));
-    assert!(!branch_history.contains("Pending checkout question"));
-    assert!(!branch_history.contains("Continue the first checkout"));
-    assert!(!branch_history.contains("Question for the second checkout"));
 
     cancellation.cancel();
     worker.await.unwrap();

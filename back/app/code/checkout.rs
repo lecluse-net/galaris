@@ -60,7 +60,7 @@ impl CheckoutRow {
     }
 }
 
-// Admission and forks need only the durable fence. Read paths exclusively
+// Admission needs only the durable fence. Read paths exclusively
 // when verifying the checkout on either side of the SFTP operation.
 const ACCESS: &str = "w.connection_id,w.generation,w.connection_fingerprint
          FROM public.code_workspaces w
@@ -127,32 +127,6 @@ pub(crate) async fn admit(
     let fence: CheckoutFence = lock_checkout(db, scope, &FENCE).await?;
     fence.console(db, scope.agent, encryption).await?;
     Ok(fence)
-}
-
-/// Authorization held by the source transaction for a single checkout fork.
-pub(crate) struct AuthorizedFork(Uuid);
-
-pub(crate) async fn authorize_fork(
-    db: &mut Transaction<'_, Postgres>,
-    source: CheckoutScope,
-    fence: &CheckoutFence,
-    encryption: &Encryption,
-) -> Result<AuthorizedFork, CheckoutError> {
-    if admit(db, source, encryption).await? != *fence {
-        return Err(CheckoutError::Changed);
-    }
-    Ok(AuthorizedFork(source.workspace))
-}
-
-impl AuthorizedFork {
-    /// Link a fresh room in the same transaction, without copying Work or grants.
-    pub(crate) async fn link(
-        self,
-        db: &mut Transaction<'_, Postgres>,
-        room: Uuid,
-    ) -> Result<(), sqlx::Error> {
-        super::displays::Display::fork(db, self.0, room).await
-    }
 }
 
 async fn prepare(

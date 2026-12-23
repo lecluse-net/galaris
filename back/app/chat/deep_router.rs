@@ -13,12 +13,9 @@ use uuid::Uuid;
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
-        conversation::deep_control::{self, DeepEvent, DeepRoom, ForkError, Stop},
+        conversation::deep_control::{self, DeepEvent, DeepRoom, Stop},
         harness::contracts::InferenceError,
-        messenger::{
-            native_history::{self, Room},
-            native_input::{Target, channel_enabled, lock_target, target_enabled},
-        },
+        messenger::native_input::{Target, channel_enabled, lock_target, target_enabled},
     },
     core::{
         authorize,
@@ -30,7 +27,6 @@ use crate::{
 
 const ACCESS: &str = "CHAT_ACCESS";
 const SEND: &str = "CHAT_SEND";
-const MANAGE: &str = "CHAT_MANAGE";
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -42,10 +38,6 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(
             "/api/chat/rooms/{room_id}/deep/{submission_id}/stop",
             post(stop),
-        )
-        .route(
-            "/api/chat/rooms/{room_id}/deep/{submission_id}/fork",
-            post(fork),
         )
 }
 
@@ -134,39 +126,6 @@ async fn stop(
     }
 }
 
-async fn fork(
-    State(state): State<AppState>,
-    actor: Actor,
-    Path((room_id, submission_id)): Path<(Uuid, Uuid)>,
-    headers: HeaderMap,
-) -> Result<(StatusCode, Json<Room>), ApiError> {
-    let (mut db, target) = authorize_room(&state, &actor, &headers, room_id, MANAGE).await?;
-    if !channel_enabled(&mut db).await? {
-        return Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Chat is disabled.",
-        ));
-    }
-    if !target_enabled(&mut db, &target).await? {
-        return Err(not_found());
-    }
-    let branch = deep_control::fork_text(
-        &mut db,
-        &target,
-        submission_id,
-        actor.role_id,
-        state.encryption.as_deref(),
-    )
-    .await
-    .map_err(fork_rejection)?;
-    let member = native_history::membership(&mut db, branch, actor.user.id)
-        .await?
-        .ok_or_else(ApiError::internal)?;
-    let room = native_history::room(&mut db, member, true).await?;
-    crate::core::events::Fact::ChatDeepForked.commit(db).await?;
-    Ok((StatusCode::CREATED, Json(room)))
-}
-
 async fn authorize_room(
     state: &AppState,
     actor: &Actor,
@@ -189,23 +148,6 @@ async fn authorize_room(
     Ok((db, target))
 }
 
-fn fork_rejection(error: ForkError) -> ApiError {
-    match error {
-        ForkError::NotFound => not_found(),
-        ForkError::Forbidden => denied(),
-        ForkError::CheckoutUnavailable => ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "The authorized checkout is unavailable.",
-        ),
-        ForkError::Unsupported => ApiError::new(
-            StatusCode::CONFLICT,
-            "This Deep history requires a Chat capability unavailable in the Rust backend.",
-        ),
-        ForkError::HistoryStorage => ApiError::internal(),
-        ForkError::Storage(error) => error.into(),
-    }
-}
-
 fn denied() -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "Chat room access denied.")
 }
@@ -226,8 +168,6 @@ fn deep_operation_error(error: InferenceError) -> ApiError {
     ApiError::internal()
 }
 
-#[cfg(test)]
-mod fork_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

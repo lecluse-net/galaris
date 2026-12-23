@@ -93,9 +93,9 @@
           <!-- Keep the composer and its anchored menus in place until the thread mounts. -->
           <q-space v-if="!messageTimeline?.scrollToBottom" />
           <ConversationMessages ref="messageTimeline" :store="store" :deep="deep" :visible="conversationSurfaceVisible"
-            :allow-reply="canWriteSelectedRoom" :can-fork-deep="canCreateRoom" :forking-deep="forkingDeep"
+            :allow-reply="canWriteSelectedRoom"
             :can-insert-mcp-table="canInsertMcpTable" :can-read-documents="canReadDocuments" :can-edit-documents="canEditDocuments"
-            @deep-fork="forkDeep" @insert-mcp-table="insertMcpTable" @open-document="openConversationDocument"
+            @insert-mcp-table="insertMcpTable" @open-document="openConversationDocument"
             @open-repository="openRepository" @open-directory="openDirectory" @reply="replyingTo = $event"
             @topic-changed="refreshMessageTopics" @error="reportError" />
           <template v-if="canWriteSelectedRoom"><q-separator /><Composer ref="composer" :private-chat="store.viewerAgentId === null && store.selectedRoom.kind === 'direct' && store.selectedRoom.source === null && !deepRoom?.enabled" :before-send="prepareMessage" :room-id="store.selectedRoom.id" :agent-id="store.selectedRoom.agent_id" :sending="store.sending" :commands="composerCommands" :deep-mode="deepRoom?.enabled" :reply-to="replyingTo" :topic-id="selectedTopicId" :can-select-topic="canSelectTopic" :max-attachment-bytes="store.status?.max_attachment_bytes ?? 0" @send="sendMessage" @cancel-reply="replyingTo=null" @update:topic-id="selectedTopicId=$event" @error="reportError" /></template>
@@ -285,7 +285,6 @@ const deep = useDeepConversation(() => {
   return room && room.source === null && room.kind === 'direct' && store.viewerAgentId === null ? room.id : null
 })
 const { room: deepRoom, error: deepError } = deep
-const forkingDeep = ref<string | null>(null)
 const composerCommands = computed(() => deepRoom.value?.enabled
   && deepRoom.value.submissions.some(submission => submission.can_steer)
   ? [...store.commands, 'steer' as const] : store.commands)
@@ -326,23 +325,6 @@ watch([deepDestination, messageTimeline], async ([destination, timeline], _, onC
   }
 }, { flush: 'post' })
 
-async function forkDeep(submissionId: string): Promise<void> {
-  const roomId = store.selectedRoom?.id
-  if (!roomId || !canCreateRoom.value || forkingDeep.value) return
-  forkingDeep.value = submissionId
-  try {
-    const branch = await service.forkDeep(roomId, submissionId)
-    if (requestedRoomId(route.query.room) === roomId && store.viewerAgentId === null) {
-      await selectRoom(branch)
-    }
-    homeRoomsRevision.value++
-    await store.loadRooms()
-  } catch (error) {
-    reportError(error)
-  } finally {
-    forkingDeep.value = null
-  }
-}
 const router = useRouter()
 let chatReady = false
 const initializingChat = ref(true)
