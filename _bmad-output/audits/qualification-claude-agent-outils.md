@@ -655,3 +655,42 @@ Les deux sorties de la catégorie des refus sont `file_list` et `calendar_find_f
 En parallèle, `lab_dataset_list` se termine dans le journal puis le Work échoue au contrôle d’autorisation. La création d’un jeu de données a également réussi dans cette campagne. La lecture seule réussit en série sur base neuve. Ce rapprochement ne démontre pas la cause du défaut. Ne pas assouplir les droits sur cette seule observation.
 
 Les 24 tests unitaires et 22 tests PostgreSQL ciblés ont réussi. Les tests de régression incluent les alternatives de saisie, le refus des fiches modifiées ou invisibles, la recherche avant création, la racine File Sharing et la création d’un événement sans UID fourni. Le contrôle d’architecture a réussi. Le modèle est simulé et la validation complète du dépôt reste hors de cette campagne.
+
+## 10. Lecture concurrente des jeux de données Lab
+
+### 10.1. Diagnostic du 24 décembre 2026
+
+**Un ajout qui modifie la page suffit à faire échouer le Work de lecture, à droits constants.** Le contrôle échoue même si seuls les renseignements de pagination changent. Le scénario reproduit la divergence du cinquième rejeu. La chronologie exacte de cet essai historique reste inconnue.
+
+Le banc utilise l’image locale `8200af2b52f9`, le CLI Claude Code réel, un fournisseur Anthropic Messages simulé sur réseau interne et PostgreSQL jetable. Les 22 Works directs utilisent `claude_embedded`. L’agent 4 appelle `lab_dataset_list` pour `dispatcher` avec `pagination: {}`, sauf mention contraire. L’agent 1 réalise six créations et un renommage, tous terminés avec succès et vérifiés en base. Les deux agents synthétiques ont le même propriétaire.
+
+### 10.2. Résultats avant correction
+
+Les 15 lectures apparaissent comme `completed` dans le journal. Huit Works de lecture aboutissent. Les sept autres renvoient `This inference is not authorized.` Parmi eux, cinq ont subi un simple ajout, un a vu une ligne modifiée et un a perdu son droit de lecture.
+
+| Changement pendant la lecture | Résultat du Work | Essais |
+|---|---|---:|
+| Page stable, y compris après rétablissement du droit | Succès | 5 |
+| Création dans `planner` pendant la lecture de `dispatcher` | Succès | 2 |
+| Ajout à la page vide, non vide ou résumée de `dispatcher` | Erreur | 4 |
+| Onzième jeu avec `limit=10` et `summary_only=true`. Les dix lignes restent identiques et `next_offset` passe de `null` à 10 | Erreur | 1 |
+| Douzième jeu, mêmes lignes et même `next_offset` | Succès | 1 |
+| Renommage d’un jeu visible, révision de 1 à 2 | Erreur | 1 |
+| Désactivation de la seule fonction de lecture sur la connexion Lab de l’agent 4 | Erreur | 1 |
+
+Deux moments distincts ont été testés.
+
+1. **Avant transmission au modèle**, un déclencheur différé de test attend deux secondes à la validation du passage de `pending` à `completed` dans `llm_calls`. Pendant cette attente, une transaction indépendante insère un jeu `dispatcher`, un jeu `planner` ou aucun jeu. Seul l’ajout dans `dispatcher` empêche le fournisseur de recevoir le bloc [`tool_result`](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls). Le journal conserve pourtant `completed`, comme en 9.5.
+2. **Après transmission au modèle**, le fournisseur attend après réception du résultat. Le banc laisse le second Work terminer sa mutation, modifie le droit de lecture ou conserve l’état initial, puis libère la réponse finale. Les douze inférences atteignent `end_turn`. Six Works échouent ensuite, dont quatre après un ajout, un après renommage et un après révocation.
+
+### 10.3. Cause et correction retenue
+
+La [vérification de l’historique](../../back/app/mcp/native/console/work.rs#L232) et le [contrôle avant publication](../../back/app/work/execution/approval.rs#L134) rouvrent les reçus scellés. Pour cette lecture, Galaris [vérifie les droits et relit la page](../../back/app/mcp/native.rs#L2538), puis [exige une égalité complète](../../back/app/mcp/native.rs#L2306). La [requête Lab](../../back/app/lab/datasets/mcp.rs#L159) trie les jeux par date de création puis identifiant. Une ligne supplémentaire ou un nouveau curseur suffit à déclencher `Forbidden`.
+
+Pour une lecture réussie de `lab_dataset_list` sans approbation dans un Work Claude, la [vérification du reçu](../../back/app/mcp/native/receipts.rs) réexécute la lecture avec les mêmes arguments et les droits en vigueur. [Lab](../../back/app/lab/mcp.rs) accepte les ajouts en fin de dernière page si toutes les lignes initiales restent identiques aux mêmes positions. Sur une page pleine, le curseur qui apparaît doit correspondre à la somme du décalage et de la taille de page. Une ligne modifiée, déplacée ou disparue et une révocation restent bloquantes. L’historique conserve la réponse reçue au moment de la première lecture. Un nouvel appel explicite fournit la page actualisée.
+
+### 10.4. Rejeu du 24 décembre après correction
+
+Sur l’image locale `e73378549dba`, les 22 Works ont été rejoués sur une base neuve selon le protocole de 10.2. Les cinq lectures perturbées par un ajout aboutissent désormais, y compris celle où l’ajout intervient avant la transmission au modèle. Les huit lectures témoins restent en succès. Le renommage et la révocation provoquent toujours les deux refus attendus. Le fournisseur simulé reçoit les 15 résultats de lecture et les 15 inférences atteignent `end_turn`. Les six créations et le renommage du second agent ont été vérifiés en base.
+
+Le [test de régression avec le CLI](../../back/app/work/native_router/tests/claude/lab.rs) contrôle aussi les deux versions de la page dans le même historique après une nouvelle lecture explicite. La campagne concerne uniquement `lab_dataset_list` dans les Works Claude. Elle ne qualifie ni les autres listes ni les décisions spontanées d’un modèle réel.

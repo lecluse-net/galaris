@@ -108,6 +108,32 @@ pub(super) mod sources;
 pub(super) mod topic_range;
 pub(super) mod source_import;
 
+// Only a terminal page can grow. A fresh query with the same arguments
+// must still return every observed row, including its revision, in place.
+pub(crate) fn dataset_page_extended(previous: &Value, current: &Value, pagination: &Value) -> bool {
+    let (Some(old), Some(new), Ok(page)) = (
+        previous.get("items").and_then(Value::as_array),
+        current.get("items").and_then(Value::as_array),
+        super::datasets::mcp::Page::parse(pagination),
+    ) else {
+        return false;
+    };
+    if previous.get("next_offset") != Some(&Value::Null)
+        || previous.as_object().is_none_or(|obj| obj.len() != 2)
+        || current.as_object().is_none_or(|obj| obj.len() != 2)
+        || new.len() > page.limit as usize
+        || !new.starts_with(old)
+    {
+        return false;
+    }
+    match current.get("next_offset") {
+        Some(Value::Null) => new.len() > old.len(),
+        Some(next) => new.len() == page.limit as usize
+            && next.as_i64() == Some(page.offset + page.limit),
+        None => false,
+    }
+}
+
 pub(crate) async fn read(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
@@ -206,4 +232,38 @@ async fn read_inner(
     Ok(
         json!({"candidates":candidates,"judges":config["llms"],"default_lab_llm_id":config["lab_llm_id"],"hybrid_generation":hybrid}),
     )
+}
+
+#[test]
+fn claude_lab_dataset_list_preserves_the_observed_prefix_and_page_boundary() {
+    let paging = json!({"limit":10,"offset":20});
+    let row = |id: i32| json!({"id":id,"revision":1,"configuration":{"prompt":"Original"}});
+    let page = |size| json!({"items":(0..size).map(row).collect::<Vec<_>>(),"next_offset":null});
+    let grew = |old: &Value, new: &Value| dataset_page_extended(old, new, &paging);
+    assert!(grew(&page(0), &page(1)));
+    assert!(grew(&page(2), &page(3)));
+    assert!(!grew(&page(2), &page(1)));
+    assert!(!grew(&page(10), &page(11)));
+
+    let mut more = page(10);
+    more["next_offset"] = json!(30);
+    assert!(grew(&page(10), &more));
+    assert!(grew(&page(9), &more));
+    assert!(!grew(&more, &page(10)));
+    more["next_offset"] = json!(10);
+    assert!(!grew(&page(10), &more));
+    let mut short = page(3);
+    short["next_offset"] = json!(30);
+    assert!(!grew(&page(2), &short));
+
+    let mut changed = page(3);
+    changed["items"][0]["configuration"]["prompt"] = json!("Edited");
+    assert!(!grew(&page(2), &changed));
+    let mut reordered = page(3);
+    reordered["items"].as_array_mut().unwrap().swap(0, 1);
+    assert!(!grew(&page(2), &reordered));
+    let mut replaced = page(3);
+    replaced["items"][1] = row(9);
+    assert!(!grew(&page(2), &replaced));
+    assert!(!grew(&json!({"items":[]}), &page(1)));
 }

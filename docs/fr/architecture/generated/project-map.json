@@ -1060,6 +1060,7 @@
           "back/app/conversation/activity/receipts.rs",
           "back/app/conversation/deep_text_admission/canonical_history.rs",
           "back/app/conversation/deep_tools.rs",
+          "back/app/conversation/deep_tools/native.rs",
           "back/app/conversation/execution/claude.rs",
           "back/app/conversation/execution/claude_history.rs",
           "back/app/conversation/execution/claude_queue.rs",
@@ -1110,6 +1111,9 @@
         "files": [
           "back/app/conversation/activity.rs",
           "back/app/conversation/activity/persisted.rs",
+          "back/app/conversation/deep_tools.rs",
+          "back/app/conversation/deep_tools/accounting.rs",
+          "back/app/conversation/deep_tools/native.rs",
           "back/app/conversation/execution.rs",
           "back/app/conversation/execution/directory.rs",
           "back/app/conversation/execution/projection.rs",
@@ -1147,6 +1151,7 @@
       },
       {
         "files": [
+          "back/app/conversation/deep_tools/native.rs",
           "back/app/conversation/execution/claude_queue.rs",
           "back/app/conversation/execution/claude_queue/resume.rs",
           "back/app/conversation/execution/external_deep.rs",
@@ -3346,6 +3351,7 @@
       {
         "files": [
           "back/app/mcp/native.rs",
+          "back/app/mcp/native/console/work.rs",
           "back/app/mcp/native/display.rs",
           "back/app/mcp/native/repository.rs"
         ],
@@ -3405,6 +3411,7 @@
       {
         "files": [
           "back/app/mcp/native.rs",
+          "back/app/mcp/native/receipts.rs",
           "back/app/mcp/tools.rs"
         ],
         "source": "app.mcp",
@@ -4715,6 +4722,7 @@
         "files": [
           "back/app/services/authorization_read.rs",
           "back/app/services/runtime_grants.rs",
+          "back/app/services/team_directory/approval/dispatch.rs",
           "back/app/services/team_directory/approval/inspection.rs"
         ],
         "source": "app.services",
@@ -5777,6 +5785,14 @@
         ],
         "source": "bridge.cerebras",
         "target": "app.llm"
+      },
+      {
+        "files": [
+          "back/bridge/claude_agent/execution.rs",
+          "back/bridge/claude_agent/tools.rs"
+        ],
+        "source": "bridge.claude_agent",
+        "target": "app.conversation"
       },
       {
         "files": [
@@ -6973,7 +6989,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 450,
+      "domain_edges": 451,
       "fan_in": [
         {
           "count": 39,
@@ -7276,7 +7292,7 @@
           ]
         },
         {
-          "count": 14,
+          "count": 15,
           "module": "app.conversation",
           "modules": [
             "app.chat",
@@ -7292,6 +7308,7 @@
             "app.services",
             "app.topic",
             "app.work",
+            "bridge.claude_agent",
             "bridge.one_bot"
           ]
         },
@@ -8411,21 +8428,22 @@
           ]
         },
         {
+          "count": 4,
+          "module": "bridge.claude_agent",
+          "modules": [
+            "app.conversation",
+            "app.harness",
+            "app.llm",
+            "app.services"
+          ]
+        },
+        {
           "count": 3,
           "module": "app.signals",
           "modules": [
             "app.dream",
             "app.memory",
             "app.realtime"
-          ]
-        },
-        {
-          "count": 3,
-          "module": "bridge.claude_agent",
-          "modules": [
-            "app.harness",
-            "app.llm",
-            "app.services"
           ]
         },
         {
@@ -19093,7 +19111,7 @@
         "declared_path": "/api/llm/openai/runs/{id}/usage",
         "file": "back/app/llm/run_usage.rs",
         "handler": "usage",
-        "line": 19,
+        "line": 85,
         "method": "GET",
         "module": "app.llm"
       },
@@ -22336,6 +22354,7 @@
           "front/app/chat/components/ConversationDocumentsPanel.vue",
           "front/app/chat/components/ConversationProcessDialog.vue",
           "front/app/chat/components/ConversationProcessesPanel.vue",
+          "front/app/chat/components/DeepExecutionTrace.vue",
           "front/app/chat/components/EmbeddedConversationPanel.vue",
           "front/app/chat/components/InteractionChoice.vue",
           "front/app/chat/components/InternalParticipantAvatar.vue",
@@ -22768,6 +22787,7 @@
           "front/app/document/documentEditor.ts",
           "front/app/document/documentFolders.ts",
           "front/app/document/documentFormats.ts",
+          "front/app/document/facade.ts",
           "front/app/document/index.ts",
           "front/app/document/libraryShortcuts.ts",
           "front/app/document/mindmap/MindMapEditor.vue",

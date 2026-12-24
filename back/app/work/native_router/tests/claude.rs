@@ -6,6 +6,7 @@ use super::*;
 mod calendar;
 mod console;
 mod documents;
+mod lab;
 mod pause;
 mod writes;
 
@@ -15,6 +16,7 @@ enum Journey {
     Calendar,
     Console,
     Documents,
+    Lab,
     Pause,
     Writes,
 }
@@ -54,6 +56,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
     let slot = Arc::new(std::sync::Mutex::new(String::new()));
     let directory = journey == Journey::Text && effort == "high";
     let upstream = match journey {
+        Journey::Lab => Router::new().route("/v1/messages", post(lab::serve)).with_state((pool.clone(), calls.clone(), slot.clone())),
         Journey::Writes => Router::new().route("/v1/messages", post(writes::serve)).with_state(slot.clone()),
         Journey::Pause => Router::new().route("/v1/messages", post(pause::serve)).with_state((calls.clone(),slot.clone())),
         Journey::Calendar => Router::new().route("/v1/messages", post(calendar::serve)).with_state(slot.clone()),
@@ -203,6 +206,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
         let stop = shutdown.child_token();
         let mut worker = tokio::spawn(native_text::serve(pool.clone(), Some(encryption.clone()), stop.clone()));
         match journey {
+            Journey::Lab => Box::pin(lab::journey(&pool,client,base,agent,&bearer,slot,&calls)).await,
             Journey::Pause => {
                 let work = launch(client,base,agent,&bearer,PROMPT).await;
                 let url = format!("{base}/{work}");

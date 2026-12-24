@@ -109,6 +109,19 @@ impl ToolReceipt {
         }
         if !self.rejected && !self.binding.ask && self.approval.is_none()
             && self.call.policy == EffectPolicy::Read
+            && self.binding.name == caps::LabRead::DatasetList.tool().name
+            && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+            && let Some(pagination) = self.call.arguments.get("pagination")
+        {
+            let current = Box::pin(dispatch(tx, context, &self.binding, &self.call, Some(key), false)).await?;
+            return match current {
+                Outcome::Completed(page) if page == self.content
+                    || crate::app::lab::mcp::dataset_page_extended(&self.content, &page, pagination) => Ok(()),
+                _ => Err(InferenceError::Forbidden),
+            };
+        }
+        if !self.rejected && !self.binding.ask && self.approval.is_none()
+            && self.call.policy == EffectPolicy::Read
             && self.binding.name == "contact_list"
             && !self.call.arguments.contains_key("service_code")
             && !self.call.arguments.contains_key("address_book_connection_id")
