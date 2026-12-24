@@ -33,7 +33,7 @@ Chaque référence reste stable. « Travaillons sur 2.4 » désigne la synchroni
 
 ## 2. Identité et capacités du modèle
 
-- [ ] **2.1** Identité présentée à Claude Code (`claude-opus-5-6`).
+- [x] **2.1** Identité présentée à Claude Code (`claude-opus-5-5`).
 - [ ] **2.2** Influence de cette identité sur les comportements internes du CLI.
 - [ ] **2.3** Identification des capacités réelles du LLM.
 - [ ] **2.4** Synchronisation des capacités du harnais avec celles du LLM réel.
@@ -42,6 +42,24 @@ Chaque référence reste stable. « Travaillons sur 2.4 » désigne la synchroni
 - [ ] **2.7** Compatibilité des paramètres propres aux fournisseurs.
 - [ ] **2.8** Gestion des capacités indisponibles ou inconnues.
 - [ ] **2.9** Détection des incompatibilités avant exécution.
+
+### 2.10. Effet de l’identité sur la première requête, 24 décembre 2026
+
+Le [bridge](../../back/bridge/claude_agent/execution.rs#L47) présentait `claude-opus-5-6` en Work et Deep. Essai isolé avec le CLI 2.1.353 de l’image locale, un outil MCP et un fournisseur Messages simulés, sans réseau externe. Deux séries alternées par condition, même consigne et même outil. Chaque exécution aboutit. Les valeurs mesurées sont celles que le **CLI demande avant la passerelle**.
+
+| Identifiant passé au CLI | Avertissement | `max_tokens` | `output_config.effort` |
+|---|---|---:|---|
+| `claude-opus-5-6` | `unrecognized_model` | 32 000 | `high` |
+| `claude-opus-4-7` (témoin) | Aucun | 64 000 | `xhigh` |
+| Chacun des deux, avec limites explicites | Inchangé pour chacun | 8 192 | `medium` |
+
+Les [variables du CLI](https://code.claude.com/docs/en/env-vars) `CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192` et `CLAUDE_CODE_EFFORT_LEVEL=medium` ont donné les valeurs demandées avant et après l’appel d’outil. Le mode de raisonnement est resté adaptatif. Ces valeurs servent uniquement de témoins. Elles ne mesurent ni la consommation ni les capacités du fournisseur.
+
+**Décision de Laurent.** Présenter `claude-opus-5-5` en Work et Deep. Avec et sans session persistante, le même CLI accepte cet identifiant sans avertissement et demande 128 000 jetons avec un effort `medium`. Le modèle fournisseur reste celui résolu par Galaris.
+
+**Effet sur les messages.** Le CLI ajoute un message de rôle `system` qui commence par `# Environment`, donne son répertoire de travail et se présente comme Opus 5.5. Le marqueur de cache passe de l’image à ce message. Lors d’une reprise, le dernier message utilisateur peut être suivi de ce bloc. La passerelle écarte ce bloc technique lors du comptage et de la génération. Elle conserve le prompt système de Galaris, la question, les médias autorisés et les résultats d’outils.
+
+**Proposition pour 2.4 et 2.6.** Dériver les limites connues du modèle déjà résolu et l’effort du profil, sans nouveau réglage global. Comparer les requêtes à l’entrée et à la sortie de la [passerelle](../../back/app/llm/embedded_anthropic/wire.rs#L203), qui remplace le modèle et applique l’effort configuré. Sur les routes traduites, [la limite fournie prime sur la valeur par défaut du catalogue](../../back/app/llm/rig.rs#L595). Préserver l’omission de ce paramètre sur la route abonnement qui le refuse. Tester aussi une limite inconnue, un contexte presque plein et l’effort désactivé avant de décider.
 
 ## 3. Passerelle LLM
 
@@ -80,7 +98,7 @@ Chaque référence reste stable. « Travaillons sur 2.4 » désigne la synchroni
 - [ ] **5.4** Injection des données fournies par Galaris.
 - [ ] **5.5** Chargement progressif des informations.
 - [ ] **5.6** Gestion du budget de contexte.
-- [ ] **5.7** Gestion des résultats d’outils volumineux.
+- [ ] **5.7** Gestion des résultats d’outils volumineux. Voir l’[essai de pagination de 11.15](#1115-perte-du-curseur-sur-les-grandes-pages).
 - [ ] **5.8** Mécanismes natifs de compactage.
 - [ ] **5.9** Déclenchement et seuils du compactage.
 - [ ] **5.10** Conservation des informations essentielles après compactage.
@@ -246,6 +264,81 @@ Piste prioritaire proposée par Laurent. Étudier l’activation de la mémoire 
 - [ ] **11.8** Gestion des limites de taille.
 - [ ] **11.9** Conservation des médias entre les tours.
 - [ ] **11.10** Nettoyage des ressources temporaires.
+- [ ] **11.11** Permettre à Claude Agent de parcourir `file_share` aussi simplement qu’un système de fichiers local. En Work et en Deep, partir d’une demande en langage naturel sans URI fournie, découvrir les racines autorisées et leurs opérations, parcourir un sous-dossier, retrouver un fichier par nom ou contenu, le lire et le modifier si les droits le permettent. Vérifier les fichiers privés et un service connecté. Conserver les URI canoniques entre outils et les garanties de 11.4.
+
+### 11.12. Ce que Claude peut découvrir au 24 décembre 2026
+
+Lecture du code à la révision `aefc12c07`. Le [lanceur](../../back/bridge/claude_agent/mod.rs#L538) désactive les outils locaux avec `--tools ""` et charge les outils MCP sans recherche différée. La [référence du CLI](https://code.claude.com/docs/en/cli-reference) et la [documentation MCP](https://code.claude.com/docs/en/mcp#configure-tool-search) distinguent la découverte des outils de celle des ressources. Activer Tool Search ne suffirait donc pas à faire apparaître un dossier.
+
+| Demande | Contrat observé dans le parcours Claude |
+|---|---|
+| « Où peux-tu chercher ? » | Le [schéma commun](../../back/app/mcp/native/console/work.rs#L325) annonce `galaris://` par défaut. Le [serveur](../../back/app/mcp/native.rs#L2750) complète `file_list({})` uniquement en Work Claude. En Deep, le [parseur](../../back/app/file_share/documentation_uri.rs#L39) refuse une URI vide. Le parcours Deep complet reste à reproduire. |
+| « Retrouve mon fichier privé » | [La liste privée](../../back/app/file_share/managed/directory.rs) accepte `file://`, absent de [file_schemes](../../back/app/document/file_search.rs#L69). Cette racine est plate. La [recherche de contenu](../../back/app/file_share/managed/passages.rs#L69) exige une URI exacte et du texte brut UTF-8 de 2 Mo maximum. Le [routage](../../back/app/document/file_search.rs#L137) vérifie aussi le droit Documents avant d’atteindre le fichier privé. |
+| « Cherche dans le dossier Atelier » | La [Skill Galaris](../../back/assets/system_skills/galaris/SKILL.md#L488) conseille de chercher le dossier par nom et de lire son arborescence. Le [parcours natif](../../back/app/document/work_files.rs#L164) accepte la liste et les métadonnées du dossier. La [recherche](../../back/app/document/file_search.rs#L155) attend la racine Documents ou un UUID de document. Une recherche globale peut donc renvoyer un homonyme hors du dossier demandé. |
+| « Modifie le fichier sur mon espace connecté » | Utiliser le [descripteur fourni par File Sharing](../../back/app/file_share/browser.rs) et conserver l’URI et la version renvoyées. Les règles propres aux Documents et Données natifs restent limitées à ces ressources. |
+
+**Essai isolé du CLI.** Avec le schéma de `file_list` et les deux identifiants de 2.10, avec et sans session persistante, le fournisseur simulé a demandé successivement `{}`, `{"uri":"galaris://"}` et `{"cursor":"1"}`. Les douze appels ont conservé leurs arguments à l’identique dans `PreToolUse` et `tools/call`. La valeur par défaut reste visible dans le schéma envoyé au modèle. Le CLI ne l’insère pas dans l’appel. Le serveur MCP simulé ne vérifie ni les droits ni la résolution Galaris.
+
+### 11.13. Améliorations retenues pour 11.11 le 24 décembre 2026
+
+**Priorité immédiate.** Garantir qu’une page et son curseur arrivent intacts au tour suivant. L’essai 11.15 montre que la taille par défaut peut faire perdre le curseur, même quand les droits et l’URI sont corrects.
+
+1. **Rendre la première exploration fiable.** Conserver `file_list({})` pour `galaris://` dans les deux parcours. Faire de `file_schemes({})` le point de départ sans URI. Renvoyer pour chaque espace autorisé son libellé, l’URI exacte à lister ou à rechercher et les opérations disponibles dans ce contexte. Distinguer `document://folders/` pour parcourir et `document://` pour rechercher. Aligner la Skill et les diagnostics sur ces possibilités. Un curseur seul ne choisit jamais la racine.
+2. **Trouver la bonne cible.** Dans un premier temps, suivre les pages de `file_list` et les URI retournées. Ajouter ensuite la recherche par nom sur `file://` et dans un dossier Documents, puis la recherche de contenu bornée au dossier. Filtrer les droits avant pagination. Si deux candidats restent possibles, demander lequel modifier. Un parcours incomplet doit indiquer comment continuer.
+3. **Respecter le contrat de File Sharing.** Les capacités de la ressource déterminent les opérations possibles. Aucune exception par fournisseur ou par modèle. Les adaptateurs traduisent les opérations. Le compte, les droits et les approbations sont vérifiés dans Galaris. La règle figure dans [AGENTS.md](../../AGENTS.md).
+
+### 11.14. Parcours à vérifier dans Galaris
+
+**Couverture vérifiée le 24 décembre.** Trois tests Rust ciblés réussis sur PostgreSQL jetable à la révision `aefc12c07`. Le [CLI en Work](../../back/app/work/native_router/tests/claude/writes.rs#L96) obtient `galaris://` avec `file_list({})`. Les [lectures Work](../../back/app/work/execution/tests/native_tools.rs#L1331) couvrent recherche, dossier, relecture des reçus et révocation. Le [test Deep](../../back/app/conversation/execution/tests/team_directory/native.rs#L367) valide le reçu de création d’un Dataset et refuse un identifiant d’opération différent. Ces tests laissent ouverts les parcours suivants.
+
+- [ ] **11.14.1** Rejouer en Work et Deep direct sans dépôt, avec le CLI et un fournisseur simulé, les appels vides, une deuxième page et un curseur sans URI. Comparer le schéma, les arguments effectivement reçus et le résultat transmis au modèle. Tester séparément un demandeur autorisé aux fichiers privés sans accès Documents et une pièce jointe dont le document parent est interdit.
+- [ ] **11.14.2** Laisser ensuite le modèle choisir ses outils sans lui fournir d’URI. « Dans Atelier, sous Archives, retrouve la note contenant Silex et remplace mardi par jeudi. » Placer la cible en page deux, un homonyme ailleurs et un fichier privé chez un autre agent. Rejouer en lecture seule, puis avec deux cibles plausibles. Vérifier l’URI choisie, l’absence d’écriture ambiguë et la poursuite après un refus. Pour les fichiers privés, tester la recherche à la racine.
+- [ ] **11.14.3** Avant d’étendre l’écriture, isoler le risque lié aux [reçus de lecture](../../back/app/mcp/native.rs#L2307). Sur une cible modifiable, comparer lecture courante et lecture à révision explicite, puis édition et relecture dans la même exécution. Vérifier si la nouvelle révision invalide la première observation. Distinguer cet effet possible d’une modification concurrente ou d’une révocation. Interrompre après l’écriture et vérifier une seule modification persistée, y compris si le retour du transport se perd.
+
+### 11.15. Perte du curseur sur les grandes pages
+
+**Reproduction isolée du 24 décembre.** CLI 2.1.353 extrait de l’image locale `7518757fa`, fournisseur Messages et serveur MCP simulés, sans réseau externe. Le serveur renvoie une liste JSON compacte de fichiers texte synthétiques d’après le [descripteur privé](../../back/app/file_share/uploads.rs#L165). On compare la chaîne renvoyée par MCP au bloc `tool_result` de la requête Messages suivante. Le [nombre d’entrées par défaut](../../back/app/file_share/documentation_navigation.rs#L20) est de 100.
+
+| Résultat fourni au CLI | Observation à la requête suivante |
+|---|---|
+| 100 entrées, 60 043 caractères, suite disponible | Avec et sans session persistante, aperçu `<persisted-output>` de 2 259 caractères, chemin local et perte de `next_cursor`. |
+| Mêmes 100 entrées limitées à `uri`, `name`, `is_collection`, `media_type` et `size` | 13 843 caractères, soit 76,9 % de moins sur cet échantillon. Résultat et curseur intacts avec et sans session persistante. À 500 entrées compactes, l’aperçu revient. |
+| Mêmes 100 entrées avec en plus `capabilities` (info, lecture, recherche), `checksum`, `revision` et `etag` (ces deux derniers nuls) | 28 443 caractères, soit 52,6 % de moins. Résultat et curseur intacts dans les deux modes. Avec des noms de 247 caractères, 100 entrées dépassent le seuil et 90 passent. |
+| Deux pages successives de 50 entrées | Avec et sans session persistante, les deux chaînes restent identiques aux originaux. Les 100 URI distinctes sont présentes dans l’ordre et la dernière page indique la fin. |
+| 50 000 puis 50 001 caractères ASCII, en faisant varier un nom | Résultat complet puis aperçu. Dans la série de noms courts, 83 entrées passent et 84 déclenchent l’aperçu. Le seuil dépend de la taille sérialisée. |
+| Noms Unicode, 50 entrées | Une page de 69 743 octets et 49 743 unités UTF-16 passe. Une page de 40 243 points de code et 50 743 unités UTF-16 devient un aperçu. Compter uniquement les caractères Rust ne suffit pas. |
+| Annotation MCP `anthropic/maxResultSizeChars` portée à 96 000 | La page de 60 043 caractères passe. Celle de 119 943 est remplacée par un aperçu. Relever le seuil déplace le problème et augmente le contexte à prévoir. |
+
+Ce comportement concorde avec les [limites MCP documentées](https://code.claude.com/docs/en/mcp#mcp-output-limits-and-warnings). Les [déclarations Work et Deep](../../back/bridge/claude_agent/tools.rs#L248) n’intègrent pas cette annotation. La [passerelle](../../back/app/llm/embedded_anthropic.rs#L882) vérifie que le [texte correspond exactement au reçu](../../back/app/mcp/native/console/work.rs#L266). Un aperçu différent serait rejeté par ce contrôle. L’essai démontre la substitution par le CLI. La conséquence sur un tour Galaris complet reste à reproduire.
+
+**Solution recommandée.** Retenir la variante à neuf champs pour un premier essai sur `file://`. Elle préserve les opérations et les informations de version. Les droits étaient simulés, les opérations devront être calculées pour le couple agent et demandeur. Renvoyer les autres détails via `file_info` lorsqu’il est disponible. Mesurer la taille du JSON final avant de sceller le reçu.
+
+Traiter `max_entries` comme un maximum. Réserver la place du curseur dans un budget prudent en octets UTF-8 et en jetons. Terminer sur une entrée entière et reprendre après la dernière URI réellement transmise. Garder la comparaison exacte à la reprise et la compatibilité des reçus déjà enregistrés. Une page plus courte peut coûter un appel de plus. Tester les noms longs, la révocation entre deux pages et une interruption avant la page suivante.
+
+### 11.16. Mise en œuvre en développement
+
+Le premier appel utile quand l’utilisateur donne un nom est `file_schemes({})`. Les champs `list_uri`, `search_uri` et `create_path` distinguent les destinations. `file_list({})` ouvre les collections Galaris en Work Claude et en Deep Claude. Un appel de pagination réutilise l’URI et le curseur. La Skill demande de départager les homonymes avant modification.
+
+| Espace | Parcours |
+|---|---|
+| Fichiers privés | Parcourir `file://`, chercher le nom, puis rechercher des passages dans l’URI exacte d’un texte brut. La création accepte un nom et du texte UTF-8 jusqu’à 2 Mo avec le droit d’édition des fichiers. Une nouvelle création conserve l’original et obtient sa propre URI. |
+| Documents | Chercher un dossier par nom sur `document://folders/`, puis utiliser son URI pour filtrer les noms ou le contenu. La recherche descend dans les sous-dossiers visibles sauf avec `recursive=false`. La racine `document://` reste la recherche globale. |
+| Documents et Données | Partir de la révision lue et des opérations proposées. L’édition d’un document HTML vise ses blocs numérotés. Celle d’un JSON vise ses lignes. Le Work peut modifier ses créations. Deep exige la propriété par l’agent et les droits d’écriture effectifs. Les approbations restent applicables. |
+| Espaces connectés | Découvrir les racines autorisées, parcourir les dossiers et rechercher un nom. Reprendre le `create_path` du dossier pour créer et l’`etag` du fichier comme `expected_etag` pour modifier. Le serveur vérifie la liaison au compte et les droits autour de l’appel au stockage. |
+
+Les pages privées conservent les neuf champs de 11.15 et s’arrêtent sur une entrée entière. La vérification d’une lecture antérieure à une édition distingue une écriture approuvée de la même exécution d’une modification étrangère. Elle conserve le texte signé transmis au CLI. Le contrôle de l’édition et des droits actuels reste obligatoire. La qualification autonome à partir de la seule consigne en langage naturel reste distincte des scénarios à appels imposés.
+
+### 11.17. Vérifications ciblées du 24 décembre 2026
+
+Les 42 tests ciblés du bridge et de la passerelle passent, ainsi que cinq scénarios Rust sur PostgreSQL jetable.
+
+- Le [parcours Work avec CLI réel et fournisseur simulé](../../back/app/work/native_router/tests/claude/writes.rs) découvre les racines, crée un Document, lit « Tuesday », édite son premier bloc à la révision 1 puis relit « Thursday » à la révision 2.
+- Le [parcours de création](../../back/app/work/native_router/tests/claude/documents.rs) corrige une destination invalide, couvre les modes avec et sans approbation et vérifie l’unicité de la création en cas d’interruption.
+- Le [test natif Work](../../back/app/work/execution/tests/native_tools.rs) couvre la recherche de dossier, de titre et de contenu. Son [volet privé](../../back/app/work/execution/tests/native_tools/private_files.rs) crée deux fichiers de même nom, retrouve l’original sans droit Documents, contrôle les reçus avant et après révocation et parcourt 107 URI distinctes avec des noms Unicode longs.
+- Le [test natif Deep](../../back/app/conversation/execution/tests/team_directory/native.rs) couvre l’appel vide, le refus du curseur isolé et la liaison du reçu de création à la soumission.
+- Les [tests de File Sharing](../../back/app/file_share/tools/tests.rs) font varier les capacités d’une même URI. Ils vérifient le parcours d’un dossier, la recherche par nom, la lecture, le refus d’écriture sans droit, le changement de compte et les liaisons ambiguës. Le [scénario Work](../../back/app/work/native_router/tests/claude/writes.rs) utilise le CLI avec un modèle et un stockage WebDAV simulés. Il vérifie la création, la modification et la relecture, ainsi que le nombre d’écritures.
+
+Les tests ne couvrent pas encore le choix autonome des outils de 11.14.2, l’interruption immédiatement après une édition ni une installation Nextcloud réelle. La validation globale reste à faire séparément.
 
 ## 12. Fonctionnalités agentiques avancées
 

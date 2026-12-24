@@ -173,8 +173,8 @@ pub(crate) async fn verified_tools(
 ) -> Result<Vec<ToolReceipt>, InferenceError> {
     let receipts =
         checkpoint::open_tools(tx, claim.work_id, claim.attempt_id, claim.run_id, proof, key).await?;
-    for receipt in &receipts {
-        Box::pin(receipt.verify(tx, context, key)).await?;
+    for (i, receipt) in receipts.iter().enumerate() {
+        Box::pin(receipt.verify_before(tx, context, key, &receipts[i+1..])).await?;
     }
     Ok(receipts)
 }

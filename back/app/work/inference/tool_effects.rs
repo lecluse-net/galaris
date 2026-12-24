@@ -339,20 +339,6 @@ pub(crate) async fn record_file(
     Ok(())
 }
 
-pub(crate) async fn create_file(
-    tx: &mut Transaction<'_, Postgres>,
-    agent: i32,
-    work: Uuid,
-    operation: Uuid,
-    args: serde_json::Value,
-) -> Result<String, InferenceError> {
-    let (value, title) =
-        crate::app::document::work_files::data::create(tx, agent, work, operation, args).await?;
-    let uri = value["uri"].as_str().ok_or(InferenceError::Storage)?;
-    record_file(tx, work, operation, uri, &title, "file_create", 1).await?;
-    Ok(value.to_string())
-}
-
 /// A delegated, scheduled or cross-channel Work cannot select a manager's
 /// private Chat through a fallback. Historical Work pins also live in data.
 pub(crate) async fn room_reader(

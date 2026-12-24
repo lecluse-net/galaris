@@ -74,11 +74,9 @@ async fn official_cli_restores_the_exact_decision_without_replaying_the_tool() {
                 .count(),
             1
         );
-        assert!(
-            messages.last().unwrap()["content"]
-                .to_string()
-                .contains(FOLLOW_UP)
-        );
+        let last = messages.iter().rposition(|message| message["role"] == "user").unwrap();
+        assert!(messages[last]["content"].to_string().contains(FOLLOW_UP));
+        assert!(messages[last+1..].iter().all(|message| message["role"] == "system"));
         let blocks: Vec<_> = messages
             .iter()
             .filter_map(|message| message["content"].as_array())

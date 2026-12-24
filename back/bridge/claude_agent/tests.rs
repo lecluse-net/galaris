@@ -346,7 +346,7 @@ async fn official_cli_streams_a_turn_through_a_loopback_provider() {
     assert_eq!(result.usage.output_tokens, 4);
     let requests = model.verify();
     let body = &requests[0];
-    assert_eq!(body["model"], "claude-opus-5-6");
+    assert_eq!(body["model"], "claude-opus-5-5");
     assert_eq!(body["stream"], true);
     assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
     assert!(

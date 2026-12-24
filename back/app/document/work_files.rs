@@ -354,6 +354,36 @@ async fn listing(
         input.cursor.parse::<u32>().map_err(|_| INVALID)?
     };
     let limit = input.max_entries.unwrap_or(100).clamp(1, 500);
+    folder_page(tx, requester, agent, name, id, start, limit, None).await
+}
+
+pub(super) async fn search_folder(
+    tx: &mut Tx<'_>,
+    permit: &super::mcp_reads::Permit,
+    input: &Value,
+    query: &str,
+    offset: u32,
+    limit: u32,
+) -> Result<String, InferenceError> {
+    let path = input["uri"].as_str().and_then(|u| u.strip_prefix("document://folders/")).ok_or(INVALID)?;
+    let id = if path.is_empty() { None } else { Some(uuid(path.strip_suffix('/').unwrap_or(path))?) };
+    let text = input["mode"] == "text";
+    if id.is_none() && text { return Err(INVALID); }
+    let recursive = input["recursive"].as_bool().unwrap_or(true);
+    folder_page(tx, permit.user, permit.agent, "file_search", id, offset, limit,
+        Some((query, recursive, text))).await.map(|page| page.to_string())
+}
+
+async fn folder_page(
+    tx: &mut Tx<'_>,
+    requester: i32,
+    agent: i32,
+    name: &str,
+    id: Option<Uuid>,
+    start: u32,
+    limit: u32,
+    search: Option<(&str, bool, bool)>,
+) -> Result<Value, InferenceError> {
     let prefix = include_str!("folder_collections.sql")
         .split_once("), branch AS (")
         .expect("folder visibility")
@@ -371,6 +401,9 @@ async fn listing(
         .bind(agent)
         .bind(i64::from(start))
         .bind(i64::from(limit) + 1)
+        .bind(search.map(|s| s.0))
+        .bind(search.is_some_and(|s| s.1))
+        .bind(search.is_some_and(|s| s.2))
         .fetch_optional(&mut **tx)
         .await
         .map_err(|_| InferenceError::Storage)?
@@ -379,8 +412,28 @@ async fn listing(
         return Ok(descriptor(info));
     }
     let entries = entries.as_array().ok_or(InferenceError::Storage)?;
-    let truncated = entries.len() > limit as usize;
-    let next = truncated.then(|| (u64::from(start) + u64::from(limit)).to_string());
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    for row in entries.iter().take(limit as usize) {
+        let item = if search.is_some() {
+            json!({"resource":descriptor(row["resource"].clone()),"excerpt":row["excerpt"]})
+        } else {
+            descriptor(row.clone())
+        };
+        bytes += item.to_string().len() + 1;
+        if bytes > 36_000 {
+            if page.is_empty() { return Err(INVALID); }
+            break;
+        }
+        page.push(item);
+    }
+    let truncated = entries.len() > page.len();
+    let next = truncated.then(|| (u64::from(start) + page.len() as u64).to_string());
+    if let Some((query, _, text)) = search {
+        return Ok(json!({"uri":info["uri"],"query":query,"mode":if text {"text"} else {"name"},
+            "hits":page,"indexing_status":"excluded","retrieval_mode":"lexical",
+            "next_cursor":next,"truncated":truncated}));
+    }
     let mut ancestors = vec![descriptor(
         json!({"uri":"document://","name":"Documents","label_code":"scheme_document","is_collection":true,"media_type":"inode/directory","metadata":{}}),
     )];
@@ -394,7 +447,7 @@ async fn listing(
     );
     Ok(
         json!({"uri":info["uri"],"indexing_status":"excluded","ancestors":ancestors,
-        "entries":entries.iter().take(limit as usize).cloned().map(descriptor).collect::<Vec<_>>(),
+        "entries":page,
         "next_cursor":next,"truncated":truncated}),
     )
 }

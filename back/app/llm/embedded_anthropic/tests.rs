@@ -203,6 +203,31 @@ fn only_the_effective_model_and_frozen_effort_are_written_to_the_native_body() {
 }
 
 #[test]
+fn opus_host_context_stays_inside_the_gateway() {
+    let mut body = body();
+    let host = "# Environment\nYou have been invoked in the following environment: synthetic";
+    body.insert("model".into(), json!("claude-opus-5-5"));
+    body.insert("stream".into(), json!(true));
+    body.insert("system".into(), json!("Use authorized resources."));
+    body.insert("messages".into(), json!([
+        {"role":"user","content":host},
+        {"role":"system","content":[{"type":"text","text":host,"cache_control":{"type":"ephemeral"}}]},
+        {"role":"assistant","content":"Synthetic reply"},
+        {"role":"user","content":"Continue"},
+        {"role":"system","content":host}
+    ]));
+    let (generation, _) = wire::provider_body(body.clone(), "synthetic", None, DirectoryAccess::None).unwrap();
+    let (count, _) = wire::count_body(body, "synthetic", None, DirectoryAccess::None).unwrap();
+    for request in [generation, count] {
+        assert_eq!(request["system"], "Use authorized resources.");
+        assert_eq!(request["messages"], json!([
+            {"role":"user","content":host},{"role":"assistant","content":"Synthetic reply"},
+            {"role":"user","content":"Continue"}
+        ]));
+    }
+}
+
+#[test]
 fn count_requests_preserve_history_without_requesting_generation() {
     let mut body = body();
     body.insert("stream".into(), json!(true));

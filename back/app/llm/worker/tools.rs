@@ -316,11 +316,12 @@ impl Turn {
         encryption: Option<&Encryption>,
     ) -> Result<(), InferenceError> {
         native::verify_sensitive_context(tx, &self.context, &self.chain.sensitive).await?;
-        for read in &self.chain.reads {
-            read.verify(
+        for (i, read) in self.chain.reads.iter().enumerate() {
+            read.verify_before(
                 tx,
                 &self.context,
                 encryption.ok_or(InferenceError::Forbidden)?,
+                &self.chain.reads[i+1..],
             )
             .await?;
         }
@@ -396,7 +397,8 @@ impl Turn {
                 policy: definition.policy,
             };
             chain.journal.prepare(call.clone()).map_err(|_| invalid())?;
-            batch.queued.push_back((call, definition.binding.clone()));
+            let binding = definition.for_call(&call.arguments).binding;
+            batch.queued.push_back((call, binding));
         }
         // Validate the entire assistant turn before admitting the first
         // proposal. A truncated batch never causes a partial dispatch.
@@ -445,10 +447,18 @@ impl Turn {
         mut chain: Chain,
         mut batch: Batch,
     ) -> Result<Progress, InferenceError> {
-        let single = batch
+        let mut single = batch
             .queued
             .iter()
             .find_map(|(call, binding)| single_turn(&self.context, call, binding));
+        if single.is_none() {
+            for (call, binding) in &batch.queued {
+                if native::probe::mounted_file(tx, &self.context, call, binding).await? {
+                    single = Some(Single::Probe);
+                    break;
+                }
+            }
+        }
         if single.is_some() && batch.queued.len() > 1 {
             let key = encryption.ok_or(InferenceError::Forbidden)?;
             self.verify(tx, Some(key)).await?;

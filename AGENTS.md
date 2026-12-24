@@ -75,6 +75,11 @@ imports in bootstrap code.
   scheduling and persistence. Streams end with exactly one terminal result.
   Before changing execution, consult `docs/fr/architecture/flows/agent-execution.md`
   and `docs/fr/architecture/state-machines.md`.
+- Keep file operations provider-agnostic. Treat resource URIs as opaque and use the
+  capabilities returned by `file_share` for each resource. Honor every advertised operation
+  under the existing permissions and approval policies. Never infer writability from a
+  provider, scheme or agent driver. Keep protocol details in adapters and use shared
+  dispatch instead of provider-specific branches in callers.
 - Bridges translate protocols through `app.messenger`. Preserve original media URIs.
   Reserve Galaris names for the built-in Service. Select Services by exact `service_code`
   and bind approval to the authorized account. Treat returned URIs as opaque.

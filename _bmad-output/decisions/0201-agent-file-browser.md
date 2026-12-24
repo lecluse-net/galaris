@@ -21,6 +21,16 @@ Thumbnails share the bounded preview queue and release offscreen object URLs. Kn
 resources open the existing domain dialogs; other files reuse the shared attachment
 viewer, including its isolated HTML rendering.
 
+### Agent file tools (2026-12-24)
+
+The file browser and agent tools consume the same resource descriptors. The
+resource's capabilities determine which operations it supports. Tool policy
+and live access determine which of them a caller can invoke. No model or
+provider name changes that decision. Preserve the exact service URI and pass
+the observed version when modifying a file. Protocol adapters translate the
+operation. Use the existing single-use dispatch and receipt flow for external
+writes, including under a local allow.
+
 ### Contact directory projection (2026-10-30)
 
 The native `galaris://contact/` collection exposes the selected Agent's canonical Contacts

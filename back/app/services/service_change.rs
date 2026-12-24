@@ -30,7 +30,7 @@ pub(crate) fn schema(op: Op) -> Value {
     if let Op::Generation(operation) = op {
         return generation::schema(operation);
     }
-    if let Op::File(change)=op{return crate::app::document::file_change::schema(change);}
+    if let Op::File(change)=op{return crate::app::file_share::tools::change_schema(change);}
     if let Op::Calendar(change) = op { return crate::app::calendar::mcp::change::schema(change); }
     if let Op::Topic(change)=op{return crate::app::topic::change::schema(change);}
     if let Op::Lab(change)=op{return crate::app::lab::mcp::change::schema(change);}
@@ -98,7 +98,8 @@ pub(crate) async fn grant(tx: &mut Tx<'_>, caller: i32, op: Op) -> Result<Grant,
         Op::Lab(_)=>&crate::app::lab::mcp::change::EDIT,
         Op::Skill(change) if change.assignment() => &["SKILL_ASSIGN"],
         Op::Skill(_) => &["SKILL_EDIT"],
-        Op::File(_) | Op::DocumentShare => &["DOCUMENT_EDIT","DOCUMENT_ADMIN"],
+        Op::File(_) => &["DOCUMENT_EDIT","DOCUMENT_ADMIN","FILE_EDIT"],
+        Op::DocumentShare => &["DOCUMENT_EDIT","DOCUMENT_ADMIN"],
         Op::AnalysisStart | Op::AnalysisCancel => &["DOCUMENT_ACCESS", "DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
         Op::Process(caps::ProcessChange::Analyze)=> &["PROCESS_READ","PROCESS_LAUNCH","PROCESS_ADMIN"],
         Op::Process(change) if owner && (change.run() || change.launch() || matches!(change,caps::ProcessChange::Retry|caps::ProcessChange::Signal)) => {
@@ -221,7 +222,12 @@ impl Request {
         {
             args["code"] = json!(format!("proc_{}", operation.simple()));
         }
-        if !jsonschema::validator_for(&schema(op))
+        let input_schema = match op {
+            Op::File(change) if !crate::app::file_share::tools::connected_change(&args) =>
+                crate::app::document::file_change::schema(change),
+            _ => schema(op),
+        };
+        if !jsonschema::validator_for(&input_schema)
             .map_err(|_| InferenceError::Storage)?
             .is_valid(&args)
             || !matches!(
@@ -439,7 +445,15 @@ impl Request {
             return Ok(json!({"authority":self.hash,"reference_before":model}));
         }
         if let Op::File(change)=self.op {
-            let proof=Box::pin(crate::app::document::file_change::snapshot(tx,caller,permit.manager,self.work,change,&self.args,self.operation)).await?;
+            let proof = if crate::app::file_share::tools::connected_change(&self.args) {
+                Box::pin(crate::app::file_share::tools::Change::prepare(
+                    tx,caller,permit.manager,Some(change),&self.args,key,
+                )).await?.proof()
+            } else {
+                if caps::manager_grants(tx,permit.manager,&["DOCUMENT_EDIT","DOCUMENT_ADMIN"])
+                    .await.map_err(storage)?.is_empty() {return Err(DENIED)}
+                Box::pin(crate::app::document::file_change::snapshot(tx,caller,permit.manager,self.work,change,&self.args,self.operation)).await?
+            };
             return Ok(json!({"authority":self.hash,"reference_before":proof}));
         }
         if let Op::Topic(change)=self.op {

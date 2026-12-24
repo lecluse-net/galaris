@@ -1,7 +1,7 @@
 //! SMB2/3 using the distribution client. Only the configured URL selects the
 //! server. A sealed descriptor, never argv or the environment, carries secrets.
 mod playback;
-use crate::bridge::{file_locator::decode, nextcloud::Entry};
+use crate::bridge::file_locator::{Entry, decode};
 use axum::http::StatusCode;
 use chrono::NaiveDateTime;
 use sha2::{Digest, Sha256};
@@ -64,6 +64,7 @@ fn entry(
             .unwrap_or("application/octet-stream")
     };
     Entry {
+        capabilities: crate::bridge::file_locator::MUTABLE,
         path,
         directory,
         size: if directory { 0 } else { size },
@@ -312,12 +313,13 @@ impl Client {
     }
 
     async fn execute(&self, share: &str, operation: &str) -> Result<String> {
+        self.run(self.command(share, operation)?).await
+    }
+
+    async fn run(&self, mut command: Command) -> Result<String> {
         timeout(Duration::from_secs(30), async {
             let _slot = SLOTS.acquire().await.map_err(|_| FAILED)?;
-            let mut child = self
-                .command(share, operation)?
-                .spawn()
-                .map_err(|_| FAILED)?;
+            let mut child = command.spawn().map_err(|_| FAILED)?;
             let mut bytes = Vec::new();
             child
                 .stdout
@@ -512,6 +514,62 @@ impl Client {
         .ok()?
         .ok()
         .map(hex::encode)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn put(
+        &self,
+        logical: &str,
+        content: Vec<u8>,
+        expected: Option<&str>,
+    ) -> Result<Option<String>> {
+        if !logical.split('/').all(segment) {
+            return Err(INVALID);
+        }
+        let (share, remote) = self.remote(logical)?;
+        if remote.is_empty() {
+            return Err(INVALID);
+        }
+        // Stage new files under a unique sibling so a racing create is
+        // rejected by the server's non-replacing rename.
+        let destination = if let Some(version) = expected {
+            let current = self.inspect(&share, &remote, logical).await?;
+            if current.directory || current.etag.as_deref() != Some(version) {
+                return Err(CHANGED);
+            }
+            remote.clone()
+        } else {
+            let name = format!(".galaris-{}", uuid::Uuid::new_v4());
+            remote
+                .rsplit_once('\\')
+                .map_or_else(|| name.clone(), |(dir, _)| format!("{dir}\\{name}"))
+        };
+        // FD 0 carries the credentials. Use the otherwise discarded FD 2
+        // for the sealed input so neither file needs a local pathname.
+        let file = crate::core::storage::sealed_file(&content).map_err(|_| FAILED)?;
+        let mut command =
+            self.command(&share, &format!("put /proc/self/fd/2 \"{destination}\""))?;
+        command.stderr(file);
+        self.run(command).await?;
+        if expected.is_none() {
+            let rename = format!("rename \"{destination}\" \"{remote}\"");
+            if let Err(error) = self.execute(&share, &rename).await {
+                let _ = self
+                    .execute(&share, &format!("del \"{destination}\""))
+                    .await;
+                return Err(error);
+            }
+        }
+        let after = self.inspect(&share, &remote, logical).await?;
+        if after.size != content.len() as u64 {
+            return Err(CHANGED);
+        }
+        Ok(after.etag)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) async fn put(&self, _: &str, _: Vec<u8>, _: Option<&str>) -> Result<Option<String>> {
+        Err(FAILED)
     }
 
     pub(crate) async fn mutate(&self, source: &Entry, destination: Option<&str>) -> Result<()> {

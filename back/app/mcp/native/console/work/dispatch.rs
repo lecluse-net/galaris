@@ -49,7 +49,7 @@ impl WorkTools {
             .find(|entry| entry.name == tool.name())
             .ok_or(DENIED)?;
         let call = self.physical_call(&mut tx, id, definition, input).await?;
-        let mut binding = definition.binding.clone();
+        let mut binding = definition.for_call(&call.arguments).binding;
         let mut approval_id = None;
         let mut reviewed = None;
         if binding.ask && (is_peer(&call) || call.tool_name == caps::WORK_RUN.name) {
@@ -155,8 +155,8 @@ impl WorkTools {
             attachment: None,
         });
         let reply = text(receipts.last().ok_or(DENIED)?, &entries);
-        for receipt in &receipts {
-            Box::pin(receipt.verify(&mut tx, &context, key)).await?;
+        for (i, receipt) in receipts.iter().enumerate() {
+            Box::pin(receipt.verify_before(&mut tx, &context, key, &receipts[i+1..])).await?;
         }
         checkpoint::save_tools(&mut tx, &self.claim, self.lease, &receipts, key, |_| {
             Ok(None)

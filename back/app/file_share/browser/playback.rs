@@ -4,13 +4,6 @@ use super::super::media::Span;
 use super::*;
 use std::io;
 
-pub(super) async fn affine_info(account: &Account<'_>) -> Result<Value> {
-    let Transport::Affine(blobs) = &account.client else {
-        return Err(invalid());
-    };
-    affine_descriptor(blobs,account.path,account.reference).await
-}
-
 pub(in crate::app::file_share) async fn affine_descriptor(blobs:&crate::bridge::affine::Blobs,path:&str,reference:&str)->Result<Value>{
     let response = blobs.open(path).await.ok_or_else(missing)?;
     let raw = response
@@ -151,26 +144,8 @@ pub(in crate::app::file_share) async fn serve(
     head: bool,
 ) -> Result<Response> {
     let account = open(state, actor, agent, reference).await?;
-    let descriptor = match &account.client {
-        Transport::Nextcloud(client) => account.descriptor(
-            &client
-                .browse(account.path, false)
-                .await
-                .map_err(error)?
-                .pop()
-                .ok_or_else(missing)?,
-        ),
-        Transport::Samba(client) => account.descriptor(
-            &client
-                .browse(account.path, false)
-                .await
-                .map_err(error)?
-                .pop()
-                .ok_or_else(missing)?,
-        ),
-        Transport::Plugin(_) => return Err(missing()),
-        Transport::Affine(_) => affine_info(&account).await?,
-    };
+    if matches!(account.client, Transport::Plugin(_)) {return Err(missing())}
+    let descriptor = account.client.info(account.scheme, account.path).await.map_err(error)?;
     let media = descriptor["media_type"]
         .as_str()
         .filter(|v| v.starts_with("video/"))

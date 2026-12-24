@@ -90,6 +90,15 @@ impl From<DeepContext> for ApprovalContext {
 }
 
 impl ApprovalContext {
+    fn file_origin(self) -> Result<(crate::app::file_share::creation::Origin, i32), InferenceError> {
+        use crate::app::file_share::creation::Origin;
+        match self {
+            Self::Deep(c) => Ok((Origin::Deep(c.submission_id), c.requester_user_id)),
+            Self::Work {work_id, requester_user_id, ..} => Ok((Origin::Work(work_id), requester_user_id)),
+            _ => Err(InferenceError::Forbidden),
+        }
+    }
+
     fn identity(self) -> Result<String, InferenceError> {
         match self {
             Self::Principal { token_id, .. } if token_id > 0 => Ok(format!("principal:{token_id}")),
@@ -373,8 +382,21 @@ impl DirectoryApprovalProposal {
         self.arguments.service_skill()
     }
 
+    fn file_change(&self) -> Option<(Option<crate::app::services::native_capabilities::FileChange>, &Value)> {
+        use crate::app::{file_share::tools, services::native_capabilities::ServiceChange};
+        match &self.arguments {
+            DirectoryApprovalInput::CreateFile(args) if self.service_skill().is_none() && tools::connected_creation(args) =>
+                Some((None, args)),
+            DirectoryApprovalInput::Service(request) if tools::connected_change(&request.args) => {
+                let ServiceChange::File(op) = request.op else {return None};
+                Some((Some(op), &request.args))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn dispatch(&self) -> bool {
-        self.read().dispatch() || self.service_skill().is_some()
+        self.read().dispatch() || self.service_skill().is_some() || self.file_change().is_some()
     }
 
     pub(crate) fn read(&self) -> Action {
@@ -473,6 +495,7 @@ impl Snapshot {
             Action::CreateFile if proposal.service_skill().is_some() => {
                 "Create the requested shared Service skill without replacing an existing package"
             }
+            Action::CreateFile if proposal.file_change().is_some() => "Create a file in the selected folder without replacing an existing file",
             Action::CreateFile => "Create a private document for this agent",
             Action::ResetHarness => "Restore an embedded Harness for one managed agent",
         };
@@ -702,8 +725,17 @@ async fn snapshot(
         cfg.tool["service_skill"] = json!({"path":path, "skills_connection":account});
         cfg
     } else if let DirectoryApprovalInput::CreateFile(args) = &proposal.arguments {
-        crate::app::document::work_files::data::validate_creation(db, args.clone()).await?;
-        configuration::file_sharing(db, scope).await?
+        let (_, requester) = proposal.context.file_origin()?;
+        let mut cfg = configuration::file_sharing(db, scope).await?;
+        if let Some((op, input)) = proposal.file_change() {
+            let plan = Box::pin(crate::app::file_share::tools::Change::prepare(
+                db, proposal.agent_id, requester, op, input, encryption,
+            )).await?;
+            cfg.tool["destination"] = plan.proof();
+        } else {
+            crate::app::file_share::creation::validate(db, proposal.agent_id, Some(requester), args).await?;
+        }
+        cfg
     } else {
         configuration::load(db, scope).await?
     };
@@ -966,10 +998,10 @@ async fn reserve_snapshot(
     // enabled the function locally. Still issue one sealed permit per operation.
     let automatic = snapshot.mode == PolicyMode::Enabled
         && snapshot.policy_source == "connection"
-        && matches!(
+        && (proposal.file_change().is_some() || matches!(
             proposal.read(),
             Action::Service(_) | Action::Change(_) | Action::SetHarness | Action::ResetHarness
-        );
+        ));
     if snapshot.missing_reference || (snapshot.mode != PolicyMode::Ask && !automatic) {
         return Err(InferenceError::Forbidden);
     }
@@ -1311,16 +1343,16 @@ async fn complete_locked(
         }
         if let Some((path,args)) = proposal.service_skill() {
             service_skill::verify(db, proposal.agent_id, args, path, &Value::String(receipt.content.clone())).await?;
-        } else if proposal.read() == Action::CreateFile {
+        } else if proposal.read() == Action::CreateFile && proposal.file_change().is_none() {
             let content: Value =
                 serde_json::from_str(&receipt.content).map_err(|_| InferenceError::Forbidden)?;
             let uri=content["uri"].as_str().ok_or(InferenceError::Forbidden)?;
-            use crate::app::document::work_files::data;
-            match proposal.context {
-                ApprovalContext::Work {work_id,..} => data::verify(db,proposal.agent_id,work_id,proposal.operation_id,uri).await?,
-                ApprovalContext::Deep(deep) => data::verify_deep(db,proposal.agent_id,deep.submission_id,proposal.operation_id,uri).await?,
-                _ => return Err(InferenceError::Forbidden),
-            }
+            let DirectoryApprovalInput::CreateFile(args) = &proposal.arguments else {
+                return Err(InferenceError::Forbidden);
+            };
+            let (origin, requester) = proposal.context.file_origin()?;
+            crate::app::file_share::creation::verify(db, proposal.agent_id, Some(requester),
+                origin, proposal.operation_id, args, uri).await?;
         }
         return receipt.outcome(proposal.read());
     }
@@ -1335,13 +1367,10 @@ async fn complete_locked(
     }else if let Some(content) = snapshot.inspection_content.as_ref() {
         DirectoryReadOutcome::Page(content.clone())
     } else if let DirectoryApprovalInput::CreateFile(args) = &proposal.arguments {
-        let content = match proposal.context {
-            ApprovalContext::Work { work_id, .. } => crate::app::work::inference::tool_effects::create_file(
-                db,proposal.agent_id,work_id,proposal.operation_id,args.clone()).await?,
-            ApprovalContext::Deep(deep) => crate::app::document::work_files::data::create_deep(
-                db,proposal.agent_id,deep.submission_id,proposal.operation_id,args.clone()).await?,
-            _ => return Err(InferenceError::Forbidden),
-        };
+        let (origin, requester) = proposal.context.file_origin()?;
+        let content = crate::app::mcp::native::create_file(
+            db, proposal.agent_id, Some(requester), origin, proposal.operation_id, args.clone(),
+        ).await?;
         DirectoryReadOutcome::Page(content)
     } else if let DirectoryApprovalInput::Service(change) = &proposal.arguments {
         let data = change

@@ -137,8 +137,8 @@ impl DocumentRead {
         Self::List=>&Tool{name:"document_revision_list",description:"List saved document versions newest first, with their exact revision numbers.",default:State::Enabled,conversation:true},
         Self::Compare=>&Tool{name:"document_revision_compare",description:"Compare two saved native text document revisions by content hash. This reports whether the content changed.",default:State::Enabled,conversation:true},
         Self::Sharing=>&Tool{name:"document_sharing",description:"Inspect the current grants, lock_version and paginated recipients of an agent-owned document. Requires ownership or delegated write access.",default:State::Enabled,conversation:false},
-        Self::Schemes=>&Tool{name:"file_schemes",description:"Discover native resource URIs and available file operations for this agent. No local paths or connected transports are advertised.",default:State::Enabled,conversation:true},
-        Self::Search=>&Tool{name:"file_search",description:"Search galaris:// collections, document:// or data:// by name or text. Use memory:// for private recall only when listed by file_schemes. Search UTF-8 text files (2 MB maximum) by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
+        Self::Schemes=>&Tool{name:"file_schemes",description:"Start here when the user gives a filename or describes a resource. Use list_uri for browsing, search_uri for search, and create_path for new files. Check each target before editing.",default:State::Enabled,conversation:true},
+        Self::Search=>&Tool{name:"file_search",description:"Search a returned search_uri, file:// or document://folders/ by name. Search a returned document folder by name or text, including subfolders unless recursive=false. Search galaris:// collections, document:// or data:// by name or text. Use memory:// for private recall only when listed by file_schemes. Search UTF-8 text files (2 MB maximum) by exact file://<uuid> or document://<uuid>/attachments/<uuid> URI. Check retrieval_mode for lexical fallback. Data passages include JSON pointers. Follow next_cursor with the same query.",default:State::Enabled,conversation:true},
         Self::Query=>&Tool{name:"dataset_query",description:"Query an accessible data:// UUID using RFC 6901 paths, filters, ordering and projection. Aggregates cover all matching rows. Use expected_revision to reject changes. Numeric totals are decimal strings.",default:State::Enabled,conversation:true},
         Self::Chart=>&Tool{name:"document_chart",description:"Prepare an editable bar, line or pie chart for a Text document or mind map node. Provide 1–20 labelled numeric values. Insert the returned HTML verbatim. This call does not save anything.",default:State::Enabled,conversation:true},
     }}
@@ -703,7 +703,7 @@ pub(crate) async fn pdf_access(tx:&mut Transaction<'_,Postgres>,agent:i32)->Resu
 }
 pub(crate) const FILE_CREATE: Tool = Tool {
     name: "file_create",
-    description: "Create a private document for this Work. Use document:// for UTF-8 editorial HTML fragments or data:// for complete JSON. Provide name and content. Read it with file_read using the returned URI.",
+    description: "Create a new file using an available create_path from file_schemes. Use a folder's create_path for a new file without overwriting existing files, file:// for immutable UTF-8 text up to 2 MB, document:// for editable HTML fragments or data:// for complete JSON. Supply name separately. Read the returned URI with file_read.",
     default: State::Ask,
     conversation: false,
 };

@@ -146,6 +146,24 @@ fn bound_body(
         return Err(InferenceError::Forbidden);
     }
     image::verify_body(&mut body, image)?;
+    // Opus 5.5 puts CLI host information and its wire identity in a
+    // per-turn system message. Preserve the authoritative system prompt
+    // and every user, assistant and tool block on both gateway routes.
+    if body.get("model").and_then(Value::as_str) == Some("claude-opus-5-5") {
+        let messages = body.get_mut("messages").and_then(Value::as_array_mut)
+            .ok_or(InferenceError::Forbidden)?;
+        messages.retain(|message| {
+            if message["role"] != "system" { return true; }
+            let text = match &message["content"] {
+                Value::String(text) => Some(text.as_str()),
+                Value::Array(blocks) if blocks.len() == 1 && blocks[0]["type"] == "text" =>
+                    blocks[0]["text"].as_str(),
+                _ => None,
+            };
+            !text.is_some_and(|s| s.starts_with("# Environment\nYou have been invoked in the following environment:"))
+        });
+        if messages.is_empty() { return Err(InferenceError::Forbidden); }
+    }
 
     let tools = tool_policy(&mut body, directory)?;
     if !count_only

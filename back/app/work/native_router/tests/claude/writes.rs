@@ -99,6 +99,62 @@ pub(super) async fn serve(
             let root = previous();
             assert_eq!(root["uri"], "galaris://");
             assert!(root["entries"].as_array().unwrap().iter().any(|e| e["uri"] == "galaris://work/"));
+            ("file_schemes", json!({}))
+        }
+        15 => {
+            let catalogue = previous();
+            let root = catalogue["schemes"].as_array().unwrap().iter()
+                .find(|root| root["scheme"] == "document").unwrap();
+            assert_eq!(root["list_uri"], "document://folders/");
+            assert_eq!(root["create_path"], "document://");
+            ("file_create", json!({"path":root["create_path"],"name":"Schedule","content":"<p>Tuesday</p>"}))
+        }
+        16 => {
+            let created = previous();
+            assert_eq!(created["revision"], 1);
+            ("file_read", json!({"uri":created["uri"]}))
+        }
+        17 => {
+            let before = previous();
+            assert_eq!(before["content"], "<p>Tuesday</p>");
+            ("file_edit", json!({"uri":before["uri"],"expected_revision":before["revision"],
+                "start_line":1,"end_line":1,"content":"<p>Thursday</p>"}))
+        }
+        18 => {
+            let edited = previous();
+            assert_eq!(edited["revision"], 2);
+            ("file_read", json!({"uri":edited["uri"]}))
+        }
+        19 => {
+            assert_eq!(previous()["content"], "<p>Thursday</p>");
+            ("file_schemes", json!({}))
+        }
+        20 => {
+            let schemes = previous();
+            let root = schemes["schemes"].as_array().unwrap().iter()
+                .find(|root| root["scheme"] == "notes-box").unwrap();
+            assert!(root["capabilities"].as_array().unwrap().contains(&json!("write")));
+            ("file_create", json!({"path":root["create_path"],"name":"Schedule.txt","content":"Monday"}))
+        }
+        21 => {
+            assert_eq!(previous()["uri"],"notes-box://Schedule.txt");
+            ("file_list",json!({"uri":"notes-box://"}))
+        }
+        22 => {
+            let listing=previous();
+            let file=&listing["entries"][0];
+            assert!(file["available_tools"].as_array().unwrap().contains(&json!("file_edit")));
+            ("file_read",json!({"uri":file["uri"]}))
+        }
+        23 => {
+            let before=previous();
+            assert_eq!(before["content"],"Monday");
+            ("file_edit",json!({"uri":before["uri"],"expected_etag":before["etag"],
+                "start_line":1,"end_line":1,"content":"Friday"}))
+        }
+        24 => ("file_read", json!({"uri":previous()["uri"]})),
+        25 => {
+            assert_eq!(previous()["content"],"Friday");
             ("", json!({}))
         }
         _ => panic!("unexpected additional tool result"),
@@ -108,10 +164,10 @@ pub(super) async fn serve(
 
 pub(super) async fn journey(
     pool: &sqlx::PgPool, client: &reqwest::Client, base: &str, agent: i32,
-    token: &str, slot: Arc<Mutex<String>>, owner: i32, role: i32,
+    token: &str, slot: Arc<Mutex<String>>, owner: i32, role: i32, key: &Encryption,
 ) {
     sqlx::query("INSERT INTO role_privileges(role_id,privilege_id)
-        SELECT $1,id FROM privileges WHERE code IN ('PROJECT_ACCESS','PROJECT_EDIT','GOAL_EDIT','LLM_CALL_ACCESS')")
+        SELECT $1,id FROM privileges WHERE code IN ('PROJECT_ACCESS','PROJECT_EDIT','GOAL_EDIT','LLM_CALL_ACCESS','DOCUMENT_EDIT','FILE_EDIT')")
         .bind(role).execute(pool).await.unwrap();
     sqlx::query("WITH account AS (
         INSERT INTO connections(service_id,agent_id,active)
@@ -121,6 +177,7 @@ pub(super) async fn journey(
         JOIN (VALUES ('work','work_get'),('work','work_update'),('work','work_run'),('project','project_list'),('project','project_create'),
             ('project','project_edit'),('goal','goal_delete'),('browser','browser_click'),
             ('contact','contact_list'),('contact','contact_create'),('contact','contact_get'),('file_sharing','file_list'),
+            ('file_sharing','file_create'),('file_sharing','file_edit'),('file_sharing','file_read'),
             ('galaris','llm_call'),('galaris','llm_calls')) t(service,name) ON t.service=s.code")
         .bind(agent).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO connection_params(connection_id,param_name,param_value)
@@ -140,6 +197,7 @@ pub(super) async fn journey(
             false,
         ),
     );
+    let (server, changes) = mount(pool,agent,key).await;
     let work = launch(client,base,agent,token,PROMPT).await;
     for _ in 0..400 {
         let (status, revision): (String,Option<String>) = sqlx::query_as(
@@ -147,6 +205,8 @@ pub(super) async fn journey(
             .bind(work).fetch_one(pool).await.unwrap();
         assert_ne!(status, "ERROR");
         if status == "SUCCESS" {
+            server.abort();
+            assert_eq!(*changes.lock().unwrap(), vec!["Monday","Friday"]);
             assert_eq!(revision.as_deref(), Some("1"));
             let tasks: Vec<(String,i32)> = sqlx::query_as(
                 "SELECT title,lock_version::int FROM project_tasks WHERE project_id=$1")
@@ -160,4 +220,54 @@ pub(super) async fn journey(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("Work did not finish");
+}
+
+type Versions = Arc<Mutex<Vec<String>>>;
+
+async fn files(
+    State(versions): State<Versions>, method: axum::http::Method, uri: axum::http::Uri,
+    headers: axum::http::HeaderMap, content: String,
+) -> axum::response::Response {
+    let path=uri.path();
+    let mut versions=versions.lock().unwrap();
+    let etag=format!("\"v{}\"",versions.len());
+    let root=path.ends_with("/fixture");
+    let file=path.ends_with("/fixture/Schedule.txt");
+    assert!(root || file);
+    match method.as_str() {
+        "PROPFIND" => {
+            let folder=if root {format!("<response><href>{path}</href><propstat><prop><resourcetype><collection/></resourcetype></prop><status>HTTP/1.1 200 OK</status></propstat></response>")}else{String::new()};
+            let item=if !versions.is_empty() && (file || headers["depth"]=="1") {
+                let resource=if file {path.to_owned()}else{format!("{path}/Schedule.txt")};
+                format!("<response><href>{resource}</href><propstat><prop><resourcetype/><getetag>{etag}</getetag></prop><status>HTTP/1.1 200 OK</status></propstat></response>")
+            }else{String::new()};
+            (StatusCode::MULTI_STATUS,format!(r#"<multistatus xmlns="DAV:">{folder}{item}</multistatus>"#)).into_response()
+        }
+        "GET" if file => ([("etag",etag)],versions.last().unwrap().clone()).into_response(),
+        "PUT" if file => {
+            if versions.is_empty() { assert_eq!(headers["if-none-match"],"*"); }
+            else { assert_eq!(headers["if-match"],etag); }
+            versions.push(content);
+            (StatusCode::CREATED,[("etag",format!("\"v{}\"",versions.len()))]).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn mount(pool:&sqlx::PgPool,agent:i32,key:&Encryption)->(tokio::task::JoinHandle<()>,Versions) {
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base=format!("http://{}",listener.local_addr().unwrap());
+    let versions=Versions::default();
+    let app=Router::new().fallback(files).with_state(versions.clone());
+    let server=tokio::spawn(async move {axum::serve(listener,app).await.unwrap()});
+    sqlx::query(r#"WITH service AS (
+        INSERT INTO services(code,label,description,connection_schema,file_share_config)
+        VALUES('notes-box','Shared notes','','{"params":{"login":{"type":"string"},"password":{"type":"password"}}}',$1)
+        RETURNING id), account AS (
+        INSERT INTO connections(service_id,agent_id,active) SELECT id,$2,true FROM service RETURNING id)
+        INSERT INTO connection_params(connection_id,param_name,param_value)
+        SELECT id,'login','fixture' FROM account UNION ALL SELECT id,'password',$3 FROM account"#)
+        .bind(json!({"service":"nextcloud","base_url":base,"param_map":{"login":"login","password":"password"}}))
+        .bind(agent).bind(key.encrypt("synthetic")).execute(pool).await.unwrap();
+    (server,versions)
 }

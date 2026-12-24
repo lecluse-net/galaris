@@ -20,6 +20,7 @@ CROSS JOIN LATERAL (
          strpos(lower(coalesce(candidate.filename,'')),lower($4)) AS filename,
          CASE WHEN $5 THEN strpos(lower(candidate.search_text),lower($4)) ELSE 0 END AS body
 ) pos
-WHERE acl.allowed AND (pos.title>0 OR pos.filename>0 OR pos.body>0)
+WHERE (acl.allowed OR (candidate.owner_agent_id=$3 AND $8::text IS NOT NULL AND starts_with(candidate.creation_key,$8)))
+  AND (pos.title>0 OR pos.filename>0 OR pos.body>0)
 ORDER BY (pos.title>0) DESC, (pos.filename>0) DESC, lower(candidate.title),candidate.id
 LIMIT $6 OFFSET $7

@@ -11,6 +11,8 @@ mod memory;
 mod memory_search;
 mod messenger;
 mod portraits;
+#[cfg(target_os = "linux")]
+mod private_files;
 mod search_approval;
 mod search;
 mod review;
@@ -1169,6 +1171,8 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         let role:i32=sqlx::query_scalar("INSERT INTO public.roles(code) VALUES ($1) RETURNING id")
             .bind(format!("docs-{}",Uuid::new_v4())).fetch_one(&mut *tx).await?;
         sqlx::query("INSERT INTO public.assignments (user_id,role_id,is_default) VALUES ($1,$2,true)").bind(owner).bind(role).execute(&mut *tx).await?;
+        #[cfg(target_os = "linux")]
+        Box::pin(private_files::exercise(&mut tx, &context, role, accounts[1])).await?;
         {
             let mut probe = tx.begin().await?;
             sqlx::query("INSERT INTO public.role_privileges(role_id,privilege_id) SELECT $1,id FROM public.privileges WHERE code='MEMORY_ACCESS'")
@@ -1328,6 +1332,22 @@ async fn postgres_work_documentation_reads_require_both_accounts_and_bound_sourc
         }
         sqlx::query("UPDATE public.documents SET search_text='Été Second' WHERE id=$1").bind(document).execute(&mut *tx).await?;
         let discover=catalogue(&mut tx,&context).await?;
+        let search = discover.iter().find(|d| d.name=="file_search").unwrap();
+        let folder_uri = format!("document://folders/{folder}/");
+        for (base, query, mode, expected) in [
+            ("document://folders/", "sources", "name", &folder_uri),
+            (folder_uri.as_str(), "calendrier", "name", &uri),
+            (folder_uri.as_str(), "été", "text", &uri),
+        ] {
+            let call = EffectCall { turn_id:Uuid::new_v4(), operation_id:Uuid::new_v4(),
+                tool_call_id:"scoped-search".into(), tool_name:search.name.clone(), policy:search.policy,
+                arguments:json!({"uri":base,"query":query,"mode":mode}).as_object().unwrap().clone() };
+            let Outcome::Completed(value) = invoke(&mut tx,&context,&search.binding,&call).await?
+                else { panic!("folder search failed") };
+            let page:Value=serde_json::from_str(value.as_str().unwrap())?;
+            assert_eq!(page["hits"][0]["resource"]["uri"],expected.as_str(),"{page}");
+            verify_receipt(&mut tx,&context,&search.binding,&call,&value).await?;
+        }
         for (name,args) in [("file_schemes",json!({})),("file_search",json!({"uri":"galaris://work/","query":"synthetic work"})),("file_search",json!({"uri":"document://","query":"calendrier"})),("file_search",json!({"uri":uri,"query":"Été","mode":"text"}))]{
             let def=discover.iter().find(|def|def.name==name).expect(name);
             let call=EffectCall{turn_id:Uuid::new_v4(),operation_id:Uuid::new_v4(),tool_call_id:name.into(),tool_name:name.into(),policy:def.policy,arguments:args.as_object().unwrap().clone()};

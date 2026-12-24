@@ -79,7 +79,7 @@ async fn binding(
 
 async fn download(
     client: Transport,
-    entry: &crate::bridge::nextcloud::Entry,
+    entry: &crate::bridge::file_locator::Entry,
     encoded: &str,
 ) -> Result<Body, ApiError> {
     let body = match client {
@@ -227,12 +227,7 @@ async fn remove(
         .pop()
         .filter(|e| e.path == path && !e.directory)
         .ok_or_else(unavailable)?;
-    match client {
-        Transport::Nextcloud(dav) => dav.mutate(&entry, None).await,
-        Transport::Samba(smb) => smb.mutate(&entry, None).await,
-        _ => return Err(unavailable()),
-    }
-    .map_err(external)?;
+    client.mutate(&entry, None).await.map_err(external)?;
     crate::app::connection::resources::forget(&mut tx, id, "file", &path).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -268,12 +263,7 @@ async fn rename(
         .pop()
         .filter(|e| e.path == path)
         .ok_or_else(unavailable)?;
-    match client {
-        Transport::Nextcloud(dav) => dav.mutate(&entry, Some(&name)).await,
-        Transport::Samba(smb) => smb.mutate(&entry, Some(&name)).await,
-        _ => return Err(unavailable()),
-    }
-    .map_err(external)?;
+    client.mutate(&entry, Some(&name)).await.map_err(external)?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

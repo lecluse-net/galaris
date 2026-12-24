@@ -104,6 +104,7 @@ impl DeepTools {
             .iter()
             .find(|entry| entry.name == name)
             .ok_or(DENIED)?
+            .for_call(&arguments)
             .binding
             .requires_approval();
         if needs_approval {
@@ -115,7 +116,7 @@ impl DeepTools {
             return Err(DENIED);
         }
         let entries = Box::pin(self.grant.recheck(&mut tx, &self.context, &self.key)).await?;
-        let entry = entries.iter().find(|d| d.name == name).ok_or(DENIED)?;
+        let entry = &entries.iter().find(|d| d.name == name).ok_or(DENIED)?.for_call(&arguments);
         let call = EffectCall {
             turn_id: turn,
             operation_id: Uuid::new_v4(),
@@ -125,9 +126,41 @@ impl DeepTools {
             policy: entry.policy,
         };
         accounting::require_pending(&mut tx, &self.key, &call).await?;
+        let mut attachment = None;
+        let mut remote = None;
+        use crate::app::mcp::native::{file_read_plan, READ_UNAVAILABLE};
+        if let Some(plan) = Box::pin(file_read_plan(&mut tx, &self.context, &entry.binding, &call, &self.key)).await? {
+            remaining(&budget)?;
+            tx.commit().await.map_err(|_| STORAGE)?;
+            let result = tokio::select! {
+                biased;
+                _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
+                result = Box::pin(plan.execute()) => result,
+            };
+            tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('galaris-deep-effects:' || $1, 0))")
+                .bind(turn.to_string()).execute(&mut *tx).await.map_err(|_| STORAGE)?;
+            let (fresh_budget, fresh_log) = admission(&mut tx, &self.key, &self.claim).await?;
+            if fresh_budget != budget || fresh_log != stored { return Err(DENIED); }
+            accounting::require_pending(&mut tx, &self.key, &call).await?;
+            Box::pin(self.grant.recheck(&mut tx, &self.context, &self.key)).await?;
+            let fresh = Box::pin(file_read_plan(&mut tx, &self.context, &entry.binding, &call, &self.key)).await?
+                .ok_or(DENIED)?;
+            if fresh.signature != plan.signature { return Err(DENIED); }
+            attachment = Some(plan.signature);
+            remote = Some(match result {
+                Ok(value) => (Value::String(value.to_string()), false),
+                Err(InferenceError::Forbidden | InferenceError::InvalidRequest(_)) =>
+                    (Value::String(READ_UNAVAILABLE.into()), true),
+                Err(error) => return Err(error),
+            });
+        }
         budget["tool_calls_used"] = json!(remaining(&budget)?);
         log.prepare(call.clone()).map_err(|_| DENIED)?;
-        let (mut tx, content, rejected, approval) = if entry.offered_without_approval(name) {
+        let (mut tx, content, rejected, approval) = if let Some((value, rejected)) = remote {
+            log.start(&call).map_err(|_| DENIED)?;
+            (tx, value, rejected, None)
+        } else if entry.offered_without_approval(name) {
             log.start(&call).map_err(|_| DENIED)?;
             match Box::pin(invoke_with_approval(
                 &mut tx,
@@ -152,7 +185,7 @@ impl DeepTools {
             binding: entry.binding.clone(),
             approval,
             catalogue_change: None,
-            attachment: None,
+            attachment,
             memory_query: None,
         };
         let rendered = text(&receipt, &entries);
@@ -198,6 +231,7 @@ pub(crate) async fn receipts(
     }
     let mut verified = Vec::new();
     let mut lists = Vec::new();
+    let mut observations = Vec::new();
     let mut reported_missing = BTreeSet::new();
     for call in log.calls() {
         let Recovery::ReuseReceipt { receipt, .. } = log.recovery(call).map_err(|_| DENIED)? else {
@@ -243,6 +277,8 @@ pub(crate) async fn receipts(
             ))
             .await?;
             lists.push(verified.len());
+        } else if matches!(call.tool_name.as_str(), "file_read" | "file_info" | "file_list" | "file_search") {
+            observations.push(verified.len());
         } else {
             Box::pin(item.verify(tx, context, key)).await?;
             if call.tool_name == DirectoryRead::Members.name()
@@ -253,6 +289,9 @@ pub(crate) async fn receipts(
             }
         }
         verified.push(item);
+    }
+    for index in observations {
+        Box::pin(verified[index].verify_before(tx, context, key, &verified[index+1..])).await?;
     }
     for index in lists {
         if !current_list_visible(

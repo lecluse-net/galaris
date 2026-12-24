@@ -221,7 +221,7 @@ async fn run_forced_claude_work(effort: &str, journey: Journey) {
                 }
                 Box::pin(pause::finish(&pool,work,&calls)).await;
             }
-            Journey::Writes => Box::pin(writes::journey(&pool,client,base,agent,&bearer,slot,owner,role)).await,
+            Journey::Writes => Box::pin(writes::journey(&pool,client,base,agent,&bearer,slot,owner,role,&encryption)).await,
             Journey::Calendar => Box::pin(calendar::journey(&pool,client,base,agent,&bearer,slot)).await,
             Journey::Console => Box::pin(console::journey(&pool,client,base,agent,&bearer,&encryption,slot)).await,
             Journey::Documents => Box::pin(documents::journey(&pool,client,base,agent,&bearer,slot)).await,

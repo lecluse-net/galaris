@@ -384,7 +384,21 @@ async fn postgres_claude_deep_native_document_receipt_is_submission_bound()
         requester: room.requester,
         key: Some(key.clone()),
     };
+    let _registry = crate::app::mcp::native::install_test_documentation(room.agent_id,
+        crate::app::documentation::Snapshots::fixture(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("app/mcp/fixtures/documentation"), false));
     let (_, entries) = Grant::resolve(&mut tx, &ctx, &key).await?;
+    let list = entries.iter().find(|e| e.name == "file_list").expect("file_list");
+    let mut explore = EffectCall {
+        turn_id: a.submission_id, operation_id: Uuid::new_v4(), tool_call_id: "discover".into(),
+        tool_name: list.name.clone(), policy: list.policy, arguments: Default::default(),
+    };
+    let Outcome::Completed(root) = invoke(&mut tx, &ctx, &list.binding, &explore).await?
+        else { panic!("Deep root discovery failed") };
+    assert_eq!(serde_json::from_str::<Value>(root.as_str().unwrap())?["uri"], "galaris://");
+    verify_receipt(&mut tx, &ctx, &list.binding, &explore, &root).await?;
+    explore.arguments.insert("cursor".into(), json!("1"));
+    assert!(matches!(invoke(&mut tx, &ctx, &list.binding, &explore).await?, Outcome::Rejected(_)));
     let def = entries
         .iter()
         .find(|e| e.name == "file_create")

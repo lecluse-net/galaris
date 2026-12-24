@@ -9,7 +9,7 @@ use crate::core::storage::{self, DiskError, DiskIdentity, FileRegistration, file
 
 const MAX_BYTES: usize = 100_000_000;
 mod directory;
-pub(crate) use directory::read;
+pub(crate) use directory::{allowed, read, search_names};
 mod passages;
 mod semantic;
 pub(crate) use semantic::Search;

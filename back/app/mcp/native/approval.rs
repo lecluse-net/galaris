@@ -664,8 +664,8 @@ pub(super) async fn proposal(
             if binding.context_hash != Some(service_skill::signature(&target, connection)) {
                 return Err(InferenceError::Forbidden);
             }
-        } else {
-            crate::app::document::work_files::data::validate_creation(tx, input.clone()).await?;
+        } else if !crate::app::file_share::tools::connected_creation(input) {
+            crate::app::file_share::creation::validate(tx, claim.agent_id, active.requester_user_id, input).await?;
         }
     } else if let Some(query) = proposal.read().administration() {
         let (service, connection, permit) =

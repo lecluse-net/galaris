@@ -94,7 +94,7 @@ impl Observation<'_> {
         Ok(())
     }
 
-    async fn enqueue(
+    pub(super) async fn enqueue(
         self,
         db: &mut PgConnection,
         payload: serde_json::Value,

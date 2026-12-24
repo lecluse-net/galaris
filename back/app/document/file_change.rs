@@ -112,7 +112,7 @@ async fn lock(
     Ok(row)
 }
 
-fn edit(source: &str, args: &Value, text: &str) -> Result<String, InferenceError> {
+pub(crate) fn edit(source: &str, args: &Value, text: &str) -> Result<String, InferenceError> {
     let first = args["start_line"].as_u64().ok_or(INVALID)?;
     let last = args["end_line"].as_u64().ok_or(INVALID)?;
     if first == 0 || first > last {

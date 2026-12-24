@@ -278,6 +278,12 @@ impl Grant {
 pub(crate) fn text(receipt: &ToolReceipt, entries: &[Definition]) -> String {
     let content = &receipt.content;
     let call = &receipt.call;
+    if receipt.rejected && call.tool_name == "file_create"
+        && call.arguments.get("path").is_some_and(|path| path == "file://")
+        && approval::is_invalid_message(&receipt.binding, content.as_str().unwrap_or_default())
+    {
+        return "Use file:// with a separate filename and nonempty UTF-8 text up to 2 MB. Omit document_format. Private files are immutable.".into();
+    }
     if receipt.rejected && content == PROJECT_REJECTED && call.tool_name == "project_create"
         && !["project_id", "parent_id"].iter().any(|key| call.arguments.get(*key).is_some_and(|v| !v.is_null()))
     {
@@ -342,6 +348,9 @@ fn argument_hint(name: &str, schema: &Value, arguments: &Map<String, Value>) -> 
     }
     if name == "file_list" {
         return "Supply uri with an authorized collection from file_schemes, such as galaris://work/ when available. Do not use a local path.".into();
+    }
+    if name == "file_search" {
+        return "Use file:// or document://folders/ for a name, a returned Document folder for text, or the exact URI of a private text file for passages. Continue with the same uri, query and cursor.".into();
     }
     if name.starts_with("file_") && name != "file_create" && name != "file_schemes" {
         let field = if matches!(name, "file_copy" | "file_move" | "file_to_pdf") { "source" } else { "uri" };
@@ -467,8 +476,8 @@ impl WorkTools {
             let receipts = checkpoint::open_tools(
                 &mut tx, claim.work_id, previous, claim.run_id, &proof, key,
             ).await?;
-            for receipt in &receipts {
-                Box::pin(receipt.verify(&mut tx, &context, key)).await?;
+            for (i, receipt) in receipts.iter().enumerate() {
+                Box::pin(receipt.verify_before(&mut tx, &context, key, &receipts[i+1..])).await?;
             }
             checkpoint::save_tools(&mut tx, claim, lease, &receipts, key, |_| Ok(None)).await?;
             Some(receipts.len())

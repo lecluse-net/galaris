@@ -40,14 +40,22 @@ async fn page(
         .fetch_all(&mut **tx)
         .await
         .map_err(storage)?;
-    let next = (rows.len() > limit).then(|| rows[limit - 1].0);
-    Ok((
-        rows.into_iter()
-            .take(limit)
-            .map(|(_, v)| work_files::descriptor(v))
-            .collect(),
-        next,
-    ))
+    let mut bytes = 0;
+    let mut entries = Vec::new();
+    let mut last = None;
+    let total = rows.len();
+    for (id, value) in rows.into_iter().take(limit) {
+        let entry = work_files::descriptor(value);
+        bytes += entry.to_string().len() + entry["name"].to_string().len() + 200;
+        if bytes > 40_000 {
+            if entries.is_empty() { return Err(INVALID); }
+            break;
+        }
+        entries.push(entry);
+        last = Some(id);
+    }
+    let next = last.filter(|_| entries.len() < total);
+    Ok((entries, next))
 }
 
 pub(in crate::app::document) async fn collection(

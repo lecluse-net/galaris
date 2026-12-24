@@ -15,7 +15,17 @@ pub(crate) fn required(call: &EffectCall, binding: &Binding) -> bool {
         || native::browser::needs_observation(binding)
 }
 
+pub(crate) async fn mounted_file(
+    tx: &mut Tx<'_>, context: &Context, call: &EffectCall, binding: &Binding,
+) -> Result<bool, InferenceError> {
+    if !matches!(context, Context::Work { .. }) || !native::file_read_candidate(binding,call) {
+        return Ok(false);
+    }
+    crate::app::file_share::tools::mounted(tx,binding.agent,&call.arguments).await
+}
+
 pub(crate) enum Probe {
+    File(Box<crate::app::file_share::tools::Plan>),
     Attachment(Box<crate::app::file_share::archive_read::Plan>),
     Console(Box<console::Probe>),
     Command(Box<console::CommandPlan>),
@@ -32,6 +42,9 @@ impl Probe {
         call: &EffectCall,
         key: &Encryption,
     ) -> Result<Self, InferenceError> {
+        if let Some(plan) = Box::pin(native::file_read_plan(tx, context, binding, call, key)).await? {
+            return Ok(Self::File(Box::new(plan)));
+        }
         if matches!(call.tool_name.as_str(), "file_read" | "file_info") {
             let plan = Box::pin(native::attachment_plan(tx, context, binding, call)).await?;
             return Ok(Self::Attachment(Box::new(plan)));
@@ -65,6 +78,7 @@ impl Probe {
     pub(crate) fn signature(&self) -> Value {
         match self {
             Self::Attachment(plan) => json!(plan.signature()),
+            Self::File(plan) => json!(plan.signature),
             Self::Console(probe) => json!(probe.binding),
             // Re-admission verifies the full account digest in Binding.
             Self::Command(_) => Value::Null,
@@ -80,6 +94,12 @@ impl Probe {
         shutdown: &CancellationToken,
     ) -> Result<Outcome, InferenceError> {
         let value = match self {
+            Self::File(plan) => return match Box::pin(plan.execute()).await {
+                Ok(value) => Ok(Outcome::Completed(Value::String(value.to_string()))),
+                Err(InferenceError::Forbidden | InferenceError::InvalidRequest(_)) =>
+                    Ok(Outcome::Rejected(Value::String(READ_UNAVAILABLE.into()))),
+                Err(error) => Err(error),
+            },
             Self::Attachment(plan) => {
                 let state = crate::core::http::AppState {
                     pool: pool.clone(),

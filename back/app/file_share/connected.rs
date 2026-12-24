@@ -57,8 +57,8 @@ pub(super) async fn bound_account(
         .map(|client| (binding, client)))
 }
 
-/// Prove both sides of a rename under the same account locks. Affine is
-/// metadata-only and is deliberately absent from this write check.
+/// Bind both locators to the same live account. Operation support comes
+/// from the resource descriptor and transport.
 pub(super) async fn writable(
     db: &mut PgConnection,
     agent: i32,
@@ -69,18 +69,12 @@ pub(super) async fn writable(
     if !runtime::lock_file_account(db, agent, current.connection_id).await? {
         return Ok(false);
     }
-    let locators: Vec<_> = std::iter::once(uri).chain(target).collect();
-    let bindings = sqlx::query_as::<_, MediaBinding>(concat!(
-        "SELECT binding.* FROM (SELECT uri,split_part(uri,'://',1) AS scheme
-         FROM unnest($2::text[]) uri) source CROSS JOIN LATERAL (",
-        include_str!("connected_binding.sql"),
-        ") binding",
-    ))
-    .bind(agent)
-    .bind(&locators)
-    .fetch_all(db)
-    .await?;
-    Ok(bindings.len() == locators.len() && bindings.iter().all(|row| row == current))
+    for locator in std::iter::once(uri).chain(target.filter(|target| *target != uri)) {
+        if binding(db, agent, locator).await?.as_ref() != Some(current) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) async fn account(
@@ -288,12 +282,14 @@ pub(super) enum Transport {
     Affine(crate::bridge::affine::Blobs),
 }
 
+mod operations;
+
 impl Transport {
     pub(super) async fn browse(
         &self,
         path: &str,
         list: bool,
-    ) -> Result<Vec<crate::bridge::nextcloud::Entry>, axum::http::StatusCode> {
+    ) -> Result<Vec<crate::bridge::file_locator::Entry>, axum::http::StatusCode> {
         match self {
             Self::Plugin(files) => files.browse(path, list).await,
             Self::Nextcloud(dav) => dav.browse(path, list).await,

@@ -113,10 +113,7 @@ const BUSINESS: &[&str] = &[
     "SKILL_EDIT",
 ];
 const MAIL: &[&str] = &["MAIL_ACCESS", "MAIL_EDIT"];
-const MUTABLE: &[&str] = &[
-    "append", "copy", "create", "delete", "edit", "info", "list", "move", "rename", "read",
-    "search", "write",
-];
+use crate::bridge::file_locator::{MUTABLE, NAMED_FILES};
 const MESSENGER: &[&str] = &["copy", "info", "list", "read", "search", "write"];
 
 fn native(code: &str, label: &str, example: &str, caps: &[&str]) -> Value {
@@ -163,13 +160,13 @@ impl Target {
             .await
     }
 
-    fn description(&self, plugins: &[String]) -> Option<Value> {
+    fn description(&self, signed_files: bool) -> Option<Value> {
         let protocol = self.protocol.as_str();
         let mut caps = match protocol {
             "nextcloud" | "samba" => MUTABLE.to_vec(),
             "affine" => vec!["copy", "create", "info", "read", "write"],
-            "mail" => vec!["copy", "info", "list", "read"],
-            _ if plugins.contains(&self.protocol) => vec!["copy", "info", "list", "read"],
+            "mail" => NAMED_FILES.to_vec(),
+            _ if signed_files => NAMED_FILES.to_vec(),
             _ => vec![],
         };
         let files = !caps.is_empty();
@@ -200,6 +197,23 @@ impl Target {
  "recommended_listing_limit":(protocol=="samba").then_some(500)}),
         )
     }
+}
+
+/// Use the same scheme descriptions as the browser. A root must resolve
+/// to one account without disambiguating a mailbox or a conversation.
+pub(super) async fn connected_roots(
+    db: &mut sqlx::PgConnection, agent: i32,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let mut roots = Vec::new();
+    for target in Target::visible(db, agent, true, false).await? {
+        let uri = format!("{}://", target.code);
+        if super::connected::binding(db, agent, &uri).await?.is_some()
+            && let Some(description) = target.description(target.protocol.contains('.'))
+        {
+            roots.push(description);
+        }
+    }
+    Ok(roots)
 }
 
 #[derive(Deserialize)]
@@ -298,7 +312,7 @@ async fn schemes(
     }
     let targets = Target::visible(&mut db, agent, files, mail).await?;
     db.commit().await?;
-    let plugins = if targets.iter().any(|t| {
+    let plugins: Vec<String> = if targets.iter().any(|t| {
         !matches!(
             t.protocol.as_str(),
             "" | "affine" | "nextcloud" | "samba" | "mail"
@@ -313,7 +327,7 @@ async fn schemes(
         Vec::new()
     };
     for target in targets {
-        if let Some(value) = target.description(&plugins) {
+        if let Some(value) = target.description(plugins.contains(&target.protocol)) {
             list.insert(target.code, value);
         }
     }
@@ -332,17 +346,17 @@ mod tests {
             messenger: true,
             indexing: "recursive".into(),
         };
-        let value = target.description(&[]).unwrap();
+        let value = target.description(false).unwrap();
         assert_eq!(value["recommended_listing_limit"], 500);
         assert_eq!(value["file_indexing_mode"], "recursive");
         assert_eq!(value["capabilities"], json!(MUTABLE));
         target.protocol.clear();
-        let journal = target.description(&[]).unwrap();
+        let journal = target.description(false).unwrap();
         assert_eq!(journal["file_indexing_mode"], "excluded");
         assert_eq!(journal["root_listable"], false);
         assert_eq!(journal["capabilities"], json!(MESSENGER));
         target.messenger = false;
-        assert!(target.description(&[]).is_none());
+        assert!(target.description(false).is_none());
     }
 
     #[tokio::test]

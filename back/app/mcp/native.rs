@@ -307,6 +307,20 @@ impl Binding {
 }
 
 impl Definition {
+    /// An external create needs a durable dispatch claim even under a
+    /// local allow. The proposal binds the live requester to its context.
+    pub(crate) fn for_call(&self, args: &serde_json::Map<String,Value>) -> Self {
+        let mut entry = self.clone();
+        if self.name == caps::FILE_CREATE.name && !self.binding.ask
+            && self.binding.context_hash.is_none()
+            && crate::app::file_share::tools::connected_path(args.get("path"))
+        {
+            entry.binding.ask = true;
+            entry.binding.requester = None;
+        }
+        entry
+    }
+
     pub(crate) fn offered_without_approval(&self, name: &str) -> bool {
         self.name == name && !self.binding.ask
     }
@@ -453,8 +467,29 @@ enum Permit {
     Contact(contact::Permit),
 }
 
+/// Creation and publication in the Work ledger share the receipt transaction,
+/// including when a previously approved operation is resumed.
+pub(crate) async fn create_file(
+    tx: &mut Tx<'_>,
+    agent: i32,
+    requester: Option<i32>,
+    origin: crate::app::file_share::creation::Origin,
+    operation: Uuid,
+    args: Value,
+) -> Result<String, InferenceError> {
+    use crate::app::file_share::creation::{self, Origin};
+    let (value, title) = creation::create(tx, agent, requester, origin, operation, args).await?;
+    if let Origin::Work(work) = origin {
+        let uri = value["uri"].as_str().ok_or(InferenceError::Storage)?;
+        crate::app::work::inference::tool_effects::record_file(
+            tx, work, operation, uri, &title, "file_create", 1,
+        ).await?;
+    }
+    Ok(value.to_string())
+}
+
 fn file_creation_schema() -> Value {
-    serde_json::json!({"type":"object","properties":{"path":{"type":"string","enum":["data://","document://"]},"content":{"type":"string"},"name":{"type":"string"},"document_format":{"type":"string","enum":["text","data","dataset"]},"encoding":{"type":"string","enum":["utf-8","base64"]}},"required":["path","content"],"additionalProperties":false})
+    serde_json::json!({"type":"object","properties":{"path":{"type":"string","maxLength":4224,"description":"Exact create_path returned by file_schemes, file_info or file_list."},"content":{"type":"string"},"name":{"type":"string"},"document_format":{"type":"string","enum":["text","data","dataset"]},"encoding":{"type":"string","enum":["utf-8","base64"]}},"required":["path","content"],"additionalProperties":false})
 }
 
 impl Tool {
@@ -1293,6 +1328,7 @@ impl Tool {
                 };
                 permit = permit.with_private_memory(allowed);
                 permit.memory_origin = origin;
+                permit.file_tools = matches!(context, Context::Deep { key: Some(_), .. } | Context::Work { .. });
                 (
                     permit.service,
                     permit.connection,
@@ -1968,6 +2004,31 @@ pub(crate) async fn verify(
     admit(tx, context, binding, call).await.map(|_| ())
 }
 
+fn file_read_candidate(binding: &Binding, call: &EffectCall) -> bool {
+    !binding.ask && call.policy == EffectPolicy::Read
+        && matches!(call.tool_name.as_str(), "file_list" | "file_info" | "file_read" | "file_search")
+        && call.arguments.contains_key("uri")
+        && !crate::app::file_share::archive_read::handles(&call.arguments)
+}
+
+pub(crate) async fn file_read_plan(
+    tx: &mut Tx<'_>, context: &Context, binding: &Binding, call: &EffectCall, key: &Encryption,
+) -> Result<Option<crate::app::file_share::tools::Plan>, InferenceError> {
+    if !file_read_candidate(binding,call) {
+        return Ok(None);
+    }
+    let (requester,account) = match Box::pin(admit(tx, context, binding, call)).await?.1 {
+        Permit::Source(_, accounts) => {
+            let Some(user) = binding.requester else {return Ok(None)};
+            (user,accounts.primary)
+        }
+        Permit::DocumentRead(permit) => (permit.search_user(), (permit.service,permit.connection)),
+        _ => return Err(InferenceError::Forbidden),
+    };
+    Box::pin(crate::app::file_share::tools::Plan::prepare(tx, binding.agent,
+        requester, account, &call.tool_name, &call.arguments, key)).await
+}
+
 pub(crate) async fn attachment_plan(
     tx: &mut Tx<'_>, context: &Context, binding: &Binding, call: &EffectCall,
 ) -> Result<crate::app::file_share::archive_read::Plan, InferenceError> {
@@ -2220,6 +2281,19 @@ pub(crate) async fn verify_receipt_with_key(
     }
     if call.policy == EffectPolicy::Read {
         #[cfg(target_os = "linux")]
+        if binding.name == caps::DocumentRead::Search.tool().name
+            && call.arguments.get("uri").and_then(Value::as_str) == Some("file://")
+            && let Some(text) = result.as_str().filter(|s| s.starts_with('{'))
+        {
+            let (_, Permit::DocumentRead(permit)) = admit(tx, context, binding, call).await?
+                else { return Err(InferenceError::Forbidden) };
+            let page = serde_json::from_str(text).map_err(|_| InferenceError::Forbidden)?;
+            let verified = Box::pin(crate::app::file_share::managed::search_names(
+                tx, binding.agent, permit.search_user(), &Value::Object(call.arguments.clone()), Some(&page),
+            )).await?;
+            return (verified == text).then_some(()).ok_or(InferenceError::Forbidden);
+        }
+        #[cfg(target_os = "linux")]
         if binding.name == caps::FILE_LIST.name
             && call.arguments.get("uri").and_then(Value::as_str) == Some("file://")
             && let Some(text) = result.as_str().filter(|s| s.starts_with('{'))
@@ -2319,8 +2393,10 @@ pub(crate) async fn verify_receipt_with_key(
         if result == INVALID_TOOL_ARGUMENTS || result == approval::invalid_message(binding) {return Ok(());}
         let response:Value=serde_json::from_str(result.as_str().ok_or(InferenceError::Forbidden)?)
             .map_err(|_|InferenceError::Forbidden)?;
-        return crate::app::document::work_files::data::verify_deep(tx,binding.agent,claim.submission_id,
-            call.operation_id,response["uri"].as_str().ok_or(InferenceError::Forbidden)?).await;
+        use crate::app::file_share::creation::{self, Origin};
+        return creation::verify(tx, binding.agent, binding.requester, Origin::Deep(claim.submission_id),
+            call.operation_id, &Value::Object(call.arguments.clone()),
+            response["uri"].as_str().ok_or(InferenceError::Forbidden)?).await;
     }
     if matches!(context, Context::Conversation { .. }) {
         return match permit {
@@ -2419,11 +2495,14 @@ pub(crate) async fn verify_receipt_with_key(
     if matches!(permit, Permit::CreateFile) && result.as_str().is_some_and(|s| s.starts_with('{')) {
         let value: Value = serde_json::from_str(result.as_str().ok_or(InferenceError::Forbidden)?)
             .map_err(|_| InferenceError::Forbidden)?;
-        return crate::app::document::work_files::data::verify(
+        use crate::app::file_share::creation::{self, Origin};
+        return creation::verify(
             tx,
             binding.agent,
-            claim.work_id,
+            binding.requester,
+            Origin::Work(claim.work_id),
             call.operation_id,
+            &Value::Object(call.arguments.clone()),
             value["uri"].as_str().ok_or(InferenceError::Forbidden)?,
         )
         .await;
@@ -2533,7 +2612,7 @@ pub(crate) async fn verify_receipt_with_key(
 
 const INVALID_TOOL_ARGUMENTS: &str = "Invalid tool arguments. Check the input schema.";
 const PROJECT_REJECTED: &str = "Project task unavailable or changed. Check current access and version.";
-const READ_UNAVAILABLE: &str = "Resource unavailable in this agent's scope. Use a current reference from an authorized listing. Do not retry this reference or infer that the resource exists.";
+pub(crate) const READ_UNAVAILABLE: &str = "Resource unavailable in this agent's scope. Use a current reference from an authorized listing. Do not retry this reference or infer that the resource exists.";
 
 async fn dispatch(
     tx: &mut Tx<'_>,
@@ -2548,7 +2627,8 @@ async fn dispatch(
     let admitted = admit(tx, context, binding, call).await?;
     // Only these lookups have no external effect. Admission, lease and
     // binding errors above must still stop the turn.
-    let lookup = matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+    let lookup = matches!(context, Context::Deep { key: Some(_), .. }) && matches!(admitted.1, Permit::DocumentRead(_))
+        || matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
         && matches!(admitted.1, Permit::Inspect(..) | Permit::Process(..) | Permit::DocumentRead(_) | Permit::Analysis(_));
     if lookup {
         return match Box::pin(dispatch_admitted(
@@ -2595,25 +2675,24 @@ async fn dispatch_admitted(
         }
         // The worker must hold the directory guard through the outer commit.
         Permit::CreateServiceSkill(_) => return Err(InferenceError::Forbidden),
-        Permit::CreateFile if let Context::Deep { claim, key: Some(_), .. } = context => {
-            match crate::app::document::work_files::data::create_deep(tx,binding.agent,claim.submission_id,
-                call.operation_id,Value::Object(call.arguments.clone())).await {
-                Ok(value) => Outcome::Completed(Value::String(value)),
-                Err(InferenceError::InvalidRequest(_)) => Outcome::Rejected(Value::String(approval::invalid_message(binding).into())),
-                Err(error) => return Err(error),
-            }
-        }
         Permit::CreateFile => {
-            let (claim, _) = context.work()?;
-            if let Some(leaf) = context.lock(tx).await?.leaf()
-                && !plan::inventory_creation(tx, leaf.root, claim.work_id, call).await?
-            {
-                return Ok(invalid());
-            }
-            match crate::app::work::inference::tool_effects::create_file(
+            use crate::app::file_share::creation::Origin;
+            let origin = if let Context::Deep { claim, key: Some(_), .. } = context {
+                Origin::Deep(claim.submission_id)
+            } else {
+                let (claim, _) = context.work()?;
+                if let Some(leaf) = context.lock(tx).await?.leaf()
+                    && !plan::inventory_creation(tx, leaf.root, claim.work_id, call).await?
+                {
+                    return Ok(invalid());
+                }
+                Origin::Work(claim.work_id)
+            };
+            match create_file(
                 tx,
                 binding.agent,
-                claim.work_id,
+                binding.requester,
+                origin,
                 call.operation_id,
                 Value::Object(call.arguments.clone()),
             )
@@ -2748,7 +2827,8 @@ async fn dispatch_admitted(
             // a provider from a cursor or rewrite the signed call arguments.
             let mut args = call.arguments.clone();
             if read.name() == caps::FILE_LIST.name
-                && matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+                && (matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded)
+                    || matches!(context, Context::Deep { key: Some(_), .. }))
                 && !args.contains_key("uri") && !args.contains_key("cursor")
             {
                 args.insert("uri".into(), Value::String("galaris://".into()));

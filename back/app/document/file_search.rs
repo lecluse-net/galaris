@@ -13,10 +13,10 @@ const INVALID: InferenceError = InferenceError::InvalidRequest("Invalid native f
 
 pub(super) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["uri","query"],"properties":{
-        "uri":{"type":"string","maxLength":128},"query":{"type":"string","minLength":1,"maxLength":256},
+        "uri":{"type":"string","maxLength":4224},"query":{"type":"string","minLength":1,"maxLength":256},
         "mode":{"enum":["name","text","semantic",null]},"recursive":{"type":"boolean","default":true},
         "max_results":{"type":["integer","null"],"minimum":1,"maximum":100},
-        "cursor":{"type":"string","maxLength":128},"refresh":{"type":"boolean"}
+        "cursor":{"type":"string","maxLength":8192},"refresh":{"type":"boolean"}
     }})
 }
 
@@ -32,7 +32,9 @@ async fn capabilities(
         caps::DocumentRead::Search.tool(),
     ];
     let policies = caps::tool_policies(tx, permit.service, Some(permit.connection), &tools).await?;
-    Ok(["info", "read", "list", "search"].into_iter().zip(policies)
+    Ok(["info", "read", "list", "search"]
+        .into_iter()
+        .zip(policies)
         .filter_map(|(name, grant)| (grant.effective_state == State::Enabled).then_some(name))
         .collect())
 }
@@ -68,17 +70,63 @@ impl Permit {
 
 pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, InferenceError> {
     let caps = capabilities(tx, permit).await?;
+    use crate::app::connection::capabilities::State;
     let mut schemes = vec![];
+    let mut create = false;
+    let mut changes = Vec::new();
+    if permit.file_tools {
+        use caps::FileChange::{Append, Edit, Rename, Write};
+        let tools = [
+            &caps::FILE_CREATE,
+            Edit.tool(),
+            Write.tool(),
+            Append.tool(),
+            Rename.tool(),
+        ];
+        let grants =
+            caps::tool_policies(tx, permit.service, Some(permit.connection), &tools).await?;
+        for (tool, grant) in tools.iter().zip(grants) {
+            if matches!(grant.effective_state, State::Enabled | State::Ask) {
+                if tool.name == "file_create" {
+                    create = true;
+                } else {
+                    changes.push(tool.name);
+                }
+            }
+        }
+        if !crate::core::authorize::lock_any(
+            tx,
+            permit.user,
+            None,
+            &["DOCUMENT_EDIT", "DOCUMENT_ADMIN"],
+        )
+        .await
+        .map_err(storage)?
+        {
+            changes.clear();
+        }
+    }
+    let scope = if permit.work.is_some() {
+        "Only files created in this Work"
+    } else {
+        "Only writable agent-owned files"
+    };
     if permit.documents && !caps.is_empty() {
         schemes.push(
             json!({"scheme":"document","label":"Galaris document","label_code":null,
             "example":"document://<uuid>","capabilities":caps,"native":true,"root_listable":false,
+            "list_uri":caps.contains(&"list").then_some("document://folders/"),
+            "search_uri":caps.contains(&"search").then_some("document://"),
+            "create_path":create.then_some("document://"),"conditional_tools":changes,"edit_scope":scope,
             "recommended_listing_limit":null,"file_indexing_mode":"excluded"}),
         );
 
         schemes.push(
             json!({"scheme":"data","label":"Galaris Data","label_code":null,
-            "example":"data://<uuid>","capabilities":caps,"native":true,"root_listable":caps.contains(&"list"),
+            "example":"data://<uuid>","capabilities":caps,"native":true,
+            "list_uri":caps.contains(&"list").then_some("data://"),
+            "search_uri":caps.contains(&"search").then_some("data://"),
+            "create_path":create.then_some("data://"),"conditional_tools":changes,"edit_scope":scope,"root_listable":caps.contains(&"list"),
             "recommended_listing_limit":null,"file_indexing_mode":"excluded"}),
         );
     }
@@ -86,8 +134,31 @@ pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, 
         schemes.push(
             json!({"scheme":"galaris","label":"Galaris","label_code":"scheme_galaris",
             "example":"galaris://work/","capabilities":caps,"native":true,
+            "list_uri":caps.contains(&"list").then_some("galaris://"),
             "root_listable":caps.contains(&"list"),"recommended_listing_limit":100,
             "file_indexing_mode":"excluded"}),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if !caps.is_empty()
+        && crate::app::file_share::managed::allowed(tx, permit.agent, permit.user, false).await?
+    {
+        let writable = create
+            && crate::app::file_share::managed::allowed(tx, permit.agent, permit.user, true)
+                .await?;
+        let list = caps.contains(&"list");
+        let search = list && caps.contains(&"search");
+        schemes.push(
+            json!({"scheme":"file","label":"Private files","native":true,
+            "example":"file://<uuid>","capabilities":caps,"root_listable":list,
+            "list_uri":list.then_some("file://"),"search_uri":search.then_some("file://"),
+            "search_mode":"name","create_path":writable.then_some("file://"),
+            "immutable":true,"recommended_listing_limit":50,"file_indexing_mode":"excluded"}),
+        );
+    }
+    if permit.file_tools {
+        schemes.extend(
+            crate::app::file_share::tools::roots(tx, permit.agent, permit.user, (permit.service, permit.connection)).await?,
         );
     }
     if permit.private_memory
@@ -99,7 +170,7 @@ pub(super) async fn schemes(tx: &mut Tx<'_>, permit: &Permit) -> Result<String, 
         let operations: Vec<_> = caps.iter().filter(|op| **op != "list").collect();
         schemes.push(
             json!({"scheme":"memory","label":"Private memory","label_code":null,
-            "example":"memory://","capabilities":operations,"native":true,"root_listable":false,
+            "example":"memory://","search_uri":"memory://","capabilities":operations,"native":true,"root_listable":false,
             "recommended_listing_limit":null,"file_indexing_mode":"excluded"}),
         );
     }
@@ -134,7 +205,22 @@ pub(super) async fn search(
         ))
         .await;
     }
-    if !permit.documents {
+    #[cfg(target_os = "linux")]
+    if uri == "file://" {
+        let caps = capabilities(tx, permit).await?;
+        if !caps.contains(&"list") || !caps.contains(&"search") {
+            return Err(InferenceError::Forbidden);
+        }
+        return crate::app::file_share::managed::search_names(
+            tx,
+            permit.agent,
+            permit.user,
+            input,
+            None,
+        )
+        .await;
+    }
+    if !permit.documents && !uri.starts_with("file://") {
         return Err(InferenceError::Forbidden);
     }
     #[cfg(target_os = "linux")]
@@ -146,6 +232,9 @@ pub(super) async fn search(
         return crate::app::file_share::managed::search(tx, permit.agent, permit.user, id, input)
             .await;
     }
+    if !permit.documents {
+        return Err(InferenceError::Forbidden);
+    }
     if uri.starts_with("data://") {
         return data::search(tx, permit, input).await;
     }
@@ -153,15 +242,6 @@ pub(super) async fn search(
         return Err(INVALID);
     }
     let path = uri.strip_prefix("document://").ok_or(INVALID)?;
-    let id = if path.is_empty() {
-        None
-    } else {
-        Some(work_files::uuid(path)?)
-    };
-    let text = input["mode"]
-        .as_str()
-        .unwrap_or(if id.is_some() { "text" } else { "name" })
-        == "text";
     let query = input["query"]
         .as_str()
         .map(str::trim)
@@ -172,6 +252,18 @@ pub(super) async fn search(
         raw => raw.parse::<u32>().map_err(|_| INVALID)?,
     };
     let limit = input["max_results"].as_i64().unwrap_or(20);
+    if path.starts_with("folders/") {
+        return work_files::search_folder(tx, permit, input, query, offset, limit as u32).await;
+    }
+    let id = if path.is_empty() {
+        None
+    } else {
+        Some(work_files::uuid(path)?)
+    };
+    let text = input["mode"]
+        .as_str()
+        .unwrap_or(if id.is_some() { "text" } else { "name" })
+        == "text";
     let mut caps = capabilities(tx, permit).await?;
     caps.retain(|name| *name != "list");
     let sql = include_str!("file_search.sql")
@@ -184,10 +276,16 @@ pub(super) async fn search(
         .bind(text)
         .bind(limit + 1)
         .bind(i64::from(offset))
+        .bind(
+            permit
+                .work
+                .map(|w| format!("work-file-create:v1:{}:{w}:", permit.agent)),
+        )
         .fetch_all(&mut **tx)
         .await
         .map_err(storage)?;
-    let truncated = rows.len() > limit as usize;
+    let count = rows.len();
+    let mut bytes = 0;
     let hits = rows
         .into_iter()
         .take(limit as usize)
@@ -197,11 +295,19 @@ pub(super) async fn search(
             json!({"resource":resource,"excerpt":excerpt,"conflicts":[],"score":null,
                "retrieval_sources":["lexical"],"source_refs":[],"passages":[]})
         })
+        .take_while(|hit| {
+            bytes += hit.to_string().len() + 1;
+            bytes <= 40_000
+        })
         .collect::<Vec<_>>();
+    if count > 0 && hits.is_empty() {
+        return Err(INVALID);
+    }
+    let truncated = count > hits.len();
     Ok(
         json!({"uri":uri,"query":query,"mode":if text{"text"}else{"name"},
         "indexing_status":"excluded","hits":hits,"truncated":truncated,
-        "next_cursor":truncated.then(||(i64::from(offset)+limit).to_string()),
+        "next_cursor":truncated.then(||(i64::from(offset)+hits.len() as i64).to_string()),
         "retrieval_mode":"lexical","degraded":false,"candidate_window_exhausted":false})
         .to_string(),
     )

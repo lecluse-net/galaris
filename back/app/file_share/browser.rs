@@ -9,7 +9,7 @@ use super::{
     media_console::MediaBinding,
 };
 use crate::{
-    bridge::nextcloud::Entry,
+    bridge::file_locator::Entry,
     core::{
         http::{ApiError, AppState},
         user::Actor,
@@ -167,11 +167,7 @@ impl Account<'_> {
         Ok(())
     }
     fn descriptor(&self, entry: &Entry) -> Value {
-        let mut result = connected_descriptor(self.scheme, entry);
-        if matches!(self.client, Transport::Plugin(_)) {
-            result["capabilities"] = if entry.directory { json!(["info","list"]) } else { json!(["info","read","copy"]) };
-        }
-        result
+        connected_descriptor(self.scheme, entry)
     }
 }
 
@@ -198,6 +194,8 @@ pub(super) fn connected_descriptor(scheme: &str, entry: &Entry) -> Value {
             "create", "info", "list", "search", "move", "rename", "delete",
         ]
     };
+    let capabilities: Vec<_> = capabilities.iter().copied()
+        .filter(|op| entry.capabilities.contains(op)).collect();
     json!({"uri":format!("{}://{}{suffix}",scheme,uri::encode(&entry.path,b"/!$&'()*+,;=@:")),
         "name":name,"entry_name":name,"capabilities":capabilities,"size":entry.size,
         "is_collection":entry.directory,"media_type":if entry.directory {"inode/directory"}else{&entry.mime},
@@ -213,20 +211,7 @@ pub(super) async fn info(
     rights: MetadataAccess,
 ) -> Result<Json<Value>> {
     let account = open_with_access(state, actor, agent, uri, rights).await?;
-    #[cfg(target_os = "linux")]
-    if matches!(account.client, Transport::Affine(_)) {
-        let result = playback::affine_info(&account).await?;
-        account.finish(state, actor, &result).await?;
-        return Ok(Json(result));
-    }
-    let dav = &account.client;
-    let entry = dav
-        .browse(account.path, false)
-        .await
-        .map_err(error)?
-        .pop()
-        .ok_or_else(missing)?;
-    let result = account.descriptor(&entry);
+    let result = account.client.info(account.scheme, account.path).await.map_err(error)?;
     account.finish(state, actor, &result).await?;
     Ok(Json(result))
 }
@@ -274,9 +259,21 @@ async fn page(
         return Err(invalid());
     }
     let account = open(state, actor, agent, reference).await?;
-    let dav = &account.client;
+    let result = connected_page(&account.client, agent, account.binding.connection_id, reference,
+        limit, cursor, query, query.is_some(), None, std::convert::identity).await?;
+    account.finish(state, actor, &result).await?;
+    Ok(Json(result))
+}
+
+pub(super) async fn connected_page(
+    client: &Transport, agent: i32, connection: i32, reference: &str,
+    limit: usize, cursor: Option<&str>, query: Option<&str>, recursive: bool,
+    byte_limit: Option<usize>, project: impl Fn(Value) -> Value,
+) -> Result<Value> {
+    let (scheme, path) = locator(reference)?;
+
     let scope = hex::encode(Sha256::digest(
-        json!([agent, account.binding.connection_id, reference, query]).to_string(),
+        json!([agent, connection, reference, query]).to_string(),
     ));
     let mut frames = if let Some(cursor) = cursor {
         let (prior, stack): (String, Vec<Frame>) =
@@ -285,8 +282,8 @@ async fn page(
         if prior != scope
             || stack.is_empty()
             || stack.len() > 64
-            || stack[0].path != account.path
-            || (query.is_none() && stack.len() > 1)
+            || stack[0].path != path
+            || (!recursive && stack.len() > 1)
             || stack.windows(2).any(|p| {
                 p[1].path.rsplit_once('/').map_or("", |v| v.0) != p[0].path.trim_end_matches('/')
             })
@@ -296,18 +293,19 @@ async fn page(
         stack
     } else {
         vec![Frame {
-            path: account.path.into(),
+            path: path.into(),
             ..Default::default()
         }]
     };
     let needle = query.map(str::to_lowercase);
     let mut rows = Vec::new();
+    let mut bytes = 0usize;
     let traversal = async {
         for _ in 0..64 {
             let Some(frame) = frames.last_mut() else {
                 break;
             };
-            let children = dav.browse(&frame.path, true).await.map_err(error)?;
+            let children = client.browse(&frame.path, true).await.map_err(error)?;
             let mut hash = Sha256::new();
             for entry in &children {
                 hash.update(json!([entry.path, entry.directory, entry.etag]).to_string());
@@ -322,17 +320,24 @@ async fn page(
             let mut descend = None;
             while let Some(entry) = children.get(frame.offset) {
                 frame.offset += 1;
-                let descriptor = account.descriptor(entry);
-                if let Some(needle) = &needle {
-                    if descriptor["name"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(needle)
-                    {
+                let descriptor = project(connected_descriptor(scheme, entry));
+                let matched = needle.as_ref().is_none_or(|needle|
+                    descriptor["name"].as_str().unwrap_or_default().to_lowercase().contains(needle)
+                );
+                if matched && let Some(max) = byte_limit {
+                    let cost = descriptor.to_string().len() + 128;
+                    if bytes + cost > max {
+                        if rows.is_empty() {return Err(invalid())}
+                        frame.offset -= 1;
+                        return Ok(());
+                    }
+                    bytes += cost;
+                }
+                if needle.is_some() {
+                    if matched {
                         rows.push(json!({"resource":descriptor,"score":null,"excerpt":"","retrieval_sources":[],"source_refs":[],"passages":[],"conflicts":[]}));
                     }
-                    if entry.directory {
+                    if recursive && entry.directory {
                         descend = Some(uri::encode(&entry.path, b"/!$&'()*+,;=@:"));
                         break;
                     }
@@ -377,8 +382,7 @@ async fn page(
     } else {
         json!({"uri":reference,"entries":rows,"ancestors":[],"truncated":next.is_some(),"next_cursor":next,"indexing_status":"excluded"})
     };
-    account.finish(state, actor, &result).await?;
-    Ok(Json(result))
+    Ok(result)
 }
 
 pub(super) async fn content(
@@ -624,12 +628,7 @@ pub(super) async fn mutate(
     {
         return Err(missing());
     }
-    match &account.client {
-        Transport::Nextcloud(dav) => dav.mutate(&entry, name.as_deref()).await,
-        Transport::Samba(smb) => smb.mutate(&entry, name.as_deref()).await,
-        Transport::Plugin(_) | Transport::Affine(_) => return Err(missing()),
-    }
-    .map_err(error)?;
+    account.client.mutate(&entry, name.as_deref()).await.map_err(error)?;
 
     let result = match target {
         Some(uri) => {

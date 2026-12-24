@@ -24,6 +24,14 @@ pub(crate) fn handles(args: &Map<String, Value>) -> bool {
     if locator.starts_with("account/") && locator.contains("/files/") {
         return true;
     }
+    service_scheme(scheme) && locator
+        .split_once('/')
+        .is_some_and(|(room, id)| !room.is_empty() && uuid::Uuid::parse_str(id).is_ok())
+}
+
+/// Reserved namespaces are resolved by their native handlers, including
+/// malformed requests that should return that handler's correction.
+pub(super) fn service_scheme(scheme: &str) -> bool {
     !matches!(
         scheme,
         "galaris"
@@ -40,9 +48,7 @@ pub(crate) fn handles(args: &Map<String, Value>) -> bool {
             | "processus"
             | "workspace"
             | "messenger"
-    ) && locator
-        .split_once('/')
-        .is_some_and(|(room, id)| !room.is_empty() && uuid::Uuid::parse_str(id).is_ok())
+    )
 }
 
 pub(crate) struct Plan {

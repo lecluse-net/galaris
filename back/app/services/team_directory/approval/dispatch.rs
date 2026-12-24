@@ -111,6 +111,7 @@ enum Preparation {
     #[cfg(target_os="linux")]
     PdfPage,
     Mail(Box<crate::bridge::mail::agent::Plan>),
+    File(Box<crate::app::file_share::tools::Change>),
     SkillFiles,
     Portrait(Prepared),
     Probe(Probe),
@@ -147,7 +148,7 @@ pub(crate) async fn start(
         return Err(DENY);
     }
     let target = match &proposal.arguments {
-        DirectoryApprovalInput::CreateFile(_) if proposal.service_skill().is_some() => None,
+        DirectoryApprovalInput::CreateFile(_) => None,
         DirectoryApprovalInput::AgentAdmin(change) => Some(change.target.ok_or(DENY)?),
         DirectoryApprovalInput::Console(..) | DirectoryApprovalInput::Browser(..) | DirectoryApprovalInput::SearchWeb(_) | DirectoryApprovalInput::Service(_) | DirectoryApprovalInput::Mail(_) => None,
         _ => return Err(DENY),
@@ -171,6 +172,14 @@ pub(crate) async fn start(
         return Err(DENY);
     }
     let prepared = match &proposal.arguments {
+        _ if proposal.file_change().is_some() => {
+            let (op, args) = proposal.file_change().ok_or(DENY)?;
+            let (_, requester) = proposal.context.file_origin()?;
+            let plan = Box::pin(crate::app::file_share::tools::Change::prepare(
+                &mut tx,proposal.agent_id,requester,op,args,key,
+            )).await?;
+            Preparation::File(Box::new(plan))
+        }
         DirectoryApprovalInput::CreateFile(_) if proposal.service_skill().is_some() => {
             effect.as_ref().ok_or(DENY)?;
             Preparation::ServiceSkill
@@ -272,6 +281,40 @@ pub(crate) async fn start(
 }
 
 impl Claim {
+    async fn file(
+        &self, pool: &PgPool, key: &Encryption, shutdown: CancellationToken,
+        plan: crate::app::file_share::tools::Change, started: &mut bool,
+    ) -> Result<Value, InferenceError> {
+        let ready = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Err(InferenceError::Cancelled),
+            result = Box::pin(plan.stage()) => result?,
+        };
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx, key).await?;
+        tx.commit().await.map_err(storage)?;
+        if shutdown.is_cancelled() {return Err(InferenceError::Cancelled)}
+        // The committed claim is single-use, even if the response is lost.
+        let result = ready.execute(started).await?;
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx, key).await?;
+        ready.record(&mut tx, &result).await?;
+        let after = match &self.proposal.arguments {
+            DirectoryApprovalInput::Service(change) =>
+                change.snapshot(&mut tx,self.proposal.agent_id,self.proposal.scope,key).await?,
+            DirectoryApprovalInput::CreateFile(_) => {
+                if let Some(effect) = &self.effect {
+                    tool_effects::record_file(&mut tx, effect.source.work_id, self.proposal.operation_id,
+                        result["uri"].as_str().ok_or(DENY)?,result["name"].as_str().ok_or(DENY)?,
+                        "file_create",1).await?;
+                }
+                Value::Null
+            }
+            _ => return Err(DENY),
+        };
+        self.record(tx, key, result, after).await
+    }
+
     async fn service_skill(
         &self,
         pool: &PgPool,
@@ -717,6 +760,7 @@ impl Job {
             Preparation::Mail(plan) => claim.mail(pool, key, shutdown, *plan,&mut external_started).await,
             #[cfg(target_os="linux")]
             Preparation::PdfPage=>Box::pin(claim.pdf_page(pool,key,shutdown)).await,
+            Preparation::File(plan) => Box::pin(claim.file(pool, key, shutdown, *plan, &mut external_started)).await,
             Preparation::SkillFiles => claim.files(pool, key).await,
             Preparation::Portrait(image) => claim.run(pool, key, shutdown, image).await,
             #[cfg(target_os = "linux")]

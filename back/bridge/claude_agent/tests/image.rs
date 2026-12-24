@@ -81,8 +81,11 @@ async fn official_cli_transmits_one_png_and_cleans_the_workspace() {
                 .is_some_and(|text| text.contains(QUESTION))
     }));
     assert_eq!(image["type"], "image");
-    assert_eq!(image.as_object().unwrap().len(), 3);
-    assert_eq!(image["cache_control"]["type"], "ephemeral");
+    assert_eq!(image.as_object().unwrap().len(), 2);
+    // The pinned CLI now puts the cache boundary on its environment block.
+    let environment = messages.last().unwrap();
+    assert_eq!(environment["role"], "system");
+    assert_eq!(environment["content"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(
         image["source"],
         json!({"type":"base64","media_type":"image/png","data":PNG})

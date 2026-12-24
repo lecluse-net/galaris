@@ -116,7 +116,7 @@ impl Pending {
         }
         let (result, rejected) = match result {
             Outcome::Completed(value) => (value, false),
-            Outcome::Rejected(message) if matches!(now, Probe::Search(_)) => (message, true),
+            Outcome::Rejected(message) if matches!(now, Probe::Search(_) | Probe::File(_)) => (message, true),
             _ => return Err(DENIED),
         };
         if matches!(now, Probe::Observation(_)) {
@@ -140,6 +140,7 @@ impl Pending {
         }
         let attachment = match &now {
             Probe::Attachment(plan) => Some(plan.signature()),
+            Probe::File(plan) => Some(plan.signature),
             _ => None,
         };
         if matches!(now, Probe::Command(_)) {

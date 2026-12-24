@@ -226,16 +226,15 @@ pub(crate) async fn create_deep(
     submission: Uuid,
     operation: Uuid,
     args: Value,
-) -> Result<String, InferenceError> {
-    let (value, _) = create_as(
+) -> Result<(Value, String), InferenceError> {
+    create_as(
         tx,
         agent,
         None,
         deep_key(agent, submission, operation),
         args,
     )
-    .await?;
-    Ok(value.to_string())
+    .await
 }
 
 pub(in crate::app::document) async fn create_as(

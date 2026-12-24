@@ -44,6 +44,82 @@ impl ToolReceipt {
         }
     }
 
+    /// Only for a sealed journal whose remaining receipts are also verified.
+    /// An approved write attests the exact predecessor and successor revisions.
+    /// Keep the original result intact for the SDK and recheck both principals.
+    pub(crate) async fn verify_before(
+        &self,
+        tx: &mut Tx<'_>,
+        context: &Context,
+        key: &Encryption,
+        later: &[Self],
+    ) -> Result<(), InferenceError> {
+        if self.call.policy == EffectPolicy::Read && !self.rejected && !self.binding.ask
+            && self.approval.is_none() && self.memory_query.is_none() && self.attachment.is_none()
+            && matches!(self.binding.name.as_str(), "file_read" | "file_info" | "file_search" | "file_list")
+            && let Some(base) = self.call.arguments.get("uri").and_then(Value::as_str)
+            && (base.starts_with("document://") || base.starts_with("data://"))
+            && (matches!(context, Context::Deep { key: Some(_), .. })
+                || matches!(context, Context::Work { claim, .. } if claim.driver == WorkDriver::ClaudeEmbedded))
+            && later.iter().any(|r| r.approved_file_change().is_some())
+        {
+            let old: Value = serde_json::from_str(self.content.as_str().ok_or(InferenceError::Forbidden)?)
+                .map_err(|_| InferenceError::Forbidden)?;
+            if matches!(self.binding.name.as_str(), "file_read" | "file_info") && old["uri"] == base
+                && let Some(next) = revised(&old, later)
+            {
+                let (_, Permit::Source(_, _)) = admit(tx, context, &self.binding, &self.call).await?
+                    else { return Err(InferenceError::Forbidden) };
+                let work = context.work().ok().map(|(claim, _)| claim.work_id);
+                let live = crate::app::document::work_files::read(tx,
+                    self.binding.requester.ok_or(InferenceError::Forbidden)?, self.binding.agent, work,
+                    "file_info", serde_json::json!({"uri":base}), false).await?;
+                return (live["revision"] == next).then_some(()).ok_or(InferenceError::Forbidden);
+            }
+            if matches!(self.binding.name.as_str(), "file_search" | "file_list") {
+                let Outcome::Completed(value) = Box::pin(dispatch(tx, context, &self.binding,
+                    &self.call, Some(key), false)).await? else { return Err(InferenceError::Forbidden) };
+                if value == self.content { return Ok(()); }
+                let current: Value = serde_json::from_str(value.as_str().ok_or(InferenceError::Forbidden)?)
+                    .map_err(|_| InferenceError::Forbidden)?;
+                let field = if self.binding.name == "file_list" { "entries" } else { "hits" };
+                let observed = old[field].as_array().ok_or(InferenceError::Forbidden)?;
+                let live = current[field].as_array().ok_or(InferenceError::Forbidden)?;
+                if old["uri"] != current["uri"] || old["ancestors"] != current["ancestors"] {
+                    return Err(InferenceError::Forbidden);
+                }
+                let mut changed = false;
+                for item in observed {
+                    if live.contains(item) { continue; }
+                    changed = true;
+                    let resource = item.get("resource").unwrap_or(item);
+                    let Some(next) = revised(resource, later) else { return Err(InferenceError::Forbidden) };
+                    let uri = resource["uri"].as_str().ok_or(InferenceError::Forbidden)?;
+                    let work = context.work().ok().map(|(claim, _)| claim.work_id);
+                    let user = match context {
+                        Context::Deep { requester, .. } => *requester,
+                        Context::Work { .. } => context.lock(tx).await?.work_requester()?.ok_or(InferenceError::Forbidden)?,
+                        _ => return Err(InferenceError::Forbidden),
+                    };
+                    let info = crate::app::document::work_files::read(tx, user, self.binding.agent,
+                        work, "file_info", serde_json::json!({"uri":uri}), false).await?;
+                    if info["revision"] != next { return Err(InferenceError::Forbidden); }
+                }
+                return changed.then_some(()).ok_or(InferenceError::Forbidden);
+            }
+        }
+        Box::pin(self.verify(tx, context, key)).await
+    }
+
+    fn approved_file_change(&self) -> Option<Value> {
+        if self.rejected || self.approval.is_none() || !self.binding.ask
+            || !matches!(self.call.tool_name.as_str(), "file_write" | "file_edit" | "file_append")
+        { return None; }
+        let result: Value = serde_json::from_str(self.content.as_str()?).ok()?;
+        (result["state"] == "written" && self.call.arguments.get("uri") == Some(&result["uri"]))
+            .then_some(result)
+    }
+
     pub(crate) async fn verify(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -91,7 +167,14 @@ impl ToolReceipt {
             return Ok(());
         }
         if let Some(stamp) = self.attachment {
-            if self.rejected || self.approval.is_some() || self.memory_query.is_some() {
+            if self.approval.is_some() || self.memory_query.is_some() {
+                return Err(InferenceError::Forbidden);
+            }
+            if let Some(plan) = Box::pin(native::file_read_plan(tx, context, &self.binding, &self.call, key)).await? {
+                return (plan.signature == stamp && (!self.rejected || self.content == READ_UNAVAILABLE))
+                    .then_some(()).ok_or(InferenceError::Forbidden);
+            }
+            if self.rejected {
                 return Err(InferenceError::Forbidden);
             }
             // Recheck the sealed journal and account without downloading the bytes again.
@@ -185,6 +268,17 @@ impl ToolReceipt {
             .await
         }
     }
+}
+
+fn revised(resource: &Value, later: &[ToolReceipt]) -> Option<u64> {
+    let revision = resource["revision"].as_u64()?;
+    let uri = resource["uri"].as_str()?;
+    later.iter().find_map(|receipt| {
+        let written = receipt.approved_file_change()?;
+        let expected = receipt.call.arguments.get("expected_revision")?.as_u64()?;
+        let next = written["revision"].as_u64()?;
+        (written["uri"] == uri && expected == revision && next == revision.checked_add(1)?).then_some(next)
+    })
 }
 
 // Searching before creation is required. The new contact may now match the
