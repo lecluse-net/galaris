@@ -23349,7 +23349,6 @@
           "front/app/lab/components/LabResultsPanel.vue",
           "front/app/lab/components/LabValueEditor.vue",
           "front/app/lab/components/LabWorkbench.vue",
-          "front/app/lab/components/MemoryExtractionCaseEditor.vue",
           "front/app/lab/components/TopicMessageRangeImportDialog.vue",
           "front/app/lab/pages/ai-evaluations.vue",
           "front/app/lab/pages/index.vue",
@@ -24404,7 +24403,6 @@
       },
       {
         "files": [
-          "front/core/authorize/components/AssignmentMenu.vue",
           "front/core/authorize/components/UserPreferencesMenu.vue",
           "front/core/authorize/pages/profile.vue",
           "front/core/authorize/services/authorize.service.ts",
@@ -24559,7 +24557,6 @@
           "front/core/user/services/authService.ts",
           "front/core/user/services/helpService.ts",
           "front/core/user/services/tokenService.ts",
-          "front/core/user/services/userService.ts",
           "front/core/user/stores/authStore.ts",
           "front/core/user/stores/helpStore.ts"
         ],

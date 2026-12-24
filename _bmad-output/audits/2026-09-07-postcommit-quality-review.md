@@ -1,5 +1,8 @@
 # Revue de qualité et de fiabilité après les corrections R01–R25
 
+> Les pièces historiques de cet audit sont consultables dans Git avec
+> `git show aefc12c07267:_bmad-output/audits/2026-09-07-postcommit-evidence/README.md`.
+
 État examiné : `b8a8b8dfb57b0cd6bc0e6b484ac3cb1b353177ef`, le 7 septembre 2026.
 Le worktree était propre. Cette revue ajoute uniquement ce rapport et ses preuves ;
 elle ne modifie pas le runtime et ne crée aucun commit.
@@ -33,8 +36,8 @@ L'inventaire parcourt toutes les racines `back`, `front`, `harness_manager`,
 Python, TypeScript, Vue, JavaScript MJS et shell. Résultat : **1 318 fichiers hors tests,
 309 437 lignes ; 546 fichiers de tests, 111 356 lignes**. Commentaires et traductions sont
 compris. Les configurations Docker/CI, manifestes et documents d'architecture ont été
-examinés séparément. L'[inventaire par domaine](2026-09-07-postcommit-evidence/inventory.md)
-conserve les 122 groupes ; sa [version JSON](2026-09-07-postcommit-evidence/inventory.json)
+examinés séparément. L'inventaire par domaine (`inventory.md`)
+conserve les 122 groupes ; sa version JSON (`inventory.json`)
 ajoute les plus grandes unités.
 
 La cartographie compte **69 modules backend**, **33 frontend**, **494 handlers HTTP/WebSocket**,
@@ -62,7 +65,7 @@ Les statuts utilisés sont :
 | Sondes backend supplémentaires | **8 contre-exemples reproduits**, 0,37 s hors préparation DB |
 | Sondes frontend supplémentaires | **2 contre-exemples reproduits** |
 
-Les [sondes et instructions de rejeu](2026-09-07-postcommit-evidence/README.md) restent hors
+Les sondes et instructions de rejeu (`README.md`) restent hors
 des suites produit : leurs assertions décrivent les défauts, pas le comportement souhaité.
 Les fournisseurs sont simulés ; aucun appel payant ni compte distant n'a été utilisé.
 Les E2E de cette revue utilisent la stack de test habituelle. Ils ne constituent pas

@@ -1101,7 +1101,6 @@ export default {
         personal: '我的账户',
         shared: '与我共享',
         agent: '智能体',
-        switch: '切换账户',
         choose: '选择账户',
         share: '共享“{name}”',
       },

@@ -1,5 +1,8 @@
 # Galaris — contre-audit de qualité et de fiabilité
 
+> Les pièces historiques de cet audit sont consultables dans Git avec
+> `git show aefc12c07267:_bmad-output/audits/2026-09-06-review-evidence/README.md`.
+
 **État examiné : `3062cf45f56f0dd97b49e42e0e5ef59c2b7d1d92`, 6 septembre 2026.**
 
 Le socle a progressé : les tests backend, les contrats d’architecture, les parcours navigateur,
@@ -20,7 +23,7 @@ Inventaire des fichiers Python, TypeScript, Vue, MJS et shell : **1 295 fichiers
 outillage, 307 507 lignes ; 527 fichiers de tests, 109 395 lignes**. Ce comptage inclut commentaires
 et traductions ; il exclut dépendances, environnements locaux et répertoires nommés `generated`.
 Les Dockerfiles, fichiers Compose et workflows ont été examinés séparément. L’inventaire par
-domaine est conservé dans [inventory.json](2026-09-06-review-evidence/inventory.json).
+domaine est conservé dans `inventory.json`.
 
 La cartographie annonce **69 modules backend, 33 frontend, 97 tables, 128 outils MCP et 490
 handlers HTTP/WebSocket**. Ses compteurs statiques ne doivent pas être confondus avec ceux du
@@ -90,7 +93,7 @@ configuration Vite, actuellement marquée `@ts-nocheck`. Éviter une suppression
 **Acceptation.** Une mutation TypeScript volontaire fait échouer le contrôle et le build ; le
 code réel passe ensuite les projets explicitement contrôlés. Conserver cette vérification de
 l’efficacité de la porte dans un environnement jetable. Diagnostics complets :
-[typescript-diagnostics.txt](2026-09-06-review-evidence/typescript-diagnostics.txt).
+`typescript-diagnostics.txt`.
 
 ### R02 — P1 — Une déconnexion concurrente au refresh peut laisser une session active
 
@@ -493,5 +496,5 @@ la contrainte après remplissage. Seuls les prérequis indispensables et la prot
 justifient l’arrêt ; une contrainte plus parfaite ne vaut pas une application inutilisable.
 
 Les sondes et leur mode d’emploi figurent dans
-[le dossier de preuves](2026-09-06-review-evidence/README.md). Elles documentent l’état audité ;
+le dossier de preuves (`README.md`). Elles documentent l’état audité ;
 ce ne sont pas des corrections, ni des tests permanents destinés à exiger que les bugs restent.

@@ -16,7 +16,8 @@ La revue exhaustive et la mesure du gain global de la plateforme restent ouverte
   distingue les objets à conserver en RAM des lectures transactionnelles et des
   collections trop volumineuses. Elle suit la migration par domaine.
 
-Cet audit reprend le suivi de la campagne et conserve les preuves dans ses registres.
+Cet audit suit les travaux ouverts. Les registres historiques sont consultables
+dans Git à la révision indiquée [plus bas](#registres-et-preuves).
 
 - **Mémoire et charge.** Qualifier l’intégration d’un correctif `uncalled-for` et
   la stabilisation du RSS sur des charges longues et plusieurs profils. Mesurer
@@ -31,7 +32,6 @@ Cet audit reprend le suivi de la campagne et conserve les preuves dans ses regis
 - **Couverture.** Réconcilier les empreintes et requalifier les preuves affectées
   pour les modules, bridges, exécuteurs et infrastructures. Justifier le
   dénominateur et documenter l’état de chaque unité ouverte.
-  [Registre des fichiers](couverture-fichiers.csv) · [Registre des surfaces](couverture-surfaces.csv)
 
 Réutiliser les parcours, tests et outils existants. Comparer les variantes sur
 les mêmes corpus synthétiques, droits, charges et régimes de cache. Publier les
@@ -65,11 +65,12 @@ artifacts et dépendances installées sont exclus ; aucun lien symbolique n'est 
 
 ## Registres et preuves
 
-- [Fichiers](couverture-fichiers.csv) : empreintes, unités et état de revue.
-- [Surfaces](couverture-surfaces.csv) : activation, consommateurs et preuves manquantes.
-- [Parcours](parcours.csv) : scénarios synthétiques et qualification dynamique.
-- [Pistes](pistes.csv) : hypothèses, mesures, décisions et garanties.
-- [Lots](lots.csv) : corrections acceptées et preuves avant/après.
+Les cinq registres décrivent le périmètre de la campagne d’octobre 2026.
+Pour consulter les empreintes des fichiers depuis la racine du dépôt, exécuter
+`git show aefc12c07267:_bmad-output/audits/optimisation-generalisee/couverture-fichiers.csv`.
+Remplacer le nom du fichier par `couverture-surfaces.csv` pour les consommateurs,
+`parcours.csv` pour les scénarios, `pistes.csv` pour les hypothèses et mesures
+ou `lots.csv` pour les corrections et leurs résultats.
 
 Les diagnostics locaux sont conservés sous
 `artifacts/optimisation-generalisee/2026-10-24-lancement/` : état Git initial,

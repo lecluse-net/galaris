@@ -1,5 +1,8 @@
 # Mise en œuvre de l'audit des tests — hors Lab
 
+> Les pièces historiques de cet audit sont consultables dans Git avec
+> `git show aefc12c07267:_bmad-output/audits/2026-09-07-test-suite-evidence/frontend-tests-migration.csv`.
+
 L'audit du 7 septembre 2026 est mis en œuvre sur les tests, leur exécution et leur
 documentation. Le Lab et les changements applicatifs concomitants sont préservés.
 Aucun commit, compte externe ou envoi de message n'a été créé.
@@ -28,7 +31,7 @@ concurrence restent en place.
 
 ## Traçabilité des tests frontend
 
-Le [tableau par définition](2026-09-07-test-suite-evidence/frontend-tests-migration.csv)
+Le tableau par définition (`frontend-tests-migration.csv`)
 contient les **191 définitions d'oracles d'interface** signalées par l'audit, ainsi que
 **13 contrats à assouplir**, soit 204 lignes. Il associe chaque définition historique à
 son traitement, aux tests du domaine et à la portée réellement reprise.
@@ -120,7 +123,7 @@ scénarios de référence concernés :
 
 Ces expériences ne modifient pas le code de travail. Elles qualifient trois oracles choisis,
 sans constituer un score global de mutation. Les résultats sont conservés dans
-[les preuves de validation](2026-09-07-test-suite-evidence/implementation-validation.json).
+les preuves de validation (`implementation-validation.json`).
 
 Les limites générales et commandes sont documentées dans
 [Tester les comportements](../../docs/fr/dev/testing.md) et la

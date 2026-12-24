@@ -13,8 +13,8 @@ dont 609 fichiers de tests et de fixtures repérés par leur chemin. Parmi les a
 1 466 contiennent un indice SQL. Ce nombre inclut les accès légitimes du propriétaire,
 les tests intégrés et des migrations. Il ne mesure ni les requêtes à supprimer ni la
 charge à l’exécution. Le repérage textuel peut manquer des requêtes construites ou
-des appels indirects. Le [registre général](couverture-fichiers.csv) correspond à
-une campagne antérieure.
+des appels indirects. Le [registre général archivé dans Git](README.md#registres-et-preuves)
+correspond à une campagne antérieure.
 
 Pour reprendre un module, lister tous ses fichiers Rust et SQL, y compris les modules
 frères déclarés par un fichier à la racine. Examiner aussi les lecteurs et les

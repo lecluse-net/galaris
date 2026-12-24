@@ -1,5 +1,8 @@
 # Audit de la pertinence de la suite de tests — 7 septembre 2026
 
+> Les pièces historiques de cet audit sont consultables dans Git avec
+> `git show aefc12c07267:_bmad-output/audits/2026-09-07-test-suite-evidence/inventaire-fichiers.md`.
+
 Suite à la demande de mise en œuvre : [changements, traçabilité et validations](2026-09-07-test-suite-improvements.md).
 Le présent audit conserve ses constats et résultats historiques.
 
@@ -17,15 +20,15 @@ L'analyse combine inventaire AST de toutes les définitions, recherche de doublo
 
 **L'inventaire est exhaustif pour la copie de référence ; la revue sémantique approfondie est ciblée.** Les lignes « conserver provisoirement » ne sont pas des certifications individuelles. Une classification fondée sur le nombre d'assertions, le nombre de mocks ou le seul résultat vert serait trompeuse. Les cas suffisamment examinés et les défauts démontrés sont distingués dans les colonnes `profondeur`, `motif` et `constat`.
 
-Livrables :
+### Pièces conservées dans Git
 
-- [Index de tous les fichiers et décisions](2026-09-07-test-suite-evidence/inventaire-fichiers.md).
-- [Inventaire par test, avec oracle et résultat](2026-09-07-test-suite-evidence/inventaire-tests.csv).
-- [Inventaire des fichiers et empreintes](2026-09-07-test-suite-evidence/inventaire-fichiers.csv).
-- [Résultats détaillés des exécutions](2026-09-07-test-suite-evidence/resultats.json).
-- [Preuves des mutations](2026-09-07-test-suite-evidence/mutations.json).
-- [Dispositifs opérationnels et diagnostics hors inventaire des définitions](2026-09-07-test-suite-evidence/dispositifs-hors-inventaire.md).
-- [Delta intervenu pendant l'audit](2026-09-07-test-suite-evidence/delta-fin-audit.md).
+- Index de tous les fichiers et décisions (`inventaire-fichiers.md`).
+- Inventaire par test, avec oracle et résultat (`inventaire-tests.csv`).
+- Inventaire des fichiers et empreintes (`inventaire-fichiers.csv`).
+- Résultats détaillés des exécutions (`resultats.json`).
+- Preuves des mutations (`mutations.json`).
+- Dispositifs opérationnels et diagnostics hors inventaire des définitions (`dispositifs-hors-inventaire.md`).
+- Delta intervenu pendant l'audit (`delta-fin-audit.md`).
 
 La référence initiale est une copie du répertoire de travail, incluant ses modifications non commitées, sur HEAD `15881f3c9368c55744db22486dd1022d81504bbb`. Les essais utilisent des conteneurs, des données synthétiques et des bases éphémères. Les mutations sont faites dans des copies jetables. Aucun test ni code applicatif n'a été modifié par cet audit. Le second inventaire hors Lab porte sur **503 fichiers candidats et 3 293 définitions**, soit neuf définitions supplémentaires ; elles sont détaillées dans le delta.
 

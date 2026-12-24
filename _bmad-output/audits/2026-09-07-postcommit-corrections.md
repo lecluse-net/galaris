@@ -1,5 +1,8 @@
 # Corrections de la revue A01–A18
 
+> Le commit `aefc12c07267` conserve les deux lots de preuves sous `_bmad-output/audits/`.
+> Pour consulter le bilan final, utiliser `git show aefc12c07267:_bmad-output/audits/2026-09-07-closure-evidence/QUALIFICATION.json`.
+
 Travail du 7 septembre 2026, demandé après la
 [revue post-commit](2026-09-07-postcommit-quality-review.md). Aucun commit ni déploiement
 n'est effectué par ce lot. Les sondes historiques décrivant les défauts restent inchangées ;
@@ -14,10 +17,10 @@ une cible de production. Aucun fournisseur payant n'est appelé.
 
 | Point repris | Résultat et preuve |
 |---|---|
-| A12 | Douze semaines simulées, 2 016 appels, plateau de 420 traces / 1 720 320 octets logiques ; après consommation, zéro trace brute et coûts/tokens conservés. [Rapport](2026-09-07-closure-evidence/llm-retention-growth.json). |
-| A13 | Sur 100 puis 1 000 documents et 10 000 puis 100 000 révisions : quatre requêtes par page de 50, aucune révision ORM chargée, pic Python de 2,22 puis 2,00 Mo. ACL et facettes vérifiées. [Rapport](2026-09-07-closure-evidence/memory-library-benchmark.json). |
+| A12 | Douze semaines simulées, 2 016 appels, plateau de 420 traces / 1 720 320 octets logiques ; après consommation, zéro trace brute et coûts/tokens conservés. `llm-retention-growth.json`. |
+| A13 | Sur 100 puis 1 000 documents et 10 000 puis 100 000 révisions : quatre requêtes par page de 50, aucune révision ORM chargée, pic Python de 2,22 puis 2,00 Mo. ACL et facettes vérifiées. `memory-library-benchmark.json`. |
 | A16 | Lab séparé en claim / inférence / publication avec DTO détachés ; bibliothèque et projection Memory extraites ; composable Process propriétaire des actions, du dialogue et du polling. Tests des leases remplacés, snapshots copiés, fermetures et erreurs tardives. Un import privé retiré de la baseline. |
-| A17 | 100 000 lignes, 423 écritures concurrentes, attente de verrou PostgreSQL observée ; mesures séparées pour expansion, backfill, resserrement, indexation et rejeu. [Rapport](2026-09-07-closure-evidence/dbadmin-volume-benchmark.json). |
+| A17 | 100 000 lignes, 423 écritures concurrentes, attente de verrou PostgreSQL observée ; mesures séparées pour expansion, backfill, resserrement, indexation et rejeu. `dbadmin-volume-benchmark.json`. |
 | A18 | Nouvelle qualification locale des images réussie ; qualification de l'installation, activation des alertes distantes et essais des services externes encore dépendants des accès/informations manquants. |
 
 Le scénario DbAdmin dure 3,94 s : expansion nullable 0,61 s, backfill 0,14 s,
@@ -36,12 +39,12 @@ et planification Atlas ; ces mesures locales ne prédisent pas les temps de prod
   17 tests Browser et 9 tests SSH. Scans HIGH/CRITICAL : **251 / 0 / 2 / 200** avis sans
   correctif, aucun correctif disponible laissé non appliqué.
 
-La [qualification finale locale](2026-09-07-closure-evidence/QUALIFICATION.json) est liée à
-la [preuve d'upgrade](2026-09-07-closure-evidence/UPGRADE_QUALIFICATION.json) et aux
-[quatre digests exportés](2026-09-07-closure-evidence/IMAGE_IDS). Le backend corrigé est
+La qualification finale locale (`QUALIFICATION.json`) est liée à
+la preuve d'upgrade (`UPGRADE_QUALIFICATION.json`) et aux
+quatre digests exportés (`IMAGE_IDS`). Le backend corrigé est
 `sha256:22e719d7c3d4577de81c1cc241bb9e7e3b25869fccdb377321bc7ed697f4f1c5`.
 Le bundle `/tmp/galaris-close-bundle` est marqué comme worktree : il ne peut pas être promu
-comme une release commitée. Les [comptages de sécurité](2026-09-07-closure-evidence/SECURITY_IMAGES.json)
+comme une release commitée. Les comptages de sécurité (`SECURITY_IMAGES.json`)
 restent des occurrences par image, pas un nombre de vulnérabilités distinctes.
 
 Les rapports sous `2026-09-07-closure-evidence/` documentent ces compléments ; ceux sous
@@ -49,7 +52,7 @@ Les rapports sous `2026-09-07-closure-evidence/` documentent ces compléments ; 
 reprise sont sous `/tmp/galaris-close-*.log`. Les suites portent sur le worktree partagé,
 dont d'autres modifications de prévisualisation ont évolué pendant cette reprise.
 L'instantané des images est conservé sous `/tmp/galaris-close-source`, avec l'empreinte
-de son inventaire dans [LOCAL_CHECKS.json](2026-09-07-closure-evidence/LOCAL_CHECKS.json).
+de son inventaire dans `LOCAL_CHECKS.json`.
 Le commit indépendant `db1092d1` de prévisualisation est apparu pendant la qualification.
 Une refonte Lab a ensuite commencé à modifier contrats, modèles et mécanismes ; elle est
 préservée et ne bénéficie pas implicitement des résultats de l'instantané antérieur.
@@ -97,9 +100,9 @@ objet indispensable ou de préserver les données reste un cas bloquant.
 | Images de production exactes | Upgrade/restauration et **48 E2E passés** sur Chromium, Firefox et WebKit, 2,8 min ; tests Browser/SSH également rejoués dans les images exportées |
 | Sécurité du source | Trivy conforme sur les dépendances/secrets ; Semgrep : **79 règles, 1 149 fichiers, aucun résultat** dans son périmètre configuré |
 
-La [preuve d'upgrade](2026-09-07-correction-evidence/UPGRADE_QUALIFICATION.json),
-la [qualification du bundle](2026-09-07-correction-evidence/QUALIFICATION.json) et les
-[identités des quatre images](2026-09-07-correction-evidence/IMAGE_IDS) sont conservées.
+La preuve d'upgrade (`UPGRADE_QUALIFICATION.json`),
+la qualification du bundle (`QUALIFICATION.json`) et les
+identités des quatre images (`IMAGE_IDS`) sont conservées.
 Le backend candidat est `sha256:fe6d6402f39893360c7f2bc12929a3c62a624a6483050c057f3116f32ad62767` ;
 l'ancienne image locale est `sha256:aac421515754afdd5870de4d963a4e357bdad7fd68f1b8d2f0a58fdee39da30c`
 (source historique `3062cf45`, pas une attestation de l'image réellement déployée).
