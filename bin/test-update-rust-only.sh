@@ -21,7 +21,8 @@ source "$TEST_ONLINE_DOCKER"
 case " $* " in
     *" ps --all --quiet back "*)
         if [[ "$failure" != absent && "${TEST_PREVIOUS_SERVER:-}" != yes ]]; then echo rust-container; fi ;;
-    *" ps --all --quiet backend "*) ;;
+    *" ps --all --quiet backend "*)
+        if [[ -n "${TEST_PYTHON_SERVER:-}" ]]; then printf '%064d\n' 8; fi ;;
     *" inspect "*io.galaris.deployment*) echo rust-only-v1 ;;
     *" inspect "*config_files*)
         if [[ "$failure" == release ]]; then echo "$PWD/compose.yaml,$PWD/compose.release.yaml"
@@ -130,9 +131,15 @@ target=_update-backend run_update
 check_start
 TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running refuse_selection GIT_UPDATE=0
 grep -q 'make stop' "$sandbox/output.log"
+TEST_PYTHON_SERVER=yes TEST_APPLICATION_STATE=running TEST_FRONTEND_STATE=running refuse_selection VERSION=main
+grep -q 'backend=running, frontend=running' "$sandbox/output.log"
+grep -q 'make stop' "$sandbox/output.log"
+if grep -q 'jq: error' "$sandbox/output.log"; then exit 1; fi
 TEST_PYTHON_SERVER=yes TEST_FRONTEND_STATE=running refuse_selection GIT_UPDATE=0
+grep -q 'frontend=running' "$sandbox/output.log"
 grep -q 'make stop' "$sandbox/output.log"
 TEST_PYTHON_SERVER=active-worker refuse_selection GIT_UPDATE=0
+grep -q 'code-executor=running' "$sandbox/output.log"
 grep -q 'make stop' "$sandbox/output.log"
 for layout in missing-front duplicate mixed; do
     TEST_PYTHON_SERVER=$layout refuse_selection GIT_UPDATE=0

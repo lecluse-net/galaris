@@ -39,6 +39,10 @@ Galaris is a self-hosted platform for autonomous agents, work, tools and messagi
 
 ## Development environment
 
+- Keep host prerequisites minimal across installation, updates, runtime, health checks,
+  backup, restore and maintenance. Run additional tools in Docker. Never require a new
+  host package without explicit user approval. When changing these paths, verify they
+  work without optional tools installed on the host.
 - Use Docker and existing Make targets. Never look for or run Python, Node, npm, uv,
   Atlas or PostgreSQL on the host. See `make help` and `make help-dev`.
 - Start development with `APP_ENV=dev make start`. Only the exact value `dev` enables

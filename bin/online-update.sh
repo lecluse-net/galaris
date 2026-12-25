@@ -212,12 +212,15 @@ online_running() {
                    .Service == "backend" or .Service == "edge")] |
             if ($inventory | length) == 0 then "new"
             elif any(.Service=="backend") then
+                [$inventory[] | select(.Service=="backend" or .Service=="frontend" or
+                    .Service=="ssh-executor" or .Service=="code-executor" or .Service=="browser-executor")
+                    | select(.State!="exited") | "\(.Service)=\(.State // "unknown")"] as $blocking |
                 if any(.Service=="back" or .Service=="rust-backend" or .Service=="edge") then
                     error("Mixed server installations")
-                elif any(.State!="exited") or
-                     ($inventory | any((.Service=="ssh-executor" or .Service=="code-executor" or
-                         .Service=="browser-executor") and .State!="exited")) then
-                    error("Python migration requires a verified backup and make stop before make update. The running site has not been stopped.")
+                elif ($blocking | length) > 0 then
+                    ("Python to Rust migration requires downtime. Services not stopped: \($blocking | join(", ")).\n" +
+                     "Verify your database, data files and keys are backed up. Finish active work.\n" +
+                     "Run make stop, keep the stopped containers, then run make update.\n") | halt_error(2)
                 elif length==2 and (map(.Service) | sort)==["backend","frontend"] then
                     map(select(.Service=="backend"))[0].ID |
                     if test("^[a-f0-9]{64}$") then "python " + . else error("Invalid Python container identity") end
