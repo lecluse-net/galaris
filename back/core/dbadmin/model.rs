@@ -967,7 +967,7 @@ mod declaration_tests {
         assert!(trigger.statement("on_insert").contains(" INSTEAD OF INSERT ON "));
         assert_eq!(
             Collation::Builtin(BuiltinLocale::C).definition(),
-            "(PROVIDER = builtin, LOCALE = 'C')"
+            "(PROVIDER = builtin, LOCALE = E'C')"
         );
     }
 }
