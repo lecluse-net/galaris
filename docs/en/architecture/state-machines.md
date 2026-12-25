@@ -318,12 +318,14 @@ and audio retain their own paths.
 If the successor has disappeared at completion, an interrupted round without effects returns
 to `FROZEN` with unconsumed inputs; after effects, it closes without publishing the draft.
 
-Each failed attempt may enrich the round's partial `ExecutionResult`. At the
-`ERROR_RESOLVED` transition, the delivery state of the fallback response is carried by the
-round and its text is derived from its language; the
-`LLMCall`s from the attempts remain separately queryable.
+Each failed attempt may enrich the round's partial `ExecutionResult`. Its `LLMCall` records
+remain separately queryable. Native Chat stays silent while the attempt can be retried.
+On terminal failure, the server records one notice in the round's language in the same
+transaction that sets `ERROR_RESOLVED`. Delivery moves from `PENDING` to `DELIVERED`.
+After lease expiry, only the timeout notice may be published. Delivery moves to `SKIPPED`
+if publication is no longer authorized.
 
-Round and Process notifications use `PENDING → SENDING → DELIVERED`. Terminal
+Notifications that require a separate dispatch use `PENDING → SENDING → DELIVERED`. Terminal
 results of work items launched by a conversation use on their link
 `IDLE → SENDING → DELIVERED`, or `IDLE → SKIPPED` when their terminal result already carries
 proof of a successful Messenger delivery. The worker claims the notification only after the

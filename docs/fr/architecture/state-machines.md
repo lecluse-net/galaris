@@ -318,12 +318,14 @@ L'annulation administrative, la perte de lease et le mode audio gardent leurs ch
 Si le successeur a disparu à la clôture, un round interrompu sans effet retourne à `FROZEN`
 avec ses entrées non consommées ; après effet, il clôture sans publier le brouillon.
 
-Chaque tentative en échec peut enrichir le `ExecutionResult` partiel du round. À la transition
-`ERROR_RESOLVED`, l'état de livraison de la réponse de secours est porté par le round et son texte
-est dérivé de sa langue ; les
-`LLMCall` des tentatives restent consultables séparément.
+Chaque tentative en échec peut enrichir le `ExecutionResult` partiel du round. Les
+`LLMCall` des tentatives restent consultables séparément. Dans le Chat natif, une tentative
+encore relançable reste silencieuse. En cas d’échec définitif, le serveur enregistre un seul
+avis dans la langue du round, dans la même transaction que le passage à `ERROR_RESOLVED`.
+La livraison passe alors de `PENDING` à `DELIVERED`. Si le bail a expiré, seul l’avis de délai
+dépassé peut être publié. La livraison passe à `SKIPPED` si la publication n’est plus autorisée.
 
-Les notifications de round et de Process utilisent `PENDING → SENDING → DELIVERED`. Les résultats
+Les notifications nécessitant un envoi séparé utilisent `PENDING → SENDING → DELIVERED`. Les résultats
 terminaux des travaux lancées par une conversation utilisent sur leur lien
 `IDLE → SENDING → DELIVERED`, ou `IDLE → SKIPPED` lorsque leur résultat terminal porte déjà la
 preuve d'une livraison Messenger réussie. Le worker ne réclame la notification qu'après la

@@ -130,6 +130,28 @@ pub(super) async fn read_room_snapshot<T>(
         &'a HeaderMap,
     ) -> BoxFuture<'a, Result<T, RoomReadError>>,
 ) -> Result<T, ApiError> {
+    read_snapshot(state, actor, headers, room_id, agent_id, Snapshot::Room, read).await
+}
+
+enum Snapshot {
+    Room,
+    Messages,
+}
+
+async fn read_snapshot<T>(
+    state: &AppState,
+    actor: &Actor,
+    headers: &HeaderMap,
+    room_id: Uuid,
+    agent_id: Option<i32>,
+    snapshot: Snapshot,
+    read: impl for<'a> Fn(
+        &'a mut Transaction<'static, Postgres>,
+        Membership,
+        &'a Actor,
+        &'a HeaderMap,
+    ) -> BoxFuture<'a, Result<T, RoomReadError>>,
+) -> Result<T, ApiError> {
     if agent_id.is_some_and(|id| id < 1) {
         authorize::require_any(&state.pool, actor, headers, &[ACCESS]).await?;
         return Err(invalid_filters(headers));
@@ -142,9 +164,12 @@ pub(super) async fn read_room_snapshot<T>(
                 .await?
                 .ok_or_else(|| RoomReadError::Api(forbidden(headers)))?;
         }
-        let membership = native_history::chat_membership(&mut db, room_id, actor.user.id, agent_id)
-            .await?
-            .ok_or_else(|| RoomReadError::Api(forbidden(headers)))?;
+        let membership = if matches!(snapshot, Snapshot::Messages) && agent_id.is_none() {
+            native_history::message_membership(&mut db, room_id, actor.user.id).await?
+        } else {
+            native_history::chat_membership(&mut db, room_id, actor.user.id, agent_id).await?
+        }
+        .ok_or_else(|| RoomReadError::Api(forbidden(headers)))?;
         let projection = read(&mut db, membership, actor, headers).await?;
         db.commit().await?;
         Ok(projection)

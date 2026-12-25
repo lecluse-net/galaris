@@ -136,10 +136,41 @@ pub(crate) async fn chat_membership(
     viewer: i32,
     agent: Option<i32>,
 ) -> Result<Option<Membership>, sqlx::Error> {
+    select_membership(db, room, viewer, agent, true).await
+}
+
+/// Personal history reads the room and journal from one repeatable-read
+/// snapshot. Pin every grant and membership, but do not wait for a native
+/// tool's exclusive room lock. Keep the room lock for bridge imports.
+pub(crate) async fn message_membership(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    viewer: i32,
+) -> Result<Option<Membership>, sqlx::Error> {
+    select_membership(db, room, viewer, None, false).await
+}
+
+async fn select_membership(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    viewer: i32,
+    agent: Option<i32>,
+    lock_room: bool,
+) -> Result<Option<Membership>, sqlx::Error> {
+    let (guard, lock) = if lock_room {
+        ("", "FOR SHARE OF r,c,s,a,m,i")
+    } else {
+        (
+            "AND (s.code='chat' OR EXISTS (
+                 SELECT FROM public.messenger_rooms bridge WHERE bridge.id=r.id FOR SHARE OF bridge
+             ))",
+            "FOR SHARE OF c,s,a,m,i",
+        )
+    };
     sqlx::query_as(&format!(
-        "SELECT {PERSONAL_ROOM_COLUMNS} {CHAT_MEMBERSHIP} AND r.id=$3
+        "SELECT {PERSONAL_ROOM_COLUMNS} {CHAT_MEMBERSHIP} AND r.id=$3 {guard}
          ORDER BY i.galaris_user_id NULLS LAST, i.id LIMIT 1
-         FOR SHARE OF r,c,s,a,m,i"
+         {lock}"
     ))
     .bind(viewer)
     .bind(agent)

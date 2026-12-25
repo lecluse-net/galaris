@@ -1144,36 +1144,18 @@ async fn project_round(
             } else {
                 let anchor_id = active.anchor_id.ok_or(InferenceError::Forbidden)?;
                 Some(
-                    publish_reply(
+                    publish_round_reply(
                         transaction,
-                        Reply {
-                            room_id: current.room_id,
-                            agent_id: round.agent_id,
-                            anchor_id,
-                            text: &result.result,
-                            source: ReplySource::Round {
-                                id: round.round_id,
-                                contact_id: active.contact_id,
-                            },
-                        },
+                        round.round_id,
+                        round.agent_id,
+                        current.room_id,
+                        anchor_id,
+                        active.contact_id,
+                        &result.result,
                     )
                     .await?,
                 )
             };
-            if let Some(message) = reply {
-                sqlx::query(
-                    "INSERT INTO public.conversation_round_messages
-                     (round_id, message_id, role, response_sequence, sequence)
-                     SELECT $1, $2, 'output', 1, coalesce(max(sequence), 0) + 1
-                     FROM public.conversation_round_messages WHERE round_id = $1 AND role = 'output'
-                     ON CONFLICT (round_id, message_id) DO NOTHING",
-                )
-                .bind(round.round_id)
-                .bind(message)
-                .execute(&mut **transaction)
-                .await
-                .map_err(|_| InferenceError::Storage)?;
-            }
             finish_round(
                 transaction,
                 round,
@@ -1226,6 +1208,18 @@ async fn project_round(
             ).bind(round.round_id).fetch_one(&mut **transaction)
              .await.map_err(|_| InferenceError::Storage)?;
             let exhausted = failed + 1 >= MAX_ROUND_FAILURES;
+            let notice = if exhausted {
+                recovery::failure_notice(
+                    transaction,
+                    round.round_id,
+                    round.agent_id,
+                    authority.requester_user_id,
+                    result.metadata.get("error_code").is_some_and(|code| code == "deadline"),
+                )
+                .await?
+            } else {
+                None
+            };
             finish_round(
                 transaction,
                 round,
@@ -1235,7 +1229,11 @@ async fn project_round(
                     "FROZEN"
                 },
                 "ERROR",
-                "PENDING",
+                match (exhausted, notice) {
+                    (false, _) => "PENDING",
+                    (true, Some(_)) => "DELIVERED",
+                    (true, None) => "SKIPPED",
+                },
                 &execution,
                 Some(CANNOT_COMPLETE),
                 exhausted,
@@ -1251,10 +1249,45 @@ async fn project_round(
                 .await
                 .map_err(|_| InferenceError::Storage)?;
             }
-            Projection::Recorded
+            notice.map_or(Projection::Recorded, Projection::Delivered)
         }
     };
     Ok(outcome)
+}
+
+async fn publish_round_reply(
+    transaction: &mut Transaction<'_, Postgres>,
+    round_id: Uuid,
+    agent_id: i32,
+    room_id: Uuid,
+    anchor_id: Uuid,
+    contact_id: Option<Uuid>,
+    text: &str,
+) -> Result<Uuid, InferenceError> {
+    let message = publish_reply(
+        transaction,
+        Reply {
+            room_id,
+            agent_id,
+            anchor_id,
+            text,
+            source: ReplySource::Round { id: round_id, contact_id },
+        },
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO public.conversation_round_messages
+         (round_id, message_id, role, response_sequence, sequence)
+         SELECT $1, $2, 'output', 1, coalesce(max(sequence), 0) + 1
+         FROM public.conversation_round_messages WHERE round_id = $1 AND role = 'output'
+         ON CONFLICT (round_id, message_id) DO NOTHING",
+    )
+    .bind(round_id)
+    .bind(message)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    Ok(message)
 }
 
 /// Rebuild the totals from this round's physical calls. The preceding

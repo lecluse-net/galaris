@@ -826,6 +826,8 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
         Expired,
         StorageFailure,
         LateSuccess,
+        LateFailure,
+        Revoked,
         PaidRetry(bool),
     }
     use Scenario::*;
@@ -834,13 +836,17 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
         Expired,
         StorageFailure,
         LateSuccess,
+        LateFailure,
+        Revoked,
         PaidRetry(true),
         PaidRetry(false),
     ] {
         let late_success = scenario == LateSuccess;
-        let expired = matches!(scenario, Expired | LateSuccess);
+        let expired = matches!(scenario, Expired | LateSuccess | LateFailure | Revoked);
         let room = Room::create(&pool, "http://127.0.0.1:1/v1").await;
         let round = room.round(&pool).await;
+        sqlx::query("UPDATE conversation_rounds SET language='fr' WHERE id=$1")
+            .bind(round.round_id).execute(&pool).await.unwrap();
         sqlx::query("UPDATE conversation_round_attempts SET worker_id = $2 WHERE id = $1")
             .bind(round.attempt_id)
             .bind(NATIVE_TEXT_WORKER)
@@ -892,6 +898,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             .await
             .unwrap();
             assert_eq!(terminal, ("ERROR_RESOLVED".into(), 1, true));
+            assert_failure_notice(&pool, round.round_id, false).await;
             continue;
         }
         let (second, lease, status): (Uuid, Uuid, String) = sqlx::query_as(
@@ -906,6 +913,9 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
         .unwrap();
         assert_ne!(lease, round.lease_token);
         assert_eq!(status, "RUNNING");
+        assert!(!sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM messenger_messages WHERE messenger_room_id=$1 AND direction='outbound')"
+        ).bind(room.id).fetch_one(&pool).await.unwrap());
         for id in [first, second] {
             let frozen: InferenceRequest =
                 serde_json::from_value(store.read(id).await.unwrap().request).unwrap();
@@ -921,7 +931,10 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
                     FROM public.conversation_rounds WHERE id=$1"
                 ).bind(round.round_id).fetch_one(&pool).await.unwrap();
                 assert_eq!(outcome["success"], success);
-                assert_eq!(replies, i64::from(success));
+                assert_eq!(replies, 1);
+                if !success {
+                    assert_failure_notice(&pool, round.round_id, false).await;
+                }
                 assert_eq!(outcome["usage"]["requests"], 2);
                 assert_eq!(outcome["usage"]["input_tokens"], 14);
                 assert_eq!(outcome["usage"]["output_tokens"], 6);
@@ -969,12 +982,18 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             // The provider succeeded, but its terminal result missed the
             // business lease. Preserve the accounting and withhold the body.
             room.infer(&pool, &store, second, &request).await;
-            sqlx::query("UPDATE public.conversation_rounds r SET lease_expires_at = l.completed_at - interval '1 microsecond'
-                FROM public.llm_inference_attempts l WHERE r.id=$1 AND l.inference_id=$2")
-                .bind(round.round_id).bind(second).execute(&pool).await.unwrap();
         } else {
             let second_lease = store.claim(second).await.unwrap().unwrap().lease;
             store.finish(&second_lease, &failure, false).await.unwrap();
+        }
+        if matches!(scenario, LateSuccess | LateFailure | Revoked) {
+            sqlx::query("UPDATE public.conversation_rounds r SET lease_expires_at = l.completed_at - interval '1 microsecond'
+                FROM public.llm_inference_attempts l WHERE r.id=$1 AND l.inference_id=$2")
+                .bind(round.round_id).bind(second).execute(&pool).await.unwrap();
+        }
+        if scenario == Revoked {
+            sqlx::query("DELETE FROM messenger_room_users WHERE room_id=$1 AND user_id=$2")
+                .bind(room.id).bind(room.requester_identity).execute(&pool).await.unwrap();
         }
 
         recover_terminal(&pool, &store, None).await.unwrap();
@@ -989,18 +1008,42 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
         .await
         .unwrap();
         assert_eq!(terminal, ("ERROR_RESOLVED".into(), 2, true, true));
+        if scenario == Revoked {
+            assert!(sqlx::query_scalar::<_, bool>(
+                "SELECT delivery_state='SKIPPED' AND NOT EXISTS(
+                     SELECT FROM messenger_messages WHERE messenger_room_id=r.room_id AND direction='outbound')
+                 FROM conversation_rounds r WHERE id=$1"
+            ).bind(round.round_id).fetch_one(&pool).await.unwrap());
+            continue;
+        }
+        assert_failure_notice(&pool, round.round_id, matches!(scenario, LateFailure | LateSuccess)).await;
         if late_success {
-            let (outcome,delivered):(Value,bool)=sqlx::query_as(
-                "SELECT execution_result, EXISTS(SELECT FROM public.conversation_round_messages WHERE round_id=$1 AND role='output')
-                   FROM public.conversation_rounds WHERE id=$1"
+            let outcome: Value = sqlx::query_scalar(
+                "SELECT execution_result FROM public.conversation_rounds WHERE id=$1"
             ).bind(round.round_id).fetch_one(&pool).await.unwrap();
-            assert!(!delivered);
             assert_eq!(outcome["success"], false);
             assert!(!outcome.to_string().contains("Réponse synthétique"));
             assert_eq!(outcome["usage"]["input_tokens"], 7);
             assert_eq!(outcome["usage"]["output_tokens"], 3);
         }
     }
+}
+
+async fn assert_failure_notice(pool: &PgPool, round: Uuid, timed_out: bool) {
+    let messages: Vec<String> = sqlx::query_scalar(
+        "SELECT m.text FROM conversation_rounds r
+         JOIN conversation_round_messages l ON l.round_id=r.id AND l.role='output'
+         JOIN messenger_messages m ON m.id=l.message_id AND m.messenger_room_id=r.room_id
+         WHERE r.id=$1 AND r.status='ERROR_RESOLVED' AND r.delivery_state='DELIVERED'
+           AND r.effect_started AND r.last_error IS NOT NULL AND m.direction='outbound'
+           AND m.status='accepted' AND m.deleted_at IS NULL AND m.metadata->>'conversation_round_id'=r.id::text"
+    ).bind(round).fetch_all(pool).await.unwrap();
+    let expected = if timed_out {
+        "Le délai de réponse a expiré. Vous pouvez réessayer."
+    } else {
+        "Une erreur m’a empêché de répondre. Vous pouvez réessayer."
+    };
+    assert_eq!(messages, [expected]);
 }
 
 struct Scratch(PathBuf);

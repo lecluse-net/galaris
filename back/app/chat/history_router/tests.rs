@@ -56,7 +56,18 @@ pub(in crate::app::chat) async fn assert_history(
         );
     }
 
-    let (status, page) = get(client, endpoint, owner).await;
+    // Directory tools hold this lock while verifying and invoking a tool.
+    // The owner must still be able to read the committed journal.
+    let mut tool = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM messenger_rooms WHERE id=$1 FOR UPDATE")
+        .bind(room_id)
+        .execute(&mut *tool)
+        .await
+        .unwrap();
+    let (status, page) = tokio::time::timeout(Duration::from_secs(3), get(client, endpoint, owner))
+        .await
+        .expect("Chat history waited for a running tool");
+    tool.rollback().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{page:?}");
     assert_eq!(page["total"], 4);
     assert_eq!(page["page_size"], 50);

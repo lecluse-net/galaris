@@ -154,6 +154,7 @@ async fn decide_retry(
             .await
             .map_err(|_| InferenceError::Storage)?;
     }
+    let agent_id = claim.agent_id;
     if matches!(state, InferenceState::Failed | InferenceState::Interrupted)
         && !storage_failure
         && prior.inference_admission.get("native_effect").is_none()
@@ -208,26 +209,26 @@ async fn decide_retry(
             Err(error) => return Err(error),
         }
     }
-    resolve_without_reply(&mut transaction, round_id).await?;
-    transaction
-        .commit()
-        .await
-        .map_err(|_| InferenceError::Storage)
-}
-
-async fn resolve_without_reply(
-    transaction: &mut Transaction<'_, Postgres>,
-    round_id: Uuid,
-) -> Result<(), InferenceError> {
+    let notice = failure_notice(
+        &mut transaction,
+        round_id,
+        agent_id,
+        authority.requester_user_id,
+        prior.active,
+    )
+    .await?;
     sqlx::query(
         "UPDATE public.conversation_rounds SET status = 'ERROR_RESOLVED',
              last_error = $2, finished_at = clock_timestamp(),
+             delivery_state = CASE WHEN $3 THEN 'DELIVERED' ELSE 'SKIPPED' END,
+             effect_started = $3, effect_started_at = CASE WHEN $3 THEN clock_timestamp() END,
              lease_token = NULL, lease_owner = NULL, lease_expires_at = NULL
          WHERE id = $1",
     )
     .bind(round_id)
     .bind(CANNOT_COMPLETE)
-    .execute(&mut **transaction)
+    .bind(notice.is_some())
+    .execute(&mut *transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
     sqlx::query(
@@ -235,8 +236,68 @@ async fn resolve_without_reply(
          WHERE round_id = $1 AND role = 'input' AND consumed_at IS NULL",
     )
     .bind(round_id)
-    .execute(&mut **transaction)
+    .execute(&mut *transaction)
     .await
     .map_err(|_| InferenceError::Storage)?;
-    Ok(())
+    crate::app::conversation::activity::notify(&mut transaction, room_id, round_id)
+        .await
+        .map_err(|_| InferenceError::Storage)?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| InferenceError::Storage)
+}
+
+/// The room and round are locked. A missed lease never authorizes model
+/// output. Only a fixed notice may be sent under the current dialogue grant.
+pub(super) async fn failure_notice(
+    transaction: &mut Transaction<'_, Postgres>,
+    round_id: Uuid,
+    agent_id: i32,
+    requester: Option<i32>,
+    timed_out: bool,
+) -> Result<Option<Uuid>, InferenceError> {
+    let Some(user) = requester else { return Ok(None) };
+    let anchor = sqlx::query_as::<_, (Uuid, Uuid, Option<Uuid>, String)>(
+        "SELECT r.room_id, m.id, r.contact_memory_item_id, r.language
+         FROM public.conversation_rounds r
+         JOIN public.conversation_round_attempts a ON a.round_id=r.id AND a.attempt_number=r.attempt_count
+         JOIN public.conversation_round_messages l ON l.round_id=r.id AND l.role='input'
+         JOIN public.messenger_messages m ON m.id=l.message_id AND m.requester_user_id=r.requester_user_id
+         JOIN public.messenger_users sender ON sender.id=m.sender_messenger_user_id
+              AND sender.galaris_user_id=r.requester_user_id
+         WHERE r.id=$1 AND r.requester_user_id=$2 AND a.worker_id=$3 AND l.consumed_at IS NULL
+           AND NOT r.contact_authorization_pending AND NOT (a.inference_admission ? 'native_effect')
+         ORDER BY l.sequence DESC LIMIT 1 FOR SHARE OF m,sender",
+    )
+    .bind(round_id)
+    .bind(user)
+    .bind(NATIVE_TEXT_WORKER)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    let Some((room_id, anchor_id, contact_id, language)) = anchor else { return Ok(None) };
+    if !crate::app::agent::dialogue::lock_human_dialogue(transaction, agent_id, user)
+        .await
+        .map_err(|_| InferenceError::Storage)?
+    {
+        return Ok(None);
+    }
+    let text = match (language.as_str(), timed_out) {
+        ("fr", true) => "Le délai de réponse a expiré. Vous pouvez réessayer.",
+        ("fr", false) => "Une erreur m’a empêché de répondre. Vous pouvez réessayer.",
+        ("zh", true) => "回复超时，请重试。",
+        ("zh", false) => "发生错误，无法回复。请重试。",
+        (_, true) => "The response timed out. Please try again.",
+        _ => "An error prevented me from replying. Please try again.",
+    };
+    match super::publish_round_reply(
+        transaction, round_id, agent_id, room_id, anchor_id, contact_id, text,
+    )
+    .await
+    {
+        Ok(message) => Ok(Some(message)),
+        Err(InferenceError::Forbidden) => Ok(None),
+        Err(error) => Err(error),
+    }
 }

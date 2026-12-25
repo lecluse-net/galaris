@@ -16,7 +16,8 @@ pub(crate) mod presentations;
 pub(crate) mod questions;
 mod room_scope;
 pub(crate) use room_scope::{
-    chat_membership, chat_room, lock_managed_message, managed_room, message_in_room, personal_room_agent, room_binding,
+    chat_membership, chat_room, lock_managed_message, managed_room, message_in_room, message_membership,
+    personal_room_agent, room_binding,
 };
 pub(super) use room_scope::{CHAT_MEMBERSHIP, enabled_channels};
 pub(crate) mod repository;

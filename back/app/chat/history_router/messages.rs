@@ -41,12 +41,13 @@ pub(super) async fn read(
     let mut attempted = None;
     let mut imported = None;
     loop {
-        let result = read_room_snapshot(
+        let result = read_snapshot(
             &state,
             &actor,
             &headers,
             room,
             agent,
+            Snapshot::Messages,
             |db, membership, actor, headers| {
                 let imported: Option<Arc<native_history::talk::Page>> = imported.clone();
                 let has_cursor = cursor.is_some();

@@ -203,6 +203,13 @@
       },
       {
         "files": [
+          "back/app/agent/execution/benchmark/worker_stream.rs"
+        ],
+        "source": "app.agent",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/app/agent/directory/management/options.rs",
           "back/app/agent/directory/management/profile_edit.rs",
           "back/app/agent/directory/management/references.rs",
@@ -598,6 +605,13 @@
       },
       {
         "files": [
+          "back/app/chat/room_work.rs"
+        ],
+        "source": "app.chat",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/app/chat/history_router.rs",
           "back/app/chat/history_router/messages.rs",
           "back/app/chat/history_router/panels.rs",
@@ -814,6 +828,13 @@
       },
       {
         "files": [
+          "back/app/connection/metadata.rs"
+        ],
+        "source": "app.connection",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/app/connection/runtime/mail.rs"
         ],
         "source": "app.connection",
@@ -871,6 +892,13 @@
         ],
         "source": "app.console",
         "target": "core.params"
+      },
+      {
+        "files": [
+          "back/app/console/bound/editor.rs"
+        ],
+        "source": "app.console",
+        "target": "core.tls"
       },
       {
         "files": [
@@ -962,6 +990,7 @@
           "back/app/contact/acquisition.rs",
           "back/app/contact/edits.rs",
           "back/app/contact/mcp.rs",
+          "back/app/contact/reconciliation.rs",
           "back/app/contact/resources.rs"
         ],
         "source": "app.contact",
@@ -974,7 +1003,8 @@
           "back/app/contact/carddav.rs",
           "back/app/contact/coordinates.rs",
           "back/app/contact/discovery.rs",
-          "back/app/contact/mcp.rs"
+          "back/app/contact/mcp.rs",
+          "back/app/contact/reconciliation.rs"
         ],
         "source": "app.contact",
         "target": "core.params"
@@ -1009,6 +1039,7 @@
           "back/app/conversation/deep_tools.rs",
           "back/app/conversation/execution.rs",
           "back/app/conversation/execution/external_deep.rs",
+          "back/app/conversation/execution/recovery.rs",
           "back/app/conversation/rounds/active.rs",
           "back/app/conversation/text_admission.rs",
           "back/app/conversation/work_command/admission.rs"
@@ -1327,6 +1358,16 @@
       },
       {
         "files": [
+          "back/app/dataset/router/postgres.rs",
+          "back/app/dataset/router/postgres/organization.rs",
+          "back/app/dataset/router/postgres/sharing.rs",
+          "back/app/dataset/router/postgres/usages.rs"
+        ],
+        "source": "app.dataset",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/app/document/create.rs",
           "back/app/document/data_lifecycle/sharing_changes.rs",
           "back/app/document/library_facets.rs",
@@ -1556,6 +1597,14 @@
       },
       {
         "files": [
+          "back/app/document/classification/folder_sharing.rs",
+          "back/app/document/text_attachments_test.rs"
+        ],
+        "source": "app.document",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/app/document/create.rs",
           "back/app/document/data_lifecycle/sharing_changes.rs",
           "back/app/document/mcp_reads.rs",
@@ -1705,8 +1754,7 @@
       },
       {
         "files": [
-          "back/app/dream/events/queue.rs",
-          "back/app/dream/live.rs"
+          "back/app/dream/events/queue.rs"
         ],
         "source": "app.dream",
         "target": "core.params"
@@ -2684,6 +2732,13 @@
       },
       {
         "files": [
+          "back/app/lab/worker/candidate/executor/postgres.rs"
+        ],
+        "source": "app.lab",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/app/lab/process_campaign.rs",
           "back/app/lab/process_campaign/start.rs",
           "back/app/lab/process_campaign/worker.rs",
@@ -2831,6 +2886,7 @@
           "back/app/llm/store/journal/personal_audio.rs",
           "back/app/llm/store/journal/specialist/avatar.rs",
           "back/app/llm/store/observation.rs",
+          "back/app/llm/store/profile_controls.rs",
           "back/app/llm/store/stream.rs",
           "back/app/llm/worker.rs",
           "back/app/llm/worker/chat_journal.rs",
@@ -3284,6 +3340,13 @@
       },
       {
         "files": [
+          "back/app/llm/rig.rs"
+        ],
+        "source": "app.llm",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/app/llm/budget_router/credit.rs",
           "back/app/llm/call_router/control.rs",
           "back/app/llm/model_admission/budget.rs",
@@ -3598,6 +3661,7 @@
           "back/app/mcp/native/audio_message.rs",
           "back/app/mcp/native/probe.rs",
           "back/app/mcp/principal.rs",
+          "back/app/mcp/system.rs",
           "back/app/mcp/tools/voices.rs",
           "back/app/mcp/transport.rs"
         ],
@@ -3609,6 +3673,7 @@
           "back/app/mcp/documentation.rs",
           "back/app/mcp/native.rs",
           "back/app/mcp/native/approval.rs",
+          "back/app/mcp/system.rs",
           "back/app/mcp/transport/external.rs"
         ],
         "source": "app.mcp",
@@ -4105,7 +4170,6 @@
       },
       {
         "files": [
-          "back/app/multimedia/admission.rs",
           "back/app/multimedia/durable_principal/admission.rs"
         ],
         "source": "app.multimedia",
@@ -4154,7 +4218,6 @@
       },
       {
         "files": [
-          "back/app/multimedia/admission.rs",
           "back/app/multimedia/durable_principal/admission.rs",
           "back/app/multimedia/permit.rs"
         ],
@@ -4562,6 +4625,19 @@
         ],
         "source": "app.process",
         "target": "core.storage"
+      },
+      {
+        "files": [
+          "back/app/process/definition_history.rs",
+          "back/app/process/export.rs",
+          "back/app/process/metrics.rs",
+          "back/app/process/people.rs",
+          "back/app/process/python_runner.rs",
+          "back/app/process/retention.rs",
+          "back/app/process/run_delete.rs"
+        ],
+        "source": "app.process",
+        "target": "core.tls"
       },
       {
         "files": [
@@ -5072,6 +5148,14 @@
         ],
         "source": "app.services",
         "target": "core.store"
+      },
+      {
+        "files": [
+          "back/app/services/mcp_preview/network.rs",
+          "back/app/services/rest/request.rs"
+        ],
+        "source": "app.services",
+        "target": "core.tls"
       },
       {
         "files": [
@@ -5814,6 +5898,13 @@
       },
       {
         "files": [
+          "back/bridge/calendar/transport.rs"
+        ],
+        "source": "bridge.calendar",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/bridge/cerebras/mod.rs"
         ],
         "source": "bridge.cerebras",
@@ -6069,6 +6160,14 @@
       },
       {
         "files": [
+          "back/bridge/mail/imap.rs",
+          "back/bridge/mail/imap/fixture.rs"
+        ],
+        "source": "bridge.mail",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/bridge/mail/administration/access.rs",
           "back/bridge/mail/agent/outbound.rs",
           "back/bridge/mail/agent/outbound/message.rs",
@@ -6129,6 +6228,13 @@
       },
       {
         "files": [
+          "back/bridge/matrix/voice.rs"
+        ],
+        "source": "bridge.matrix",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/bridge/mistral/mod.rs"
         ],
         "source": "bridge.mistral",
@@ -6164,6 +6270,13 @@
       },
       {
         "files": [
+          "back/bridge/n8n/client.rs"
+        ],
+        "source": "bridge.n8n",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/bridge/nextcloud/directory.rs",
           "back/bridge/nextcloud/history.rs",
           "back/bridge/nextcloud/talk.rs"
@@ -6186,6 +6299,13 @@
         ],
         "source": "bridge.nextcloud",
         "target": "bridge.file_locator"
+      },
+      {
+        "files": [
+          "back/bridge/nextcloud/webdav.rs"
+        ],
+        "source": "bridge.nextcloud",
+        "target": "core.tls"
       },
       {
         "files": [
@@ -6351,6 +6471,13 @@
       },
       {
         "files": [
+          "back/bridge/telegram/polling.rs"
+        ],
+        "source": "bridge.telegram",
+        "target": "core.tls"
+      },
+      {
+        "files": [
           "back/bridge/together/mod.rs"
         ],
         "source": "bridge.together",
@@ -6453,6 +6580,13 @@
         ],
         "source": "core.dbadmin",
         "target": "core.store"
+      },
+      {
+        "files": [
+          "back/core/outbound_https.rs"
+        ],
+        "source": "core.outbound_https",
+        "target": "core.tls"
       },
       {
         "files": [
@@ -6570,6 +6704,14 @@
         ],
         "source": "core.user",
         "target": "core.team"
+      },
+      {
+        "files": [
+          "back/core/user/session_reads.rs",
+          "back/core/user/smtp/kerberos.rs"
+        ],
+        "source": "core.user",
+        "target": "core.tls"
       }
     ],
     "dependency_metrics": {
@@ -15877,7 +16019,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/calls/status",
         "file": "back/app/chat/recipients_router/calls.rs",
         "handler": "status",
-        "line": 16,
+        "line": 23,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15925,7 +16067,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/commands",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "presentation::commands",
-        "line": 56,
+        "line": 57,
         "method": "GET",
         "module": "app.chat"
       },
@@ -15933,7 +16075,7 @@
         "declared_path": "/api/chat/rooms/{room_id}/commands",
         "file": "back/app/chat/recipients_router.rs",
         "handler": "commands",
-        "line": 62,
+        "line": 63,
         "method": "GET",
         "module": "app.chat"
       },
