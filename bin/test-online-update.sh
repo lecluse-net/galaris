@@ -28,7 +28,7 @@ cleanup() {
         fi
     done
     docker image rm "$project-front:a" "$project-front:b" "$project-front:broken" || true
-    for tag in "$project-backend" "$project-backend:next" "$project-front:dev" "$project-edge"; do
+    for tag in "$project-backend" "$project-backend:next" "$project-backend:before" "$project-backend:after" "$project-front:dev" "$project-edge"; do
         if docker image inspect "$tag" >/dev/null 2>&1; then docker image rm "$tag" || true; fi
     done
     cd "$repo"
@@ -158,6 +158,28 @@ YAML
     standalone+=(-f exposed.yaml)
     if online_model "$image"; then echo 'Exposed Rust server accepted.' >&2; exit 1; fi
 )
+# Reproduce the v1 source fingerprint change with identical database metadata.
+before_contract=fe88bb53ae1a9b0f8cac02a9022e5d605e329015c50d7d636ee31bd925dab548
+cleanup_contract=54fcbce89e9ebe8dbd58a7ce0c04af64dba71e2a70e84d91c08496263eaa4d01
+after_contract=804185f22cfb9a112b85d7e7cd15c285d23921ae27e32c3018f7e59291e2aa81
+printf -v reference '%064d' 1
+printf -v changed '%064d' 2
+online_check_contract "$before_contract"$'\n'"$reference" "$cleanup_contract"$'\n'"$reference"
+online_check_contract "$cleanup_contract"$'\n'"$reference" "$after_contract"$'\n'"$reference"
+for rejected in "$after_contract"$'\n'"$changed" "$changed"$'\n'"$reference" "$after_contract"; do
+    if online_check_contract "$before_contract"$'\n'"$reference" "$rejected"; then
+        echo 'Incompatible or incomplete deployment metadata accepted.' >&2
+        exit 1
+    fi
+done
+for version in before after; do
+    contract=$before_contract
+    if [[ $version == after ]]; then contract=$after_contract; fi
+    printf '%s\n' "$contract" > online-contract
+    printf 'FROM %s\nCOPY online-contract /opt/galaris-online-contract\n' "$ONLINE_TEST_IMAGE" |
+        docker build --network none -q -t "$project-backend:$version" -f - .
+done
+export ONLINE_TEST_IMAGE="$project-backend:before"
 "${base[@]}" up -d --wait --pull never postgres
 "${base[@]}" run --rm --no-deps -T --pull never --user 0:0 --entrypoint chown back 65534:65534 /data/files
 "${base[@]}" run --rm --no-deps -T --pull never back dbadmin synchronize --mode test >/dev/null
@@ -197,6 +219,7 @@ export FRONT_IMAGE="$project-front:b"
 sql() {
     "${base[@]}" exec -T postgres psql --no-psqlrc -v ON_ERROR_STOP=1 -U rust_test -d rust_test -c "$1"
 }
+export ONLINE_TEST_IMAGE="$project-backend:after"
 sql 'ALTER TABLE dbadmin_runs ADD COLUMN unexpected_column int'
 if online_update; then echo 'Schema drift accepted.' >&2; exit 1; fi
 [[ $(online_container back) == "$initial" ]]

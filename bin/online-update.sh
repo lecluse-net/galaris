@@ -304,13 +304,38 @@ online_install() {
     standalone=("${online_stack[@]}")
 }
 
+online_check_contract() {
+    local installed=$1 proposed=$2 pair='^[0-9a-f]{64}'$'\n''[0-9a-f]{64}$'
+    if [[ ! $installed =~ $pair || ! $proposed =~ $pair ]]; then
+        online_fail 'Invalid deployment contract or DbAdmin fingerprint.'
+        return
+    fi
+    [[ ${installed#*$'\n'} == "${proposed#*$'\n'}" ]] ||
+        { online_fail 'DbAdmin reference changed. Schedule make stop followed by make update.'; return; }
+    [[ $installed == "$proposed" ]] && return 0
+
+    # v1 hashes entire module roots, DbAdmin sources and dataset tests.
+    # 1600c2c05 cleaned up warnings and 07ec7553f corrected a test literal.
+    # Neither changed data contributions, migrations or the deployment protocol.
+    # Allow only these forward transitions. Live schema verification still runs.
+    local original=fe88bb53ae1a9b0f8cac02a9022e5d605e329015c50d7d636ee31bd925dab548
+    local cleanup=54fcbce89e9ebe8dbd58a7ce0c04af64dba71e2a70e84d91c08496263eaa4d01
+    local corrected=804185f22cfb9a112b85d7e7cd15c285d23921ae27e32c3018f7e59291e2aa81
+    local from=${installed%%$'\n'*} to=${proposed%%$'\n'*}
+    if [[ $from == "$original" && ( $to == "$cleanup" || $to == "$corrected" ) ||
+          $from == "$cleanup" && $to == "$corrected" ]]; then
+        echo 'Compatible Rust cleanup. Verifying the installed schema online.'
+        return 0
+    fi
+    online_fail 'Data contributions or deployment contract changed. Schedule make stop followed by make update.'
+}
+
 online_compatible() {
     local installed proposed service id
     installed=$(docker exec "$old_api" cat /opt/galaris-online-contract /opt/galaris-dbadmin.sha256) || return
     proposed=$(docker run --network none --rm --pull never --entrypoint cat "$api_image" \
         /opt/galaris-online-contract /opt/galaris-dbadmin.sha256) || return
-    [[ -n "$installed" && "$installed" == "$proposed" ]] ||
-        { online_fail 'Data contributions or deployment contract changed. Schedule make stop followed by make update.'; return; }
+    online_check_contract "$installed" "$proposed" || return
     if [[ -n "${RELEASE_DIR:-}" ]]; then
         for service in browser-executor ssh-executor code-executor; do
             id=$("${online_stack[@]}" ps -q "$service") || return
