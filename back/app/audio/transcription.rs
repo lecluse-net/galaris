@@ -114,3 +114,15 @@ impl Drop for Staging {
         }
     }
 }
+
+impl<E: std::fmt::Display> std::fmt::Display for TranscriptionError<E> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Normalization(error) => write!(out, "Audio normalization failed: {error}"),
+            Self::Filesystem(error) => write!(out, "Audio staging failed: {}", error.kind()),
+            Self::Provider(error) => write!(out, "Transcription provider failed: {error}"),
+            Self::EmptyTranscript => out.write_str("Empty transcript"),
+            Self::Cancelled => out.write_str("Transcription cancelled"),
+        }
+    }
+}

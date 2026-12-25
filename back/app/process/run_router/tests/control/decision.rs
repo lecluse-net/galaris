@@ -97,7 +97,7 @@ async fn inspect_gate(
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_process_model_gate_releases_only_the_current_branch() {
     let pool = disposable_database().await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(&pool, format!("decision-{marker}"), Some("PROCESS_LAUNCH")).await;
     let (agent, definition, _) = seed_definition(&pool, owner.id, &marker).await;

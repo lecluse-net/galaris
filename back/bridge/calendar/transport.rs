@@ -190,7 +190,7 @@ pub(crate) async fn request_with_network_policy(
     allow_private: bool,
 ) -> Result<Response, Error> {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::core::tls::install_default();
     }
     let mut current = parse_https(request.url.as_str())?;
     if request.body.is_some_and(|body| body.len() > MAX_BYTES) {

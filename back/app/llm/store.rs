@@ -1387,6 +1387,7 @@ impl InferenceStore {
         .await?)
     }
 
+    #[cfg(test)]
     pub(crate) async fn pending_scheduled(&self, worker: &str) -> Result<Vec<Uuid>, StoreError> {
         Ok(self
             .pending_scheduled_workers(&[worker])

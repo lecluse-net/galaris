@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_work_search_web_approval_seals_one_request_and_rechecks_access()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
     let app = axum::Router::new().route("/search",axum::routing::get(move |axum::extract::Query(args):axum::extract::Query<std::collections::HashMap<String,String>>| async move {

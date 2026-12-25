@@ -161,7 +161,7 @@ async fn postgres_lab_worker_recovers_and_rejudges_without_rerunning_candidate()
                   '{"lessons":[]}','ready' FROM d"#,
     ).bind(dataset).bind(format!("Synthetic outcome {dataset}")).execute(&pool).await?;
     let (base, shutdown, server) = serve(&pool).await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let post = async |path: String, body: Value| {
         let response = client

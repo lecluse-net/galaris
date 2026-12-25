@@ -77,7 +77,7 @@ async fn postgres_auth_session_reads_recheck_credentials() -> Result<(), Box<dyn
     let origin = format!("http://{}", listener.local_addr()?);
     let base = format!("{origin}/api/auth");
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let status = client.get(format!("{base}/registration-status")).send().await?;
     assert_eq!(status.headers()[header::CACHE_CONTROL], "no-store");

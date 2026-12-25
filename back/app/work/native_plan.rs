@@ -129,7 +129,11 @@ impl PlanPublishError {
             | Self::Launch(LaunchError::Unsupported | LaunchError::InvalidInput) => {
                 InferenceError::Unavailable("This Work's native planner is unavailable.")
             }
-            Self::Database(_) | Self::Journal(_) | Self::Launch(LaunchError::Storage(_)) => {
+            Self::Journal(error) => {
+                tracing::debug!(kind = ?std::mem::discriminant(&error), "Plan journal failure");
+                InferenceError::Storage
+            }
+            Self::Database(_) | Self::Launch(LaunchError::Storage(_)) => {
                 InferenceError::Storage
             }
         }

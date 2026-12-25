@@ -103,8 +103,7 @@ async fn postgres_services_calendar_coexist_reads() -> Result<(), Box<dyn std::e
     let socket = TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/api/calendars", socket.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(socket, api).await });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build()?;
     let get = |path: &str| client.get(format!("{base}{path}")).bearer_auth(&token);
     let write = async |method: Method,

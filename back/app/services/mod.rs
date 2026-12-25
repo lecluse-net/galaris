@@ -111,6 +111,7 @@ pub(crate) async fn initialize_agent_connections_many(
 }
 
 /// Provision the complete mandatory account set inside the caller's Agent transaction.
+#[cfg(test)]
 pub(crate) async fn ensure_mandatory_connections(
     db: &mut sqlx::PgConnection,
     agent_id: i32,

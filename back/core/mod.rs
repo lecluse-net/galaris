@@ -13,5 +13,6 @@ pub mod settings;
 pub(crate) mod storage;
 pub(crate) mod store;
 pub(crate) mod team;
+pub(crate) mod tls;
 pub mod user;
 pub(crate) mod websocket;

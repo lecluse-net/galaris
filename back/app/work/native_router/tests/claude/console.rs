@@ -8,7 +8,7 @@ const SESSION: &str = "printf ready; IFS= read -r line; printf 'got:%s' \"$line\
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL, the pinned Claude Agent and the disposable OpenSSH fixture"]
 async fn work_console_with_ssh_binds_approval_and_controls_to_one_work() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     run_forced_claude_work("standard", Journey::Console).await;
 }
 

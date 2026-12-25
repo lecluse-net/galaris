@@ -118,7 +118,7 @@ async fn postgres_lab_dispatcher_start_freezes_each_experiment_for_the_scheduler
     let (foreign, _) = reader(&pool, "PLANNER_EVALUATION_EDIT").await;
     let (id, candidate, judge) = fixture(&pool, "dispatcher").await;
     let (base, shutdown, server) = serve(&pool).await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let request = |token: &str, dataset: Uuid, input: &Value| {
         client
@@ -269,7 +269,7 @@ async fn postgres_lab_mechanism_starts_freeze_inputs_for_the_scheduler() {
         "rust_test"
     );
     let (base, shutdown, server) = serve(&pool).await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let (foreign, _) = reader(&pool, "DISPATCHER_EVALUATION_EDIT").await;
     let mut decision_model = None;
@@ -383,7 +383,7 @@ async fn postgres_lab_dream_decision_starts_freeze_chat_generation_bindings() {
         "rust_test"
     );
     let (base, shutdown, server) = serve(&pool).await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     for mechanism in ["topic_classification", "memory_extraction"] {
         let (editor, _) = reader(&pool, read_privileges(mechanism).unwrap()[1]).await;

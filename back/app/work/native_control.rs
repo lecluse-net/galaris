@@ -31,6 +31,7 @@ pub(super) async fn changed_with_wake(
 
 /// Intersect the inference state with the currently owned Work phase.
 /// Only an active generation or a scheduler-owned wait can be held.
+#[cfg(test)]
 pub(crate) async fn execution_controls(
     tx: &mut Transaction<'_, Postgres>,
     inference: Uuid,
@@ -78,6 +79,7 @@ pub(crate) async fn execution_controls(
 /// Keep execution controls on the same transitions as the native Work API.
 /// The caller checks the inference revision under the owner lock. Recheck
 /// the current attempt here so an older inference can never control a retry.
+#[cfg(test)]
 pub(crate) async fn control_execution(
     tx: &mut Transaction<'_, Postgres>,
     actor: &crate::core::user::Actor,

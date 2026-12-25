@@ -163,20 +163,6 @@ pub(crate) async fn select_in(
     select_profile_in(tx, encryption, profile, requester, specialty, frozen).await
 }
 
-/// A user-owned attachment has no agent profile, even when viewed via an agent.
-pub(crate) async fn select_attachment_default_in(
-    tx: &mut Transaction<'_, Postgres>,
-    encryption: Option<&Encryption>,
-    owner: i32,
-    specialty: Specialty,
-) -> Result<Model, AdmissionError> {
-    if !matches!(specialty, Specialty::DreamSummary | Specialty::DreamDocument
-        | Specialty::ImageRead | Specialty::Transcription) {
-        return Err(MISSING);
-    }
-    select_profile_in(tx, encryption, None, Some(owner), specialty, None).await
-}
-
 async fn select_profile_in(
     tx: &mut Transaction<'_, Postgres>,
     encryption: Option<&Encryption>,
@@ -348,14 +334,6 @@ pub(in crate::app::llm) async fn reserve_in(
 impl Model {
     pub(crate) fn specialty(&self) -> Specialty {
         self.specialty
-    }
-
-    pub(crate) fn attachment_cost(&self, data: &serde_json::Value) -> Option<f64> {
-        let usage = super::super::audio_transport::usage(data);
-        if usage.input_tokens == 0 && usage.output_tokens == 0 {
-            return None;
-        }
-        self.pricing.cost(&usage)
     }
 
     pub(crate) async fn transcribe(

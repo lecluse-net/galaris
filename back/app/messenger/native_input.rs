@@ -696,6 +696,7 @@ pub(crate) async fn record_greeting(
     Ok(id)
 }
 
+#[cfg(test)]
 pub(crate) async fn insert(
     db: &mut Tx<'_>,
     target: &Target,

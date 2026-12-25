@@ -69,8 +69,10 @@ fn scoped_statement(template: &str, criteria: &Value) -> String {
 
 #[derive(Deserialize)]
 pub(super) struct Passage {
+    #[cfg(test)]
     pub(super) chunk_index: i32,
     pub(super) text: String,
+    #[cfg(test)]
     pub(super) locator: Value,
 }
 

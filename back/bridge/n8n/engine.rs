@@ -188,6 +188,7 @@ impl Engine {
         Ok(definitions)
     }
 
+    #[cfg(test)]
     pub(crate) async fn start_run(
         &self,
         workflow_id: &str,

@@ -150,8 +150,7 @@ async fn postgres_topic_writes_require_global_scope_and_update_only_the_canonica
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let prefix = format!("http://{}/api/topics", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let draft = json!({
         "title":"  Documentation synthétique ", "description":"Usage <exemple>",
@@ -714,7 +713,7 @@ async fn postgres_topic_read_separates_badge_and_dossier_grants_and_limits_room_
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let prefix = format!("http://{}/api/topics", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let detail = format!("{prefix}/{first}");
     for path in [

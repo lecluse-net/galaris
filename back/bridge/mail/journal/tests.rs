@@ -12,7 +12,7 @@ use crate::core::params::{self, crypto::Encryption};
 #[tokio::test]
 #[ignore = "requires a synchronized disposable rust_test PostgreSQL database"]
 async fn postgres_mail_journal_projects_scoped_receipts_review_and_work_without_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let _ = tracing_subscriber::fmt()
         .with_test_writer()
         .with_max_level(tracing::Level::ERROR)

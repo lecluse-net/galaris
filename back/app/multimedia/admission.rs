@@ -3,13 +3,15 @@ use std::{fmt::Write, path::Path};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
+#[cfg(test)]
+use sqlx::PgPool;
 use uuid::Uuid;
 
+#[cfg(test)]
+use crate::app::{connection::capabilities, services::native_capabilities::MULTIMEDIA_GET_RUN};
 use crate::{
-    app::connection::capabilities,
     app::llm::{model_admission::specialist, store::InferenceAuthority},
-    app::services::native_capabilities::MULTIMEDIA_GET_RUN,
     core::params::crypto::Encryption,
 };
 
@@ -68,6 +70,7 @@ pub(crate) struct Intent {
     pub invocation_key: Option<String>,
 }
 
+#[cfg(test)]
 pub(crate) async fn admit(
     pool: &PgPool,
     encryption: Option<&Encryption>,
@@ -79,6 +82,7 @@ pub(crate) async fn admit(
     admit_with_managed_root(pool, encryption, runtime, caller, intent, root.as_deref()).await
 }
 
+#[cfg(test)]
 pub(super) async fn admit_with_managed_root(
     pool: &PgPool,
     encryption: Option<&Encryption>,
@@ -201,6 +205,7 @@ pub(super) async fn admit_in(
     store::enqueue_in(tx, caller, key, dispatch, scope).await
 }
 
+#[cfg(test)]
 pub(crate) async fn lookup(
     pool: &PgPool,
     runtime: &impl AdmissionRuntime,
@@ -216,6 +221,7 @@ pub(crate) async fn lookup(
 
 /// Direct bearer reads require Enabled. Ask uses the sealed inspection path.
 /// The transport must already have authenticated and locked the token in `tx`.
+#[cfg(test)]
 pub(crate) async fn visible_lookup_available_in(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,
@@ -250,6 +256,7 @@ pub(crate) async fn visible_lookup_available_in(
 
 /// Keep missing and out-of-scope run IDs indistinguishable and never advance
 /// or lease the row as a side effect of reading it.
+#[cfg(test)]
 pub(crate) async fn visible_lookup_in(
     tx: &mut Transaction<'_, Postgres>,
     agent: i32,

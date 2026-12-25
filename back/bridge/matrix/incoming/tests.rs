@@ -110,7 +110,7 @@ async fn sync(
 #[ignore = "requires synchronized disposable PostgreSQL and exclusive Messenger settings"]
 async fn postgres_matrix_sync_journals_before_ack_and_stops_on_revocation()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT current_database()")

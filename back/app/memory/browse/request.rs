@@ -21,7 +21,8 @@ pub(in crate::app::memory) struct BrowseRequest {
     pub(super) sort_by: Option<SortField>,
     #[serde(default = "descending")]
     pub(super) sort_desc: bool,
-    pub(super) work_id: Option<Uuid>,
+    #[serde(rename = "work_id")]
+    _work_id: Option<Uuid>,
     pub(super) memory_role: Option<MemoryRole>,
     pub(super) topic_item_id: Option<Uuid>,
     pub(super) contact_item_id: Option<Uuid>,

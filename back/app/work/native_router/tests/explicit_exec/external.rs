@@ -5,7 +5,7 @@ mod gateway;
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_work_http_external_text_keeps_one_call_and_discards_revoked_answers() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

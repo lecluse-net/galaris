@@ -276,7 +276,7 @@ async fn postgres_process_run_delete_preserves_ancestry_and_retires_only_owned_a
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

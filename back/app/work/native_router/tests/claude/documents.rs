@@ -10,7 +10,7 @@ const BODY: &str = "<p>The synthetic shell is striped.</p>";
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_official_claude_corrects_document_collection_before_a_single_creation() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     run_forced_claude_work("standard", Journey::Documents).await;
 }
 

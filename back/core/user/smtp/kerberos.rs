@@ -96,7 +96,9 @@ impl Session {
         if roots.is_empty() {
             return Err("No trusted SMTP certificate authorities are available");
         }
-        let config = ClientConfig::builder()
+        let config = ClientConfig::builder_with_provider(Arc::new(crate::core::tls::provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "SMTP TLS protocol selection failed")?
             .with_root_certificates(roots)
             .with_no_client_auth();
         let server_name =

@@ -126,7 +126,7 @@ async fn postgres_chat_approval_survives_worker_loss_without_repeating_the_effec
 }
 
 async fn directory_journey(approval_only: bool) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(6)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

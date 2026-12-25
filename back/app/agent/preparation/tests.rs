@@ -154,7 +154,7 @@ async fn postgres_agent_preparation_http_limits_catalogues_and_manager_scope()
         )
         .await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

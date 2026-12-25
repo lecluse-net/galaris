@@ -179,8 +179,7 @@ async fn postgres_project_tasks() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/project", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let privileges = ["PROJECT_ACCESS", "PROJECT_EDIT", "PROJECT_COMMENT"];
     let owner = Session::new(&pool, &base, &privileges).await;
     let colleague = Session::new(&pool, &base, &privileges).await;

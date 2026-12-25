@@ -91,7 +91,7 @@ async fn postgres_chat_external_identity_scope_and_history()
             shutdown: CancellationToken::new(),
         });
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let fetch = |suffix: String| {
         let request = client.get(format!("{base}{suffix}")).bearer_auth(&token);

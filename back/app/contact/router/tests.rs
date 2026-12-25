@@ -152,7 +152,7 @@ async fn postgres_contact_http_preserves_private_scope_coordinates_and_identity_
         .merge(crate::app::memory::routes())
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(8))

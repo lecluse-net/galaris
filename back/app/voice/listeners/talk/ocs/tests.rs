@@ -124,7 +124,7 @@ async fn mock(
 
 #[tokio::test]
 async fn talk_ocs_rechecks_peer_and_permission_and_closes_partial_sessions() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let state = Arc::new(Mutex::new(Fixture::default()));
     let app = Router::new().fallback(mock).with_state(state.clone());
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

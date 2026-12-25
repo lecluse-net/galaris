@@ -131,7 +131,7 @@ async fn postgres_work_http_live_pause_resume_and_restart_from_committed_receipt
 }
 
 async fn explicit_journey(journey: Journey) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

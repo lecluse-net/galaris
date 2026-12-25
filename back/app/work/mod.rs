@@ -35,6 +35,7 @@ pub(crate) mod inference;
 mod models;
 mod native_budget;
 mod native_control;
+#[cfg(test)]
 pub(crate) use native_control::{control_execution, execution_controls};
 mod native_cost;
 mod native_create;

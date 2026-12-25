@@ -168,8 +168,7 @@ async fn postgres_memory_browse_hybrid_rechecks_authorization_after_embedding()
         &json!({"sub":email,"user_id":owner,"role_id":role,"exp":Utc::now().timestamp()+120}),
         &EncodingKey::from_secret(auth.as_bytes()).expect("valid test signing key"),
     )?;
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let fixture = Arc::new(Fixture::default());
     let routes = Router::new()
         .route("/v1/embeddings", post(embeddings))

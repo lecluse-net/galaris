@@ -56,7 +56,7 @@ struct Delivery {
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_chat_http_explicit_work_accepts_literal_and_hidden_controls_once() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

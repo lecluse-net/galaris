@@ -112,7 +112,7 @@ async fn postgres_lab_executor_replays_only_simulated_tool_receipts()
     .execute(&pool)
     .await?;
     let (base, shutdown, server) = serve(&pool).await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let response = client
         .post(format!(

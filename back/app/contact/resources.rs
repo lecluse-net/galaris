@@ -1,18 +1,22 @@
 //! Canonical live file projections. Consumers supply the already authorized
 //! acting agent; its ownership is mandatory even for global human managers.
 
+#[cfg(test)]
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::{directory, edits};
+use super::directory;
+#[cfg(test)]
+use super::edits;
 use crate::core::http::ApiError;
 
 mod memory;
 pub(crate) use memory::{memories_containing_fact, memory_checksums, memory_contains_fact, memory_json};
 
+#[cfg(test)]
 fn invalid(detail: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, detail)
 }
@@ -63,6 +67,7 @@ pub(crate) async fn list(
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) async fn write(
     db: &mut PgConnection,
     actor_agent_id: i32,

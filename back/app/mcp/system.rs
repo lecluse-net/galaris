@@ -1,11 +1,16 @@
 //! Provisioning of a managed runtime's hidden MCP principal. Synchronisation
 //! is distinct from explicit rotation. A credential is never a per-run grant.
 use super::credentials;
-use crate::core::{http::ApiError, params::crypto::Encryption};
-use sqlx::{PgPool, Postgres, Transaction};
+use crate::core::params::crypto::Encryption;
+#[cfg(test)]
+use crate::core::http::ApiError;
+use sqlx::{Postgres, Transaction};
+#[cfg(test)]
+use sqlx::PgPool;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+#[cfg(test)]
 async fn lock(tx: &mut Tx<'_>, agent: i32) -> Result<(), ApiError> {
     // Shared namespace with Python. No token row exists on first provisioning.
     sqlx::query("SELECT pg_advisory_xact_lock($1,$2)")
@@ -16,6 +21,7 @@ async fn lock(tx: &mut Tx<'_>, agent: i32) -> Result<(), ApiError> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn ensure_system_token(
     pool: &PgPool,
     agent: i32,
@@ -24,6 +30,7 @@ pub(crate) async fn ensure_system_token(
     provision(pool, agent, key, false).await
 }
 
+#[cfg(test)]
 pub(crate) async fn rotate_system_token(
     pool: &PgPool,
     agent: i32,
@@ -32,6 +39,7 @@ pub(crate) async fn rotate_system_token(
     provision(pool, agent, key, true).await
 }
 
+#[cfg(test)]
 async fn provision(
     pool: &PgPool,
     agent: i32,
@@ -68,6 +76,7 @@ async fn provision(
     Ok(token)
 }
 
+#[cfg(test)]
 async fn remove(tx: &mut Tx<'_>, agent: i32) -> Result<u64, ApiError> {
     Ok(
         sqlx::query("DELETE FROM public.agent_mcp_tokens WHERE agent_id=$1 AND hidden")
@@ -78,6 +87,7 @@ async fn remove(tx: &mut Tx<'_>, agent: i32) -> Result<u64, ApiError> {
     )
 }
 
+#[cfg(test)]
 pub(crate) async fn revoke_system_tokens(pool: &PgPool, agent: i32) -> Result<u64, ApiError> {
     let mut tx = pool.begin().await?;
     lock(&mut tx, agent).await?;

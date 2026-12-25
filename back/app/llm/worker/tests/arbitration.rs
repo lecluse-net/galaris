@@ -15,7 +15,7 @@ async fn postgres_provider_waiters_rotate_requesters_and_follow_live_capacity() 
             .unwrap(),
         "rust_test"
     );
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let gates = Arc::new(Semaphore::new(0));
     let block = gates.clone();
     let (observed, mut arrivals) = mpsc::unbounded_channel();

@@ -24,7 +24,7 @@ const SAMPLE_BYTES: u64 = 2;
 const PCM_BUFFER_BYTES: usize = 64 * 1024;
 const MAX_SOURCE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CONVERSION_TIME: Duration = Duration::from_secs(120);
-pub(crate) const TRANSCRIPTION_CHUNK_SECONDS: u32 = 600;
+use super::{TRANSCRIPTION_CHUNK_SECONDS, codec_command};
 
 #[derive(Debug)]
 pub(crate) struct AudioChunk {
@@ -227,32 +227,6 @@ impl Drop for CreatedChunks {
 fn ffmpeg() -> Command {
     let mut command = codec_command("/usr/bin/ffmpeg");
     command.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-xerror"]);
-    command
-}
-
-pub(crate) fn codec_command(executable: &str) -> Command {
-    let mut command = Command::new(executable);
-    command.kill_on_drop(true).env_clear().stderr(Stdio::null());
-    #[cfg(target_os = "linux")]
-    // SAFETY: this hook only invokes setrlimit and reads errno before exec.
-    unsafe {
-        command.pre_exec(|| {
-            for (resource, maximum) in [
-                (libc::RLIMIT_AS, 1024 * 1024 * 1024),
-                (libc::RLIMIT_CPU, 110),
-                (libc::RLIMIT_FSIZE, 32 * 1024 * 1024),
-            ] {
-                let limit = libc::rlimit {
-                    rlim_cur: maximum,
-                    rlim_max: maximum,
-                };
-                if libc::setrlimit(resource, &limit) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
-    }
     command
 }
 

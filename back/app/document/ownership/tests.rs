@@ -59,7 +59,7 @@ async fn postgres_document_owner_folder_and_batch_keep_live_rights() {
         shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

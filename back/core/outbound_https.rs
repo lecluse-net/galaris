@@ -60,8 +60,7 @@ pub(crate) fn public_ip(ip: IpAddr) -> bool {
 }
 
 fn client_builder(connect: Duration, overall: Duration) -> ClientBuilder {
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     Client::builder()
         .https_only(true)
         .no_proxy()

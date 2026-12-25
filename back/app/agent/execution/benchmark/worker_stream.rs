@@ -187,7 +187,7 @@ async fn measure(ctx: &Context<'_>, traffic: Traffic, parts: usize) {
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "requires disposable synchronized PostgreSQL and a local provider"]
 async fn postgres_worker_sql_traffic_is_independent_of_fragment_count() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let traffic = Traffic::default();
     let _guard =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(traffic.clone()));

@@ -95,6 +95,7 @@ pub(super) async fn compact_result(run: Uuid, result: Value) -> Result<Value, St
 }
 
 #[derive(sqlx::FromRow)]
+#[cfg(test)]
 pub(crate) struct PhysicalResult {
     run: Uuid,
     call: Uuid,
@@ -102,6 +103,7 @@ pub(crate) struct PhysicalResult {
     result: Value,
 }
 
+#[cfg(test)]
 impl PhysicalResult {
     /// Hydrate one committed receipt at a time after releasing the DB connection.
     pub(crate) async fn read(mut self) -> Result<(Uuid, Option<i32>, Value), StoreError> {
@@ -112,6 +114,7 @@ impl PhysicalResult {
 
 /// Caller has already authorized the execution. A physical ID alone cannot
 /// select another run's content or an uncommitted file.
+#[cfg(test)]
 pub(crate) async fn physical_results(
     db: &mut PgConnection,
     run: Uuid,

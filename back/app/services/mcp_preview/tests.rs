@@ -117,7 +117,7 @@ async fn mcp_preview_rejects_missing_environment_before_network_or_process() {
 
 #[tokio::test]
 async fn mcp_preview_negotiates_pages_and_reports_sanitized_errors() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect_lazy("postgres://unused:unused@localhost/unused").unwrap();
     let key =
         Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false).unwrap();
@@ -238,7 +238,7 @@ async fn postgres_services_mcp_preview_is_scoped_and_transient() {
     };
     let (base, server) = serve(crate::app::services::routes().with_state(state)).await;
     let (upstream, provider) = serve(Router::new().route("/rpc", post(mcp))).await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     assert_eq!(
         client
@@ -367,7 +367,7 @@ async fn postgres_services_mcp_preview_is_scoped_and_transient() {
 
 #[tokio::test]
 async fn mcp_preview_legacy_sse_scopes_credentials_and_redacts_echoed_schema_keys() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect_lazy("postgres://unused:unused@localhost/unused").unwrap();
     let key =
         Encryption::from_master_key(Some("synthetic legacy master passphrase 01"), false).unwrap();

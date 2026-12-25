@@ -116,7 +116,7 @@ async fn postgres_skill_shared_archive_and_lifecycle_enforce_privileges_and_keep
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let prefix = format!("http://{}/api/skills", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     assert_eq!(
         call(&client, Method::GET, &prefix, None, None).await.0,
@@ -317,7 +317,7 @@ async fn postgres_skill_ownership_replays_receipts_and_revokes_earlier_owners_an
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let prefix = format!("http://{}/api/skills", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let code = format!("s-{}", Uuid::new_v4().simple());
     let changed = format!("new-{code}");
@@ -606,7 +606,7 @@ async fn postgres_skill_private_packages_preserve_scope_filter_and_revision_on_r
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let prefix = format!("http://{}/api/skills", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let uri = format!("{prefix}/personal/{skill}");
     let content_uri = format!("{uri}/content");
@@ -785,7 +785,7 @@ async fn postgres_skill_coexist_category_scope_and_restoration_do_not_restore_gr
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let prefix = format!("http://{}/api/skills", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let categories = format!("{prefix}/categories");
     let agents = format!("{prefix}/agents");

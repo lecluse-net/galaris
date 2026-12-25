@@ -37,6 +37,7 @@ pub(super) struct Key {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum KeyError {
     Invalid,
+    #[cfg(test)]
     ValidatorUnavailable,
 }
 
@@ -150,6 +151,7 @@ pub(super) fn contact_keys(
             Ok(())
         }
         Err(KeyError::Invalid) => Ok(()),
+        #[cfg(test)]
         Err(error) => Err(error),
     };
     for identity in &contact.identities {

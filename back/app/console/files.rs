@@ -3,13 +3,16 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use ssh2::{ErrorCode, FileStat, OpenFlags, OpenType, RenameFlags, Session, Sftp};
+use ssh2::{ErrorCode, FileStat, RenameFlags, Session, Sftp};
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+#[cfg(test)]
+use ssh2::{OpenFlags, OpenType};
+#[cfg(test)]
 use uuid::Uuid;
 
 use super::sftp::{self, ConsoleCredentials, ReadError};
@@ -24,6 +27,7 @@ const MAX_MEDIA_CHECKSUM_PATHS: usize = 1_000;
 const MEDIA_CHECKSUM_BYTE_BUDGET: u64 = 1_000 * 1024 * 1024;
 const OPERATION_TIME: Duration = Duration::from_secs(60);
 const CHUNK: usize = 64 * 1024;
+#[cfg(test)]
 const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,6 +79,7 @@ pub(crate) struct FileListing {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg(test)]
 pub(crate) struct FileText {
     path: String,
     content: String,
@@ -109,13 +114,6 @@ impl ConsoleFiles {
         Ok(account.files(encryption).map(|(files, indexing)| (account.id, files, indexing)))
     }
 
-    pub(crate) fn storage_path_label(&self) -> String {
-        format!(
-            "ssh://{}@{}:{}/~",
-            self.0.username, self.0.host, self.0.port
-        )
-    }
-
     async fn operate<T: Send + 'static>(
         &self,
         use_files: impl FnOnce(Files<'_>) -> Result<T, FileError> + Send + 'static,
@@ -133,15 +131,6 @@ impl ConsoleFiles {
             }))
         })
         .await?
-    }
-
-    pub(crate) async fn normalize_resource_path(
-        &self,
-        path: String,
-        allow_root: bool,
-    ) -> Result<String, FileError> {
-        self.operate(move |files| files.relative(&files.destination_path(&path, allow_root)?))
-            .await
     }
 
     pub(crate) async fn download_to<W: Write + Send + 'static>(
@@ -175,6 +164,7 @@ impl ConsoleFiles {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn upload_from(
         &self,
         path: String,
@@ -260,6 +250,7 @@ impl ConsoleFiles {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn file_read_text(
         &self,
         path: String,
@@ -293,6 +284,7 @@ impl ConsoleFiles {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn file_write_text(
         &self,
         path: String,
@@ -312,6 +304,7 @@ impl ConsoleFiles {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub(crate) async fn file_append_text(
         &self,
         path: String,
@@ -341,6 +334,7 @@ impl ConsoleFiles {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn file_copy(
         &self,
         source: String,
@@ -643,6 +637,7 @@ impl Files<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn upload(
         &self,
         path: &str,

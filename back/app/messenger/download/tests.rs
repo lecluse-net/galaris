@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 async fn stream_limit_applies_without_a_content_length() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new().fallback(|| async {
@@ -101,7 +101,7 @@ async fn peer(request: Request, pool: PgPool, base: String) -> Response {
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_archived_download_follows_the_original_account_and_drops_revoked_bytes() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

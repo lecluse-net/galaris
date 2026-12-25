@@ -606,7 +606,7 @@ async fn postgres_direct_control_and_reconnect_preserve_one_billable_generation(
             .unwrap(),
         "rust_test",
     );
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let provider = ScriptedRig::start(
         "fixture-direct",
         vec![

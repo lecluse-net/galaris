@@ -18,7 +18,7 @@ struct Fixture {
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_chat_http_work_resume_survives_restart_without_duplicate_attempts() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

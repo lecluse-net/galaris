@@ -80,8 +80,7 @@ async fn indexed(pool: &PgPool, corpus: &Corpus, key: &str) -> TestResult<i64> {
 #[tokio::test]
 #[ignore = "requires PostgreSQL 17/pgvector initialized by Rust DbAdmin"]
 async fn postgres_documentation_worker_is_bounded_nonblocking_and_resumes_batches() -> TestResult {
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(6)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)

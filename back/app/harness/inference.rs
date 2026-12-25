@@ -46,6 +46,7 @@ impl InferenceFacade {
         Ok(prepared)
     }
 
+    #[cfg(test)]
     pub fn stream(driver: &dyn InferenceDriver, request: InferenceRequest) -> AgentStream {
         Self::stream_with_cancellation(driver, request, CancellationToken::new())
     }
@@ -244,6 +245,7 @@ impl InferenceFacade {
         })
     }
 
+    #[cfg(test)]
     pub async fn run(driver: &dyn InferenceDriver, request: InferenceRequest) -> AIResult {
         let mut fallback = AIResult::new(&request);
         let mut events = Self::stream(driver, request);

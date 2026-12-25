@@ -101,7 +101,7 @@ fn system_trust() -> Result<Arc<ClientConfig>, Failure> {
 }
 
 fn client_config(roots: RootCertStore) -> Result<ClientConfig, Failure> {
-    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    ClientConfig::builder_with_provider(Arc::new(crate::core::tls::provider()))
         .with_safe_default_protocol_versions()
         .map_err(|_| Failure::Unavailable)
         .map(|builder| builder.with_root_certificates(roots).with_no_client_auth())

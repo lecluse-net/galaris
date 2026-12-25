@@ -11,6 +11,8 @@ pub(crate) mod directory;
 pub(crate) use directory::data_usages;
 pub(crate) mod edit;
 mod entities;
+#[cfg(test)]
+pub(crate) use entities::lock_quota_owner;
 pub(crate) use entities::{
     contacts::{
         label_in, lock_delegation_peer, lock_label, lock_managed_label, lock_presentation,
@@ -19,7 +21,7 @@ pub(crate) use entities::{
     lock_active_internal_manager, lock_active_manager, lock_active_profile, lock_approval_owner,
     lock_authorization_version, lock_live_for_update, lock_managed, lock_managed_active,
     lock_managed_for_update, lock_managed_ids, lock_managed_manager, lock_managed_managers,
-    lock_manager, lock_manager_language, lock_quota_owner, lock_requester_driver,
+    lock_manager, lock_manager_language, lock_requester_driver,
     lock_scheduled_requester, lock_skill_owners, managed, managed_all, manager, owned_ids,
     profiles::{
         ConversationProfile, clear_model_voices, driver, lock_analysis_profile, lock_by_code,

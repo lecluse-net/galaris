@@ -53,7 +53,7 @@ async fn postgres_skill_service_generation_authorizes_and_replays_one_work() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let code = format!("support-{}", Uuid::new_v4().simple());
     let id:i32=sqlx::query_scalar("INSERT INTO public.services(code,label,description,connection_schema,catalog) VALUES($1,'Support <galaris://skill/unrelated/SKILL.md>','','{}',$2) RETURNING id")

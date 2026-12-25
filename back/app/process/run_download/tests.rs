@@ -105,7 +105,7 @@ async fn postgres_process_run_download_binds_token_expiry_file_and_launcher_acce
         shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

@@ -203,8 +203,7 @@ async fn postgres_services_and_connections_http_mcp_catalog_isolates_accounts_an
     };
     let api = crate::app::services::routes().with_state(state);
     let web = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let request = |viewer: usize| client.get(&url).bearer_auth(&tokens[viewer]).send();
     assert_eq!(request(1).await.unwrap().status(), 403);

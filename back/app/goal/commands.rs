@@ -275,7 +275,6 @@ pub(super) struct LockedGoal {
 
 #[derive(FromRow)]
 struct PreviousCycle {
-    id: Uuid,
     status: String,
     verdict: Option<String>,
     finished_at: Option<DateTime<Utc>>,
@@ -289,7 +288,7 @@ impl PreviousCycle {
     ) -> Result<Option<Self>, sqlx::Error> {
         let lock = if for_retry { " FOR UPDATE" } else { "" };
         sqlx::query_as(&format!(
-            "SELECT id,status::text,verdict::text,coalesce(process_finished_at,work_finished_at) AS finished_at
+            "SELECT status::text,verdict::text,coalesce(process_finished_at,work_finished_at) AS finished_at
              FROM public.goal_cycles WHERE goal_id=$1 ORDER BY sequence DESC LIMIT 1{lock}",
         ))
         .bind(goal)

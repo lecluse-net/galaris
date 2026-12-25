@@ -1,5 +1,6 @@
 use crate::app::llm::provider_catalog::ProviderProfile;
 pub(crate) mod generation;
+#[cfg(test)]
 pub(crate) mod realtime;
 pub(crate) mod speech;
 use crate::modules::Module;

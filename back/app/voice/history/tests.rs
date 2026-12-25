@@ -136,8 +136,7 @@ async fn postgres_voice_history_http_replays_filtered_transcripts_and_rechecks_s
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let list = |token: &str, query: &str| http.get(format!("{url}{query}")).bearer_auth(token);
     body(http.get(&url), StatusCode::UNAUTHORIZED).await;

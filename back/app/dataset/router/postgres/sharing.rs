@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after Rust DbAdmin synchronization"]
 async fn postgres_dataset_sharing_and_owner_reads_keep_hidden_candidates_out_of_the_response() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

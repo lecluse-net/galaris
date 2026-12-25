@@ -478,8 +478,7 @@ async fn fixture(router: Router<AppState>) -> Fixture {
             .await
             .unwrap();
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     Fixture {
         pool,

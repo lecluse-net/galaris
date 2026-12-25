@@ -94,8 +94,7 @@ async fn postgres_services_and_connections_http_preserves_settings_and_authority
             .await
             .unwrap();
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let call = |method: Method, path: String, access: &str| {
         client
@@ -1464,8 +1463,7 @@ async fn postgres_services_calendar_starts_linked_process_once_and_checks_live_a
     use crate::app::process::{scheduled_admission, scheduled_worker};
 
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let read_calendar = async |response: Result<reqwest::Response, reqwest::Error>| -> Value {
         response
             .unwrap()

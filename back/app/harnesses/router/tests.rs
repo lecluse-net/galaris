@@ -47,7 +47,7 @@ async fn postgres_harness_switch_retires_authority_and_removal_preserves_busy_as
         pool: pool.clone(), encryption: Some(encryption), secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let select = |agent, token: &str, id| client.put(format!("{base}/agents/{agent}"))
         .bearer_auth(token).json(&json!({"harness_id":id}));
@@ -120,7 +120,7 @@ async fn postgres_harness_policy_http_preserves_legacy_limits_and_rejects_stale_
         pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
 
     assert_eq!(client.get(&list_url).send().await.unwrap().status().as_u16(), 401);
@@ -275,7 +275,7 @@ async fn postgres_harness_catalogue_keeps_disabled_selections_with_live_scope() 
         pool: pool.clone(), encryption: None, secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let list = |token: &str| client.get(format!("{base}/catalog")).bearer_auth(token);
     let select = |agent: i32, token: &str| client.get(format!("{base}/agents/{agent}")).bearer_auth(token);
@@ -505,7 +505,7 @@ async fn postgres_harness_discovery_keeps_saved_credentials_on_their_endpoint() 
         pool: pool.clone(), encryption: Some(encryption.clone()), secure_cookies: false, shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let address = format!("{upstream}/v1");
     let name = format!("Synthetic {}", Uuid::new_v4());

@@ -60,11 +60,9 @@ impl ExternalInput {
     pub(crate) fn belongs_to(&self, round: Uuid) -> bool {
         self.admitted_round.as_deref() == Some(round.to_string().as_str())
     }
-    pub(crate) fn sender_label(&self) -> &str { &self.sender_label }
     pub(crate) fn requester_user_id(&self) -> Option<i32> { self.requester }
     pub(crate) fn text(&self) -> &str { &self.text }
     pub(crate) fn has_attachments(&self) -> bool { self.has_attachments }
-    pub(crate) fn observed_at(&self) -> DateTime<Utc> { self.created_at }
     pub(crate) fn topic_id(&self) -> Option<Uuid> {
         if self.topic_overridden { self.topic } else { self.room_topic.or(self.topic) }
     }

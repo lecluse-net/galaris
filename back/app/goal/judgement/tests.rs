@@ -268,8 +268,7 @@ async fn exercise(pool: &PgPool, outcome: Final) -> Result<(), Box<dyn std::erro
         axum::serve(server, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .await.unwrap()
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build()?;
     let (status,goal)=call(&client,Method::POST,&uri,Some(&editor),Some(json!({
         "title":"Synthetic native Goal judgement","description":"<p>Follow the synthetic inventory until verified.</p>",

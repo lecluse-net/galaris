@@ -61,7 +61,7 @@ async fn postgres_role_created_by_api_keeps_explicit_grants_through_legacy_proje
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(10))

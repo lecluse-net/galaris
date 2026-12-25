@@ -64,7 +64,7 @@ pub(super) async fn value(reply: reqwest::Response, status: StatusCode) -> Value
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after Rust DbAdmin synchronization"]
 async fn postgres_dataset_legacy_http_mutates_the_document_and_seals_only_quiet_revisions() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

@@ -295,7 +295,7 @@ async fn postgres_memory_browse_checks_live_dream_evidence_before_counts() -> Te
     let server = tokio::spawn(async move {
         axum::serve(listener, crate::app::memory::routes().with_state(state)).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let read = async |kinds: &[&str]| -> TestResult<(u64, BTreeSet<Uuid>)> {
         let scope = kinds.contains(&"memory").then_some(&keyword);

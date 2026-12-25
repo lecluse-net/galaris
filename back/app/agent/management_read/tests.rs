@@ -119,7 +119,7 @@ async fn postgres_agent_management_http_separates_owner_dialogue_and_live_role_s
     let server = tokio::spawn(async move {
         axum::serve(listener, routes().with_state(state)).with_graceful_shutdown(stop.cancelled_owned()).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build()?;
     let read = |suffix: &str, token: &str| client.get(format!("{base}{suffix}")).bearer_auth(token);
 

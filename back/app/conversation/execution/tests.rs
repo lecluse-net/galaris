@@ -817,7 +817,7 @@ async fn recovered_at(pool: &PgPool, incident: Uuid) -> Option<DateTime<Utc>> {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failure_or_expiry() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = test_pool().await;
     let store = InferenceStore::new(pool.clone());
     #[derive(PartialEq)]

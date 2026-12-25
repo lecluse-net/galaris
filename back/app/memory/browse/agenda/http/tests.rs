@@ -77,7 +77,7 @@ async fn postgres_memory_agenda_http() -> Result<(), Box<dyn std::error::Error>>
         )
         .await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let zone = timezone_name().parse::<Tz>()?;
     let start = zone

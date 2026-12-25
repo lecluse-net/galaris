@@ -85,8 +85,7 @@ async fn postgres_document_import_keeps_original_revision_and_enforces_scope()
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/api/documents/import", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(12))

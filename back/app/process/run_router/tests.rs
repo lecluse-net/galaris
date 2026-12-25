@@ -83,7 +83,7 @@ async fn postgres_process_run_detail_applies_live_scope_and_never_exposes_execut
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))

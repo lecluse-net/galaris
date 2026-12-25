@@ -90,8 +90,7 @@ async fn postgres_incident_journal_filters_reviews_and_purges_with_distinct_priv
         shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(8))

@@ -71,7 +71,7 @@ async fn postgres_process_external_admission_serializes_replays_before_dispatch(
         .merge(external_callback::routes())
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

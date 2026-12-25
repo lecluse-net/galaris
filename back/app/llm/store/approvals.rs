@@ -1,6 +1,9 @@
 //! Translate only server-owned approval records and the native receipt journal.
 //! Neither model prose nor a pending authorization is evidence of a mutation.
-use super::{InferenceStore, StoreError, notify_changed, record_control};
+use super::{StoreError, notify_changed, record_control};
+#[cfg(test)]
+use super::InferenceStore;
+#[cfg(test)]
 use crate::{
     app::{
         harness::contracts::InferenceError,
@@ -66,6 +69,7 @@ struct Approval {
     status: String,
     remember: bool,
     expires_at: Option<DateTime<Utc>>,
+    #[cfg(test)]
     reviewer: i32,
     summary: String,
 }
@@ -275,6 +279,7 @@ pub(crate) async fn decision_in(
 
 /// Revalidate the live reviewer before reading a receipt as well as before
 /// recording a new decision. Services verifies the exact proposal separately.
+#[cfg(test)]
 pub(crate) async fn authorize_respond(tx: &mut Tx<'_>, actor: &Actor) -> Result<(), &'static str> {
     let role = actor
         .role_id
@@ -290,6 +295,7 @@ pub(crate) async fn authorize_respond(tx: &mut Tx<'_>, actor: &Actor) -> Result<
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn respond(
     tx: &mut Tx<'_>,
     _store: &InferenceStore,

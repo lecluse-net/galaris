@@ -33,6 +33,7 @@ pub(crate) struct GlobalUpdate {
 }
 
 #[derive(Serialize)]
+#[cfg(test)]
 pub(crate) struct PublicGlobalParam {
     value: Option<String>,
     configured: bool,
@@ -235,6 +236,7 @@ pub(crate) fn globals_changed(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn public_globals(
     schema: &Value,
     values: &GlobalParams,

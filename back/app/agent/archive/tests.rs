@@ -199,7 +199,7 @@ async fn postgres_agent_archive_http_releases_code_and_revokes_derived_access_at
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}/api/agents", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

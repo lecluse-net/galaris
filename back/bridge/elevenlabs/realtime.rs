@@ -15,8 +15,6 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
-pub(crate) const SAMPLE_RATE: u32 = 24000;
-pub(crate) const CHANNELS: u16 = 1;
 const MAX_MESSAGE: usize = 1024 * 1024;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 

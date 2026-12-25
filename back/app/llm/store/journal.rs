@@ -34,8 +34,10 @@ pub(crate) mod specialist;
 mod tools;
 pub(crate) mod voice;
 mod work_recovery;
+#[cfg(test)]
+pub(crate) use content::physical_results;
 pub(crate) use content::{
-    freeze_content, hydrate_trace, hydrate_traces, physical_results, read_content, trace_references,
+    freeze_content, hydrate_trace, hydrate_traces, read_content, trace_references,
 };
 pub(crate) use decision::{DecisionTrace, DecisionUnavailableReason};
 pub(crate) use gateway::{GatewayFallback, check_gateway_attempt};
@@ -215,6 +217,7 @@ impl InferenceStore {
     }
 
     /// Bridges verify their own domain lease before admitting a physical call.
+    #[cfg(test)]
     pub(crate) async fn start_detached_call_in(
         &self,
         transaction: &mut Transaction<'_, Postgres>,

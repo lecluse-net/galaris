@@ -17,7 +17,7 @@ pub(in crate::app::process) async fn serve(state: AppState) -> Server {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = routes().merge(metrics::routes()).with_state(state);
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(8))

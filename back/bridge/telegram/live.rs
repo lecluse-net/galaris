@@ -50,7 +50,10 @@ impl Snapshot {
 fn ingress_error(error: IngressError) -> Error {
     match error {
         IngressError::Revoked => Error::NoLongerAuthorized,
-        IngressError::CursorMoved(_) => Error::CursorMoved,
+        IngressError::CursorMoved(current) => {
+            tracing::debug!(initialized = current.is_some(), "Telegram polling cursor changed");
+            Error::CursorMoved
+        }
         IngressError::Invalid => Error::BadResponse,
         IngressError::Storage(_) => Error::Journal,
     }
@@ -239,10 +242,11 @@ impl Journal for AccountJournal {
                 Ok::<_, Error>((observed, message.files.as_slice()))
             })
             .transpose()?;
-        external_ingress::record_locked_poll(&mut db, self.scope, expected, next, observed)
+        let receipt = external_ingress::record_locked_poll(&mut db, self.scope, expected, next, observed)
             .await
             .map_err(ingress_error)?;
         db.commit().await.map_err(|_| Error::Journal)?;
+        tracing::trace!(advanced = receipt.cursor == next, observed = receipt.message.is_some(), inserted = receipt.inserted, "Telegram poll committed");
         Ok(())
     }
 }

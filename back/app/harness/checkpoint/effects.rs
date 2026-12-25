@@ -146,6 +146,7 @@ pub(crate) enum Recovery<'a> {
 
 pub(crate) enum Receipt {
     Returned(Value),
+    #[cfg_attr(not(test), expect(dead_code, reason = "Reconciliation proofs are exercised only by recovery tests"))]
     Reconciled { operation_id: Uuid, value: Value },
 }
 
@@ -372,6 +373,7 @@ impl EffectJournal {
 
     /// Reopen only an explicitly replayable call. The caller must recheck the
     /// current tool policy and obtain a fresh lease before this transition.
+    #[cfg(test)]
     pub(crate) fn retry_replayable(
         &mut self,
         call: &EffectCall,
@@ -388,6 +390,7 @@ impl EffectJournal {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn record_uncertain(&mut self, call: &EffectCall) -> Result<(), EffectError> {
         let approval_request_id = match self.record(call)?.state {
             EffectStatus::Started {
@@ -408,6 +411,7 @@ impl EffectJournal {
 
     /// A caller may reopen the original operation after obtaining the effect
     /// owner's durable proof that it was never dispatched.
+    #[cfg(test)]
     pub(crate) fn reopen_undispatched(
         &mut self,
         call: &EffectCall,

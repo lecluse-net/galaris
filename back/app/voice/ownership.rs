@@ -51,6 +51,7 @@ impl Ownership {
     /// Attempt admission only after acquiring the cross-runtime shared lock.
     /// A concurrent operator can therefore fence the row before a late owner
     /// checks it, or see the lock of an owner who was already admitted.
+    #[cfg(test)]
     pub(crate) async fn acquire(pool: &PgPool, session: Uuid) -> Result<Option<Self>, sqlx::Error> {
         timeout(DATABASE_TIMEOUT, async {
             let mut guard = Self::claim_new(pool, session).await?;

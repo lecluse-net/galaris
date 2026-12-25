@@ -91,7 +91,7 @@ async fn postgres_memory_browse_checks_chat_document_analysis_origin_version_and
     let server = tokio::spawn(async move {
         axum::serve(listener, crate::app::memory::routes().with_state(state)).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let browse = || async {
         let response = client.post(&endpoint).bearer_auth(&token)

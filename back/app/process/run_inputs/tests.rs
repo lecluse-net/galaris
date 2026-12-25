@@ -105,7 +105,7 @@ async fn postgres_process_run_inputs_upload_revision_revalidation_and_release_on
         .merge(upload::routes(Some(root.0.clone())))
         .with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(8))

@@ -13,7 +13,7 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and loopback UDP"]
 async fn postgres_chat_browser_calls_bind_the_live_room_and_close_idempotently() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = test_pool().await;
     let member = Fixture::new(&pool).await;
     let master = std::env::var("ENCRYPTION_MASTER_KEY")
@@ -228,7 +228,7 @@ async fn postgres_chat_browser_calls_use_the_callers_personal_connection_for_an_
 }
 
 async fn pipeline_call(personal: bool) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = test_pool().await;
     let (state, actor, room) = browser::tests::fixture(&pool).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

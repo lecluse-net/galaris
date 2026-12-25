@@ -172,7 +172,7 @@ async fn postgres_memory_library_state_http_enforces_live_policy_and_scope() -> 
     let server = tokio::spawn(async move {
         axum::serve(listener, crate::app::memory::routes().with_state(state)).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     recent::exercise(
         &pool, agent, foreign_agent, &owner_token, &global_token, &denied_token,

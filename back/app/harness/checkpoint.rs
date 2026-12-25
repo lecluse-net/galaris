@@ -144,6 +144,7 @@ impl Checkpoint {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn format(&self) -> CheckpointFormat {
         self.format
     }

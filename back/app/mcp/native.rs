@@ -1934,26 +1934,6 @@ async fn task_description(
     Ok(description)
 }
 
-pub(crate) async fn verify_task_context(
-    tx: &mut Tx<'_>,
-    context: &Context,
-    definition: &Definition,
-) -> Result<(), InferenceError> {
-    let tool = caps::PROJECT
-        .iter()
-        .find(|t| t.name == "project_list")
-        .ok_or(InferenceError::Forbidden)?;
-    let access = context.lock(tx).await?;
-    access.general()?;
-    let (fresh, _) = Tool::Project(tool).bind(tx, &access, context, false).await?;
-    if fresh.binding != definition.binding
-        || task_description(tx, context, tool).await? != definition.description
-    {
-        return Err(InferenceError::Forbidden);
-    }
-    Ok(())
-}
-
 async fn admit(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -2094,6 +2074,7 @@ pub(crate) async fn summary_reader(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn invoke(
     tx: &mut Tx<'_>,
     context: &Context,
@@ -2177,6 +2158,7 @@ fn work_read_uri(claim: &WorkClaim, call: &EffectCall) -> Option<String> {
 
 /// Never redispatch a mutation to check a receipt. A directory page can be
 /// regenerated locally. Deny release if the current view no longer matches.
+#[cfg(test)]
 pub(crate) async fn verify_receipt(
     tx: &mut Tx<'_>,
     context: &Context,

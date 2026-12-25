@@ -42,7 +42,7 @@ async fn storage_failure(pool: &PgPool, run: Uuid, sent: bool) {
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_chat_external_deep_rechecks_history_and_rejects_late_answers() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = test_pool().await;
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", upstream.local_addr().unwrap());

@@ -3,7 +3,9 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::PgConnection;
+#[cfg(test)]
+use sqlx::{Postgres, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -12,10 +14,11 @@ use super::{
     coordinates,
     directory::{self, Card},
     discovery::contact_keys,
-    edits,
     keys::Key,
 };
-use crate::core::{http::ApiError, params};
+use crate::core::params;
+#[cfg(test)]
+use {super::edits, crate::core::http::ApiError};
 
 const THRESHOLD: &str = "MEMORY_DUPLICATE_SIMILARITY_THRESHOLD";
 
@@ -87,6 +90,7 @@ type CountUnhandled = for<'a> fn(
 ) -> futures_util::future::BoxFuture<'a, Result<i64, sqlx::Error>>;
 
 enum Selection<'a> {
+    #[cfg_attr(not(test), expect(dead_code, reason = "The live Dream scan counts pairs without collecting private contact snapshots"))]
     Candidates {
         excluded: &'a BTreeSet<String>,
         limit: usize,
@@ -205,6 +209,7 @@ async fn visit(db: &mut PgConnection, mut selection: Selection<'_>) -> Result<i6
     Ok(total)
 }
 
+#[cfg(test)]
 pub(crate) async fn candidates(
     db: &mut PgConnection,
     excluded: &BTreeSet<String>,
@@ -222,6 +227,7 @@ pub(crate) async fn count(
     visit(db, Selection::Count(count_unhandled)).await
 }
 
+#[cfg(test)]
 pub(crate) async fn evidence(
     db: &mut PgConnection,
     item: &Candidate,
@@ -239,6 +245,7 @@ pub(crate) async fn evidence(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn apply(
     tx: &mut Transaction<'_, Postgres>,
     item: &Candidate,

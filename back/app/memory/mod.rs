@@ -55,7 +55,6 @@ mod models;
 mod privileges;
 mod projection;
 pub(crate) use projection::sources::process::project_process;
-pub(crate) use projection::enqueue_embedding_reconciliation;
 #[cfg(test)]
 pub(crate) use projection::stage_index;
 pub(crate) use projection::{stage_agent_archive, stage_agent_profiles, stage_goal_projections};

@@ -170,7 +170,7 @@ async fn postgres_memory_browse_checks_live_chat_attachments_and_managed_aliases
     let server = tokio::spawn(async move {
         axum::serve(listener, crate::app::memory::routes().with_state(state)).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let send = |offset, limit| client.post(&endpoint).bearer_auth(&token)
         .json(&json!({"agent_id":agent,"keyword":KEYWORD,"query":"","hybrid":true,

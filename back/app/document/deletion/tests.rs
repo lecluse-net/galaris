@@ -41,7 +41,7 @@ async fn postgres_document_delete_revokes_only_inherited_access_and_retires_owne
             .await
             .unwrap()
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(10))

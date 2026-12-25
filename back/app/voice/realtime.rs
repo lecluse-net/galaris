@@ -2,7 +2,6 @@
 use serde_json::Value;
 
 pub(crate) const SAMPLE_RATE: u32 = 24_000;
-pub(crate) const CHANNELS: u16 = 1;
 
 pub(crate) struct Tool {
     pub name: String,

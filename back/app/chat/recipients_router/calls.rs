@@ -1,16 +1,23 @@
 //! Browser-call discovery and WebRTC configuration.
 pub(in crate::app::chat) mod relay;
 
+#[cfg(test)]
 use super::*;
+#[cfg(test)]
 use crate::app::voice::browser;
+#[cfg(test)]
 use axum::{Extension, http::header::CACHE_CONTROL, response::IntoResponse};
+#[cfg(test)]
 use relay::{IceServer, Relay};
+#[cfg(test)]
 use std::sync::Arc;
 
+#[cfg(test)]
 pub(super) fn routes() -> Router<AppState> {
     configured(|key, default| std::env::var(key).unwrap_or_else(|_| default.to_owned()))
 }
 
+#[cfg(test)]
 pub(super) fn configured(get_setting: impl Fn(&str, &str) -> String) -> Router<AppState> {
     Router::new()
         .route("/api/chat/rooms/{room_id}/calls/status", get(status))
@@ -18,11 +25,13 @@ pub(super) fn configured(get_setting: impl Fn(&str, &str) -> String) -> Router<A
 }
 
 #[derive(Serialize)]
+#[cfg(test)]
 struct Status {
     available: bool,
     ice_servers: Vec<IceServer>,
 }
 
+#[cfg(test)]
 async fn status(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,
@@ -51,6 +60,7 @@ async fn status(
     ))
 }
 
+#[cfg(test)]
 async fn room_ready(db: &mut Transaction<'_, Postgres>, room: Uuid) -> Result<bool, sqlx::Error> {
     Ok(crate::app::voice::browser::channel(db, room)
         .await?

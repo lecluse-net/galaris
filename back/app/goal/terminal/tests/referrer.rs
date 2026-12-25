@@ -92,7 +92,7 @@ async fn execution(
 #[ignore = "requires disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_goal_referrer_waits_reminds_and_resumes_once()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)

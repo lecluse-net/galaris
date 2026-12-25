@@ -522,7 +522,7 @@ async fn postgres_lab_work_follows_agent_ownership_without_copying_work() {
 }
 
 pub(crate) async fn serve(pool: &PgPool) -> (String, CancellationToken, tokio::task::JoinHandle<()>) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     serve_app(pool, routes(true)).await
 }
 

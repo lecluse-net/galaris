@@ -121,6 +121,7 @@ pub(super) const NATIVE_INPUT_LINKS: &str = "JOIN LATERAL (
 
 /// The caller has locked the room and authenticated the sender. A deferred
 /// approval can be held in place even when a regular pause is unavailable.
+#[cfg(test)]
 pub(crate) async fn execution_controls(
     db: &mut Tx<'_>,
     inference: Uuid,

@@ -24,7 +24,7 @@ use crate::{
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_chat_recipient_search_uses_contact_scope_and_current_channel_status() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(5)

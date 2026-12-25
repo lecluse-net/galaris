@@ -141,7 +141,7 @@ async fn manual_admission(external: bool) -> Result<(), Box<dyn std::error::Erro
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let uri = format!("http://{}/api/goals", socket.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build()?;
     let channels = params::stored_value(&pool, "MESSENGER_ENABLED_CHANNELS").await?;
     let (connection, identity) = if external {

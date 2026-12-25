@@ -86,7 +86,7 @@ async fn postgres_document_import_image_reauthorizes_before_publishing_original_
         .layer(axum::Extension(images.clone()))
         .with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

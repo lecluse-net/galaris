@@ -65,8 +65,7 @@ async fn postgres_document_editor_publishes_canonical_rich_text_and_preserves_hi
             .await
             .unwrap()
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

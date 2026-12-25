@@ -49,7 +49,7 @@ async fn postgres_document_browser_rechecks_domain_and_agent_rights() {
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let request = |op: &str, uri: &str, agent: i32, bearer: &str| {
         client

@@ -58,10 +58,6 @@ pub(crate) fn fixture_policy() -> ProviderPolicy {
     }
 }
 
-pub(crate) fn fixture_routes() -> axum::Router<AppState> {
-    router::routes(Ok(fixture_policy()))
-}
-
 pub(crate) fn fixture_archive(
     code: &str,
     version: &str,
@@ -411,8 +407,7 @@ async fn postgres_signed_provider_http_install_activate_replace_and_withdraw() {
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))
@@ -1040,7 +1035,7 @@ async fn postgres_plugin_mutations_keep_samples_and_signed_selection_separate() 
         shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

@@ -169,8 +169,7 @@ async fn postgres_document_text_editor_resolves_inline_bytes_with_current_acl() 
             .await
             .unwrap()
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

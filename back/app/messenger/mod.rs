@@ -47,7 +47,7 @@ mod diagnostics;
 pub(crate) use diagnostics::test_saved_connection;
 mod directory;
 pub(crate) use directory::{
-    DirectoryUser, active_messenger_route, active_messenger_routes, human_directory_users, human_identities,
+    DirectoryUser, active_messenger_route, active_messenger_routes, human_directory_users,
     lock_human_binding, search_agent_users,
 };
 pub(crate) mod setup_status;

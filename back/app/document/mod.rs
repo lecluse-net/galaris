@@ -84,7 +84,7 @@ pub(crate) use manager_projection::reconcile_folder_placements;
 #[cfg(target_os="linux")]
 pub(crate) use attachment_metadata::readable_attachment;
 pub(crate) use browse_references::agent_browse_documents_sql;
-pub(crate) use create::{create_goal_tracking, create_goal_tracking_as, create_room_document};
+pub(crate) use create::{create_goal_tracking_as, create_room_document};
 pub(crate) use goal_tracking::{GoalTrackingSnapshot, load_goal_tracking_for_judgement, transfer_goal_tracking};
 pub(crate) use live_acl::{agent_browse_graph_references_sql, agent_graph_references_sql};
 pub(crate) use manager_projection::{project_agent_archive, project_agent_manager_transfer};

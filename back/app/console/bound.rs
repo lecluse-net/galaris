@@ -95,10 +95,6 @@ impl BoundConsole {
         self.credentials.host == "ssh-executor"
     }
 
-    pub(crate) fn files(self) -> super::ConsoleFiles {
-        super::ConsoleFiles(self.credentials)
-    }
-
     pub(crate) async fn resolve(
         db: &mut PgConnection,
         connection: i32,

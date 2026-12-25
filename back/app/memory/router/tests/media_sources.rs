@@ -65,7 +65,7 @@ async fn postgres_memory_browse_admits_current_media_dependencies_without_replac
             .merge(crate::app::document::routes());
         axum::serve(listener, routes.with_state(state)).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let document: Value = client.post(format!("{endpoint}/documents")).bearer_auth(&token)
         .json(&json!({"owner_kind":"user","owner_id":owner,"title":"Synthetic media parent"}))

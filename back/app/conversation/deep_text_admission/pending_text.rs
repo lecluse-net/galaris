@@ -9,7 +9,7 @@ use super::super::image_input::{same_image_role, supports_target as supports_ima
 use super::{
     DeepClaim, DeepDriver, Encryption, INITIAL_LEASE_SECONDS, Model, Target, TextRejection, Tx,
     Uuid, canonical_history, check_image, check_model, configured_driver, execution,
-    freeze_history, native_target, open_session, set_enabled, text_admission,
+    freeze_history, native_target, open_session, set_enabled,
 };
 use crate::{
     app::{

@@ -397,6 +397,7 @@ impl RigDriver {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn physical_call(&self) -> PhysicalRigCall<'_> {
         PhysicalRigCall::new(self, None, None)
     }
@@ -1111,8 +1112,7 @@ pub(crate) fn provider_transport() -> Result<ReqwestClient, InferenceError> {
     TRANSPORT
         .get_or_init(|| {
             // The SQLx and HTTP transports use the same Rustls ring implementation.
-            #[allow(deprecated)]
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            crate::core::tls::install_default();
             reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())

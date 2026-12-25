@@ -33,7 +33,7 @@ async fn postgres_memory_work_capture_uses_one_private_inference_and_checks_its_
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");
     let pool = database::pool(&settings.database);
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/v1", listener.local_addr()?);
     let app = Router::new().route(

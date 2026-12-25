@@ -104,24 +104,6 @@ pub(crate) async fn lock_human_binding(
     .await
 }
 
-/// Historical referrers can name an external human without a native direct
-/// room. The caller separately verifies the selected route and local mapping.
-pub(crate) async fn human_identities(
-    db: &mut sqlx::PgConnection,
-    ids: &[Uuid],
-) -> Result<Vec<(Uuid, i32, String, Option<i32>)>, sqlx::Error> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    sqlx::query_as(
-        "SELECT id,service_id,external_id,galaris_user_id FROM public.messenger_users
-         WHERE id=ANY($1) AND deleted_at IS NULL AND NOT is_ai AND agent_id IS NULL",
-    )
-    .bind(ids)
-    .fetch_all(db)
-    .await
-}
-
 type HumanRoute = (i32, i32, String, Uuid, String, String, Option<i32>);
 
 /// Revalidate observations before a process can use an address. Chat's broad

@@ -59,7 +59,7 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
         let routes = crate::app::memory::routes().merge(crate::app::document::routes());
         axum::serve(listener, routes.with_state(state)).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let documents = format!("{endpoint}/documents");
     let browse = format!("{endpoint}/memory/browse");

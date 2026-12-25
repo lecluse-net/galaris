@@ -341,7 +341,7 @@ async fn postgres_dashboard_reports_local_months_with_live_management_scope_and_
     let url = format!("http://{}/api/dashboard", listener.local_addr().unwrap());
     let app = routes_for(chrono_tz::Europe::Paris).with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let request = |month: &str| client.get(format!("{url}?month={month}"));
     let july = "2062-07";

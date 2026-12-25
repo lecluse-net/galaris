@@ -12,17 +12,21 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+#[cfg(test)]
 mod control;
 mod direct;
 pub(crate) mod media;
+#[cfg(test)]
 mod observe;
 mod owned;
 mod profile;
 pub(crate) use profile::Profile;
 pub(crate) use store::managed;
 pub(crate) mod wire;
+#[cfg(test)]
 pub(crate) use control::{command, respond};
 pub(crate) use direct::{bind_identity, recheck_grant};
+#[cfg(test)]
 pub(crate) use observe::{get, observe};
 pub(crate) use owned::{matches_owned_input, submit_owned, submit_owned_in};
 #[cfg(test)]

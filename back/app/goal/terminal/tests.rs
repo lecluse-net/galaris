@@ -133,8 +133,7 @@ async fn exercise_terminal(pool: PgPool) -> Result<(), Box<dyn std::error::Error
         axum::serve(socket, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
             .await.unwrap()
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build()?;
     let body = |label| {
         json!({"title":label,"description":"<p>Verify terminal persistence.</p>","agent_id":agent,

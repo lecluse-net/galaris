@@ -168,8 +168,7 @@ async fn postgres_agent_avatar_http_checks_live_scope_and_preserves_revisions()
         listener.local_addr()?
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

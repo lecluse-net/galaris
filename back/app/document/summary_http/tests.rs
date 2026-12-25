@@ -200,7 +200,7 @@ async fn postgres_document_summary_manual() {
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

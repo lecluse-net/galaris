@@ -12,8 +12,6 @@ pub(crate) struct Probe {
     account: BoundConsole,
     installation: Option<native::Installation>,
     pub binding: [u8; 32],
-    pub service: i32,
-    pub connection: i32,
 }
 
 impl Probe {
@@ -40,8 +38,6 @@ impl Probe {
             account,
             installation,
             binding: key.authenticate(b"galaris-console-status/v1:", &scope),
-            service,
-            connection,
         })
     }
     pub(crate) async fn inspect(self) -> Value {

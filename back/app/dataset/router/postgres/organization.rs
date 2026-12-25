@@ -30,7 +30,7 @@ fn tiff() -> Vec<u8> {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after Rust DbAdmin synchronization"]
 async fn postgres_dataset_personal_tree_preserves_other_classification_and_canonical_data() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

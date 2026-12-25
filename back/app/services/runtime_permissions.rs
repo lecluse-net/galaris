@@ -111,6 +111,7 @@ async fn assignment(tx: &mut Tx<'_>, agent: i32) -> Result<Option<Assignment>, s
     Ok(assignments(tx, &[agent]).await?.pop())
 }
 
+#[cfg(test)]
 pub(super) async fn matching(
     tx: &mut Tx<'_>,
     key: &Encryption,
@@ -480,6 +481,7 @@ async fn update(
     Ok(Json(json!({"accepted":true})))
 }
 
+#[cfg(test)]
 pub(super) async fn current_digest(
     tx: &mut Tx<'_>,
     key: &Encryption,

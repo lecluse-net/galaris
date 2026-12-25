@@ -83,7 +83,7 @@ async fn postgres_memory_graph_state_http() -> std::result::Result<(), Box<dyn s
         )
         .await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let read = |auth: &str| {
         client

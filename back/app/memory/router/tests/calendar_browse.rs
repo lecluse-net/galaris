@@ -122,7 +122,7 @@ async fn postgres_memory_browse_counts_calendar_ranges_before_offset_and_keeps_c
     let server = tokio::spawn(async move {
         axum::serve(listener, crate::app::memory::routes().with_state(state)).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let zone = std::env::var("TZ")
         .ok()

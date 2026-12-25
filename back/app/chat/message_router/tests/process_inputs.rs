@@ -17,7 +17,7 @@ const BPMN: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/
 #[ignore = "requires synchronized disposable PostgreSQL rust_test and local HTTP"]
 async fn postgres_chat_process_inputs_only_launch_the_assessed_dossier()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(8)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)

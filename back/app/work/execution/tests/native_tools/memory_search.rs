@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_work_memory_search_rechecks_sealed_vectors_without_rebilling()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let settings = Settings::from_env()?;
     assert_eq!(settings.app_env, "test");
     assert_eq!(settings.database.name, "rust_test");

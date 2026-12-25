@@ -2,7 +2,7 @@
 //! passed as paths, filter expressions or command-line options.
 use super::*;
 use crate::app::file_share::pdf_insights;
-use crate::app::audio::normalization::codec_command;
+use crate::app::audio::codec_command;
 use axum::{http::header, response::IntoResponse};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use std::{io::Cursor, process::Stdio, time::Duration};

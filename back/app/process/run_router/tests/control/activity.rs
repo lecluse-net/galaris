@@ -31,7 +31,7 @@ async fn activity(
     with_rest: bool,
     deliver: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let marker = Uuid::new_v4().simple().to_string();
     let owner = user(&pool, format!("work-{marker}"), Some("PROCESS_LAUNCH")).await;
     let (agent, definition, _) = seed_definition(&pool, owner.id, &marker).await;

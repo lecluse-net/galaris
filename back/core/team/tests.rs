@@ -225,8 +225,7 @@ async fn postgres_team_management_preserves_membership_authorization_projection_
         .await
         .unwrap()
     });
-    #[allow(deprecated)] // The test build enables ring and the client only uses loopback HTTP.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

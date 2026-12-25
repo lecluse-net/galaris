@@ -56,7 +56,7 @@ async fn capture(State(provider): State<Arc<Provider>>, Json(input): Json<Value>
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the synthetic image mount"]
 async fn postgres_chat_published_image_transmits_only_after_a_current_authorized_claim() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let url = std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap();
     let pool = PgPoolOptions::new()
         .max_connections(8)

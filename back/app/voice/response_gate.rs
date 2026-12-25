@@ -18,6 +18,7 @@ struct Active {
 }
 
 impl ResponseGate {
+    #[cfg(test)]
     pub(crate) fn mute(&mut self, response: &str) {
         if let Some(active) = self.active.as_mut().filter(|active| active.id == response) {
             active.muted = true;

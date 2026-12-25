@@ -625,7 +625,7 @@ async fn postgres_n8n_diagnostics_and_process_catalogue_enforce_rights_and_do_no
         });
     let server = start(app).await;
     let (provider, remote) = provider().await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let builder = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8));

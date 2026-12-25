@@ -127,7 +127,7 @@ async fn postgres_memory_lifecycle_preserves_receipts_scope_and_historical_conte
     };
     let routes = crate::app::memory::routes().with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, routes).await });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build()?;
     let send = |method, url: &str, bearer: &str, payload: &Value, profile: bool| {
         let request = client

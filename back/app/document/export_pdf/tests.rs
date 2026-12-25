@@ -100,8 +100,7 @@ async fn postgres_document_export_pdf_checks_live_scope_and_prints_unsaved_edits
             .await
             .unwrap()
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(10))

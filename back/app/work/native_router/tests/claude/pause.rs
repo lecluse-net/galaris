@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_official_claude_pause_restores_committed_tools() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     run_forced_claude_work("standard", Journey::Pause).await;
 }
 

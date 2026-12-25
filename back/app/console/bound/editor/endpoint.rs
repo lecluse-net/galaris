@@ -146,7 +146,10 @@ impl SshStream {
     fn new(session: Session, channel: Channel, permit: SemaphorePermit<'static>) -> io::Result<Self> {
         session.set_blocking(false);
         Ok(Self {
-            session: Arc::new(AsyncFd::new(session)?),
+            // SAFETY: with_session owns the connected TCP stream through Session.
+            // Neither this wrapper nor its channel replaces the socket, and the
+            // registration keeps the session alive until the last waiter drops.
+            session: Arc::new(unsafe { AsyncFd::register(session) }?),
             channel,
             read_wait: None,
             write_wait: None,

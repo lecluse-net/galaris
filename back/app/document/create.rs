@@ -425,17 +425,6 @@ pub(super) async fn persist_data(
 
 /// Create the native protected tracking resource inside an authorized Goal
 /// transaction. The caller owns Goal privileges and locks the selected owner.
-pub(crate) async fn create_goal_tracking(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &Actor,
-    goal_id: Uuid,
-    owner_agent_id: i32,
-    title: &str,
-) -> Result<Uuid, ApiError> {
-    create_goal_tracking_as(tx, actor.user.id, goal_id, owner_agent_id, title).await
-}
-
-/// A background repair has no human author. The owner remains the locked agent.
 pub(crate) async fn create_goal_tracking_as(
     tx: &mut Transaction<'_, Postgres>,
     operator: impl Into<Option<i32>>,

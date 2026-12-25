@@ -200,8 +200,7 @@ async fn postgres_onboarding_overview_http_uses_current_privileges_and_managemen
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
     });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))

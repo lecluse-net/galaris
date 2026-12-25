@@ -9,6 +9,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ssh2::{ErrorCode, FileStat, MethodType, Session, Sftp};
 use tokio::{net::TcpStream, sync::Semaphore};
 
+#[cfg(test)]
 const MAX_TEXT_BYTES: usize = 32_000;
 const READ_DEADLINE: Duration = Duration::from_secs(8);
 const MAX_IO_WAIT: Duration = Duration::from_secs(2);

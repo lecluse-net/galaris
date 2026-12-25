@@ -20,8 +20,7 @@ use crate::core::{
 
 fn configure_runtime(log_level: tracing::Level) {
     // Any worker can be the first to construct a rustls-no-provider client.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     tracing_subscriber::fmt()
         .with_max_level(log_level)
         .with_writer(std::io::stderr)

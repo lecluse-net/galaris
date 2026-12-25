@@ -65,7 +65,7 @@ pub(in crate::app::memory) async fn fixture_with_routes(
         shutdown: CancellationToken::new(),
     };
     let server = tokio::spawn(async move { axum::serve(listener, routes.with_state(state)).await });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     Ok(Fixture {
         agent,

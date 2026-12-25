@@ -47,7 +47,7 @@ async fn json_response(request: reqwest::RequestBuilder, expected: StatusCode) -
 #[tokio::test]
 #[ignore = "requires the synchronized disposable Rust integration database"]
 async fn postgres_provider_model_admin_preserves_credentials_and_profile_references() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

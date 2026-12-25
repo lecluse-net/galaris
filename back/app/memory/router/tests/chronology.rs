@@ -56,8 +56,7 @@ async fn postgres_memory_browse_source_chronology() -> Result<(), Box<dyn std::e
         tokio::spawn(
             async move { axum::serve(listener, crate::app::memory::routes().with_state(state)).await },
         );
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     for (query, offset, total, expected) in [
         ("bilan sur 2021", 0, 1, "Bilan 2021 — publié le 15 février 2022"),

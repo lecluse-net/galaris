@@ -34,7 +34,6 @@ mod worker {
         Absent,
         Retained,
         Deferred,
-        Invalid,
     }
 
     /// Process at most one committed native intent. The trusted root must
@@ -87,7 +86,7 @@ mod worker {
             LegacyCleanup::Absent => ("absent", None),
             LegacyCleanup::Retained => ("retained", None),
             LegacyCleanup::Deferred => ("deferred", Some("Legacy storage unavailable")),
-            LegacyCleanup::Invalid | LegacyCleanup::Idle => unreachable!(),
+            LegacyCleanup::Idle => unreachable!(),
         };
         // A crash after unlink but before commit leaves a pending job.
         // The next pass verifies absence and syncs the same directory.

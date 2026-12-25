@@ -132,7 +132,7 @@ async fn account_lifecycle_observer_sees_only_committed_changes() {
         .await
         .unwrap();
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(8))

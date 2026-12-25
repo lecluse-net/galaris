@@ -26,6 +26,7 @@ pub(crate) struct Human {
     pub(crate) platform: String,
     pub(crate) user_id: String,
     pub(crate) display_name: String,
+    #[cfg(test)]
     pub(crate) contact_item_id: Option<Uuid>,
     pub(crate) galaris_user_id: Option<i32>,
 }
@@ -117,6 +118,7 @@ pub(crate) async fn list_reachable_humans(
                 platform: pair.0,
                 user_id: pair.1,
                 display_name: canonical.map_or(route.display_name, |(_, name)| name.clone()),
+                #[cfg(test)]
                 contact_item_id: canonical.map(|(id, _)| *id),
                 galaris_user_id: route.galaris_user_id,
             });

@@ -248,6 +248,7 @@ async fn run_purge(
     .map_err(PurgeError::FailedTask)?
 }
 
+#[cfg(test)]
 pub(crate) struct OrphanPurgePage {
     pub(crate) next_cursor: Option<Uuid>,
     pub(crate) removed: usize,
@@ -258,6 +259,7 @@ pub(crate) struct OrphanPurgePage {
 
 /// Read committed pending tombstones in index order. A caller can stop
 /// between pages; a failure on one entry cannot starve independent repairs.
+#[cfg(test)]
 pub(crate) async fn purge_orphaned_page(
     pool: &PgPool,
     root: &Path,

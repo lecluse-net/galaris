@@ -75,7 +75,7 @@ async fn postgres_chat_participants_respect_identity_and_management_scope()
             shutdown: CancellationToken::new(),
         });
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let read = |query: &str| {
         client

@@ -5,7 +5,7 @@ use std::sync::Mutex;
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and the pinned Claude Agent executable"]
 async fn postgres_work_official_claude_schedules_a_private_deadline() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     run_forced_claude_work("standard", Journey::Calendar).await;
 }
 

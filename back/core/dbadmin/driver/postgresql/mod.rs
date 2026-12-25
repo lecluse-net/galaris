@@ -16,7 +16,7 @@ pub(in crate::core::dbadmin) use connection::with_local_role;
 pub use rows::Row;
 pub use sequence::next_sequence_value;
 pub(in crate::core::dbadmin) use sequence::{
-    SequenceBinding, next_legacy_sequence_value, restore_sequence_value, sequence_bindings,
+    SequenceBinding, next_legacy_sequence_value, sequence_bindings,
 };
 pub(in crate::core::dbadmin) use rows::{
     RowFormat, ValueFormat, execute_row, is_scalar_select, read_rows, row_transform_expression,

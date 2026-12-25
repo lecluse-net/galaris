@@ -142,8 +142,7 @@ async fn postgres_browser_media_rechecks_access_on_every_range()
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", socket.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(socket, app).await });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build()?;
     let prepare = |bearer: &str| {
         client

@@ -43,7 +43,7 @@ async fn search_web_local_engine_preserves_queries_limits_coverage_and_redacts_e
             _=>panic!("unexpected search"),
         }
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/search", listener.local_addr().unwrap());
     let app = Router::new().route("/search", get(search));

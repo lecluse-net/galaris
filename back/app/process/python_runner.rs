@@ -51,7 +51,7 @@ impl Runner {
         // proxy or redirect can be selected by a Process or a returned frame.
         let mut url = self.origin.clone();
         url.set_path(&format!("/v1/invocations/{id}"));
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::core::tls::install_default();
         let Ok(client) = Client::builder()
             .https_only(true).no_proxy()
             .redirect(reqwest::redirect::Policy::none())

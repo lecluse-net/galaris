@@ -1,7 +1,9 @@
 use std::{collections::HashSet, fmt, time::Duration};
 
 use reqwest::{Client, Method, Url, header::*, redirect::Policy, retry};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
+#[cfg(test)]
+use serde_json::json;
 
 type Object = Map<String, Value>;
 
@@ -115,7 +117,7 @@ pub(super) struct N8nClient {
 impl N8nClient {
     pub(super) fn new(base: &Url, api_key: &str, timeout: Duration) -> Result<Self, Error> {
         if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            crate::core::tls::install_default();
         }
         let http = Client::builder()
             .no_proxy()
@@ -205,6 +207,7 @@ impl N8nClient {
             .map(|page| page.0)
     }
 
+    #[cfg(test)]
     async fn list_all(&self, resource: &str, query: &[(&str, &str)]) -> Result<Vec<Object>, Error> {
         let mut rows = Vec::new();
         self.visit(resource, query, |row| {
@@ -290,11 +293,13 @@ impl N8nClient {
         self.api(Method::GET, &["workflows", id], &[], None).await
     }
 
+    #[cfg(test)]
     pub(super) async fn update_workflow(&self, id: &str, body: &Object) -> Result<Object, Error> {
         self.api(Method::PUT, &["workflows", id], &[], Some(body))
             .await
     }
 
+    #[cfg(test)]
     pub(super) async fn create_credential(
         &self,
         name: &str,
@@ -310,10 +315,12 @@ impl N8nClient {
             .await
     }
 
+    #[cfg(test)]
     pub(super) async fn list_credentials(&self) -> Result<Vec<Object>, Error> {
         self.list_all("credentials", &[]).await
     }
 
+    #[cfg(test)]
     pub(super) async fn list_executions(
         &self,
         workflow_id: Option<&str>,

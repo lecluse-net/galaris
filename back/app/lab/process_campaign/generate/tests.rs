@@ -76,7 +76,7 @@ async fn postgres_lab_process_generate_checks_scope_graph_count_and_publication(
     );
     let provider = tokio::spawn(async move { axum::serve(upstream, mock).await.unwrap() });
     let (base, shutdown, server) = serve_inference(&pool).await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let call = async |token: &str, agent_id: i32, count: usize, label: &str| {
         client

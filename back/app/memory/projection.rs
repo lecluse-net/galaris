@@ -9,23 +9,6 @@ use uuid::Uuid;
 
 pub(super) const INDEX_VERSION: u8 = 6;
 
-/// Pilot-only handoff to the legacy automation owner. The autonomous
-/// semantic repair worker scans the effective embedding key directly.
-pub(crate) async fn enqueue_embedding_reconciliation(
-    db: &mut PgConnection,
-) -> Result<(), sqlx::Error> {
-    let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO public.memory_automation_jobs(id,kind,idempotency_key,payload)
-        VALUES($1,'semantic_reconcile',$2,'{}')",
-    )
-    .bind(id)
-    .bind(digest(&format!("semantic_reconcile:{id}")))
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
 pub(super) fn digest(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }

@@ -69,6 +69,7 @@ async fn lock_owner(
 }
 
 /// Lock only the quota owner before the separate live-assignment check.
+#[cfg(test)]
 pub(crate) async fn lock_quota_owner(
     db: &mut PgConnection,
     agent: i32,

@@ -20,7 +20,7 @@ mod personal;
 #[tokio::test]
 #[ignore = "requires a synchronized disposable rust_test PostgreSQL database"]
 async fn postgres_web_editor_discovers_mailboxes_for_exact_managed_account_only() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let _ = tracing_subscriber::fmt()
         .with_test_writer()
         .with_max_level(tracing::Level::ERROR)

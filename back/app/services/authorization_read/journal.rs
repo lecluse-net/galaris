@@ -1,9 +1,12 @@
 //! Human transitions on the shared journal. Lock the agent before the
 //! web session, and take the action lock after authorization is current.
-use super::{Scope, Tx, notifications};
+use super::{Tx, notifications};
+#[cfg(test)]
+use super::Scope;
 use crate::app::messenger::choices;
 use uuid::Uuid;
 
+#[cfg(test)]
 pub(in crate::app::services) struct Cancellation {
     id: Uuid,
     viewer: i32,
@@ -11,6 +14,7 @@ pub(in crate::app::services) struct Cancellation {
     pub(in crate::app::services) owner: i32,
 }
 
+#[cfg(test)]
 impl Cancellation {
     pub(in crate::app::services) async fn lock(
         db: &mut Tx<'_>,
@@ -61,6 +65,7 @@ impl Cancellation {
     }
 }
 
+#[cfg(test)]
 pub(in crate::app::services) async fn lock_reviewer(
     db: &mut Tx<'_>,
     id: Uuid,
@@ -80,6 +85,7 @@ pub(in crate::app::services) async fn lock_reviewer(
 }
 
 #[derive(sqlx::FromRow)]
+#[cfg(test)]
 pub(in crate::app::services) struct Pending {
     id: Uuid,
     pub(in crate::app::services) runtime: bool,
@@ -87,6 +93,7 @@ pub(in crate::app::services) struct Pending {
     pub(in crate::app::services) expired: bool,
 }
 
+#[cfg(test)]
 impl Pending {
     pub(in crate::app::services) async fn lock(
         db: &mut Tx<'_>,

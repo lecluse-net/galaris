@@ -52,6 +52,7 @@ impl WorkTool {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn wire_name(&self) -> String {
         format!("mcp__galaris__{}", self.name())
     }

@@ -51,6 +51,7 @@ fn directory_routes() -> Router<AppState> {
         .route("/api/chat/agents/{agent_id}/profile", get(presentation::profile))
 }
 
+#[cfg(test)]
 pub(super) fn presentation_routes() -> Router<AppState> {
     directory_routes()
         .route("/api/chat/rooms/{room_id}/commands", get(presentation::commands))

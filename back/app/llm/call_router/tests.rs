@@ -98,7 +98,7 @@ fn ids(rows: &Value) -> Vec<Uuid> {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL after Rust DbAdmin synchronization"]
 async fn postgres_running_calls_http_keeps_live_scope_filters_and_private_traces() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

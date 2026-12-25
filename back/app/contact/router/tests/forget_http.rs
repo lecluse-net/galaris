@@ -103,8 +103,7 @@ async fn postgres_contact_forget_http_preserves_shares_counts_only_purged_bytes_
         }))
         .with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, bench).await });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

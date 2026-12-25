@@ -63,6 +63,12 @@ async fn process_next(
             (Some("Invalid native Document resource identifier"), false)
         }
         Err(PurgeError::Referenced) => (Some("Document resource still has active aliases"), false),
+        Err(PurgeError::Disk(crate::core::storage::DiskError::Mismatch)) => {
+            (Some("Document storage integrity check failed"), false)
+        }
+        Err(PurgeError::FailedTask(error)) if error.is_cancelled() => {
+            (Some("Document cleanup task cancelled"), false)
+        }
         Err(_) => (
             Some("Document storage unavailable or integrity check failed"),
             false,

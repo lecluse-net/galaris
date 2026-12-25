@@ -40,8 +40,8 @@ pub(crate) use registry::{
 pub(crate) use image::{ImageReadError, read_immutable_image};
 #[cfg(target_os = "linux")]
 pub(crate) use lifecycle::{
-    OrphanPurgePage, PurgeError, PurgeOutcome, PurgeProtection, purge_orphaned_file,
-    purge_orphaned_page, purge_retired_file, retire_aliases, retire_file_reference, retire_file_references,
+    PurgeError, PurgeOutcome, purge_orphaned_file,
+    purge_retired_file, retire_aliases, retire_file_reference, retire_file_references,
 };
 
 /// A display name is mutable metadata, never a storage key or a relative path.

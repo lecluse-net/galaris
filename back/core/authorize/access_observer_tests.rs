@@ -89,7 +89,7 @@ async fn postgres_role_access_hook_observes_committed_changes_without_reversing_
     let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/api/authorize", http.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(http, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))

@@ -41,6 +41,7 @@ pub(crate) struct RigCheckpoint {
 
 /// A restart of the text loop cannot stand in for resuming an admitted tool
 /// operation. The domain still requires an active lease and live authorization.
+#[cfg_attr(not(test), expect(dead_code, reason = "Live restart only checks the recovery kind, tests verify the borrowed payloads"))]
 pub(crate) enum RigRecovery<'a> {
     Text(&'a [PromptMessage]),
     ResolveEffects,
@@ -49,6 +50,7 @@ pub(crate) enum RigRecovery<'a> {
 }
 
 impl RigCheckpoint {
+    #[cfg(test)]
     pub(crate) fn new(run: Uuid, history: Vec<PromptMessage>) -> Result<Self, CheckpointError> {
         Ok(Self {
             history,

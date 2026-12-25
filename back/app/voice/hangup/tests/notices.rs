@@ -93,8 +93,7 @@ impl Clients {
             owner_token,
             other_token,
             http: {
-                #[allow(deprecated)]
-                let _ = rustls::crypto::ring::default_provider().install_default();
+                crate::core::tls::install_default();
                 reqwest::Client::builder().no_proxy().build().unwrap()
             },
             address,

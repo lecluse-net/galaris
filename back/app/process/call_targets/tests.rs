@@ -129,7 +129,7 @@ async fn postgres_process_call_targets_hides_private_titles_and_retains_archived
             .await
             .unwrap()
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(8))

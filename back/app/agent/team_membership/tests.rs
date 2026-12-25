@@ -128,7 +128,7 @@ async fn postgres_agent_team_membership_http_preserves_roles_projection_and_audi
     let router = routes(project_agent_team_access)
         .merge(super::super::management_read::routes()).with_state(state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(8)).build()?;
     let crate::core::websocket::Wakeup::Observer(_, connected) = crate::core::store::wakeup()
         else { unreachable!() };

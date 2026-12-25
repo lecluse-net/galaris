@@ -111,6 +111,7 @@ impl StoredReadReceipt {
 }
 
 impl DeepTeamDirectory {
+    #[cfg(test)]
     pub(crate) fn new(
         pool: PgPool,
         encryption: Arc<Encryption>,

@@ -32,7 +32,7 @@ async fn tls(mut socket: TcpStream, host: &str) -> Option<()> {
     let config = tokio::task::spawn_blocking(|| {
         let mut trust = RootCertStore::empty();
         trust.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        ClientConfig::builder_with_provider(Arc::new(crate::core::tls::provider()))
             .with_safe_default_protocol_versions()
             .ok()
             .map(|builder| builder.with_root_certificates(trust).with_no_client_auth())

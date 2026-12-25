@@ -135,8 +135,7 @@ async fn recurrence(
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let uri = format!("http://{}/api/goals", socket.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build()?;
     let at = DateTime::from_timestamp(Utc::now().timestamp() + 5, 0).unwrap();
     let body = |title: &str, active| {

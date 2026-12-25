@@ -244,6 +244,7 @@ fn validate_status(status: &Value) -> Check {
 
 /// Compare an already validated Respond answer with the server-owned wait.
 /// The caller checks the current actor, wait ID and revision under its lock.
+#[cfg(test)]
 pub(crate) fn validate_answer(wait: &Value, answer: &Value) -> Result<(), &'static str> {
     if let Some(expiry) = wait.get("expires_at")
         && utc(expiry)? <= Utc::now()

@@ -1,6 +1,8 @@
 //! One immutable installation pointer, even if the assistant is later archived.
 
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool};
+#[cfg(test)]
+use sqlx::{Postgres, Transaction};
 use std::collections::BTreeSet;
 
 use super::creation::{DocumentAccess, Initializer};
@@ -46,6 +48,7 @@ pub(crate) async fn already_proposed(pool: &PgPool) -> Result<bool, sqlx::Error>
 
 /// User lifecycle and DbAdmin should use this same transition. The event that
 /// prompted a reconciliation is not authority to select a different manager.
+#[cfg(test)]
 pub(crate) async fn reconcile(pool: &PgPool, effects: Effects) -> Result<Outcome, DbAdminError> {
     let mut tx = pool.begin().await?;
     let result = reconcile_in(&mut tx, effects).await?;
@@ -57,6 +60,7 @@ pub(crate) async fn reconcile(pool: &PgPool, effects: Effects) -> Result<Outcome
     Ok(result)
 }
 
+#[cfg(test)]
 pub(crate) async fn reconcile_in(
     db: &mut Transaction<'_, Postgres>,
     effects: Effects,

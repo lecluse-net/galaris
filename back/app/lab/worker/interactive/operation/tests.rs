@@ -19,7 +19,7 @@ async fn postgres_lab_deferred_expected_checks_revision_and_publishes_once()
             .await?,
         "rust_test"
     );
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let state = AppState {
         pool: pool.clone(),
         secure_cookies: false,

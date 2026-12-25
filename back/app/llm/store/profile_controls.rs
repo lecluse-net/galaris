@@ -1,6 +1,10 @@
 //! Recheck profile access in the domain that admitted the run. The caller
 //! authenticates the session and takes these locks before the inference lock.
-use super::{InferenceStore, StoreError};
+use super::StoreError;
+use crate::app::harness::contracts::InferenceError;
+#[cfg(test)]
+use super::InferenceStore;
+#[cfg(test)]
 use crate::{
     app::{
         agent::dialogue::lock_human_dialogue_for_role,
@@ -10,7 +14,6 @@ use crate::{
             round_control::{self, Action, Control},
         },
         file_share::resolve_chat_image,
-        harness::contracts::InferenceError,
         messenger::native_input::{
             ConversationImage, channel_enabled, lock_draft_target, lock_target,
         },
@@ -22,12 +25,15 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 type Tx<'a> = Transaction<'a, Postgres>;
+#[cfg(test)]
 type Code = &'static str;
 
+#[cfg(test)]
 fn storage(_: sqlx::Error) -> Code {
     "storage"
 }
 
+#[cfg(test)]
 enum Owner {
     Work,
     Round {
@@ -44,6 +50,7 @@ enum Owner {
 
 /// An external sender's contact, the owning agent and a human Chat member
 /// are distinct principals. Only a current member may open a Chat profile.
+#[cfg(test)]
 async fn lock_chat(
     tx: &mut Tx<'_>,
     actor: &Actor,
@@ -86,6 +93,7 @@ async fn lock_chat(
     Ok(true)
 }
 
+#[cfg(test)]
 async fn lock_owner(
     tx: &mut Tx<'_>,
     actor: &Actor,
@@ -288,10 +296,12 @@ async fn lock_owner(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn access(tx: &mut Tx<'_>, actor: &Actor, run: Uuid) -> Result<bool, Code> {
     Ok(lock_owner(tx, actor, run, false).await?.is_some())
 }
 
+#[cfg(test)]
 pub(crate) async fn access_command(
     tx: &mut Tx<'_>,
     actor: &Actor,
@@ -301,6 +311,7 @@ pub(crate) async fn access_command(
 }
 
 #[derive(Default)]
+#[cfg(test)]
 pub(crate) struct View {
     pub pending_publication: bool,
     /// Only the owner's accepted conclusion may expose dependent content.
@@ -309,6 +320,7 @@ pub(crate) struct View {
     pub stop: bool,
 }
 
+#[cfg(test)]
 fn publication_pending(state: &str) -> Result<bool, Code> {
     match state {
         "pending" => Ok(true),
@@ -319,6 +331,7 @@ fn publication_pending(state: &str) -> Result<bool, Code> {
 
 /// Called only after locking the authenticated source and inference. A paid
 /// inference can still fail an owner's final authorization or be superseded.
+#[cfg(test)]
 pub(crate) async fn view(
     tx: &mut Tx<'_>,
     actor: &Actor,
@@ -543,6 +556,7 @@ pub(crate) async fn work_changed(db: &mut PgConnection, work: Uuid) -> Result<()
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn command(
     tx: &mut Tx<'_>,
     store: &InferenceStore,

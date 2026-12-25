@@ -93,7 +93,7 @@ async fn postgres_lab_synthetic_dataset_validates_before_publishing_reviewable_d
          INSERT INTO llms(llm_provider_id,code,llm_name,label,cost_per_input_token,cost_per_output_token,pricing_updated_at)
          SELECT id,$3,'lab-synthetic','Fictional',1000,2000,now() FROM p RETURNING id"
     ).bind(format!("Drafts {source}")).bind(host).bind(format!("drafts-{source}")).fetch_one(&pool).await?;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let (base, shutdown, server) = serve_inference(&pool).await;
     let client = reqwest::Client::builder().no_proxy().build()?;
     let generate = async |token: &str, body: &Value| {

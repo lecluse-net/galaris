@@ -147,7 +147,7 @@ impl Reservation {
     fn extend(&mut self, bytes: u64, available: u64) -> Result<(), Error> {
         use std::sync::atomic::Ordering::SeqCst;
         STAGED
-            .fetch_update(SeqCst, SeqCst, |used| {
+            .try_update(SeqCst, SeqCst, |used| {
                 used.checked_add(bytes).filter(|n| *n <= available)
             })
             .map_err(|_| full())?;

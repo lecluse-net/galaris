@@ -104,6 +104,7 @@ impl DispatchChoice {
 
 /// Project the validated choice of the existing dispatcher inference. The
 /// Work owner still verifies its lease, model targets and handoff separately.
+#[cfg(test)]
 pub(crate) fn work_model_route(frozen: &Value, output: &Value) -> Option<Value> {
     if frozen["purpose"] != "agent.dispatch" {
         return None;

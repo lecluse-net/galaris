@@ -105,8 +105,7 @@ async fn listener_with_encryption(
             shutdown: CancellationToken::new(),
         });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

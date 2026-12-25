@@ -52,7 +52,7 @@ async fn publish(pool: &PgPool, room: Uuid, user: i32, text: &str) -> Uuid {
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL"]
 async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(6)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())

@@ -222,14 +222,17 @@ impl Session {
         (&mut self.reader, &mut self.writer)
     }
 
+    #[cfg(test)]
     pub(crate) async fn receive(&mut self) -> Result<Event, Error> {
         self.reader.receive().await
     }
 
+    #[cfg(test)]
     pub(crate) async fn send_audio(&mut self, pcm: &[u8]) -> Result<(), Error> {
         self.writer.send_audio(pcm).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn truncate(&mut self, item: &str, heard_ms: u32) -> Result<(), Error> {
         self.writer.truncate(item, heard_ms).await
     }
@@ -312,6 +315,7 @@ impl Sender {
 }
 
 impl Session {
+    #[cfg(test)]
     pub(crate) async fn send_function_output(
         &mut self,
         call: &str,
@@ -340,6 +344,7 @@ impl Session {
         self.writer.send(event).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn cancel_response(&mut self, response: &str) -> Result<(), Error> {
         if !valid_id(response) {
             return Err(Error::Configuration);

@@ -30,7 +30,6 @@ struct Placement {
     id: Uuid,
     identity: Uuid,
     folder: bool,
-    position: i32,
 }
 
 impl Placement {
@@ -166,7 +165,7 @@ pub(crate) async fn move_placement(
         populate_root(&mut tx, user, global).await?;
     }
     let mut siblings: Vec<Placement> = sqlx::query_as(
-        "SELECT id,identity,folder,position FROM (
+        "SELECT id,identity,folder FROM (
             SELECT id,id AS identity,true AS folder,position FROM public.dataset_tags
             WHERE user_id=$1 AND parent_id IS NOT DISTINCT FROM $2 AND deleted_at IS NULL
             UNION ALL
@@ -190,7 +189,6 @@ pub(crate) async fn move_placement(
             id,
             identity: input.identity,
             folder,
-            position,
         },
     );
     apply_positions(&mut tx, user, input.parent_id, &siblings).await?;
@@ -210,8 +208,8 @@ pub(crate) async fn sort(
     let tree = own_tree(&mut tx, user).await?;
     tag(&tree, tag_id)?;
     let global = global_agents(&mut tx, actor).await?;
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, i32, String)>(&readable_query(
-        "SELECT a.id,a.dataset_id,a.position,d.title FROM public.dataset_tag_assignments a
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String)>(&readable_query(
+        "SELECT a.id,a.dataset_id,d.title FROM public.dataset_tag_assignments a
          JOIN readable d ON d.id=a.dataset_id WHERE a.tag_id=$7",
     ))
     .bind(None::<Uuid>)
@@ -235,12 +233,11 @@ pub(crate) async fn sort(
                     id: item.id,
                     identity: item.id,
                     folder: true,
-                    position: item.position,
                 },
             )
         })
         .collect();
-    placements.extend(rows.into_iter().map(|(id, identity, position, title)| {
+    placements.extend(rows.into_iter().map(|(id, identity, title)| {
         (
             true,
             caseless::default_case_fold_str(&title),
@@ -249,7 +246,6 @@ pub(crate) async fn sort(
                 id,
                 identity,
                 folder: false,
-                position,
             },
         )
     }));

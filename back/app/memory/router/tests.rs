@@ -171,7 +171,7 @@ async fn postgres_memory_recall_http_enforces_privileges_and_current_agent_scope
     };
     let server =
         tokio::spawn(async move { axum::serve(listener, routes().with_state(state)).await });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let send = |body: Value| {
         client

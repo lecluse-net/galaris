@@ -2,6 +2,7 @@
 //! provider block ID nor an execution lease grants access to the stream.
 use futures_util::{StreamExt, stream::BoxStream};
 use serde::Serialize;
+#[cfg(test)]
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -55,6 +56,7 @@ impl AgentAttempt {
     /// A buffered transport has no public deltas. Dropping the future
     /// interrupts the local read, never authorizes a second send. Only a
     /// local interruption returns None. A failed conclusion still has usage.
+    #[cfg(test)]
     pub(crate) async fn supervised<E, F>(
         self,
         events: AgentStream,

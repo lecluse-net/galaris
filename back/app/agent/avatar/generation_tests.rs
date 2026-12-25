@@ -94,8 +94,7 @@ async fn postgres_public_portrait_generation_admits_journals_and_guards_publicat
             .await?,
         "rust_test",
     );
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let provider_socket = TcpListener::bind("127.0.0.1:0").await?;
     let provider_url = format!("http://{}/v1", provider_socket.local_addr()?);
     let tag = Uuid::new_v4().simple().to_string();

@@ -80,7 +80,6 @@ pub enum Rejection {
 pub enum Outcome {
     Updated {
         definition: Value,
-        publish_roots: bool,
         changed: bool,
     },
     Rejected(Rejection),
@@ -88,20 +87,6 @@ pub enum Outcome {
 
 fn bad(reason: impl Into<String>) -> Rejection {
     Rejection::Invalid(reason.into())
-}
-
-pub async fn can_edit(db: &mut PgConnection, id: i32) -> Result<Option<bool>, Error> {
-    let row = query("SELECT code, can_disable FROM public.services WHERE id=$1")
-        .bind(id)
-        .fetch_optional(db)
-        .await?;
-    row.map(|row| {
-        Ok(read::can_edit_service(
-            row.try_get("code")?,
-            row.try_get("can_disable")?,
-        ))
-    })
-    .transpose()
 }
 
 pub(super) fn normalize(request: Value) -> Result<Map<String, Value>, Rejection> {
@@ -735,7 +720,6 @@ pub async fn create_locked(
     let definition = read::project(&row, &channels)?.public;
     Ok(Outcome::Updated {
         definition,
-        publish_roots: false,
         changed: true,
     })
 }
@@ -870,7 +854,6 @@ async fn write_snapshot(
     let service = read::project(&saved, &channels)?;
     Ok(Outcome::Updated {
         definition: service.public,
-        publish_roots: label_supplied,
         changed,
     })
 }

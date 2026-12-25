@@ -194,8 +194,7 @@ async fn postgres_goal_create_resume_and_queue_with_live_referrer_and_private_tr
         listener.local_addr().unwrap()
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let lookup = format!("{uri}/referrers/messenger?agent_id={agent}&q=user%3A{owner}");
     let (status, absent) = call(&client, Method::GET, &lookup, Some(&editor), None).await;
@@ -529,8 +528,7 @@ async fn postgres_goal_categories_and_cycle_history_enforce_scope_and_preserve_r
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let prefix = format!("http://{}/api/goals", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let categories = format!("{prefix}/categories");
     assert_eq!(
@@ -852,8 +850,7 @@ async fn postgres_goal_transfer_moves_tracking_access_and_queues_manual_run() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/api/goals", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let mut refs = Vec::new();
     for agent in &agents {

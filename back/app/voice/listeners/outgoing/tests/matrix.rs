@@ -119,7 +119,7 @@ async fn echo(listener: tokio::net::TcpListener) {
 #[tokio::test]
 #[ignore = "requires synchronized disposable PostgreSQL and loopback HTTP"]
 async fn postgres_voice_outbound_matrix_negotiates_once_and_handles_rejection() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

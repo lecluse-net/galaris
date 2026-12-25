@@ -60,6 +60,7 @@ pub(crate) trait Effects {
     ) -> Result<(), RunError>;
 }
 
+#[cfg(test)]
 pub(crate) async fn turn(pool: &PgPool, id: Uuid, effects: &impl Effects) -> Result<(), RunError> {
     let _budget = MEDIA_TURN.lock().await;
     let Some(lease) = store::claim(pool, id).await? else {
@@ -121,6 +122,11 @@ async fn run_leased(
         Ok(true) => Ok(()),
         Ok(false) => store::release(pool, lease, scheduled, false).await,
         Err(error) => {
+            match &error {
+                RunError::Admission(cause) => tracing::debug!(code = cause.inference_error().code(), "Multimedia admission failed"),
+                RunError::Journal(cause) => tracing::debug!(kind = ?std::mem::discriminant(cause), "Multimedia journal failed"),
+                _ => {}
+            }
             if store::release(pool, lease, scheduled, true).await.is_err() {
                 tracing::error!(run_id=%lease.id, "Failed to release multimedia run lease");
             }

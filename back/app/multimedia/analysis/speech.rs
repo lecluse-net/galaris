@@ -2,7 +2,7 @@
 use super::*;
 use axum::body::Bytes;
 use crate::app::file_share::{lock_operation_memos, read_operation_memo, store_conversion_memo};
-pub(super) const LIMIT: f64 = crate::app::audio::normalization::TRANSCRIPTION_CHUNK_SECONDS as f64;
+pub(super) const LIMIT: f64 = crate::app::audio::TRANSCRIPTION_CHUNK_SECONDS as f64;
 const RATE: f64 = 32_000.;
 pub(super) fn schema() -> Value {
     json!({"additionalProperties":false,"properties":{"file":{"type":"string"},"destination":{"default":"","type":"string"},"language":{"default":"","type":"string"},"minutes":{"anyOf":[{"exclusiveMinimum":0,"type":"number"},{"type":"null"}],"default":null,"description":"Transcribe only the first N minutes; decimals allowed. Omit for the entire source."}},"required":["file"],"type":"object"})

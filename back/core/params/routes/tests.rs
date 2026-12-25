@@ -137,7 +137,7 @@ async fn postgres_params_http_preserves_legacy_secrets_and_enforces_domain_grant
     );
     tokio::time::timeout(Duration::from_secs(5), ready.notified()).await.unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = Client::builder().no_proxy().build().unwrap();
     let get = |token: &str| client.get(&endpoint).bearer_auth(token);
     let put = |token: &str, name: &str, body: Value| {

@@ -160,7 +160,7 @@ async fn postgres_agent_edit_http_keeps_omissions_and_rolls_back_manager_and_mem
         )
         .await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

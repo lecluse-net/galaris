@@ -126,7 +126,7 @@ fn broker_result(status: u16, text: &str) -> Outcome {
 
 async fn embedded(request: Control, token: &str) -> Outcome {
     let (method, path, body) = request.broker();
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

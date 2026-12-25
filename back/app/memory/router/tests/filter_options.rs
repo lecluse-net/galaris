@@ -255,7 +255,7 @@ async fn postgres_memory_filter_options_http_uses_only_exact_live_agent_access()
             .merge(crate::app::topic::routes(false));
         axum::serve(listener, routes.with_state(state)).await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let options = |id| client.get(format!("{endpoint}/memory/filter-options?agent_id={id}"));
     let read = |id| options(id).bearer_auth(&token).send();

@@ -6,6 +6,7 @@ use axum::{
 use super::*;
 use crate::app::{agent::management_read::avatar_content, services::management_read as services};
 
+#[cfg(test)]
 pub(super) async fn commands(
     State(state): State<AppState>,
     LocalizedAccount(actor, headers): LocalizedAccount,

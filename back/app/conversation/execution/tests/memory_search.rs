@@ -16,7 +16,7 @@ async fn postgres_conversation_memory_search_requires_live_deep_contact()
 }
 
 async fn exercise(deep: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = test_pool().await;
     let store = InferenceStore::new(pool.clone());
     let key = Encryption::from_master_key(Some("synthetic recall fixture encryption key"), false)?;

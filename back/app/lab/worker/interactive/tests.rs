@@ -95,7 +95,7 @@ async fn postgres_lab_generate_expected_uses_live_profile_without_changing_the_c
     };
     let original = snapshot().await?;
     let (base, shutdown, server) = serve_inference(&pool).await;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let call = async |mechanism: &str, id: Uuid, token: &str, input: Value| {
         client

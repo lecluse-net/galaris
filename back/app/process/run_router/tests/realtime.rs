@@ -66,7 +66,7 @@ async fn postgres_process_schedule_delivers_committed_socketio_events_under_live
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let http = Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(40))

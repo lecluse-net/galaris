@@ -461,7 +461,6 @@ pub(super) fn desktop_url(mcp: &Value) -> bool {
 }
 
 pub struct ServiceRead {
-    pub id: i32,
     pub public: Value,
 }
 
@@ -509,7 +508,6 @@ pub(super) fn project(row: &PgRow, channels: &[String]) -> Result<ServiceRead, E
         Value::Null
     };
     Ok(ServiceRead {
-        id,
         public: json!({
             "id": id, "code": code, "label": row.try_get::<&str,_>("label")?,
             "description": row.try_get::<Option<&str>,_>("description")?.unwrap_or_default(),

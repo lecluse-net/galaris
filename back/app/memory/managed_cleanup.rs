@@ -140,7 +140,6 @@ mod worker {
         Absent,
         Retained,
         Deferred,
-        Invalid,
     }
 
     fn protect_payload(
@@ -183,7 +182,7 @@ mod worker {
             ManagedCleanup::Deferred => {
                 ("deferred", Some("FileStore purge temporarily unavailable"))
             }
-            ManagedCleanup::Invalid | ManagedCleanup::Idle => unreachable!(),
+            ManagedCleanup::Idle => unreachable!(),
         };
         // A crash between the Storage commit and this acknowledgement is
         // safe: the durable lease expires and Storage observes AlreadyPurged.

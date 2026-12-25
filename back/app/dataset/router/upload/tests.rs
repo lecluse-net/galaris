@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL and a disposable managed file root"]
 async fn postgres_dataset_attachment_keeps_agent_scope_and_immutable_alias() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

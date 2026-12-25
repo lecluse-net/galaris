@@ -46,6 +46,7 @@ pub(super) enum Kind {
         label: Option<String>,
         enabled: bool,
     },
+    #[cfg(test)]
     Managed,
 }
 
@@ -59,6 +60,7 @@ pub(super) async fn issue(
 ) -> Result<Token, ApiError> {
     let (label, enabled, hidden) = match kind {
         Kind::Visible { label, enabled } => (label, enabled, false),
+        #[cfg(test)]
         Kind::Managed => (Some("managed runtime (system)".into()), true, true),
     };
     let plain = format!("mcp_{}", random_token::<48>()?);

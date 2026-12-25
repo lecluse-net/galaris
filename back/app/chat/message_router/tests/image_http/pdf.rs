@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[ignore = "requires synchronized disposable PostgreSQL, Poppler and the synthetic image mount"]
 async fn postgres_chat_published_pdf_reloads_authorized_physical_pages()
 -> Result<(), Box<dyn std::error::Error>> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPoolOptions::new()
         .max_connections(8)
         .connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?)

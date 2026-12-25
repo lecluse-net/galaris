@@ -78,7 +78,7 @@ async fn postgres_dream_receipts_http_filters_previews_and_live_grants()
     let app = routes().merge(crate::bridge::mail::routes())
         .with_state(state).layer(axum::Extension(events.clone()));
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

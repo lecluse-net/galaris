@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(test)]
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
@@ -35,9 +36,13 @@ pub(crate) struct AuthorizationReview {
     pub(crate) connection_id: Option<i32>,
     pub(crate) approver_user_id: i32,
     pub(crate) status: String,
+    #[cfg(test)]
     pub(crate) decided_at: Option<DateTime<Utc>>,
+    #[cfg(test)]
     pub(crate) decision_source: Option<String>,
+    #[cfg(test)]
     pub(crate) created_at: DateTime<Utc>,
+    #[cfg(test)]
     pub(crate) expires_at: Option<DateTime<Utc>>,
 }
 

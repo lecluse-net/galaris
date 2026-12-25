@@ -227,8 +227,7 @@ async fn postgres_document_library_http_pages_metadata_and_rechecks_live_grants(
     };
     let app = crate::app::document::routes().with_state(state);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(8))

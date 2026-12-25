@@ -101,7 +101,7 @@ impl BotApi {
             .pop_if_empty()
             .push(&format!("bot{token}"));
         if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            crate::core::tls::install_default();
         }
         let http = Client::builder()
             .https_only(root.scheme() == "https")

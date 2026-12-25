@@ -152,6 +152,7 @@ fn next(checkpoint: &Value) -> Result<Next<'_>, RunError> {
     })
 }
 
+#[cfg(test)]
 pub(crate) async fn claim(pool: &PgPool, id: Uuid) -> Result<Option<Lease>, RunError> {
     Ok(sqlx::query_as(
         "UPDATE multimedia_generations SET lease_token=$2, lease_expires_at=now()+interval '25 minutes'
@@ -587,7 +588,6 @@ pub(crate) async fn list_receipts<'e>(
 pub(crate) struct Delivery {
     pub id: Uuid,
     pub ordinal: i32,
-    pub external_id: String,
     pub media_type: String,
     pub content: Vec<u8>,
     pub delivery_attempts: i32,
@@ -609,7 +609,7 @@ pub(super) async fn begin_delivery_in(
          delivery_lease_until=(SELECT lease_expires_at FROM multimedia_generations WHERE id=$1)
          WHERE generation_id=$1 AND ordinal=$2 AND NOT delivery_started AND uri IS NULL
          AND octet_length(content) BETWEEN 1 AND $3
-         RETURNING id,ordinal,external_id,media_type,content,delivery_attempts",
+         RETURNING id,ordinal,media_type,content,delivery_attempts",
     ).bind(lease.id).bind(ordinal).bind(MAX_OUTPUT_BYTES as i32).fetch_optional(&mut **tx).await?;
     if let Some(ref delivery) = delivery
         && !MediaType::from_name(&delivery.media_type)

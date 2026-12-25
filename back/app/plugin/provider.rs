@@ -179,6 +179,7 @@ impl ProviderDeclaration {
 
     /// Configuration lookup only. An alias never authorizes forwarding a
     /// credential or choosing the destination of a provider request.
+    #[cfg(test)]
     pub(crate) fn matches_endpoint(&self, configured: &str) -> bool {
         self.matches_normalized(&normalize_endpoint(configured))
     }

@@ -114,7 +114,7 @@ async fn postgres_browser_http_checks_live_grants_and_active_connections()
         shutdown: CancellationToken::new(),
     });
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let client = reqwest::Client::builder().no_proxy().build()?;
     let network_url = url.replace("/status", "/network/authorize");
     let body = json!({"owner":{"agent_id":agent},"url":"https://example.test/","method":"GET","addresses":["93.184.215.14"]});

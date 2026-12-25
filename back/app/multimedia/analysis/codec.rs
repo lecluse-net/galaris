@@ -1,6 +1,6 @@
 use super::*;
 use axum::body::Bytes;
-use crate::app::audio::normalization::codec_command;
+use crate::app::audio::codec_command;
 use std::{process::Stdio, time::Duration};
 use tokio::io::AsyncReadExt;
 

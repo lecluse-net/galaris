@@ -1,9 +1,14 @@
 //! Authorized execution readers keep a cursor. Only the journal owns the
 //! control positions, immutable receipts and physical accounting they query.
-use super::{PgConnection, StoreError, Uuid, Value};
+use super::{PgConnection, Uuid, Value};
+#[cfg(test)]
+use super::StoreError;
+#[cfg(test)]
 use crate::app::harness::contracts::Usage;
+#[cfg(test)]
 use futures_util::stream::BoxStream;
 
+#[cfg(test)]
 pub(crate) use super::journal::physical_results;
 
 pub(crate) async fn lock_intent(
@@ -37,6 +42,7 @@ pub(crate) async fn record_intent(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn owner(
     db: &mut PgConnection,
     run: Uuid,
@@ -53,6 +59,7 @@ pub(crate) async fn owner(
 
 /// A command may have committed while access was checked. Read the
 /// matching state in a fresh statement after acquiring the owner lock.
+#[cfg(test)]
 pub(crate) async fn lock_current(
     db: &mut PgConnection,
     run: Uuid,
@@ -76,6 +83,7 @@ pub(crate) async fn lock_current(
     .await
 }
 
+#[cfg(test)]
 pub(crate) fn positions(
     db: &mut PgConnection,
     run: Uuid,
@@ -95,6 +103,7 @@ pub(crate) fn positions(
     .fetch(db)
 }
 
+#[cfg(test)]
 pub(crate) async fn revision(
     db: &mut PgConnection,
     run: Uuid,
@@ -123,6 +132,7 @@ pub(crate) async fn revision(
 }
 
 #[derive(sqlx::FromRow)]
+#[cfg(test)]
 pub(crate) struct State {
     pub(crate) id: Uuid,
     pub(crate) run: Uuid,
@@ -137,6 +147,7 @@ pub(crate) struct State {
     pub(crate) expired: bool,
 }
 
+#[cfg(test)]
 pub(crate) async fn states(
     db: &mut PgConnection,
     run: Uuid,
@@ -168,6 +179,7 @@ pub(crate) async fn states(
 
 /// The gateway bills Claude calls independently. Its first event proves
 /// which attempt owns the invoice, including late updates.
+#[cfg(test)]
 pub(crate) async fn usage(
     db: &mut PgConnection,
     ids: &[Uuid],

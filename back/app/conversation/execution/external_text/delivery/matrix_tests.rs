@@ -143,7 +143,7 @@ async fn fixture(
 #[ignore = "requires synchronized disposable PostgreSQL and exclusive Messenger settings"]
 async fn postgres_matrix_delivery_rechecks_account_and_room_and_journals_effects()
 -> Result<(), Error> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::core::tls::install_default();
     let pool = PgPool::connect(&std::env::var("GALARIS_INFERENCE_TEST_DATABASE_URL")?).await?;
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT current_database()")

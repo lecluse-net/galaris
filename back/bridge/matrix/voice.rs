@@ -420,7 +420,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn matrix_voice_listener_only_answers_verified_unencrypted_direct_rooms() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::core::tls::install_default();
         use axum::{Json, Router, extract::Path, http::StatusCode, routing::get};
         let app = Router::new()
             .route(

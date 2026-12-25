@@ -557,7 +557,7 @@ impl ControlServer {
                 .with_graceful_shutdown(shutdown.cancelled_owned())
                 .await
         });
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::core::tls::install_default();
         let http = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))

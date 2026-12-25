@@ -28,7 +28,7 @@ pub(in crate::bridge::mail) fn trust() -> Arc<ClientConfig> {
     roots.add(certificate()).unwrap();
     Arc::new(
         ClientConfig::builder_with_details(
-            Arc::new(rustls::crypto::ring::default_provider()),
+            Arc::new(crate::core::tls::provider()),
             Arc::new(FixtureClock),
         )
         .with_safe_default_protocol_versions()
@@ -251,7 +251,7 @@ async fn serve_scenario(
                 } else {
                     socket
                 };
-                let keys = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                let keys = ServerConfig::builder_with_provider(Arc::new(crate::core::tls::provider()))
                     .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
                     .with_single_cert(vec![certificate()], PrivateKeyDer::try_from(
                         include_bytes!("fixtures/synthetic-key.der").as_slice(),
@@ -463,7 +463,7 @@ async fn serve_submission(
                 socket
             };
             let keys = ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                crate::core::tls::provider(),
             ))
             .with_safe_default_protocol_versions()
             .unwrap()

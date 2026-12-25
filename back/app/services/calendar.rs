@@ -96,6 +96,7 @@ impl CalendarConnection {
 
     /// Settings are fixed by the Service. A role reads only its mapped ordinary
     /// connection parameter, after rechecking the live account binding.
+    #[cfg(test)]
     pub(crate) async fn parameter(
         &self,
         db: &mut PgConnection,
@@ -295,6 +296,7 @@ pub(crate) async fn probe_owner(
 
 /// The Agent domain supplies the human's management scope. `None` represents
 /// an explicitly global scope. This projection never reads credentials.
+#[cfg(test)]
 pub(crate) async fn options(
     db: &mut PgConnection,
     managed_agents: Option<&[i32]>,
