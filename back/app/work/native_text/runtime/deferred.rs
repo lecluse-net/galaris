@@ -149,6 +149,7 @@ pub(super) async fn process(
         "SELECT t.id AS work_id,a.id AS attempt_id,t.agent_id,t.requester_user_id,a.lease_token,t.status::text,
             NULL::timestamptz AS lease_until,false AS expired,false AS renewal_due,false AS paused,false AS cancelled,
             false AS deleted,false AS planned_leaf,COALESCE(a.data ? 'native_chat_work_link',false) AS chat_work,
+            COALESCE(t.message_platform='openai' OR t.data ? 'native_openai',false) AS api_source,
             CASE WHEN pg_input_is_valid(a.data->>'native_chat_work_link','uuid')
                  THEN (a.data->>'native_chat_work_link')::uuid END AS chat_link,
             a.data->'native_chat_work_role_id' AS chat_role,NULL::boolean AS model_fallback_used,

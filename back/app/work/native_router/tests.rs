@@ -679,7 +679,9 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
         let id: Uuid = serde_json::from_value(draft["id"].clone()).unwrap();
         assert_eq!(draft["forced_route"], json!(route));
         assert_eq!(draft["forced_effort"], json!(effort));
-        let constrained = model_sequence.len() == 2 && route.is_none() && effort.is_none();
+        // Exercise both the scheduled retry and an explicit pause/resume while parked.
+        let constrained = model_sequence.len() == 2 && effort.is_none();
+        let manual_resume = route.is_none();
         if constrained {
             sqlx::query("UPDATE public.params SET value='10' WHERE name='WORK_ROOT_MAX_TOKENS'")
                 .execute(&pool)
@@ -698,17 +700,18 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
             "{}",
             start.text().await.unwrap()
         );
-        if constrained {
+        let pause = if constrained {
             let parked = tokio::time::timeout(Duration::from_secs(8), async {
                 loop {
                     let state: (String, bool, i32) = sqlx::query_as(
-                        "SELECT status::text,lease_token IS NULL,attempt_count FROM public.work WHERE id=$1",
+                        "SELECT status::text,lease_token IS NULL AND next_attempt_at IS NOT NULL
+                                AND data ? 'native_dispatch_wait',attempt_count FROM public.work WHERE id=$1",
                     ).bind(id).fetch_one(&pool).await.unwrap();
                     if state == ("DISPATCH".into(), true, 1) { break; }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }).await;
-            let pause = if parked.is_ok() {
+            let pause = if parked.is_ok() && manual_resume {
                 Some(
                     client
                         .post(format!("{base}/{id}/pause"))
@@ -726,7 +729,12 @@ async fn postgres_work_http_run_uses_the_native_worker_and_updates_the_canonical
             parked.expect(
                 "a capped Work must release its dispatch lease without losing its decision",
             );
-            let pause = pause.unwrap().unwrap();
+            pause
+        } else {
+            None
+        };
+        if let Some(pause) = pause {
+            let pause = pause.unwrap();
             assert_eq!(
                 pause.status(),
                 StatusCode::OK,
