@@ -512,7 +512,9 @@ pub(crate) async fn resolve_topic_in(
     agent_id: i32,
     requester: i32,
 ) -> Result<DecisionProfileBinding, InferenceError> {
-    let (binding, text) = resolve_dream_in(
+    // Live topics only need a closed choice. bind_profile_in includes the
+    // text fallback only when policy and current provider access allow it.
+    let (binding, _) = resolve_dream_in(
         connection,
         encryption,
         agent_id,
@@ -520,11 +522,6 @@ pub(crate) async fn resolve_topic_in(
         DecisionUsage::DreamTopic { agent_id },
     )
     .await?;
-    read_model(connection, text, true)
-        .await
-        .map_err(storage_error)?
-        .ok_or(CHANGED_PROFILE)?
-        .authorize(Leg::Text, requester)?;
     Ok(binding)
 }
 

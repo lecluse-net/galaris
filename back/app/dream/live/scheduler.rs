@@ -40,7 +40,11 @@ async fn reserve(
         JOIN messenger_rooms r ON r.id=m.messenger_room_id AND r.topic_id IS NULL AND r.deleted_at IS NULL
         JOIN connections c ON c.id=r.connection_id AND c.active
         JOIN agents a ON a.id=c.agent_id AND a.deleted_at IS NULL AND a.user_id=m.requester_user_id
-        JOIN assignments role ON role.user_id=a.user_id AND role.is_default AND role.deleted_at IS NULL
+        JOIN LATERAL (
+            SELECT role_id FROM assignments
+            WHERE user_id=a.user_id AND deleted_at IS NULL
+            ORDER BY is_default DESC,id LIMIT 1
+        ) role ON true
         JOIN llm_profiles p ON p.id=coalesce(a.profile_id,(SELECT CASE WHEN pg_input_is_valid(btrim(value),'integer')
                 THEN btrim(value)::integer END FROM params WHERE name='llm_profile_id'))
              AND p.decision_llm_id IS NOT NULL AND p.text_ultra_low_llm_id IS NOT NULL

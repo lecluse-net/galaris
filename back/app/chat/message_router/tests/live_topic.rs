@@ -86,7 +86,8 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
         let (agent,_,_,_)=create_room(&pool,room,owner,&endpoint).await;
         let role:i32=sqlx::query_scalar("INSERT INTO roles(code) VALUES($1) RETURNING id")
             .bind(format!("topic-{room}")).fetch_one(&pool).await.unwrap();
-        sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,true)")
+        // A historical account can have a single active role without a default flag.
+        sqlx::query("INSERT INTO assignments(user_id,role_id,is_default) VALUES($1,$2,false)")
             .bind(owner).bind(role).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO role_privileges(role_id,privilege_id) SELECT $1,id FROM privileges WHERE code IN ('CHAT_SEND','CHAT_ACCESS')")
             .bind(role).execute(&pool).await.unwrap();
@@ -116,7 +117,16 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
         sqlx::query("UPDATE messenger_messages SET topic_id=$2,topic_overridden=true WHERE id=$1")
             .bind(first).bind(topic).execute(&pool).await.unwrap();
         for scenario in 0..6{
+            if scenario==1{
+                sqlx::query("UPDATE assignments SET is_default=true WHERE user_id=$1 AND role_id=$2")
+                    .bind(owner).bind(role).execute(&pool).await.unwrap();
+            }
             if scenario==3{
+                // A disabled fallback must neither block the primary nor reserve a second call.
+                sqlx::query("UPDATE llm_providers SET is_active=false WHERE id=(
+                    SELECT m.llm_provider_id FROM agents a JOIN llm_profiles p ON p.id=a.profile_id
+                    JOIN llms m ON m.id=p.text_ultra_low_llm_id WHERE a.id=$1)")
+                    .bind(agent).execute(&pool).await.unwrap();
                 let unclassified=publish(&pool,room,owner,"Unclassified prior message").await;
                 sqlx::query("UPDATE messenger_messages SET topic_id=NULL,topic_overridden=true WHERE id=$1")
                     .bind(unclassified).execute(&pool).await.unwrap();
@@ -132,10 +142,35 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
                 sqlx::query("UPDATE conversation_rounds SET status='SUCCEEDED',finished_at=clock_timestamp()
                     WHERE id IN (SELECT round_id FROM conversation_round_messages WHERE message_id=$1)")
                     .bind(message).execute(&pool).await.unwrap();
+                let restricted:i32=sqlx::query_scalar("WITH r AS (INSERT INTO roles(code) VALUES($1) RETURNING id)
+                    INSERT INTO assignments(user_id,role_id,is_default) SELECT $2,id,true FROM r RETURNING id")
+                    .bind(format!("restricted-{room}")).bind(owner).fetch_one(&pool).await.unwrap();
+                live::tick(&pool,&store,None).await.unwrap();
+                assert!(sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT FROM dream_receipts WHERE subject_id=$1)")
+                    .bind(message.to_string()).fetch_one(&pool).await.unwrap(),"a restricted default role must take precedence");
+                sqlx::query("DELETE FROM assignments WHERE id=$1").bind(restricted).execute(&pool).await.unwrap();
+            }
+            if matches!(scenario,0|3){
+                sqlx::query("WITH reply AS (
+                    INSERT INTO messenger_messages(id,connection_id,service_id,platform,remote_message_id,
+                        direction,messenger_room_id,sender_messenger_user_id,status,text)
+                    SELECT gen_random_uuid(),m.connection_id,m.service_id,'internal',gen_random_uuid()::text,
+                        'outbound',m.messenger_room_id,u.id,'accepted','Keep the seedlings moist.'
+                    FROM messenger_messages m JOIN messenger_users u ON u.service_id=m.service_id AND u.agent_id=$2
+                    WHERE m.id=$1 RETURNING id)
+                    INSERT INTO conversation_round_messages(round_id,message_id,role,response_sequence,sequence)
+                    SELECT x.round_id,reply.id,'output',1,1 FROM conversation_round_messages x CROSS JOIN reply
+                    WHERE x.message_id=$1")
+                    .bind(message).bind(agent).execute(&pool).await.unwrap();
             }
             live::tick(&pool,&store,None).await.unwrap();
             let id:Uuid=sqlx::query_scalar("SELECT lease_token FROM dream_receipts WHERE subject_id=$1 AND status='running'")
                 .bind(message.to_string()).fetch_one(&pool).await.unwrap();
+            if scenario==3{
+                let limit:Value=sqlx::query_scalar("SELECT request #> '{api_request,request_limit}' FROM llm_inferences WHERE id=$1")
+                    .bind(id).fetch_one(&pool).await.unwrap();
+                assert_eq!(limit,json!(1));
+            }
             assert!(!store.can_access(id,Some(owner),None).await.unwrap());
             if scenario==5{
                 sqlx::query("DELETE FROM role_privileges WHERE role_id=$1").bind(role).execute(&pool).await.unwrap();
@@ -174,6 +209,13 @@ async fn postgres_chat_live_topic_keeps_manual_overrides_and_one_paid_decision()
                 JOIN conversation_round_messages l ON l.round_id=r.id WHERE l.message_id=$1")
                 .bind(message).fetch_one(&pool).await.unwrap();
             assert_eq!(round_topic,selected.filter(|_|!manual));
+            if matches!(scenario,0|3){
+                let reply_topic:Option<Uuid>=sqlx::query_scalar("SELECT m.topic_id FROM conversation_round_messages x
+                    JOIN conversation_round_messages o ON o.round_id=x.round_id AND o.role='output'
+                    JOIN messenger_messages m ON m.id=o.message_id WHERE x.message_id=$1")
+                    .bind(message).fetch_one(&pool).await.unwrap();
+                assert_eq!(reply_topic,Some(topic));
+            }
             assert_eq!(applied,i32::from(matches!(scenario,0|2|3)));
             assert_eq!(cost,[0.0002,0.0002,0.0004,0.0002,0.0002,0.][scenario]);
             if let Some((attempt,original))=original{

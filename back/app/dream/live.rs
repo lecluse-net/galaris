@@ -18,7 +18,7 @@ use crate::{
         },
         messenger,
     },
-    core::params::crypto::Encryption,
+    core::{authorize::lock_default_role, params::crypto::Encryption},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,6 +74,7 @@ impl Source {
         binding: &DecisionProfileBinding,
     ) -> Result<InferenceRequest, InferenceError> {
         if binding.dream_agent() != Some(self.agent)
+            || lock_default_role(tx, self.requester).await.map_err(storage)? != Some(self.role)
             || messenger::native_resources::lock_chat_target(
                 tx,
                 self.room,
@@ -94,7 +95,6 @@ impl Source {
              JOIN agents agent ON agent.id=$3 AND agent.user_id=$4 AND agent.deleted_at IS NULL
              JOIN messenger_users sender ON sender.id=m.sender_messenger_user_id AND sender.galaris_user_id=$4
                AND sender.deleted_at IS NULL AND NOT sender.is_ai AND sender.service_id=c.service_id
-             JOIN assignments a ON a.user_id=$4 AND a.role_id=$5 AND a.is_default AND a.deleted_at IS NULL
              LEFT JOIN LATERAL (SELECT h.topic_id,h.text FROM messenger_messages h WHERE h.messenger_room_id=r.id
                    AND h.connection_id=c.id AND h.deleted_at IS NULL AND btrim(h.text)<>''
                    AND (h.created_at,h.id)<(m.created_at,m.id)
@@ -106,15 +106,15 @@ impl Source {
              LEFT JOIN LATERAL (SELECT id,title,description FROM topics
                 WHERE id=previous.topic_id AND deleted_at IS NULL FOR SHARE) t ON true
              WHERE m.id=$1 AND r.id=$2 AND r.kind='direct' AND r.topic_id IS NULL
-              AND previous.topic_id IS NOT DISTINCT FROM $6 AND t.id IS NOT DISTINCT FROM $6
+              AND previous.topic_id IS NOT DISTINCT FROM $5 AND t.id IS NOT DISTINCT FROM $5
               AND m.requester_user_id=$4 AND m.direction='inbound' AND m.status='admitted' AND m.platform='internal'
               AND m.deleted_at IS NULL AND m.topic_id IS NULL AND NOT m.topic_overridden AND btrim(m.text)<>''
               AND NOT EXISTS(SELECT FROM messenger_interactions i WHERE i.connection_id=c.id
                  AND i.room_id=r.id::text AND i.kind='topic_creation_approval'
                  AND (i.status='PROCESSING' OR (i.status='PENDING' AND i.expires_at>now())))
               AND NOT EXISTS(SELECT FROM params WHERE name='DREAM_ENABLED' AND lower(btrim(value)) IN ('false','0','off'))
-             ",include_str!("live/eligible.sql")," FOR SHARE OF m,r,c,sender,agent,a"))
-            .bind(self.message).bind(self.room).bind(self.agent).bind(self.requester).bind(self.role).bind(self.topic)
+             ",include_str!("live/eligible.sql")," FOR SHARE OF m,r,c,sender,agent"))
+            .bind(self.message).bind(self.room).bind(self.agent).bind(self.requester).bind(self.topic)
             .fetch_optional(&mut **tx).await.map_err(storage)?.ok_or(DENIED)?;
         let parameter = if self.reuse {
             "ai.topic-resolution-system-prompt"
