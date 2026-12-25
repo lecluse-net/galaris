@@ -475,7 +475,7 @@ pub(crate) async fn authorize_bound_call(
     if directory_candidate {
         super::inference::lock_directory_room(transaction, request.origin).await?;
     }
-    let current = if external_text::bound(authority) {
+    let mut current = if external_text::bound(authority) {
         external_text::authorize(transaction, encryption, &claim, authority, request, None).await?
     } else {
         check_bound_authority(transaction, &claim, authority, encryption, None).await?
@@ -511,7 +511,13 @@ pub(crate) async fn authorize_bound_call(
             transaction, current.room_id, claim.agent_id(), requester,
         ).await?
     {
-        super::inference::check_lease(transaction, current.lease_until, None).await?;
+        // Tool execution and receipt verification run in separate transactions
+        // without a provider stream. Renew between them before re-reading tools.
+        if let OriginClaim::Round(round) = &claim {
+            current.lease_until = renew_round(transaction, round).await?;
+        } else {
+            super::inference::check_lease(transaction, current.lease_until, None).await?;
+        }
         Some(requester)
     } else {
         None
@@ -555,6 +561,34 @@ pub(crate) async fn renew_call(
     renew_origin(pool, inference_id, request, authority, encryption, false).await.map(|_| ())
 }
 
+/// The caller holds the room lock. Never revive an expired or controlled round.
+async fn renew_round(
+    transaction: &mut Transaction<'_, Postgres>,
+    claim: &RoundClaim,
+) -> Result<DateTime<Utc>, InferenceError> {
+    sqlx::query_scalar(
+        "WITH held AS MATERIALIZED (
+           SELECT id,lease_expires_at FROM public.conversation_rounds
+           WHERE id=$1 AND lease_token=$2 AND status IN ('CLAIMED','RUNNING')
+             AND control_action IS NULL FOR NO KEY UPDATE
+         ), valid AS MATERIALIZED (
+           SELECT * FROM held WHERE lease_expires_at>clock_timestamp()
+         ), renewed AS (
+           UPDATE public.conversation_rounds r
+           SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer)
+           FROM valid v WHERE r.id=v.id AND v.lease_expires_at<=clock_timestamp()+interval '30 seconds'
+           RETURNING r.lease_expires_at
+         ) SELECT coalesce((SELECT lease_expires_at FROM renewed),lease_expires_at) FROM valid",
+    )
+    .bind(claim.round_id)
+    .bind(claim.lease_token)
+    .bind(LEASE_SECONDS)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|_| InferenceError::Storage)?
+    .ok_or(InferenceError::Forbidden)
+}
+
 /// Pin the exact source before checking its lease clock. Keep at least the
 /// stream writer's 25-second window without rewriting a fresh lease. The
 /// return value only signals a possible redirect, never permission to apply it.
@@ -577,24 +611,8 @@ async fn renew_origin(
     }
     let redirect = match &claim {
         OriginClaim::Round(claim) => {
-            sqlx::query_scalar::<_, bool>(
-                "WITH held AS MATERIALIZED (
-                   SELECT id,lease_expires_at FROM public.conversation_rounds
-                   WHERE id=$1 AND lease_token=$2 AND status IN ('CLAIMED','RUNNING')
-                     AND control_action IS NULL FOR NO KEY UPDATE
-                 ), valid AS MATERIALIZED (
-                   SELECT * FROM held WHERE lease_expires_at>clock_timestamp()
-                 ), renewed AS (
-                   UPDATE public.conversation_rounds r
-                   SET lease_expires_at=clock_timestamp()+make_interval(secs=>$3::integer)
-                   FROM valid v WHERE r.id=v.id AND v.lease_expires_at<=clock_timestamp()+interval '30 seconds'
-                 ) SELECT false FROM valid",
-            )
-            .bind(claim.round_id)
-            .bind(claim.lease_token)
-            .bind(LEASE_SECONDS)
-            .fetch_optional(&mut *transaction)
-            .await
+            renew_round(&mut transaction, claim).await?;
+            false
         }
         OriginClaim::Deep(claim) => {
             sqlx::query_scalar::<_, bool>(
@@ -618,10 +636,10 @@ async fn renew_origin(
             .bind(LEASE_SECONDS)
             .fetch_optional(&mut *transaction)
             .await
+            .map_err(|_| InferenceError::Storage)?
+            .ok_or(InferenceError::Forbidden)?
         }
-    }
-    .map_err(|_| InferenceError::Storage)?
-    .ok_or(InferenceError::Forbidden)?;
+    };
     if external_text {
         transaction.commit().await.map_err(|_| InferenceError::Storage)?;
         return Ok(false);

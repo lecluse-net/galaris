@@ -7,6 +7,8 @@ use super::{
     store_error,
 };
 
+const LEASE_LOST: &str = "The conversation worker lost its round lease.";
+
 const RETRYABLE_ROUND: &str = "
     (r.status = 'FROZEN' AND a.status IN ('ERROR', 'INTERRUPTED')
       OR r.status IN ('CLAIMED', 'RUNNING') AND a.status = 'CLAIMED'
@@ -126,7 +128,7 @@ async fn decide_retry(
              WHERE id = $1",
         )
         .bind(prior.id)
-        .bind(CANNOT_COMPLETE)
+        .bind(LEASE_LOST)
         .execute(&mut *transaction)
         .await
         .map_err(|_| InferenceError::Storage)?;
@@ -138,7 +140,8 @@ async fn decide_retry(
         expired.system_prompt.clear();
         expired.messages.clear();
         expired.metadata.clear();
-        expired.fail(InferenceError::Deadline);
+        expired.fail(InferenceError::Unavailable(LEASE_LOST));
+        expired.metadata.insert("round_lease_lost".into(), json!(true));
         let mut outcome = serde_json::to_value(expired).map_err(|_| InferenceError::Storage)?;
         // A missed lease can inherit a compact subtotal only. Never pull a
         // private transcript back into this closed, non-deliverable outcome.
@@ -214,7 +217,7 @@ async fn decide_retry(
         round_id,
         agent_id,
         authority.requester_user_id,
-        prior.active,
+        false,
     )
     .await?;
     sqlx::query(
@@ -226,7 +229,7 @@ async fn decide_retry(
          WHERE id = $1",
     )
     .bind(round_id)
-    .bind(CANNOT_COMPLETE)
+    .bind(if prior.active { LEASE_LOST } else { CANNOT_COMPLETE })
     .bind(notice.is_some())
     .execute(&mut *transaction)
     .await

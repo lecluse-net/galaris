@@ -250,7 +250,9 @@ Une `Room` Messenger est prête lorsqu'elle possède au moins un message entrant
 L'admission crée ou enrichit un round `FROZEN`; le scheduler le réclame en `CLAIMED`, puis son lease
 récupérable passe en `RUNNING`. Tant qu'un round est en traitement pour une room, aucun autre round
 de cette room n'est réclamé. Un heartbeat renouvelle le lease avec son token propriétaire pendant
-toute l'exécution ; la perte de ce token annule le flux local avant toute récupération concurrente.
+toute l'exécution. Après un appel d'outil, le Chat natif renouvelle aussi le bail encore
+valide si nécessaire avant de revérifier les reçus de la prochaine inférence. La perte du
+token annule le flux local avant toute récupération concurrente.
 
 | État du round | Transition |
 |---|---|
@@ -322,8 +324,9 @@ Chaque tentative en échec peut enrichir le `ExecutionResult` partiel du round. 
 `LLMCall` des tentatives restent consultables séparément. Dans le Chat natif, une tentative
 encore relançable reste silencieuse. En cas d’échec définitif, le serveur enregistre un seul
 avis dans la langue du round, dans la même transaction que le passage à `ERROR_RESOLVED`.
-La livraison passe alors de `PENDING` à `DELIVERED`. Si le bail a expiré, seul l’avis de délai
-dépassé peut être publié. La livraison passe à `SKIPPED` si la publication n’est plus autorisée.
+La livraison passe alors de `PENDING` à `DELIVERED`. Si le bail a expiré, seul un avis
+d’échec peut être publié. L’avis de délai dépassé est réservé à une échéance d’inférence
+effectivement atteinte. La livraison passe à `SKIPPED` si la publication n’est plus autorisée.
 
 Les notifications nécessitant un envoi séparé utilisent `PENDING → SENDING → DELIVERED`. Les résultats
 terminaux des travaux lancées par une conversation utilisent sur leur lien

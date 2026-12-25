@@ -251,7 +251,9 @@ A Messenger `Room` is ready when it has at least one incoming message without a 
 Admission creates or enriches a `FROZEN` round; the scheduler claims it as `CLAIMED`, then its
 recoverable lease moves to `RUNNING`. While a round is being processed for a room, no other round
 for that room is claimed. A heartbeat renews the lease with its owner token throughout
-execution; loss of that token cancels the local flow before any concurrent recovery.
+execution. After a tool call, native Chat also renews the live lease when necessary
+before rechecking receipts for the next inference. Losing the token cancels the local
+flow before any concurrent recovery.
 
 | Round state | Transition |
 |---|---|
@@ -322,8 +324,9 @@ Each failed attempt may enrich the round's partial `ExecutionResult`. Its `LLMCa
 remain separately queryable. Native Chat stays silent while the attempt can be retried.
 On terminal failure, the server records one notice in the round's language in the same
 transaction that sets `ERROR_RESOLVED`. Delivery moves from `PENDING` to `DELIVERED`.
-After lease expiry, only the timeout notice may be published. Delivery moves to `SKIPPED`
-if publication is no longer authorized.
+After lease expiry, only a failure notice may be published. A timeout notice requires
+an actual inference deadline failure. Delivery moves to `SKIPPED` if publication is no
+longer authorized.
 
 Notifications that require a separate dispatch use `PENDING → SENDING → DELIVERED`. Terminal
 results of work items launched by a conversation use on their link

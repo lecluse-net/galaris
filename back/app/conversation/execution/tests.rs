@@ -823,6 +823,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     #[derive(PartialEq)]
     enum Scenario {
         Failed,
+        Deadline,
         Expired,
         StorageFailure,
         LateSuccess,
@@ -833,6 +834,7 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
     use Scenario::*;
     for scenario in [
         Failed,
+        Deadline,
         Expired,
         StorageFailure,
         LateSuccess,
@@ -861,7 +863,9 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
         transaction.commit().await.unwrap();
 
         let mut failure = AIResult::new(&request);
-        failure.fail(if scenario == StorageFailure {
+        failure.fail(if scenario == Deadline {
+            InferenceError::Deadline
+        } else if scenario == StorageFailure {
             InferenceError::Storage
         } else {
             InferenceError::Provider("Synthetic provider failure")
@@ -870,7 +874,34 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             room.infer_with_cost(&pool, &store, first, &request, 0.02, false)
                 .await;
         } else {
-            let first_lease = store.claim(first).await.unwrap().unwrap().lease;
+            let claimed = store.claim(first).await.unwrap().unwrap();
+            let first_lease = claimed.lease;
+            if scenario == Failed {
+                // Simulate time spent in a tool with no provider heartbeat.
+                let mut tx = pool.begin().await.unwrap();
+                let remaining: DateTime<Utc> = sqlx::query_scalar(
+                    "UPDATE conversation_rounds SET lease_expires_at=clock_timestamp()+interval '20 seconds'
+                     WHERE id=$1 RETURNING lease_expires_at",
+                )
+                .bind(round.round_id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                let scope = authorize_call(&mut tx, first, &request, &claimed.authority, None)
+                    .await
+                    .unwrap();
+                assert!(scope.directory.is_some());
+                assert!(scope.lease_until > remaining);
+                let stored: DateTime<Utc> = sqlx::query_scalar(
+                    "SELECT lease_expires_at FROM conversation_rounds WHERE id=$1",
+                )
+                .bind(round.round_id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                assert_eq!(scope.lease_until, stored);
+                tx.commit().await.unwrap();
+            }
             if expired {
                 sqlx::query(
                     "UPDATE conversation_rounds SET lease_expires_at = 'epoch' WHERE id = $1",
@@ -879,6 +910,10 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
                 .execute(&pool)
                 .await
                 .unwrap();
+                assert!(matches!(
+                    renew_call(&pool, first, &request, &claimed.authority, None).await,
+                    Err(InferenceError::Forbidden)
+                ));
             }
             assert_eq!(
                 store.finish(&first_lease, &failure, false).await.unwrap(),
@@ -1016,12 +1051,14 @@ async fn postgres_agent_native_text_retries_the_frozen_request_once_after_failur
             ).bind(round.round_id).fetch_one(&pool).await.unwrap());
             continue;
         }
-        assert_failure_notice(&pool, round.round_id, matches!(scenario, LateFailure | LateSuccess)).await;
+        assert_failure_notice(&pool, round.round_id, scenario == Deadline).await;
         if late_success {
             let outcome: Value = sqlx::query_scalar(
                 "SELECT execution_result FROM public.conversation_rounds WHERE id=$1"
             ).bind(round.round_id).fetch_one(&pool).await.unwrap();
             assert_eq!(outcome["success"], false);
+            assert_eq!(outcome["metadata"]["error_code"], "unavailable");
+            assert_eq!(outcome["metadata"]["round_lease_lost"], true);
             assert!(!outcome.to_string().contains("Réponse synthétique"));
             assert_eq!(outcome["usage"]["input_tokens"], 7);
             assert_eq!(outcome["usage"]["output_tokens"], 3);

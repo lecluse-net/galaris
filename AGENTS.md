@@ -4,6 +4,9 @@ Galaris is a self-hosted platform for autonomous agents, work, tools and messagi
 
 ## Scope and autonomy
 
+- Record every user instruction as it is given. Keep standing project rules in this
+  guide and task-specific instructions with the relevant task. Preserve corrections
+  and their scope, and never record secrets or private production data.
 - The user owns product scope. Implement routine details and run relevant checks autonomously.
   For significant features, establish the use case, smallest useful outcome and limits.
   Ask one focused question only if an unresolved choice materially affects the result.
@@ -14,6 +17,11 @@ Galaris is a self-hosted platform for autonomous agents, work, tools and messagi
 - Never propose or implement drift detection, scoring or extra checks of whether a Work
   achieved its objective unless explicitly requested. Preserve execution errors, permissions,
   cancellation, recovery and accurate tool results.
+- Never introduce or tighten a cap or timeout without the user's explicit approval,
+  even if configurable. Respect existing explicit settings such as `LLM_CALL_TIMEOUT_MINUTES`.
+  Without an authorized limit, an inference must be able to run indefinitely, even for
+  1,000 years. Renew leases independently of model output and across tool calls. Preserve
+  cancellation, permission checks, genuine failures and recovery after worker loss.
 - Scale investigation and verification to risk. For a local change, inspect the affected
   implementation and relevant tests directly. Use the generated project map or
   `docs/fr/dev/README.md` when you need help locating a domain or its consumers.
