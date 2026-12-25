@@ -112,6 +112,9 @@ RUN cd /usr/share/nginx/html && mkdir -p assets && echo "$GENERATION" >index.htm
     chown nginx /var/run/nginx.pid /var/cache/nginx
 USER nginx
 EXPOSE 8484
+ENV FIXTURE_GENERATION=$GENERATION
+# The standby API can be ready before nginx starts listening.
+CMD ["sh", "-ec", "if [ \"$FIXTURE_GENERATION\" = b ]; then sleep 5; fi; exec nginx -g 'daemon off;'"]
 DOCKER
 for version in a b broken; do
     if [[ "$version" == broken ]]; then sed -i 's/set $api_backend back:8000;/set $api_backend invalid:8000;/' nginx.conf; fi

@@ -333,6 +333,22 @@ online_extra() {
     printf '%s' "$remaining"
 }
 
+online_wait_frontend() {
+    local id=$1 limit=$2 start=$SECONDS diagnostic state
+    # Docker starts both containers concurrently. API readiness says nothing
+    # about when nginx starts accepting connections in its own container.
+    until diagnostic=$(docker exec "$id" wget -T 5 -t 1 -qO /dev/null http://127.0.0.1:8484/ 2>&1); do
+        state=$(docker inspect --format '{{.State.Status}}' "$id") || return
+        if [[ "$state" != running && "$state" != restarting ]] || (( SECONDS - start >= limit )); then
+            printf 'Frontend readiness failed on port 8484 (state=%s): %s\n' "$state" "$diagnostic" >&2
+            docker logs --tail 60 "$id" || echo 'Cannot collect frontend logs.' >&2
+            return 1
+        fi
+        if (( SECONDS == start )); then echo 'Waiting for frontend to listen on port 8484...'; fi
+        sleep 1
+    done
+}
+
 online_warm() {
     # Compare real mounts and environment before the candidate can write.
     local -a candidates=(--scale back=2 back)
@@ -355,7 +371,7 @@ online_warm() {
     if [[ "$new_front" == "$old_front" ]]; then docker start "$new_api" || return
     else docker start "$new_api" "$new_front" || return; fi
     online_wait "$new_api" standby 90 || return
-    docker exec "$new_front" wget -T 5 -t 1 -qO /dev/null http://127.0.0.1:8484/ || return
+    online_wait_frontend "$new_front" 90 || return
     if [[ "$new_front" != "$old_front" ]]; then online_assets "$new_front" || return; fi
     local name
     name=$(docker inspect --format '{{.Name}}' "$new_api") || return
