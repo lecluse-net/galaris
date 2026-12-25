@@ -85,6 +85,14 @@ pub(in crate::app::memory) async fn repair_page(
     Ok(next)
 }
 
+// PostgreSQL estimates the full eligibility scan even though each transaction
+// stops at 250 items. Compiling that plan again for every page dominates the scan.
+async fn page_transaction(pool: &PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    Ok(tx)
+}
+
 /// Queue only projections that the native consumer can claim. A model change
 /// during the scan interrupts the command so its result never mixes keys.
 pub(in crate::app::memory) async fn rebuild(
@@ -100,7 +108,7 @@ pub(in crate::app::memory) async fn rebuild(
     let mut counts = Counts::default();
     let mut after = None;
     loop {
-        let mut tx = pool.begin().await?;
+        let mut tx = page_transaction(pool).await?;
         if configured_embeddings::current_key(&mut tx)
             .await?
             .is_none_or(|current| current != key)
@@ -124,7 +132,7 @@ pub(in crate::app::memory) async fn rebuild(
 async fn scan(pool: &PgPool) -> Result<(), sqlx::Error> {
     let mut cursor = None;
     loop {
-        let mut tx = pool.begin().await?;
+        let mut tx = page_transaction(pool).await?;
         cursor = documents::refresh(&mut tx, documents::Scope::Page(cursor)).await?;
         tx.commit().await?;
         if cursor.is_none() {
@@ -134,7 +142,7 @@ async fn scan(pool: &PgPool) -> Result<(), sqlx::Error> {
     }
     let mut after = None;
     loop {
-        let mut tx = pool.begin().await?;
+        let mut tx = page_transaction(pool).await?;
         let Some(key) = configured_embeddings::current_key(&mut tx).await? else {
             return tx.rollback().await;
         };

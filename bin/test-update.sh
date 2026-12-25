@@ -656,7 +656,7 @@ exec "$UPDATE_TEST_REAL_TEE" "$@"
 SH
 cat > "$case_dir/bin/awk" <<'SH'
 #!/usr/bin/env bash
-if [[ "${UPDATE_TEST_FILTER_FAILURE:-}" == 1 && "$*" == '-f bin/redact-update-log.awk' ]]; then
+if [[ "${UPDATE_TEST_FILTER_FAILURE:-}" == 1 && "$*" == *'-f bin/redact-update-log.awk' ]]; then
     output=$(cat)
     if [[ "$output" == *'Synthetic DbAdmin first error'* ]]; then
         echo 'Synthetic diagnostic redaction failure' >&2

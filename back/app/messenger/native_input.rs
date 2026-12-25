@@ -78,6 +78,40 @@ pub(crate) async fn lock_target(
     text_target(db, room, user).await
 }
 
+/// Only an authenticated post may complete a historical internal owner link.
+/// The caller commits it with the message after checking all current grants.
+pub(crate) async fn lock_post_target(
+    db: &mut Tx<'_>,
+    room: Uuid,
+    user: i32,
+) -> Result<Option<Target>, InferenceError> {
+    if !lock_text_room(db, room).await? {
+        return Ok(None);
+    }
+    if let Some(target) = text_target(db, room, user).await? {
+        return Ok(Some(target));
+    }
+    sqlx::query(
+        "UPDATE public.messenger_users i SET galaris_user_id=$2
+         FROM public.messenger_rooms r
+         JOIN public.connections c ON c.id=r.connection_id AND c.active
+         JOIN public.services s ON s.id=c.service_id AND s.code='chat'
+         JOIN public.messenger_room_users h ON h.room_id=r.id AND h.role='owner'
+         WHERE r.id=$1 AND h.user_id=i.id AND i.service_id=s.id
+           AND i.external_id='user:' || $2::integer::text AND i.galaris_user_id IS NULL
+           AND NOT i.is_ai AND i.agent_id IS NULL AND i.deleted_at IS NULL AND i.deleted_by IS NULL
+           AND NOT EXISTS (SELECT FROM public.messenger_users other
+                           WHERE other.service_id=s.id AND other.galaris_user_id=$2)",
+    )
+    .bind(room)
+    .bind(user)
+    .execute(&mut **db)
+    .await
+    .map_err(|_| InferenceError::Storage)?;
+    // Another room may have completed the same link while this update waited.
+    text_target(db, room, user).await
+}
+
 /// A private draft can still be recovered when the room cannot send.
 pub(crate) async fn lock_draft_target(
     db: &mut Tx<'_>,

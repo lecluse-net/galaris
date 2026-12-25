@@ -96,8 +96,14 @@ pub(super) async fn refresh_and_check(
     db: &mut PgConnection,
 ) -> Result<DocumentationReady, Box<dyn Error + Send + Sync>> {
     let revision = check_corpus(corpus, expected_revision)?;
+    eprintln!(
+        "Documentation: checking {} passages against the installed index...",
+        corpus.passage_count()
+    );
     let removed_passages = prune_retired(corpus, db).await?;
+    eprintln!("Documentation: {removed_passages} retired passages, indexing missing passages...");
     synchronize(corpus, db).await?;
+    eprintln!("Documentation: verifying French and English search results...");
     for language in LANGUAGES {
         let page = corpus.page_at(&format!("docs/{language}/user/navigation.md"))?;
         let result = search(

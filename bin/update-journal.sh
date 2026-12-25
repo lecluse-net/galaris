@@ -5,6 +5,12 @@ update_dbadmin_pending=artifacts/.dbadmin-pending
 update_storage_file=artifacts/updates/compose.storage.json
 standalone_storage_file=artifacts/updates/compose.storage.standalone.json
 
+# mawk buffers pipe input even when the redactor flushes each output line.
+update_awk_options=()
+if [[ $(LC_ALL=C awk -W version </dev/null 2>/dev/null) == "mawk "* ]]; then
+    update_awk_options=(-W interactive)
+fi
+
 update_storage_overlay_for_identity() {
     update_render_storage_overlay "$update_storage_file" storage-compose "$@"
 }
@@ -101,7 +107,7 @@ update_journal_command() {
         echo 'Unable to append update command evidence to its journal.' >&2
         return 74
     fi
-    if "$@" 2>&1 | LC_ALL=C awk -f bin/redact-update-log.awk | tee -a "$update_journal"; then
+    if "$@" 2>&1 | LC_ALL=C awk "${update_awk_options[@]}" -f bin/redact-update-log.awk | tee -a "$update_journal"; then
         statuses=("${PIPESTATUS[@]}")
     else
         statuses=("${PIPESTATUS[@]}")

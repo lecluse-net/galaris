@@ -309,6 +309,11 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
     assert_eq!(status, StatusCode::FORBIDDEN);
     // Membership alone is insufficient if the active role has no current
     // dialogue authority for the room agent.
+    sqlx::query("UPDATE messenger_users SET galaris_user_id=NULL WHERE id=$1")
+        .bind(sender)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("UPDATE agents SET user_id = $1 WHERE id = $2")
         .bind(stranger)
         .bind(agent_id)
@@ -321,6 +326,13 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
             .0,
         StatusCode::FORBIDDEN
     );
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<i32>>("SELECT galaris_user_id FROM messenger_users WHERE id=$1")
+            .bind(sender).fetch_one(&pool).await.unwrap(),
+        None
+    );
+    sqlx::query("UPDATE messenger_users SET galaris_user_id=$2 WHERE id=$1")
+        .bind(sender).bind(owner).execute(&pool).await.unwrap();
     sqlx::query("UPDATE agents SET user_id = $1 WHERE id = $2")
         .bind(owner)
         .bind(agent_id)

@@ -5,8 +5,8 @@ RUN mkdir -p "$TMPDIR" \
     && apt-get update \
     && apt-get install -y --no-install-recommends libclang-dev libkrb5-dev libssl-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
-COPY Cargo.toml Cargo.lock ./
-RUN cargo fetch --locked
+COPY Cargo.toml Cargo.lock cargo-progress.sh ./
+RUN bash cargo-progress.sh fetch --locked
 COPY cargo-jobs.sh ./
 COPY main.rs modules.rs installation_assistant.rs ./
 COPY app ./app
@@ -38,7 +38,7 @@ RUN --network=none --mount=type=cache,id=galaris-${SERVER_PROFILE}-${TARGETARCH}
         release) export CARGO_TARGET_DIR=/build/target ;; \
         *) echo "Invalid server profile" >&2; exit 2 ;; \
     esac; \
-    cargo build --profile "$SERVER_PROFILE" --locked --offline; \
+    bash cargo-progress.sh build --profile "$SERVER_PROFILE" --locked --offline; \
     cp "$CARGO_TARGET_DIR/$SERVER_PROFILE/galaris-backend" /build/galaris-backend; \
     if [ -r /sys/fs/cgroup/memory.peak ]; then echo "Build memory peak (bytes): $(cat /sys/fs/cgroup/memory.peak)"; fi
 # Keep data contributions and the declared wire/storage compatibility epoch

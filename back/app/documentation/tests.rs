@@ -360,6 +360,23 @@ async fn postgres_documentation_search_rebuild_and_reopen_translated_source()
     assert_eq!(view.languages.get("fr"), Some(&5));
     assert_eq!(view.source_kinds.get("plan"), Some(&1));
     assert_eq!(view.index.indexed_passages as usize, view.passages);
+    // An upgrade can leave an entire previous edition alongside the live index.
+    sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "INSERT INTO public.documentation_passages(fingerprint,title,content)
+         SELECT 'retired-' || i, 'Synthetic edition', 'Outdated' FROM generate_series(1,1024) i",
+    )
+    .execute(&mut *db)
+    .await?;
+    assert_eq!(
+        refresh_and_check(&corpus, None, &mut db).await?.removed_passages,
+        1024
+    );
+    sqlx::query("SET LOCAL plan_cache_mode = DEFAULT")
+        .execute(&mut *db)
+        .await?;
     assert_eq!(
         refresh_and_check(&corpus, None, &mut db)
             .await?

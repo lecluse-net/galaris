@@ -153,7 +153,7 @@ async fn postgres_chat_text_profile_fallback_preserves_live_rights_quota_and_att
             .await
             .unwrap();
         let room = Uuid::new_v4();
-        let (agent, _, _, _) = create_room(&pool, room, requester, &upstream_url).await;
+        let (agent, _, _, sender) = create_room(&pool, room, requester, &upstream_url).await;
         let (primary, provider_id): (i32, i32) = sqlx::query_as(
             "SELECT m.id,m.llm_provider_id FROM agents a JOIN llm_profiles p ON p.id=a.profile_id
              JOIN llms m ON m.id=p.text_low_llm_id WHERE a.id=$1",
@@ -183,15 +183,31 @@ async fn postgres_chat_text_profile_fallback_preserves_live_rights_quota_and_att
             .unwrap();
         let endpoint = format!("{base}/api/chat/rooms/{room}/messages");
         let body = json!({"client_message_id":Uuid::new_v4(),"text":"Synthetic profile selection", "expected_deep":false});
+        let bearer = token(requester, &email, role, &auth_key);
+        if scenario == Scenario::Eligible {
+            // A conflicting link is never a historical unlinked Chat owner.
+            sqlx::query("UPDATE messenger_users SET galaris_user_id=$2 WHERE id=$1")
+                .bind(sender).bind(stranger).execute(&pool).await.unwrap();
+            assert_eq!(
+                send(client, &endpoint, Some(&bearer), &body).await.0,
+                StatusCode::FORBIDDEN
+            );
+            sqlx::query("UPDATE messenger_users SET galaris_user_id=NULL WHERE id=$1")
+                .bind(sender).execute(&pool).await.unwrap();
+        }
         assert_eq!(
             send(client, &endpoint, Some(&stranger_token), &body)
                 .await
                 .0,
             StatusCode::FORBIDDEN
         );
-        let bearer = token(requester, &email, role, &auth_key);
         let (status, response) = send(client, &endpoint, Some(&bearer), &body).await;
         assert_eq!(status, StatusCode::CREATED, "{response:?}");
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<i32>>("SELECT galaris_user_id FROM messenger_users WHERE id=$1")
+                .bind(sender).fetch_one(&pool).await.unwrap(),
+            Some(requester)
+        );
         let (round, inference_id) = queued(&pool, room).await;
         let running = {
             let pool = pool.clone();

@@ -258,7 +258,9 @@ impl IntoResponse for Rejection {
     fn into_response(self) -> Response {
         let (status, detail) =
             match self {
-                Self::Denied | Self::Inference(InferenceError::Forbidden) => {
+                Self::Denied => (StatusCode::FORBIDDEN, "Chat room access denied."),
+                Self::Inference(InferenceError::Forbidden) => {
+                    tracing::warn!(stage = "inference", "Chat message admission denied");
                     (StatusCode::FORBIDDEN, "Chat room access denied.")
                 }
                 Self::Disabled => (StatusCode::SERVICE_UNAVAILABLE, "Chat is disabled."),
@@ -418,20 +420,27 @@ async fn submit(
     let work = body.work()?;
     let checked = check_references(state, actor, room_id, body).await?;
     let mut db = pool.begin().await?;
-    let mut target = journal::lock_target(&mut db, room_id, actor.user.id)
-        .await
-        .map_err(Rejection::Inference)?
-        .ok_or(Rejection::Denied)?;
+    let denied = |stage: &'static str| {
+        tracing::warn!(stage, "Chat message admission denied");
+        Rejection::Denied
+    };
+    let mut target = if voice.is_some() {
+        journal::lock_target(&mut db, room_id, actor.user.id).await
+    } else {
+        journal::lock_post_target(&mut db, room_id, actor.user.id).await
+    }
+    .map_err(Rejection::Inference)?
+    .ok_or_else(|| denied("room_membership"))?;
     if checked.is_some_and(|(agent, _)| agent != target.agent_id) {
         return Err(Rejection::Denied);
     }
     let language = authorize::lock_grant_language(&mut db, actor, &[SEND])
         .await?
-        .ok_or(Rejection::Denied)?;
+        .ok_or_else(|| denied("send_grant"))?;
     if !lock_human_dialogue_for_role(&mut db, target.agent_id, target.requester, actor.role_id)
         .await?
     {
-        return Err(Rejection::Denied);
+        return Err(denied("agent_dialogue"));
     }
     if !journal::channel_enabled(&mut db).await? {
         return Err(Rejection::Disabled);
@@ -569,7 +578,7 @@ async fn submit(
             .await?
             .is_none()
         {
-            return Err(Rejection::Denied);
+            return Err(denied("topic_edit"));
         }
         if !crate::app::topic::lock_existing(&mut db, topic).await? {
             return Err(Rejection::Invalid("Topic not found."));

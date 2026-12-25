@@ -101,13 +101,18 @@ pub(super) async fn prune_retired(
     )
     .execute(&mut *db)
     .await?;
-    Ok(
-        sqlx::query("DELETE FROM public.documentation_passages WHERE fingerprint <> ALL($1)")
-            .bind(keys)
-            .execute(db)
-            .await?
-            .rows_affected(),
+    // Let PostgreSQL hash the manifest once, even with a generic prepared plan.
+    // Comparing every stored row with the entire array can exhaust the refresh budget.
+    Ok(sqlx::query(
+        "DELETE FROM public.documentation_passages p
+         WHERE NOT EXISTS (
+             SELECT FROM unnest($1::text[]) AS current(key) WHERE current.key=p.fingerprint
+         )",
     )
+    .bind(keys)
+    .execute(db)
+    .await?
+    .rows_affected())
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
