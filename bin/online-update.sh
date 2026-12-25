@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+source bin/maintenance-json.sh
 # Sourced under the existing host maintenance lock. The edge selects a
 # concrete container. Vite keeps the public port for development hot reload.
 online=artifacts/online
@@ -18,7 +19,7 @@ online_model() {
     # Never persist or print resolved configuration (it includes secrets).
     local image=$1
     [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]] || return 2
-    "${standalone[@]}" config --format json | jq -Sce --arg image "$image" --arg env "${APP_ENV-prod}" '
+    "${standalone[@]}" config --format json | maintenance_json -Sce --arg image "$image" --arg env "${APP_ENV-prod}" '
         .services.frontend as $front |
         ($front.ports // []) as $ports |
         .networks as $networks |
@@ -49,7 +50,7 @@ online_settings() {
         dependencies=$(sha256sum front/package.json front/package-lock.json) || return
     fi
     "${standalone[@]}" config --format json |
-        jq -Sce --arg dependencies "$dependencies" '
+        maintenance_json -Sce --arg dependencies "$dependencies" '
             del(.services.frontend.image, .services["back"].image) |
             walk(if type == "object" then del(.build) else . end) |
             if $dependencies != "" then .viteDependencies=$dependencies else . end' |
@@ -63,7 +64,7 @@ online_compose() {
 
 online_image() {
     local ref
-    ref=$("${standalone[@]}" config --format json | jq -er --arg name "$1" '.services[$name].image // (.name+"-"+$name)') || return
+    ref=$("${standalone[@]}" config --format json | maintenance_json -er --arg name "$1" '.services[$name].image // (.name+"-"+$name)') || return
     docker image inspect --format '{{.Id}}' "$ref"
 }
 
@@ -76,7 +77,7 @@ online_container() {
 
 online_role() {
     docker exec "$1" curl -fsS --max-time 4 http://127.0.0.1:8000/api/health/ready |
-        jq -er 'select(.status=="ready") | .rollout // empty'
+        maintenance_json -er 'select(.status=="ready") | .rollout // empty'
 }
 
 online_wait() {
@@ -95,7 +96,7 @@ online_proxy() {
     local ingress=$gateway
     if [[ "${APP_ENV-prod}" == dev ]]; then ingress=$(online_container frontend) || return; fi
     docker exec "$ingress" wget -T 4 -t 1 -qO- http://127.0.0.1:8484/api/health/ready |
-        jq -e --arg role "$1" '.status=="ready" and .rollout==$role' >/dev/null
+        maintenance_json -e --arg role "$1" '.status=="ready" and .rollout==$role' >/dev/null
 }
 
 online_configuration() {
@@ -197,7 +198,6 @@ online_require() {
         online_fail 'Refusing a symlinked rollout directory or record.'
         return
     fi
-    command -v jq >/dev/null || { online_fail 'Install jq on the Docker host.'; return; }
 }
 
 # Inspect actual project containers, including services missing from the target
@@ -206,7 +206,7 @@ online_running() {
     local -a inventory=(docker compose "$@")
     if [[ -s "$online_overlay" ]]; then inventory+=(-f compose.online.yaml -f "$online_overlay"); fi
     "${inventory[@]}" ps --all --no-trunc --format json |
-        jq -ser '[.[] | if type == "array" then .[] else . end] as $inventory |
+        maintenance_json -ser '[.[] | if type == "array" then .[] else . end] as $inventory |
             [$inventory[] |
             select(.Service == "frontend" or .Service == "back" or .Service == "rust-backend" or
                    .Service == "backend" or .Service == "edge")] |
@@ -275,7 +275,7 @@ online_before_update() {
     embedded_postgres_upgrade=false
     if [[ " $* " == *" -f compose.postgres.yaml "* ]]; then
         local target
-        target=$(docker compose "$@" config --format json | jq -r '.services.postgres.image // empty') || return
+        target=$(docker compose "$@" config --format json | maintenance_json -r '.services.postgres.image // empty') || return
         if [[ "$target" == pgvector/pgvector:pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837 ]]; then
             update_journal_command postgres-preflight bash bin/upgrade-postgres.sh "$application_state" "$@" || return
             embedded_postgres_upgrade=true
@@ -342,7 +342,7 @@ online_warm() {
     [[ $(docker inspect --format '{{.Image}}' "$new_api") == "$api_image" &&
        $(docker inspect --format '{{.Image}}' "$new_front") == "$front_image" ]] ||
         { online_fail 'Unexpected candidate image'; return; }
-    docker inspect "$old_api" "$new_api" | jq -e '
+    docker inspect "$old_api" "$new_api" | maintenance_json -e '
         map({env:(.Config.Env|sort), user:.Config.User, groups:.HostConfig.GroupAdd,
              mounts:([.Mounts[]|{Source,Destination,RW}]|sort_by(.Destination)),
              subpaths:([.HostConfig.Mounts[]?|{Target,VolumeOptions}]|sort_by(.Target)),
@@ -357,7 +357,7 @@ online_warm() {
     local name
     name=$(docker inspect --format '{{.Name}}' "$new_api") || return
     docker exec "$gateway" wget -T 5 -t 1 -qO- --header 'Host: 127.0.0.1:8484' "http://${name#/}:8000/api/health/ready" |
-        jq -e '.rollout=="standby" and .status=="ready"' >/dev/null
+        maintenance_json -e '.rollout=="standby" and .status=="ready"' >/dev/null
 }
 
 online_prune() {

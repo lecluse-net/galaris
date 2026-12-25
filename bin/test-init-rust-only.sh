@@ -53,7 +53,7 @@ prepare() {
     site=$(mktemp -d "$sandbox/fixture.XXXXXX")
     mkdir -p "$site/bin" "$site/data/search"
     cp "$repo/Makefile" "$site/"
-    cp "$repo/bin/online-update.sh" "$site/bin/"
+    cp "$repo/bin/"{online-update,maintenance-json}.sh "$site/bin/"
     cp "$repo/bin/"{start-rust-only,init-rust-*,update-journal,init-data-volume,finalize-internal-secrets}.sh "$repo/bin/redact-update-log.awk" "$site/bin/"
     touch "$site/data/search/settings.yml" "$site/data/search/limiter.toml" "$site/compose.override.yaml"
     printf 'APP_NAME=test\nAPP_ENV=prod\nPOSTGRES_MODE=%s\nWEBRTC_TURN_MODE=disabled\n' "$mode" >"$site/.env"

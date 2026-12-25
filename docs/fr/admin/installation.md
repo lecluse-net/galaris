@@ -10,9 +10,10 @@ l’agent **Galaris** est créé avec le premier compte administrateur.
 
 ## Prérequis
 
-Un hôte Linux avec Docker démarré, le plugin Docker Compose, Git, GNU Make, OpenSSL, `jq`
+Un hôte Linux avec Docker démarré, le plugin Docker Compose, Git, GNU Make, OpenSSL
 avec `flock` (`util-linux`) pour les verrous et `ss` (`iproute2`) pour vérifier les ports.
 Rust, Node.js et PostgreSQL sont fournis dans les conteneurs.
+Si `jq` est absent de l’hôte, Docker l’exécute dans un conteneur temporaire. Le premier lancement nécessite un accès à ghcr.io si l’image n’est pas déjà en cache.
 
 Récupérez les sources depuis le dépôt officiel :
 

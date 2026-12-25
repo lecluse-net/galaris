@@ -10,9 +10,10 @@ On a fresh installation, the models and default profile are preconfigured, and t
 
 ## Prerequisites
 
-A Linux host with Docker running, the Docker Compose plugin, Git, GNU Make, OpenSSL, `jq`
+A Linux host with Docker running, the Docker Compose plugin, Git, GNU Make, OpenSSL
 with `flock` (`util-linux`) for maintenance locks and `ss` (`iproute2`) to check ports.
 Rust, Node.js and PostgreSQL are provided in containers.
+If `jq` is absent on the host, Docker runs it in a temporary container. The first use requires access to ghcr.io unless the image is already cached.
 
 Get the sources from the official repository:
 

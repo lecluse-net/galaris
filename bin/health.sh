@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Probe the published service from inside its container, including the proxy to Rust.
 set -euo pipefail
+source bin/maintenance-json.sh
 ingress=$1
 shift
 if ! report=$(docker compose "$@" exec -T "$ingress" \
@@ -10,7 +11,7 @@ if ! report=$(docker compose "$@" exec -T "$ingress" \
 fi
 
 # Noncritical worker failures still return HTTP 200. Report the affected checks.
-printf '%s\n' "$report" | jq -ser --arg ingress "$ingress" '
+printf '%s\n' "$report" | maintenance_json -ser --arg ingress "$ingress" '
     if length != 1 or (.[0].checks.database.status | type) != "string"
     then error("Invalid readiness response") else .[0] end |
     [.checks | to_entries[] | select(.value.status != "ok") | .key] as $failed |

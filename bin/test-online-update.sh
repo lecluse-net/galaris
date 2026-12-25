@@ -161,6 +161,10 @@ YAML
 online_bootstrap
 "${online_stack[@]}" up -d --pull never
 online_finish_bootstrap
+# Exercise the same inventory check on a host with only Docker in PATH.
+mkdir "$work/docker-only"
+ln -s "$(command -v docker)" "$work/docker-only/docker"
+[[ "$(PATH="$work/docker-only" online_running "${base[@]:2}")" == running ]]
 online_before_update "${base[@]:2}"
 [[ "$application_state" == running ]]
 gateway=$(online_container edge)

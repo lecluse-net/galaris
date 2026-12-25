@@ -56,7 +56,7 @@ git init --quiet --initial-branch=main "$case_dir/seed"
 cp "$repo_dir/"{Makefile,compose.yaml,compose.tools.yaml,compose.rust-only.yaml} "$case_dir/seed/"
 cp "$repo_dir/bin/"{update-source,update-journal,start,start-rust-only,init-rust-runtime,init-data-volume,refresh-documentation,documentation}.sh "$case_dir/seed/bin/"
 cp "$repo_dir/bin/redact-update-log.awk" "$case_dir/seed/bin/"
-cp "$repo_dir/bin/online-update.sh" "$case_dir/seed/bin/"
+cp "$repo_dir/bin/"{online-update,maintenance-json}.sh "$case_dir/seed/bin/"
 cp "$repo_dir/compose.online.yaml" "$case_dir/seed/"
 cp -R "$repo_dir/tooling" "$case_dir/seed/tooling"
 for script in update-secrets init-search-config finalize-internal-secrets update-release; do

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Called under the update lock. Only the standard embedded service is eligible.
 set -Eeuo pipefail
+source bin/maintenance-json.sh
 action=$1
 shift
 compose=(docker compose "$@")
@@ -14,7 +15,7 @@ id=$("${compose[@]}" ps --all --quiet postgres)
 metadata=$({
     "${compose[@]}" config --format json || exit
     docker inspect "$id" || exit
-} | jq -ser '
+} | maintenance_json -ser '
     .[0] as $config | .[1][0] as $pg | $config.services.postgres as $target |
     ($pg.Config.Env | map(split("=") | {(.[0]): (.[1:] | join("="))}) | add) as $env |
     $config.volumes.postgres_data.name as $volume |

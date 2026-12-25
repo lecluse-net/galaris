@@ -1,6 +1,6 @@
 # Galaris installation and operations
 
-Requirements: Linux, Docker with Compose, Git, GNU Make, OpenSSL, `jq`, `flock` (`util-linux`) and `ss` (`iproute2`).
+Requirements: Linux, Docker with Compose, Git, GNU Make, OpenSSL, `flock` (`util-linux`) and `ss` (`iproute2`).
 Rust, Node.js and PostgreSQL run in Docker. Run all commands from the `galaris` directory.
 
 ## INSTALL

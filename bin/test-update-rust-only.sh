@@ -53,7 +53,7 @@ git -C "$seed" add .
 git -C "$seed" commit -qm 'Companion-only fixture'
 git -C "$seed" tag companion
 cp "$repo/compose.rust-only.yaml" "$repo/compose.online.yaml" "$seed/"
-cp "$repo/bin/online-update.sh" "$seed/bin/"
+cp "$repo/bin/"{online-update,maintenance-json}.sh "$seed/bin/"
 git -C "$seed" add .
 git -C "$seed" commit -qm 'Standalone fixture'
 git clone -q --single-branch "$seed" "$site"
