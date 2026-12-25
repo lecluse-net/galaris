@@ -76,7 +76,7 @@ pub(super) async fn catalogue(
         }
     }
     connections.sort_by_key(|row| row["user_id"] != requester);
-    if let Some(chatgpt) = items.iter_mut().find(|row| row["code"] == CODEX) {
+    if let Some(chatgpt) = items.iter_mut().find(|row| row["code"] == CHATGPT) {
         chatgpt["chatgpt_connections"] = Value::Array(connections);
         chatgpt["chatgpt_max_concurrent_calls"] = json!(provider_capacity::limit(&mut db).await?);
     }
@@ -84,7 +84,7 @@ pub(super) async fn catalogue(
         if !item["connection"].is_null() {
             configured_models::normalize_dates(&mut item["connection"])?;
         }
-        if item["code"] != CODEX {
+        if item["code"] != CHATGPT {
             item["chatgpt_connections"] = Value::Null;
             item["chatgpt_max_concurrent_calls"] = Value::Null;
         }

@@ -914,7 +914,7 @@ pub(crate) async fn lock_decision_admission(
         proof.provider_id,
         priority,
         selected.provider_limit,
-        selected.model.catalog_code.as_deref() == Some("openai-codex"),
+        selected.model.catalog_code.as_deref() == Some("openai-chatgpt"),
     )
     .await?;
     budget::admit(connection, Some(requester), None).await
@@ -1215,7 +1215,7 @@ async fn read_selected_model(
             m.cost_per_input_token AS input_rate, m.cost_per_cached_input_token AS cached_input_rate,
             m.cost_per_output_token AS output_rate, p.configuration,
             m.service_capabilities AS capabilities, m.input_text, m.output_text,
-            ($2::integer IS NOT NULL AND p.provider_type='openai_codex') AS personal_work_connection,
+            ($2::integer IS NOT NULL AND p.provider_type='openai_chatgpt') AS personal_work_connection,
             coalesce(p.max_concurrent_calls, CASE WHEN p.provider_type='ollama' OR p.catalog_code IS NULL
                  THEN 1 ELSE 10 END) AS provider_limit
          FROM llms m {TEXT_PROVIDER_JOIN}
@@ -1225,7 +1225,7 @@ async fn read_selected_model(
     sqlx::query_as(&query)
         .bind(llm_id)
         .bind(work_requester)
-        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
         .fetch_optional(connection)
         .await
 }

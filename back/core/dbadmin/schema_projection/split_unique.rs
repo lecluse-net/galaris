@@ -11,6 +11,7 @@ pub struct SplitUniqueIndex {
     pub additional: &'static str,
     // Canonical PostgreSQL btree definitions after the access method.
     pub legacy: &'static str,
+    pub previous_pair: (&'static str, &'static str),
     pub replacement: &'static str,
     pub complement: &'static str,
     pub unexpected: &'static str,
@@ -46,6 +47,11 @@ impl SplitUniqueIndex {
     pub async fn complete(self, db: &mut PgConnection) -> Result<bool, DbAdminError> {
         let original = self.definition(db, self.original).await?;
         let additional = self.definition(db, self.additional).await?;
+        if original.as_deref().is_some_and(|sql| self.matches_definition(sql, self.original, self.previous_pair.0))
+            && additional.as_deref().is_some_and(|sql| self.matches_definition(sql, self.additional, self.previous_pair.1))
+        {
+            return Ok(false);
+        }
         if additional.as_deref().is_some_and(|definition| {
             !self.matches_definition(definition, self.additional, self.complement)
         }) {
@@ -67,14 +73,25 @@ impl SplitUniqueIndex {
         }
         if !self.definition(db, self.original).await?.as_deref().is_some_and(|definition| {
             self.matches_definition(definition, self.original, self.legacy)
+                || self.matches_definition(definition, self.original, self.previous_pair.0)
         }) {
             return Err(DbAdminError::Message(self.unexpected));
         }
-        // Build both replacements before releasing the legacy constraint.
+        // Build both replacements before releasing uniqueness.
         let pending = format!("{}_dbadmin_new", self.original);
         sqlx::query(&format!("CREATE UNIQUE INDEX {} ON {table} {}", ident(&pending), self.replacement))
             .execute(&mut *db).await?;
-        if self.definition(db, self.additional).await?.is_none() {
+        if let Some(definition) = self.definition(db, self.additional).await? {
+            if self.matches_definition(&definition, self.additional, self.previous_pair.1) {
+                let second = format!("{}_dbadmin_new", self.additional);
+                sqlx::query(&format!("CREATE UNIQUE INDEX {} ON {table} {}", ident(&second), self.complement))
+                    .execute(&mut *db).await?;
+                sqlx::query(&format!("DROP INDEX {} RESTRICT", qualified("public", self.additional)))
+                    .execute(&mut *db).await?;
+                sqlx::query(&format!("ALTER INDEX {} RENAME TO {}", qualified("public", &second), ident(self.additional)))
+                    .execute(&mut *db).await?;
+            }
+        } else {
             sqlx::query(&format!("CREATE UNIQUE INDEX {} ON {table} {}", ident(self.additional), self.complement))
                 .execute(&mut *db).await?;
         }

@@ -97,7 +97,7 @@ impl RigProtocol {
         if provider_type == "ollama" || catalog_code == Some("ollama") {
             return Ok(Self::Ollama);
         }
-        if provider_type == "openai_codex" || catalog_code == Some("openai-codex") {
+        if provider_type == "openai_chatgpt" || catalog_code == Some("openai-chatgpt") {
             return Err(InferenceError::Unavailable(
                 "The provider requires a managed OAuth transport",
             ));

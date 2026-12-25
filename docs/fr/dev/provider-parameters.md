@@ -118,7 +118,7 @@ reconnues sont définis dans le code, sans appel réseau de découverte à chaqu
 | Provider | Adaptation principale | Référence |
 |---|---|---|
 | OpenAI API | Astra : pas de sampling ; GPT-5 : contraintes selon version/effort ; budgets natifs | [OpenAI](https://developers.openai.com/api/docs/guides/latest-model), [GPT-5.1](https://developers.openai.com/api/docs/models/gpt-5.1), [GPT-5.6](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.6) |
-| ChatGPT (`openai-codex`) | Restrictions d’endpoint supplémentaires, dont température, top-p et plafond de sortie | `codex`, `test_codex_provider` ; rejet production reproduit |
+| ChatGPT (`openai-chatgpt`) | Restrictions d’endpoint supplémentaires, dont température, top-p et plafond de sortie | `codex`, `test_codex_provider` ; rejet production reproduit |
 | Anthropic API | Compatibilité OpenAI sans effort réglable ; sampling restreint selon génération, température ≤ 1, pas de température avec top-p | [Compatibilité Claude](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) |
 | DeepSeek | V4 : effort et activation distincts en Chat ; sampling retiré en thinking ; outils forcés refusés en thinking | [Thinking](https://api-docs.deepseek.com/guides/thinking_mode/), [Responses](https://api-docs.deepseek.com/api/create-response/) |
 | Gemini | Échelle d’effort Gemini ; désactivation limitée aux modèles concernés ; température conservée | [Compatibilité Google](https://ai.google.dev/gemini-api/docs/openai) |

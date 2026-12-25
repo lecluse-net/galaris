@@ -25,6 +25,10 @@ pub(super) async fn supports_remember(
     db: &mut Tx<'_>,
     proposal: &DirectoryApprovalProposal,
 ) -> Result<bool, InferenceError> {
+    if matches!(proposal.arguments, super::DirectoryApprovalInput::Connected(..)) {
+        // A shared adapter name must never become an account-wide allow.
+        return Ok(false);
+    }
     let super::DirectoryApprovalInput::Mail(mail) = &proposal.arguments else {
         return Ok(true);
     };

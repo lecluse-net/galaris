@@ -55,11 +55,43 @@ projected=$(model_preview_dbadmin synchronize --mode test --dry-run)
 jq -e '.schema_projections | index("app.llm.coexist_provider_catalog_index") != null' <<<"$projected" >/dev/null
 test "$(provider_indexes)" = "$original_indexes"
 model_preview_dbadmin synchronize --mode test >/dev/null
-test "$(provider_indexes | grep -c 'CREATE UNIQUE INDEX.*openai-codex')" = 2
+test "$(provider_indexes | grep -c 'CREATE UNIQUE INDEX.*openai-chatgpt')" = 2
 model_preview_dbadmin synchronize --mode test | jq -e '.verdict == "converged" and .schema_changed == false' >/dev/null
+# Replay an installation with the previous pair of partial indexes.
+database -d model_preview <<'SQL' >/dev/null
+BEGIN;
+DROP INDEX public.uq_llm_provider_chatgpt_owner, public.uq_llm_provider_catalog_code;
+CREATE UNIQUE INDEX uq_llm_provider_catalog_code ON public.llm_providers (catalog_code)
+    WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex';
+CREATE UNIQUE INDEX uq_llm_provider_chatgpt_owner ON public.llm_providers (user_id)
+    WHERE deleted_at IS NULL AND catalog_code = 'openai-codex';
+INSERT INTO public.llm_providers(id,name,catalog_code,provider_type,base_url,user_id,oauth_credentials,subscription_acknowledged)
+VALUES (910000001,'Synthetic owner','openai-codex','openai_codex','https://example.invalid',910000007,'synthetic',true),
+       (910000002,'Synthetic template','openai-codex','openai_codex','https://example.invalid',NULL,NULL,false),
+       (910000003,'Synthetic API','openai-api','openai_compatible','https://example.invalid',NULL,NULL,false);
+COMMIT;
+SQL
+original_indexes=$(provider_indexes)
+model_preview_dbadmin synchronize --mode test --dry-run | jq -e '.schema_projections | index("app.llm.coexist_provider_catalog_index") != null' >/dev/null
+test "$(provider_indexes)" = "$original_indexes"
+test "$(database -d model_preview -c "SELECT count(*) FROM llm_providers WHERE catalog_code='openai-codex'")" = 2
+model_preview_dbadmin synchronize --mode test | jq -e '.verdict == "converged"' >/dev/null
+model_preview_dbadmin synchronize --mode test | jq -e '.verdict == "converged" and .schema_changed == false' >/dev/null
+test "$(database -d model_preview -c "SELECT count(*) FROM llm_providers WHERE
+    (catalog_code='openai-chatgpt' AND provider_type='openai_chatgpt' AND
+      ((id=910000001 AND user_id=910000007 AND subscription_acknowledged AND oauth_credentials='synthetic')
+        OR (id=910000002 AND user_id IS NULL)))
+    OR (id=910000003 AND catalog_code='openai-api' AND provider_type='openai_compatible')")" = 3
+if duplicate=$(database -d model_preview -c "UPDATE llm_providers SET user_id=910000007 WHERE id=910000002" 2>&1); then
+    echo 'Duplicate personal ChatGPT account accepted.' >&2
+    exit 1
+fi
+[[ "$duplicate" == *'uq_llm_provider_chatgpt_owner'* ]]
 # A same-named index with a different predicate must survive both paths.
 database -d model_preview <<'SQL' >/dev/null
 BEGIN;
+-- Retire the extra template so the intentionally stricter index can be installed.
+UPDATE public.llm_providers SET deleted_at=now() WHERE id=910000002;
 DROP INDEX public.uq_llm_provider_catalog_code;
 CREATE UNIQUE INDEX uq_llm_provider_catalog_code ON public.llm_providers (catalog_code) WHERE deleted_at IS NULL AND catalog_code IS NOT NULL;
 COMMIT;

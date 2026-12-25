@@ -50,7 +50,12 @@ pub(super) fn prepare(
     authority: &EmbeddedAuthority,
 ) -> Result<Turn, InferenceError> {
     let (mut raw, _) = translate(body.clone())?;
-    let tools = client_tools::parse(&raw)?;
+    let mut tools = client_tools::parse(&raw)?;
+    // The SDK owns the transcript, but Galaris owns these declarations.
+    // Let Rig preserve optional arguments and open dictionaries on the wire.
+    if let Some(turn) = &mut tools {
+        turn.embedded_catalogue = true;
+    }
     // ToolTurn owns this wire option. Forwarding it again as a sampling
     // parameter would cause Responses providers to reject the request.
     raw.as_object_mut().ok_or(INVALID)?.remove("parallel_tool_calls");
@@ -65,6 +70,7 @@ fn frame(kind: &str, mut payload: Value) -> Vec<u8> {
 
 pub(super) async fn stream(
     turn: Turn, model: &AdmittedModel, id: Uuid, cancellation: CancellationToken,
+    diagnostics: &mut Map<String, Value>,
 ) -> Result<BoxStream<'static, Result<Vec<u8>, InferenceError>>, super::super::store::ProfileFallbackReason> {
     let mut transport = model.driver.physical_call_for(id);
     if let Some(tools) = &turn.tools {
@@ -75,10 +81,15 @@ pub(super) async fn stream(
     // A provider rejection is eligible only before any output reaches Claude.
     let first = events.next().await;
     if let Some(PhysicalAgentEvent::Result { result, .. }) = &first
-        && !result.success && result.usage.output_tokens == 0
-        && let Some(reason) = transport.eligible_profile_failure()
+        && !result.success
     {
-        return Err(reason);
+        // A non-retryable rejection (including HTTP 400) also needs a receipt.
+        transport.record_rejection(diagnostics);
+        if result.usage.output_tokens == 0
+            && let Some(reason) = transport.eligible_profile_failure()
+        {
+            return Err(reason);
+        }
     }
     let mut events = futures_util::stream::iter(first).chain(events);
     let model_name = model.model_name.clone();

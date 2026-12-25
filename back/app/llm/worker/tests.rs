@@ -566,7 +566,7 @@ async fn exercise_subscription_preflight(
 ) {
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,user_id,subscription_acknowledged)
-         VALUES($1,'openai-codex','openai_codex','https://chatgpt.com/backend-api/codex',$2,false)
+         VALUES($1,'openai-chatgpt','openai_chatgpt','https://chatgpt.com/backend-api/codex',$2,false)
          RETURNING id",
     ).bind(format!("Synthetic Codex {fixture}")).bind(requester)
         .fetch_one(pool).await.unwrap();

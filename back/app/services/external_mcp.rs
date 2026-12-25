@@ -19,6 +19,7 @@ pub(crate) mod approval;
 pub(crate) mod chat;
 pub(crate) mod diagnostic;
 mod dispatch;
+pub(crate) mod deep;
 pub(crate) mod desktop;
 mod http;
 pub(super) use http::preview;
@@ -41,6 +42,7 @@ pub(crate) struct Account {
     code: String,
     url: reqwest::Url,
     headers: HeaderMap,
+    protected: Vec<String>,
     permissions: BTreeMap<String, (String, capabilities::State)>,
     identity: [u8; 32],
 }
@@ -184,6 +186,37 @@ pub(crate) struct Inventory {
     headers: HeaderMap,
 }
 
+fn protected_values(
+    params: &runtime::ConnectionValues,
+    source: &Value,
+    key: &Encryption,
+    headers: &HeaderMap,
+) -> Option<Vec<String>> {
+    let mut protected = Vec::new();
+    for (name, field) in params.schema["params"].as_object().into_iter().flatten() {
+        if (field["type"] == "password"
+            || source["auth"]["param"] == name.as_str()
+            || source["auth"]["password_param"] == name.as_str())
+            && let Ok(Some(value)) = params.effective_value(name, Some(key))
+        {
+            protected.push(value);
+        }
+    }
+    if let Some(value) = source["auth"]["token_static"].as_str() {
+        let Some(secret) = runtime_secret(value, key) else {
+            return None;
+        };
+        protected.push(secret);
+    }
+    for value in headers.values().filter_map(|v| v.to_str().ok()) {
+        protected.push(value.to_owned());
+        if let Some((_, secret)) = value.split_once(' ') {
+            protected.push(secret.to_owned());
+        }
+    }
+    Some(protected)
+}
+
 impl Inventory {
     pub(crate) fn safe_metadata(&self, text: &str) -> bool {
         !self
@@ -224,28 +257,9 @@ pub(crate) async fn inventory_from_source(
     } else {
         None
     };
-    let mut protected = Vec::new();
-    for (name, field) in params.schema["params"].as_object().into_iter().flatten() {
-        if (field["type"] == "password"
-            || source["auth"]["param"] == name.as_str()
-            || source["auth"]["password_param"] == name.as_str())
-            && let Ok(Some(value)) = params.effective_value(name, Some(key))
-        {
-            protected.push(value);
-        }
-    }
-    if let Some(value) = source["auth"]["token_static"].as_str() {
-        let Some(secret) = runtime_secret(value, key) else {
-            return Ok(None);
-        };
-        protected.push(secret);
-    }
-    for value in headers.values().filter_map(|v| v.to_str().ok()) {
-        protected.push(value.to_owned());
-        if let Some((_, secret)) = value.split_once(' ') {
-            protected.push(secret.to_owned());
-        }
-    }
+    let Some(protected) = protected_values(params, source, key, &headers) else {
+        return Ok(None);
+    };
     Ok(Some(Inventory {
         protected,
         legacy_sse: source["type"] == "sse",
@@ -345,7 +359,11 @@ async fn load_accounts(
         fingerprint.sort_all_objects();
         let identity =
             key.authenticate(b"galaris-mcp-mount/v1:", fingerprint.to_string().as_bytes());
+        let Some(protected) = protected_values(&params, &source, key, &headers) else {
+            continue;
+        };
         accounts.push(Account {
+            protected,
             presentation: None,
             kind,
             legacy_sse: source["type"] == "sse",

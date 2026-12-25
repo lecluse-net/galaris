@@ -97,7 +97,7 @@ async fn connected_fixture(credentials: Value) -> (PgPool, Encryption, Credentia
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,user_id,
                                    subscription_acknowledged,oauth_credentials)
-         VALUES($1,'openai-codex','openai_codex',$2,$3,true,$4) RETURNING id",
+         VALUES($1,'openai-chatgpt','openai_chatgpt',$2,$3,true,$4) RETURNING id",
     )
     .bind(format!("Codex fixture {fixture}"))
     .bind(CODEX_BASE)

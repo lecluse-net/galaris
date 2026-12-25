@@ -174,7 +174,7 @@ impl<'a> ProfileChatSelector<'a> {
             "SELECT m.id, p.{} FROM public.llm_profiles p
              JOIN public.llms m ON m.id=p.{} AND m.deleted_at IS NULL
              JOIN public.llm_providers c ON c.id=m.llm_provider_id AND c.deleted_at IS NULL
-                AND (c.is_active OR c.catalog_code='openai-codex')
+                AND (c.is_active OR c.catalog_code='openai-chatgpt')
              WHERE p.code=$1 AND (m.primary_capability='chat' OR m.service_capabilities ? 'chat')",
             self.field.effort.expect("text tier"), self.field.model,
         ))
@@ -203,7 +203,7 @@ pub(super) async fn resolve_chat_proxy_model(
     }
     let code = (!exact_id).then_some(selector);
     let query = sqlx::query_as::<_, (i32, Option<bool>)>(
-        "SELECT m.id, (p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-codex')
+        "SELECT m.id, (p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-chatgpt')
          FROM public.llms m
          LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
          WHERE m.deleted_at IS NULL AND (m.code=$1 OR m.id=$2)
@@ -228,7 +228,7 @@ pub(super) async fn resolve_chat_proxy_model(
         Some(direct(row))
     } else if let Some(profile) = current_profile_id(&mut tx).await? {
         sqlx::query_as::<_, (i32, Option<bool>, Option<String>)>(&format!(
-            "SELECT m.id,(p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-codex'),f.{}
+            "SELECT m.id,(p.is_active OR p.catalog_code IS NOT DISTINCT FROM 'openai-chatgpt'),f.{}
              FROM public.llm_profiles f JOIN public.llms m ON m.id=f.{} AND m.deleted_at IS NULL
              LEFT JOIN public.llm_providers p ON p.id=m.llm_provider_id AND p.deleted_at IS NULL
              WHERE f.id=$1",

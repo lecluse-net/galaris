@@ -5,7 +5,7 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use super::{
-    provider_admin::{self, CODEX, Provider},
+    provider_admin::{self, CHATGPT, Provider},
     provider_catalog::ProviderProfile,
     provider_signed,
 };
@@ -534,7 +534,7 @@ pub(super) async fn discover(
 }
 
 fn catalog_lookup(profile: Option<&str>) -> fn(&str) -> &str {
-    if profile == Some(CODEX) {
+    if profile == Some(CHATGPT) {
         |model| {
             model
                 .strip_suffix(":fast")
@@ -623,7 +623,7 @@ async fn discover_resources(
         .then(|| bridge::perplexity::configured_base_url(base));
     let base = normalized.as_deref().unwrap_or(base);
     let mut models = match code {
-        Some(CODEX) => {
+        Some(CHATGPT) => {
             bridge::openai::codex::catalog::models(state, provider.id, provider.user_id).await?
         }
         Some("elevenlabs" | "google-cloud-tts" | "azure-speech" | "sunoapi") => {
@@ -894,7 +894,7 @@ mod tests {
         )];
         codex[0]["modalities"] = directional(&json!(["text"]), &json!(["text"]), false);
         codex[0]["known_modalities"] = json!(["input_text", "input_image", "output_text"]);
-        enrich_provider_models(&catalog, &bridge::openai::CODEX_PROFILE, &mut codex, false).await;
+        enrich_provider_models(&catalog, &bridge::openai::CHATGPT_PROFILE, &mut codex, false).await;
         assert_eq!(codex[0]["id"], "catalog/model:fast");
         assert_eq!(codex[0]["name"], "Model Fast");
         assert_eq!(codex[0]["pricing"]["input"], 2.0);

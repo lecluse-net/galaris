@@ -1,5 +1,24 @@
 use super::*;
 
+#[test]
+fn deep_failure_only_projects_known_diagnostics() {
+    for (metadata, expected) in [
+        (json!({"error_code":"deadline","provider_http_status":502}), "timeout"),
+        (json!({"error_code":"protocol"}), "protocol"),
+        (json!({"error_code":"forbidden"}), "access"),
+        (json!({"provider_error_code":"insufficient_quota","provider_http_status":429}), "quota"),
+        (json!({"provider_call_failed":true,"provider_http_status":200}), "provider"),
+        (json!({"provider_error_code":"invalid_function_parameters","provider_call_failed":true}), "tool_schema"),
+        (json!({"provider_http_status":600,"provider_error_code":"private"}), "runtime"),
+        (json!({"error":"private HTTP 403 timeout"}), "runtime"),
+    ] {
+        assert_eq!(
+            super::super::incident::deep_failure(metadata.as_object().unwrap()),
+            json!({"code":expected,"http_status":null})
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires the disposable PostgreSQL integration database after DbAdmin"]
 async fn postgres_deep_journals_one_redacted_agent_failure_without_changing_the_outcome() {

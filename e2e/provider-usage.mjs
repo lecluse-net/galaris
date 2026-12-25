@@ -77,7 +77,7 @@ export const test = base.extend({
         async connectCodex(id, owner) {
           const credentials = JSON.stringify({ access_token: 'synthetic-e2e-session', expires_at: Date.now() / 1000 + 3600 })
           const result = await db.query(`UPDATE llm_providers SET oauth_credentials=$1, is_active=true
-            WHERE id=$2 AND user_id=$3 AND catalog_code='openai-codex' AND oauth_credentials IS NULL
+            WHERE id=$2 AND user_id=$3 AND catalog_code='openai-chatgpt' AND oauth_credentials IS NULL
               AND current_database()='rust_test' AND current_user='rust_test'`, [credentials, id, owner])
           expect(result.rowCount).toBe(1)
           codex = { id, credentials }

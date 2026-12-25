@@ -2125,7 +2125,7 @@ async fn registered_text_catalogs_keep_the_configured_path_and_protocol() {
     }
 
     for (code, provider_type) in [
-        ("openai-codex", "openai_codex"),
+        ("openai-chatgpt", "openai_chatgpt"),
         ("azure-speech", "azure_speech"),
         ("byteplus", "byteplus"),
         ("elevenlabs", "elevenlabs"),

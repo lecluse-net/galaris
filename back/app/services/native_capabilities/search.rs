@@ -103,6 +103,16 @@ impl Plan {
         Self::for_language(tx, &locale, arguments).await
     }
 
+    pub(crate) async fn for_requester(
+        tx: &mut Tx<'_>,
+        requester: i32,
+        arguments: &Value,
+    ) -> Result<Self, InferenceError> {
+        let locale = crate::core::user::lock_active_language(tx, requester).await
+            .map_err(|_| InferenceError::Storage)?.ok_or(InferenceError::Forbidden)?;
+        Self::for_language(tx, &locale.to_ascii_lowercase(), arguments).await
+    }
+
     pub(crate) async fn for_language(
         tx: &mut Tx<'_>,
         locale: &str,

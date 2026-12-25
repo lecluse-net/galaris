@@ -343,10 +343,10 @@ async fn pipeline_call(personal: bool) {
         .unwrap();
     assert!(ready().await);
     if personal {
-        let base = crate::bridge::openai::CODEX_PROFILE.base_url;
+        let base = crate::bridge::openai::CHATGPT_PROFILE.base_url;
         sqlx::query("WITH template AS (
             INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,is_active)
-            VALUES($1,'openai-codex','openai_codex',$2,false) RETURNING id
+            VALUES($1,'openai-chatgpt','openai_chatgpt',$2,false) RETURNING id
         ), model AS (
             INSERT INTO llms(llm_provider_id,code,llm_name,label,is_subscription,input_text,output_text)
             SELECT id,$1,$1,'Synthetic conversation',true,true,true FROM template RETURNING id
@@ -357,7 +357,7 @@ async fn pipeline_call(personal: bool) {
             "access_token":"synthetic-voice-access","expires_at":chrono::Utc::now().timestamp()+3600
         }).to_string());
         sqlx::query("INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,user_id,subscription_acknowledged,oauth_credentials)
-            VALUES($1,'openai-codex','openai_codex',$2,$3,true,$4)")
+            VALUES($1,'openai-chatgpt','openai_chatgpt',$2,$3,true,$4)")
             .bind(format!("personal-{model}")).bind(base).bind(actor.user.id).bind(token)
             .execute(&pool).await.unwrap();
         assert!(ready().await);

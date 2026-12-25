@@ -280,7 +280,7 @@ async function persistProvider({ item, draft, automatic }: PendingSave): Promise
   const generation = selectionGeneration
   try {
     let provider: LLMProvider
-    if (item.code === 'openai-codex') {
+    if (item.code === 'openai-chatgpt') {
       if (!item.connection) return
       provider = await store.updateProvider(item.connection.id, {
         is_active: draft.is_active, subscription_acknowledged: draft.subscription_acknowledged,
@@ -401,7 +401,7 @@ async function deleteCustomProvider(): Promise<void> {
 async function ensureOauthConnection(draft: ProviderConfigurationDraft): Promise<LLMProvider | null> {
   const item = selectedItem.value
   if (!item?.code) return null
-  if (item.code === 'openai-codex') {
+  if (item.code === 'openai-chatgpt') {
     if (!item.connection) return null
     return store.updateProvider(item.connection.id, { is_active: true, subscription_acknowledged: draft.subscription_acknowledged })
   }
@@ -426,7 +426,7 @@ async function connectOauth(draft: ProviderConfigurationDraft): Promise<void> {
 
 async function oauthConnected(id: number): Promise<void> {
   store.setProviderAuthenticated(id, true)
-  if (selectedItem.value?.code === 'openai-codex' && selectedItem.value.connection?.id !== id) {
+  if (selectedItem.value?.code === 'openai-chatgpt' && selectedItem.value.connection?.id !== id) {
     await refreshChatGptConnections()
   }
   if (selectedItem.value?.connection?.id === id) await loadSelection(selectedItem.value)
@@ -446,7 +446,7 @@ async function refreshChatGptConnections(): Promise<void> {
 
 async function saveChatGptLimit(limit: number): Promise<void> {
   const item = selectedItem.value
-  if (!canEdit.value || item?.code !== 'openai-codex' || chatGptLimitSaving.value) return
+  if (!canEdit.value || item?.code !== 'openai-chatgpt' || chatGptLimitSaving.value) return
   chatGptLimitSaving.value = true
   try {
     const { data } = await llmProviderService.configureChatGptConcurrency(limit)
@@ -471,7 +471,7 @@ async function createChatGptProvider(item: ProviderCatalogItem, userId: number |
 
 async function stageChatGptOauth(id: number | null, userId: number | null, label?: string): Promise<void> {
   const item = selectedItem.value
-  if (!canEdit.value || item?.code !== 'openai-codex' || oauthLoading.value) return
+  if (!canEdit.value || item?.code !== 'openai-chatgpt' || oauthLoading.value) return
   oauthLoading.value = true
   try {
     await deviceDialog.value?.open(async () => {
@@ -486,7 +486,7 @@ async function stageChatGptOauth(id: number | null, userId: number | null, label
 
 async function delegateChatGptOauth(id: number | null, owner: { id: number; label: string }, label?: string): Promise<void> {
   const item = selectedItem.value
-  if (!canEdit.value || item?.code !== 'openai-codex' || oauthLoading.value) return
+  if (!canEdit.value || item?.code !== 'openai-chatgpt' || oauthLoading.value) return
   oauthLoading.value = true
   try {
     await deviceDialog.value?.open(async () => id ?? (await createChatGptProvider(item, owner.id, false, label)).id, owner)
@@ -497,7 +497,7 @@ async function delegateChatGptOauth(id: number | null, owner: { id: number; labe
 
 async function saveChatGptAssignment(id: number | null, userId: number | null | undefined, label?: string): Promise<void> {
   const item = selectedItem.value
-  if (!canEdit.value || item?.code !== 'openai-codex' || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
+  if (!canEdit.value || item?.code !== 'openai-chatgpt' || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
   chatGptAssignmentSaving.value = true
   try {
     if (id === null) {
@@ -515,7 +515,7 @@ async function saveChatGptAssignment(id: number | null, userId: number | null | 
 }
 
 async function setChatGptActive(id: number, isActive: boolean): Promise<void> {
-  if (!canEdit.value || selectedItem.value?.code !== 'openai-codex'
+  if (!canEdit.value || selectedItem.value?.code !== 'openai-chatgpt'
     || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
   chatGptAssignmentSaving.value = true
   try {
@@ -531,7 +531,7 @@ async function setChatGptActive(id: number, isActive: boolean): Promise<void> {
 
 async function removeChatGptConnection(id: number): Promise<void> {
   const item = selectedItem.value
-  if (!canEdit.value || item?.code !== 'openai-codex' || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
+  if (!canEdit.value || item?.code !== 'openai-chatgpt' || saving.value || chatGptAssignmentSaving.value || chatGptRemoving.value) return
   chatGptRemoving.value = true
   try {
     await store.deleteProvider(id)

@@ -69,6 +69,7 @@ pub(crate) use display::invoke as display_document;
 pub(crate) use response::invoke as respond_to_process;
 mod skills;
 mod sources;
+use crate::app::services::external_mcp::deep as connected;
 #[cfg(test)]
 pub(crate) use approval::catalogue_with_approval;
 pub(crate) use approval::{
@@ -133,6 +134,14 @@ impl Access {
         self.work()?.owner()
     }
 
+    // A native Deep claim has already locked the direct room and its active owner.
+    fn execution_owner(&self, context: &Context) -> Result<i32, InferenceError> {
+        match context {
+            Context::Deep { requester, key: Some(_), .. } => Ok(*requester),
+            _ => self.work_owner(),
+        }
+    }
+
     fn room(&self) -> Result<Uuid, InferenceError> {
         match self.origin {
             LockedOrigin::Conversation { room, .. } => Ok(room),
@@ -193,7 +202,10 @@ impl Context {
                     .await
                     .map_err(|_| InferenceError::Storage)
             }
-            Self::Deep { .. } => Err(InferenceError::Forbidden),
+            Self::Deep { requester, .. } => crate::core::user::lock_active_language(tx, *requester)
+                .await.map_err(|_| InferenceError::Storage)?
+                .map(|language| language.eq_ignore_ascii_case("fr"))
+                .ok_or(InferenceError::Forbidden),
         }
     }
 
@@ -303,6 +315,18 @@ pub(crate) struct Definition {
 }
 
 impl Binding {
+    pub(crate) fn matches_deep(&self, claim: &DeepClaim, call: &EffectCall) -> bool {
+        self.run == claim.submission_id && self.agent == claim.agent_id
+            && call.turn_id == self.run && self.name == call.tool_name
+    }
+
+    pub(crate) fn bind_connected(&mut self, plan: &connected::Plan) {
+        self.service = Some(plan.scope.service_id);
+        self.connection = Some(plan.scope.connection_id);
+        self.context_hash = Some(plan.stamp);
+        self.ask = plan.ask;
+    }
+
     pub(crate) fn requires_approval(&self) -> bool { self.ask }
 }
 
@@ -748,8 +772,8 @@ impl Tool {
         contextual: bool,
     ) -> Result<(Definition, Permit), InferenceError> {
         let (agent, run) = access.identity;
-        // Internal Deep shares only read tools with direct Chat. Its claim
-        // excludes repository checkouts and is rechecked on every receipt.
+        // Direct Chat and internal Deep use the conversation subset. The signed
+        // SDK also supports ordinary agent reads with their own account checks.
         let private_read = self.policy() == EffectPolicy::Read
             && (matches!(
                 self,
@@ -778,7 +802,8 @@ impl Tool {
             ) || self.conversation_project());
         // The narrow Chat catalogue is enforced again on receipt verification.
         if !matches!(context, Context::Work { .. })
-            && !(matches!(context, Context::Deep { key: Some(_), .. }) && matches!(self, Self::CreateFile))
+            && !(matches!(context, Context::Deep { key: Some(_), .. })
+                && (self.policy() == EffectPolicy::Read || matches!(self, Self::CreateFile)))
             && !private_read
             && !contextual
             && !(matches!(context, Context::Conversation { .. })
@@ -1138,13 +1163,13 @@ impl Tool {
                 (service, connection, tool.description, caps::browser::schema(tool.name), None, Permit::Browser)
             }
             Self::SearchWeb => {
-                access.work_owner()?;
+                access.execution_owner(context)?;
                 let (service,connection)=caps::search::enabled(tx,agent).await?;
                 (service,connection,caps::search::SEARCH_WEB.description,
                     caps::search::schema(),None,Permit::SearchWeb)
             }
             Self::ConsoleStatus => {
-                access.work_owner()?;
+                access.execution_owner(context)?;
                 let (service,connection,hash) = caps::console::binding(tx,agent).await?;
                 caps::require_enabled(tx,service,connection,&caps::console::STATUS).await?;
                 (service,connection,caps::console::STATUS.description,
@@ -1152,7 +1177,7 @@ impl Tool {
                     None,Permit::ConsoleStatus(hash))
             }
             Self::Mail(op)=>{
-                access.work_owner()?;
+                access.execution_owner(context)?;
                 let grant=op.admit(tx,agent).await?;
                 let (service,connection,hash)=grant.binding(tx).await?;
                 (service,connection,op.tool().description,op.work_schema(),None,Permit::Mail(op,hash))
@@ -1177,8 +1202,7 @@ impl Tool {
                 let (service, connection, level) = op.offer(tx, agent, &mut approval).await?;
                 match context {
                     Context::Conversation { .. } => {}
-                    Context::Work { .. } => { access.work_owner()?; }
-                    Context::Deep { .. } => return Err(InferenceError::Forbidden),
+                    _ => { access.execution_owner(context)?; }
                 }
                 (
                     service,
@@ -1205,7 +1229,7 @@ impl Tool {
             }
             Self::Lab(op) => {
                 let (service, connection) = op.account(tx, agent).await?;
-                access.work_owner()?;
+                access.execution_owner(context)?;
                 (
                     service,
                     connection,
@@ -1217,7 +1241,7 @@ impl Tool {
             }
             Self::AdminRead(op) => {
                 let permit = service_reads::authorize(tx, agent, op).await?;
-                access.work_owner()?;
+                access.execution_owner(context)?;
                 (
                     permit.grant.service,
                     permit.grant.connection,
@@ -1345,6 +1369,7 @@ impl Tool {
                         access.work_requester()?.ok_or(InferenceError::Forbidden)?,
                     )),
                     Context::Conversation { .. } => None,
+                    Context::Deep { key: Some(_), .. } => None,
                     Context::Deep { .. } => return Err(InferenceError::Forbidden),
                 };
                 let permit = crate::app::llm::analysis_read::offer(tx, agent, task, &mut approval).await?;
@@ -1680,6 +1705,7 @@ impl Tool {
                     )
                     .into(),
                 ),
+                Context::Deep { .. } if let Permit::ConsoleStatus(hash) | Permit::Mail(_, hash) = &permit => Some(*hash),
                 Context::Deep { claim, requester, .. } if let Permit::DocumentRead(p) = &permit => {
                     Some(
                         Sha256::digest(
@@ -1784,6 +1810,7 @@ pub(crate) async fn execution_catalogue(
                 || item.name.starts_with("project_")
                 || item.name.starts_with("browser_")
                 || console::command(&item.name)
+                || connected::Operation::from_name(&item.name).is_some()
                 || is_reference_change(&item.name)
                 || is_service_change(&item.name)
                 || matches!(item.name.as_str(),"process_admin_get"|"process_admin_list"|"process_admin_list_runs"|"process_admin_get_run")
@@ -3081,14 +3108,25 @@ async fn dispatch_admitted(
         Permit::Inventory => {
             use crate::app::services::discovery;
             let french = context.french(tx).await?;
-            let definitions = if encryption.is_some() {
+            let definitions = if let Context::Deep { key: Some(key), .. } = context {
+                Box::pin(console::work::Grant::resolve(tx, context, key)).await?.1
+            } else if encryption.is_some() {
                 catalogue_with_key(tx, context, encryption).await?
             } else {
                 catalogue(tx, context).await?
             };
             let mut entries = Vec::new();
+            let connected = if let Context::Deep { key: Some(key), .. } = context
+                && definitions.iter().any(|d| connected::Operation::from_name(&d.name).is_some())
+            {
+                Some(Box::pin(connected::Catalogue::load(tx, key, binding.agent)).await?)
+            } else { None };
             for tool in &definitions {
                 let mut connections: Vec<i32> = tool.binding.connection.into_iter().collect();
+                if let Some(op) = connected::Operation::from_name(&tool.name)
+                    && let Some(live) = &connected {
+                    connections.extend(live.targets(op).iter().map(|t|t.connection));
+                }
                 if let Some(op) = caps::calendar::Operation::ALL
                     .into_iter()
                     .find(|op| op.tool().name == tool.name)
@@ -3107,9 +3145,16 @@ async fn dispatch_admitted(
                     });
                 }
             }
-            Outcome::Completed(Value::String(
-                discovery::render(tx, binding.agent, &entries, french).await?,
-            ))
+            let mut inventory = discovery::render(tx, binding.agent, &entries, french).await?;
+            if matches!(context, Context::Deep { key: Some(_), .. }) {
+                // Assigned packages have no Service account of their own.
+                for tool in &definitions {
+                    if tool.binding.skill.is_some() && tool.binding.connection.is_none() {
+                        inventory.push_str(&format!("\n• **{}**", tool.name));
+                    }
+                }
+            }
+            Outcome::Completed(Value::String(inventory))
         }
         Permit::Services(permit) => match permit.read(tx, call.arguments.clone()).await {
             Ok(page) => Outcome::Completed(Value::String(page)),

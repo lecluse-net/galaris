@@ -89,7 +89,7 @@ async fn reconcile(db: &mut PgConnection) -> Result<Vec<Uuid>, sqlx::Error> {
             WHERE c.id=p.call_id AND c.status<>'running' AND p.expires_at<=clock_timestamp()
             RETURNING p.provider_id
         ), queues AS (
-            SELECT DISTINCT CASE WHEN p.catalog_code='openai-codex' THEN '0' ELSE r.provider_id::text END AS key
+            SELECT DISTINCT CASE WHEN p.catalog_code='openai-chatgpt' THEN '0' ELSE r.provider_id::text END AS key
             FROM released r LEFT JOIN public.llm_providers p ON p.id=r.provider_id
         ) SELECT pg_notify('llm_provider_capacity',key) FROM queues")
         .execute(db).await?;

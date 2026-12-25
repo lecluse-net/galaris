@@ -590,7 +590,7 @@ la réhydratation et la distinction avec le futur contrôle générique des effe
 
 ## Autorité du demandeur
 
-Une connexion personnelle `openai-codex` requiert un titulaire Galaris actif.
+Une connexion personnelle `openai-chatgpt` requiert un titulaire Galaris actif.
 Le catalogue peut désigner un modèle commun. La façade LLM retrouve alors
 la connexion du demandeur et vérifie ses droits avant chaque appel. Pour le
 Chat privé, elle contrôle le salon, ses participants, les messages entrants

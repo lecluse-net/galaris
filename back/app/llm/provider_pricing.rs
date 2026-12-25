@@ -7,7 +7,7 @@ use sqlx::FromRow;
 use tokio::time::Instant;
 
 use super::{
-    provider_admin::{self, CODEX, Provider},
+    provider_admin::{self, CHATGPT, Provider},
     provider_resources::{discover_live, number},
 };
 use crate::{bridge::models_dev, core::http::AppState};
@@ -200,7 +200,7 @@ async fn collect(
         }
     }
     // Subscription catalog credentials are not needed to refresh public valuations.
-    if provider.catalog_code.as_deref() == Some(CODEX) {
+    if provider.catalog_code.as_deref() == Some(CHATGPT) {
         return result;
     }
     let mut usages = BTreeMap::<&str, Vec<&Claim>>::new();
@@ -553,7 +553,7 @@ mod tests {
         // The Codex pricing worker admits public rates without contacting a user subscription.
         let provider: i32 = sqlx::query_scalar(
             "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url)
-             VALUES($1,'openai-codex','openai_codex','https://chatgpt.com/backend-api/codex') RETURNING id",
+             VALUES($1,'openai-chatgpt','openai_chatgpt','https://chatgpt.com/backend-api/codex') RETURNING id",
         )
         .bind(format!("Synthetic catalogue pricing {marker}"))
         .fetch_one(&state.pool)

@@ -71,13 +71,14 @@ pub(crate) const MODULE: Module = Module {
     privileges: privileges::DEFINITIONS,
     dataset: Some(|context| Box::pin(profile_admin::seed(context.connection))),
     actions: &[
-        &provider_catalog_index::PERSONAL_CODEX_UNIQUENESS,
+        &provider_catalog_index::PERSONAL_CHATGPT_UNIQUENESS,
+        &provider_catalog_index::RENAME_CHATGPT,
         &provider_seed::INITIAL_CONFIGURATION,
         &provider_seed::PROFILE_CODES,
         &video_output_migration::RETIRE,
     ],
     schema_projections: &[(
-        provider_catalog_index::PERSONAL_CODEX_UNIQUENESS.key,
+        provider_catalog_index::PERSONAL_CHATGPT_UNIQUENESS.key,
         crate::core::dbadmin::schema_projection::SchemaProjection::SplitUniqueIndex(
             provider_catalog_index::PERSONAL_INDEXES,
         ),

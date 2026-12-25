@@ -465,7 +465,7 @@ mod tests {
         let provider: i32 = sqlx::query_scalar(
             "INSERT INTO public.llm_providers (name,catalog_code,base_url,api_key,user_id)
              VALUES ($1,'openai-api','http://127.0.0.1:1/v1','synthetic-planner-key',$2)
-             ON CONFLICT (catalog_code) WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex' DO UPDATE SET
+             ON CONFLICT (catalog_code) WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex' AND catalog_code <> 'openai-chatgpt' DO UPDATE SET
                 provider_type=EXCLUDED.provider_type,base_url=EXCLUDED.base_url,
                 api_key=EXCLUDED.api_key,user_id=EXCLUDED.user_id,oauth_credentials=NULL,is_active=true
              RETURNING id",

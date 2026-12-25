@@ -45,10 +45,10 @@ async fn postgres_chat_deep_uses_only_the_requesters_subscription() {
     let model = seed_deep_model(&pool, agent, &url, &encryption).await;
     let name = format!("synthetic-codex-sse-deep-{agent}");
     let _route = Fixture::loopback(&name, format!("{url}/backend-api/codex"));
-    let endpoint = crate::bridge::openai::CODEX_PROFILE.base_url;
+    let endpoint = crate::bridge::openai::CHATGPT_PROFILE.base_url;
     sqlx::query("WITH template AS (
         INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,is_active)
-        VALUES($1,'openai-codex','openai_codex',$2,false) RETURNING id)
+        VALUES($1,'openai-chatgpt','openai_chatgpt',$2,false) RETURNING id)
         UPDATE llms SET llm_provider_id=template.id,llm_name=$1,is_subscription=true,
             cost_per_input_token=1,cost_per_output_token=2 FROM template WHERE llms.id=$3")
         .bind(&name).bind(endpoint).bind(model).execute(&pool).await.unwrap();
@@ -57,7 +57,7 @@ async fn postgres_chat_deep_uses_only_the_requesters_subscription() {
         "expires_at":Utc::now().timestamp()+3600}).to_string());
     let personal: i32 = sqlx::query_scalar(
         "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,user_id,subscription_acknowledged,oauth_credentials)
-         VALUES($1,'openai-codex','openai_codex',$2,$3,true,$4) RETURNING id")
+         VALUES($1,'openai-chatgpt','openai_chatgpt',$2,$3,true,$4) RETURNING id")
         .bind(format!("{name}-personal")).bind(endpoint).bind(other).bind(credential)
         .fetch_one(&pool).await.unwrap();
     let transport = provider_transport().unwrap();

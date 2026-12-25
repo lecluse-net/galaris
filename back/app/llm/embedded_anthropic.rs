@@ -795,6 +795,9 @@ impl EmbeddedOrigin {
             }
             Scope::Deep(session_id) => {
                 let claim = self.deep_claim(session_id);
+                if claims.work_tools.is_some() {
+                    crate::app::conversation::inference::lock_directory_room(transaction, claim.origin()).await?;
+                }
                 let authority = if let Some(grant) = &claims.chat_image {
                     let authority =
                         authorize_claude_image(transaction, &claim, encryption, &grant.source)

@@ -185,7 +185,9 @@ const INCIDENT_FIELDS: &str = "i.id, i.pattern_id, p.status AS pattern_status,
     i.kind, i.category, i.phase, i.severity, i.error_type, i.error_code, i.error_message,
     i.retryable, i.attempt_number, i.retry_limit, i.will_retry, i.recovered_at,
     i.work_id, i.work_attempt_id, i.llm_call_id, i.conversation_round_id, i.process_run_id,
-    i.agent_id, i.run_uuid, i.driver_code, i.provider_code, i.model_code, i.tool_name,
+    i.agent_id, i.run_uuid, i.driver_code,
+    CASE i.provider_code WHEN 'openai-codex' THEN 'openai-chatgpt' ELSE i.provider_code END AS provider_code,
+    i.model_code, i.tool_name,
     i.tool_call_external_id, i.occurred_at, i.created_at";
 
 const PATTERN_FIELDS: &str = "id, fingerprint, fingerprint_version, kind, category, title,
@@ -196,7 +198,8 @@ const INCIDENT_FILTERS: &str = "($1::text IS NULL OR i.kind = $1)
     AND ($2::text IS NULL OR i.category = $2)
     AND ($3::bool IS NULL OR (i.recovered_at IS NOT NULL) = $3)
     AND ($4::text IS NULL OR i.error_message ILIKE $4 OR i.error_type ILIKE $4
-        OR i.tool_name ILIKE $4 OR i.provider_code ILIKE $4 OR i.model_code ILIKE $4)
+        OR i.tool_name ILIKE $4 OR i.provider_code ILIKE $4 OR i.model_code ILIKE $4
+        OR (i.provider_code='openai-codex' AND 'openai-chatgpt' ILIKE $4))
     AND ($5::int[] IS NULL OR i.agent_id = ANY($5))
     AND ($6::timestamptz IS NULL OR i.occurred_at >= $6)
     AND ($7::timestamptz IS NULL OR i.occurred_at <= $7)";

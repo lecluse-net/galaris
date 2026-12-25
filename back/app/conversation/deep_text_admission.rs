@@ -31,6 +31,8 @@ type Tx<'a> = Transaction<'a, Postgres>;
 
 pub(super) mod pending_text;
 
+const DEEP_CONTEXT: &str = "\nUse this turn's tool declarations for current capabilities. When available, call services_list to check the authorized services and tools.";
+
 pub(crate) enum Mode<'a> {
     Standard,
     Toggle { enabled: bool },
@@ -295,7 +297,7 @@ pub(crate) async fn admit_for_requester_role(
     let (request_limit, tool_limit) =
         embedded_limit::limits(db, image_uri.is_none() && checkout.is_none()).await?;
     if driver != DeepDriver::ClaudeEmbedded {
-        system_prompt.push_str(text_admission::READ_ONLY_CONTEXT);
+        system_prompt.push_str(DEEP_CONTEXT);
     }
     let claim = DeepClaim {
         session_id,

@@ -405,7 +405,7 @@ async fn postgres_onboarding_overview_configured_credentials_and_public_catalogu
     for (index, (catalog_code, endpoint, credential, initially_ready)) in [
         (None, "https://OPENROUTER.ai/api/v1/", "api_key", false),
         (
-            Some("openai-codex"),
+            Some("openai-chatgpt"),
             "https://synthetic.example.invalid/v1",
             "oauth_credentials",
             false,

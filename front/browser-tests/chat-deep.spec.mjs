@@ -444,7 +444,7 @@ test('Deep sends multiline text with an attachment through the browser unchanged
   expect(posted).toBe(literal)
 })
 
-test('Deep failures explain the cause without offering empty Details', async ({ page }) => {
+test('Deep failures explain the cause without offering empty Details', async ({ page }, testInfo) => {
   await jsonRoute(page, '**/api/chat/rooms/room/speech/status*', { available_agent_ids: [] })
   await page.route('**/api/chat/agents/7/avatar', route => route.fulfill({ status: 404 }))
   const input = {
@@ -469,6 +469,16 @@ test('Deep failures explain the cause without offering empty Details', async ({ 
   await expect(details).toHaveCount(0)
   await open()
   await expect(reason).toBeVisible()
+  const showFailure = code => page.evaluate(submission => window.testApp.setProps({ deepSubmissions: [submission] }),
+    { ...failure, failure: { code, http_status: null } })
+  await showFailure('provider')
+  await expect(page.getByText(/L’appel au fournisseur du modèle a échoué/)).toBeVisible()
+  // An open tab can receive a new server code before its catalog is refreshed.
+  await showFailure('future_failure')
+  await expect(page.getByText(/Le harnais a signalé une erreur/)).toBeVisible()
+  await showFailure('tool_schema')
+  await expect(page.getByText(/schéma des paramètres/)).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('deep-tool-schema.png') })
   await page.evaluate(submission => window.testApp.setProps({ deepSubmissions: [submission] }),
     { ...failure, state: 'interrupted', failure: null, stop_requested: false })
   await expect(page.locator('.execution-trace--error').getByText('Exécution interrompue')).toBeVisible()

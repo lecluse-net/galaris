@@ -115,6 +115,7 @@ fn preview_change(input: &DirectoryApprovalInput) -> Option<String> {
 impl Titles {
     fn for_read(&self, read: Action, service_skill: bool) -> &'static str {
         match read {
+            Action::Connected(op) => op.description(),
             Action::Console(op) => op.tool().description,
             Action::Browser(tool) => tool.description,
             Action::SearchWeb => super::native_capabilities::search::SEARCH_WEB.description,
@@ -369,8 +370,13 @@ impl StoredApproval {
     }
 
     fn single_use(&self) -> bool {
+        if self.context_key.starts_with("deep:") {
+            // A parked directory decision can already be completed while its
+            // successor is running. It still needs the signed history proof.
+            let directory = matches!(self.read(), Ok(Action::List | Action::Members | Action::Agents));
+            return !directory || (self.live_deep && matches!(self.status.as_str(), "pending" | "approved"));
+        }
         self.context_key.starts_with("work:") || self.context_key.starts_with("principal:")
-            || self.live_deep
     }
 
     async fn single_proposal(
@@ -380,7 +386,6 @@ impl StoredApproval {
         for_update: bool,
     ) -> Result<Option<(DirectoryApprovalProposal, Option<ApprovalProof>)>, InferenceError> {
         if let Some((session,submission)) = deep_context(&self.context_key) {
-            approval::lock_approval_owner(db,self.agent_id).await?;
             let proposal = match Box::pin(crate::app::conversation::deep_tools::native::recover(
                 db, encryption, session, submission, self.id,
             )).await {
@@ -494,6 +499,7 @@ impl StoredApproval {
         let Some((session, submission)) = deep_context(&self.context_key) else {
             return Ok(false);
         };
+        let Ok(read) = self.read()?.directory() else { return Ok(false) };
         history_matches_for(
             db,
             encryption,
@@ -503,7 +509,7 @@ impl StoredApproval {
             self.id,
             self.scope(),
             decision,
-            self.read()?.directory()?,
+            read,
         )
         .await
     }
@@ -528,6 +534,7 @@ impl StoredApproval {
         let Some((session, submission)) = deep_context(&self.context_key) else {
             return Ok(false);
         };
+        let Ok(read) = self.read()?.directory() else { return Ok(false) };
         cancellation_matches_for(
             db,
             encryption,
@@ -536,7 +543,7 @@ impl StoredApproval {
             submission,
             self.id,
             self.scope(),
-            self.read()?.directory()?,
+            read,
         )
         .await
     }
@@ -605,7 +612,12 @@ const TEAM_APPROVALS: &str = "SELECT request.id, request.agent_id, request.appro
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name='mail_process' AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
          OR (NOT request.dispatch_expected AND jsonb_typeof(service.mail_config)='object' AND request.capability_name IN ('mail_set_flags','mail_move','mail_trash','mail_send','mail_reply','mail_forward') AND (request.context_key LIKE 'principal:%' OR request.context_key LIKE 'work:%'))
          OR (NOT request.dispatch_expected AND service.code='browser' AND request.capability_name IN ('search_web','browser_open','browser_navigate','browser_content','browser_screenshot','browser_click','browser_type','browser_press','browser_scroll','browser_back') AND request.context_key LIKE 'work:%')
-         OR (NOT request.dispatch_expected AND service.code='console' AND request.capability_name IN ('console_exec','console_start','console_poll','console_write','console_stop') AND request.context_key LIKE 'work:%')
+         OR (NOT request.dispatch_expected AND service.code='console' AND request.capability_name IN ('console_exec','console_start','console_poll','console_write','console_stop')
+             AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'deep:%:submission:%'))
+         OR (NOT request.dispatch_expected AND request.context_key LIKE 'deep:%:submission:%' AND
+             ((request.capability_name='rest_request' AND jsonb_typeof(service.rest_config)='object')
+              OR (request.capability_name='mcp_call_tool' AND service.can_disable AND service.mcp_config->>'type' IN ('http','sse'))
+              OR (request.capability_name='search_web' AND service.code='browser')))
          OR (NOT request.dispatch_expected AND service.code='file_sharing' AND request.capability_name='file_create' AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'deep:%:submission:%'))
          OR (NOT request.dispatch_expected AND service.code='agent' AND (request.capability_name IN ('team_list','team_members','agent_list') OR ((request.capability_name IN ('agent_harness_set','agent_harness_reset')) AND (request.context_key LIKE 'work:%' OR request.context_key LIKE 'principal:%')))))
       AND request.runtime='internal' AND (request.context_key LIKE 'deep:%:submission:%' OR
@@ -817,9 +829,10 @@ pub(super) async fn detail(
     let change_preview = parked
         .as_ref()
         .and_then(|(proposal, _)| match &proposal.arguments {
-            // Only the person deciding this action needs the exact shell
-            // input. Keep it out of list responses and supervisory views.
-            DirectoryApprovalInput::Console(_, args, _) if can_answer => Some(args.to_string()),
+            // Exact commands and remote request bodies are for the decision
+            // maker only. Keep them out of lists and supervisory views.
+            DirectoryApprovalInput::Console(_, args, _) | DirectoryApprovalInput::Connected(_, args, _)
+                if can_answer => Some(args.to_string()),
             other => preview_change(other),
         });
     let cancellation = if can_revoke && request.managed_by(&scope) {

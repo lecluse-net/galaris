@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     app::{
-        harness::contracts::InferenceError, services::authorization_read::deep_pending_for_viewer,
+        harness::contracts::InferenceError, llm::embedded_receipts::deep_schema_rejections,
+        services::authorization_read::deep_pending_for_viewer,
     },
     core::params::crypto::Encryption,
 };
@@ -75,6 +76,8 @@ enum FailureCode {
     Access,
     Http,
     Configuration,
+    Provider,
+    ToolSchema,
     Unavailable,
     Protocol,
     Quota,
@@ -204,6 +207,15 @@ pub(crate) async fn room(
         );
     }
     let owned: Vec<_> = rows.iter().filter(|row| row.requester_id == requester).map(|row| row.id).collect();
+    let legacy: Vec<_> = rows.iter()
+        .filter(|row| row.requester_id == requester
+            && row.failure_payload.as_ref().is_some_and(|p| p["code"] == "provider"))
+        .map(|row| row.id).collect();
+    for id in deep_schema_rejections(db, requester, &legacy).await.map_err(storage)? {
+        if let Some(row) = rows.iter_mut().find(|row| row.id == id) {
+            row.failure_payload = Some(json!({"code":"tool_schema"}));
+        }
+    }
     let mut usage = if owned.is_empty() {
         HashMap::new()
     } else {
@@ -367,6 +379,11 @@ pub(crate) async fn events(
             continue;
         }
         if kind == "failure" {
+            if payload["code"] == "provider" && viewer.is_some_and(|(user, _)| user == requester)
+                && !deep_schema_rejections(db, requester, &[submission_id]).await?.is_empty()
+            {
+                payload = json!({"code":"tool_schema"});
+            }
             payload = json!(Failure::from_event(Some(payload)));
         }
         events.push(DeepEvent {

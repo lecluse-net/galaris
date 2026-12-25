@@ -21,14 +21,17 @@ pub(crate) async fn mail_plan(
         return Err(DENIED);
     };
     let args = Value::Object(call.arguments.clone());
-    let (claim, _) = context.work()?;
+    let work = match context {
+        Context::Deep { key: Some(_), .. } if caps::mail::Read::WORK.contains(&op) => None,
+        _ => Some(context.work()?.0.work_id),
+    };
     let plan = Box::pin(Plan::prepare_in(
         tx,
         key,
         binding.agent,
         op,
         &args,
-        Some(claim.work_id),
+        work,
     ))
     .await?;
     Ok(plan)

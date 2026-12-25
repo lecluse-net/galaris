@@ -210,7 +210,7 @@ pub(super) async fn lock_native_alternate(
     let mut request = serde_json::from_value(operation.request.clone())
         .map_err(|_| StoreError::InvalidRequest("Invalid native request"))?;
     route.secondary.apply_to(&mut request);
-    if admission.provider_code != Some("openai-codex")
+    if admission.provider_code != Some("openai-chatgpt")
         || admission.priority != 1
         || !proof.native_round_source().is_some_and(|source| {
             source.matches_journal(operation.id, authority, admission.agent_id, &request)

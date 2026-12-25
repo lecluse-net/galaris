@@ -36,8 +36,8 @@ async fn postgres_responses_sse_codex_uses_only_the_pinned_owned_oauth_account()
     let code = format!("codex-sse-{suffix}");
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url,api_key,user_id,subscription_acknowledged,oauth_credentials)
-         VALUES($1,'openai-codex','openai_codex',$2,'synthetic-unused-key',$3,true,$4) RETURNING id",
-    ).bind(format!("Synthetic OAuth SSE {suffix}")).bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+         VALUES($1,'openai-chatgpt','openai_chatgpt',$2,'synthetic-unused-key',$3,true,$4) RETURNING id",
+    ).bind(format!("Synthetic OAuth SSE {suffix}")).bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
         .bind(owner_id).bind(credentials).fetch_one(&pool).await.unwrap();
     let result = AssertUnwindSafe(check_codex(
         &pool, provider, owner_id, &owner, &outsider, &code, &fast, &model, &access, encryption,
@@ -275,10 +275,10 @@ async fn check_codex(
     // to a retired template must still select the requester's own connection.
     let template: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url,is_active)
-         VALUES($1,'openai-codex','openai_codex',$2,false) RETURNING id",
+         VALUES($1,'openai-chatgpt','openai_chatgpt',$2,false) RETURNING id",
     )
     .bind(format!("Synthetic retired template {code}"))
-    .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+    .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
     .fetch_one(pool)
     .await
     .unwrap();

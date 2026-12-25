@@ -23,7 +23,7 @@ pub(crate) async fn lock_device(
 ) -> Result<Option<Account>, sqlx::Error> {
     sqlx::query_as(
         "SELECT user_id, updated_at, oauth_device_challenge FROM public.llm_providers p
-         WHERE id=$1 AND catalog_code='openai-codex' AND provider_type='openai_codex'
+         WHERE id=$1 AND catalog_code='openai-chatgpt' AND provider_type='openai_chatgpt'
            AND rtrim(base_url,'/')=$2 AND deleted_at IS NULL
            AND (user_id IS NULL OR EXISTS (SELECT FROM users WHERE id=p.user_id AND is_active))
            AND (($3::integer IS NULL AND subscription_acknowledged AND
@@ -95,7 +95,7 @@ pub(super) async fn disconnect(
 ) -> Result<Disconnection, sqlx::Error> {
     let result = sqlx::query_as::<_, (bool, bool, bool)>(
         "WITH account AS MATERIALIZED (
-            SELECT id,catalog_code IS NOT DISTINCT FROM 'openai-codex' AS codex,
+            SELECT id,catalog_code IS NOT DISTINCT FROM 'openai-chatgpt' AS codex,
                    user_id, user_id IS NULL AND chatgpt_configured AS staging
             FROM public.llm_providers WHERE id=$1 AND deleted_at IS NULL FOR UPDATE
          ), revoked AS (
@@ -121,7 +121,7 @@ pub(super) async fn disconnect(
 
 const SESSION: &str = "SELECT p.base_url, p.oauth_credentials
     FROM public.llm_providers p LEFT JOIN public.users u ON u.id = p.user_id
-    WHERE p.id = $1 AND p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
+    WHERE p.id = $1 AND p.catalog_code = 'openai-chatgpt' AND p.provider_type = 'openai_chatgpt'
       AND p.is_active AND p.deleted_at IS NULL AND p.subscription_acknowledged
       AND ((u.id = $2 AND u.is_active)
         OR ($2 IS NULL AND p.user_id IS NULL AND p.chatgpt_configured))";

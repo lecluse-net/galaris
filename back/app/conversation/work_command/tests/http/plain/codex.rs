@@ -211,18 +211,18 @@ pub(super) async fn configure(
     );
     let provider: i32 = sqlx::query_scalar(
         "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,user_id,subscription_acknowledged,oauth_credentials)
-         VALUES($1,'openai-codex','openai_codex',$2,$3,true,$4) RETURNING id"
-    ).bind(&model).bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+         VALUES($1,'openai-chatgpt','openai_chatgpt',$2,$3,true,$4) RETURNING id"
+    ).bind(&model).bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
         .bind(source.requester).bind(credential).fetch_one(pool).await.unwrap();
     let provider = if scenario.executes() {
         // The configured catalogue entry is a template. Only the requester's
         // live connection can actually send calls, in both Chat and Work.
         sqlx::query_scalar(
             "INSERT INTO llm_providers(name,catalog_code,provider_type,base_url,is_active)
-             VALUES($1,'openai-codex','openai_codex',$2,false) RETURNING id",
+             VALUES($1,'openai-chatgpt','openai_chatgpt',$2,false) RETURNING id",
         )
         .bind(format!("{model}-template"))
-        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
         .fetch_one(pool)
         .await
         .unwrap()
@@ -895,7 +895,7 @@ pub(super) async fn verify(
          JOIN llm_calls c ON c.conversation_round_id=l.round_id
          LEFT JOIN llm_provider_permits p ON p.call_id=c.id
          WHERE w.messenger_message_id=$1 AND c.is_subscription AND c.user_id=$2
-           AND c.status='completed' AND c.provider_code='openai-codex'",
+           AND c.status='completed' AND c.provider_code='openai-chatgpt'",
     )
     .bind(input)
     .bind(owner)

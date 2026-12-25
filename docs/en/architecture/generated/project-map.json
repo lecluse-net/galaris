@@ -1144,6 +1144,7 @@
         "files": [
           "back/app/conversation/approval_wait/resolve.rs",
           "back/app/conversation/approval_wait/service_deleted.rs",
+          "back/app/conversation/deep_tools/native.rs",
           "back/app/conversation/execution/external_deep.rs"
         ],
         "source": "app.conversation",
@@ -1173,6 +1174,13 @@
         ],
         "source": "app.conversation",
         "target": "app.work"
+      },
+      {
+        "files": [
+          "back/app/conversation/deep_tools/native/remote.rs"
+        ],
+        "source": "app.conversation",
+        "target": "bridge.mail"
       },
       {
         "files": [
@@ -2746,6 +2754,7 @@
       },
       {
         "files": [
+          "back/app/llm/embedded_anthropic.rs",
           "back/app/llm/embedded_anthropic/gateway.rs",
           "back/app/llm/store/journal/codex_retry.rs",
           "back/app/llm/store/journal/profile_fallback.rs",
@@ -3088,6 +3097,7 @@
           "back/app/llm/model_admission.rs",
           "back/app/llm/model_admission/decision.rs",
           "back/app/llm/model_admission/work.rs",
+          "back/app/llm/provider_admin.rs",
           "back/app/llm/provider_admin/personal.rs",
           "back/app/llm/provider_catalog.rs",
           "back/app/llm/provider_pricing.rs",
@@ -3612,6 +3622,13 @@
         ],
         "source": "app.mcp",
         "target": "core.storage"
+      },
+      {
+        "files": [
+          "back/app/mcp/native.rs"
+        ],
+        "source": "app.mcp",
+        "target": "core.user"
       },
       {
         "files": [
@@ -4739,6 +4756,7 @@
         "files": [
           "back/app/services/authorization_read.rs",
           "back/app/services/runtime_grants.rs",
+          "back/app/services/team_directory/approval.rs",
           "back/app/services/team_directory/approval/dispatch.rs",
           "back/app/services/team_directory/approval/inspection.rs"
         ],
@@ -5060,6 +5078,7 @@
           "back/app/services/authorization_views.rs",
           "back/app/services/desktop_mcp/socket.rs",
           "back/app/services/external_mcp/approval.rs",
+          "back/app/services/native_capabilities/search.rs",
           "back/app/services/team_directory/approval.rs",
           "back/app/services/team_directory/approval/answer.rs",
           "back/app/services/team_directory/approval/inactive.rs"
@@ -7012,7 +7031,7 @@
           "bridge.matrix"
         ]
       ],
-      "domain_edges": 452,
+      "domain_edges": 453,
       "fan_in": [
         {
           "count": 39,
@@ -7418,6 +7437,21 @@
           ]
         },
         {
+          "count": 9,
+          "module": "bridge.mail",
+          "modules": [
+            "app.chat",
+            "app.connection",
+            "app.conversation",
+            "app.dream",
+            "app.file_share",
+            "app.llm",
+            "app.mcp",
+            "app.messenger",
+            "app.services"
+          ]
+        },
+        {
           "count": 8,
           "module": "app.dispatch",
           "modules": [
@@ -7429,20 +7463,6 @@
             "app.messenger",
             "app.services",
             "app.work"
-          ]
-        },
-        {
-          "count": 8,
-          "module": "bridge.mail",
-          "modules": [
-            "app.chat",
-            "app.connection",
-            "app.dream",
-            "app.file_share",
-            "app.llm",
-            "app.mcp",
-            "app.messenger",
-            "app.services"
           ]
         },
         {
@@ -8054,7 +8074,7 @@
           ]
         },
         {
-          "count": 19,
+          "count": 20,
           "module": "app.conversation",
           "modules": [
             "app.agent",
@@ -8073,6 +8093,7 @@
             "app.services",
             "app.signals",
             "app.work",
+            "bridge.mail",
             "bridge.nextcloud",
             "bridge.openai_messages",
             "bridge.telegram"
@@ -18925,7 +18946,7 @@
         "module": "app.llm"
       },
       {
-        "declared_path": "/api/llm-providers/catalog/openai-codex/concurrency",
+        "declared_path": "/api/llm-providers/catalog/openai-chatgpt/concurrency",
         "file": "back/app/llm/provider_router.rs",
         "handler": "set_capacity",
         "line": 48,

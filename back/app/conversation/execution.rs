@@ -1617,7 +1617,7 @@ async fn project_deep(
                 transaction,
                 deep.submission_id,
                 "failure",
-                json!({"code": "runtime", "http_status": null}),
+                incident::deep_failure(&result.metadata),
             )
             .await?;
             "failed"

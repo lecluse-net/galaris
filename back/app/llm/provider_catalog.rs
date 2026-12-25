@@ -34,7 +34,7 @@ pub(super) const PROFILES: &[&ProviderProfile] = &[
     &bridge::openrouter::PROVIDER_PROFILE,
     &bridge::mammouth::PROVIDER_PROFILE,
     &bridge::openai::API_PROFILE,
-    &bridge::openai::CODEX_PROFILE,
+    &bridge::openai::CHATGPT_PROFILE,
     &bridge::anthropic::PROVIDER_PROFILE,
     &bridge::deepseek::PROVIDER_PROFILE,
     &bridge::fireworks::PROVIDER_PROFILE,

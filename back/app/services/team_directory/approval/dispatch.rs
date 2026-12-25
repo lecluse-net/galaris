@@ -101,6 +101,7 @@ use crate::app::lab::mcp::change::generation as lab_generation;
 #[cfg(target_os = "linux")]
 mod audio_message;
 enum Preparation {
+    Connected(Box<crate::app::services::external_mcp::deep::Plan>),
     #[cfg(target_os = "linux")]
     AudioMessage,
     LabDataset(lab_generation::Job),
@@ -150,7 +151,7 @@ pub(crate) async fn start(
     let target = match &proposal.arguments {
         DirectoryApprovalInput::CreateFile(_) => None,
         DirectoryApprovalInput::AgentAdmin(change) => Some(change.target.ok_or(DENY)?),
-        DirectoryApprovalInput::Console(..) | DirectoryApprovalInput::Browser(..) | DirectoryApprovalInput::SearchWeb(_) | DirectoryApprovalInput::Service(_) | DirectoryApprovalInput::Mail(_) => None,
+        DirectoryApprovalInput::Connected(..) | DirectoryApprovalInput::Console(..) | DirectoryApprovalInput::Browser(..) | DirectoryApprovalInput::SearchWeb(_) | DirectoryApprovalInput::Service(_) | DirectoryApprovalInput::Mail(_) => None,
         _ => return Err(DENY),
     };
     let effect = live_tool(db, key, &proposal, id).await?;
@@ -184,12 +185,22 @@ pub(crate) async fn start(
             effect.as_ref().ok_or(DENY)?;
             Preparation::ServiceSkill
         }
+        DirectoryApprovalInput::Connected(op, args, stamp) => {
+            let plan = Box::pin(crate::app::services::external_mcp::deep::Plan::prepare(
+                &mut tx, key, proposal.agent_id, *op, args,
+            )).await?;
+            if !plan.ask || plan.stamp != *stamp || plan.scope != proposal.scope { return Err(DENY); }
+            Preparation::Connected(Box::new(plan))
+        }
         DirectoryApprovalInput::Console(op, args, _) => {
-            let work = effect.as_ref().ok_or(DENY)?.source.work_id;
+            let scope = match proposal.context {
+                ApprovalContext::Deep(deep) => deep.submission_id,
+                _ => effect.as_ref().ok_or(DENY)?.source.work_id,
+            };
             let request = crate::app::console::CommandRequest::parse(*op, args)?;
             let plan = Box::pin(crate::app::console::CommandPlan::prepare(
                 &mut tx, key, proposal.agent_id, proposal.scope.connection_id,
-                work, proposal.operation_id, request,
+                scope, proposal.operation_id, request,
             )).await?;
             Preparation::Console(Box::new(plan))
         }
@@ -199,7 +210,9 @@ pub(crate) async fn start(
         }
         DirectoryApprovalInput::SearchWeb(_) => {
             // Dispatch exactly the plan covered by the approved fingerprint.
-            effect.as_ref().ok_or(DENY)?;
+            if !matches!(proposal.context, ApprovalContext::Deep(_)) {
+                effect.as_ref().ok_or(DENY)?;
+            }
             Preparation::Search(*original.search_plan.take().ok_or(DENY)?)
         }
         DirectoryApprovalInput::Mail(mail) => Preparation::Mail(Box::new(
@@ -344,6 +357,24 @@ impl Claim {
         self.record_in(&mut tx, key, &value, &json!({"path":path})).await?;
         pending.commit(tx, pool).await?;
         Ok(value)
+    }
+
+    async fn connected(
+        &self, pool: &PgPool, key: &Encryption, shutdown: CancellationToken,
+        plan: Box<crate::app::services::external_mcp::deep::Plan>, started: &mut bool,
+    ) -> Result<Value, InferenceError> {
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx, key).await?;
+        tx.commit().await.map_err(storage)?;
+        let proof = json!(plan.stamp);
+        let value = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Err(DENY),
+            result = Box::pin(plan.execute(pool,key,started,async |db| self.recheck(db,key).await)) => result?,
+        };
+        let mut tx = pool.begin().await.map_err(storage)?;
+        self.recheck(&mut tx,key).await?;
+        self.record(tx, key, value, proof).await
     }
 
     async fn console(
@@ -753,6 +784,7 @@ impl Job {
         let Self { prepared, claim } = self;
         let mut external_started=false;
         let result = match prepared {
+            Preparation::Connected(plan) => Box::pin(claim.connected(pool,key,shutdown,plan,&mut external_started)).await,
             Preparation::ServiceSkill => Box::pin(claim.service_skill(pool,key,shutdown)).await,
             Preparation::Console(plan) => Box::pin(claim.console(pool, key, shutdown, plan, &mut external_started)).await,
             Preparation::Browser(plan) => Box::pin(claim.browser(pool, key, shutdown, plan)).await,

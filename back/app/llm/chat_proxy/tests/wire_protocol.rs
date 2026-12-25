@@ -78,8 +78,8 @@ async fn postgres_external_chat_uses_chat_wire_for_api_keys_without_loosening_co
     }
     let codex: i32 = sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url,user_id,subscription_acknowledged,oauth_credentials)
-         VALUES($1,'openai-codex','openai_codex',$2,$3,true,'synthetic-not-an-oauth-session') RETURNING id",
-    ).bind(format!("wire-codex-{suffix}")).bind(crate::bridge::openai::CODEX_PROFILE.base_url).bind(subscription_owner)
+         VALUES($1,'openai-chatgpt','openai_chatgpt',$2,$3,true,'synthetic-not-an-oauth-session') RETURNING id",
+    ).bind(format!("wire-codex-{suffix}")).bind(crate::bridge::openai::CHATGPT_PROFILE.base_url).bind(subscription_owner)
         .fetch_one(&pool).await.unwrap();
     let codex_code = format!("wire-codex-{suffix}");
     sqlx::query(

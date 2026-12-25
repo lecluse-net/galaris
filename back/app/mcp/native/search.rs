@@ -15,6 +15,9 @@ pub(crate) async fn prepare(
     let (_, Permit::SearchWeb) = Box::pin(admit(tx, context, binding, call)).await? else {
         return Err(InferenceError::Forbidden);
     };
+    if let Context::Deep { key: Some(_), requester, .. } = context {
+        return caps::search::Plan::for_requester(tx, *requester, &Value::Object(call.arguments.clone())).await;
+    }
     let (claim, _) = context.work()?;
     caps::search::Plan::prepare(tx, claim.work_id, &Value::Object(call.arguments.clone())).await
 }

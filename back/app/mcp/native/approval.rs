@@ -145,6 +145,10 @@ pub(super) async fn list_catalogue(
             add_approvals(tx, context, &access, key, &mut list).await?;
         }
         if approvals && let Context::Deep { requester, key: Some(_), .. } = context {
+            add_account_tools(tx, context, &access, key, &mut list).await?;
+            if let Some(key) = key {
+                add_connected(tx, key, access.identity, &mut list).await?;
+            }
             add_directory(tx,access.identity.0,access.identity.1,&mut list).await?;
             add_file_creation(tx,access.identity.0,access.identity.1,&mut list).await?;
             add_services(tx, access.identity.0, access.identity.1, Some(*requester), key, &mut list, true).await?;
@@ -153,6 +157,38 @@ pub(super) async fn list_catalogue(
         access.check_lease(tx).await?;
         Ok(list)
     }).await
+}
+
+async fn add_connected(
+    tx: &mut Tx<'_>,
+    key: &Encryption,
+    (agent, run): (i32, Uuid),
+    list: &mut Vec<Definition>,
+) -> Result<(), InferenceError> {
+    let catalogue = match Box::pin(connected::Catalogue::load(tx, key, agent)).await {
+        Ok(value) => value,
+        Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    for op in connected::Operation::ALL {
+        let targets = catalogue.targets(op);
+        if targets.is_empty() { continue; }
+        let encoded = serde_json::to_vec(targets).map_err(|_| InferenceError::Storage)?;
+        let codes: Vec<_> = targets.iter().map(|t| t.code.as_str()).collect();
+        list.push(Definition {
+            name: op.name().into(),
+            description: format!("{} Available service codes include {}.", op.description(), codes.join(", ")),
+            schema: op.schema(codes),
+            policy: if op == connected::Operation::List { EffectPolicy::Read } else { EffectPolicy::NonIdempotent },
+            binding: Binding {
+                agent, run, name: op.name().into(), service: None, connection: None,
+                context_hash: Some(key.authenticate(b"galaris-deep-connections/v1", &encoded)),
+                ask: op != connected::Operation::List,
+                mail: None, requester: None, skill: None, contacts: None, management: None, documentation: None,
+            },
+        });
+    }
+    Ok(())
 }
 
 async fn add_file_creation(
@@ -270,7 +306,7 @@ async fn add_services(
     Ok(())
 }
 
-async fn add_approvals(
+async fn add_account_tools(
     tx: &mut Tx<'_>,
     context: &Context,
     access: &Access,
@@ -278,21 +314,10 @@ async fn add_approvals(
     list: &mut Vec<Definition>,
 ) -> Result<(), InferenceError> {
     let (agent, run) = access.identity;
-    for tool in std::iter::once(Tool::Detail).chain(caps::ServiceRead::ALL.map(Tool::AdminRead)) {
-        if !access.allows(tool) {
-            continue;
-        }
-        match tool.bind(tx, access, context, false).await {
-            Ok((definition, _)) => list.push(definition),
-            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
-            Err(error) => return Err(error),
-        }
-    }
-    let requester = access.work_requester()?;
     if key.is_some() && !list.iter().any(|d| d.name == search::SEARCH_WEB.name) {
         let account = async {
             let pair = search::account(tx, agent, State::Ask).await?;
-            access.work_owner()?;
+            access.execution_owner(context)?;
             Ok(pair)
         }.await;
         match account {
@@ -312,6 +337,37 @@ async fn add_approvals(
             Err(error) => return Err(error),
         }
     }
+    if let Some(key) = key && access.service_skill.is_none() {
+        match Box::pin(console::definitions(tx, access, context, key)).await {
+            Ok(commands) => list.extend(commands),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    for tool in std::iter::once(Tool::Detail).chain(caps::ServiceRead::ALL.map(Tool::AdminRead)) {
+        if !access.allows(tool) {
+            continue;
+        }
+        match tool.bind(tx, access, context, false).await {
+            Ok((definition, _)) => list.push(definition),
+            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+async fn add_approvals(
+    tx: &mut Tx<'_>,
+    context: &Context,
+    access: &Access,
+    key: Option<&Encryption>,
+    list: &mut Vec<Definition>,
+) -> Result<(), InferenceError> {
+    let (agent, run) = access.identity;
+    add_account_tools(tx, context, access, key, list).await?;
+    let requester = access.work_requester()?;
+
     if let Some(target) = &access.service_skill {
         if !list.iter().any(|d| d.name == caps::FILE_CREATE.name) {
             let definition = async {
@@ -326,12 +382,7 @@ async fn add_approvals(
         }
         return Ok(());
     }
-    if let Some(key) = key {
-        match Box::pin(console::definitions(tx, access, key)).await {
-            Ok(commands) => list.extend(commands),
-            Err(InferenceError::Forbidden | InferenceError::Unavailable(_)) => (),
-            Err(error) => return Err(error),
-        }
+    if key.is_some() {
         for tool in caps::browser::approvals() {
             if list.iter().any(|d| d.name == tool.name) || !access.allows(Tool::Browser(tool)) {
                 continue;
@@ -1048,15 +1099,19 @@ pub(crate) fn deep_service_proposal(
     call: &EffectCall,
 ) -> Result<DirectoryApprovalProposal, InferenceError> {
     let denied = InferenceError::Forbidden;
-    if binding.agent != claim.agent_id
-        || binding.run != claim.submission_id
-        || call.turn_id != binding.run
-        || binding.name != call.tool_name
-        || !binding.ask
+    if !binding.matches_deep(claim, call) || !binding.ask
     {
         return Err(denied);
     }
-    let arguments = if binding.name == caps::FILE_CREATE.name {
+    let arguments = if let Some(op) = connected::Operation::from_name(&binding.name) {
+        DirectoryApprovalInput::Connected(op, Value::Object(call.arguments.clone()), binding.context_hash.ok_or(denied)?)
+    } else if binding.name == search::SEARCH_WEB.name {
+        DirectoryApprovalInput::SearchWeb(Value::Object(call.arguments.clone()))
+    } else if let Some(op) = caps::console::Operation::from_name(&binding.name) {
+        let input = Value::Object(call.arguments.clone());
+        crate::app::console::CommandRequest::parse(op, &input)?;
+        DirectoryApprovalInput::Console(op, input, binding.context_hash.ok_or(denied)?)
+    } else if binding.name == caps::FILE_CREATE.name {
         DirectoryApprovalInput::CreateFile(Value::Object(call.arguments.clone()))
     } else if let Some(read) = DirectoryRead::from_name(&binding.name) {
         directory_input(read, call, Value::Object(call.arguments.clone()))?

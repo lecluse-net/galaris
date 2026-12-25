@@ -147,7 +147,7 @@ pub(super) async fn stage(
     let (request_limit, tool_limit) =
         super::embedded_limit::limits(db, image.is_none() && checkout.is_none()).await?;
     if driver == DeepDriver::Internal {
-        system_prompt.push_str(text_admission::READ_ONLY_CONTEXT);
+        system_prompt.push_str(super::DEEP_CONTEXT);
     }
     let id = Uuid::new_v4();
     let mut parameters = ModelParameters {

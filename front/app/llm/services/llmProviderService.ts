@@ -324,7 +324,7 @@ export interface LLMModelMeta {
 
 export default {
     configureChatGptConcurrency(maxConcurrentCalls: number): Promise<AxiosResponse<{ max_concurrent_calls: number }>> {
-        return api.put('/llm-providers/catalog/openai-codex/concurrency', { max_concurrent_calls: maxConcurrentCalls })
+        return api.put('/llm-providers/catalog/openai-chatgpt/concurrency', { max_concurrent_calls: maxConcurrentCalls })
     },
 
     getPersonalChatGpt(): Promise<AxiosResponse<LLMProvider | null>> {

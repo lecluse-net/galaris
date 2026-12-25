@@ -1,12 +1,16 @@
 //! Claude SDK tools scoped to one Deep submission. The model receives only the
 //! catalogue, never the binding, agent, account, operation ID or lease.
 use super::*;
-use crate::app::harness::contracts::InferenceRequest;
+use crate::app::conversation::inference::lock_directory_room;
+use crate::app::harness::contracts::{InferenceOrigin, InferenceRequest};
 use crate::app::mcp::native::{
-    Context, Definition, Outcome, ToolReceipt,
+    self as native, Context, Definition, Outcome, ToolReceipt, console,
     console::work::{Grant, text},
     invoke_with_approval,
 };
+use crate::app::services::external_mcp::deep as connected;
+
+mod remote;
 
 const DENIED: InferenceError = InferenceError::Forbidden;
 const STORAGE: InferenceError = InferenceError::Storage;
@@ -32,6 +36,9 @@ impl DeepTools {
         if claim.request_limit.unwrap_or_default() < 2 {
             return Ok(None);
         }
+        // Take the membership lock before authorize_deep takes shared locks.
+        // Otherwise a concurrent Chat reader looks like a revoked grant.
+        lock_directory_room(tx, claim.origin()).await?;
         let scope = authorize_deep(tx, claim, Some(key)).await?;
         let Some(requester) = scope.requester_user_id else {
             return Ok(None);
@@ -91,6 +98,7 @@ impl DeepTools {
             return Err(DENIED);
         }
         let mut tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+        lock_directory_room(&mut tx, self.claim.origin()).await?;
         let turn = self.claim.submission_id;
         sqlx::query(
             "SELECT pg_advisory_xact_lock(hashtextextended('galaris-deep-effects:' || $1, 0))",
@@ -116,7 +124,26 @@ impl DeepTools {
             return Err(DENIED);
         }
         let entries = Box::pin(self.grant.recheck(&mut tx, &self.context, &self.key)).await?;
-        let entry = &entries.iter().find(|d| d.name == name).ok_or(DENIED)?.for_call(&arguments);
+        let mut resolved = entries
+            .iter()
+            .find(|d| d.name == name)
+            .ok_or(DENIED)?
+            .for_call(&arguments);
+        let connected = if let Some(op) = connected::Operation::from_name(name) {
+            let plan = Box::pin(connected::Plan::prepare(
+                &mut tx,
+                &self.key,
+                self.claim.agent_id,
+                op,
+                &Value::Object(arguments.clone()),
+            ))
+            .await?;
+            resolved.binding.bind_connected(&plan);
+            (!plan.ask).then_some(plan)
+        } else {
+            None
+        };
+        let entry = &resolved;
         let call = EffectCall {
             turn_id: turn,
             operation_id: Uuid::new_v4(),
@@ -126,10 +153,31 @@ impl DeepTools {
             policy: entry.policy,
         };
         accounting::require_pending(&mut tx, &self.key, &call).await?;
+        // A control target must have been issued by this submission on the same account.
+        let command = console::command(name);
+        let invalid_target = if command {
+            let previous =
+                Box::pin(receipts(&mut tx, &self.key, &self.claim, &self.context)).await?;
+            match console::validate(&entry.binding, &call, &previous) {
+                Ok(()) => false,
+                Err(InferenceError::InvalidRequest(_)) => true,
+                Err(error) => return Err(error),
+            }
+        } else {
+            false
+        };
         let mut attachment = None;
         let mut remote = None;
-        use crate::app::mcp::native::{file_read_plan, READ_UNAVAILABLE};
-        if let Some(plan) = Box::pin(file_read_plan(&mut tx, &self.context, &entry.binding, &call, &self.key)).await? {
+        use crate::app::mcp::native::{READ_UNAVAILABLE, file_read_plan};
+        if let Some(plan) = Box::pin(file_read_plan(
+            &mut tx,
+            &self.context,
+            &entry.binding,
+            &call,
+            &self.key,
+        ))
+        .await?
+        {
             remaining(&budget)?;
             tx.commit().await.map_err(|_| STORAGE)?;
             let result = tokio::select! {
@@ -137,27 +185,103 @@ impl DeepTools {
                 _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
                 result = Box::pin(plan.execute()) => result,
             };
-            tx = self.pool.begin().await.map_err(|_| STORAGE)?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('galaris-deep-effects:' || $1, 0))")
-                .bind(turn.to_string()).execute(&mut *tx).await.map_err(|_| STORAGE)?;
-            let (fresh_budget, fresh_log) = admission(&mut tx, &self.key, &self.claim).await?;
-            if fresh_budget != budget || fresh_log != stored { return Err(DENIED); }
-            accounting::require_pending(&mut tx, &self.key, &call).await?;
-            Box::pin(self.grant.recheck(&mut tx, &self.context, &self.key)).await?;
-            let fresh = Box::pin(file_read_plan(&mut tx, &self.context, &entry.binding, &call, &self.key)).await?
-                .ok_or(DENIED)?;
-            if fresh.signature != plan.signature { return Err(DENIED); }
+            tx = Box::pin(self.resume(&call, &budget, stored.as_deref())).await?;
+            let fresh = Box::pin(file_read_plan(
+                &mut tx,
+                &self.context,
+                &entry.binding,
+                &call,
+                &self.key,
+            ))
+            .await?
+            .ok_or(DENIED)?;
+            if fresh.signature != plan.signature {
+                return Err(DENIED);
+            }
             attachment = Some(plan.signature);
             remote = Some(match result {
                 Ok(value) => (Value::String(value.to_string()), false),
-                Err(InferenceError::Forbidden | InferenceError::InvalidRequest(_)) =>
-                    (Value::String(READ_UNAVAILABLE.into()), true),
+                Err(InferenceError::Forbidden | InferenceError::InvalidRequest(_)) => {
+                    (Value::String(READ_UNAVAILABLE.into()), true)
+                }
                 Err(error) => return Err(error),
             });
         }
+        if let Some(read) = Box::pin(self.remote_read(&mut tx, entry, &call)).await? {
+            remaining(&budget)?;
+            tx.commit().await.map_err(|_| STORAGE)?;
+            let (proof, value) = tokio::select! {
+                biased;
+                _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
+                result = Box::pin(read.execute()) => result?,
+            };
+            tx = Box::pin(self.resume(&call, &budget, stored.as_deref())).await?;
+            let current = Box::pin(self.remote_read(&mut tx, entry, &call))
+                .await?
+                .ok_or(DENIED)?;
+            let mut value = value;
+            let mut current = current;
+            if let remote::Read::Mail(plan, true) = &current
+                && value.is_array()
+            {
+                if !matches!(&proof, remote::Proof::Mail(previous) if plan == previous) {
+                    return Err(DENIED);
+                }
+                tx.commit().await.map_err(|_| STORAGE)?;
+                value = tokio::select! {
+                    biased;
+                    _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
+                    output = Box::pin(plan.status(value)) => output.ok_or(InferenceError::Unavailable("Mail provider unavailable."))?,
+                };
+                tx = Box::pin(self.resume(&call, &budget, stored.as_deref())).await?;
+                current = Box::pin(self.remote_read(&mut tx, entry, &call))
+                    .await?
+                    .ok_or(DENIED)?;
+            }
+            remote = Some(Box::pin(current.finish(&mut tx, proof, value)).await?);
+        }
         budget["tool_calls_used"] = json!(remaining(&budget)?);
         log.prepare(call.clone()).map_err(|_| DENIED)?;
-        let (mut tx, content, rejected, approval) = if let Some((value, rejected)) = remote {
+        let (mut tx, content, rejected, approval) = if invalid_target {
+            log.start(&call).map_err(|_| DENIED)?;
+            (tx, json!(INVALID), true, None)
+        } else if console::direct(&entry.binding) || connected.is_some() {
+            let command = if connected.is_none() {
+                Some(
+                    Box::pin(console::prepare(
+                        &mut tx,
+                        &self.context,
+                        &entry.binding,
+                        &call,
+                        &self.key,
+                    ))
+                    .await?,
+                )
+            } else {
+                None
+            };
+            // Commit the single-use dispatch before releasing the locks for external I/O.
+            log.start(&call).map_err(|_| DENIED)?;
+            let sealed = snapshot(&log, &self.key, &self.claim)?;
+            self.save(&mut tx, &budget, &sealed).await?;
+            tx.commit().await.map_err(|_| STORAGE)?;
+            let result = if let Some(plan) = connected {
+                let mut started = false;
+                tokio::select! {
+                    biased;
+                    _ = self.cancellation.cancelled() => return Err(InferenceError::Cancelled),
+                    value = Box::pin(plan.execute(&self.pool, &self.key, &mut started, async |db| {
+                        let (live_budget, live_log) = admission(db, &self.key, &self.claim).await?;
+                        if live_budget != budget || live_log.as_deref() != Some(&sealed) { return Err(DENIED); }
+                        accounting::require_pending(db, &self.key, &call).await
+                    })) => value?,
+                }
+            } else {
+                Box::pin(command.ok_or(DENIED)?.execute(&self.cancellation)).await?
+            };
+            let tx = Box::pin(self.resume(&call, &budget, Some(&sealed))).await?;
+            (tx, result, false, None)
+        } else if let Some((value, rejected)) = remote {
             log.start(&call).map_err(|_| DENIED)?;
             (tx, value, rejected, None)
         } else if entry.offered_without_approval(name) {
@@ -178,10 +302,11 @@ impl DeepTools {
         } else {
             Box::pin(self.service(tx, entry, &call, &budget, &mut log)).await?
         };
+        let failed = connected::Operation::from_name(name).is_some_and(|op| op.failed(&content));
         let receipt = ToolReceipt {
             call: call.clone(),
             content,
-            rejected,
+            rejected: rejected || failed,
             binding: entry.binding.clone(),
             approval,
             catalogue_change: None,
@@ -199,9 +324,36 @@ impl DeepTools {
         }
         let checkpoint = snapshot(&log, &self.key, &self.claim)?;
         self.save(&mut tx, &budget, &checkpoint).await?;
-        accounting::complete(&mut tx, &self.key, &call, !rejected).await?;
+        accounting::complete(&mut tx, &self.key, &call, !receipt.rejected).await?;
         tx.commit().await.map_err(|_| STORAGE)?;
-        Ok((rendered, rejected))
+        Ok((rendered, receipt.rejected))
+    }
+
+    async fn resume(
+        &self,
+        call: &EffectCall,
+        budget: &Value,
+        stored: Option<&str>,
+    ) -> Result<Tx<'static>, InferenceError> {
+        if self.cancellation.is_cancelled() {
+            return Err(InferenceError::Cancelled);
+        }
+        let mut tx = self.pool.begin().await.map_err(|_| STORAGE)?;
+        lock_directory_room(&mut tx, self.claim.origin()).await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('galaris-deep-effects:' || $1, 0))",
+        )
+        .bind(self.claim.submission_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| STORAGE)?;
+        let (fresh_budget, fresh_log) = admission(&mut tx, &self.key, &self.claim).await?;
+        if fresh_budget != *budget || fresh_log.as_deref() != stored {
+            return Err(DENIED);
+        }
+        accounting::require_pending(&mut tx, &self.key, call).await?;
+        Box::pin(self.grant.recheck(&mut tx, &self.context, &self.key)).await?;
+        Ok(tx)
     }
 
     async fn save(
@@ -239,14 +391,59 @@ pub(crate) async fn receipts(
         };
         let item: ToolReceipt =
             serde_json::from_value(receipt["native"].clone()).map_err(|_| DENIED)?;
-        if &item.call != call || call.turn_id != claim.submission_id {
+        if &item.call != call || !item.binding.matches_deep(claim, call) {
             return Err(DENIED);
+        }
+        if let Some(op) = connected::Operation::from_name(&call.tool_name) {
+            let plan = Box::pin(connected::Plan::prepare(
+                tx,
+                key,
+                claim.agent_id,
+                op,
+                &Value::Object(call.arguments.clone()),
+            ))
+            .await?;
+            let mut current = item.binding.clone();
+            current.bind_connected(&plan);
+            if current != item.binding {
+                return Err(DENIED);
+            }
+            if !plan.ask {
+                if item.approval.is_some() || item.rejected != op.failed(&item.content) {
+                    return Err(DENIED);
+                }
+                verified.push(item);
+                continue;
+            }
+        }
+        if console::command(&call.tool_name) {
+            if item.rejected && item.approval.is_none() && item.content == INVALID {
+                if console::validate(&item.binding, call, &verified).is_ok() {
+                    return Err(DENIED);
+                }
+                verified.push(item);
+                continue;
+            }
+            console::validate(&item.binding, call, &verified)?;
+            if console::direct(&item.binding) {
+                if item.rejected || item.approval.is_some() {
+                    return Err(DENIED);
+                }
+                Box::pin(console::check(tx, context, &item.binding, call)).await?;
+                verified.push(item);
+                continue;
+            }
         }
         if item.binding.requires_approval() {
             let (requester, room) = owner(tx, key, claim).await?;
             if let Some(id) = item.approval {
                 let proposal = deep_service_proposal(claim, requester, room, &item.binding, call)?;
-                if item.rejected {
+                let failed = connected::Operation::from_name(&call.tool_name)
+                    .is_some_and(|op| op.failed(&item.content));
+                if failed && !item.rejected {
+                    return Err(DENIED);
+                }
+                if item.rejected && !failed {
                     if item.content != DECLINED
                         || approval::inspect(tx, key, &proposal, id).await?.status
                             != ApprovalStatus::Closed
@@ -277,7 +474,10 @@ pub(crate) async fn receipts(
             ))
             .await?;
             lists.push(verified.len());
-        } else if matches!(call.tool_name.as_str(), "file_read" | "file_info" | "file_list" | "file_search") {
+        } else if matches!(
+            call.tool_name.as_str(),
+            "file_read" | "file_info" | "file_list" | "file_search"
+        ) {
             observations.push(verified.len());
         } else {
             Box::pin(item.verify(tx, context, key)).await?;
@@ -291,7 +491,7 @@ pub(crate) async fn receipts(
         verified.push(item);
     }
     for index in observations {
-        Box::pin(verified[index].verify_before(tx, context, key, &verified[index+1..])).await?;
+        Box::pin(verified[index].verify_before(tx, context, key, &verified[index + 1..])).await?;
     }
     for index in lists {
         if !current_list_visible(
@@ -347,6 +547,14 @@ pub(crate) async fn recover(
     submission: Uuid,
     request: Uuid,
 ) -> Result<DirectoryApprovalProposal, InferenceError> {
+    lock_directory_room(
+        tx,
+        InferenceOrigin::Deep {
+            session_id: session,
+            submission_id: submission,
+        },
+    )
+    .await?;
     let sealed: String = sqlx::query_scalar(
         "SELECT encrypted_checkpoint FROM deep_submissions WHERE id=$1 AND session_id=$2
          AND state='running' AND NOT stop_requested AND lease_until>clock_timestamp()
@@ -375,6 +583,7 @@ pub(crate) async fn recover(
     {
         return Err(DENIED);
     }
+    approval::lock_approval_owner(tx, claim.agent_id).await?;
     let (requester, room) = owner(tx, key, claim).await?;
     let log = journal(Some(&sealed), key, claim)?;
     let call = log.calls().last().ok_or(DENIED)?;
@@ -452,7 +661,6 @@ impl DeepTools {
                 decisions.after(std::time::Duration::from_secs(1));
                 continue;
             }
-            approval::lock_approval_owner(&mut tx, self.claim.agent_id).await?;
             let proposal = Box::pin(recover(
                 &mut tx,
                 key,

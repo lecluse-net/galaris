@@ -84,7 +84,7 @@ impl PendingDirect {
         if !queued.ticket.try_turn() {
             return Err(AdmissionError::ProviderCapacity);
         }
-        let shared = model.catalog_code.as_deref() == Some("openai-codex");
+        let shared = model.catalog_code.as_deref() == Some("openai-chatgpt");
         if let Err(error) = check_provider_capacity(tx, model.provider_id, priority, limit, shared).await {
             if matches!(error, AdmissionError::ProviderCapacity) {
                 queued.ticket.defer(true);

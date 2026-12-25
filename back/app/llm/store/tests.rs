@@ -1169,7 +1169,7 @@ async fn postgres_frozen_profile_fallback_counts_both_physical_calls() {
     assert_eq!(failed["usage"]["requests"], 2);
 
     sqlx::query(
-        "UPDATE llm_providers SET catalog_code='openai-codex',provider_type='openai_codex',
+        "UPDATE llm_providers SET catalog_code='openai-chatgpt',provider_type='openai_chatgpt',
          base_url='https://chatgpt.com/backend-api/codex',user_id=$2,subscription_acknowledged=false
          WHERE id=$1",
     )

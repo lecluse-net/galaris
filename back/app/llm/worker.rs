@@ -1687,12 +1687,7 @@ async fn drive(
                     }
                     result.metadata.insert("llm_call_ids".into(), serde_json::json!([call_id]));
                     if !result.success {
-                        if let Some(status) = transport.upstream_error_status() {
-                            result.metadata.insert("provider_http_status".into(), serde_json::json!(status));
-                        }
-                        if let Some(code) = transport.upstream_error_code() {
-                            result.metadata.insert("provider_error_code".into(), Value::String(code));
-                        }
+                        transport.record_rejection(&mut result.metadata);
                     }
                     if !result.success && super::chat_proxy::is_protocol_request(&claim.request["api_request"]) {
                         if let Some(status) = failure.map(super::chat_proxy::gateway_status).map(|status| status.as_u16())

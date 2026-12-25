@@ -522,12 +522,12 @@ const LLM_PROVIDERS: Model = Model {
         I::sql(
             "uq_llm_provider_catalog_code",
             true,
-            "(catalog_code) WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex'",
+            "(catalog_code) WHERE deleted_at IS NULL AND catalog_code <> 'openai-codex' AND catalog_code <> 'openai-chatgpt'",
         ),
         I::sql(
             "uq_llm_provider_chatgpt_owner",
             true,
-            "(user_id) WHERE deleted_at IS NULL AND catalog_code = 'openai-codex'",
+            "(user_id) WHERE deleted_at IS NULL AND (catalog_code = 'openai-codex' OR catalog_code = 'openai-chatgpt')",
         ),
         I::sql(
             "uq_llm_provider_name",

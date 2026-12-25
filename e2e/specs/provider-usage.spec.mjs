@@ -220,7 +220,7 @@ test('ChatGPT additional credits remain distinct from subscription windows', asy
   expect((await request.put('/api/llm-providers/catalog/openrouter', {
     headers, data: { is_active: false },
   })).ok()).toBeTruthy()
-  const configured = await request.put('/api/llm-providers/catalog/openai-codex', {
+  const configured = await request.put('/api/llm-providers/catalog/openai-chatgpt', {
     headers, data: { is_active: false, subscription_acknowledged: true, user_id: (await owner.json()).id },
   })
   expect(configured.ok(), await configured.text()).toBeTruthy()

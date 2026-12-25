@@ -34,7 +34,7 @@ const PROVIDER_LOGOS: Record<string, string> = {
     nvidia: 'nvidia-color.svg',
     ollama: 'ollama.svg',
     'openai-api': 'openai.svg',
-    'openai-codex': 'openai.svg',
+    'openai-chatgpt': 'openai.svg',
     openrouter: 'openrouter.svg',
     perplexity: 'perplexity-color.svg',
     sunoapi: 'sunoapi.png',

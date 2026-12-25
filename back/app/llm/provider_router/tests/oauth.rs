@@ -37,15 +37,15 @@ pub(super) async fn browser(
         "LLM_PROVIDER_EDIT",
         "SELECT pg_advisory_xact_lock(5497933, 2)",
         client
-            .put(format!("{providers}/catalog/openai-codex"))
+            .put(format!("{providers}/catalog/openai-chatgpt"))
             .bearer_auth(&privileged)
             .json(&json!({"subscription_acknowledged":true,"max_concurrent_calls":12})),
     )
     .await;
     let id:i32=sqlx::query_scalar(
         "INSERT INTO public.llm_providers(name,catalog_code,provider_type,base_url,api_key,user_id,subscription_acknowledged,oauth_credentials,oauth_device_challenge,is_active)
-         VALUES($1,'openai-codex','openai_codex',$2,'synthetic-unused-key',$3,true,'synthetic-secret',$4,true) RETURNING id")
-         .bind(format!("Synthetic OAuth authority {}",Uuid::new_v4())).bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+         VALUES($1,'openai-chatgpt','openai_chatgpt',$2,'synthetic-unused-key',$3,true,'synthetic-secret',$4,true) RETURNING id")
+         .bind(format!("Synthetic OAuth authority {}",Uuid::new_v4())).bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
          .bind(owner).bind(json!({"digest":"already-replaced","expires":chrono::Utc::now().timestamp()+300,
               "actor":editor,"delegation":{"actor":editor,"owner":owner}}))
          .fetch_one(pool).await.unwrap();
@@ -122,9 +122,11 @@ pub(super) async fn browser(
     assert!(retired(id).await.unwrap());
     let connection = |user: Option<i32>| {
         client.post(providers).bearer_auth(&privileged)
-        .json(&json!({"catalog_code":"openai-codex","name":"staged","connection_label":"  Backup  ","base_url":"https://example.invalid","user_id":user,"subscription_acknowledged":true}))
+        .json(&json!({"catalog_code":"openai-chatgpt","name":"staged","connection_label":"  Backup  ","base_url":"https://example.invalid","user_id":user,"subscription_acknowledged":true}))
     };
     let staged = json_response(connection(None), StatusCode::CREATED).await;
+    assert_eq!(staged["catalog_code"], "openai-chatgpt");
+    assert_eq!(staged["provider_type"], "openai_chatgpt");
     let staged_id = staged["id"].as_i64().unwrap() as i32;
     assert!(staged["user_id"].is_null());
     assert_eq!(staged["subscription_acknowledged"], true);
@@ -149,7 +151,7 @@ pub(super) async fn browser(
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["code"] == "openai-codex")
+            .find(|row| row["code"] == "openai-chatgpt")
             .unwrap()
             .clone()
     };

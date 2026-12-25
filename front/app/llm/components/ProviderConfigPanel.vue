@@ -408,7 +408,7 @@ const configurationValues = reactive<Record<string, string>>({})
 let resettingDraft = false
 
 const oauthConnected = computed(() => Boolean(props.item?.connection?.oauth_connected))
-const isChatGptSubscription = computed(() => props.item?.code === 'openai-codex')
+const isChatGptSubscription = computed(() => props.item?.code === 'openai-chatgpt')
 const addingChatGpt = defineModel<boolean>('addingChatGpt', { default: false })
 const savedSharedLimit = computed(() => props.item?.chatgpt_max_concurrent_calls ?? 10)
 const sharedLimit = ref<number | string>(savedSharedLimit.value)

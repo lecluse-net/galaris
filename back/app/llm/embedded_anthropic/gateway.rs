@@ -136,6 +136,13 @@ async fn messages(
         origin.image_stamp(),
     )?;
     remove_denied_tools(&mut body, &mut tools, &removed);
+    deep_inventory(&mut body, &tools, &authority)?;
+    if let InferenceOrigin::Deep { submission_id, .. } = authority.origin {
+        let declared = body.get("tools").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let skill_count = declared.iter().filter_map(|tool| tool["name"].as_str())
+            .filter(|name| name.starts_with("mcp__galaris__skill_") && name.ends_with("_read_file")).count();
+        tracing::info!(%submission_id, tool_count = declared.len(), skill_count, "Deep provider catalogue");
+    }
     let mut fallback = None;
     while !model.native_messages() {
         let input = translated::prepare(&body, &model, &authority)?;
@@ -143,9 +150,12 @@ async fn messages(
             body.clone(), tools.clone(), fallback.as_ref()).await?;
         let call = pending.call.as_ref().ok_or(InferenceError::Storage)?.id();
         let cancel = pending.shutdown.child_token();
-        let upstream = match pending.await_transport(async {
-            Ok(translated::stream(input, &model, call, cancel).await)
-        }).await {
+        let mut diagnostics = Map::new();
+        let response = pending.await_transport(async {
+            Ok(translated::stream(input, &model, call, cancel, &mut diagnostics).await)
+        }).await;
+        pending.receipt.result.metadata.extend(diagnostics);
+        let upstream = match response {
             Ok(Ok(stream)) => stream,
             Err(error) => {
                 pending.failed(error).await?;
@@ -207,6 +217,11 @@ async fn messages(
             wire
         }
         Ok(wire) => {
+            if wire.status().is_client_error() || wire.status().is_server_error() {
+                pending.receipt.result.metadata.insert(
+                    "provider_http_status".into(), json!(wire.status().as_u16()),
+                );
+            }
             let error = if wire.status().is_success() {
                 InferenceError::Protocol(
                     "The Claude upstream replied with an unexpected transport.",
@@ -449,6 +464,7 @@ async fn count_tokens(
         origin.image_stamp(),
     )?;
     remove_denied_tools(&mut body, &mut tools, &removed);
+    deep_inventory(&mut body, &tools, &authority)?;
 
     // Counting does not generate a message or spend a logical model request.
     // Still revalidate the admitted attempt immediately before the wire call.
@@ -573,6 +589,39 @@ fn remove_denied_tools(
             });
         }
     }
+}
+
+// A retained transcript can describe an older, smaller catalogue. Rebuild
+// this instruction from the validated names on each physical request.
+fn deep_inventory(
+    body: &mut Map<String, Value>,
+    tools: &super::Tools,
+    authority: &EmbeddedAuthority,
+) -> Result<(), InferenceError> {
+    let super::Tools::Work { advertised: true, names, .. } = tools else { return Ok(()) };
+    if !matches!(authority.origin, InferenceOrigin::Deep { .. }) { return Ok(()); }
+    let inventory = names.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+    let mut instruction = format!(
+        "\n\nGalaris tools available for this turn ({}) — {inventory}. \
+         Use the current tool declarations even if earlier messages describe different capabilities. \
+         Some actions require approval. Report an action as complete only after its tool confirms it.",
+        names.len()
+    );
+    if names.iter().any(|name| name.starts_with("skill_") && name.ends_with("_read_file")) {
+        instruction.push_str(" Each skill_*_read_file tool above is an available Galaris skill. Call it with {} to list files or with path SKILL.md to read its guide.");
+    }
+    if names.contains("services_list") {
+        instruction.push_str(" For questions about available services or tools, call services_list for the current inventory.");
+    }
+    if names.contains("mcp_list_tools") {
+        instruction.push_str(" Use mcp_list_tools for each connected MCP service to discover its individual tools and schemas, then mcp_call_tool to invoke one.");
+    }
+    match body.entry("system").or_insert_with(|| json!([])) {
+        Value::Array(blocks) => blocks.push(json!({"type":"text","text":instruction})),
+        Value::String(system) => system.push_str(&instruction),
+        _ => return Err(InferenceError::Forbidden),
+    }
+    Ok(())
 }
 
 async fn resolve_model(

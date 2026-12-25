@@ -54,7 +54,7 @@ impl InferenceStore {
             return Ok(false);
         }
         let eligible: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM llm_calls WHERE id=$1 AND provider_code='openai-codex'
+            "SELECT EXISTS(SELECT 1 FROM llm_calls WHERE id=$1 AND provider_code='openai-chatgpt'
              AND requester_user_id=$2 AND conversation_round_id IS NOT DISTINCT FROM $3
              AND work_id IS NOT DISTINCT FROM $4 AND work_attempt_id IS NOT DISTINCT FROM $5
              AND deep_session_id IS NULL
@@ -102,7 +102,7 @@ impl InferenceStore {
         let (operation, _) = verify_lease(transaction, lease).await?;
         let scope =
             codex_scope(&operation)?.ok_or(StoreError::Conflict("Missing connection source"))?;
-        if admission.provider_code != Some("openai-codex")
+        if admission.provider_code != Some("openai-chatgpt")
             || !admission
                 .codex
                 .is_some_and(|proof| !proof.is_native_round() && proof.is_rejected_call_retry())
@@ -163,7 +163,7 @@ impl InferenceStore {
         let source = proof.native_round_source().ok_or(StoreError::Conflict(
             "The model has no native connection authority",
         ))?;
-        if admission.provider_code != Some("openai-codex")
+        if admission.provider_code != Some("openai-chatgpt")
             || proof.is_rejected_call_retry()
                 != matches!(followup, Some(NativeCodexFollowup::Refresh(_)))
             || !source.matches_journal(lease.inference_id, &authority, admission.agent_id, request)

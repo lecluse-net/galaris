@@ -1,5 +1,5 @@
-//! Console command grants belong to one internal Work. Neither a public MCP
-//! token nor a model-provided run_id can authorize a shell or attach to a run.
+//! Console sessions belong to one Work or signed direct Deep submission.
+//! A model-provided run_id alone cannot authorize a command or attach to a run.
 use super::*;
 use crate::app::{
     connection::capabilities::State,
@@ -29,11 +29,12 @@ pub(crate) fn rejected() -> Outcome {
 pub(super) async fn definitions(
     tx: &mut Tx<'_>,
     access: &Access,
+    context: &Context,
     key: &Encryption,
 ) -> Result<Vec<Definition>, InferenceError> {
     let (agent, run) = access.identity;
     let (service, connection, hash) = caps::console::binding(tx, agent).await?;
-    access.work_owner()?;
+    access.execution_owner(context)?;
     // A configured but incomplete account may still be diagnosed via status.
     BoundConsole::resolve(tx, connection, agent, key)
         .await
@@ -122,9 +123,17 @@ pub(crate) fn validate(
     Ok(())
 }
 
-/// This narrower entry point only grants Console access. Other native tools
-/// keep their own driver checks, including the directory-only Deep session.
-async fn authority(tx: &mut Tx<'_>, context: &Context) -> Result<i32, InferenceError> {
+async fn authority(tx: &mut Tx<'_>, context: &Context) -> Result<(i32, Uuid), InferenceError> {
+    if let Context::Deep {
+        claim,
+        key: Some(_),
+        ..
+    } = context
+    {
+        let access = context.lock(tx).await?;
+        caps::console::require_execution(tx, claim.driver.code()).await?;
+        return Ok(access.identity);
+    }
     let (claim, lease) = context.work()?;
     let active = authorize_work(tx, claim).await?;
     if active.lease_token != *lease
@@ -140,18 +149,17 @@ async fn authority(tx: &mut Tx<'_>, context: &Context) -> Result<i32, InferenceE
     if claim.driver == WorkDriver::ClaudeEmbedded {
         caps::console::require_execution(tx, claim.driver.code()).await?;
     }
-    active.owner()
+    active.owner()?;
+    Ok((claim.agent_id, claim.run_id))
 }
 
-pub(super) async fn check(
+pub(crate) async fn check(
     tx: &mut Tx<'_>,
     context: &Context,
     binding: &Binding,
     call: &EffectCall,
 ) -> Result<CommandRequest, InferenceError> {
-    authority(tx, context).await?;
-    let (claim, _) = context.work()?;
-    let (agent, run) = (claim.agent_id, claim.run_id);
+    let (agent, run) = authority(tx, context).await?;
     let op = Operation::from_name(&binding.name).ok_or(DENIED)?;
     if call.policy != op.effect()
         || call.tool_name != binding.name
@@ -192,13 +200,16 @@ pub(crate) async fn prepare(
         return Err(DENIED);
     }
     let request = check(tx, context, binding, call).await?;
-    let (claim, _) = context.work()?;
+    let scope = match context {
+        Context::Deep { claim, .. } => claim.submission_id,
+        _ => context.work()?.0.work_id,
+    };
     CommandPlan::prepare(
         tx,
         key,
-        claim.agent_id,
+        binding.agent,
         binding.connection.ok_or(DENIED)?,
-        claim.work_id,
+        scope,
         call.operation_id,
         request,
     )

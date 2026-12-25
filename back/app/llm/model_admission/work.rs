@@ -48,8 +48,8 @@ pub(crate) struct Model {
 
 impl Model {
     pub(crate) fn check_supported(&self, can_decrypt: bool) -> Result<RigProtocol, InferenceError> {
-        if self.provider_type == "openai_codex"
-            && self.catalog_code.as_deref() == Some("openai-codex")
+        if self.provider_type == "openai_chatgpt"
+            && self.catalog_code.as_deref() == Some("openai-chatgpt")
         {
             if !can_decrypt {
                 return Err(InferenceError::Unavailable(
@@ -124,9 +124,9 @@ const AVAILABLE_TEXT_MODEL: &str = "
            AND m.resource_type = 'model' AND m.input_text AND m.output_text
            AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
            AND p.deleted_at IS NULL AND p.is_active AND (p.user_id IS NULL OR p.user_id = $2)
-           AND CASE WHEN p.provider_type='openai_codex' OR p.catalog_code='openai-codex' THEN
-                p.user_id=$2 AND p.subscription_acknowledged AND p.catalog_code='openai-codex'
-                AND p.provider_type='openai_codex' AND rtrim(p.base_url,'/')=$3
+           AND CASE WHEN p.provider_type='openai_chatgpt' OR p.catalog_code='openai-chatgpt' THEN
+                p.user_id=$2 AND p.subscription_acknowledged AND p.catalog_code='openai-chatgpt'
+                AND p.provider_type='openai_chatgpt' AND rtrim(p.base_url,'/')=$3
                 AND NULLIF(p.oauth_credentials, '') IS NOT NULL
               ELSE NULLIF(p.oauth_credentials, '') IS NULL END";
 
@@ -148,7 +148,7 @@ pub(crate) async fn load_embedded_model(
     sqlx::query_as(&MODEL)
         .bind(id)
         .bind(requester)
-        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
         .fetch_optional(db)
         .await
 }
@@ -191,7 +191,7 @@ pub(crate) async fn load_model(
     sqlx::query_as(&MODEL)
         .bind(profile)
         .bind(requester)
-        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
         .bind(tier)
         .fetch_optional(db)
         .await

@@ -1,7 +1,7 @@
 import { test, expect, mount, jsonRoute, setPrivileges } from './fixtures.mjs'
 
 const subscription = {
-  key: 'openai-codex', code: 'openai-codex', display_name: 'ChatGPT subscription', provider_type: 'openai_compatible', auth_type: 'oauth_device',
+  key: 'openai-chatgpt', code: 'openai-chatgpt', display_name: 'ChatGPT subscription', provider_type: 'openai_compatible', auth_type: 'oauth_device',
   default_base_url: 'https://example.invalid', is_custom: false, configuration_fields: [], connection: { id: 11, user_id: 1, is_active: false, oauth_connected: false },
   chatgpt_connections: [
     { provider_id: 11, user_id: 1, label: 'Alice', status: 'not_connected' },

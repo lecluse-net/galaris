@@ -101,7 +101,7 @@ pub(crate) async fn account_version(
         .map_err(Error::Storage)
 }
 
-async fn resolve(
+pub(super) async fn resolve(
     tx: &mut Transaction<'_, Postgres>,
     encryption: Option<&Encryption>,
     agent: i32,

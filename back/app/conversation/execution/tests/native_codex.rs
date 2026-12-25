@@ -37,7 +37,7 @@ async fn postgres_native_codex_journal_requires_exact_current_input_and_creates_
         .to_string(),
     );
     sqlx::query(
-        "UPDATE llm_providers SET catalog_code='openai-codex', provider_type='openai_codex',
+        "UPDATE llm_providers SET catalog_code='openai-chatgpt', provider_type='openai_chatgpt',
         user_id=$2, subscription_acknowledged=true, oauth_credentials=$3 WHERE id=$1",
     )
     .bind(room.provider_id)

@@ -120,8 +120,10 @@ impl Grant {
         };
         let mut entries = Box::pin(execution_catalogue(tx, context, Some(key))).await?;
         if deep {
-            entries.retain(|d| d.name == caps::FILE_CREATE.name || if d.binding.ask {
+            entries.retain(|d| d.name == caps::FILE_CREATE.name || command(&d.name)
+                || connected::Operation::from_name(&d.name).is_some() || if d.binding.ask {
                 is_service_change(&d.name) || DirectoryRead::from_name(&d.name).is_some()
+                    || d.name == caps::search::SEARCH_WEB.name
             } else {
                 d.policy == EffectPolicy::Read
             });

@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use super::{
-    provider_admin::{self, CODEX, Provider},
+    provider_admin::{self, CHATGPT, Provider},
     provider_resources::{
         self, DISCOVERY_TIMEOUT, add_capability, client, number, read_json, request_json, resource,
         upstream,
@@ -22,7 +22,7 @@ use crate::{
 pub(super) fn has_quota(code: &str) -> bool {
     matches!(
         code,
-        CODEX | "openrouter" | "mammouth" | "deepseek" | "elevenlabs" | "sunoapi"
+        CHATGPT | "openrouter" | "mammouth" | "deepseek" | "elevenlabs" | "sunoapi"
     )
 }
 
@@ -728,7 +728,7 @@ pub(super) async fn quota(state: &AppState, p: &Provider) -> Result<Value, ApiEr
                 "This provider does not publish quota information",
             )
         })?;
-    if profile.code == CODEX {
+    if profile.code == CHATGPT {
         return bridge::openai::codex::catalog::quota(state, p.id, p.user_id).await;
     }
     let key = provider_admin::credential(state, p.api_key.as_deref())?;

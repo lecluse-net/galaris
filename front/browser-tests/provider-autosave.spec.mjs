@@ -306,7 +306,7 @@ test('an incomplete subscription can be disabled without acknowledging its terms
   await mount(page, 'app/llm/components/ProviderConfigPanel.vue', {
     privileges: ['LLM_PROVIDER_EDIT'], props: {
       item: {
-        key: 'openai-codex', code: 'openai-codex', display_name: 'Synthetic subscription',
+        key: 'openai-chatgpt', code: 'openai-chatgpt', display_name: 'Synthetic subscription',
         provider_type: 'openai_compatible', auth_type: 'oauth_device', is_custom: false,
         default_base_url: 'https://synthetic.example.invalid', configuration_fields: [],
         connection: { id: 31, is_active: true, user_id: 1, subscription_acknowledged: false, oauth_connected: false },
@@ -368,7 +368,7 @@ test('ChatGPT cards allow an unassigned connection alongside personal accounts a
     name: 'ChatGPT', user_id: 1, is_active: true, configuration: { region: 'synthetic-region' },
     subscription_acknowledged: true, oauth_connected: true,
   }, {
-    code: 'openai-codex', auth_type: 'oauth_device', chatgpt_connections: connections, chatgpt_max_concurrent_calls: 10,
+    code: 'openai-chatgpt', auth_type: 'oauth_device', chatgpt_connections: connections, chatgpt_max_concurrent_calls: 10,
     configuration_fields: [], supports_quota: true,
   }, [{ id: 1, label: 'Synthetic owner' }, { id: 2, label: 'Synthetic colleague' }, { id: 3, label: 'Synthetic assignee' }], true)
   const drawer = page.locator('.q-drawer__backdrop')
@@ -410,7 +410,7 @@ test('ChatGPT cards allow an unassigned connection alongside personal accounts a
   await page.evaluate(() => window.testApp.dark(true))
   await quota.screenshot({ path: testInfo.outputPath('chatgpt-quota-desktop-dark.png') })
 
-  await page.route('**/api/llm-providers/catalog/openai-codex/concurrency', route => {
+  await page.route('**/api/llm-providers/catalog/openai-chatgpt/concurrency', route => {
     expect(route.request().postDataJSON()).toEqual({ max_concurrent_calls: 3 })
     controls.sharedLimit = 3
     return route.fulfill({ json: { max_concurrent_calls: 3 } })
@@ -461,7 +461,7 @@ test('ChatGPT cards allow an unassigned connection alongside personal accounts a
   await expect(unassigned).toBeVisible()
   await expect(unassigned.getByText('Connected', { exact: true })).toBeVisible()
   await expect(unassigned.getByText('18% used', { exact: true })).toBeVisible()
-  expect(writes[0]).toMatchObject({ catalog_code: 'openai-codex', user_id: null, subscription_acknowledged: true })
+  expect(writes[0]).toMatchObject({ catalog_code: 'openai-chatgpt', user_id: null, subscription_acknowledged: true })
   expect(writes[0]).not.toHaveProperty('max_concurrent_calls')
   await expect(unassigned.getByRole('textbox', labelField)).toHaveValue('Backup')
   await unassigned.getByRole('textbox', labelField).fill('Spare')

@@ -6,6 +6,7 @@ use crate::app::services::native_capabilities::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Action {
+    Connected(crate::app::services::external_mcp::deep::Operation),
     Console(crate::app::services::native_capabilities::console::Operation),
     Browser(&'static crate::app::services::native_capabilities::Tool),
     SearchWeb,
@@ -33,7 +34,9 @@ impl From<DirectoryRead> for Action {
 }
 
 impl Action {
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 23] = [
+        Self::Connected(crate::app::services::external_mcp::deep::Operation::Rest),
+        Self::Connected(crate::app::services::external_mcp::deep::Operation::Call),
         Self::SearchWeb,
         Self::MailProcess,
         Self::MailChange(crate::app::services::native_capabilities::mail::Change::Send),
@@ -68,6 +71,7 @@ impl Action {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Console(op) => op.tool().name,
+            Self::Connected(op) => op.name(),
             Self::Browser(tool) => tool.name,
             Self::SearchWeb => crate::app::services::native_capabilities::search::SEARCH_WEB.name,
             Self::MailProcess => "mail_process",
@@ -101,7 +105,7 @@ impl Action {
                         crate::app::services::native_capabilities::ProcessChange::Sync
                     )
             )
-        ) || matches!(self, Self::SearchWeb | Self::Browser(_) | Self::Console(_))
+        ) || matches!(self, Self::SearchWeb | Self::Browser(_) | Self::Console(_) | Self::Connected(_))
             || matches!(self, Self::Service(ServiceChange::Skill(change)) if change.files())
             || matches!(self, Self::MailChange(_))
             || self == super::dispatch::ACTION
@@ -109,7 +113,7 @@ impl Action {
     pub(crate) fn mutation(self) -> bool {
         matches!(
             self,
-            Self::Console(_) | Self::Browser(_) | Self::Service(_) | Self::MailProcess | Self::MailChange(_)
+            Self::Console(_) | Self::Connected(_) | Self::Browser(_) | Self::Service(_) | Self::MailProcess | Self::MailChange(_)
         ) || self == Self::CreateFile
             || self.administration().is_some()
     }

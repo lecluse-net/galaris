@@ -636,10 +636,10 @@ async fn resolve_model(
 // A retired catalogue entry describes a model, never a usable credential.
 const TEXT_PROVIDER_JOIN: &str = "
          JOIN public.llm_providers template ON template.id=m.llm_provider_id AND template.deleted_at IS NULL
-         JOIN public.llm_providers p ON p.id=CASE WHEN template.catalog_code='openai-codex'
-              AND template.provider_type='openai_codex' AND rtrim(template.base_url,'/')=$3 THEN
+         JOIN public.llm_providers p ON p.id=CASE WHEN template.catalog_code='openai-chatgpt'
+              AND template.provider_type='openai_chatgpt' AND rtrim(template.base_url,'/')=$3 THEN
                 coalesce((SELECT personal.id FROM public.llm_providers personal WHERE personal.user_id=$2
-                    AND personal.catalog_code='openai-codex' AND personal.deleted_at IS NULL),template.id)
+                    AND personal.catalog_code='openai-chatgpt' AND personal.deleted_at IS NULL),template.id)
               ELSE template.id END";
 
 async fn configured_model_in(
@@ -660,7 +660,7 @@ async fn configured_model_in(
                 m.cost_per_output_token AS output_rate
          FROM public.llms m {TEXT_PROVIDER_JOIN}
          WHERE m.id = $1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL
-           AND (p.is_active OR p.catalog_code='openai-codex')
+           AND (p.is_active OR p.catalog_code='openai-chatgpt')
            AND m.resource_type = 'model' AND m.input_text AND m.output_text
            AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')"
     )
@@ -668,7 +668,7 @@ async fn configured_model_in(
     sqlx::query_as(&MODEL)
         .bind(llm_id)
         .bind(requester)
-        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
         .fetch_optional(connection)
         .await
         .map_err(storage_error)?
@@ -831,8 +831,8 @@ impl ConfiguredModel {
     }
 
     fn canonical_codex(&self) -> bool {
-        self.catalog_code.as_deref() == Some("openai-codex")
-            && self.provider_type == "openai_codex"
+        self.catalog_code.as_deref() == Some("openai-chatgpt")
+            && self.provider_type == "openai_chatgpt"
             && codex::is_pinned_endpoint(&self.base_url)
     }
 
@@ -862,8 +862,8 @@ impl ConfiguredModel {
         {
             return Err(InferenceError::Forbidden);
         }
-        if self.catalog_code.as_deref() == Some("openai-codex")
-            || self.provider_type == "openai_codex"
+        if self.catalog_code.as_deref() == Some("openai-chatgpt")
+            || self.provider_type == "openai_chatgpt"
         {
             let (user_id, refresh_oauth) = match access {
                 ModelAccess::AuthenticatedDirect {
@@ -1038,7 +1038,7 @@ impl ConfiguredModel {
                 configured.is_ok()
                     || matches!(
                         code,
-                        "openai-codex"
+                        "openai-chatgpt"
                             | "google-cloud-tts"
                             | "azure-speech"
                             | "elevenlabs"
@@ -1257,7 +1257,7 @@ pub(crate) async fn lock_connection_denial(
          WHERE m.id = $1 AND m.deleted_at IS NULL AND p.deleted_at IS NULL
            AND m.resource_type = 'model' AND m.input_text AND m.output_text
            AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
-           AND p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
+           AND p.catalog_code = 'openai-chatgpt' AND p.provider_type = 'openai_chatgpt'
          FOR NO KEY UPDATE OF p, m",
     )
     .bind(llm_id)
@@ -1268,7 +1268,7 @@ pub(crate) async fn lock_connection_denial(
     }
     let personal: Option<(String, bool)> = sqlx::query_as(
         "SELECT base_url, subscription_acknowledged AND is_active FROM llm_providers
-         WHERE catalog_code='openai-codex' AND user_id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
+         WHERE catalog_code='openai-chatgpt' AND user_id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE",
     )
     .bind(requester_id)
     .fetch_optional(connection)
@@ -1369,13 +1369,13 @@ async fn physical_model(
             AND (m.primary_capability = 'chat' OR m.service_capabilities ? 'chat')
             AND (p.user_id IS NULL OR p.user_id = $3)
             AND (CASE WHEN $4 THEN
-                  template.catalog_code='openai-codex' AND template.provider_type='openai_codex'
+                  template.catalog_code='openai-chatgpt' AND template.provider_type='openai_chatgpt'
                   AND rtrim(template.base_url,'/')=$5
-                  AND p.catalog_code = 'openai-codex' AND p.provider_type = 'openai_codex'
+                  AND p.catalog_code = 'openai-chatgpt' AND p.provider_type = 'openai_chatgpt'
                   AND p.user_id = $3 AND p.subscription_acknowledged
                   AND NULLIF(p.oauth_credentials, '') IS NOT NULL
                 ELSE
-                  template.id=p.id AND p.catalog_code IS DISTINCT FROM 'openai-codex' AND p.provider_type <> 'openai_codex'
+                  template.id=p.id AND p.catalog_code IS DISTINCT FROM 'openai-chatgpt' AND p.provider_type <> 'openai_chatgpt'
                   AND NULLIF(p.oauth_credentials, '') IS NULL
                 END)";
     // Work can already hold a shared model lock when it reads the provider.
@@ -1389,7 +1389,7 @@ async fn physical_model(
         .bind(llm_id)
         .bind(requester_user_id)
         .bind(credential.is_some())
-        .bind(crate::bridge::openai::CODEX_PROFILE.base_url)
+        .bind(crate::bridge::openai::CHATGPT_PROFILE.base_url)
         .fetch_optional(connection)
         .await
 }
@@ -1499,7 +1499,7 @@ async fn check_provider_capacity(
            FROM llm_provider_permits
           WHERE (NOT $3 AND provider_id = $1)
              OR ($3 AND provider_id IN (SELECT id FROM llm_providers
-                                         WHERE catalog_code = 'openai-codex'))",
+                                         WHERE catalog_code = 'openai-chatgpt'))",
     )
     .bind(provider_id)
     .bind(priority)
@@ -1553,7 +1553,7 @@ pub(crate) async fn release_permit(
             DELETE FROM llm_provider_permits WHERE call_id = $1 RETURNING provider_id
          )
          SELECT pg_notify('llm_provider_capacity',
-                CASE WHEN p.catalog_code = 'openai-codex' THEN '0' ELSE provider_id::text END)
+                CASE WHEN p.catalog_code = 'openai-chatgpt' THEN '0' ELSE provider_id::text END)
            FROM released JOIN llm_providers p ON p.id = released.provider_id",
     )
     .bind(call_id)
@@ -1703,7 +1703,7 @@ mod tests {
 
         model.base_url = "https://chatgpt.com/backend-api/codex".into();
         assert!(model.text_protocol().is_err());
-        model.provider_type = "openai_codex".into();
+        model.provider_type = "openai_chatgpt".into();
         assert!(model.text_protocol().is_err());
         model.provider_type = "ollama".into();
         model.base_url = "http://127.0.0.1:11434".into();
@@ -1842,8 +1842,8 @@ mod tests {
     #[test]
     fn only_a_direct_acknowledged_owner_can_use_the_official_codex_subscription() {
         let mut model = ConfiguredModel {
-            catalog_code: Some("openai-codex".into()),
-            provider_type: "openai_codex".into(),
+            catalog_code: Some("openai-chatgpt".into()),
+            provider_type: "openai_chatgpt".into(),
             base_url: "https://chatgpt.com/backend-api/codex".into(),
             has_oauth: true,
             owner_id: Some(12),
@@ -2111,7 +2111,7 @@ mod tests {
         let provider: i32 = sqlx::query_scalar(
             "INSERT INTO llm_providers (name, catalog_code, provider_type, base_url, user_id,
                                         subscription_acknowledged, oauth_credentials)
-             VALUES ($1, 'openai-codex', 'openai_codex', 'https://chatgpt.com/backend-api/codex',
+             VALUES ($1, 'openai-chatgpt', 'openai_chatgpt', 'https://chatgpt.com/backend-api/codex',
                      $2, true, 'synthetic-opaque-ciphertext') RETURNING id",
         )
         .bind(format!("Codex fixture {suffix}"))
@@ -2183,7 +2183,7 @@ mod tests {
         .unwrap();
         let second: i32 = sqlx::query_scalar(
             "INSERT INTO llm_providers (name, catalog_code, provider_type, base_url, user_id, max_concurrent_calls)
-             VALUES ($1, 'openai-codex', 'openai_codex', 'https://example.invalid', $2, 1) RETURNING id",
+             VALUES ($1, 'openai-chatgpt', 'openai_chatgpt', 'https://example.invalid', $2, 1) RETURNING id",
         )
         .bind(format!("Second fixture {suffix}"))
         .bind(second_owner)

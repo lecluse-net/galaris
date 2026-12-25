@@ -18,7 +18,7 @@ mod personal;
 
 pub(super) const EDIT: &[&str] = &["LLM_PROVIDER_EDIT"];
 
-pub(super) const CODEX: &str = "openai-codex";
+pub(super) const CHATGPT: &str = crate::bridge::openai::CHATGPT_PROFILE.code;
 pub(super) const CHAT_CAPABILITIES: &[&str] = &[
     "chat",
     "vision",
@@ -82,7 +82,7 @@ impl Credential for Option<String> {
 
 impl<T: Credential> Provider<T> {
     pub fn personal_present(&self) -> bool {
-        self.catalog_code.as_deref() == Some(CODEX)
+        self.catalog_code.as_deref() == Some(CHATGPT)
             && (self.chatgpt_configured
                 || self.is_active
                 || self.subscription_acknowledged
@@ -250,7 +250,7 @@ pub(super) async fn read_catalog(
     owner: i32,
 ) -> Result<Option<Provider>, ApiError> {
     Ok(sqlx::query_as(&format!(
-        "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-codex' OR user_id = $2)"
+        "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-chatgpt' OR user_id = $2)"
     ))
     .bind(code)
     .bind(owner)
@@ -263,7 +263,7 @@ pub(super) async fn personal_chatgpt(
     owner: i32,
 ) -> Result<Option<Provider>, ApiError> {
     Ok(sqlx::query_as(&format!(
-        "{SELECT} AND catalog_code='openai-codex' AND user_id=$1
+        "{SELECT} AND catalog_code='openai-chatgpt' AND user_id=$1
            AND (chatgpt_configured OR is_active OR subscription_acknowledged
                 OR NULLIF(oauth_credentials, '') IS NOT NULL)"
     ))
@@ -282,7 +282,7 @@ pub(super) async fn set_consent(
         state,
         actor,
         headers,
-        CODEX,
+        CHATGPT,
         true,
         Configuration {
             user_id: Some(Some(actor.user.id)),
@@ -358,7 +358,7 @@ pub(super) async fn create(
 ) -> Result<Provider, ApiError> {
     let provider_type = data.provider_type.as_deref().unwrap_or("openai_compatible");
     if let Some(code) = data.catalog_code.as_deref().filter(|code| !code.is_empty()) {
-        if code == CODEX {
+        if code == CHATGPT {
             return personal::create(state, actor, headers, data.configuration).await;
         }
         return configure(state, actor, headers, code, data.configuration).await;
@@ -403,7 +403,7 @@ async fn configure_in_scope(
     }
     // Personal connections have an owner in addition to the catalogue key.
     let owner = actor.user.id;
-    let shared_limit = if code == CODEX {
+    let shared_limit = if code == CHATGPT {
         if data.user_id.is_some_and(|id| id != Some(owner)) {
             return Err(ApiError::new(
                 StatusCode::FORBIDDEN,
@@ -431,7 +431,7 @@ async fn configure_in_scope(
     .bind(code)
     .execute(&mut *tx)
     .await?;
-    if code != CODEX && !provider_signed::is_signed_code(code) {
+    if code != CHATGPT && !provider_signed::is_signed_code(code) {
         actor.lock_grant(&mut tx, headers, EDIT).await?;
     }
     let signed = provider_signed::resolve(&mut tx, code).await?;
@@ -449,7 +449,7 @@ async fn configure_in_scope(
         (None, None) => return Err(invalid(format!("Unknown provider catalog code: {code}"))),
     };
     let existing: Option<Provider> = sqlx::query_as(&format!(
-        "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-codex' OR user_id = $2) FOR UPDATE"
+        "{SELECT} AND catalog_code = $1 AND ($1 <> 'openai-chatgpt' OR user_id = $2) FOR UPDATE"
     ))
     .bind(code)
     .bind(owner)
@@ -462,7 +462,7 @@ async fn configure_in_scope(
             sqlx::query_scalar("SELECT name FROM public.llm_providers WHERE deleted_at IS NULL")
                 .fetch_all(&mut *tx)
                 .await?;
-        let preferred = if code == CODEX {
+        let preferred = if code == CHATGPT {
             format!("{label} ({owner})")
         } else {
             label.to_owned()
@@ -507,7 +507,7 @@ pub(super) async fn update(
     let mut tx = state.pool.begin().await?;
     lock_writer_for_provider(&mut tx, actor, headers, id).await?;
     let mut provider = lock(&mut tx, headers, id).await?;
-    if provider.catalog_code.as_deref() == Some(CODEX) {
+    if provider.catalog_code.as_deref() == Some(CHATGPT) {
         let updated = personal::update(&mut tx, state, actor.user.id, provider, data).await?;
         crate::core::events::Fact::LlmProviderUpdated.commit(tx).await?;
         return Ok(updated);
@@ -523,7 +523,7 @@ pub(super) async fn update(
         }
         if let Some(provider_type) = data.provider_type {
             // Fixed personal OAuth identities can only be created via the catalog.
-            if provider_type == "openai_codex" {
+            if provider_type == "openai_chatgpt" {
                 return Err(invalid(
                     "Configure the ChatGPT subscription through its catalog entry",
                 ));
@@ -746,7 +746,7 @@ async fn apply_configuration(
         provider.is_active = active;
     }
     if let Some(mut configuration) = data.configuration {
-        if provider.catalog_code.as_deref() == Some(CODEX) {
+        if provider.catalog_code.as_deref() == Some(CHATGPT) {
             // Generic settings edits must preserve the separately managed card label.
             configuration.remove("connection_label");
             if let Some(label) = provider.configuration["connection_label"].as_str() {
@@ -769,7 +769,7 @@ async fn apply_configuration(
     if let Some(acknowledged) = data.subscription_acknowledged {
         provider.subscription_acknowledged = acknowledged;
     }
-    if provider.catalog_code.as_deref() == Some(CODEX) {
+    if provider.catalog_code.as_deref() == Some(CHATGPT) {
         match provider.user_id {
             Some(owner) => {
                 let active = crate::core::user::lock_active(tx, owner).await?;
@@ -882,7 +882,7 @@ async fn persist(
         transcription_base_url=$5, api_key=$6, management_api_key=$7, user_id=$8,
         subscription_acknowledged=$9, configuration=$10, is_active=$11,
         max_concurrent_calls=$12, oauth_credentials=$13, updated_at=now(), updated_by=$14,
-        oauth_device_challenge=CASE WHEN catalog_code='openai-codex' AND
+        oauth_device_challenge=CASE WHEN catalog_code='openai-chatgpt' AND
             (NOT $11 OR NOT $9 OR user_id IS DISTINCT FROM $8)
             THEN NULL ELSE oauth_device_challenge END
         WHERE id=$1 {RETURNING}"
@@ -919,7 +919,7 @@ async fn lock_writer_for_provider(
     .fetch_optional(&mut **tx)
     .await?;
     let code = code.flatten();
-    if code.as_deref() == Some(CODEX) {
+    if code.as_deref() == Some(CHATGPT) {
         personal::lock_editor(tx, actor, headers).await?;
     } else if code.as_deref().is_some_and(provider_signed::is_signed_code) {
         provider_signed::lock_writer(tx, actor, headers, EDIT).await?;
@@ -938,7 +938,7 @@ pub(super) async fn delete(
     let mut tx = state.pool.begin().await?;
     lock_writer_for_provider(&mut tx, actor, headers, id).await?;
     let provider = lock(&mut tx, headers, id).await?;
-    if provider.catalog_code.as_deref() == Some(CODEX) {
+    if provider.catalog_code.as_deref() == Some(CHATGPT) {
         personal::retire(&mut tx, actor.user.id, id).await?;
         crate::core::events::Fact::LlmProviderRemoved.commit(tx).await?;
         return Ok(());

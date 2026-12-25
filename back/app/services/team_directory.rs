@@ -254,6 +254,7 @@ pub(crate) async fn lock_policy_for(
     let (service_id, connection_id) =
         native_capabilities::lock_native_account(db, agent_id, code).await?;
     let capability = match action {
+        approval::Action::Connected(_) => return Err(InferenceError::Forbidden),
         approval::Action::Console(op) => op.tool().capability(),
         approval::Action::Browser(tool) => tool.capability(),
         approval::Action::SearchWeb => native_capabilities::search::SEARCH_WEB.capability(),
@@ -278,7 +279,11 @@ pub(crate) async fn lock_policy_for(
 
 pub(crate) async fn proposal_policy(db:&mut Transaction<'_,Postgres>,proposal:&approval::DirectoryApprovalProposal)
     -> Result<(PolicyScope, PolicyMode, PolicySource),InferenceError>{
-    if let approval::DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
+    if let approval::DirectoryApprovalInput::Connected(op,args,_)=&proposal.arguments {
+        let scope = proposal.scope;
+        let current = native_capabilities::policy(db, scope.service_id, scope.connection_id, op.capability(args)?).await?;
+        project_policy(scope.service_id, scope.connection_id, current)
+    } else if let approval::DirectoryApprovalInput::Mail(mail)=&proposal.arguments{
         let current=native_capabilities::policy(db,mail.service,mail.account,mail.operation().tool().capability()).await?;
         project_policy(mail.service,mail.account,current)
     }else{

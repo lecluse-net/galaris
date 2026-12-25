@@ -12,7 +12,7 @@ mod quota;
 
 use super::{
     configured_models,
-    provider_admin::{self, CODEX},
+    provider_admin::{self, CHATGPT},
     provider_catalog, provider_resources, provider_signed, provider_specialized,
 };
 use crate::{
@@ -46,7 +46,7 @@ const MODELS_LIST: &[&str] = &[
 pub(crate) fn chatgpt_routes() -> Router<AppState> {
     Router::new()
         .route(
-            "/api/llm-providers/catalog/openai-codex/concurrency",
+            "/api/llm-providers/catalog/openai-chatgpt/concurrency",
             put(set_capacity),
         )
         .route(
@@ -257,7 +257,7 @@ async fn catalog(
     let providers = provider_admin::list(&state.pool, false).await?;
     let mut items: Vec<Value> = provider_catalog::PROFILES.iter().map(|profile| {
         let connection = providers.iter().find(|p| p.catalog_code.as_deref() == Some(profile.code)
-            && (profile.code != CODEX || (p.user_id == Some(actor.user.id) && p.personal_present())));
+            && (profile.code != CHATGPT || (p.user_id == Some(actor.user.id) && p.personal_present())));
         json!({
             "key":format!("catalog:{}",profile.code), "code":profile.code,
             "display_name":profile.display_name, "provider_type":profile.provider_type,
@@ -445,7 +445,7 @@ async fn confirm_read(
         let mut current = provider_admin::lock(&mut tx, headers, selected.id).await?;
         // The Codex adapter checks the exact credential that obtained the
         // response, including a legitimate refresh after HTTP 401.
-        if selected.catalog_code.as_deref() == Some(CODEX)
+        if selected.catalog_code.as_deref() == Some(CHATGPT)
             && current.oauth_credentials != selected.oauth_credentials
             && let (Some(a), Some(b)) = (
                 current.oauth_credentials.as_deref(),
@@ -481,7 +481,7 @@ async fn discovery(
         .ok_or_else(|| provider_admin::missing(headers, id))?;
     // An ordinary connection may be inspected before activation, without
     // admitting inference or enabling model management.
-    if !p.is_active && (p.catalog_code.as_deref() == Some(CODEX) || p.signed_code().is_some()) {
+    if !p.is_active && (p.catalog_code.as_deref() == Some(CHATGPT) || p.signed_code().is_some()) {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "The provider is inactive",
@@ -566,7 +566,7 @@ async fn catalog_resources(
     let p = match provider_admin::read_catalog(&state.pool, &code, actor.user.id).await? {
         Some(p) => p,
         None if profile.auth_type == "optional_api_key" => provider_admin::preview(profile)?,
-        None if code == CODEX => {
+        None if code == CHATGPT => {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 crate::core::http::localized(
@@ -764,7 +764,7 @@ async fn test_connection(
         });
     }
     let name = profile.map(|p| p.display_name);
-    let count = if profile.is_some_and(|p| p.code == CODEX) {
+    let count = if profile.is_some_and(|p| p.code == CHATGPT) {
         if let Some(p) = &stored {
             bridge::openai::codex::catalog::models(&state, p.id, p.user_id)
                 .await
@@ -1081,12 +1081,12 @@ async fn device_reply(
             };
             if !editor
                 && (owner.is_some()
-                    || provider.catalog_code.as_deref() != Some(CODEX)
+                    || provider.catalog_code.as_deref() != Some(CHATGPT)
                     || (provider.user_id.is_none() && provider.chatgpt_configured))
             {
                 return Ok(missing());
             }
-            if provider.catalog_code.as_deref() != Some(CODEX) {
+            if provider.catalog_code.as_deref() != Some(CHATGPT) {
                 return Ok(provider_failure(
                     StatusCode::BAD_REQUEST,
                     "provider_authentication_unsupported",

@@ -333,7 +333,7 @@ impl Ticket {
     }
 
     fn join(context: Context, id: i32, code: Option<&str>) -> Self {
-        let provider = (code != Some("openai-codex")).then_some(id);
+        let provider = (code != Some("openai-chatgpt")).then_some(id);
         let notify = Arc::new(Notify::new());
         let mut all = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
         let queue = all.entry(provider).or_default();
@@ -485,7 +485,7 @@ async fn committed_capacity_rotates_contenders_and_survives_a_listener_gap() {
     let first = Ticket::embedded(Some(1), Uuid::new_v4(), provider);
     let second = Ticket::embedded(Some(2), Uuid::new_v4(), provider);
     let other = Ticket::embedded(None, Uuid::new_v4(), provider - 1);
-    let shared = Ticket::personal(3, 2, provider - 2, Some("openai-codex"));
+    let shared = Ticket::personal(3, 2, provider - 2, Some("openai-chatgpt"));
 
     assert!(first.try_turn());
     assert!(!second.try_turn());

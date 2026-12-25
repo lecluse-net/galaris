@@ -39,8 +39,8 @@ pub(super) async fn read(
             false,
         ));
     };
-    let codex = profile.code == CODEX;
-    if codex
+    let chatgpt = profile.code == CHATGPT;
+    if chatgpt
         && provider
             .oauth_credentials
             .as_deref()
@@ -52,8 +52,8 @@ pub(super) async fn read(
             localized(
                 &headers,
                 [
-                    "This Codex provider is not connected. Connect it with ChatGPT.",
-                    "Ce fournisseur Codex n’est pas connecté. Connectez-le avec ChatGPT.",
+                    "Connect your ChatGPT account to view usage limits.",
+                    "Connectez votre compte ChatGPT pour consulter les limites d’usage.",
                     "请先连接 ChatGPT。",
                 ],
             ),
@@ -77,7 +77,7 @@ pub(super) async fn read(
     ) {
         return Err(err);
     }
-    if codex {
+    if chatgpt {
         Ok(failure(
             status,
             "codex_quota_unavailable",

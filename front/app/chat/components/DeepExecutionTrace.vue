@@ -70,7 +70,7 @@ const props = defineProps<{
   controllable: boolean
 }>()
 const emit = defineEmits<{ stop: [] }>()
-const { t } = useI18n()
+const { t, te } = useI18n()
 const usage = computed(() => props.submission.usage)
 const stateKey = computed(() => props.submission.state === 'running' && props.submission.stop_requested
   ? 'chat.deep.stopping'
@@ -87,7 +87,8 @@ const failureText = computed(() => {
   if (failure?.code === 'http' && failure.http_status) {
     return t('chat.deep.failure.http', { status: failure.http_status })
   }
-  return t(`chat.deep.failure.${failure?.code === 'http' ? 'runtime' : failure?.code ?? 'unrecorded'}`)
+  const key = `chat.deep.failure.${failure?.code ?? 'unrecorded'}`
+  return failure?.code !== 'http' && te(key) ? t(key) : t('chat.deep.failure.runtime')
 })
 const summaryIcon = computed(() => failed.value ? 'error' : props.submission.approvals.length ? 'hourglass_top' : 'settings_suggest')
 const activity = computed(() => projectDeepActivity(props.events))

@@ -112,7 +112,7 @@ code, without a discovery request on every generation.
 | Provider | Main adaptation | Reference |
 |---|---|---|
 | OpenAI API | Astra: no sampling; GPT-5: version/effort restrictions; native token caps | [OpenAI](https://developers.openai.com/api/docs/guides/latest-model), [GPT-5.1](https://developers.openai.com/api/docs/models/gpt-5.1), [GPT-5.6](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.6) |
-| ChatGPT (`openai-codex`) | Additional endpoint restrictions, including temperature, top-p and output cap | `codex`, `test_codex_provider`; reproduced production rejection |
+| ChatGPT (`openai-chatgpt`) | Additional endpoint restrictions, including temperature, top-p and output cap | `codex`, `test_codex_provider`; reproduced production rejection |
 | Anthropic API | OpenAI compatibility without adjustable effort; generation-specific sampling, temperature ≤ 1, temperature/top-p exclusion | [Claude compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) |
 | DeepSeek | V4: separate Chat effort and thinking toggle; sampling removed with thinking; forced tools rejected with thinking | [Thinking](https://api-docs.deepseek.com/guides/thinking_mode/), [Responses](https://api-docs.deepseek.com/api/create-response/) |
 | Gemini | Gemini effort scale; disabling restricted to relevant models; temperature preserved | [Google compatibility](https://ai.google.dev/gemini-api/docs/openai) |

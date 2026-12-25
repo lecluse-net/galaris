@@ -1,7 +1,7 @@
 //! Read physical accounting for one admitted Claude invocation.
 
 use chrono::{DateTime, Utc};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -10,6 +10,31 @@ use crate::app::harness::contracts::{
 };
 
 use super::store::usage_for_calls;
+
+/// Older Deep events only recorded "provider". Refine them only for the
+/// owner and an unambiguous single call, without exposing receipt contents.
+pub(crate) async fn deep_schema_rejections(
+    db: &mut sqlx::PgConnection,
+    requester: i32,
+    submissions: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    if submissions.is_empty() {
+        return Ok(Vec::new());
+    }
+    sqlx::query_scalar(
+        "SELECT c.deep_submission_id FROM public.llm_calls c
+         WHERE c.deep_submission_id = ANY($1) AND c.requester_user_id=$2 AND c.deleted_at IS NULL
+         GROUP BY c.deep_submission_id
+         HAVING count(*)=1 AND bool_and(c.status='failed' AND EXISTS (
+             SELECT FROM public.llm_call_events e WHERE e.call_id=c.id AND e.payload->>'kind'='result'
+             AND e.payload#>>'{result,metadata,provider_error_code}'='invalid_function_parameters'
+         ))",
+    )
+    .bind(submissions)
+    .bind(requester)
+    .fetch_all(db)
+    .await
+}
 
 pub(crate) struct EmbeddedReceiptScope {
     run_id: Uuid,
@@ -120,6 +145,32 @@ impl EmbeddedReceiptScope {
                     .map_err(|_| InferenceError::Storage)?,
             )
         };
+        // Only the last call of this signed attempt can explain a failed
+        // Deep turn. An earlier rejection may already have been recovered.
+        if deep_submission_id.is_some()
+            && !result.success
+            && let Some((call, status, _)) = rows.last()
+            && status == "failed"
+        {
+            let metadata: Option<Value> = sqlx::query_scalar(
+                "SELECT coalesce(payload#>'{result,metadata}', '{}'::jsonb) FROM public.llm_call_events
+                 WHERE call_id=$1 AND payload->>'kind'='result'
+                 ORDER BY sequence DESC LIMIT 1",
+            )
+            .bind(call)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|_| InferenceError::Storage)?;
+            if let Some(metadata) = metadata {
+                result.metadata.insert("provider_call_failed".into(), json!(true));
+                if let Some(status @ 400..=599) = metadata["provider_http_status"].as_u64() {
+                    result.metadata.insert("provider_http_status".into(), json!(status));
+                }
+                if let Some(code) = metadata["provider_error_code"].as_str() {
+                    result.metadata.insert("provider_error_code".into(), json!(code));
+                }
+            }
+        }
         transaction
             .commit()
             .await

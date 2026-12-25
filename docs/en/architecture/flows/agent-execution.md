@@ -556,7 +556,7 @@ rehydration and the distinction from future generic effect authorization.
 
 ## Requester authority
 
-A personal `openai-codex` connection requires an active Galaris owner.
+A personal `openai-chatgpt` connection requires an active Galaris owner.
 A catalogue entry can refer to a shared template. The LLM facade resolves
 the requester’s connection and verifies access before each call. For private
 Chat it checks the room, its participants, incoming messages and the round

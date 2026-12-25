@@ -113,7 +113,7 @@ async fn selector_rows(db: impl PgExecutor<'_>) -> Result<Vec<Selector>, sqlx::E
         AS x(position,usage,capability,model_id)
         JOIN public.llms l ON l.id=x.model_id AND l.deleted_at IS NULL
         JOIN public.llm_providers c ON c.id=l.llm_provider_id AND c.deleted_at IS NULL
-            AND (c.is_active OR (x.capability='chat' AND c.catalog_code='openai-codex'))
+            AND (c.is_active OR (x.capability='chat' AND c.catalog_code='openai-chatgpt'))
         WHERE l.primary_capability=x.capability OR l.service_capabilities ? x.capability
         ORDER BY p.code,x.position",
     )

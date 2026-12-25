@@ -13,6 +13,7 @@ pub(crate) struct ToolTurn {
     pub(in crate::app::llm) client_schemas:
         std::collections::BTreeMap<String, Arc<jsonschema::Validator>>,
     pub preserve_client_history: bool,
+    pub(in crate::app::llm) embedded_catalogue: bool,
     pub definitions: Vec<(String, String, Value)>,
     pub history: Vec<Arc<Message>>,
     // Outside history: one physical request only, never a checkpoint or retry transcript.
@@ -24,7 +25,7 @@ impl ToolTurn {
     /// Rig applies strictness to the whole catalogue. A single open dictionary
     /// or optional argument must survive projection, even for a text-only reply.
     pub(super) fn needs_relaxed_schema(&self) -> bool {
-        !self.preserve_client_history
+        (!self.preserve_client_history || self.embedded_catalogue)
             && self.definitions.iter().any(|(_, _, schema)| {
                 !structured_tools::strict_compatible(schema)
             })

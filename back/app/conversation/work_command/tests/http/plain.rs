@@ -833,7 +833,7 @@ async fn submit_work(
             if revoke {
                 let revoked = sqlx::query(
                     "UPDATE llm_providers SET is_active=false
-                     WHERE user_id=$1 AND catalog_code='openai-codex' AND is_active",
+                     WHERE user_id=$1 AND catalog_code='openai-chatgpt' AND is_active",
                 )
                 .bind(source.requester)
                 .execute(&pool)

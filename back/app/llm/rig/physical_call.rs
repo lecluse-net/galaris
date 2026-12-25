@@ -155,6 +155,15 @@ impl<'a> PhysicalRigCall<'a> {
         self.evidence.rejection.lock().ok()?.code.clone()
     }
 
+    pub(in crate::app::llm) fn record_rejection(&self, metadata: &mut serde_json::Map<String, Value>) {
+        if let Some(status) = self.upstream_error_status() {
+            metadata.insert("provider_http_status".into(), status.into());
+        }
+        if let Some(code) = self.upstream_error_code() {
+            metadata.insert("provider_error_code".into(), Value::String(code));
+        }
+    }
+
     fn is_codex_unauthorized(&self, reason: ProfileFallbackReason) -> bool {
         matches!(self.driver.protocol, RigProtocol::Codex { .. })
             && reason == ProfileFallbackReason::Http(401)

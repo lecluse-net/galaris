@@ -29,10 +29,10 @@ pub(crate) const API_PROFILE: ProviderProfile = ProviderProfile {
     management_key_url: None,
 };
 
-pub(crate) const CODEX_PROFILE: ProviderProfile = ProviderProfile {
-    code: "openai-codex",
+pub(crate) const CHATGPT_PROFILE: ProviderProfile = ProviderProfile {
+    code: "openai-chatgpt",
     display_name: "OpenAI — ChatGPT",
-    provider_type: "openai_codex",
+    provider_type: "openai_chatgpt",
     auth_type: "oauth_device",
     base_url: "https://chatgpt.com/backend-api/codex",
     token_url: None,

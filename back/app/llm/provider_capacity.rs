@@ -14,7 +14,7 @@ pub(super) async fn limit(db: &mut PgConnection) -> Result<i32, sqlx::Error> {
         "SELECT coalesce(
             (SELECT max_concurrent_calls FROM llm_chatgpt_settings WHERE id = 1),
             (SELECT max_concurrent_calls FROM llm_providers
-              WHERE catalog_code = 'openai-codex' AND deleted_at IS NULL
+              WHERE catalog_code = 'openai-chatgpt' AND deleted_at IS NULL
                 AND max_concurrent_calls IS NOT NULL ORDER BY id LIMIT 1), 10)",
     )
     .fetch_one(db)
