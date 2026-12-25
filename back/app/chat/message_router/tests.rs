@@ -361,6 +361,27 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
         .unwrap(),
         0
     );
+    // Historical internal addresses may have their own card, distinct from
+    // the account card. Neither should receive this private conversation.
+    let cards = [Uuid::new_v4(), Uuid::new_v4()];
+    for (card, channel) in [(cards[0], false), (cards[1], true)] {
+        sqlx::query(
+            "WITH item AS (
+                INSERT INTO memory_items(id,owner_agent_id,resource_id,content_hash,
+                    source_managed,managed_source_kind,managed_source_ref,read_only)
+                VALUES ($1,$2,$1::uuid::text,repeat('a',64),true,'messenger_contact',$1::uuid::text,true)
+                RETURNING id)
+             INSERT INTO memory_contact_identities
+                (id,owner_agent_id,contact_item_id,identity_kind,namespace,external_id,galaris_user_id)
+             SELECT gen_random_uuid(),$2,id,
+                CASE WHEN $4 THEN 'messenger' ELSE 'galaris_user' END,
+                CASE WHEN $4 THEN 'internal' ELSE 'galaris' END,
+                CASE WHEN $4 THEN 'user:' ELSE '' END || $3::integer::text,
+                CASE WHEN NOT $4 THEN $3 END FROM item",
+        )
+        .bind(card).bind(agent_id).bind(owner).bind(channel)
+        .execute(&pool).await.unwrap();
+    }
     let drafts = draft_http::prepare(
         &pool,
         &client,
@@ -462,13 +483,29 @@ async fn postgres_chat_text_post_reserves_one_inference_and_journals_its_reply()
          WHERE c.id = $1 AND m.messenger_room_id = $2 AND m.connection_id = $3 AND m.service_id = $4",
     ).bind(round).bind(room).bind(connection_id).bind(service_id).fetch_one(&pool).await.unwrap();
     assert_eq!(reply_text, "Réponse synthétique");
+    let isolated: bool = sqlx::query_scalar(
+        "SELECT r.contact_memory_item_id IS NULL
+            AND NOT EXISTS (SELECT FROM messenger_messages m WHERE m.messenger_room_id=r.room_id
+                            AND m.contact_memory_item_id IS NOT NULL)
+            AND (SELECT count(DISTINCT contact_item_id) FROM memory_contact_identities
+                 WHERE owner_agent_id=$2 AND contact_item_id=ANY($3))=2
+         FROM conversation_rounds r WHERE r.id=$1",
+    ).bind(round).bind(agent_id).bind(&cards[..]).fetch_one(&pool).await.unwrap();
+    assert!(isolated);
     activity.check_finished(&client, sequence, reply_id).await;
     assert_eq!(prompts.lock().unwrap().len(), 1);
+    // A single, unambiguous card is not a reason to attach a Chat either.
+    sqlx::query("DELETE FROM memory_contact_identities WHERE contact_item_id=$1")
+        .bind(cards[1]).execute(&pool).await.unwrap();
     let followup = json!({"client_message_id":drafts.followup_id,"text":"Précise.","reply_to_message_id":reply_id,
         "draft_revision": drafts.followup_revision, "draft_file_keys": []});
     let (status, receipt) = send(&client, &endpoint, Some(&drafts.primary), &followup).await;
     assert_eq!(status, StatusCode::CREATED, "{receipt:?}");
     assert_eq!(receipt["reply_to"], reply_remote);
+    assert!(sqlx::query_scalar::<_, bool>(
+        "SELECT contact_memory_item_id IS NULL FROM messenger_messages WHERE id=$1",
+    ).bind(serde_json::from_value::<Uuid>(receipt["id"].clone()).unwrap())
+     .fetch_one(&pool).await.unwrap());
     drafts.assert_cleared(&client).await;
     let (_, second) = queued(&pool, room).await;
     worker::execute(

@@ -667,7 +667,9 @@ async fn submit(
     }
     let source = super::desktop_screen::live_source(&mut db, actor, desktop).await?;
     let message_id =
-        journal::insert_with_work(&mut db, &target, input, image.as_ref(), work, source)
+        journal::insert_with_work(
+            &mut db, &target, input, image.as_ref(), direct_work.is_some().then_some(work), source,
+        )
             .await
             .map_err(Rejection::Inference)?
             .ok_or(Rejection::IdConflict)?;

@@ -703,7 +703,7 @@ pub(crate) async fn insert(
     input: &TextInput<'_>,
     image: Option<&ImageBinding>,
 ) -> Result<Option<Uuid>, InferenceError> {
-    insert_with_work(db, target, input, image, WorkInput::default(), None).await
+    insert_with_work(db, target, input, image, None, None).await
 }
 
 pub(crate) async fn insert_with_work(
@@ -711,7 +711,7 @@ pub(crate) async fn insert_with_work(
     target: &Target,
     input: &TextInput<'_>,
     image: Option<&ImageBinding>,
-    work: WorkInput<'_>,
+    work: Option<WorkInput<'_>>,
     desktop: Option<Uuid>,
 ) -> Result<Option<Uuid>, InferenceError> {
     let mut metadata = json!({
@@ -745,14 +745,20 @@ pub(crate) async fn insert_with_work(
     if let Some(source) = desktop {
         metadata["chat_desktop_screen_source"] = json!(source);
     }
-    work.write_to(&mut metadata);
+    // The room already identifies the agent and the authenticated sender.
+    // Only an explicit Work command carries a contact into task tracking.
+    let contact = if let Some(work) = work {
+        work.write_to(&mut metadata);
+        chat_contact(db, target.agent_id, target.requester).await?
+    } else {
+        None
+    };
     if !input.resource_uris.is_empty() {
         metadata["resource_uris"] = json!(input.resource_uris);
     }
     if let Some(image) = image {
         metadata["rust_native_image"] = json!(image);
     }
-    let contact = chat_contact(db, target.agent_id, target.requester).await?;
     // The round and inference reservation must finish in this transaction. No
     // committed inbound row can remain waiting for a separate admission.
     let id = sqlx::query_scalar(

@@ -54,7 +54,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
         context_hash: None,
         context_service: None,
     };
-    let id = insert_with_work(&mut db, &target, &input, None, WorkInput::default(), None)
+    let id = insert_with_work(&mut db, &target, &input, None, None, None)
         .await?
         .unwrap();
     // Simulate the former journal commit before the dispatch signal.
@@ -198,7 +198,7 @@ async fn postgres_internal_admission_recovery() -> Result<(), Box<dyn std::error
             ..input
         },
         None,
-        WorkInput::default(),
+        None,
         None,
     )
     .await?

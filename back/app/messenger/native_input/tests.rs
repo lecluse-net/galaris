@@ -98,7 +98,7 @@ async fn postgres_work_message_controls_and_receipt_replay_survive_the_rename()
         requested: true,
         reasoning_effort_override: Some("medium"),
     };
-    let message = insert_with_work(&mut db, &target, &input, None, controls, None).await?.unwrap();
+    let message = insert_with_work(&mut db, &target, &input, None, Some(controls), None).await?.unwrap();
     let stored = existing(&mut db, &target, input.client_id).await?.unwrap();
     assert_eq!(stored.id, message);
     assert!(stored.matches(&target, &input, controls));
@@ -110,7 +110,7 @@ async fn postgres_work_message_controls_and_receipt_replay_survive_the_rename()
     };
     assert!(!stored.matches(&target, &input, different_controls));
     assert_eq!(stored.receipt(&target).text, "Write a synthetic summary.");
-    assert!(insert_with_work(&mut db, &target, &input, None, controls, None).await?.is_none());
+    assert!(insert_with_work(&mut db, &target, &input, None, Some(controls), None).await?.is_none());
 
     let (round_id, link_id, work_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let reply = || Reply {
