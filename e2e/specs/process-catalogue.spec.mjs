@@ -122,3 +122,49 @@ test('the production process catalogue creates a process and loads its execution
   await expect(page.getByRole('textbox', { name: /^(Title|Titre)$/ })).toHaveValue(title)
   expect(errors()).toEqual([])
 })
+
+test('a saved BPMN with a calendar date and an unassigned task reopens in the editor', async ({ page, request }, testInfo) => {
+  const errors = collectPageErrors(page)
+  const fixture = await seedAccount()
+  await page.goto('/user/login')
+  await page.locator('input[type=email]').fill(fixture.email)
+  await page.locator('input[type=password]').fill(fixture.password)
+  const login = page.waitForResponse(response => response.url().endsWith('/api/auth/login-json'))
+  await page.locator('button[type=submit]').click()
+  const headers = { Authorization: `Bearer ${(await (await login).json()).access_token}` }
+  await expect(page.locator('input[type=password]')).toHaveCount(0)
+  const xml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:g="https://galaris.ai/bpmn/v1" targetNamespace="urn:synthetic">
+    <process id="example" isExecutable="true">
+      <extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","variables":[
+        {"name":"day","type":"date","nullable":false}]}</g:workflow></extensionElements>
+      <startEvent id="begin"><extensionElements><g:variables>{"inputs":["day"]}</g:variables>
+        <g:config>{}</g:config></extensionElements></startEvent>
+      <task id="review" name="Review sample"><extensionElements>
+        <g:config>{"actor":null,"prompt":"Review the sample"}</g:config>
+      </extensionElements></task>
+      <endEvent id="finish"/>
+      <sequenceFlow id="enter" sourceRef="begin" targetRef="review"/>
+      <sequenceFlow id="leave" sourceRef="review" targetRef="finish"/>
+    </process></definitions>`
+  const created = await request.post('/api/processes/internal/definitions', {
+    headers, data: { agent_id: fixture.agent_id, owner: 'user', title: 'Calendar review', xml },
+  })
+  expect(created.ok(), await created.text()).toBeTruthy()
+  const { code } = await created.json()
+  await page.goto(`/process/internal/${code}`)
+  const review = page.getByRole('button', { name: 'Review sample · review' })
+  await expect(review).toBeVisible()
+  await page.getByRole('textbox', { name: /^(Title|Titre)$/ }).fill('Updated calendar review')
+  const saving = page.waitForResponse(response => response.request().method() === 'PUT'
+    && response.url().endsWith(`/api/processes/internal/definitions/${code}`))
+  await page.getByRole('button', { name: /^(Save|Enregistrer)$/ }).click()
+  const saved = await saving
+  expect(saved.ok(), await saved.text()).toBeTruthy()
+  expect((await saved.json()).graph.variables[0].type).toBe('date')
+  await page.reload()
+  await expect(review).toBeVisible()
+  await expect(page.getByRole('textbox', { name: /^(Title|Titre)$/ })).toHaveValue('Updated calendar review')
+  await page.screenshot({ path: testInfo.outputPath('calendar-review.png'), animations: 'disabled' })
+  expect(errors()).toEqual([])
+})

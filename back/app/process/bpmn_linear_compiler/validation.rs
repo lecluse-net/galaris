@@ -63,6 +63,31 @@ fn activity_config(kind: &str, mut config: Value) -> Option<Value> {
     Some(config)
 }
 
+// Older editors wrote an explicit null for an unassigned agent task or a
+// code decision. Normalize only the editor's copy, never the launch input.
+fn normalize_optional_actors(elements: &mut [Element]) -> Option<()> {
+    for item in elements {
+        if !item.is(BPMN, "task") && !item.is(BPMN, "exclusiveGateway") {
+            continue;
+        }
+        let Some(config) = item.items.iter_mut()
+            .find(|e| e.is(BPMN, "extensionElements"))
+            .and_then(|e| e.items.iter_mut().find(|e| e.is(GALARIS, "config")))
+            .filter(|e| e.text.contains("null"))
+        else {
+            continue;
+        };
+        let mut fields: BTreeMap<String, Value> = serde_json::from_str(&config.text).ok()?;
+        if fields.get("actor").is_some_and(Value::is_null)
+            && (item.name == "task" || fields.get("mode").is_some_and(|mode| mode == "code"))
+        {
+            fields.remove("actor");
+            config.text = serde_json::to_string(&fields).ok()?;
+        }
+    }
+    Some(())
+}
+
 fn graph(data: &Value) -> Option<Workflow> {
     let mut fields = data.as_object()?.clone();
     let nodes: Vec<InputNode> = serde_json::from_value(fields.remove("nodes")?).ok()?;
@@ -139,6 +164,7 @@ fn graph(data: &Value) -> Option<Workflow> {
         }
         elements.push(item);
     }
+    normalize_optional_actors(&mut elements)?;
     let mut result = scope(&elements, settings, None, None, &mut Scopes::default(), &BTreeMap::new())?;
     for (node, (x, y, width)) in result.nodes.iter_mut().zip(positions) {
         node.x = x;
@@ -175,7 +201,10 @@ pub(in crate::app::process) fn validate(data: &Value) -> Option<Value> {
         if let Some(graph) = event_graph(xml) {
             return Some(json!({"valid":true,"diagnostics":[],"graph":graph}));
         }
-        compile_with_admission(xml, false)?
+        let mut root = prepared_root(xml)?;
+        let process = root.items.iter_mut().find(|e| e.is(BPMN, "process"))?;
+        normalize_optional_actors(&mut process.items)?;
+        compile_root(root, false)?
     };
     // Registered calls require a separate access check on each target.
     // Neither target names nor their availability are exposed here.

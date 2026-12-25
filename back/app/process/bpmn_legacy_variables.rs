@@ -21,6 +21,7 @@ enum Kind {
     Bool,
     Array,
     Object,
+    Date,
     Datetime,
     #[serde(rename = "File")]
     File,
@@ -107,8 +108,8 @@ fn typed_value(value: &Value, depth: u8, remaining: &mut usize) -> Option<Kind> 
         Kind::String => raw.is_string(),
         Kind::Bool => raw.is_boolean(),
         Kind::Datetime => raw.as_str().is_some_and(timers::data_datetime),
-        // Resource references are only admitted as top-level declarations.
-        Kind::File => false,
+        // These declarations use the shared Process validator below.
+        Kind::Date | Kind::File => false,
         Kind::Array => raw
             .as_array()?
             .iter()
@@ -146,7 +147,7 @@ impl Registry {
             {
                 return None;
             }
-            if variable.kind == Kind::File {
+            if matches!(variable.kind, Kind::Date | Kind::File) {
                 if !super::call_profile::declarations(&[serde_json::to_value(variable).ok()?]) {
                     return None;
                 }

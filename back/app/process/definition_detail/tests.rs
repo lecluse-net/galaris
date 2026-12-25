@@ -121,3 +121,86 @@ pub(in crate::app::process) async fn verify(
     .unwrap();
     assert_eq!(get(editor).await.unwrap().status(), StatusCode::FORBIDDEN);
 }
+
+fn editor_graph(xml: &str) -> Value {
+    let detail = super::Saved {
+        metadata: json!({"can_write":true}),
+        xml: xml.into(),
+        sources: None,
+    }
+    .response();
+    assert_eq!(detail["xml"], xml);
+    let graph = &detail["graph"];
+    assert!(graph.is_object(), "saved BPMN should have a diagram");
+    assert_eq!(detail["declared_executable"], true);
+    let saved = super::validation::authoring::prepare("example", &json!({"graph":graph}))
+        .expect("the editor can save the recovered diagram");
+    assert_eq!(super::compiled(&saved).unwrap()["graph"], *graph);
+    graph.clone()
+}
+
+#[test]
+fn historical_editor_preserves_calendar_dates_and_file_inputs() {
+    let xml = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+        xmlns:g="https://galaris.ai/bpmn/v1" targetNamespace="urn:detail">
+        <process id="example" isExecutable="true">
+            <extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2","variables":[
+                {"name":"day","type":"date","nullable":false},
+                {"name":"sheet","type":"File","nullable":true,"mime_type":"application/pdf"}
+            ]}</g:workflow></extensionElements>
+            <startEvent id="begin"><extensionElements>
+                <g:variables>{"inputs":["day","sheet"],"outputs":[]}</g:variables>
+                <g:config>{}</g:config>
+            </extensionElements></startEvent>
+            <endEvent id="finish"/>
+            <sequenceFlow id="done" sourceRef="begin" targetRef="finish"/>
+        </process></definitions>"#;
+    let graph = editor_graph(xml);
+    assert_eq!(graph["variables"][0]["type"], "date");
+    assert_eq!(graph["variables"][1]["mime_type"], "application/pdf");
+    assert_eq!(graph["nodes"][0]["inputs"], json!(["day", "sheet"]));
+    let mut draft = json!({"graph":graph});
+    draft["graph"]["variables"][0]["default"] = json!({"type":"date","value":"2024-02-29"});
+    assert!(super::validation::validate(&draft).is_some());
+    draft["graph"]["variables"][0]["default"]["value"] = json!("2025-02-29");
+    assert!(super::validation::validate(&draft).is_none());
+}
+
+#[test]
+fn historical_editor_reads_unassigned_tasks_and_code_decisions() {
+    let xml = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+        xmlns:g="https://galaris.ai/bpmn/v1" targetNamespace="urn:detail"
+        xmlns:di="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC">
+        <process id="example" isExecutable="true">
+            <extensionElements><g:workflow>{"schema_version":"galaris.bpmn/v2"}</g:workflow></extensionElements>
+            <startEvent id="begin"/>
+            <task id="review"><extensionElements>
+                <g:config>{"actor":null,"prompt":"Review the sample"}</g:config>
+            </extensionElements></task>
+            <exclusiveGateway id="check"><extensionElements>
+                <g:config>{"actor":null,"mode":"code","prompt":"","code":"return True"}</g:config>
+            </extensionElements></exclusiveGateway>
+            <endEvent id="accepted"/><endEvent id="declined"/>
+            <sequenceFlow id="enter" sourceRef="begin" targetRef="review"/>
+            <sequenceFlow id="next" sourceRef="review" targetRef="check"/>
+            <sequenceFlow id="yes" sourceRef="check" targetRef="accepted">
+                <conditionExpression>decision</conditionExpression>
+            </sequenceFlow>
+            <sequenceFlow id="no" sourceRef="check" targetRef="declined"/>
+        </process>
+        <di:BPMNDiagram id="diagram"><di:BPMNPlane id="plane" bpmnElement="example">
+            <di:BPMNShape id="shape" bpmnElement="review"><dc:Bounds x="120" y="80" width="220" height="70"/></di:BPMNShape>
+        </di:BPMNPlane></di:BPMNDiagram></definitions>"#;
+    let graph = editor_graph(xml);
+    assert_eq!(graph["nodes"][1]["diagram_width"], 220.0);
+    assert_eq!(graph["nodes"][2]["config"]["code"], "return True");
+    assert_eq!(graph["flows"][2]["condition"], "decision");
+    assert!(super::compiled(&xml.replacen("null", "\"unknown\"", 1)).is_none());
+    let mut draft = json!({"graph":graph});
+    draft["graph"]["nodes"][2]["config"] = json!({"mode":"human","actor":null,"prompt":"Accept?"});
+    assert!(super::validation::validate(&draft).is_none());
+    draft["graph"]["actors"] = json!([{"id":"reviewer","name":"Reviewer","kind":"human"}]);
+    draft["graph"]["nodes"][2]["config"]["actor"] = json!("reviewer");
+    let saved = super::validation::authoring::prepare("example", &draft).unwrap();
+    assert_eq!(editor_graph(&saved)["nodes"][2]["config"]["actor"], "reviewer");
+}

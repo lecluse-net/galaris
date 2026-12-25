@@ -97,7 +97,7 @@
               </template>
               <span v-if="!isEvent(node) && !isGateway(node) && (!markedSubprocess(node) || node.title)" class="node-copy">
                 <strong>{{ node.title || t('nativeProcesses.untitledActivity') }}</strong>
-                <span v-if="!markedSubprocess(node)" class="node-kind">{{ activityTypeLabel(node) }}</span>
+                <span v-if="!structureOnly && !markedSubprocess(node)" class="node-kind">{{ activityTypeLabel(node) }}</span>
               </span>
               <ProcessActivityMarker v-if="markedSubprocess(node) || loopMarker(node)" :embedded="Boolean(node.body)"
                 :loop="loopMarker(node)" class="node-activity-marker" />
@@ -229,10 +229,11 @@ import ProcessMultipleMarker from './ProcessMultipleMarker.vue'
 import ProcessNodeFrame from './ProcessNodeFrame.vue'
 import { solaireCss } from '@/core/util'
 const props = withDefaults(defineProps<{ modelValue: BpmnGraph; readonly?: boolean; showGuide?: boolean; autoFit?: boolean; embedded?: boolean; allowMultipleStarts?: boolean; inspectorLabel?: string; selected?: string | null; selectedFlow?: string | null;
-  statuses?: Record<string, string>; overlays?: Record<string, string> }>(), { readonly: false, showGuide: true, selected: null, selectedFlow: null, statuses: () => ({}), overlays: () => ({}) })
+  structureOnly?: boolean; statuses?: Record<string, string>; overlays?: Record<string, string> }>(), { readonly: false, showGuide: true, selected: null, selectedFlow: null, statuses: () => ({}), overlays: () => ({}) })
 const emit = defineEmits<{ 'update:modelValue': [graph: BpmnGraph]; select: [id: string]; flow: [id: string]; remove: [id: string]; removeFlow: [id: string]; dismiss: [kind: 'node' | 'flow', id: string] }>()
 const { t } = useI18n()
 const nodeActors = computed(() => {
+  if (props.structureOnly) return {}
   const actors = new Map(processActors(props.modelValue).map(actor => [actor.id, actor]))
   const nodes = [...props.modelValue.nodes, ...props.modelValue.flows.flatMap(flow => flow.branch_wait ? [flow.branch_wait.node] : [])]
   return Object.fromEntries(nodes.filter(node => !automaticActivity(node)).map(node => {
@@ -268,7 +269,8 @@ const caseWhenNodes = computed(() => new Set(props.modelValue.nodes.filter(caseW
 const openHandle = ref<string | null>(null)
 const nodeTitle = (node: BpmnNode): string => node.title || node.link_event?.name || t(nodeKindLabelKey(node))
 const isEvent = (node: BpmnNode): boolean => node.kind === 'start' || node.kind === 'end' || isAttachedEvent(node) || isIntermediateEvent(node)
-const nodeIcon = (node: BpmnNode): string => node.synchronization ? 'call_merge'
+const nodeIcon = (node: BpmnNode): string => props.structureOnly && !isEvent(node) && !isGateway(node) ? ''
+  : node.synchronization ? 'call_merge'
   : node.exclusive_gateway ? (node.exclusive_gateway.marker_visible ? 'close' : '') : node.end_event === 'terminate' ? 'circle'
   : node.end_event === 'error' || node.start_event === 'error' ? 'bolt'
   : node.end_event === 'message' ? 'email'

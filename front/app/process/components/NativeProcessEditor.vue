@@ -56,7 +56,8 @@
           <template v-if="editable" #action><q-btn outline color="primary"  :label="t('nativeProcesses.variables.upgrade')" @click="upgradeProfile" /></template>
         </q-banner>
         <q-banner v-for="diagnostic in definition?.diagnostics" :key="diagnostic.node + diagnostic.code">{{ diagnostic.node }} · {{ t(diagnostic.code === 'remote_python_unavailable' ? 'nativeProcesses.remotePythonUnavailable' : diagnostic.code === 'isolated_runner_unavailable' ? 'nativeProcesses.codeUnavailable' : 'nativeProcesses.programUnavailable') }}</q-banner>
-        <q-banner v-if="!hasDiagram">{{ t('nativeProcesses.historicalBpmn') }}</q-banner>
+        <BpmnCanvas v-if="savedDiagram" :model-value="savedDiagram" readonly auto-fit :show-guide="false" structure-only />
+        <q-banner v-else-if="!hasDiagram">{{ t('nativeProcesses.historicalBpmn') }}</q-banner>
         <div v-else class="editor-workspace">
           <div class="editor-diagram">
             <q-breadcrumbs v-if="bodyPath.length" class="q-mb-sm"><q-breadcrumbs-el :label="title || t('nativeProcesses.editor')" @click="setBodyPath([])" />
@@ -471,7 +472,9 @@
               <div v-else-if="pastRevision">
                 <BpmnCanvas v-if="pastRevision.graph" :key="`${pastRevision.revision}-saved`" :model-value="pastRevision.graph"
                   readonly :show-guide="false" :agents="agents" :humans="humans" />
-                <q-banner v-else>
+                <BpmnCanvas v-else-if="revisionDiagram" :key="pastRevision.revision" :model-value="revisionDiagram"
+                  readonly auto-fit :show-guide="false" structure-only />
+                <q-banner v-if="!pastRevision.graph">
                   {{ t('nativeProcesses.historicalBpmn') }}
                   <template #action>
                     <q-btn outline color="primary" icon="download" :label="t('nativeProcesses.downloadBpmn')"
@@ -534,6 +537,7 @@ import { AgentConversationPanel, CodeEditor, conversationPanel, documentResource
 import { AgentAvatar } from '@/app/agent'
 import { OwnerSelect, ownerKey, ResourceSharingPanel, type OwnerOption, type SharingDraft, type SharingState as DocumentSharing, type SharingUpdate as DocumentSharingLevelUpdate } from '@/app/share'
 import BpmnCanvas from './BpmnCanvas.vue'
+import { savedBpmnDiagram } from '../savedBpmnDiagram'
 import NativeRunsTable from './NativeRunsTable.vue'
 import ProcessSharingDraft from './ProcessSharingDraft.vue'
 import ProcessVariableDeclarations from './ProcessVariableDeclarations.vue'
@@ -556,6 +560,7 @@ const props = withDefaults(defineProps<{ code?: string | null }>(), { code: null
 const { t, locale } = useI18n(), router = useRouter(), $q = useQuasar(), privileges = usePrivilegeStore()
 const definition = shallowRef<NativeDefinition | null>(null), graph = shallowRef(emptyGraph()), title = ref('')
 const hasDiagram = computed(() => definition.value?.graph !== null)
+const savedDiagram = computed(() => definition.value?.graph === null ? savedBpmnDiagram(definition.value.xml) : null)
 const description = ref('')
 const agents = ref<ProcessAgentOption[]>([]), launcherAgentId = ref<number | null>(null)
 const ownerOptions = ref<OwnerOption[]>([]), ownerSelection = ref('')
@@ -605,6 +610,7 @@ const historyColumns = computed<QTableColumn[]>(() => [
   { name: 'revision', label: t('nativeProcesses.historyRevision'), field: 'revision', align: 'left', format: value => t('nativeProcesses.revision', { revision: value }) },
 ])
 const pastRevision = shallowRef<{ revision: number; graph: BpmnGraph | null; xml: string } | null>(null)
+const revisionDiagram = computed(() => pastRevision.value?.graph === null ? savedBpmnDiagram(pastRevision.value.xml) : null)
 const selectedRevision = ref<number | null>(null), revisionLoading = ref(false), revisionError = ref(false)
 const invalidDrafts = ref<Record<string, boolean>>({})
 const drafts = ref<Record<string, string>>({})

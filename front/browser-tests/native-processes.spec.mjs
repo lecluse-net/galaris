@@ -384,6 +384,7 @@ async function definitionFixtures(page, writable, kind = 'task', typed = false, 
   }
   if (kind === 'tool_call') definition.graph.nodes[1].config = { tool: 'synthetic_tool' }
   if (declarations.graph) definition.graph = declarations.graph
+  if (declarations.savedXml) Object.assign(definition, { graph: null, xml: declarations.savedXml })
   await jsonRoute(page, '**/api/processes/internal/agents', [{ id: 7, label: 'Synthetic agent' }])
   await jsonRoute(page, '**/api/processes/internal/owner-options', [
     { kind: 'user', id: 1, label: 'Synthetic owner', is_current_user: true },
@@ -400,6 +401,54 @@ async function definitionFixtures(page, writable, kind = 'task', typed = false, 
   })
   return writes
 }
+
+test('saved BPMN without an editable graph shows the original diagram without enabling writes', async ({ page }, testInfo) => {
+  const savedXml = `<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:d="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:c="http://www.omg.org/spec/DD/20100524/DC">
+    <process id="example"><startEvent id="begin" name="Begin"/>
+      <task id="review" name="Review sample"/><endEvent id="end" name="Done"/>
+      <sequenceFlow id="enter" sourceRef="begin" targetRef="review"/>
+      <sequenceFlow id="leave" sourceRef="review" targetRef="end"/>
+    </process>
+    <d:BPMNDiagram><d:BPMNPlane bpmnElement="example">
+      <d:BPMNShape bpmnElement="begin"><c:Bounds x="60" y="80" width="50" height="50"/></d:BPMNShape>
+      <d:BPMNShape bpmnElement="review"><c:Bounds x="310" y="80" width="180" height="70"/></d:BPMNShape>
+      <d:BPMNShape bpmnElement="end"><c:Bounds x="580" y="80" width="50" height="50"/></d:BPMNShape>
+    </d:BPMNPlane></d:BPMNDiagram></definitions>`
+  const writes = await definitionFixtures(page, true, 'task', true, { savedXml }, 3)
+  const historyUrl = '**/api/processes/internal/definitions/invented_process/history'
+  await jsonRoute(page, historyUrl + '?**', {
+    items: [2, 1].map(revision => ({ revision, created_at: `2026-01-0${revision}T12:00:00Z` })), total: 2,
+  })
+  await jsonRoute(page, historyUrl + '/2', { detail: { content: savedXml.replace('Review sample', 'Previous review') } })
+  await jsonRoute(page, historyUrl + '/1', { detail: { content: savedXml.replace('targetRef="review"', 'targetRef="missing"') } })
+  await page.route('**/api/processes/internal/validate', route => route.fulfill({ status: 422, json: { valid: false } }))
+  await mount(page, 'app/process/components/NativeProcessEditor.vue', {
+    props: { code: 'invented_process' }, privileges: ['PROCESS_READ', 'PROCESS_EDIT'],
+  })
+  const diagram = page.getByRole('region', { name: 'BPMN process diagram' })
+  const review = diagram.getByRole('button', { name: 'Review sample · review' })
+  await expect(review).toBeVisible()
+  await review.press('Delete')
+  await expect(review).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Download BPMN' })).toBeVisible()
+  await diagram.screenshot({ path: testInfo.outputPath('saved-bpmn.png') })
+  await page.setViewportSize({ width: 390, height: 900 })
+  await page.evaluate(() => window.testApp.dark(true))
+  await diagram.getByRole('button', { name: 'Fit the diagram' }).click()
+  await expect(review).toBeInViewport()
+  await diagram.screenshot({ path: testInfo.outputPath('saved-bpmn-mobile.png') })
+  await page.getByText('Process history', { exact: true }).click()
+  const comparison = page.getByRole('region', { name: 'Revision diagram' })
+  await page.getByRole('button', { name: /Jan 2, 2026/ }).click()
+  await expect(comparison.getByRole('button', { name: 'Previous review · review' })).toBeVisible()
+  await expect(comparison.getByRole('button', { name: 'Download BPMN' })).toBeVisible()
+  await page.getByRole('button', { name: /Jan 1, 2026/ }).click()
+  await expect(comparison.getByRole('region', { name: 'BPMN process diagram' })).toHaveCount(0)
+  await expect(comparison.getByRole('button', { name: 'Download BPMN' })).toBeVisible()
+  expect(writes).toEqual([])
+})
 
 test('validation and save retries preserve the draft and show the impacted callers', async ({ page }) => {
   const writes = await definitionFixtures(page, true)
