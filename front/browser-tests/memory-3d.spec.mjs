@@ -566,6 +566,89 @@ for (const branch of [false, true]) test(`3D keeps revealing a centered ${branch
   expect(links.at(-1)).toBe(edges.length)
 })
 
+for (const grouped of [false, true]) test(`3D keeps the same link from the fitted view as a ${grouped ? 'group member' : 'topic'} passes its neighbor`, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  const nodes = [makeNode('near', grouped ? 'contact' : 'topic', 1), makeNode('far', 'topic', 1)]
+  const positions = { near: [190, -180, 400], far: [490, 180, -400] }
+  // The unconnected rows above and below the pair make the view crowded.
+  // The nearer endpoint passes the farther one without either leaving the frame.
+  for (let i = 0; i < 240; i++) {
+    const id = `extra-${i}`
+    nodes.push(makeNode(id, ['memory', 'conversation', 'folder'][i % 3]))
+    const y = (i < 120 ? 1 : -1) * (100 + 60 * Math.floor(i % 120 / 20))
+    positions[id] = [(i % 20 - 9.5) * 64, y, y * 0.45]
+  }
+  // The first step also separates the linked contact from its group.
+  if (grouped) for (let i = 0; i < 23; i++) {
+    const id = `contact-${i}`
+    nodes.push(makeNode(id, 'contact'))
+    positions[id] = [85 + i / 2, -180, 400]
+  }
+  await graphFixture(page, nodes, [{ id: 'one', source_item_id: 'near', target_item_id: 'far',
+    relation_type: 'related_to', confidence: 1, suggested: false }], positions)
+  await mount(page, 'app/memory/components/MemoryGraph.vue', { props, dark: grouped })
+  await expect(scene(page)).toHaveAttribute('data-graph3d-links', '1')
+  const initial = await snapshot(page)
+  const links = [Number(initial.graph3dLinks)]
+  for (let step = 1; step <= 3; step++) {
+    const before = (await snapshot(page)).graph3dCamera
+    await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
+    await expect.poll(async () => (await snapshot(page)).graph3dCamera).not.toBe(before)
+    const frame = await snapshot(page)
+    if (grouped && step === 1) expect(Number(frame.graph3dGrouped)).toBeLessThan(Number(initial.graph3dGrouped))
+    expect(frame.graph3dEdgeMarkers).toBe('0')
+    links.push(Number(frame.graph3dLinks))
+    if (step === 2) await scene(page).screenshot({ path: testInfo.outputPath('crossing-endpoints.png') })
+  }
+  expect(links).toEqual([1, 1, 1, 1])
+})
+
+test('3D opening a branch cannot fold the triangle already visible in the same area', async ({ page }) => {
+  const nodes = [makeNode('north', 'topic'), makeNode('south', 'topic')]
+  const positions = { north: [0, -530, -238.5], south: [0, 530, 238.5] }
+  // Eight leaves join the original 16 memories, making this layer eligible
+  // for spatial grouping just as the viewer gets closer.
+  const pairs = [[0, 1], [1, 2], [2, 0], ...Array.from({ length: 8 }, (_, i) => [0, i + 16])]
+  for (let i = 0; i < 24; i++) {
+    const id = `m${i}`
+    nodes.push(makeNode(id, 'memory', pairs.filter(pair => pair.includes(i)).length))
+    positions[id] = [(i % 6 - 2.5) * 20, (Math.floor(i / 6) - 1.5) * 20, 0]
+  }
+  const edges = pairs.map(([a, b]) => ({ id: `${a}-${b}`, source_item_id: `m${a}`, target_item_id: `m${b}`,
+    relation_type: 'related_to', confidence: 1, suggested: false }))
+  await graphFixture(page, nodes, edges, positions)
+  await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
+  await expect(scene(page)).toHaveAttribute('data-graph3d-links', '3')
+  const zoom = page.getByRole('button', { name: 'Zoom in', exact: true })
+  for (let i = 0; i < 3; i++) await zoom.click()
+  await expect(scene(page)).toHaveAttribute('data-graph3d-source-links', String(edges.length))
+  await expect(scene(page)).toHaveAttribute('data-graph3d-links', String(edges.length))
+})
+
+test('3D opening a branch preserves the link between two neighboring groups', async ({ page }) => {
+  const nodes = [makeNode('north', 'topic'), makeNode('south', 'topic'), makeNode('anchor', 'topic', 8)]
+  const positions = { north: [0, -530, -238.5], south: [0, 530, 238.5], anchor: [0, 0, 0] }
+  // The two middle columns start on either side of the layer's midpoint.
+  // The eight new leaves on the right shift that midpoint past both columns.
+  const columns = [-170, -5, 5, 170, 380, 386]
+  for (let i = 0; i < 32; i++) {
+    const id = `m${i}`
+    nodes.push(makeNode(id, 'memory', i === 6 || i === 12 || i >= 24 ? 1 : 0))
+    positions[id] = [columns[Math.floor(i / 6)], i % 6 - 3, 0]
+  }
+  const pairs = [['m6', 'm12'], ...Array.from({ length: 8 }, (_, i) => ['anchor', `m${i + 24}`])]
+  const edges = pairs.map(([a, b]) => ({ id: `${a}-${b}`, source_item_id: a, target_item_id: b,
+    relation_type: 'related_to', confidence: 1, suggested: false }))
+  await graphFixture(page, nodes, edges, positions)
+  await mount(page, 'app/memory/components/MemoryGraph.vue', { props })
+  await expect(scene(page)).toHaveAttribute('data-graph3d-links', '1')
+  const zoom = page.getByRole('button', { name: 'Zoom in', exact: true })
+  for (let i = 0; i < 3; i++) await zoom.click()
+  await expect(scene(page)).toHaveAttribute('data-graph3d-source-links', String(edges.length))
+  // The original line and the new line to the folded leaves must coexist.
+  await expect(scene(page)).toHaveAttribute('data-graph3d-links', '2')
+})
+
 test('3D keeps partially framed groups connected when their centers leave a short viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 1000 })
   await mountZoomGraph(page, false, -760)

@@ -68,3 +68,49 @@ trois essais, la médiane des temps moyens dans la fonction de rendu passe de
 4,9 à 6,5 ms par image. La médiane des intervalles moyens entre images passe
 de 33 à 37 ms. Ces mesures dépendent de la charge de la machine et ne prédisent
 pas les performances sur d’autres graphes.
+
+## Suivi du 26 décembre — premier cran depuis la vue d’ensemble
+
+« pour les graphes mémoire, faut-il recalculer toutes les positions ? suite à la modif commitée il y a 15 minutes environ ? »
+
+« alors la modif ne fonctionne pas! on devrait voir toujours plus détails, or au plus loin, on voit des liens qui disparaissent lorsqu'on commence à zoomer, ce qui n'a pas de sens »
+
+Le parcours précédent commençait avec une caméra restaurée et relevait le nombre
+de liens après le premier clic. Depuis la vue d’ensemble, deux nœuds à des
+profondeurs différentes peuvent se rapprocher à l’écran quand la caméra avance.
+Le filtre de chevauchement pouvait alors masquer l’un des deux et son lien.
+À l’ouverture d’un groupe, la priorité accordée à son ancien symbole ne
+bénéficiait à aucun des membres qui portaient les relations visibles.
+
+Pendant le zoom avant, les symboles encore dans le cadre gardent leur place
+dans la sélection avant l’ajout de nouveaux détails. Pour chaque trait entre
+groupes qui se séparent, le rendu suit une relation réelle en privilégiant
+deux extrémités dans le cadre. L’espacement s’applique aux projections écran.
+Les positions enregistrées restent valables.
+
+Dans Chromium à 1 440 px, deux nœuds reliés traversent le même secteur de
+l’écran entre deux rangées de nœuds sans relation. De la vue ajustée aux trois
+premiers clics, le lien passait de 1 à 0, 0 puis 1. Il reste visible aux quatre
+étapes, y compris si l’une de ses extrémités se détache d’un groupe au premier
+clic. Ces deux cas sont couverts dans `front/browser-tests/memory-3d.spec.mjs`.
+
+L’ouverture d’une branche redécoupe aussi les groupes de sa couche. Dans un
+premier cas, huit nouveaux souvenirs portaient le total de 16 à 24. Le rendu
+les regroupait alors en un seul symbole et les trois liens d’un triangle
+disparaissaient. Au troisième clic, les trois liens restent et les huit
+nouveaux apparaissent. Dans un second cas, les huit arrivants déplaçaient
+la limite entre deux groupes. Leur lien était remplacé par le lien de la
+nouvelle branche. Le zoom conserve désormais les deux groupes distincts et
+les deux traits coexistent. Les deux parcours ont un test de régression.
+
+Sur un autre graphe synthétique de 400 souvenirs et 800 relations, le premier
+cran de molette retirait 11 traits et en ajoutait 3 sans aucune sortie du cadre.
+Les quatre premiers relevés passent de 107 → 99 → 96 → 102 à
+107 → 107 → 115 → 122. Le total seul ne permet pas de détecter les remplacements.
+
+Sur six graphes synthétiques de 240 à 10 000 nœuds, le diagnostic a comparé
+les relations de chaque trait avant et après chacun des douze crans de
+molette. Aucun trait n’a disparu tant qu’au moins une de ses relations avait
+encore ses deux extrémités dans le cadre. Le nombre de traits peut baisser
+quand des nœuds quittent le champ, notamment sur les grandes branches dont
+seuls certains voisins hors champ sont signalés en bordure.

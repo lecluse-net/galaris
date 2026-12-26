@@ -149,7 +149,7 @@ export function crowdedBranches(children: ReturnType<typeof crowdedChildren>, re
  * markers share space progressively as more individuals come into view. */
 export function omittedSiblings(branches: ReturnType<typeof crowdedBranches>, points: ReadonlyMap<string, Graph3dProjection>,
   markers: ReadonlyMap<string, Graph3dMarker>, selected: string | null, fitDistance: number, density: GraphDensity,
-  previous: ReadonlySet<string> = new Set(), individuals = points.size): Set<string> {
+  previous: ReadonlySet<string> = new Set(), individuals = points.size, retained?: ReadonlySet<string>): Set<string> {
   const omitted = new Set<string>()
   // An unrelated 101st marker must not suddenly evict every close pair.
   const crowding = Math.min(1, Math.max(0, individuals / fullBranch - 1))
@@ -187,11 +187,18 @@ export function omittedSiblings(branches: ReturnType<typeof crowdedBranches>, po
     return true
   }
   if (selected && points.has(selected)) reserve(points.get(selected)!, 0)
+  // During approach, perspective can bring two visible endpoints together.
+  // Keep them both. The spacing pass separates them on screen. Only newcomers
+  // compete for the remaining room and the remaining places in each branch.
+  if (retained) for (const id of retained) {
+    const point = points.get(id)
+    if (point && id !== selected) reserve(point, 0)
+  }
   // Small branches share the same screen space. Keep the nearest marker
   // within each priority level, leaving sampled children for their own budget.
   const sampled = new Set<string>()
   for (const { ids } of branches.values()) for (const id of ids) sampled.add(id)
-  const independent = [...points.values()].filter(p => !sampled.has(p.id) && p.id !== selected)
+  const independent = [...points.values()].filter(p => !sampled.has(p.id) && !kept.has(p.id))
   const depthRank = (p: Graph3dProjection) => p.depth * (previous.has(p.id) ? 0.9 : 1)
   if (crowding) independent.sort((a, b) =>
     markers.get(b.id)!.priority - markers.get(a.id)!.priority || depthRank(b) - depthRank(a) || a.id.localeCompare(b.id))
@@ -258,25 +265,42 @@ export function omittedSiblings(branches: ReturnType<typeof crowdedBranches>, po
  * the threshold should not immediately fold the cells that just opened. */
 export function graphFrontier(roots: GraphRegion[], pixelScale: (center: GraphRegion['center']) => number,
   density: GraphDensity, opened: ReadonlySet<string>, selected: string | null,
-  previouslyFolded?: ReadonlySet<string>): { region: GraphRegion; folded: boolean }[] {
+  previouslyFolded?: ReadonlySet<string>,
+  retained?: { ids: ReadonlySet<string>; groups: ReadonlyMap<string, string> }): { region: GraphRegion; folded: boolean }[] {
   const result: { region: GraphRegion; folded: boolean }[] = []
   const spacing = { sparse: 230, auto: 145, dense: 85 }[density]
   // Keep the previous logarithmic zoom margin (about 7%) at each boundary.
   const foldSpacing = spacing * 2 ** -0.1
+  // Opening a branch can repartition an entire layer. Keep visible individuals
+  // distinct and never merge two visible groups into a single symbol on zoom.
+  function needsDetail(region: GraphRegion): boolean {
+    if (!retained && selected === null) return false
+    let group: string | undefined
+    for (const { id } of region.markers) {
+      if (id === selected || retained?.ids.has(id)) return true
+      const previous = retained?.groups.get(id)
+      if (!previous || !retained?.ids.has(previous)) continue
+      if (group && previous !== group) return true
+      group = previous
+    }
+    return false
+  }
   function visit(region: GraphRegion, wasVisible: boolean): void {
     const reveal = opened.has(region.key)
     const size = region.markers.length
     const pixels = region.span * pixelScale(region.center)
     const wasOpen = wasVisible && !previouslyFolded?.has(region.key)
     const threshold = wasOpen ? foldSpacing : spacing
-    const selectedHere = selected !== null && region.markers.some(marker => marker.id === selected)
     if (reveal && size <= 220 || size < 2) {
       result.push({ region, folded: false })
-    } else if (region.children.length && (pixels >= threshold || reveal || selectedHere)) {
+      return
+    }
+    const enoughSpace = pixels >= (region.children.length ? threshold : Math.sqrt(size) * threshold / 4)
+    const expand = reveal || enoughSpace || needsDetail(region)
+    if (region.children.length && expand) {
       for (const child of region.children) visit(child, wasOpen)
     } else {
-      const folded = !reveal && !selectedHere && (region.children.length > 0 || pixels < Math.sqrt(size) * threshold / 4)
-      result.push({ region, folded })
+      result.push({ region, folded: !expand })
     }
   }
   for (const root of roots) {

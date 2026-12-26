@@ -65,9 +65,9 @@ interface MarkerPaint {
   selectedBorder: [number, number, number, number]
 }
 interface LinkPaint extends Pick<MemoryGraphEdge, 'source_item_id' | 'target_item_id' | 'relation_type' | 'suggested'> {
+  edges: Graph3dLink[]
   curvature: number
   attributes: Record<string, number[]>
-  count: number
   chunks: number
 }
 
@@ -140,6 +140,7 @@ export class MemoryGraphScene {
   private readonly touchPointers = new Map<number, { x: number; y: number }>()
   private navigationDepth: number | null = null
   private navigating = false
+  private zoomingIn = false
   private overview = true
   private checkRestoredView = false
   private selected: string | null = null
@@ -306,6 +307,7 @@ export class MemoryGraphScene {
   setDensity(density: GraphDensity): void {
     if (this.density === density) return
     this.density = density
+    this.zoomingIn = false
     this.openedCells.clear()
     this.displayedIds.clear()
     this.frontierDirty = true
@@ -362,6 +364,7 @@ export class MemoryGraphScene {
   }
   private frameFit(direction: Vector3): void {
     this.updateFit(direction)
+    this.zoomingIn = false
     this.overview = true
     this.openedCells.clear()
     this.frontierDirty = true
@@ -412,11 +415,13 @@ export class MemoryGraphScene {
         return
       }
     }
+    this.zoomingIn = factor > 1
     this.navigating = true
     try { this.controls.update() } finally { this.navigating = false }
     this.schedule()
   }
   resize(): void {
+    this.zoomingIn = false
     const fitting = this.overview
     const rect = this.host.getBoundingClientRect()
     this.width = Math.max(1, rect.width); this.height = Math.max(1, rect.height)
@@ -439,6 +444,8 @@ export class MemoryGraphScene {
     if (!value) this.schedule()
   }
   private changed = (): void => {
+    // Keep the zoom decision across repaints of the same camera pose.
+    if (!this.navigating) this.zoomingIn = false
     this.checkRestoredView = false
     this.cameraChanged = true
     // Panning the fitted overview stays centered. Free navigation beyond the
@@ -477,6 +484,7 @@ export class MemoryGraphScene {
     this.camera.updateMatrixWorld()
     this.clipMatrix.copy(this.camera.projectionMatrix)
     this.frustum.setFromProjectionMatrix(this.clipMatrix.multiply(this.camera.matrixWorldInverse))
+    const previousLinks = this.linkPaints
     this.updateFrontier()
     const nearIds = new Set<string>()
     for (const point of this.projections.values()) if (point.near) nearIds.add(point.id)
@@ -514,8 +522,9 @@ export class MemoryGraphScene {
     // Keep keyboard traversal on the in-frame nodes before groups whose
     // centers are already outside the viewport.
     for (const point of clippedGroups) this.projections.set(point.id, point)
+    const retained = this.zoomingIn ? this.zoomMarkers(previousLinks) : undefined
     const omitted = omittedSiblings(this.crowded, this.projections, this.displayById, this.selected,
-      this.overview ? 0 : this.fitDistance, this.density, this.overview ? undefined : this.displayedIds, individuals)
+      this.overview ? 0 : this.fitDistance, this.density, this.overview ? undefined : this.displayedIds, individuals, retained)
     for (const id of omitted) this.projections.delete(id)
     if (this.checkRestoredView) {
       this.checkRestoredView = false
@@ -641,15 +650,34 @@ export class MemoryGraphScene {
     return count && !this.proxyCells.has(marker.id) ? this.hiddenTitle(marker.title, count, compact) : marker.title
   }
 
+  private zoomMarkers(previous: LinkPaint[]): ReadonlySet<string> {
+    if (previous === this.linkPaints) return this.displayedIds
+    // When a group splits, keep one real relation per previously drawn line.
+    // Its first member may already be outside the frame.
+    const retained = new Set(this.displayedIds)
+    const symbol = (id: string) => this.representatives.get(id) ?? id
+    const visible = (id: string) => this.projections.has(symbol(id))
+    for (const { edges, chunks } of previous) {
+      if (!chunks) continue
+      const edge = edges.find(e => visible(e.source) && visible(e.target))
+        ?? edges.find(e => visible(e.source) || visible(e.target))
+      if (!edge) continue
+      retained.add(symbol(edge.source))
+      retained.add(symbol(edge.target))
+    }
+    return retained
+  }
+
   private updateFrontier(): void {
     if (!this.frontierDirty && !this.cameraChanged) return
     // Measure each region before culling. Keep at least the fitted map's
     // detail, including for distant groups and off-screen neighbors.
     const focal = this.height / (2 * Math.tan(this.camera.fov * Math.PI / 360))
+    const retained = this.zoomingIn ? { ids: this.displayedIds, groups: this.representatives } : undefined
     const frontier = graphFrontier(this.regions, center => {
       const depth = Math.min(this.fitDistance, Math.abs(this.cameraZ(center)))
       return focal / Math.max(this.camera.near, depth)
-    }, this.density, this.openedCells, this.selected, this.frontierDirty ? undefined : this.foldedCells)
+    }, this.density, this.openedCells, this.selected, this.frontierDirty ? undefined : this.foldedCells, retained)
     const folded = new Set(frontier.filter(item => item.folded).map(item => item.region.key))
     if (!this.frontierDirty && folded.size === this.foldedCells.size && [...folded].every(key => this.foldedCells.has(key))) return
     this.frontierDirty = false
@@ -709,6 +737,7 @@ export class MemoryGraphScene {
         // The paint list already has the exact projected endpoints, relation
         // kinds and suggestion flags needed to propagate hidden populations.
         this.representationEdges = this.linkPaints
+        this.representatives = representatives
         return
       }
       this.visibilityNodes = [...this.representation.nodes, ...virtualNodes]
@@ -755,7 +784,7 @@ export class MemoryGraphScene {
       const parallel = targets.get(target)
       const prior = parallel?.find(link => link.relation_type === edge.type && link.suggested === edge.suggested)
       if (prior) {
-        prior.count++
+        prior.edges.push(edge)
         continue
       }
       const active = source === focus || target === focus
@@ -765,7 +794,7 @@ export class MemoryGraphScene {
         this.colors.set(edge.color)
         tints.set(edge.color, [this.colors.r, this.colors.g, this.colors.b])
       }
-      const paint: LinkPaint = { source_item_id: source, target_item_id: target, relation_type: edge.type, count: 1,
+      const paint: LinkPaint = { edges: [edge], source_item_id: source, target_item_id: target, relation_type: edge.type,
         suggested: edge.suggested, curvature: edge.curvature, chunks: 0,
         attributes: { endpoints: [0, 0, 0, 0], endpointFog: [0, 0],
           tint: tints.get(edge.color)!, suggestion: [Number(edge.suggested)], curvature: [edge.curvature],
@@ -774,8 +803,8 @@ export class MemoryGraphScene {
       else targets.set(target, [paint])
       this.linkPaints.push(paint)
     }
-    for (const paint of this.linkPaints) if (paint.count > 1) {
-      const scale = Math.min(3, 1 + Math.log2(paint.count) / 3)
+    for (const paint of this.linkPaints) if (paint.edges.length > 1) {
+      const scale = Math.min(3, 1 + Math.log2(paint.edges.length) / 3)
       const style = paint.attributes.appearance!
       for (let i = 0; i < 2; i++) style[i] = style[i]! * scale
       for (let i = 2; i < 4; i++) style[i] = Math.min(1, style[i]! * scale)
