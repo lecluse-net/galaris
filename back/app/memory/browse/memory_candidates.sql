@@ -11,29 +11,14 @@ SELECT m.id,
                 ELSE ts_rank_cd(m.search_vector_folded, search.memory_query) END
            + CASE WHEN m.search_vector_folded @@ search.entity_query THEN 1 ELSE 0 END
        END AS lexical_rank,
-       jsonb_build_object(
-           'id', m.id, 'revision', m.revision, 'lock_version', m.lock_version,
-           'topic_id', m.topic_id, 'document_id', NULL, 'document_revision', NULL,
-           'thumbnail_id', NULL, 'summary_outdated', false,
-           'owner_agent_id', m.owner_agent_id, 'owner_user_id', m.owner_user_id,
-           'title', m.title, 'provider_code', m.provider_code, 'node_kind', m.node_kind,
-           'document_format', 'text', 'content_type', m.content_type, 'media_type', m.media_type,
-           'content_profile', 'rich-text', 'content_profile_version', m.content_profile_version,
-           'filename', m.metadata->>'memory_filename', 'keywords', m.keywords, 'metadata', m.metadata,
-           'visibility', CASE WHEN ownership.public_projection THEN 'public' ELSE 'private' END,
-           'read_only', m.read_only, 'deletion_protected', m.deletion_protected,
-           'source_managed', m.source_managed, 'managed_source_kind', m.managed_source_kind,
-           'managed_source_ref', m.managed_source_ref, 'content_hash', m.content_hash,
-           'file_sha256', m.file_sha256, 'file_media_type', m.file_media_type,
-           'file_size_bytes', m.file_size_bytes, 'primary_url', m.primary_url,
-           'size_bytes', m.size_bytes, 'last_accessed_at', m.last_accessed_at, 'access_count', m.access_count,
-           'valid_from', m.valid_from, 'valid_until', m.valid_until, 'temporal', m.temporal,
-           'old_at', m.old_at, 'old_reason', m.old_reason, 'created_at', m.created_at, 'updated_at', m.updated_at,
-           'access', jsonb_build_object(
-               'can_read', true,
-               'can_write', ownership.owned AND NOT m.read_only AND m.node_kind NOT IN ('attachment', 'folder')
-           )
-       ) AS item,
+       m.node_kind, m.owner_agent_id, m.source_managed, m.managed_source_kind,
+       m.valid_from, m.valid_until, m.temporal AS anchor, m.keywords,
+       m.metadata->>'memory_role' AS memory_role, NULL::uuid AS canonical_topic,
+       m.revision, m.lock_version, m.content_hash, m.title,
+       CASE WHEN ownership.public_projection THEN 'public' ELSE 'private' END AS visibility,
+       m.access_count, m.last_accessed_at, m.created_at, m.updated_at,
+       ownership.owned AND NOT m.read_only AND m.node_kind NOT IN ('attachment', 'folder') AS can_write,
+       NULL::uuid AS companion_id,
        (coalesce(structure.requires_source_check, false)
         OR (evidence.required
             AND NOT sources.admitted AND sources.needs_provider)) AS requires_source_check
@@ -47,6 +32,8 @@ CROSS JOIN LATERAL (
 ) ownership
 CROSS JOIN LATERAL (
     SELECT (/* requires evidence */) AS required
+    -- Share the evidence lookup between admission and the provider check.
+    OFFSET 0
 ) evidence
 CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE proof.decision = 1) > 0 AS admitted,

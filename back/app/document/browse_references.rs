@@ -9,3 +9,7 @@
 pub(crate) fn agent_browse_documents_sql(folded_vector: &'static str) -> String {
     include_str!("browse_references.sql").replace("/* folded vector */", folded_vector)
 }
+
+/// Project a selected Document using the rights and matching companion from
+/// the same statement's authorized candidate (`s`).
+pub(crate) const AGENT_BROWSE_ITEM_SQL: &str = include_str!("browse_item.sql");

@@ -1026,6 +1026,10 @@ for (const width of [1440, 390]) {
     await jsonRoute(page, `**/api/work/${workId}/full`, work)
     await jsonRoute(page, `**/api/work/${workId}/children?summary=true`, [])
     await jsonRoute(page, `**/api/work/${workId}/budget`, { enabled: false })
+    await page.route('**/api/work/activity', route => {
+      expect(route.request().postDataJSON()).toEqual({ work_ids: [workId] })
+      return route.fulfill({ json: [] })
+    })
     await page.route('**/api/memory/items/doc-a?*', route => {
       if (route.request().method() === 'PUT') {
         const body = route.request().postDataJSON()

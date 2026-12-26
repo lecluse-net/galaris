@@ -145,7 +145,8 @@
           <template #body-cell-title="props">
             <q-td :props="props">
               <div class="row items-start no-wrap q-gutter-sm">
-                <MemoryItemThumbnail :key="props.row.item.id + ':' + props.row.item.node_kind" :item="props.row.item" :agent-id="store.selectedAgentId" />
+                <MemoryItemThumbnail v-if="hasThumbnail(props.row.item.node_kind)"
+                  :key="props.row.item.id + ':' + props.row.item.node_kind" :item="props.row.item" :agent-id="store.selectedAgentId" />
                 <div class="col memory-list-copy">
                   <div class="row items-center q-gutter-xs">
                     <DocumentIcon v-if="props.row.item.node_kind === 'document'" :document-id="props.row.item.id" :title="props.row.item.title" />
@@ -236,7 +237,8 @@
                     {{ t('memory.temporalSearch.match', { date: formatTemporalDate(props.row.temporal_match_at) }) }}
                   </div>
                   <div class="row items-start no-wrap q-gutter-sm">
-                    <MemoryItemThumbnail :key="props.row.item.id + ':' + props.row.item.node_kind" :item="props.row.item" :agent-id="store.selectedAgentId" />
+                    <MemoryItemThumbnail v-if="hasThumbnail(props.row.item.node_kind)"
+                      :key="props.row.item.id + ':' + props.row.item.node_kind" :item="props.row.item" :agent-id="store.selectedAgentId" />
                     <div class="col memory-mobile-copy">
                       <div class="text-subtitle1 text-weight-medium memory-mobile-title">
                         <DocumentIcon v-if="props.row.item.node_kind === 'document'" :document-id="props.row.item.id" :title="props.row.item.title" class="q-mr-sm" />
@@ -354,9 +356,12 @@
       </q-tab-panel>
     </q-tab-panels>
 
-    <MemoryItemDialog v-if="selectedItemId && store.selectedAgentId !== null" :key="selectedItemId"
-      :item-id="selectedItemId" :agent-id="store.selectedAgentId" :state="store" :graph-context="graphContext"
-      @close="selectedItemId = null; graphContext = null; memoryGraph?.closeDetails()" @graph-neighbor="openGraphNeighbor" />
+    <!-- The dialog teleports. Keep its loading and retry controls in view on long pages. -->
+    <q-card v-if="selectedItemId && store.selectedAgentId !== null" class="fixed-center z-top">
+      <MemoryItemDialog :key="selectedItemId"
+        :item-id="selectedItemId" :agent-id="store.selectedAgentId" :state="store" :graph-context="graphContext"
+        @close="selectedItemId = null; graphContext = null; memoryGraph?.closeDetails?.()" @graph-neighbor="openGraphNeighbor" />
+    </q-card>
 
     <q-dialog allow-focus-outside v-model="editorDialog" :maximized="$q.screen.lt.md">
       <q-card class="memory-editor galaris-dialog-card">
@@ -407,16 +412,14 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useQuasar, type QTableProps } from 'quasar'
 import { apiErrorDetail, isCancelledRequest } from '@/core/api'
-import { PageHeader } from '@/core/util'
+import { defineAsyncView, PageHeader } from '@/core/util'
 import { privileges } from '@/core/authorize'
 import { usePrivilegeStore } from '@/core/authorize/facade'
 import { useAgentChoices } from '@/app/agent'
 import { AgentSelect, useAgentStore } from '@/app/agent'
-import MemoryGraph from '../components/MemoryGraph.vue'
 import MemoryFindingDialog from '../components/MemoryFindingDialog.vue'
 import MemoryTemporalFilter from '../components/MemoryTemporalFilter.vue'
 import MemoryItemForm from '../components/MemoryItemForm.vue'
-import MemoryItemDialog from '../components/MemoryItemDialog.vue'
 import { useMemoryStore } from '../stores/memoryStore'
 import { memoryService } from '../services/memoryService'
 import type {
@@ -429,12 +432,10 @@ import type {
   MemoryVisibility,
 } from '../types'
 
+const MemoryGraph = defineAsyncView(() => import('../components/MemoryGraph.vue'))
+const MemoryItemDialog = defineAsyncView(() => import('../components/MemoryItemDialog.vue'))
+
 const { t, locale } = useI18n()
-function formatTemporalDate(value: string): string {
-  return new Intl.DateTimeFormat(locale.value, {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: store.temporalTimezone ?? 'UTC',
-  }).format(new Date(value))
-}
 const route = useRoute()
 const $q = useQuasar()
 const store = useMemoryStore()
@@ -521,13 +522,26 @@ const editor = reactive({
   lockVersion: null as number | null,
   mediaType: 'text/html', contentType: 'text',
 })
+const dateFormat = computed(() => new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'short' }))
+const temporalFormat = computed(() => new Intl.DateTimeFormat(locale.value, {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: store.temporalTimezone ?? 'UTC',
+}))
+const numberFormat = computed(() => new Intl.NumberFormat(locale.value))
+
+function hasThumbnail(kind: MemoryNodeKind): boolean {
+  return kind === 'document' || kind === 'attachment' || kind === 'file'
+}
+
+function formatTemporalDate(value: string): string {
+  return temporalFormat.value.format(new Date(value))
+}
+
 function formatDate(value: string | null): string {
-  if (!value) return '—'
-  return new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+  return value ? dateFormat.value.format(new Date(value)) : '—'
 }
 
 function formatNumber(value: number): string {
-  return new Intl.NumberFormat(locale.value).format(value)
+  return numberFormat.value.format(value)
 }
 
 function agentLabel(agentId: number | null): string {
@@ -654,9 +668,9 @@ async function openDetail(id: string, node?: MemoryGraphNode, relations: MemoryG
 async function openGraphNeighbor(id: string): Promise<void> {
   selectedItemId.value = null
   graphContext.value = null
-  memoryGraph.value?.closeDetails()
+  memoryGraph.value?.closeDetails?.()
   await nextTick()
-  memoryGraph.value?.selectNode(id)
+  memoryGraph.value?.selectNode?.(id)
 }
 
 function resetEditor(): void {

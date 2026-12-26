@@ -26,7 +26,8 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
     let scope = format!("library-{}", Uuid::new_v4().simple());
     sqlx::query("UPDATE public.memory_items SET keywords=$2 WHERE id=ANY($1)")
         .bind(&[plain, calendar, expired, foreign_note][..]).bind(json!([scope])).execute(&mut *tx).await?;
-    sqlx::query("UPDATE public.memory_items SET title='B regular',keywords=$2 WHERE id=$1")
+    sqlx::query("UPDATE public.memory_items SET title='B regular',keywords=$2,
+                 last_accessed_at='2025-01-03T12:00:00Z',access_count=7 WHERE id=$1")
         .bind(plain).bind(json!(["fixture",scope])).execute(&mut *tx).await?;
     sqlx::query(r#"UPDATE public.memory_items SET title='C calendar',
         temporal='{"year":2026,"month":2,"day":2}' WHERE id=$1"#)
@@ -180,6 +181,25 @@ async fn postgres_memory_browse_libraries_use_live_sources_and_point_calendar()
     }));
     let matched: chrono::DateTime<Utc> = serde_json::from_value(next["hits"][0]["temporal_match_at"].clone())?;
     assert_eq!(matched.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), target);
+
+    // The initial list prioritizes calendar hits, then recent reads. Pagination
+    // must preserve the complete hit, including live access and source references.
+    let mut list = request.clone();
+    list["sort_by"] = Value::Null;
+    let recent: Value = send(list.clone()).await?.error_for_status()?.json().await?;
+    assert_eq!(recent["total"], 3);
+    assert_eq!(recent["hits"], json!([next["hits"][0], first["hits"][1]]));
+    list["offset"] = json!(2);
+    for sort in [Value::Null, json!("owner")] {
+        list["sort_by"] = sort;
+        let last: Value = send(list.clone()).await?.error_for_status()?.json().await?;
+        assert_eq!(last["hits"], json!([first["hits"][0]]));
+        assert_eq!(last["has_more"], false);
+    }
+    list["offset"] = json!(3);
+    let empty: Value = send(list).await?.error_for_status()?.json().await?;
+    assert_eq!(empty["total"], 3);
+    assert_eq!(empty["hits"], json!([]));
 
     let mut keyword = request.clone();
     keyword["keyword"] = json!("fixture");

@@ -14,7 +14,9 @@ WITH RECURSIVE readable_documents AS MATERIALIZED (
                OR EXISTS (SELECT FROM public.agents a WHERE a.id = d.owner_agent_id AND a.deleted_at IS NULL)
                OR EXISTS (SELECT FROM public.users u WHERE u.id = d.owner_user_id AND u.is_active))
     ) candidate
-    JOIN LATERAL (SELECT (/* source decision */ 1) AS decision) source_proof
+    -- Evaluate provenance once per candidate, after joining the live grants.
+    -- Inlining repeats the proof for the filter and the provider flag.
+    JOIN LATERAL (SELECT (/* source decision */ 1) AS decision OFFSET 0) source_proof
       ON source_proof.decision > 0
 ), folders AS (
     SELECT tag.id, tag.parent_id, tag.memory_item_id, d.requires_source_check

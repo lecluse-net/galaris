@@ -34,18 +34,16 @@ memory_nodes AS NOT MATERIALIZED (
     -- Bind catalogue results to the verified page. A memory:// dependency
     -- can be outside that page and has its own live catalogue check.
     SELECT * FROM memory_nodes m
-    WHERE m.item->>'managed_source_kind' IS DISTINCT FROM 'file_catalogue'
+    WHERE m.managed_source_kind IS DISTINCT FROM 'file_catalogue'
        OR EXISTS (SELECT FROM visible_catalogue entry WHERE entry.node_id = m.id)
     UNION ALL
     /* Document candidates */
 ), scoped AS (
-    SELECT candidate.*, candidate.item->'temporal' AS anchor,
+    SELECT candidate.*,
            c.contact_self AND candidate.id = c.contact_context
-               AND (candidate.item->>'owner_agent_id')::integer = $1
-               AND candidate.item->'source_managed' = 'true'::jsonb
-               AND candidate.item->>'managed_source_kind' = 'messenger_contact' AS self_contact,
-           CASE WHEN candidate.item->>'node_kind' = 'document' THEN
-               (candidate.item->>'topic_id')::uuid END AS canonical_topic
+               AND candidate.owner_agent_id = $1
+               AND candidate.source_managed
+               AND candidate.managed_source_kind = 'messenger_contact' AS self_contact
     FROM candidates candidate CROSS JOIN criteria c
     -- Unknown evidence cannot authorize a row or influence counts and ranking.
     WHERE NOT candidate.requires_source_check
@@ -53,12 +51,12 @@ memory_nodes AS NOT MATERIALIZED (
       AND ($6::uuid[] IS NULL OR candidate.id = ANY($6))
       -- Explicit detail, history and link endpoints remain readable outside the recall window.
       AND CASE WHEN c.explicit_items THEN candidate.id = ANY(c.graph_ids) ELSE
-          (candidate.item->>'valid_from' IS NULL OR (candidate.item->>'valid_from')::timestamptz <= c.now)
-          AND (candidate.item->>'valid_until' IS NULL OR (candidate.item->>'valid_until')::timestamptz > c.now)
+          (candidate.valid_from IS NULL OR candidate.valid_from <= c.now)
+          AND (candidate.valid_until IS NULL OR candidate.valid_until > c.now)
           END
-      AND (NOT c.exclude_managed OR NOT (candidate.item->>'source_managed')::boolean)
-      AND (NOT c.exclude_topic OR candidate.item->'metadata'->>'memory_role' IS DISTINCT FROM 'topic')
-      AND (NOT c.exclude_agent OR candidate.item->>'managed_source_kind' IS DISTINCT FROM 'agent')
+      AND (NOT c.exclude_managed OR NOT candidate.source_managed)
+      AND (NOT c.exclude_topic OR candidate.memory_role IS DISTINCT FROM 'topic')
+      AND (NOT c.exclude_agent OR candidate.managed_source_kind IS DISTINCT FROM 'agent')
 ), context AS (
     SELECT s.*
     FROM scoped s CROSS JOIN criteria c
@@ -73,7 +71,7 @@ memory_nodes AS NOT MATERIALIZED (
           EXISTS (SELECT FROM public.memory_links link
               WHERE link.source_item_id = c.topic_context AND link.target_item_id = s.id
                 AND link.relation_type = 'topic_contains' AND NOT link.suggested AND link.deleted_at IS NULL
-                AND (s.item->>'node_kind' <> 'document'
+                AND (s.node_kind <> 'document'
                      OR link.projection_key IS DISTINCT FROM 'memory.topic_membership'))
           OR EXISTS (SELECT FROM public.topics topic
               WHERE topic.memory_item_id = c.topic_context AND topic.id = s.canonical_topic
@@ -89,7 +87,7 @@ memory_nodes AS NOT MATERIALIZED (
               AND NOT EXISTS (SELECT FROM public.memory_contact_items WHERE item_id = s.id)
               AND NOT EXISTS (SELECT FROM public.memory_topic_contact_items WHERE item_id = s.id))
       ELSE true END
-), potential AS (
+), eligible AS NOT MATERIALIZED (
     SELECT s.*, coalesce(c.target IS NOT NULL AND jsonb_typeof(s.anchor) = 'object', false) AS calendar_candidate,
            CASE WHEN c.ranked IS NOT NULL THEN coalesce(recall.score, 0)
                 WHEN c.literal IS NULL THEN 0.1
@@ -100,9 +98,9 @@ memory_nodes AS NOT MATERIALIZED (
     LEFT JOIN jsonb_to_recordset(c.ranked) AS recall(
         id uuid, revision integer, lock_version integer, content_hash text, fingerprint text, score integer
     ) ON recall.id = s.id
-        AND recall.revision = (s.item->>'revision')::integer
-        AND recall.lock_version = (s.item->>'lock_version')::integer
-        AND recall.content_hash = s.item->>'content_hash'
+        AND recall.revision = s.revision
+        AND recall.lock_version = s.lock_version
+        AND recall.content_hash = s.content_hash
         AND recall.fingerprint IS NOT DISTINCT FROM
             (SELECT m.semantic_fingerprint FROM public.memory_items m WHERE m.id = s.id)
     WHERE (
@@ -120,19 +118,19 @@ memory_nodes AS NOT MATERIALIZED (
                  WHEN c.literal IS NULL THEN true
                  WHEN c.exact_id IS NOT NULL THEN s.id = c.exact_id
                      AND (NOT c.direct_contact OR s.self_contact)
-                     AND (NOT c.hybrid_identity OR s.item->'metadata'->>'memory_role' IS DISTINCT FROM 'topic')
+                     AND (NOT c.hybrid_identity OR s.memory_role IS DISTINCT FROM 'topic')
                  ELSE s.self_contact OR s.id = ANY(c.reference_ids) OR s.lexical_match END
         AND (NOT c.exclude_temporal OR s.anchor IS NULL OR s.anchor = 'null'::jsonb)
-        AND (cardinality(c.kinds) = 0 OR s.item->>'node_kind' = ANY(c.kinds))
-        AND (c.keyword IS NULL OR s.item->'keywords' @> jsonb_build_array(c.keyword))
+        AND (cardinality(c.kinds) = 0 OR s.node_kind = ANY(c.kinds))
+        AND (c.keyword IS NULL OR s.keywords @> jsonb_build_array(c.keyword))
         AND (c.role IS NULL
-             OR (c.role = 'experience' AND s.item->'metadata'->>'memory_role' = 'experience')
-             OR (c.role = 'ordinary' AND s.item->'metadata'->>'memory_role' IS DISTINCT FROM 'experience'))
+             OR (c.role = 'experience' AND s.memory_role = 'experience')
+             OR (c.role = 'ordinary' AND s.memory_role IS DISTINCT FROM 'experience'))
         AND (c.topic_filter IS NULL
              OR EXISTS (SELECT FROM public.memory_links link
                         WHERE link.source_item_id = c.topic_filter AND link.target_item_id = s.id
                           AND link.relation_type = 'topic_contains' AND NOT link.suggested AND link.deleted_at IS NULL
-                          AND (s.item->>'node_kind' <> 'document'
+                          AND (s.node_kind <> 'document'
                                OR link.projection_key IS DISTINCT FROM 'memory.topic_membership'))
              OR EXISTS (SELECT FROM public.topics topic
                         WHERE topic.memory_item_id = c.topic_filter AND topic.id = s.canonical_topic
@@ -146,7 +144,7 @@ memory_nodes AS NOT MATERIALIZED (
                         WHERE membership.item_id = s.id AND scope.owner_agent_id = $1
                           AND scope.contact_item_id = c.contact_filter))
         AND (NOT c.personal_subject OR (
-            s.item->>'node_kind' = 'memory' AND (s.item->>'owner_agent_id')::integer = $1
+            s.node_kind = 'memory' AND s.owner_agent_id = $1
             AND EXISTS (SELECT FROM public.memory_links link
                 JOIN public.memory_items contact ON contact.id = link.target_item_id
                 WHERE link.source_item_id = s.id AND link.target_item_id = c.contact_context
@@ -158,4 +156,8 @@ memory_nodes AS NOT MATERIALIZED (
     ) OR (
         c.recall_only IS NOT TRUE AND c.target IS NOT NULL AND jsonb_typeof(s.anchor) = 'object'
     )
+), potential AS (
+    SELECT s.*, projection.item
+    FROM eligible s
+    CROSS JOIN LATERAL (/* browse item */) projection
 )

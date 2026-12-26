@@ -77,48 +77,45 @@ fn statement(input: &BrowseRequest, scan: bool) -> String {
 }
 
 fn page_statement(input: &BrowseRequest, scan: bool, template: &str) -> String {
-    let order = match input.sort_by.as_ref().map(|sort| sort.as_str()) {
-        Some("title") => "lower(f.item->>'title')",
+    let sort = input.sort_by.map(|field| field.as_str());
+    let ranked = sort.is_none() && !strip(&input.query).is_empty();
+    let sort_key = match sort {
+        Some("title") => "lower(s.title)",
         Some("owner") => "owner.name",
-        Some("visibility") => "f.item->>'visibility'",
-        Some("access_count") => "(f.item->>'access_count')::bigint",
-        Some("last_accessed_at") => "(f.item->>'last_accessed_at')::timestamptz",
-        Some("updated_at") => {
-            "coalesce((f.item->>'updated_at')::timestamptz,(f.item->>'created_at')::timestamptz)"
-        }
-        None if !strip(&input.query).is_empty() => {
-            "f.score DESC, coalesce((f.item->>'updated_at')::timestamptz,(f.item->>'created_at')::timestamptz)"
-        }
-        _ => "(f.item->>'last_accessed_at')::timestamptz",
+        Some("visibility") => "s.visibility",
+        Some("access_count") => "s.access_count",
+        Some("updated_at") => "coalesce(s.updated_at, s.created_at)",
+        None if ranked => "coalesce(s.updated_at, s.created_at)",
+        _ => "s.last_accessed_at",
     };
-    let direction = if input.sort_by.is_none() || input.sort_desc {
+    let owner = if sort == Some("owner") {
+        include_str!("browse/owner_order.sql")
+    } else {
+        ""
+    };
+    let direction = if sort.is_none() || input.sort_desc {
         "DESC"
     } else {
         "ASC"
     };
-    let nulls_last = if input
-        .sort_by
-        .as_ref()
-        .is_none_or(|sort| sort.as_str() == "last_accessed_at")
-    {
+    let nulls_last = if matches!(sort, None | Some("last_accessed_at")) {
         "NULLS LAST"
     } else {
         ""
     };
-    let calendar_first = match (input.sort_by.is_none(), scan) {
-        (true, true) => "(NOT f.calendar_candidate),",
-        (true, false) => "(f.match_at IS NULL),",
+    let calendar_first = match (sort.is_none(), scan) {
+        (true, true) => "(NOT p.calendar_candidate),",
+        (true, false) => "(p.match_at IS NULL),",
         _ => "",
     };
+    let score = if ranked { "p.score DESC," } else { "" };
+    // Use the same total order to select the page and aggregate its hydrated rows.
     let ordering = format!(
-        "{calendar_first} {order} {direction} {nulls_last},
-                           (f.item->>'created_at')::timestamptz DESC, f.id"
+        "{calendar_first} {score} p.sort_key {direction} {nulls_last}, p.created_at DESC, p.id"
     );
     selection_statement(template)
-        .replace(
-            "/* owner order join */",
-            include_str!("browse/owner_order.sql"),
-        )
+        .replace("/* sort key */", sort_key)
+        .replace("/* owner order join */", owner)
         .replace("/* page order */", &ordering)
 }
 
@@ -157,6 +154,9 @@ fn selection(scope: &str) -> String {
 
 pub(super) fn selection_with_catalogue(template: &str, catalogue: &str) -> String {
     static BROWSE: LazyLock<String> = LazyLock::new(|| selection(""));
+    static ITEM: LazyLock<String> = LazyLock::new(|| {
+        include_str!("browse/item.sql").replace("/* Document item */", document::AGENT_BROWSE_ITEM_SQL)
+    });
     static MEDIA: LazyLock<String> = LazyLock::new(|| {
         file_share::media_analysis_admission_sql(
             include_str!("browse/media_source.sql"),
@@ -172,6 +172,7 @@ pub(super) fn selection_with_catalogue(template: &str, catalogue: &str) -> Strin
         template
     };
     let statement = template
+        .replace("/* browse item */", ITEM.as_str())
         .replace("/* current file catalogue */", catalogue)
         .replace("/* media analysis admission */", MEDIA.as_str());
     crate::app::messenger::with_archive_accounts(&statement, "$2::jsonb->'archive_accounts'")
@@ -1121,7 +1122,7 @@ pub(super) async fn visible_neighbors(
         "/* browse selection */
          SELECT id FROM memory_nodes m
          WHERE id=ANY($3::uuid[]) AND id<>$4 AND NOT requires_source_check
-           AND (m.item->>'managed_source_kind' IS DISTINCT FROM 'file_catalogue'
+           AND (m.managed_source_kind IS DISTINCT FROM 'file_catalogue'
                 OR EXISTS (SELECT FROM catalogue WHERE node_id=m.id))
          UNION ALL
          SELECT r.id FROM document_refs r JOIN public.memory_items m ON m.id=r.id

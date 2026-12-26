@@ -1,8 +1,12 @@
 /* browse selection */,
 filtered AS MATERIALIZED (
-    SELECT s.*, CASE WHEN $9::jsonb IS NOT NULL THEN picked.match_at
-                     WHEN s.calendar_candidate THEN c.target END AS match_at
-    FROM potential s CROSS JOIN criteria c
+    -- Keep the count and sort narrow. The full item is only needed on the page.
+    SELECT s.id, s.node_kind, s.can_write, s.companion_id, s.anchor, s.score,
+           s.visibility, s.created_at, /* sort key */ AS sort_key,
+           CASE WHEN $9::jsonb IS NOT NULL THEN picked.match_at
+                WHEN s.calendar_candidate THEN c.target END AS match_at
+    FROM eligible s CROSS JOIN criteria c
+    /* owner order join */
     LEFT JOIN jsonb_to_recordset(coalesce($9::jsonb, '[]'::jsonb)) picked(
         id uuid, anchor jsonb, match_at timestamptz
     ) ON picked.id = s.id
@@ -19,10 +23,12 @@ filtered AS MATERIALIZED (
 ), summary AS (
     SELECT count(*) AS total FROM filtered
 ), page AS MATERIALIZED (
-    SELECT f.*, row_number() OVER (ORDER BY /* page order */) AS slot
-    FROM filtered f
-    /* owner order join */
-    ORDER BY slot OFFSET $3 LIMIT $4
+    SELECT s.*, projection.item
+    FROM (
+        SELECT p.* FROM filtered p
+        ORDER BY /* page order */ OFFSET $3 LIMIT $4
+    ) s
+    CROSS JOIN LATERAL (/* browse item */) projection
 ), hydrated AS MATERIALIZED (
     SELECT p.*, urls.list AS urls, refs.list AS source_refs,
            media.decision AS media_decision, media.remote_checks, media.local_checks,
@@ -81,7 +87,7 @@ SELECT summary.*, coalesce((SELECT jsonb_agg(jsonb_build_object(
     'semantic_similarity', NULL, 'structural_path', '[]'::jsonb, 'retrieval_sources', '[]'::jsonb,
     'conflicts', '[]'::jsonb, 'passages', '[]'::jsonb
     )
-) ORDER BY p.slot) FROM hydrated p), '[]'::jsonb) AS hits,
+) ORDER BY /* page order */) FROM hydrated p), '[]'::jsonb) AS hits,
 coalesce((SELECT jsonb_agg(to_jsonb(entry))
     FROM visible_catalogue entry WHERE entry.node_id IN (
         SELECT p.id FROM page p WHERE p.item->>'managed_source_kind' = 'file_catalogue'
